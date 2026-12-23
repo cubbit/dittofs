@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"strconv"
@@ -23,14 +24,13 @@ const domainSIDBound = 5 * time.Second
 // errDomainSIDBound ends a domain SID read that ran past domainSIDBound.
 var errDomainSIDBound = errors.New("identity: the domain SID read ran past its 5-second bound")
 
-// storedIDMap is the installation's IDMap record, or the applied State's when
-// the store does not answer, so a failed read moves nothing.
-//
-// ponytail: an Apply reads the record from the store outside its lock, so an
-// Apply that read before a mint or a domain SID read wrote the record, and
-// stores after that write applied it, serves the older record until the next
-// Apply. Read it under the lock, or have the writes raise a counter the node
-// applies on, if that window is seen to matter.
+// errDirectoryReplaced refuses a domain SID read by a directory client that
+// is no longer the applied one, whose SID may be another domain's.
+var errDirectoryReplaced = fmt.Errorf("%w: identity: the directory client was replaced during its domain SID read", vfserr.ErrUnavailable)
+
+// storedIDMap is the installation's IDMap record, read under Apply's lock,
+// which every write of it applies under too; or the applied State's when the
+// store does not answer, so a failed read moves nothing.
 func (s *Server) storedIDMap() entity.IDMap {
 	in, err := s.deps.Store.Installation(context.Background())
 	if err == nil {
@@ -45,37 +45,37 @@ func (s *Server) storedIDMap() entity.IDMap {
 
 // startDomainSIDRead starts, under Apply's lock, a read of the directory's
 // domain SID for st on a goroutine of its own, so a dead domain controller
-// holds no apply: under sssd, with an ad directory client, while none runs
-// for that client and the SID it last read is not the stored one.
+// holds no apply: under sssd, with an ad directory client, unless the client
+// has read the SID the record holds, and while no read runs for that client.
 func (s *Server) startDomainSIDRead(st *State) {
 	if !st.sssd() || st.dir == nil || st.Directory == nil || !st.Directory.IsAD() {
 		return
 	}
-	if !st.dir.reading.CompareAndSwap(false, true) {
-		return
-	}
 	if b := st.dir.knownSID(); b != nil {
 		if v, err := decodeSID(b); err == nil && sid.FormatSID(v) == st.idMap.DomainSID {
-			st.dir.reading.Store(false)
 			return
 		}
+	}
+	if !st.dir.reading.CompareAndSwap(false, true) {
+		return
 	}
 	dc := st.dir
 	s.sidReads.Add(1)
 	go func() {
+		// Deferred in reverse: the slot is free before the hook reports the
+		// read's end, and the hook runs before Stop stops waiting.
 		defer s.sidReads.Done()
-		defer dc.reading.Store(false)
 		if s.sidRead != nil {
 			defer s.sidRead()
 		}
+		defer dc.reading.Store(false)
 		s.refreshDomainSID(dc)
 	}()
 }
 
 // refreshDomainSID reads dc's domain SID, off Apply's lock and under
-// domainSIDBound, and on a SID unlike the stored one writes the IDMap record,
-// clearing its past table, and applies a State holding it. A failed read
-// leaves both; so does a read whose client is no longer the applied one.
+// domainSIDBound, and stores it with storeDomainSID. A failed read leaves
+// the record and the State.
 func (s *Server) refreshDomainSID(dc *dirCache) {
 	ctx, cancel := directory.Bounded(dc.life, s.deps.Clock, domainSIDBound, errDomainSIDBound)
 	defer cancel()
@@ -84,26 +84,43 @@ func (s *Server) refreshDomainSID(dc *dirCache) {
 		s.logger.Warn("identity: the directory's domain SID does not read; the stored one is kept", "error", err)
 		return
 	}
+	if s.sidAnswer != nil {
+		s.sidAnswer()
+	}
+	if err := s.storeDomainSID(ctx, dc, b); err != nil && !errors.Is(err, errDirectoryReplaced) {
+		s.logger.Warn("identity: the directory's domain SID does not store; the stored one is kept", "error", err)
+	}
+}
+
+// storeDomainSID records b, the domain SID dc read, in the IDMap record,
+// clearing its past table when it differs, and applies a State holding it:
+// under Apply's lock, so no apply or other write of the record interleaves.
+// It writes nothing when the record holds that SID already, and refuses a
+// SID that does not decode or that SSSD maps no domain of, ErrUnavailable,
+// and errDirectoryReplaced when dc is no longer the applied client.
+func (s *Server) storeDomainSID(ctx context.Context, dc *dirCache, b []byte) error {
 	v, err := decodeSID(b)
 	if err != nil {
-		s.logger.Warn("identity: the directory's domain SID does not decode; the stored one is kept", "error", err)
-		return
+		return err
 	}
 	read := sid.FormatSID(v)
-	if cur := s.state.Load(); cur == nil || cur.dir != dc || cur.idMap.DomainSID == read {
-		return
+	if !idmap.CanonicalSID(read) {
+		return fmt.Errorf("%w: identity: the directory's domain SID %s is not one SSSD maps", vfserr.ErrUnavailable, read)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.state.Load()
+	if cur == nil || !cur.sssd() || cur.dir != dc {
+		return errDirectoryReplaced
+	}
+	if cur.idMap.DomainSID == read {
+		return nil
 	}
 	if err := s.deps.Store.Minter().SetIDMapDomainSID(ctx, read); err != nil {
-		s.logger.Warn("identity: the directory's domain SID does not store", "sid", read, "error", err)
-		return
+		return unavailable(err)
 	}
-	s.updateIDMap(func(m *entity.IDMap) bool {
-		if m.DomainSID == read {
-			return false
-		}
-		*m = entity.IDMap{DomainSID: read}
-		return true
-	})
+	s.applyIDMap(cur, entity.IDMap{DomainSID: read})
+	return nil
 }
 
 // raisePastTable applies the past-table RIDs a mint stored: each k raised to
@@ -112,36 +129,33 @@ func (s *Server) raisePastTable(past map[uint32]uint32) {
 	if len(past) == 0 {
 		return
 	}
-	s.updateIDMap(func(m *entity.IDMap) bool {
-		raised := false
-		for k, rid := range past {
-			if old, ok := m.PastTable[k]; !ok || rid > old {
-				if m.PastTable == nil {
-					m.PastTable = map[uint32]uint32{}
-				}
-				m.PastTable[k], raised = rid, true
-			}
-		}
-		return raised
-	})
-}
-
-// updateIDMap applies, under Apply's lock, a State that is the current one
-// with its IDMap record changed by change and its plan built again, under a
-// new serial; nothing when change reports no change or no State is applied.
-func (s *Server) updateIDMap(change func(*entity.IDMap) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.state.Load()
 	if cur == nil || !cur.sssd() {
 		return
 	}
-	st := *cur
-	st.idMap.PastTable = maps.Clone(cur.idMap.PastTable)
-	if !change(&st.idMap) {
-		return
+	m := entity.IDMap{DomainSID: cur.idMap.DomainSID, PastTable: maps.Clone(cur.idMap.PastTable)}
+	raised := false
+	for k, rid := range past {
+		if old, ok := m.PastTable[k]; !ok || rid > old {
+			if m.PastTable == nil {
+				m.PastTable = map[uint32]uint32{}
+			}
+			m.PastTable[k], raised = rid, true
+		}
 	}
-	st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap)
+	if raised {
+		s.applyIDMap(cur, m)
+	}
+}
+
+// applyIDMap stores, under Apply's lock, a State that is cur with the IDMap
+// record m and its plan built again, under a new serial.
+func (s *Server) applyIDMap(cur *State, m entity.IDMap) {
+	st := *cur
+	st.idMap = m
+	st.plan = idmap.SourcePlan(st.Settings.IDSource, m.DomainSID, m.PastTable)
 	s.serial++
 	st.Serial = s.serial
 	s.state.Store(&st)
@@ -173,7 +187,7 @@ func (st *State) namedBy(ids entity.ProtocolIDs, n uint32) bool {
 // formulaSID is the binary SID whose formula ID n is under st's plan; false
 // for a number of no free key of the directory's domain.
 func (st *State) formulaSID(n uint32) ([]byte, bool) {
-	pl := st.idPlan()
+	pl := st.plan
 	rid, ok := pl.Claim(n)
 	if !ok {
 		return nil, false
@@ -216,13 +230,16 @@ func (st *State) shownNumber(ids entity.ProtocolIDs, n uint32) uint32 {
 // it is n's holder in the uid or gid index when namedBy takes it. The
 // directory is never asked by number; 0 and 65534 are the caller's.
 func (s *Server) numberNames(ctx context.Context, st *State, scheme entity.ProtocolScheme, n uint32, mint bool, client netip.Addr) (entity.Principal, bool, error) {
+	if n == entity.NoID {
+		return entity.Principal{}, false, nil
+	}
 	pr := s.deps.Store.Principals()
 	if !st.inSpan(n) {
 		p, ok, err := byNumber(ctx, pr, scheme, n)
 		if err != nil || !ok {
 			return entity.Principal{}, false, err
 		}
-		return s.holdsNamed(ctx, st, p, scheme, n)
+		return s.holding(ctx, p, scheme, n, func(ids entity.ProtocolIDs) bool { return st.namedBy(ids, n) })
 	}
 	want, ok := st.formulaSID(n)
 	if !ok {
@@ -231,7 +248,7 @@ func (s *Server) numberNames(ctx context.Context, st *State, scheme entity.Proto
 	p, err := found(pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: entity.SchemeSID, Value: string(want)}))
 	switch {
 	case err == nil:
-		return s.holdsNamed(ctx, st, p, scheme, n)
+		return s.holding(ctx, p, scheme, n, nil)
 	case !errors.Is(err, vfserr.ErrUnknownPrincipal):
 		return entity.Principal{}, false, unavailable(err)
 	case !mint:
@@ -246,17 +263,19 @@ func (s *Server) numberNames(ctx context.Context, st *State, scheme entity.Proto
 	if err != nil || !ok {
 		return entity.Principal{}, false, err
 	}
-	return s.holdsNamed(ctx, st, p, scheme, n)
+	return s.holding(ctx, p, scheme, n, nil)
 }
 
-// holdsNamed is p when its record holds n in scheme and namedBy takes it.
-func (s *Server) holdsNamed(ctx context.Context, st *State, p entity.Principal, scheme entity.ProtocolScheme, n uint32) (entity.Principal, bool, error) {
+// holding is p when its record holds n in scheme and named, when set, takes
+// its spellings. Inside the span p was found by the SID n is the formula ID
+// of, so holding n is all that is left to check.
+func (s *Server) holding(ctx context.Context, p entity.Principal, scheme entity.ProtocolScheme, n uint32, named func(entity.ProtocolIDs) bool) (entity.Principal, bool, error) {
 	ids, err := s.idsOf(ctx, p)
 	if err != nil {
 		return entity.Principal{}, false, err
 	}
 	v, ok := spellingOf(ids, scheme)
-	if !ok || v != strconv.FormatUint(uint64(n), 10) || !st.namedBy(ids, n) {
+	if !ok || v != strconv.FormatUint(uint64(n), 10) || named != nil && !named(ids) {
 		return entity.Principal{}, false, nil
 	}
 	return p, true, nil

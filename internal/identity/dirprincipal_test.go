@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,7 @@ type dirPrincipals struct {
 	logon *logonRecorder
 	first string // the DN of the user groupsOf put in its groups
 	rec   directory.Record
+	logs  *remapLogs
 }
 
 // dirStore is a memory KV store initialised with a fresh installation ID.
@@ -138,13 +140,13 @@ func newDirPrincipalsOn(t testing.TB, st *metadata.Store, inst uuid.UUID, schema
 func newDirPrincipalsOver(t testing.TB, st *metadata.Store, inst uuid.UUID, schema string, clock identity.Clock, d *identitytest.Directory) *dirPrincipals {
 	t.Helper()
 	e := &dirPrincipals{st: st, inst: inst, d: d, fault: &switched{},
-		reg: metrics.New("test", "test"), logon: &logonRecorder{}}
+		reg: metrics.New("test", "test"), logon: &logonRecorder{}, logs: &remapLogs{}}
 	e.f = identitytest.NewFaultyDirectory(e.d.Dial, e.fault)
 	name, pw := e.d.Account()
 	p := protocolSecrets(t, st)
 	ref := sealBindPassword(t, st, p, 1, pw)
 	var err error
-	if e.s, err = identity.New(identity.Deps{Store: st, Clock: clock, Metrics: e.reg, Secrets: p, Directory: e.f.Dial, Logons: e.logon}); err != nil {
+	if e.s, err = identity.New(identity.Deps{Store: st, Clock: clock, Metrics: e.reg, Secrets: p, Directory: e.f.Dial, Logons: e.logon, Logger: slog.New(e.logs)}); err != nil {
 		t.Fatal(err)
 	}
 	rec := directory.Record{Schema: schema, Address: "ldaps://dc.corp.example", Base: "DC=corp,DC=example", BindName: name,

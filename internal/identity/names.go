@@ -121,14 +121,14 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 		// A number no record holds is spelled as a nameless principal holding
 		// only that uid or gid: its number in the uid, gid and owner schemes,
 		// and no SID, so SMB shows it as the null SID.
-		if (scheme == identity.SchemeUID && p.Kind == entity.PrincipalUser) || (scheme == identity.SchemeGID && p.Kind == entity.PrincipalGroup) {
-			return identity.Spelling{Scheme: scheme, Num: n}, nil
-		}
 		id := entity.ProtocolID{Scheme: entity.SchemeUID, Value: strconv.FormatUint(uint64(n), 10)}
 		if p.Kind == entity.PrincipalGroup {
 			id.Scheme = entity.SchemeGID
 		}
 		ids = entity.ProtocolIDs{id}
+		if (scheme == identity.SchemeUID && p.Kind == entity.PrincipalUser) || (scheme == identity.SchemeGID && p.Kind == entity.PrincipalGroup) {
+			return identity.Spelling{Scheme: scheme, Num: s.state.Load().shownNumber(ids, n)}, nil
+		}
 	case p.Kind == entity.PrincipalGroup:
 		g, err := s.deps.Store.Records().Group(ctx, p)
 		if err != nil {

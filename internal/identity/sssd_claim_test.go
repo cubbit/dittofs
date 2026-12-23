@@ -28,6 +28,22 @@ func (e *sssdEnv) dirUser(t *testing.T, name string, rid, n uint32) entity.User 
 	return u
 }
 
+// dirGroup stores a directory group named name, bound to the entry ID name,
+// holding e's domain's RID rid and gid n, as a mint under other settings
+// left it.
+func (e *sssdEnv) dirGroup(t *testing.T, name string, rid, n uint32) entity.Group {
+	t.Helper()
+	g := entity.Group{Principal: entity.NewGroup(), Name: name, IDs: entity.ProtocolIDs{
+		{Scheme: entity.SchemeDir, Value: name},
+		sidID(e.domain + "-" + strconv.FormatUint(uint64(rid), 10)),
+		{Scheme: entity.SchemeGID, Value: strconv.FormatUint(uint64(n), 10)},
+	}}
+	if _, err := e.st.ControlPlane().PutGroup(context.Background(), g, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("store directory group %s with gid %d: %v", name, n, err)
+	}
+	return g
+}
+
 // sidStringOf is p's SID as Spell reads it, in its string form.
 func (e *dirPrincipals) sidStringOf(t *testing.T, p entity.Principal) string {
 	t.Helper()
@@ -79,7 +95,7 @@ func TestClaimedNumberRoundTrip(t *testing.T) {
 	type claimCase struct {
 		n       uint32
 		want    func() entity.Principal // nil: anonymous
-		queries bool                    // whether the claim may query the directory
+		queries bool                    // whether the claim queries the directory
 	}
 	check := func(t *testing.T, e *sssdEnv, cases []claimCase) {
 		t.Helper()
@@ -92,8 +108,11 @@ func TestClaimedNumberRoundTrip(t *testing.T) {
 			if got := e.claimUID(t, c.n); got != want {
 				t.Errorf("a claim of %d = %v, want %v", c.n, got, want)
 			}
-			if got := len(e.f.Queries()) - sent; !c.queries && got != 0 {
+			switch got := len(e.f.Queries()) - sent; {
+			case !c.queries && got != 0:
 				t.Errorf("a claim of %d sent %d queries, want 0", c.n, got)
+			case c.queries && got == 0:
+				t.Errorf("a claim of %d sent no query, want the directory asked", c.n)
 			}
 		}
 	}
@@ -131,8 +150,8 @@ func TestClaimedNumberRoundTrip(t *testing.T) {
 		allocatedUID := e.stored(t, past, entity.SchemeUID)
 		before := e.pgen(t)
 		check(t, e, []claimCase{
-			{n: 1842600513, queries: true}, // Domain Users is a group, so no uid's holder
-			{n: 1073600000},                // RID 2200000's slice, past the table: no key's
+			{n: 1842600513}, // Domain Users, minted with RID 1130's closure, is a group: no uid's holder
+			{n: 1073600000}, // RID 2200000's slice, past the table: no key's
 			{n: 199999, want: func() entity.Principal { return low.Principal }},
 			// a directory principal's resolution asks for its groups; the uid
 			// question count below shows no uidNumber was asked
@@ -165,6 +184,62 @@ func TestClaimedNumberRoundTrip(t *testing.T) {
 			t.Errorf("sid questions sent for a claimed number under attributes = %v, want 0", got)
 		}
 	})
+
+	t.Run("gids", func(t *testing.T) {
+		e := newSSSD(t, dom2153, sssdSource(nil), entity.IDRange{})
+		caller := e.localUser(t, "caller", 5000)
+		e.entry(t, "g200000", 200000, true, nil)
+		e.entry(t, "u1107", 1107, false, nil)
+		for _, row := range []struct {
+			n   uint32
+			rid uint32
+		}{{770800513, domainUsersRID}, {504400000, 200000}} {
+			sent := len(e.f.Queries())
+			g := e.claimGID(t, caller, row.n)
+			if g == (entity.Principal{}) {
+				t.Errorf("a claim of gid %d names no group, want the holder of RID %d", row.n, row.rid)
+				continue
+			}
+			if got, want := e.sidStringOf(t, g), dom2153+"-"+strconv.FormatUint(uint64(row.rid), 10); got != want {
+				t.Errorf("a claim of gid %d names the holder of %s, want %s", row.n, got, want)
+			}
+			if got := e.stored(t, g, entity.SchemeGID); got != row.n {
+				t.Errorf("a claim of gid %d minted gid %d", row.n, got)
+			}
+			if len(e.f.Queries()) == sent {
+				t.Errorf("a claim of gid %d with no record sent no query, want the SID asked", row.n)
+			}
+			sent = len(e.f.Queries())
+			if got := e.claimGID(t, caller, row.n); got != g {
+				t.Errorf("a second claim of gid %d = %v, want %v", row.n, got, g)
+			}
+			if got := len(e.f.Queries()) - sent; got != 0 {
+				t.Errorf("a second claim of gid %d sent %d queries, want 0", row.n, got)
+			}
+		}
+		before := e.pgen(t)
+		if got := e.claimGID(t, caller, 770801107); got != (entity.Principal{}) {
+			t.Errorf("a claim of gid 770801107, whose SID's holder is a user, = %v, want no group", got)
+		}
+		if got := e.pgen(t); got != before {
+			t.Errorf("principals generation after a gid whose SID's holder is a user = %d, want %d: one minted", got, before)
+		}
+	})
+}
+
+// claimGID is the primary group a claimed caller holding the local user u's
+// uid and gid n resolves to; zero for none.
+func (e *dirPrincipals) claimGID(t *testing.T, u entity.User, n uint32) entity.Principal {
+	t.Helper()
+	uid, err := strconv.ParseUint(u.IDs[0].Value, 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.resolveClaim(claimFrom(hostA, uint32(uid), n))
+	if err != nil {
+		t.Fatalf("claim of gid %d: %v", n, err)
+	}
+	return c.Group
 }
 
 // RFC 18 §10's "claimed number round trip", its set and shown halves under
@@ -179,12 +254,16 @@ func TestSetAndShownUnderSSSD(t *testing.T) {
 	e.entry(t, "u1130", 1130, false, map[string][][]byte{"uidNumber": attr("10030")})
 	e.entry(t, "u1107", 1107, false, nil)
 	e.entry(t, "u1109", 1109, false, nil)
+	e.entry(t, "g1124", 1124, true, nil)
 	kept := e.mintRID(t, 1130)
 	inSpan := e.localUser(t, "inspan", 1842609999)
 	moved := e.dirUser(t, "moved", 1120, 2000200005)
+	edge := e.dirUser(t, "edge", 1121, 2000200000) // range_max, the span's end and the id_range's start
+	offGroup := e.dirGroup(t, "offgroup", 1122, 1842601123)
 	e.apply(t, sssdSource(nil), entity.IDRange{})
 	e.awaitRead(t)
 	p1107 := e.mintRID(t, 1107)
+	g1124 := e.mintRID(t, 1124)
 
 	uid := func(n uint32) pid.Spelling { return pid.Spelling{Scheme: pid.SchemeUID, Num: n} }
 	before := e.pgen(t)
@@ -215,9 +294,53 @@ func TestSetAndShownUnderSSSD(t *testing.T) {
 		{"the local user holding 1842609999", inSpan.Principal, 65534},
 		{"the principal holding 2000200005", moved.Principal, 2000200005},
 		{"RID 1107's principal", p1107, 1842601107},
+		{"the principal holding 2000200000", edge.Principal, 2000200000},
 	} {
 		if got := e.num(t, row.p, pid.SchemeUID); got != row.want {
 			t.Errorf("%s shown as uid %d, want %d", row.name, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name string
+		p    entity.Principal
+		want uint32
+	}{
+		{"RID 1124's group", g1124, 1842601124},
+		{"RID 1122's group holding RID 1123's formula ID", offGroup.Principal, 65534},
+	} {
+		if got := e.num(t, row.p, pid.SchemeGID); got != row.want {
+			t.Errorf("%s shown as gid %d, want %d", row.name, got, row.want)
+		}
+	}
+}
+
+// RFC 18 §4.7's shown rule for a number no record holds: a chown under
+// attributes with no directory stored the bare number, and once sssd gives
+// that number to RID 1120 as its formula ID, the file shows 65534, not the
+// number SSSD clients map to RID 1120's user. A bare gid inside the span is
+// shown as 65534 too, and one outside it as itself. Catches a bare number
+// shown raw, which a client maps to another principal.
+func TestBareNumberShownUnderSSSD(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	e.entry(t, "u1120", 1120, false, nil)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t)
+	if got := e.stored(t, e.mintRID(t, 1120), entity.SchemeUID); got != 1842601120 {
+		t.Fatalf("RID 1120 minted with uid %d, want 1842601120", got)
+	}
+	for _, row := range []struct {
+		name   string
+		p      entity.Principal
+		scheme pid.Scheme
+		want   uint32
+	}{
+		{"a bare uid 1842601120", entity.NumericUser(1842601120), pid.SchemeUID, 65534},
+		{"a bare gid 1842601121", entity.NumericGroup(1842601121), pid.SchemeGID, 65534},
+		{"a bare uid 5000", entity.NumericUser(5000), pid.SchemeUID, 5000},
+	} {
+		if got := e.num(t, row.p, row.scheme); got != row.want {
+			t.Errorf("%s shown as %d, want %d", row.name, got, row.want)
 		}
 	}
 }

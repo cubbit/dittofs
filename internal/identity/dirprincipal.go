@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -259,6 +260,14 @@ func (s *Server) dirPrincipal(ctx context.Context, st *State, a directory.Answer
 		if a.SID != nil && !inDomain(domain, a.SID) {
 			return entity.Principal{}, vfserr.ErrUnknownPrincipal
 		}
+		// The State's plan may not hold the domain yet: its apply's read is
+		// still running, or failed. Storing it first keeps the mint from
+		// allocating a number the formula would give.
+		if st.sssd() {
+			if err := s.storeDomainSID(ctx, st.dir, domain); err != nil {
+				return entity.Principal{}, err
+			}
+		}
 	}
 	entries := []directory.Answer{a}
 	groupsQueried := false
@@ -375,7 +384,11 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 		clear(ps)
 		s.mintCap.refund(at, taken) // a run before this one charged a batch it did not write
 		taken, short = 0, false
-		var b entity.MintBatch
+		judge, judged, err := s.judgeIDMap(ctx, st)
+		if err != nil {
+			return entity.MintBatch{}, 0, err
+		}
+		b := entity.MintBatch{Judged: judged}
 		claimed := map[entity.ProtocolID]bool{} // the uids and gids this batch takes
 		held := func(id entity.ProtocolID) (bool, error) {
 			if claimed[id] {
@@ -418,10 +431,11 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 				planned[string(e.EntryID)] = entity.Principal{}
 				continue
 			}
-			ids, alloc, why, from, pr, err := dirSpellings(e, st, held)
+			ids, alloc, why, from, pr, err := dirSpellings(e, judge, held)
 			if err != nil {
 				return entity.MintBatch{}, 0, err
 			}
+			judge.addPastKey(pr)
 			var np entity.Principal
 			if e.Group {
 				np = entity.NewGroup()
@@ -536,7 +550,7 @@ func dirSpellings(a directory.Answer, st *State, held func(entity.ProtocolID) (b
 			num = a.GID
 		}
 	case v != nil:
-		num, why, past = formulaNumber(st, v)
+		num, why, past = formulaNumber(st, a.SID)
 	}
 	if num != nil {
 		from = *num
@@ -557,18 +571,12 @@ func dirSpellings(a directory.Answer, st *State, held func(entity.ProtocolID) (b
 	return ids, alloc, why, from, past, nil
 }
 
-// formulaNumber is the formula ID st's plan gives the SID v, or nil with the
-// reason a mint counts for none: a key in collision, or a RID past the helper
-// slices, which past then names. A SID of another domain, one SSSD maps no
-// domain of, or any SID before the directory's domain SID is read, gets none
-// and no reason.
-func formulaNumber(st *State, v *sid.SID) (*uint32, remapReason, pastRID) {
-	domain, rid, ok := idmap.DomainRID(sid.FormatSID(v))
-	if !ok {
-		return nil, "", pastRID{}
-	}
-	pl := st.idPlan()
-	n, miss := pl.ID(domain, rid)
+// formulaNumber is the formula ID st's plan gives the binary SID b, or nil
+// with the reason a mint counts for none: a key in collision, or a RID past
+// the helper slices, which past then names. A SID of another domain, or one
+// SSSD maps no domain of, gets none and no reason.
+func formulaNumber(st *State, b []byte) (*uint32, remapReason, pastRID) {
+	n, rid, miss := st.plan.IDOfSID(b)
 	switch miss {
 	case idmap.MissNone:
 		return &n, "", pastRID{}
@@ -581,4 +589,40 @@ func formulaNumber(st *State, v *sid.SID) (*uint32, remapReason, pastRID) {
 		}
 	}
 	return nil, "", pastRID{}
+}
+
+// judgeIDMap is st with the IDMap record the store holds now and the plan it
+// gives, which a mint run judges each number against, and that record, which
+// its batch carries as Judged so the commit is refused if the record changed;
+// st and no record under attributes.
+func (s *Server) judgeIDMap(ctx context.Context, st *State) (*State, *entity.IDMap, error) {
+	if !st.sssd() {
+		return st, nil, nil
+	}
+	in, err := s.deps.Store.Installation(ctx)
+	if err != nil {
+		return nil, nil, unavailable(err)
+	}
+	j := *st
+	j.idMap, j.plan = in.IDMap, idmap.SourcePlan(st.Settings.IDSource, in.IDMap.DomainSID, in.IDMap.PastTable)
+	return &j, &in.IDMap, nil
+}
+
+// addPastKey adds pr's k to st's past table, and its plan, when it is a new
+// key, so an entry judged after it in one batch meets the key as the record
+// will hold it.
+func (st *State) addPastKey(pr pastRID) {
+	if pr == (pastRID{}) {
+		return
+	}
+	if _, ok := st.idMap.PastTable[pr.k]; ok {
+		return
+	}
+	past := maps.Clone(st.idMap.PastTable)
+	if past == nil {
+		past = map[uint32]uint32{}
+	}
+	past[pr.k] = pr.rid
+	st.idMap.PastTable = past
+	st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap.DomainSID, past)
 }

@@ -324,7 +324,7 @@ func (c controlTx) SetSigningKey(ref entity.SecretRef) error {
 	return c.setInstallation(func(in *entity.Installation) { in.SigningKey = ref })
 }
 
-func (c controlTx) SetIDMapDomainSID(sid string) error {
+func (c controlTx) setIDMapDomainSID(sid string) error {
 	in, err := c.Installation()
 	if err != nil || in.IDMap.DomainSID == sid {
 		return err

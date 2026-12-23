@@ -620,11 +620,25 @@ func TestNFSv3ClaimedUIDUnderSSSD(t *testing.T) {
 	}, nil)
 	putSetting(t, n.h, "identity.id_source", `{"source":"sssd"}`)
 	caughtUp(t, n.h)
-	for deadline := time.Now().Add(sidReadWait); n.h.Node().AppliedIdentity().DomainSID() != sssdDomain; time.Sleep(10 * time.Millisecond) {
+	stored := func() string {
+		in, err := n.h.Store().Installation(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.IDMap.DomainSID
+	}
+	// The read runs on identity's own goroutine, which no hook here reaches,
+	// so the test polls the record it writes.
+	for deadline := time.Now().Add(sidReadWait); stored() != sssdDomain; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("identity's domain SID %q after the sssd apply, want %s", n.h.Node().AppliedIdentity().DomainSID(), sssdDomain)
+			t.Fatalf("the stored domain SID %q after the sssd apply, want %s", stored(), sssdDomain)
 		}
 	}
+	// The SID is stored and applied under identity's lock; an apply that
+	// takes it after the store, of settings leaving RID 1107's slice where
+	// it was, so holds the SID.
+	putSetting(t, n.h, "identity.id_source", `{"source":"sssd","helpers":9}`)
+	caughtUp(t, n.h)
 
 	// A directory any user may create in, so the CREATE's answer is the
 	// mapping's, not the root directory's mode.

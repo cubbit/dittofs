@@ -1012,8 +1012,9 @@ func (p *planner) planIDSourceFirst() error {
 	return err
 }
 
-// recheckSpan runs the span rule again on each user and group the plan
-// created or replaced, once the file's settings are planned: a file that
+// recheckSpan runs the span rule and the directory-principal number guard
+// again on each user and group the plan created or replaced, once the file's
+// settings are planned: a file that
 // turns identity.id_source to sssd is judged after its principals, so their
 // own writes judged them against the source stored before the file.
 func (p *planner) recheckSpan() error {
@@ -1033,6 +1034,9 @@ func (p *planner) recheckSpan() error {
 			ids = u.IDs
 		}
 		if err := judged(n.item, refuseLocalInSpan(p.tx, n.was, ids)); err != nil {
+			return err
+		}
+		if err := judged(n.item, refuseDirNumber(p.tx, n.was, ids)); err != nil {
 			return err
 		}
 	}
