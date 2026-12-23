@@ -41,7 +41,7 @@ const (
 //   - the zero value encodes to at most MaxWire bytes, and the largest value
 //     the tags admit to exactly MaxWire: fewer would grow a reply past the
 //     buffer sized for it, more would hold memory no reply can use.
-func Codecs(t *testing.T, types []any) {
+func Codecs(t testing.TB, types []any) {
 	if len(types) == 0 {
 		t.Fatal("no struct to check")
 	}
@@ -67,7 +67,7 @@ func fresh(typ reflect.Type) codec { return reflect.New(typ).Interface().(codec)
 
 // filler fills values for one version.
 type filler struct {
-	t *testing.T
+	t testing.TB
 	v uint32
 }
 
@@ -219,7 +219,7 @@ func (f filler) structure(x reflect.Value) (past int) {
 		sf := typ.Field(i)
 		g := read(sf)
 		switch {
-		case uint32(g.since) > f.v || g.union || !sf.IsExported() && g.arm == "":
+		case g.since > int(f.v) || g.union || !sf.IsExported() && g.arm == "":
 			continue
 		case g.arm != "":
 			arm := reflect.New(typ).Elem()
