@@ -1639,7 +1639,7 @@ client, are RFC 14's.
   clients wait for a blocking lock indefinitely, and a waiter dropped behind
   their back is never granted, since they do not resend a request answered
   `NLM4_BLOCKED`. A waiter ended by a share's removal or move is reported
-  through `Revoked` with the share-removed or moved reason
+  through `Revoked` as `RevokedShare`, `Moved` set for a move
   ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); NLM has no message that
   withdraws a `NLM4_BLOCKED`, so the adapter sends nothing, and the host's next
   request on the share's handles is `NLM4_STALE_FH` (§11.5).

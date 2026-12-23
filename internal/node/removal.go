@@ -14,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/openstate"
 )
 
 // operationSteps is the runner's step table: the kinds this node drives.
@@ -241,7 +242,7 @@ func (n *Node) endLiveState(ctx context.Context, id entity.ShareID) error {
 	if err := n.fs.JoinShare(ctx, id); err != nil {
 		return err
 	}
-	return n.open.Recovery().DropShare(ctx, id, netip.Addr{})
+	return n.open.Recovery().DropShare(ctx, id, openstate.ShareRemoved, netip.Addr{})
 }
 
 // removalPhases names the steps of a share's removal, as its progress reads.

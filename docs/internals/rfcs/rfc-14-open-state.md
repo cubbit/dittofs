@@ -1863,7 +1863,8 @@ of the share: for a share being removed
 and at a namespace move's release for each moved share
 ([RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step)),
 whose FileIDs a move back would meet again. Each is reported through `Revoked`
-as `RevokedShare`, with the move's address for a moved share
+as `RevokedShare`, which says whether the share was removed or moved (`Moved`)
+and carries the address a move names, if it names one
 ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)), and its records go with it, so
 a later reference of the share resolves to nothing and is answered bad, with no
 revoked-state flag left to clear; a blocked lock or a pending change
@@ -3064,19 +3065,22 @@ type Sink interface {
 }
 
 // Revocation names state ended without the client asking: Grant for
-// RevokedGrant; Shard for RevokedShardState; Share, and Addr for a move naming
-// one, for RevokedShare; every piece of the client's state otherwise. Adapter
-// is the client record's own bytes, so the adapter acts with no read.
+// RevokedGrant; Shard for RevokedShardState; Share for RevokedShare, with Moved
+// for a move, and Addr for a move naming one; every piece of the client's state
+// otherwise. Adapter is the client record's own bytes, so the adapter acts with no read.
 type Revocation struct {
 	Client  ClientID
 	Grant   GrantID
 	Shard   ShardID
 	Share   ShareID
-	Addr    netip.Addr
+	Moved   bool       // RevokedShare: the share moved away; false: it was removed
+	Addr    netip.Addr // RevokedShare: the address a move names, zero when it names none
 	Reason  RevokeReason
 	Adapter []byte
 	State   uint32 // RevokedShardState: the NSM state number the loss raised, which the host's notice carries (§4.5); zero otherwise
 }
+
+type DropReason uint8 // ShareRemoved, ShareMoved: why DropShare ends a share's state (§4.3)
 
 type RevokeReason uint8 // RevokedLeaseExpired, RevokedByAdmin, RevokedGrant, RevokedShardState, RevokedShare (§4.3)
 ```
@@ -3376,7 +3380,7 @@ type Recovery interface {
 	ReclaimComplete(ctx, who Caller, shown []GraceRef) error                // ends the client's reclaim only in the instances it was shown (§4.4)
 	TestState(ctx, who Caller, s []StateRef) []error                        // nothing changed
 	FreeState(ctx, who Caller, s StateRef) error                            // a revoked reference, or a lock state holding no locks; ErrLocksHeld for one holding some, or a live open or grant
-	DropShare(ctx, share ShareID, moved netip.Addr) error                   // §4.3; zero moved: the share was removed
+	DropShare(ctx, share ShareID, why DropReason, addr netip.Addr) error    // §4.3; why: ShareRemoved or ShareMoved; addr: the address a move names, zero for one naming none and for a removal
 }
 
 type Checks interface {

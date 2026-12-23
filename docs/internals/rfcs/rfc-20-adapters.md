@@ -950,8 +950,8 @@ answering.
 revoked state — a waiting lock, an outstanding notification, a held request —
 with the protocol's error.
 
-**A share removed or moved** arrives as `RevokedShare`, its `Addr` set when the
-share moved and the move names an address
+**A share removed or moved** arrives as `RevokedShare`, its `Moved` set when the
+share moved, and its `Addr` when the move also names an address
 ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). The adapter answers every
 request it holds on the share's state; over SMB, a removed share's trees, and a
 moved share's reached through any other address, are ended

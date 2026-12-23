@@ -1198,7 +1198,8 @@ type Revocation struct {
 	Grant  GrantID
 	Shard  ShardID
 	Reason  RevokeReason
-	Addr    netip.Addr // RevokedShare: non-zero when the share moved and the move names an address (RFC 27 §2.2)
+	Moved   bool       // RevokedShare: the share moved away; false: it was removed
+	Addr    netip.Addr // RevokedShare: the address a move names, zero when it names none (RFC 27 §2.2)
 	Adapter []byte     // the client record's adapter bytes, so the adapter can act with no read: an NLM host's notice address (RFC 14 §4.5)
 	State   uint32     // RevokedShardState: the NSM state number the loss raised, which the host's notice carries (RFC 14 §4.5); zero otherwise
 }
@@ -1208,7 +1209,7 @@ type RevokeReason uint8
 const (
 	RevokedLeaseExpired RevokeReason = iota // the client's lease expired
 	RevokedByAdmin                          // an administrator revoked the client; its record and sessions are kept (RFC 14 §5.3)
-	RevokedShare                            // RFC 14 DropShare: the share was removed, or moved away when Addr or the move says so
+	RevokedShare                            // RFC 14 DropShare: the share was removed, or moved away when Moved is set
 	RevokedGrant                            // one caching grant whose recall missed its deadline
 	RevokedShardState                       // a shard's open state was lost
 )
@@ -1288,7 +1289,8 @@ closes its disconnected durable opens that are not persistent; a
 revoked NFS delegation's later writes are refused (the same section).
 
 **A share removed or moved.** `DropShare` ends every open, lock, waiting lock,
-grant and watch under the share and reports them `RevokedShare`; the adapter
+grant and watch under the share and reports them `RevokedShare`, with `Moved`
+set for a move, whether or not the move names an address; the adapter
 answers what it holds pending on them. What it does with a moved share's
 address and the trees reached through other addresses is
 [RFC 20 §3.3](rfc-20-adapters.md#3.3%20Callbacks%20are%20the%20adapter%27s%20to%20deliver)'s
@@ -3252,7 +3254,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | §3.2 | A callback path moves; notifications honour traverse; a break that times out leaves its opens usable. | A recursive watch reports nothing below a directory its holder cannot traverse; an SMB lease whose break times out leaves its open usable for the holder's next write. |
 | §3.2 | A lost back channel is offered no grant until it is re-registered, on one node too. | An NFSv4.1 client holding a read delegation has its back channel's connection drop: after `ChannelDown`, `Record` shows `Reach.Down` set and its next open is offered no delegation; its next `Connect` on the same node clears it, as `Record` shows, and the open after that is offered one. A `ChannelDown` from a node the record no longer names changes nothing. |
 | §4.9 | Only a `HostCall` `Root`, `ListShares` or `Lookup`, or a `HostCall` lock call, `GetAttr`, or share-reservation `Open` or `Close`, meets step 2's lowered minimums; `HostCall` on any other method naming a share, or with a `Session`, is `ErrInvalid`. | On a share whose `MinProof` is `Ticket` and `MinProtection` `Integrity`: an NLM lock and an NLM `GetAttr` at `Claimed` are admitted and one at `None` refused `ErrWrongSecurity`; a `HostCall` `SetAttr` is `ErrInvalid`; an NFSv3 `Root`, `Lookup` and `ListShares` at `Claimed` are admitted, and a `GetAttr` from NFSv3 at `Claimed` with the handle that `Root` returned, or that a `HostCall` `Lookup` below the share's root returned, is refused `ErrWrongSecurity`; an NFSv4 `Root` naming the share, and an SMB `ListShares`, at `Claimed` are refused or leave the share out. A `HostCall` `Lock` that carries a `Session`: `ErrInvalid`. |
-| §3.2 | A removed or moved share ends its state with `RevokedShare`. | With a waiting lock and an outstanding watch on a share, remove it, then repeat with a move naming an address: `vfstest.Callbacks` keeps `RevokedShare` naming it, with `Addr` set for the move; the share's opens and deny modes are gone; the removal's step 3 waits for a create admitted before the mark. |
+| §3.2 | A removed or moved share ends its state with `RevokedShare`. | With a waiting lock and an outstanding watch on a share, remove it, then repeat with a move naming an address and with one naming none: `vfstest.Callbacks` keeps `RevokedShare` naming it, with `Moved` set for both moves and `Addr` for the first alone; the share's opens and deny modes are gone; the removal's step 3 waits for a create admitted before the mark. |
 | §4.6 | A privileged handle is privileged for every request through it. | A backup-intent handle sets owner, group and DACL on a file whose DACL excludes the caller, as `robocopy /B /SECFIX` does; without backup intent each is refused; a rename through a handle opened with `DELETE` succeeds without delete-child. |
 | §5.3 | A delete on close runs at the last close, through the marking open. | A backup-intent open with delete on close of a file whose DACL excludes its caller, and an EA set through it, succeed; with the parent made immutable before the close, the deferred unlink is refused, counted in `vfs_deferred_unlink_refusals_total`, and the file keeps its name. |
 | §5.9 | An `Incomplete` source refuses before anything changes. | Copy and clone from a file a restored snapshot lists as incomplete into an existing 2 GiB file: `ErrIncomplete` each, the destination unchanged. |
