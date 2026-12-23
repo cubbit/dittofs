@@ -118,6 +118,47 @@ func TestProvisionSSSDOffInOneFile(t *testing.T) {
 	}
 }
 
+// With sssd and a directory record stored, a file keeping sssd and moving its
+// span to [spanStart, movedEnd) judges its principals and its id_range against
+// the span it sets: a user inside the old span and past the new one, and an
+// id_range overlapping the old span only, each apply; a user and an id_range
+// inside the new span are each refused naming the item.
+func TestProvisionSSSDSpanMoveInOneFile(t *testing.T) {
+	const movedEnd = 1_000_200_000 // the moved span's range_max
+	const inMoved = movedEnd - 1   // the last ID of the moved span
+	head := fmt.Sprintf("source: test\nrevision: 1\nsettings:\n  identity.id_source: {source: sssd, range_min: %d, range_max: %d}\n", spanStart, movedEnd)
+	for _, tc := range []struct {
+		name, file string
+		refused    string // the item refused, "" for an apply that commits
+		want       string // a principal the apply leaves, "" for none
+	}{
+		{"a user inside the old span", fmt.Sprintf("users:\n  bob: {uid: %d}\n", inSpan), "", fmt.Sprintf("user bob %d", inSpan)},
+		{"an id_range overlapping the old span", "  identity.id_range: {lo: 1500000000, hi: 1999999999}\n", "", ""},
+		{"a user inside the new span", fmt.Sprintf("users:\n  bob: {uid: %d}\n", inMoved), "users.bob", ""},
+		{"an id_range overlapping the new span", fmt.Sprintf("  identity.id_range: {lo: %d, hi: 1999999999}\n", inMoved), "settings.identity.id_range", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planServeWith(t, nil, func(d *api.Deps) {
+				d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}),
+					identity.Section(), identity.DirectorySection())
+			})
+			p.putSetting(t, entity.SettingScope{Kind: entity.ScopeInstallation}, "identity.directory.address", `"ldaps://dc.example.com"`)
+			p.sssd(t)
+			_, err := p.provision(t, head+tc.file)
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("%s: apply moving the sssd span: %v, want committed", tc.name, err)
+				}
+			} else if reason, item, ok := api.ProvisionRefusal(err); !ok || reason != "invalid" || item != tc.refused {
+				t.Fatalf("%s: apply moving the sssd span: %v (reason %q, item %q), want refused invalid naming %s", tc.name, err, reason, item, tc.refused)
+			}
+			if got := p.principals(t); tc.want != "" && !slices.Contains(got, tc.want) {
+				t.Errorf("%s: users and groups after the apply %v, want %q among them", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 // principals is every user and group the store holds, each by kind, name
 // and number, sorted, so a refused apply's snapshot equals the one before it.
 func (s *served) principals(t *testing.T) []string {

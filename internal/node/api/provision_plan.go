@@ -118,8 +118,9 @@ type planSeals map[string]entity.Secret
 // first then. The one rule a setting puts on principals, identity.id_source's
 // span, is run again on the file's principals once the settings are
 // planned (recheckSpan), so a file turning sssd on cannot slip a local
-// number into the span; a file turning it off plans the source first
-// (planIDSourceOff), so nothing in it is judged against the stored sssd.
+// number into the span; a file turning it off or moving its span plans the
+// source first (planIDSourceFirst), so nothing in it is judged against the
+// stored sssd.
 //
 // A refusal is a *planRefusal naming the item: unresolved for a name no
 // record the store holds or the file declares answers, a directory
@@ -137,7 +138,7 @@ func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx,
 		users: map[string]entity.PrincipalID{}, groups: map[string]entity.PrincipalID{}, shares: map[string]entity.ShareID{},
 		planned: map[string]string{},
 	}
-	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planIDSourceOff, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings, p.recheckSpan} {
+	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planIDSourceFirst, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings, p.recheckSpan} {
 		if err := step(); err != nil {
 			return nil, err
 		}
@@ -161,7 +162,7 @@ type planner struct {
 	items      []planItem
 	planned    map[string]string // the declaring name of each record planned, by kind and reference
 	numbered   []numbered        // each user and group the plan created or replaced, for recheckSpan
-	sourceDone bool              // identity.id_source planned by planIDSourceOff
+	sourceDone bool              // identity.id_source planned by planIDSourceFirst
 }
 
 // numbered is a principal the plan wrote, under its item, with the
@@ -973,19 +974,25 @@ func (p *planner) quota(shareName, name, item string, n *principalName, spec api
 	return nil
 }
 
-// planIDSourceOff plans the file's identity.id_source first, before its
-// principals and its other settings, when the file sets a source other than
-// sssd: every rule that reads the source, the span rule on a principal and
-// the directory schema and id_range rules, then reads the file's own value
-// in tx, so a file turning sssd off is not judged against the stored sssd.
-// A file setting sssd plans it in its sorted place, and recheckSpan judges
-// its principals after it.
+// planIDSourceFirst plans the file's identity.id_source first, before its
+// principals and its other settings, so every rule that reads the source,
+// the span rule on a principal and the directory schema and id_range rules,
+// reads the file's own value in tx: a file turning sssd off, or moving its
+// span, is not judged against the stored source. A source other than sssd
+// is always planned first. A file setting sssd is planned first only if the
+// write is accepted against the directory keys and id_range stored; a
+// refused one is planned in its sorted place instead, after the file's own
+// values of those keys, and recheckSpan judges its principals after it.
+// Either way the end state is judged: once sssd is in tx, each later write
+// of a key its rules read runs them against it.
 //
 // decision: the sorted place judges sssd on the file's end state because
 // every other key its rules read, identity.directory.* and
 // identity.id_range, sorts before identity.id_source. Plan it after the
-// other settings if a key its rules read ever sorts after it.
-func (p *planner) planIDSourceOff() error {
+// other settings if a key its rules read ever sorts after it. A file whose
+// span and id_range swap places is refused in both orders, and is applied
+// in two files.
+func (p *planner) planIDSourceFirst() error {
 	raw, ok := p.f.Settings[identity.IDSourceSetting]
 	if !ok {
 		return nil
@@ -993,11 +1000,16 @@ func (p *planner) planIDSourceOff() error {
 	var v struct {
 		Source string `json:"source"`
 	}
-	if json.Unmarshal(raw, &v) != nil || v.Source == identity.SourceSSSD {
+	if json.Unmarshal(raw, &v) != nil {
 		return nil
 	}
-	p.sourceDone = true
-	return p.settingItem(settingMark("settings", identity.IDSourceSetting), entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting, raw)
+	err := p.settingItem(settingMark("settings", identity.IDSourceSetting), entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting, raw)
+	var refused *planRefusal
+	if v.Source == identity.SourceSSSD && errors.As(err, &refused) {
+		return nil
+	}
+	p.sourceDone = err == nil
+	return err
 }
 
 // recheckSpan runs the span rule again on each user and group the plan
