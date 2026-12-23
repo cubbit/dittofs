@@ -22,7 +22,7 @@ n=${SYNCER_BENCH_COUNT:-10}
 case $n in [!1-9]*|*[!0-9]*) echo "SYNCER_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac
 
 # Each test's go test arguments, and every sub-benchmark it must print, one per line. A new
-# sub-benchmark, or B4 once it lands, joins its list here: one left off is never checked.
+# sub-benchmark, or B4 once it lands, joins its list here: one left off fails the guard.
 case $test in
 pool)
 	pkg=./pkg/syncer/pool/
@@ -61,7 +61,8 @@ cat "$out/$test.txt"
 # Count result lines, an iteration count followed by figures with ns/op among them as dt's
 # go-bench reader parses them, per whole name with the -procs suffix stripped, under the last
 # Benchmark name seen, since a benchmark that prints puts its figures on a later line. Counted
-# per name, since a total would hide one name's loss behind another's surplus.
+# per name, since a total would hide one name's loss behind another's surplus. A name with
+# result lines that the list lacks fails too, so a new sub-benchmark is never left unchecked.
 printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
 	BEGIN {
 		while ((getline line < file) > 0) {
@@ -72,7 +73,11 @@ printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
 			for (j = i + 2; j <= k; j += 2) if (f[j] == "ns/op") { got[name]++; break }
 		}
 	}
+	{ want[$0] = 1 }
 	got[$0] + 0 != n { printf "bench.sh: %s: %d result lines, want %d\n", $0, got[$0] + 0, n > "/dev/stderr"; bad = 1 }
-	END { exit bad }
+	END {
+		for (name in got) if (!(name in want)) { printf "bench.sh: %s: result lines, but no such sub-benchmark is expected\n", name > "/dev/stderr"; bad = 1 }
+		exit bad
+	}
 ' || exit 2
 exit $status

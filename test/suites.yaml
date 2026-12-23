@@ -508,9 +508,10 @@ suites:
     tier: pr
   # The syncer's benchmarks (RFC 3 §7.4) on the real clock, by hand; test/syncer/bench.sh says
   # what each test runs and what its guard checks. No -race: it changes the latency measured.
-  # decision: manual, and it gates nothing: a figure is a finding, never a failure (RFC 3 §7.4,
-  # §8.4). A test fails only when go test does or a sub-benchmark is short of its result lines,
-  # a failed B3 assertion leaving its line missing; at ten counts B3 has ten chances to fail it.
+  # decision: manual, and it gates nothing: no figure is compared with a baseline (RFC 3 §7.4,
+  # §8.4). A test fails only when go test does or a sub-benchmark is short of its result lines;
+  # B3's own checks fail inside B3 and leave its line missing, and at ten counts B3 has ten
+  # chances to fail them.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
   syncer-bench:
@@ -520,16 +521,17 @@ suites:
     metrics: go-bench
     tier: manual
     timeout: { test: 120m, cell: 130m }
-  # Every syncer benchmark B1 to B4 once per pull request, through syncer-bench's script and
-  # guard, so none rots while unit stays green: go test never runs a benchmark function. go test
-  # kills a hung binary, printing its goroutines, a minute past its 10m timeout, before dt does.
+  # The syncer's benchmarks, B1 to B3 and B4 once it lands, once per pull request through
+  # syncer-bench's script and guard, so none rots while unit stays green: go test never runs a
+  # benchmark function.
   # decision: non-blocking on pull requests, as settings-scan-smoke is, and blocking after a merge
-  # (RFC 3 §8.1). B3's wait-p99/round reads the real time B's puts take, and exceeds 1 when more
-  # than 1% of B's waits run past one transfer while B is parked in debt; its failure line names
-  # how many. After a merge dt's retry runs pool again, so one such run passes as flaky and files
-  # a flaky issue, and RFC 29 §4.7's quarantine rule applies to pool from there. If B3 trips on
-  # hosted runners often enough for that, take its wait check out of this cell rather than
-  # quarantine B1 with it.
+  # (RFC 3 §8.1). B3's wait-p99/round reads an order, but how often B parks past one transfer
+  # follows the real time its puts take, so it exceeds 1 when more than 1% of B's waits run past
+  # one transfer while B is parked in debt; its failure line names how many. After a merge dt's
+  # retry runs pool again on the same runner, which excuses a one-off stall, not a slow runner.
+  # Once pool is flaky twice in a week on develop (RFC 29 §4.7), take B3's wait check out of this
+  # cell rather than quarantine pool, since a quarantine entry names the whole test and would hide
+  # B1 and B3's a-over-cap with it.
   syncer-bench-smoke:
     cmd: test/syncer/bench.sh {test} {out}
     tests: [pool, sched]

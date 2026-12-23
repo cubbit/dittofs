@@ -46,7 +46,7 @@ func TestPRTier(t *testing.T) {
 		"lint-go", "lint-repo", "shellcheck",
 		"unit", "unit/windows", "unit/journal-index", "unit/journal-plant", "unit/journal-conformance-norace", "unit/adapter-allocs", "unit/nfs-pipeline-bench", "unit/carver-allocs", "unit/carver-rows", "unit/transform-allocs", "unit/remote-allocs", "unit/vfs-allocs", "unit/whole-tree",
 		"journal-conformance",
-		"engine-conformance", "engine-soak", "engine-offload", "syncer-fairness", "vfs-stress", "engine-bench/smoke", "settings-scan-smoke", "reconcile-settings-smoke",
+		"engine-conformance", "engine-soak", "engine-offload", "syncer-fairness", "syncer-bench-smoke", "vfs-stress", "engine-bench/smoke", "settings-scan-smoke", "reconcile-settings-smoke",
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
@@ -66,7 +66,7 @@ func TestPRTier(t *testing.T) {
 	}
 	for _, c := range cells {
 		nonBlocking := c.Name == "unit/windows" ||
-			c.Name == "bench-smoke" || c.Name == "settings-scan-smoke" ||
+			c.Name == "bench-smoke" || c.Name == "settings-scan-smoke" || c.Name == "syncer-bench-smoke" ||
 			c.Name == "reconcile-settings-smoke" || c.Name == "vfs-bench/smoke" ||
 			c.Name == "nfs-hotpath-bench/smoke" || c.Name == "engine-bench/smoke" ||
 			c.Suite == "e2e"
