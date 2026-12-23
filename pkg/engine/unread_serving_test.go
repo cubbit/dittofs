@@ -48,13 +48,17 @@ func (s servingFile) read(t *testing.T, f *enginetest.Fixture) error {
 	return err
 }
 
+// reraiseWindow is how long after clearing a journal's unread condition keeps
+// its first raise time (RFC 8 §11.1).
+const reraiseWindow = time.Hour
+
 // unreadCondition is the journal_range_unreadable condition naming segment
 // seg, if raised.
 func unreadCondition(f *enginetest.Fixture, seg string) (engine.Condition, bool) {
 	id, _ := strconv.ParseUint(strings.TrimSuffix(seg, ".seg"), 10, 64)
 	for _, st := range f.E.Stats().Journals {
 		for _, c := range st.Conditions {
-			if c.Name == "journal_range_unreadable" && strings.HasPrefix(c.Detail, fmt.Sprintf("segment %d at ", id)) {
+			if c.Name == "journal_range_unreadable" && strings.Contains(c.Detail, fmt.Sprintf("segment %d at ", id)) {
 				return c, true
 			}
 		}
@@ -66,8 +70,11 @@ func unreadCondition(f *enginetest.Fixture, seg string) (engine.Condition, bool)
 // reads fail past the bounded retry raises the condition naming its segment
 // and range while the journal's other files serve; it stands until the
 // journal's 60 s re-read of the healed device, keeps its first raise time
-// when the range fails again within 15 min, and clears on an
-// acknowledgement. A read that fails once and then reads raises nothing.
+// when the range fails again within the hour, and clears on an
+// acknowledgement. A device that fails 14 min and heals 16 min keeps its
+// first raise time; one healed past the hour is raised anew. Seventeen unread
+// ranges raise one condition, counting them and listing 16. A read that fails
+// once and then reads raises nothing.
 func TestRangeUnreadableWhileServing(t *testing.T) {
 	// No other wait of the engine's is 60 s, so a 60 s After is the
 	// journal's re-read.
@@ -100,7 +107,7 @@ func TestRangeUnreadableWhileServing(t *testing.T) {
 		if !ok {
 			t.Fatalf("journal_range_unreadable naming segment %s is not raised after its read failed", a.seg)
 		}
-		if want := "; file " + a.id.String() + ";"; !strings.Contains(first.Detail, want) {
+		if want := ", file " + a.id.String() + ";"; !strings.Contains(first.Detail, want) {
 			t.Errorf("journal_range_unreadable detail = %q, want it to name the file with %q", first.Detail, want)
 		}
 		if err := other.read(t, f); err != nil {
@@ -125,7 +132,7 @@ func TestRangeUnreadableWhileServing(t *testing.T) {
 			t.Errorf("a read after the re-read = %v, want nil and the file's bytes", err)
 		}
 
-		// The range fails again within 15 min of clearing: the condition is
+		// The range fails again within the hour of clearing: the condition is
 		// raised as of its first raise.
 		f.FailReads(a.seg)
 		if err := a.read(t, f); err == nil {
@@ -152,6 +159,110 @@ func TestRangeUnreadableWhileServing(t *testing.T) {
 		if c, ok := unreadCondition(f, a.seg); ok {
 			t.Errorf("journal_range_unreadable %+v raised again %v after the acknowledgement, want nothing", c, rereadEvery+time.Second)
 		}
+	})
+
+	t.Run("a slow flap keeps its first raise; a heal past the hour does not", func(t *testing.T) {
+		f := enginetest.New(t, enginetest.WithEngineSettings(off60))
+		a := writeServing(t, f, "a")
+		fail := func(what string) engine.Condition {
+			t.Helper()
+			f.FailReads(a.seg)
+			if err := a.read(t, f); err == nil {
+				t.Fatalf("%s: a read of a file whose segment fails succeeded", what)
+			}
+			c, ok := unreadCondition(f, a.seg)
+			if !ok {
+				t.Fatalf("%s: journal_range_unreadable naming segment %s is not raised after its read failed", what, a.seg)
+			}
+			return c
+		}
+		heal := func(what string) {
+			t.Helper()
+			f.HealReads()
+			eventually(t, what, func() bool {
+				f.Clock.Advance(time.Second)
+				_, ok := unreadCondition(f, a.seg)
+				return !ok
+			})
+		}
+
+		first := fail("the first failure")
+		f.Clock.Advance(14 * time.Minute)
+		heal("journal_range_unreadable clears once the re-read reads the device healed after 14 min")
+		f.Clock.Advance(16 * time.Minute)
+		if again := fail("the failure 16 min after healing"); !again.Since.Equal(first.Since) {
+			t.Errorf("journal_range_unreadable raised again 16 min after clearing since %v, want since its first raise %v", again.Since, first.Since)
+		}
+
+		heal("journal_range_unreadable clears once the re-read reads the healed device")
+		f.Clock.Advance(reraiseWindow + time.Minute)
+		at := f.Clock.Now()
+		if anew := fail("the failure past the hour after healing"); !anew.Since.Equal(at) {
+			t.Errorf("journal_range_unreadable raised again %v after clearing since %v, want raised anew at %v", reraiseWindow+time.Minute, anew.Since, at)
+		}
+		heal("journal_range_unreadable clears before the stop")
+	})
+
+	t.Run("seventeen ranges raise one condition", func(t *testing.T) {
+		f := enginetest.New(t, enginetest.WithEngineSettings(off60))
+		const files = 17
+		written := make([]servingFile, files)
+		for i := range written {
+			name := "f" + strconv.Itoa(i)
+			_, id := f.File(name)
+			written[i] = servingFile{id: id, p: bytes.Repeat([]byte(name), 4096/len(name))}
+			if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, written[i].p, engine.WriteOpts{Done: func() {}}); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+			if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); err != nil {
+				t.Fatalf("commit %s: %v", name, err)
+			}
+		}
+		// Every segment fails, so each file's record is left unread.
+		names, err := f.Seam.List()
+		if err != nil {
+			t.Fatalf("list the journal's files: %v", err)
+		}
+		var segs []string
+		for _, name := range names {
+			if strings.HasSuffix(name, ".seg") {
+				segs = append(segs, name)
+			}
+		}
+		f.FailReads(segs[0], segs[1:]...)
+		for _, w := range written {
+			if err := w.read(t, f); err == nil {
+				t.Fatalf("a read of a file whose segment fails every read succeeded")
+			}
+		}
+		var got []engine.Condition
+		for _, st := range f.E.Stats().Journals {
+			for _, c := range st.Conditions {
+				if c.Name == "journal_range_unreadable" {
+					got = append(got, c)
+				}
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("%d journal_range_unreadable conditions for %d unread ranges, want 1", len(got), files)
+		}
+		if d := got[0].Detail; !strings.HasPrefix(d, "17 unread ranges: ") {
+			t.Errorf("journal_range_unreadable detail = %q, want it to count 17 ranges", d)
+		}
+		// Healed and re-read, nothing is left unread to refuse the stop's
+		// last group commit.
+		f.HealReads()
+		eventually(t, "journal_range_unreadable clears once the re-read reads the healed device", func() bool {
+			f.Clock.Advance(time.Second)
+			for _, st := range f.E.Stats().Journals {
+				for _, c := range st.Conditions {
+					if c.Name == "journal_range_unreadable" {
+						return false
+					}
+				}
+			}
+			return true
+		})
 	})
 
 	t.Run("a read that fails once", func(t *testing.T) {

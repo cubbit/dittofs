@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,59 +76,25 @@ func readOnlyCondition(ro journal.ReadOnlyState, dir string, id journal.JournalI
 	}, true
 }
 
-// unreadRange is one journal_range_unreadable condition and the range it
-// names, by which its first raise is remembered.
-type unreadRange struct {
-	key unreadKey
-	dir string // the device whose conditions it joins
-	c   Condition
+// maxUnreadSample is how many unread ranges one journal_range_unreadable
+// condition lists at most (RFC 8 §11.1's proposal): a failing device can
+// leave many ranges unread, so the condition counts them all and lists these.
+const maxUnreadSample = 16
+
+// unreadAt is one unread range a condition lists, and its file where the
+// journal knows it: all-zero means unknown, as the unread set reads it.
+type unreadAt struct {
+	journal.SegmentRange
+	file journal.FileID
 }
 
-// unreadKey names one unread range: its journal, segment and offset. Its
-// length and file are left out, for the paths that mark a range can know more
-// or less of the record: a later mark can fill the file in, and keying on it
-// would reset the condition's Since.
-type unreadKey struct {
-	journal journal.JournalID
-	segment journal.SegmentID
-	off     int64
-}
-
-// maxUnreadConditions is how many journal_range_unreadable conditions one
-// serving journal raises at most (RFC 8 §11.1's proposal): a failing device
-// can leave many ranges unread, and one condition each would flood the set.
-const maxUnreadConditions = 16
-
-// unreadRangeConditions is journal_range_unreadable for the unread ranges a
-// serving journal reports in segs, naming each one's segment and range, and
-// its file where the journal knows it, for the journal id of device dir: at
-// most maxUnreadConditions of them, for the ranges lowest by segment and
-// offset, the last giving how many it does not list. A condition clears once
-// the journal stops reporting its range: a read, its 60 s re-read or an
-// acknowledgement.
-func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
-	type ranged struct {
-		journal.SegmentRange
-		file journal.FileID // all-zero means unknown, as the unread set reads it
-	}
-	var ranges []ranged
-	for _, s := range segs {
-		for i, r := range s.UnreadRanges {
-			r.Segment = s.ID
-			u := ranged{SegmentRange: r}
-			if i < len(s.UnreadFiles) { // defensive: the journal gives one file per range
-				u.file = s.UnreadFiles[i]
-			}
-			ranges = append(ranges, u)
-		}
-	}
-	slices.SortFunc(ranges, func(a, b ranged) int {
-		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Off, b.Off))
-	})
-	unlisted := max(len(ranges)-maxUnreadConditions, 0)
-	ranges = ranges[:len(ranges)-unlisted]
-	out := make([]unreadRange, len(ranges))
-	for i, r := range ranges {
+// unreadDetail is journal_range_unreadable's detail for total unread ranges
+// of which sample lists the first, at most maxUnreadSample: the count, each
+// listed range's segment and range and its file where known, how many it
+// does not list, and then tail.
+func unreadDetail(sample []unreadAt, total int, tail string) string {
+	parts := make([]string, len(sample))
+	for i, r := range sample {
 		// A range a failed read marked carries no length: the read learned none.
 		at := fmt.Sprintf("segment %d at %d", r.Segment, r.Off)
 		if r.Len > 0 {
@@ -138,83 +105,144 @@ func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.Jo
 		// metadata. Withdraw it if health reaches a viewer who may not learn
 		// file ids.
 		if r.file != (journal.FileID{}) {
-			at += fmt.Sprintf("; file %v", entity.FileID(r.file.Bytes()))
+			at += fmt.Sprintf(", file %v", entity.FileID(r.file.Bytes()))
 		}
-		detail := at + "; reads of the files it holds fail until it reads or is acknowledged"
-		if unlisted > 0 && i == len(ranges)-1 {
-			noun := "range"
-			if unlisted > 1 {
-				noun = "ranges"
-			}
-			detail += fmt.Sprintf("; %d more unread %s not listed", unlisted, noun)
-		}
-		out[i] = unreadRange{
-			key: unreadKey{journal: id, segment: r.Segment, off: r.Off},
-			dir: dir,
-			c: Condition{
-				Name:    conditionJournalRangeUnreadable,
-				Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
-				Cause:   journal.ErrUnreadable,
-				Detail:  detail,
-			},
-		}
+		parts[i] = at
 	}
-	return out
+	noun := "range"
+	if total > 1 {
+		noun = "ranges"
+	}
+	detail := fmt.Sprintf("%d unread %s: %s", total, noun, strings.Join(parts, "; "))
+	if more := total - len(sample); more > 0 {
+		detail += fmt.Sprintf("; %d more not listed", more)
+	}
+	return detail + "; " + tail
 }
 
-// reraiseWindow is how long a cleared unread range keeps its first raise
-// time: reported again within it, its condition is raised as of that time,
-// so a device that heals and fails between re-reads still pages.
-const reraiseWindow = 15 * time.Minute
+// unreadRangesCondition is journal_range_unreadable for the unread ranges a
+// serving journal reports in segs, for the journal id of device dir, and
+// whether any is reported: one condition for the journal, counting the
+// ranges and listing the first maxUnreadSample in the report's order, which
+// is by segment and then offset. It clears once the journal stops reporting
+// every range: a read, its 60 s re-read or an acknowledgement.
+func unreadRangesCondition(segs []journal.SegmentInfo, dir string, id journal.JournalID) (Condition, bool) {
+	var sample []unreadAt
+	total := 0
+	for _, s := range segs {
+		for i, r := range s.UnreadRanges {
+			total++
+			if len(sample) == maxUnreadSample {
+				continue
+			}
+			r.Segment = s.ID
+			u := unreadAt{SegmentRange: r}
+			if i < len(s.UnreadFiles) { // defensive: the journal gives one file per range
+				u.file = s.UnreadFiles[i]
+			}
+			sample = append(sample, u)
+		}
+	}
+	if total == 0 {
+		return Condition{}, false
+	}
+	return Condition{
+		Name:    conditionJournalRangeUnreadable,
+		Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+		Cause:   journal.ErrUnreadable,
+		Detail:  unreadDetail(sample, total, "reads of the files they hold fail until each reads or is acknowledged"),
+	}, true
+}
 
-// raiseTimes remembers when each unread range was first raised and, once no
-// journal reports it, when it cleared.
+// unreadReraiseWindow is how long a cleared journal_range_unreadable keeps
+// its first raise time: reported again within it, the condition is raised as
+// of that time, so a device that fails 14 min, heals 16 min and fails again
+// pages on its second failure.
+const unreadReraiseWindow = time.Hour
+
+// raiseTimes remembers when each journal's journal_range_unreadable was first
+// raised and, once no Stats holds it, when it cleared.
+//
+// decision: the times live in memory only, so a restart forgets them: a
+// condition standing across a restart is raised anew at the first Stats after
+// it, so its page comes late by as long as it had already stood, and on a
+// node restarting more often than the 15 min page delay a standing condition
+// never pages. Overturned by a page missed across a restart, or a
+// crash-looping node whose unread journal never paged, and then the times are
+// kept in the store beside the journal's record.
+//
+// decision: the key is the condition's Subject.ID, so every builder of
+// journal_range_unreadable sets it to the hex of the JournalID, as the open's
+// refusal and the serving report both do; TestUnreadRaiseTimes holds the two
+// to one key. A refusal of a device with no journal recorded keys on the zero
+// id, so the condition the journal raises once it serves under its own id is
+// raised anew. Overturned by Start serving more than one device, when two
+// such refusals would share the zero key: key by device then.
 type raiseTimes struct {
 	mu sync.Mutex
-	m  map[unreadKey]raised
+	m  map[string]raised // by the condition's Subject.ID: the journal's id
 }
 
-// raised is one range's first raise and its clearing, zero while reported.
-type raised struct{ at, cleared time.Time }
-
-// decision: a range's clear time is when stamp first sees it gone, so the
-// window is counted from the first Stats after the journal stopped reporting
-// it, not from the read that ended it; the node reads Stats every second, so
-// the error is about a second. Overturned by a journal that reports when each
-// range left its report.
+// raised is one journal's first raise, as the wall time Since reports, and
+// its clearing on the monotonic clock, while gone.
 //
-// stamp sets each range's condition Since to its first raise: now for one
-// not raised before, or cleared more than reraiseWindow ago. rs is every
-// range every journal reports now, so a remembered range absent from it is
-// cleared at now, and forgotten once reraiseWindow has passed since.
-func (r *raiseTimes) stamp(rs []unreadRange, now time.Time) {
+// ponytail: Since is wall time while the window is counted on the monotonic
+// clock, so an evaluator paging on now minus Since pages early or late after
+// the wall clock steps. Export the condition's age on the monotonic clock once
+// an evaluator pages on Since.
+type raised struct {
+	at      time.Time
+	cleared time.Duration
+	gone    bool
+}
+
+// decision: a journal's clear time is when stamp first sees its condition
+// gone, so the window is counted from the first Stats after the journal
+// stopped reporting it, not from the read that ended it; the node reads Stats
+// every second, so the error is about a second. Overturned by a journal that
+// reports when each range left its report.
+//
+// stamp sets the Since of every journal_range_unreadable condition of
+// journals, the open's refusal and the serving journal's report alike, to its
+// journal's first raise: now for one not raised before, or cleared more than
+// unreadReraiseWindow ago on the monotonic clock el. journals is every
+// journal's conditions now, so a remembered journal absent from it is cleared
+// at el, and forgotten once unreadReraiseWindow has passed since. The
+// conditions are set in place: the caller's copy owns their slices.
+func (r *raiseTimes) stamp(journals map[string]JournalStats, now time.Time, el time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(rs) == 0 && len(r.m) == 0 {
-		return
-	}
 	if r.m == nil {
-		r.m = map[unreadKey]raised{}
+		r.m = map[string]raised{}
 	}
-	live := make(map[unreadKey]bool, len(rs))
-	for i := range rs {
-		k := rs[i].key
-		live[k] = true
-		e, ok := r.m[k]
-		if !ok || (!e.cleared.IsZero() && now.Sub(e.cleared) > reraiseWindow) {
-			e.at = now
+	var live map[string]bool
+	for _, j := range journals {
+		for i := range j.Conditions {
+			c := &j.Conditions[i]
+			if c.Name != conditionJournalRangeUnreadable {
+				continue
+			}
+			if live == nil {
+				live = map[string]bool{}
+			}
+			k := c.Subject.ID
+			live[k] = true
+			e, ok := r.m[k]
+			if !ok || (e.gone && el-e.cleared > unreadReraiseWindow) {
+				e.at = now
+			}
+			e.gone = false
+			r.m[k] = e
+			c.Since = e.at
 		}
-		e.cleared = time.Time{}
-		r.m[k] = e
-		rs[i].c.Since = e.at
 	}
 	for k, e := range r.m {
 		switch {
 		case live[k]:
-		case e.cleared.IsZero():
-			e.cleared = now
+		case !e.gone:
+			e.cleared, e.gone = el, true
 			r.m[k] = e
-		case now.Sub(e.cleared) > reraiseWindow:
+		case el-e.cleared > unreadReraiseWindow:
 			delete(r.m, k)
 		}
 	}

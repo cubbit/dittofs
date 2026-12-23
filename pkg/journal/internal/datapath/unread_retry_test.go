@@ -198,6 +198,64 @@ func TestAStalledReReadDelaysTheNextOne(t *testing.T) {
 	again.Release()
 }
 
+// TestARangeDueWhileAReReadStallsWaitsForIt holds RFC 28 section 3.3's bound
+// on re-reads in flight: a journal re-reads one range at a time, so while the
+// re-read of one range stalls at the device, a second range that is due is
+// not read; it is read once the stalled one ends, and both leave the report
+// once the healed device answers them.
+func TestARangeDueWhileAReReadStallsWaitsForIt(t *testing.T) {
+	const (
+		size = 4 << 10 // each file's bytes
+		segs = "*.seg" // the files' records may lie in one segment or two
+	)
+	clk := kit.NewStopwatchClock()
+	c, seam := newTestCore(t, func(o *coreOptions) { o.clock = clk })
+	s := mustShare(t, c, 1)
+	files := []core.FileID{testFile(1), testFile(2)}
+	for i, f := range files {
+		if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(size, byte(i+1)), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncFiles(t, c, files...)
+	recs := []core.SegmentRange{}
+	for _, f := range files {
+		r := recordOf(t, c, f, 0).Record
+		recs = append(recs, core.SegmentRange{Segment: r.Segment, Off: int64(r.Offset)})
+	}
+	armed := clk.Armed(unreadRetryEvery)
+	if err := seam.Schedule(kit.Failing(kit.OpRead, segs, 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	// Both ranges are marked at one instant, so both come due together.
+	for _, f := range files {
+		if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(size)); !errors.Is(err, core.ErrUnreadable) {
+			t.Fatalf("ReadAt of a record whose reads fail got err %v, want ErrUnreadable", err)
+		}
+	}
+	recvWithin(t, armed, "the worker's first 60 s wait")
+
+	// The hold stands before the ranges come due, so every re-read stops at
+	// it, a concurrent one included; the seam holds a call before its fault
+	// answers it.
+	held := seam.Hold(t, kit.OpRead, segs)
+	clk.Advance(unreadRetryEvery)
+	recvWithin(t, held.Reached(), "the first re-read reaching the device")
+	<-time.After(100 * time.Millisecond) // bounded wait is the assertion
+	if n := held.Waiting(); n != 1 {
+		t.Fatalf("%d re-reads stalled at the device at once, want 1: a second range was re-read while the first stalled", n)
+	}
+	seam.SetFault(nil)
+	held.Release()
+	for _, r := range recs {
+		for deadline := time.Now().Add(10 * time.Second); reportedUnread(c, r.Segment, r.Off); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the range at segment %d offset %d is still reported 10 s after the stalled re-read ended on a healed device, want it re-read", r.Segment, r.Off)
+			}
+		}
+	}
+}
+
 // recvWithin waits for ch, failing the test after 10 s.
 func recvWithin(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()

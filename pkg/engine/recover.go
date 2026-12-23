@@ -1,13 +1,13 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -887,23 +887,30 @@ func openRefusedCondition(dir string, id journal.JournalID, cause error) *Condit
 
 // unreadableCondition is journal_range_unreadable for the device dir, whose
 // open the journal refused on bytes no bounded read completed. The ranges
-// are read from the error's value, never from its text.
+// are read from the error's value, never from its text: one condition for
+// the journal, counting them and listing the maxUnreadSample lowest by
+// segment and offset.
 func unreadableCondition(dir string, id journal.JournalID, cause error) *Condition {
-	ranges := "no segment ranges the value names"
+	tail := fmt.Sprintf("the device's shares are not attached; the open is retried every %v", unreadableRetry)
+	detail := "no segment ranges the value names; " + tail
 
 	var ure *journal.UnreadableRangesError
 	switch {
 	case errors.As(cause, &ure) && ure.Format:
 		// The format file carries no segment ranges: the value names the file.
-		ranges = "the format file is unreadable"
+		detail = "the format file is unreadable; " + tail
 	case ure != nil && len(ure.Ranges) > 0:
-		parts := make([]string, len(ure.Ranges))
-
-		for i, r := range ure.Ranges {
-			parts[i] = fmt.Sprintf("segment %d at %d for %d bytes", r.Segment, r.Off, r.Len)
+		// A recovery appends its ranges phase by phase, so they are sorted
+		// before the cut to list the lowest.
+		ranges := slices.SortedFunc(slices.Values(ure.Ranges), func(a, b journal.SegmentRange) int {
+			return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Off, b.Off))
+		})
+		sample := make([]unreadAt, min(len(ranges), maxUnreadSample))
+		for i := range sample {
+			sample[i].SegmentRange = ranges[i]
 		}
 
-		ranges = strings.Join(parts, ", ")
+		detail = unreadDetail(sample, len(ure.Ranges), tail)
 	}
 
 	return &Condition{
@@ -914,7 +921,7 @@ func unreadableCondition(dir string, id journal.JournalID, cause error) *Conditi
 			Name:  dir,
 		},
 		Cause:  cause,
-		Detail: fmt.Sprintf("%s; the device's shares are not attached; the open is retried every %v", ranges, unreadableRetry),
+		Detail: detail,
 	}
 }
 

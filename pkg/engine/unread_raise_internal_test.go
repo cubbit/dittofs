@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,71 +16,127 @@ import (
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
-// TestUnreadRaiseTimes holds RFC 8 §11.1's 15 min rule over stamp, a pure
-// function of the ranges reported and the time: a range reported again
-// within 15 min of clearing keeps its first raise time, whatever length the
-// report gives it now; one reported again after more than 15 min is raised
-// anew; and a range cleared more than 15 min ago is forgotten.
+// unreadReport is a Stats journal map holding one journal_range_unreadable
+// condition for each journal of ids, each on its own device.
+func unreadReport(ids ...journal.JournalID) map[string]JournalStats {
+	m := map[string]JournalStats{}
+	for i, id := range ids {
+		m[fmt.Sprintf("dev%d", i)] = JournalStats{Conditions: []Condition{{
+			Name:    conditionJournalRangeUnreadable,
+			Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:])},
+		}}}
+	}
+	return m
+}
+
+// sinceOf is the Since of the one journal_range_unreadable condition of m.
+func sinceOf(m map[string]JournalStats) time.Time {
+	for _, j := range m {
+		for _, c := range j.Conditions {
+			if c.Name == conditionJournalRangeUnreadable {
+				return c.Since
+			}
+		}
+	}
+	return time.Time{}
+}
+
+// TestUnreadRaiseTimes holds RFC 8 §11.1's re-raise rule over stamp, a pure
+// function of the conditions reported and the clock: a journal's condition
+// reported again within the hour of clearing keeps its first raise time, so
+// a device failing 14 min and healing 16 min keeps paging; one reported again
+// after more than the hour is raised anew; the hour is counted on the
+// monotonic clock, so a wall clock stepped back does not stretch it; and a
+// journal cleared more than the hour ago is forgotten.
 func TestUnreadRaiseTimes(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	id := journal.JournalID{1}
-	at := func(off, n int64) []unreadRange {
-		return unreadRangeConditions([]journal.SegmentInfo{{ID: 5, UnreadRanges: []journal.SegmentRange{{Segment: 5, Off: off, Len: n}}}}, "dev", id)
-	}
 	for _, tc := range []struct {
 		name      string
-		again     time.Duration // after the clear
-		againLen  int64
+		again     time.Duration // after the clear, on the monotonic clock
+		wall      time.Duration // after the clear, on the wall clock
 		wantFirst bool
 	}{
-		{"within 15 min", 10 * time.Minute, 4096, true},
-		{"within 15 min, its length learnt", 10 * time.Minute, 4200, true},
-		{"at exactly 15 min", reraiseWindow, 4096, true},
-		{"past 15 min", reraiseWindow + time.Second, 4096, false},
+		{"the slow flap: 16 min healed", 16 * time.Minute, 16 * time.Minute, true},
+		{"at exactly the hour", unreadReraiseWindow, unreadReraiseWindow, true},
+		{"past the hour", unreadReraiseWindow + time.Second, unreadReraiseWindow + time.Second, false},
+		{"past the hour, the wall clock stepped back", unreadReraiseWindow + time.Second, -time.Hour, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r raiseTimes
-			first := at(48, 4096)
-			r.stamp(first, t0)
-			cleared := t0.Add(time.Minute)
-			r.stamp(nil, cleared)
-			now := cleared.Add(tc.again)
-			again := at(48, tc.againLen)
-			r.stamp(again, now)
+			r.stamp(unreadReport(id), t0, 0)
+			cleared := 14 * time.Minute // the device failed 14 min
+			r.stamp(unreadReport(), t0.Add(cleared), cleared)
+			now := t0.Add(cleared + tc.wall)
+			again := unreadReport(id)
+			r.stamp(again, now, cleared+tc.again)
 			want := now
 			if tc.wantFirst {
 				want = t0
 			}
-			if got := again[0].c.Since; !got.Equal(want) {
-				t.Errorf("Since of the range reported again %v after clearing = %v, want %v", tc.again, got, want)
+			if got := sinceOf(again); !got.Equal(want) {
+				t.Errorf("Since of the condition reported again %v after clearing = %v, want %v", tc.again, got, want)
 			}
 		})
 	}
 
-	t.Run("forgotten after 15 min", func(t *testing.T) {
+	t.Run("one journal's report keeps another's", func(t *testing.T) {
 		var r raiseTimes
-		r.stamp(at(48, 4096), t0)
-		r.stamp(nil, t0.Add(time.Minute))
-		r.stamp(nil, t0.Add(time.Minute+reraiseWindow+time.Second))
+		other := journal.JournalID{2}
+		r.stamp(unreadReport(id), t0, 0)
+		later := unreadReport(id, other)
+		r.stamp(later, t0.Add(time.Minute), time.Minute)
+		for _, j := range later {
+			c := j.Conditions[0]
+			want := t0
+			if c.Subject.ID == hex.EncodeToString(other[:]) {
+				want = t0.Add(time.Minute)
+			}
+			if !c.Since.Equal(want) {
+				t.Errorf("Since of journal %s = %v, want %v", c.Subject.ID, c.Since, want)
+			}
+		}
+	})
+
+	t.Run("the open's refusal and the serving report share one raise", func(t *testing.T) {
+		var r raiseTimes
+		refused := map[string]JournalStats{"dev": {Conditions: []Condition{
+			*unreadableCondition("dev", id, &journal.UnreadableRangesError{Ranges: []journal.SegmentRange{{Segment: 5, Off: 48}}}),
+		}}}
+		r.stamp(refused, t0, 0)
+		c, ok := unreadRangesCondition([]journal.SegmentInfo{{ID: 5, UnreadRanges: []journal.SegmentRange{{Off: 48}}}}, "dev", id)
+		if !ok {
+			t.Fatal("no serving condition from one unread range")
+		}
+		serving := map[string]JournalStats{"dev": {Conditions: []Condition{c}}}
+		r.stamp(serving, t0.Add(time.Minute), time.Minute)
+		if got := sinceOf(serving); !got.Equal(t0) {
+			t.Errorf("Since of the serving condition after the open's refusal = %v, want the refusal's raise %v", got, t0)
+		}
+	})
+
+	t.Run("forgotten after the hour", func(t *testing.T) {
+		var r raiseTimes
+		r.stamp(unreadReport(id), t0, 0)
+		r.stamp(unreadReport(), t0.Add(time.Minute), time.Minute)
+		r.stamp(unreadReport(), t0.Add(time.Minute+unreadReraiseWindow+time.Second), time.Minute+unreadReraiseWindow+time.Second)
 		if len(r.m) != 0 {
-			t.Errorf("raiseTimes holds %d ranges %v after the window past their clearing, want none", len(r.m), r.m)
+			t.Errorf("raiseTimes holds %d journals %v after the window past their clearing, want none", len(r.m), r.m)
 		}
 	})
 }
 
-// TestUnreadRangeConditionsAreCapped holds RFC 8 §11.1's bound: of 17 unread
-// ranges a journal reports, out of segment order, 16 conditions are raised,
-// for the ranges lowest by segment and offset in that order, and the last one
-// raised gives the one range it does not list. Each range's file stays with
-// its range through the sort and the cut.
-func TestUnreadRangeConditionsAreCapped(t *testing.T) {
+// TestUnreadRangeConditionIsCapped holds RFC 8 §11.1's bound: of 17 unread
+// ranges a journal reports, in segment and offset order, one condition is
+// raised, giving the count and listing the first 16 in that order, each with
+// its own range's file, and the one it does not list.
+func TestUnreadRangeConditionIsCapped(t *testing.T) {
 	var segs []journal.SegmentInfo
-	// Segments 9 down to 1, two ranges each but the last, reported highest
-	// first: 17 ranges.
-	for seg := journal.SegmentID(9); seg >= 1; seg-- {
+	// Segments 1 to 9, two ranges each but the last: 17 ranges.
+	for seg := journal.SegmentID(1); seg <= 9; seg++ {
 		info := journal.SegmentInfo{ID: seg}
-		for off := int64(1); off >= 0; off-- {
-			if seg == 9 && off == 0 {
+		for off := int64(0); off <= 1; off++ {
+			if seg == 9 && off == 1 {
 				continue
 			}
 			info.UnreadRanges = append(info.UnreadRanges, journal.SegmentRange{Segment: seg, Off: off * 4096, Len: 64})
@@ -87,25 +144,18 @@ func TestUnreadRangeConditionsAreCapped(t *testing.T) {
 		}
 		segs = append(segs, info)
 	}
-	got := unreadRangeConditions(segs, "dev", journal.JournalID{1})
-	if len(got) != 16 {
-		t.Fatalf("%d conditions from 17 unread ranges, want 16", len(got))
+	c, ok := unreadRangesCondition(segs, "dev", journal.JournalID{1})
+	if !ok {
+		t.Fatal("no condition from 17 unread ranges, want one")
 	}
-	for i, r := range got {
-		want := unreadKey{journal: journal.JournalID{1}, segment: journal.SegmentID(i/2 + 1), off: int64(i%2) * 4096}
-		if r.key != want {
-			t.Errorf("condition %d names %+v, want %+v: the lowest by segment and offset, in order", i, r.key, want)
-		}
-		file := "; file " + entity.FileID(rangeFile(want.segment, want.off/4096).Bytes()).String() + ";"
-		if !strings.Contains(r.c.Detail, file) {
-			t.Errorf("condition %d detail = %q, want it to name its own range's file with %q", i, r.c.Detail, file)
-		}
+	var listed []string
+	for i := range maxUnreadSample {
+		seg, off := journal.SegmentID(i/2+1), int64(i%2)
+		listed = append(listed, fmt.Sprintf("segment %d at %d for 64 bytes, file %v", seg, off*4096, entity.FileID(rangeFile(seg, off).Bytes())))
 	}
-	if last := got[15].c.Detail; !strings.Contains(last, "; reads of the files it holds fail until it reads or is acknowledged; 1 more unread range not listed") {
-		t.Errorf("the last condition's detail is %q, want it to give the 1 range not listed", last)
-	}
-	if first := got[0].c.Detail; strings.Contains(first, "not listed") {
-		t.Errorf("the first condition's detail is %q, want no count of ranges not listed", first)
+	want := "17 unread ranges: " + strings.Join(listed, "; ") + "; 1 more not listed; reads of the files they hold fail"
+	if !strings.HasPrefix(c.Detail, want) {
+		t.Errorf("the condition's detail = %q, want it to start %q", c.Detail, want)
 	}
 }
 
