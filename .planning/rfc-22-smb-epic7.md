@@ -105,7 +105,7 @@ cited by number and title and not copied.
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R1 | A `CREATE` is one `Open`: disposition, desired access, share access as the deny mode, directory, name and options in one atomic step. | invariant | RFC 22 §6.1 | T7.5 |
-| R2 | Each create option and context maps to one service concept, is accepted as a hint, is ignored or is refused, as Appendix D lists (pending #8787). | invariant | RFC 22 §6.1, Appendix D | T7.1, T7.5 |
+| R2 | Each create option and context maps to one service concept, is accepted as a hint, is ignored or is refused, as Appendix D lists. | invariant | RFC 22 §6.1, Appendix D | T7.1, T7.5 |
 | R3 | `FILE_OPEN_BY_FILE_ID` and `SVHDX_OPEN_DEVICE_CONTEXT` are answered `STATUS_NOT_SUPPORTED`. | invariant | RFC 22 §16.3, Appendix D | T7.5 |
 | R4 | `GENERIC_READ`, `GENERIC_WRITE`, `GENERIC_EXECUTE` and `GENERIC_ALL` in `DesiredAccess` are mapped by the `CREATE` handler before `Open`, never by the codec. No generic bit reaches the service. | MUST | RFC 22 §6.1 | T7.4 |
 | R5 | `MAXIMUM_ALLOWED` is passed as `vfs.MaximumAllowed` and resolved by the service, which refuses it when the granted set is empty or a right also named is outside it. | MUST | RFC 19 §3.4 | T7.4, T7.5 |
@@ -116,19 +116,19 @@ cited by number and title and not copied.
 | R10 | The read-only attribute refuses `FILE_WRITE_DATA`, `FILE_APPEND_DATA`, overwrite and supersede of a file with `STATUS_ACCESS_DENIED`, and delete on close of a file or directory with `STATUS_CANNOT_DELETE`; `MaximalAccess` omits both write rights. | invariant | RFC 22 §16.3 | T7.5 |
 | R11 | `DELETE` asked at open is granted when the file's rights grant it or the parent grants delete child, and `FILE_READ_ATTRIBUTES` when the file grants it or the directory grants listing, so the handler passes the directory and the name. | MUST | RFC 22 §6.1 | T7.3, T7.5 |
 | R12 | The reply carries the service's `MaximalAccess` for `MxAc`, and for `QFid` the file's 64-bit `Number` and the share's volume serial, derived from the `ShareID`. The adapter computes no access and no file number. | invariant | RFC 22 §6.1, §9.1, Appendix D, MS-SMB2 2.2.14.2.9 | T7.5 |
-| R13 | A path is split into stream and type at its colons: `name:stream` and `name:stream:$DATA` name a stream, `name::$DATA` and `name` the file; any other type is `STATUS_OBJECT_NAME_INVALID`; `$DATA` is matched without case. The split is at the wire's `:`, before private-use characters are mapped back; a component ending in `:`, and a stream or type on an inner component, are refused (pending #8787). | invariant | RFC 22 §12.1 | T7.3 |
+| R13 | A path is split into stream and type at its colons: `name:stream` and `name:stream:$DATA` name a stream, `name::$DATA` and `name` the file; any other type is `STATUS_OBJECT_NAME_INVALID`; `$DATA` is matched without case. The split is at the wire's `:`, before private-use characters are mapped back; a component ending in `:`, and a stream or type on an inner component, are refused. | invariant | RFC 22 §12.1 | T7.3 |
 | R14 | `FILE_DELETE_ON_CLOSE` on a stream `CREATE` that asks `DELETE` is `STATUS_NOT_SUPPORTED`, decided from the request before any open state changes. | invariant | RFC 22 §12.1 | T7.5 |
 | R15 | A missing last component is `STATUS_OBJECT_NAME_NOT_FOUND` and a missing earlier one `STATUS_OBJECT_PATH_NOT_FOUND`. | invariant | RFC 22 §16.5 | T7.3 |
-| R16 | An allocation size above the end of file succeeds, reserves nothing and changes neither the end of file nor the reported allocation; an `AlSi` never truncates (pending #8787). | invariant | RFC 22 §9.3 | T7.5 |
-| R33 | `ExtA` is `CreateArgs.Xattrs`: set on a file the `Open` creates, in its transaction, with no right asked on the new file. A refused name, value or count creates nothing, and an existing file keeps its attributes. `FILE_NO_EA_KNOWLEDGE` beside `ExtA` is `STATUS_ACCESS_DENIED` (pending #8787). | invariant | RFC 17 §3.1, RFC 22 Appendix D | T7.5 |
-| R34 | An unknown create context is ignored. `DHnQ` beside `DHnC` is ignored; `DH2Q` beside `DHnQ`, `DHnC` or `DH2C`, `DH2C` beside `DHnQ` or `DHnC`, and a listed context carried twice are `STATUS_INVALID_PARAMETER` (pending #8787). | invariant | RFC 22 Appendix D, §16 | T7.1, T7.5 |
+| R16 | An allocation size above the end of file succeeds, reserves nothing and changes neither the end of file nor the reported allocation; an `AlSi` never truncates. | invariant | RFC 22 §9.3 | T7.5 |
+| R33 | `ExtA` is `CreateArgs.Xattrs`: set on a file the `Open` creates, in its transaction, with no right asked on the new file. A refused name, value or count creates nothing, and an existing file keeps its attributes. `FILE_NO_EA_KNOWLEDGE` beside `ExtA` is `STATUS_ACCESS_DENIED`. | invariant | RFC 17 §3.1, RFC 22 Appendix D | T7.5 |
+| R34 | An unknown create context is ignored. `DHnQ` beside `DHnC` is ignored; `DH2Q` beside `DHnQ`, `DHnC` or `DH2C`, `DH2C` beside `DHnQ` or `DHnC`, and a listed context carried twice are `STATUS_INVALID_PARAMETER`. | invariant | RFC 22 Appendix D, §16 | T7.1, T7.5 |
 
 ### 3.2 `FileId` and the open table
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R17 | The persistent half is derived from the open's `OpenID`, unique across the installation, and names the open's shard. Every `CREATE` states `SMBCaps`, so every SMB open has one. | MUST | RFC 22 §6.1, §17, RFC 17 §3.4 | T7.2 |
-| R18 | The volatile half names an entry of the gateway node's table, is never all ones, is never reissued in its session and is invalid on any other node. Outside a reconnect (E10), a persistent half other than that entry's, or a volatile half naming no entry, is `STATUS_FILE_CLOSED` (pending #8787). | invariant | RFC 22 §6.1 | T7.2 |
+| R18 | The volatile half names an entry of the gateway node's table, is never all ones, is never reissued in its session and is invalid on any other node. Outside a reconnect (E10), a persistent half other than that entry's, or a volatile half naming no entry, is `STATUS_FILE_CLOSED`. | invariant | RFC 22 §6.1 | T7.2 |
 | R19 | An ID encoding held in a table is reversible from that table, or refused. | MUST | RFC 20 §2.2 | T7.2 |
 | R20 | A volatile half is never reissued while a held request names it. | invariant | RFC 20 §2.2 | T7.2 |
 | R21 | A request acts only on an open of its own tree; another tree's `FileId` is `STATUS_FILE_CLOSED`. The source of a copy or clone is the one exception. | invariant | SMB plan T7.2 | T7.2, T7.2b |
@@ -158,7 +158,7 @@ cited by number and title and not copied.
   `decision:` at the table. Prior art: MS-SMB2's `Session.OpenTable`.
 - **D2, a volatile half is not reused in a session.** It comes from a counter of the session, never
   0 and never all ones, so a stale `FileId` names nothing. Marker: `decision:` at `Add`. Prior
-  art: RFC 22 §6.1 (pending #8787).
+  art: RFC 22 §6.1.
 - **D3, only a disconnected tree's refused `Add` closes the open.** RFC 20 §4.3 allows one call
   that changes state, and the `Open` is it. A `CREATE` whose tree was disconnected while the `Open`
   ran calls `Close` on the open it made, under a context that the connection's close does not cancel
@@ -283,7 +283,7 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
   - The service receives the directory and the last name, never a path.
   - A missing earlier component and a missing last one are told apart.
   - `name:`, `name:stream:` and a colon before a `\` are refused `STATUS_OBJECT_NAME_INVALID`
-    (pending #8787).
+   .
 - **Tests:**
   - A table of §12.1's forms: catches a type accepted or a case-sensitive `$DATA`.
   - A missing middle component and a missing last one: catches the two statuses swapped.
@@ -331,7 +331,7 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
   - The volume serial of a share, one pure function of the `ShareID` in
     `internal/adapter/translate`, which E8 reuses for its file-system classes.
   - `CreateArgs.Xattrs` in `pkg/vfs`, the `xattrs` of `Namespace.Create` applied in its
-    transaction, and `ExtA` passed as them (pending #8787).
+    transaction, and `ExtA` passed as them.
   - The refusals of R34's context pairs and repeats.
   - `TWrp` decoded into `OpenRequest.Snapshot`, so such an open fails closed while T13.4 is
     parked.
@@ -358,7 +358,7 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
   - A create with `ExtA` holding one refused name: catches a file left behind without its
     attributes.
   - A create whose `ExtA` values together pass the share's value bound, and one with
-    `FILE_NO_EA_KNOWLEDGE` beside `ExtA` (pending #8787): catches a long list reaching the store
+    `FILE_NO_EA_KNOWLEDGE` beside `ExtA`: catches a long list reaching the store
     and an option ignored.
   - A create with a valid `ExtA` and an open of an existing file carrying one, each read back with
     the service: catches attributes dropped, and attributes written over an existing file.
@@ -495,10 +495,10 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-- **O1 to O4, settled by [#8787](https://github.com/cubbit/dittofs/pull/8787), still open.** The
-  way `ExtA` reaches the service, the answer for conflicting or repeated create contexts, the
-  stream split, and the reuse of a volatile half (the SMB plan's gaps 28, 30 and 35). This
-  document follows the text of that pull request.
+- **O1 to O4, settled.** The way `ExtA` reaches the service, the answer for conflicting or
+  repeated create contexts, the stream split, and the reuse of a volatile half (the SMB plan's gaps
+  28, 30 and 35) are now the RFCs' text
+  ([#8787](https://github.com/cubbit/dittofs/pull/8787)).
   [#8794](https://github.com/cubbit/dittofs/pull/8794), also open, changes how the names in `ExtA`
   are matched; R33 is read again when it merges.
 - **O5, a `CREATE` of a null or guest session.** RFC 22 §4.4 lets one open with no client, and open
