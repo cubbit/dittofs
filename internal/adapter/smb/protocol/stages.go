@@ -195,30 +195,60 @@ const replyLen = wire.HeaderLen + wire.ErrorLen + 7
 func (headerStage) ReplyLen(core.Header) int { return replyLen }
 
 // router is SMB's core.Router for one connection: SMB has one table for every
-// dialect (RFC 20 §4.8).
+// dialect (RFC 20 §4.8), and the connection's Conn, which every State it
+// builds shares.
 type router struct {
 	table *core.OpTable
 	conn  *core.Conn
+	smb   *Conn
 }
 
-// Route returns the table and a Request of the request's own.
+// routed is a request and its State, allocated together, so routing a request
+// allocates once. A related member after it shares the State, which keeps the
+// allocation alive as long as either request is.
+type routed struct {
+	req   core.Request
+	state State
+}
+
+// Route returns the table and a Request of the request's own, whose State is
+// prev's for a related member and a new one on the router's Conn for every
+// other request, a related member with no prev included (RFC 20 §4.7).
 //
-// decision: every request is routed at version 0 and level NeedsNothing, with
-// no state. A request's dialect is the one NEGOTIATE fixes for its
-// connection, and its level is what its session and tree reach; no stage
-// negotiates or keeps a session or a tree yet, so none has either, and a row
-// that needs more than nothing meets its check only once the pipeline's row
-// checks land. Withdrawn once NEGOTIATE fixes a dialect and a request's
-// session and tree are resolved here. A CANCEL is refused here, ErrCancel,
-// which the table maps to a row with no reply, so every CANCEL counts in
-// adapter_refusals_total{protocol="smb",stage="route"} until CANCEL gets its
-// own row. A CANCEL inside a compound ends the chain there, as any refusal
-// with no reply does: the members before it are answered, and the members
-// after it neither run nor are answered, a case MS-SMB2 leaves undefined.
-func (r *router) Route(h core.Header, _ *core.Request) (*core.OpTable, *core.Request, error) {
+// decision: every request is routed at version 0 and level NeedsNothing, and
+// a new State holds no session, tree or open. A request's dialect is the one
+// NEGOTIATE fixes for its connection, and its level is what its session and
+// tree reach; no stage negotiates or keeps a session or a tree yet, so none
+// has either, and a row that needs more than nothing meets its check only
+// once the pipeline's row checks land. Withdrawn once NEGOTIATE fixes a
+// dialect and a request's session and tree are resolved here. A CANCEL is
+// refused here, ErrCancel, which the table maps to a row with no reply, so
+// every CANCEL counts in adapter_refusals_total{protocol="smb",stage="route"}
+// until CANCEL gets its own row. A CANCEL inside a compound ends the chain
+// there, as any refusal with no reply does: the members before it are
+// answered, and the members after it neither run nor are answered, a case
+// MS-SMB2 leaves undefined.
+func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	// A CANCEL is answered nothing (MS-SMB2 3.3.5.16).
 	if h.Op() == wire.CommandCancel {
 		return r.table, nil, ErrCancel
 	}
-	return r.table, &core.Request{Version: 0, Level: core.NeedsNothing, Conn: r.conn}, nil
+	q := &routed{req: core.Request{Version: 0, Level: core.NeedsNothing, Conn: r.conn}}
+	if s := stateOf(prev); s != nil {
+		q.req.State = s
+	} else {
+		q.state.Conn = r.smb
+		q.req.State = &q.state
+	}
+	return r.table, &q.req, nil
+}
+
+// stateOf is prev's State; nil with no prev, or with one no router of SMB
+// built.
+func stateOf(prev *core.Request) *State {
+	if prev == nil {
+		return nil
+	}
+	s, _ := prev.State.(*State)
+	return s
 }
