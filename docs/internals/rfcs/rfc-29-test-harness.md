@@ -1054,7 +1054,8 @@ reported, with its new failures annotated on the PR, but never fails the gate, a
 wait for it (§4.8). That's the place for a check that should be seen before it can be trusted to
 block, such as the Windows unit run and `bench-smoke` on PRs (§9, §4.10). `blocking` may differ
 per tier: both block after a merge and nightly, since a non-blocking cell's failure there posts
-nowhere.
+nowhere. A cell non-blocking on PRs blocks there too after a week with no failure on develop, as
+e2e does (§8).
 
 **Budgets.** These are proposals, against today's 25–40 min. Every result records its duration,
 and `dt history` gives p50 and p90 per suite, so moving a suite between tiers is a one-word change

@@ -82,6 +82,45 @@ func TestPRTier(t *testing.T) {
 	}
 }
 
+// A cell the pr tier runs non-blocking blocks after a merge and nightly, where
+// a non-blocking cell's failure posts nowhere. The exceptions are non-blocking
+// in every tier until the failure their decision: comment names is fixed; one
+// that blocks again after a merge leaves the list.
+func TestNonBlockingOnPullRequestsOnly(t *testing.T) {
+	everywhere := []string{"engine-bench/smoke"}
+
+	r := repo(t)
+	pr, err := Plan("../../..", r, "pr", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonBlocking []string
+	for _, c := range pr {
+		if !c.Blocking {
+			nonBlocking = append(nonBlocking, c.Name)
+		}
+	}
+	for _, name := range everywhere {
+		if !slices.Contains(nonBlocking, name) {
+			t.Errorf("%s is no non-blocking cell of the pr tier: take it off the exceptions", name)
+		}
+	}
+	for _, tier := range []string{"merge", "nightly"} {
+		cells, err := Plan("../../..", r, tier, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cells {
+			switch {
+			case slices.Contains(everywhere, c.Name) && c.Blocking:
+				t.Errorf("%s: %s blocks, so it is no exception any more: take it off the list", tier, c.Name)
+			case !slices.Contains(everywhere, c.Name) && slices.Contains(nonBlocking, c.Name) && !c.Blocking:
+				t.Errorf("%s: %s blocking %t, want true: it is non-blocking on pull requests only", tier, c.Name, c.Blocking)
+			}
+		}
+	}
+}
+
 // The engine benchmarks' pull request cell runs them at the small scale, in its
 // own directory: at the full scale the journal's first spare stock, which each
 // composition fills before it starts, is about 24.5 GiB, more than a hosted
