@@ -517,14 +517,18 @@ func TestAReadInsideCarvedChunksReturnsTheirBytes(t *testing.T) {
 		dst := fill(w.n, 0xFF)
 		n, err := r.e.Read(t.Context(), r.share.ID, f, int64(w.off), dst)
 		if n != w.n || err != nil || !bytes.Equal(dst, want[w.off:w.off+w.n]) {
-			t.Errorf("Read [%d, %d) = %d, %v; want its %d bytes", w.off, w.off+w.n, n, err, w.n)
+			t.Errorf("Read [%d, %d) = %d, %v, bytes equal %t; want its %d bytes, nil", w.off, w.off+w.n, n, err, bytes.Equal(dst, want[w.off:w.off+w.n]), w.n)
 		}
 	}
 	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block1)}, memory.Flip(at1[0].Position+at1[0].Length/2))
-	dst := fill(20000, 0xFF)
-	n, err := r.e.Read(t.Context(), r.share.ID, f, 5000, dst)
-	if n != 16*kib-5000 || !errors.Is(err, vfserr.ErrCorrupt) || !bytes.Equal(dst[:n], want[5000:16*kib]) {
-		t.Errorf("Read [5000, 25000) with the second chunk corrupt = %d, %v; want %d and ErrCorrupt", n, err, 16*kib-5000)
+	const off, length = 5000, 20000
+	dst := fill(length, 0xFF)
+	n, err := r.e.Read(t.Context(), r.share.ID, f, off, dst)
+	if n != 16*kib-off || !errors.Is(err, vfserr.ErrCorrupt) {
+		t.Fatalf("Read [%d, %d) with the second chunk corrupt = %d, %v; want %d and ErrCorrupt", off, off+length, n, err, 16*kib-off)
+	}
+	if !bytes.Equal(dst[:n], want[off:16*kib]) {
+		t.Errorf("Read [%d, %d) with the second chunk corrupt: the %d bytes answered differ from the first chunk's tail", off, off+length, n)
 	}
 }
 
