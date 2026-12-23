@@ -29,7 +29,8 @@ From 23 December 2026, replacing the plan of 10 December to delete `test/e2e` on
 check everything it checks:
 
 - The scenarios and the Go tests are one suite, `e2e`, in one registry entry. `dt run e2e` and
-  its Go options run the Go tests, `dt run e2e/system` the scenarios, and every tier runs both.
+  its Go options run the Go tests, `dt run e2e/system` the scenarios. A merge or nightly run has
+  both; a pull request runs the Go tests alone, since the scenarios start at `merge`.
 - Bash is the default (#8151): a check that a scenario can make is a scenario. A Go test is for
   what bash cannot give: concurrency, or timing the shell's own overhead hides; an operation no
   command-line tool exposes; scale; or a real client's API and state. Today that is mostly a

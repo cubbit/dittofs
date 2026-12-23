@@ -1642,8 +1642,9 @@ suites:
           - test/e2e/nfs_tls_test.go
           - test/e2e/framework/capture.go
       # The system scenarios (test/scenarios): a real server in a rootless container, userspace
-      # clients, faults injected. They and the kernel-client tests above are one end-to-end suite,
-      # so `dt run e2e` runs both, and a Go test stays only for what no scenario can check
+      # clients, faults injected. They and the kernel-client tests above are one end-to-end suite:
+      # `dt run e2e` runs the Go tests, `dt run e2e/system` the scenarios, and a merge or nightly
+      # run both. A Go test stays only for what no scenario can check
       # (docs/internals/testing-end-to-end.md). setup.sh takes a scenario by its file name, in its
       # own directory. A run through dt is reported by dt, and never posts to the scenarios' Slack
       # channel.

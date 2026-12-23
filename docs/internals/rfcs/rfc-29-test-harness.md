@@ -704,17 +704,21 @@ suites:
         fixture: { profile: memory, smb: { mount: true } }   # New-SmbMapping -TcpPort, no port 445
         tier: nightly
 
-  # The system scenarios: a real server in a container, real clients, faults injected.
-  system:
-    cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }   # setup.sh takes a scenario's file name
-    tests: test/scenarios/[0-9][0-9]-*.sh
-    select: { merge: "[0-8]?-*.sh" }    # nightly runs all; the 0x smoke group joins pr once timed
-    env: { SLACK_DIR: /nonexistent }    # dt reports the run; setup.sh posts to Slack on its own runs only (§4.6)
-    known: test/scenarios/known.yaml
-    needs: [linux, podman, host:dedicated]  # on the dedicated host alone (§4.5)
-    needs_by_test:                      # the long runs need its disk, in a cell of their own
-      "9?-*.sh": ["disk:110"]
-    timeout: { test: size, cell: 90m }  # test: from the size in the file name; cell: below
+  # The end-to-end suite; its Go tests' fields are not shown. Its system option is the scenarios: a
+  # real server in a container, real clients, faults injected.
+  e2e:
+    options:
+      system:
+        format: exit
+        cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }   # setup.sh takes a scenario's file name
+        tests: test/scenarios/[0-9][0-9]-*.sh
+        select: { merge: "[0-8]?-*.sh" }    # nightly runs all; the 0x smoke group joins pr once timed
+        env: { SLACK_DIR: /nonexistent }    # dt reports the run; setup.sh posts to Slack on its own runs only (§4.6)
+        known: test/scenarios/known.yaml
+        needs: [linux, podman, host:dedicated]  # on the dedicated host alone (§4.5)
+        needs_by_test:                      # the long runs need its disk, in a cell of their own
+          "9?-*.sh": ["disk:110"]
+        timeout: { test: size, cell: 90m }  # test: from the size in the file name; cell: below
   fio-verify:
     # The job files are templates, as dfsbench's are: fio doesn't expand their ${VAR:-default}s, so
     # perl fills them from the environment into a copy below {out}, which fio runs.
@@ -1143,7 +1147,7 @@ its Markdown list (§4.7), the Go test that compares the two names the rows to r
 **Cells.** `dt plan` names each cell by its suite, then its option, then its matrix values in the
 order the axes are written, then, for tests a `needs_by_test` entry splits off, the place they
 go to, and last `shard-I` when the suite has shards: `pjdfstest/badger-s3/4.1`,
-`smbtorture/kerberos`, `smbtorture/badger-s3/shard-2`, `system/dedicated`. `dt run pynfs/badger` runs every cell
+`smbtorture/kerberos`, `smbtorture/badger-s3/shard-2`, `e2e/system/dedicated`. `dt run pynfs/badger` runs every cell
 whose name begins with those segments. Shards split the tests of a cell on a shared place, dealt
 in turn so long and short tests spread evenly; a dedicated host runs its tests as one cell.
 `dt plan --shard I/N` deals the tier's cells the same way, for splitting a run across machines.
@@ -1155,7 +1159,7 @@ to Ubuntu. `dt plan --json` prints the tier, its cells, and `docs_only`, true wh
 
 ```json
 { "tier": "nightly", "docs_only": false, "cells": [
-  { "name": "system/dedicated", "suite": "system", "place": "dedicated",
+  { "name": "e2e/system/dedicated", "suite": "e2e", "option": "system", "place": "dedicated",
     "needs": ["linux", "podman", "host:dedicated", "disk:110"], "blocking": true,
     "tests": ["test/scenarios/90-smb-hour-holds-xxl.sh", "test/scenarios/91-smb-125gb-file-sync-xxl.sh",
               "test/scenarios/92-smb-fslogix-container-xl.sh"],
@@ -1184,7 +1188,7 @@ are, and the summary and the results keep the cells' order.
 **The tier of a run.** `dt run` runs each suite or option it names at `--tier T`, `pr` by default,
 or at the suite's own tier when that is wider; `manual` counts as the widest, so
 `dt run pynfs --knfsd` runs at `manual`. The tier sets its `args`, its per-tier `env` and its
-`select`: `dt run unit` runs the short tests, as on a pull request, and `dt run system` the 0x-8x
+`select`: `dt run unit` runs the short tests, as on a pull request, and `dt run e2e/system` the 0x-8x
 scenarios, as after a merge. A name that gives matrix values runs those values whatever `select`
 keeps, so `dt run pynfs/badger` runs both of `badger`'s cells. In CI every `dt run` passes the tier
 of the workflow run it belongs to, the fixed-name jobs (§4.8) included, so a push to develop runs

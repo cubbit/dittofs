@@ -158,8 +158,9 @@ jobs:
           # the cell whose mounts nothing serves yet: e2e/cross-protocol. e2e
           # itself mounts over NFSv3, v4.1 and v4.2, e2e/stress and
           # e2e/kerberos over NFSv3 and v4.1, all served, and e2e/second-user
-          # mounts nothing. e2e/system needs the dedicated host, whose own
-          # runs set its status. pjdfstest's badger cells run at NFSv3, v4.0 and
+          # mounts nothing. A cell of the dedicated host, as e2e/system's are,
+          # is skipped by its place: it would wait on a runner named for it,
+          # and the host's own runs set its status. pjdfstest's badger cells run at NFSv3, v4.0 and
           # v4.1; its badger-s3 cells keep their
           # blocks in a remote store, which dt refuses, so the skip names them
           # until a remote store ships. cthon04 and nfstest run on badger, and
@@ -182,7 +183,8 @@ jobs:
               | select((IN(.suite; "wpts", "smbtorture",
                   "clients", "fio-verify")
                   or (.name | test("^(cthon04|nfstest)/badger-s3/"))
-                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/system",
+                  or .place == "dedicated"
+                  or IN(.name; "unit/windows", "e2e/cross-protocol",
                     "fs-fuzz",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)

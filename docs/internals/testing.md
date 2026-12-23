@@ -133,7 +133,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `clients` | file, rename and S3 checks over an SMB mount from real clients | merge | Linux; `clients/macos` on a Mac, `clients/windows` on Windows |
 | `fio-verify` | fio jobs with data verification over an NFS or SMB mount | nightly | Linux, or dtc |
 | `bench-smoke` | a short run of the benchmark tool, non-blocking | pr | any machine with `fio` |
-| `system` | whole-system scenarios: DittoFS in a container, real clients, injected faults | merge | the dedicated host |
+| `e2e/system` | whole-system scenarios: DittoFS in a container, real clients, injected faults | merge | the dedicated host |
 | `perf-night` | the nightly performance run | nightly | the dedicated host |
 | `nfs-night` | the NFS end-to-end benchmark against the kernel's NFS server: small operations, throughput, latency under load and an untar, non-blocking | nightly | the dedicated host |
 
@@ -945,9 +945,10 @@ The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross
 `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails a test instead of skipping it.
 The Go cells have no known file: a failing Go e2e test is fixed, not listed.
 
-The system scenarios are the suite's `e2e/system` cells, so `dt run e2e` runs both kinds. A Go
-test stays only for what no scenario can check: [`testing-end-to-end.md`](testing-end-to-end.md)
-has the rows each covers, why each Go test stays, and when one goes.
+The system scenarios are the suite's `e2e/system` cells, which `dt run e2e/system` runs; a merge or
+nightly run has both kinds. A Go test stays only for what no scenario can check:
+[`testing-end-to-end.md`](testing-end-to-end.md) has the rows each covers, why each Go test stays,
+and when one goes.
 
 **Operator.** `dt run operator` runs the Kubernetes operator's `make test`, `make lint`,
 `make manifests-verify` and a `kubectl kustomize` render, in `k8s/dittofs-operator/`. `make test`
