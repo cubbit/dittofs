@@ -2,7 +2,6 @@ package content
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"fmt"
 	"log/slog"
@@ -133,7 +132,6 @@ func (r *offloadRig) codecOf(t *testing.T, c *offloadConf, sc StoreConfig) *code
 			}
 			return remote.Name(carve.BlockName(c.ns, nonce, chainID, h))
 		},
-		Census:   func(context.Context, remote.Name) ([]transform.Encoded, error) { return nil, remote.ErrNotFound },
 		MaxChunk: s.Max(),
 		Version:  blockFormat,
 	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: codecHolder(t, metrics.New("test", "test"), fmt.Sprint(c.store)), CPU: freeCPU{}})
