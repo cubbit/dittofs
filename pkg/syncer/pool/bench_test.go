@@ -325,11 +325,13 @@ const fillBackstop = 10 * time.Second
 //
 // decision: each B dispatch's wait is read against the transfer whose end
 // freed its worker: the pool's record of how long the B call queued, over
-// how long that transfer held the worker. The give-back and B's dispatch come
-// in one lock section, so, up to the time between two clock reads there, the
-// ratio is above 1 exactly when that transfer was dispatched after B queued:
-// the bound at 1 reads an order, not a speed, and B3's blocks all take one
-// transfer's time, so 1 is one round (RFC 3 §2.9).
+// how long that transfer held the worker. The hook pairs a B dispatch with
+// the give-back just before it, and in the timed region a freed worker never
+// sits idle, A always having calls queued, so the pair comes in one lock
+// section; so, up to the time between two clock reads there, the ratio is
+// above 1 exactly when that transfer was dispatched after B queued: the bound
+// at 1 reads an order, not a speed, and B3's blocks all take one transfer's
+// time, so 1 is one round (RFC 3 §2.9).
 // In B3's shape, once a-over-cap is 0, B takes the next freed worker unless
 // it is parked in debt, so the check fails only when more than a pool of
 // dispatches pass B: it backs up a-over-cap rather than standing apart. How
@@ -337,14 +339,12 @@ const fillBackstop = 10 * time.Second
 // debt may wait longer than a round; the p99 leaves such waits their 1%, and
 // wait-over-1 is their share. B's first calls, queued behind A's fill, read
 // just under 1 and usually set the reported p99.
-// The hook pairs a B dispatch with a give-back only when it is the next event
-// after it. A freed worker never sits idle in B3, A always having calls
-// queued, so the pair is one lock section. An error retry holds its worker
-// through its backoff, so a B dispatch that a retried transfer frees reads
-// against a longer hold, and lower. A cancelled dispatch or a store marked
-// unhealthy gives its worker back after almost no time, and a throttled
-// requeue resets the call's queue time; none comes in the timed region, where
-// no context is cancelled and the store never throttles.
+// An error retry holds its worker through its backoff, so a B dispatch that
+// a retried transfer frees reads against a longer hold, and lower. A
+// cancelled dispatch or a store marked unhealthy gives its worker back after
+// almost no time, and a throttled requeue resets the call's queue time; none
+// comes in the timed region, where no context is cancelled and the store
+// never throttles.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
 	// Printed by the parent, once, so each line sits above every count of
