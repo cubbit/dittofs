@@ -50,7 +50,6 @@ func TestPRTier(t *testing.T) {
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
-		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol", "e2e/tls",
 		"pjdfstest/badger/3", "pjdfstest/badger/4", "pjdfstest/badger/4.1",
 		"pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
 		"pynfs/badger/0", "pynfs/badger/1", "pynfs/badger-s3/0", "pynfs/badger-s3/1",
@@ -58,7 +57,9 @@ func TestPRTier(t *testing.T) {
 		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
 		"cthon04/badger/default", "cthon04/badger/v3", "cthon04/badger/v4.0", "cthon04/badger/v4.1", "cthon04/badger/v4.1-noac", "cthon04/badger/v4.1-smallio",
 		"cthon04/badger-s3/default", "cthon04/badger-s3/v3", "cthon04/badger-s3/v4.0", "cthon04/badger-s3/v4.1", "cthon04/badger-s3/v4.1-noac", "cthon04/badger-s3/v4.1-smallio",
-		"vfs-bench/smoke", "nfs-hotpath-bench/smoke", "bench-smoke",
+		"vfs-bench/smoke", "nfs-hotpath-bench/smoke",
+		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol", "e2e/tls",
+		"bench-smoke",
 	}
 	if got := names(cells); !slices.Equal(got, want) {
 		t.Fatalf("pr cells:\n got %v\nwant %v", got, want)
@@ -186,7 +187,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night/calibration", "vfs-bench/nightly", "carver-bench", "system"}}
+	want := map[string][]string{"merge": {"e2e/system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night/calibration", "vfs-bench/nightly", "carver-bench", "e2e/system"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {
@@ -201,7 +202,7 @@ func TestDedicatedHost(t *testing.T) {
 				if c.Name == "carver-bench" && !c.Blocking {
 					t.Errorf("%s: carver-bench does not block, so its failures never post", tier)
 				}
-			} else if c.Suite == "system" {
+			} else if c.Suite == "e2e" && c.Option == "system" {
 				t.Errorf("%s: %s runs on %s", tier, c.Name, c.Place)
 			}
 		}

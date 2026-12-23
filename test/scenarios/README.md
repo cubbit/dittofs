@@ -7,7 +7,7 @@ test/scenarios/setup.sh a.sh b.sh                       # runs several scenarios
 test/scenarios/setup.sh all                             # runs every scenario, 9x too (see Names)
 cd test/scenarios && ./setup.sh [0-8]?-*.sh             # runs every scenario but the long ones
 cd test/scenarios && ./setup.sh *-xs.sh                 # runs every xs scenario
-test/harness/bin/dt run system                          # the 0x to 8x NFS scenarios, graded, as after a merge
+test/harness/bin/dt run e2e/system                      # the 0x to 8x NFS scenarios, graded, as after a merge
 ```
 
 Through `dt`, a scenario that fails is graded against [`known.yaml`](known.yaml), which lists each

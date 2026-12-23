@@ -102,7 +102,7 @@ its call sites in the operations RFC 21 §9.3 lists; the hold a held call carrie
   (`README.md`'s NFSv4.2 row, `docs/guide/nfs.md`'s NFSv4.2 rows) are E15's, at the cutover, in
   the plan's deferral ledger, row "The user guide's NFS pages (E15)".
 - An SMB set whose name folds onto two stored xattrs that NFS made differing only in case (D7):
-  the RFC 22 implementation plan's open point 20, the case-insensitive `XattrMode`, its epic 8.
+  settled by RFC 7 §2.7's `ChangeXattrs`, built by the RFC 22 implementation plan's epic 8.
 - The conformance cell that runs this epic's xattr rows: pynfs runs minor versions 0 and 1 only,
   so its `XATT*` tests never reach T12.6. The minor-2 cell is #5733's (E15), its burn-down E16's.
 
@@ -978,7 +978,7 @@ and PR 4 beside PR 3.
    were a `SetXattr` refusing (`ErrExist`) a name that folds onto another stored one, which
    interprets the name and fails a Linux `setfattr` a local filesystem accepts, or the service
    folding for every caller, as v1's resolver did, which rewrites what an NFS client stored. What
-   an SMB set folding onto two records does is for the RFC 22 plan's open point 20, its epic 8.
+   an SMB set folding onto two records does is RFC 7 §2.7's: the first in byte order takes the value.
    That plan should also note that RFC 13's 64 KiB value bound is one byte past what SMB's 16-bit
    EA length carries (D9).
 5. **What this epic takes from other epics, settled with their documents.** E8: T8.4's

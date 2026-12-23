@@ -138,3 +138,86 @@ func TestPieceReadRefusesDamagedChecksumTable(t *testing.T) {
 		t.Fatal("the record with a damaged checksum table is still held")
 	}
 }
+
+// A read of whole pieces of one write is read straight into p, and
+// serves the bytes written wherever in the record it starts and ends. The last
+// two cases take the copying path, which must serve the same.
+func TestLargeReadServesTheBytesWritten(t *testing.T) {
+	const piece = format.PieceSize
+	const size = 4*piece + 100 // the last piece is short
+	for _, tc := range []struct {
+		name   string
+		off, n int64
+	}{
+		{"the whole record", 0, size},
+		{"the first pieces", 0, 2 * piece},
+		{"pieces inside", piece, 2 * piece},
+		{"up to the short last piece", 2 * piece, size - 2*piece},
+		{"starting inside a piece", 100, 2*piece - 100},
+		{"ending inside a piece", 0, 2*piece + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
+			s, f, data := mustShare(t, c, 1), testFile(1), pattern(size, 13)
+			v, err := c.WriteAt(context.Background(), s, f, 0, data, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := sentinels(int(tc.n) + 1) // one byte past the read, which must stay
+			n, missing, held, _, err := c.ReadAt(context.Background(), s, f, tc.off, p[:tc.n])
+			if err != nil {
+				t.Fatalf("ReadAt: %v", err)
+			}
+			if int64(n) != tc.n || len(missing) != 0 {
+				t.Fatalf("ReadAt = %d, missing %v; want %d, none", n, missing, tc.n)
+			}
+			if !bytes.Equal(p[:tc.n], data[tc.off:tc.off+tc.n]) {
+				t.Fatal("the bytes served are not the bytes written there")
+			}
+			if p[tc.n] != sentinel {
+				t.Fatal("the read wrote past the buffer it was given")
+			}
+			if want := (core.Held{Extent: core.Extent{Off: tc.off, Len: tc.n}, Version: v}); len(held) != 1 || held[0] != want {
+				t.Fatalf("held = %v, want only %v", held, want)
+			}
+		})
+	}
+}
+
+// A large read of a damaged record serves none of it: the whole extent is
+// missing and p holds zeros, neither the damaged bytes nor the good ones read
+// with them. The damage is in the first piece, whose checksum also covers the
+// modification time, in one in the middle, in the last, and in that time.
+func TestLargeReadOfADamagedRecordLeavesNoBytes(t *testing.T) {
+	const size = 1 << 20
+	for _, tc := range []struct {
+		name string
+		at   int64 // from the payload's first byte
+	}{
+		{"modification time", -1},
+		{"first piece", 5},
+		{"middle piece", 8*format.PieceSize + 5},
+		{"last piece", size - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, seam := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
+			s, f := mustShare(t, c, 1), testFile(1)
+			if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(size, 9), 1); err != nil {
+				t.Fatal(err)
+			}
+			r := recordOf(t, c, f, 0).Record
+			flip(t, seam, r.Segment, payloadStart(r)+tc.at)
+			p := sentinels(size)
+			n, missing, held, _, err := c.ReadAt(context.Background(), s, f, 0, p)
+			if err != nil {
+				t.Fatalf("ReadAt: %v", err)
+			}
+			if want := (core.Extent{Off: 0, Len: size}); n != 0 || len(held) != 0 || len(missing) != 1 || missing[0] != want {
+				t.Fatalf("ReadAt = %d, missing %v, held %v; want nothing served and %v missing", n, missing, held, want)
+			}
+			if !bytes.Equal(p, make([]byte, size)) {
+				t.Fatal("bytes of a record that did not verify are left in p, want zeros")
+			}
+		})
+	}
+}

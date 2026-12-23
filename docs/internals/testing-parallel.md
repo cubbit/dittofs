@@ -28,7 +28,7 @@ Its cells hold nothing else of the host's. Each of these makes a suite unsafe be
 - free disk it fills without a `disk:N` need;
 - a measurement: timings and throughput, as `bench-smoke` and `perf-night` take, are skewed by
   whatever runs beside them;
-- state a run of it changes for the next one, as `setup.sh`'s cache lock in `system`, or the
+- state a run of it changes for the next one, as `setup.sh`'s cache lock in `e2e/system`, or the
   drive letter the Windows SMB client maps.
 
 ## How to check a suite

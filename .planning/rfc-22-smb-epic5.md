@@ -8,7 +8,7 @@
 
 One man-day above the SMB plan's 15: the plan's T5.4 already names the release of the client records a stopped node left (R54), but its estimate was not raised for it.
 
-**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3). **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
+**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3); for T5.5's tests of a related `TREE_CONNECT`, epic 6's T6.1. **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
 
 ## 1. Goal
 
@@ -272,15 +272,15 @@ Rules: 7, 8, 10.
 
 **Subtask T5.5 estimate: 1.5 man-days.**
 
-- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket.
+- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket; epic 6's T6.1 for the tests of a related `TREE_CONNECT`, which run there if it lands later.
 
 **Covers:** R11, R12, R13, R16, R26, R28, R31, R37, R40 to R42, R46, R47, R53, R59.
 
-**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted.
+**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted. On success, the request's own `State.Session` is pointed at the new session, so the `Call` of a related member after it carries the new groups and evidence.
 
 **Acceptance criteria:** success keeps keys, trees and opens and replaces the groups and the evidence; re-authenticating as another user, or changing between user, guest and null, is `STATUS_ACCESS_DENIED` and sends no `Connect`; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
 
-**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a null and a guest session each re-authenticated as a user (a `Connect` sent for a change that must be refused, or the guest's record left behind); a user session re-authenticated as another user, as guest and as null (a session that changes principal, or one refused but left alive with its record listed); a re-authentication abandoned past 60 s in a `testing/synctest` bubble, the session still serving, then its later leg tearing it down (an abandoned attempt ending a working session, or a late leg accepted).
+**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a null and a guest session each re-authenticated as a user (a `Connect` sent for a change that must be refused, or the guest's record left behind); a user session re-authenticated as another user, as guest and as null (a session that changes principal, or one refused but left alive with its record listed); a re-authentication abandoned past 60 s in a `testing/synctest` bubble, the session still serving, then its later leg tearing it down (an abandoned attempt ending a working session, or a late leg accepted); a re-authentication of an expired session that succeeds, followed by a related `TREE_CONNECT`, which runs (a member judged by the expired session; needs epic 6's `TREE_CONNECT` too).
 
 Rules: 8, 9.
 
@@ -344,6 +344,7 @@ graph LR
   S6b(["S6b: domain sign-in, with T4.3"]) -.-> T53
   T53 --> T54["T5.4 client record"]
   T54 --> T55["T5.5 re-authentication"]
+  E6(["epic 6: T6.1"]) -. "related TREE_CONNECT tests" .-> T55
   T53 --> T56["T5.6 multichannel"]
   T55 --> T56
   T58 --> T56
@@ -352,7 +353,7 @@ graph LR
   S3(["S3: SMB on core"]) -.-> T58
   S6a -.-> T58
   classDef sync stroke:#555,stroke-width:2px,fill:none
-  class E3,E4,S3,S6a,S6b sync
+  class E3,E4,E6,S3,S6a,S6b sync
 ```
 
 ## 8. Suggested pull requests
@@ -381,3 +382,4 @@ A suggestion only: one pull request per subtask works as well.
 11. **A guest's client record.** A guest session's `CREATE` needs a client, as `pkg/openstate` refuses an open whose client it does not know with `ErrStaleClient`. RFC 22 §4.4 therefore gives each guest session a record of its own, with `Recovery` never, which `vfs.Service`'s `Connect` accepts without proof (R58, R59). A null session opens no file and needs none.
 12. **Listing client records.** R54 needs a store call that finds a record with no shard mark. RFC 14 §11.1 has `Get`, `ByName` and `ByShard`, and none of them lists such a record. T5.4 adds the call; §11.1 does not declare it.
 13. **The clock of the 60 s row.** Settled by RFC 20 §3.4: an adapter's timers run on the host's whatever `Deps.Clock` is, so RFC 22 §16.6's row runs in a `testing/synctest` bubble, as R16 and D4 do.
+14. **A new session's ID in its chain.** `Unwrap` takes the `SessionId` a related member inherits from the header before it (RFC 20 §4.7), and the handler makes a new session's ID after that header was read. No RFC says how the ID gets there, for a related member behind the `SESSION_SETUP` that made the session (R11, R14). It is settled before T5.3 starts.

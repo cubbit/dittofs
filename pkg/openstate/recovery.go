@@ -45,11 +45,21 @@ type Recovery interface {
 	// DropShare ends every open, lock, waiter, grant and watch of share
 	// here, as its removal or move does, with no recall and no wait, in
 	// grace or not: each client that held any is told by Revoked
-	// (RevokedShare, naming moved for a move), and nothing enters a revoked
-	// set, so a reference to it is ErrBadState. The share's shards stay
-	// served with their grace ended, since nothing is left there to reclaim.
-	DropShare(ctx context.Context, share entity.ShareID, moved netip.Addr) error
+	// (RevokedShare, Moved for a move, with addr), and nothing enters a
+	// revoked set, so a reference to it is ErrBadState. The share's shards
+	// stay served with their grace ended, since nothing is left there to
+	// reclaim. addr is the address a move names, zero for one naming none and
+	// for a removal.
+	DropShare(ctx context.Context, share entity.ShareID, why DropReason, addr netip.Addr) error
 }
+
+// DropReason is why DropShare ends a share's state.
+type DropReason uint8
+
+const (
+	ShareRemoved DropReason = iota // the share was removed
+	ShareMoved                     // its namespace moved to another installation
+)
 
 type recovery struct{ t *Table }
 
@@ -319,7 +329,7 @@ func (t *Table) lose(in func(ShardID) bool) map[entity.ClientID]struct{} {
 // carries, nor raise GraceEnded, as the share has no pending release here
 // left to run. Close them here if a share is found removed with its records
 // left behind.
-func (v recovery) DropShare(ctx context.Context, share entity.ShareID, moved netip.Addr) error {
+func (v recovery) DropShare(ctx context.Context, share entity.ShareID, why DropReason, addr netip.Addr) error {
 	t := v.t
 	sink, err := t.running()
 	if err != nil {
@@ -344,7 +354,7 @@ func (v recovery) DropShare(ctx context.Context, share entity.ShareID, moved net
 	holders := t.lose(func(s ShardID) bool { return dropped[s] })
 	t.cstep.Unlock()
 	for c := range holders {
-		sink.Revoked(Revocation{Client: c, Share: share, Addr: moved, Reason: RevokedShare})
+		sink.Revoked(Revocation{Client: c, Share: share, Moved: why == ShareMoved, Addr: addr, Reason: RevokedShare})
 	}
 	return nil
 }

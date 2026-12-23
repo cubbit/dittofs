@@ -703,7 +703,8 @@ call that does not state `ListsEveryEntry`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), filter each entry: an entry is listed only when `Granted` on its file, through the
 listed directory, holds read data, read attributes, read extended attributes or
 read the ACL. Each entry's answer is an ordinary `Granted`, run at the chokepoint
-and keyed as RFC 7 §7.5 says; no adapter decides it.
+and keyed as RFC 7 §7.5 says; no adapter decides it. `LookupEntry` is a listing
+of one name and is filtered the same: a hidden name answers as a missing one.
 
 > decision: access-based enumeration filters every listing except one from a
 > profile stating `ListsEveryEntry`; both NFS profiles state it, so an NFS
