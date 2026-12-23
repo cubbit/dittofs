@@ -38,6 +38,31 @@ type KDCConfig struct {
 	Realm string
 }
 
+// holdReaper opens a connection to testcontainers' reaper, the container that
+// removes a killed run's leftovers, and keeps it open until the process exits.
+//
+// Each container holds a connection of its own and drops it when it is
+// terminated, and the reaper exits by itself once it has had none for ten
+// seconds. Without this connection the gap between one test's KDC and the
+// next's runs that timer, and a KDC created while Docker is still removing the
+// reaper fails with: unexpected container status "removing". Each KDC adds one,
+// so a reaper that replaced a failed one is held too.
+func holdReaper() error {
+	if testcontainers.ReadConfig().Config.RyukDisabled {
+		return nil
+	}
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return err
+	}
+	reaper, err := testcontainers.NewReaper(context.Background(), testcontainers.SessionID(), provider, "") //nolint:staticcheck // deprecated, and the only call that reaches the reaper without creating a container or a network
+	if err != nil {
+		return err
+	}
+	_, err = reaper.Connect() // the connection stays open, as nothing signals the channel
+	return err
+}
+
 // NewKDCHelper creates and starts a MIT Kerberos KDC container.
 func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 	t.Helper()
@@ -67,6 +92,7 @@ func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 		WaitingFor: wait.ForListeningPort("88/tcp").WithStartupTimeout(60 * time.Second),
 	}
 
+	require.NoError(t, holdReaper(), "failed to hold testcontainers' reaper")
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
 		Started:          true,
