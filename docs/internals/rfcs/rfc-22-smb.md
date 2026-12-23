@@ -1084,7 +1084,8 @@ remote procedure calls (DCE/RPC) over named pipes. Admission is
 
 `TREE_CONNECT` is `Root` with the share's name ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)),
 then `StatFS` on its handle for the share's ID, which `ShareInfo` does not carry;
-a tree connect to `IPC$` makes no service call.
+a tree connect to `IPC$` makes no service call. A name no share has, `Root`'s
+`ErrNotFound`, is answered `STATUS_BAD_NETWORK_NAME` (MS-SMB2 3.3.5.7).
 Its response carries the share's `ExportPolicy.SMB`:
 
 - **Encrypt.** The share is marked as encrypting data
@@ -1137,7 +1138,7 @@ three services:
 | --- | --- | --- |
 | server service (srvsvc) | `NetShareEnumAll`, `NetShareGetInfo` (levels 0, 1, 2, 501, 1005), `NetSrvGetInfo` | `ListShares`, filtered as [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees) says, and for `NetShareGetInfo` by the name asked; `NetSrvGetInfo` the installation's name |
 | workstation service (wkssvc) | `NetWkstaGetInfo` (100, 101) | the installation's name |
-| local security authority (lsarpc) | `OpenPolicy2`, `LookupSids2/3`, `LookupNames3/4`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says — the security tab cannot show names without it |
+| local security authority (lsarpc) | `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`, `LookupNames3/4`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says: the security tab cannot show names without it |
 
 Every other call is answered `DCERPC_FAULT_OP_RNG_ERROR`. Witness, **(cluster)**,
 is served over RPC on TCP, not on `IPC$` ([§14](#14.%20Witness)).
@@ -2970,7 +2971,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 
 | Service error | SMB answer |
 | --- | --- |
-| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
+| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_BAD_NETWORK_NAME` for a `TREE_CONNECT`'s share name; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY` |
@@ -3728,7 +3729,7 @@ What each method then calls below is
 | `SESSION_SETUP` | RFC 18's authenticator, then `Connect` at the first authenticated one that completes for the session's client on this node (§4.4), again after the node's entry was removed or at each new node epoch or when the `Connect` it skipped behind failed, storing the `Gen` each returns and, if the node then holds no session of the client, a session counted from the step that decides its `Connect` or skips it (the setup's connection dropped, or a re-list landed after the last `LOGOFF`), sending `Disconnect` with `Last` and that `Gen`; a counted setup that ends before it reaches the session table is uncounted under the per-client step; a setup that skipped its `Connect` answers only once a `Connect` has listed the node ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | a break with every open disconnected and one persistent is sent from the adapter's session table ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); a failed re-authentication's teardown ends the session as `LOGOFF` does |
 | `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
-| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; gap: no [RFC 17](rfc-17-vfs.md) call closes one tree's opens, and one `Close` for each is more than [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows a handler |
+| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; one `Close` per open, which [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows here |
 | `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
 | `CLOSE` | `Close` | |
 | `FLUSH` | `Commit` | |
@@ -3764,4 +3765,4 @@ What each method then calls below is
 | srvsvc `NetShareEnumAll` | `ListShares` | |
 | srvsvc `NetShareGetInfo` | `ListShares`, filtered by name | |
 | srvsvc `NetSrvGetInfo`, wkssvc `NetWkstaGetInfo` | none (adapter only) | |
-| lsarpc `LookupSids2/3`, `LookupNames3/4` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |
+| lsarpc `LookupSids`, `LookupSids2/3`, `LookupNames3/4` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |

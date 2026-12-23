@@ -33,7 +33,7 @@ E1 fixes what several epics of SMB share before any of them is built: the reques
 - That every `FileId` in the table can be resolved back to its open or is refused, and that a volatile half is never reissued in its session (RFC 22 §6.1): E7, which writes the table's bodies.
 - That a request acts only on an open of its own tree: E7 sets the open's tree, E10 on a reconnect, and E7 answers `STATUS_FILE_CLOSED` to a `FileId` used on another tree, with a test. The source of a copy or clone between shares is E13's (RFC 22 §10).
 - That a tree's ID is never reissued within its session: E6.
-- That `Add` refuses an open whose tree has been disconnected, checked under the table's lock: E7, with a test. What becomes of the service open it was given is settled with plan gap 36.
+- That `Add` refuses an open whose tree has been disconnected, checked under the table's lock: E7, with a test. The `CREATE` then closes the service open it was given with `Close` (RFC 20 §4.3, plan gap 36).
 - The SMB handler harness and golden requests: E2.
 
 ### 1.3 Names used here
@@ -235,4 +235,4 @@ A suggestion only: one pull request per subtask works as well.
 - **Two types named `Caps`.** RFC 20 §4.9's `protocol.Caps` is what a connection negotiated; `vfs.Caps` travels on a `vfs.Call`. Both names stay, as each RFC writes them.
 - **`TREE_CONNECT` makes a second read.** After `Root`, E6 also calls `StatFS`, for the share's ID. #8656 writes it in RFC 17 §4.9, RFC 20 §4.3 and §4.10, RFC 22 §5.1 and Appendix G, and the SMB plan's T6.1.
 - **Write-through after a durable reconnect.** E10 builds a new entry of the table, but `vfs.OpenResult` does not answer `FILE_WRITE_THROUGH` and the record's `Adapter` bytes are empty (RFC 22 §16.4). E10 settles where the flag is kept, before T10.2: without it, later writes are no longer stable, against RFC 22 §9.4.
-- **`TREE_DISCONNECT` closes its tree's opens.** RFC 22 Appendix G says it closes every open of the tree, and that no service call does it (plan gap 36, with how a `CREATE` closes its open when the table refuses it); closing them one `Close` at a time is more than the one state-changing call RFC 20 §4.3 allows a handler. A docs pull request settles, before E6 or T7.2 starts, whichever is first, whether RFC 20 exempts it or the service gets one call for it. A pipe has no service open, so it only leaves the table.
+- **`TREE_DISCONNECT` closes its tree's opens.** RFC 22 Appendix G says it closes every open of the tree, and RFC 20 §4.3 lets the handler make one `Close` per open (plan gap 36). A pipe has no service open, so it only leaves the table.

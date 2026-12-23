@@ -561,7 +561,7 @@ internal/adapter/
                               nfs: v3/ v4/ mount/ nlm/ nsm/, and cb/: the callback program's structs, no Handlers and no table served   smb: one table for every dialect, ioctl/ one file per control code
     callbacks.go            Callbacks (§3.3)
     rpcclient/              nfs only: the calls the server makes on a connection it dials or by datagram, through Deps.DialClient (NLM's GRANTED, SM_NOTIFY, the port mapper's GETPORT)
-  smb/dcerpc/               DCE/RPC over IPC$ pipes: NDR codecs, srvsvc, lsarpc; imports no SMB package (§3.1)
+  smb/dcerpc/               DCE/RPC over IPC$ pipes: NDR codecs, srvsvc, wkssvc, lsarpc; imports no SMB package (§3.1)
 internal/sidecar/           the runner the node drives (§3.5); mdns/ wsd/ portmap/ rpcbind/: one package each
 ```
 
@@ -1709,7 +1709,8 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   own: `NULL`, `ECHO`, `NEGOTIATE`, `SEQUENCE`, `CANCEL`, session setup.
 - It **MUST** make at most one service call that changes state. A wire
   operation the service cannot express in one call is a missing service
-  operation ([RFC 17 §4.1](rfc-17-vfs.md#4.1%20The%20operation%20set%20is%20the%20union%2C%20not%20the%20intersection)), never a sequence in the handler.
+  operation ([RFC 17 §4.1](rfc-17-vfs.md#4.1%20The%20operation%20set%20is%20the%20union%2C%20not%20the%20intersection)), never a sequence in the handler,
+  but for SMB's `Close` calls below.
   An SMB `LOCK` of several elements is the case in point: it is one `Lock`
   call whose `LockReq` carries every element's range and mode, or one `Unlock`, and the
   service — not the handler — releases the ranges it took when a later one fails
@@ -1732,7 +1733,7 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `Disconnect` a `PreviousSessionId` runs as the session registry's cleanup,
   and the `Disconnect` with `Last` a `Connect`'s decision sends, §3.2), and a
   `Disconnect` with `Last` repeated at the newer `Gen` the previous one
-  returned, in any handler. §7.2's test exempts every call this item places
+  returned, in any handler. §7.2's test exempts every call this section places
   outside the rule by the request's context, not by its operation.
 - Except for SMB's `TREE_CONNECT` below, it **MAY** make further read-only
   calls only to fill fields the reply
@@ -1747,6 +1748,26 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
   nothing and makes a second read that fills no reply field: `StatFS`, for the
   share's ID its tree keeps (§4.10).
+- SMB's `Close` calls in two cases are outside the single changing call.
+  `TREE_DISCONNECT` calls `Close` once for each open of the tree, since closing
+  a tree's opens is the protocol's own rule and no service operation names a
+  tree. A `CREATE` whose tree was disconnected while it ran calls `Close` on the
+  open it made. Each such `Close` is a call of its own, with its own request ID
+  where one is set (§6.4), kept by its retries. These calls run on a context that
+  the connection's close does not cancel and that ends 30 s after it starts,
+  or 30 s after the connection's close if that is sooner, or at a drain's
+  deadline. A `TREE_DISCONNECT` has one such context for all its
+  calls, so 30 s bounds its answer however many opens the tree has. It first
+  marks the tree gone under the lock that records new opens, then attempts each
+  `Close` once, one after another. Until the context ends, the handler itself,
+  not §4.6's hold, then retries, on the backoff of
+  [RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks), those whose error
+  [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) says to hold, and it succeeds
+  whatever they answered. A `CREATE` retries its one `Close` the same way. A
+  `Close` answered `ErrState` (`Revoked`) is not retried: the handler calls
+  `FreeState` for that open, as above, on the same context. An open whose
+  `Close` failed or was not reached stays with its session, and ends as the
+  session's other opens do.
 - It **MUST NOT** branch on a file's attributes, mode, ACL or type to decide
   whether the operation is allowed. It may branch on them to format the reply.
 
@@ -2192,8 +2213,9 @@ whose answer [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) says to hold, by its
 error and cause, and answers every other at once; a held one gets the interim
 response, and the call is re-driven
 ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). The re-drive is a pipeline
-mechanism in `core/hold.go`, not handler code, and the adapter alone counts what
-it holds — the service counts nothing about holds:
+mechanism in `core/hold.go`, not handler code, but for the `Close` calls §4.3
+puts outside its one-call rule, which their handler retries. The
+adapter alone counts what it holds, and the service counts nothing about holds:
 
 - a held request holds no worker between attempts; it is a timer and the
   decoded request. A request held between attempts keeps its record's `Buf`
@@ -2239,7 +2261,8 @@ it holds — the service counts nothing about holds:
 - how long a request is held is its row's `Hold` (§4.7's `ErrorRow`),
   evaluated on each attempt's error from the hold's start, which is its
   first attempt's (§6.4); a row without
-  `Hold` is answered at once with its status. A handler never chooses. The
+  `Hold` is answered at once with its status. But for §4.3's
+  `Close` calls, a handler never chooses. The
   bounds are the protocol's ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)). It
   is a function because the settings behind it are live and a freeze's bound
   comes from the error itself (`Delay.Until`, a grace's end); it is on the row
@@ -4286,7 +4309,7 @@ the statuses are the protocol RFCs' ([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors
 
 | Limit | Applies to | On expiry |
 | --- | --- | --- |
-| request deadline | each attempt of every service call: a fixed 30 s from the attempt's start, set by the pipeline and carried in the context ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)). The first attempt starts at the request's arrival; a later chain member's starts at its own admission (§4.7). A held request (§4.6) is bounded in total by its cause's hold bound (SMB's `recall_timeout` on a recall, `pending_timeout` for a transient refusal), and each re-drive is a fresh 30 s attempt inside it; a waiting lock and an SMB `CHANGE_NOTIFY` have none | the service's answer at the deadline is mapped as any other; a drain or closed connection cancels |
+| request deadline | each attempt of every service call: a fixed 30 s from the attempt's start, set by the pipeline and carried in the context ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)). The first attempt starts at the request's arrival; a later chain member's starts at its own admission (§4.7). A held request (§4.6) is bounded in total by its cause's hold bound (SMB's `recall_timeout` on a recall, `pending_timeout` for a transient refusal), and each re-drive is a fresh 30 s attempt inside it; a waiting lock and an SMB `CHANGE_NOTIFY` have none; a `TREE_DISCONNECT`'s `Close` calls share one 30 s (§4.3) | the service's answer at the deadline is mapped as any other; a drain or closed connection cancels, except §4.3's `Close` calls, which a closed connection does not cancel |
 | read timeout, `read_timeout` | the rest of a request once its first byte has arrived, and only while the reader cuts a record: armed at the record's first byte, one already read included when the reader comes back to it, and a full `read_timeout` again once its receive reservation is granted ([RFC 24 §3.2](rfc-24-resources.md#3.2%20Receive%3A%20charged%20at%20frame%2C%20and%20the%20reader%20waits)), nothing reading the connection while it waits; disarmed between records, so a reader paused outside a record, at the writer's bound or by the protocol's flow control, is never closed for it | connection closed: a client that trickles a request holds a receive reservation (§4.1) |
 | idle timeout, `idle_timeout` | a connection with no request and no held state | closed |
 | write timeout, `write_timeout` | each gathered write of the writer (§6.6), from its start | connection closed |
@@ -4321,7 +4344,8 @@ stage) a single node sets no request ID.
 
 ### 6.5 Cancellation
 
-A closed connection or a drain deadline cancels the request's context; the
+A closed connection or a drain deadline cancels the request's context, except
+that §4.3's `Close` calls outlive a closed connection; the
 service decides what a cancelled context means for a call already in progress.
 A client `CANCEL` does not cancel a running call: it ends a hold between
 attempts — answered `STATUS_CANCELLED`, since the last attempt returned
@@ -4539,7 +4563,7 @@ The rules of §6.1–§6.6 come to a small set of mechanisms:
 | per-connection ID tables (`FileId`, stateid, tree ID) | a map under the connection's mutex, held for the lookup only, never across the service call | one connection's requests contend with each other only |
 | node-wide tables (sessions, connection registry) | a map under a read-write mutex, read without holding it across the service call | shard by session ID when a mutex profile shows it |
 | NFSv4.1 slots, SMB message IDs | owned by the session; each slot's entry is touched only by the request in that slot | none needed: the protocol serialises a slot |
-| deadlines and cancellation | one context per request, derived from the connection's; closing the connection cancels it (§6.5) | none |
+| deadlines and cancellation | one context per request, derived from the connection's; closing the connection cancels it (§6.5), except for §4.3's `Close` calls | none |
 | metrics on the request path | counters resolved once per server, every listed table's at `NewServer` (§10.1), and incremented atomically; no label lookup per request | none |
 | held requests and lock waits | a record and a timer, no goroutine ([RFC 24 §6.1](rfc-24-resources.md#6.1%20Goroutines)) | none |
 
@@ -4740,8 +4764,10 @@ request it came in, never by its operation alone, since `FreeState`,
 `FreeState` of the reference that request's call was answered `ErrState`
 (`Revoked`) for, a `Disconnect` with `Last` at the `Gen` that request's
 previous `Disconnect` returned, session setup's client-record calls in the
-leg that completes the setup with a verified identity, and a `Principals` call
-in a request §4.3 names for it. So a `FreeState` with no revoked answer before it, a `Connect` on
+leg that completes the setup with a verified identity, a `Principals` call
+in a request §4.3 names for it, each `Close` of an open of the tree a
+`TREE_DISCONNECT` ends, and the `Close` of the open a `CREATE`'s own `Open` made
+when its tree was disconnected while it ran. So a `FreeState` with no revoked answer before it, a `Connect` on
 every leg, or a `Find` in a `READ`, still fails the test. A handler that answers from adapter
 state where it should have
 called the service is caught by the same record: the missing call shows as a

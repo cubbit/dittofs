@@ -96,7 +96,8 @@ and E5 to E8, for sign-in (§3.2).
   `SESSION_SETUP` and NFSv4.1's `CREATE_SESSION` (`Connect`, `AddSession`, SMB's
   `Disconnect` a `PreviousSessionId` runs as the session registry's cleanup, and the `Disconnect`
   with `Last` a `Connect`'s decision sends), and a `Disconnect` with `Last` repeated at a newer
-  `Gen`, in any handler. §7.2's record keeps them, with the calls §4.3 already exempts, and its
+  `Gen`, in any handler. SMB's `Close` calls of §4.3, a `TREE_DISCONNECT`'s and a `CREATE`'s on a
+  disconnected tree, are outside it too. §7.2's record keeps them, with the calls §4.3 already exempts, and its
   test exempts each by the request's context, never by its operation; §9's invariant A5 names
   those exceptions, and RFC 17 §3.1's and RFC 14 §2.1's sentences on `SESSION_SETUP`'s calls point
   at §4.3. `vfs.Mutates` is unchanged, and RFC 17 §3.1 says the check exempts those calls by
@@ -702,7 +703,9 @@ func (h *Handlers) Create(
 		WriteThrough: req.CreateOptions&wire.FileWriteThrough != 0,
 	})
 	if err != nil {
-		return CreateResponse{}, err // no second call: the open ends with its session, or at its Timeout if kept (plan gap 36)
+		// Add refuses a tree disconnected while Open ran: T7.2 adds the Close of res.Ref here (RFC 20 §4.3).
+		// Any other failure makes no second call: the open ends with its session, or at its Timeout if kept.
+		return CreateResponse{}, err
 	}
 	return CreateResponse{
 		Persistent: id.Persistent, Volatile: id.Volatile, File: res.File,
@@ -716,8 +719,8 @@ core.Row(wire.Create, "CREATE", core.NeedsTree, h.Create)
 
 A handler whose call answers `ErrState` (`Revoked`) for a `FileId` calls `FreeState` once for
 that open after the table has answered it (RFC 20 §4.3, amendment A2; T7.2); the one-call record
-leaves that call out, as it leaves out `SignIn`, `Find` and session setup's client-record calls
-(amendment A5).
+leaves that call out, as it leaves out `SignIn`, `Find`, session setup's client-record calls
+(amendment A5) and the `Close` calls RFC 20 §4.3 names.
 
 ## 5. The epics in detail
 
@@ -771,7 +774,8 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   own test proving a second mutating call and a wrong byte each fail it, so do a `FreeState` with
   no revoked answer before it, a `Connect` on a leg that does not complete its setup and a `Find`
   in a `READ`, and that
-  a session setup's `SignIn` and `Connect`, and a `Find` per SID before one `SetACL`, do not.
+  a session setup's `SignIn` and `Connect`, a `Find` per SID before one `SetACL`, and the `Close`
+  calls of a `TREE_DISCONNECT` and of a `CREATE` whose tree was disconnected while it ran, do not.
 - T2.2 Reference captures: a script recording Samba per command area into `test/pcap-corpus/smb`,
   against the AD domain controller and Samba member of `test/fsfuzz`'s fixture rather than a
   second fixture, cut into golden files with `tshark` at recording time.
@@ -1023,11 +1027,12 @@ lsarpc.
 
 - T6.1 `TREE_CONNECT` and `TREE_DISCONNECT`: `Root` with the share's name, from this file alone, then
   `StatFS` on its handle for the share's ID, which the tree keeps; the share's flags (the guest and
-  access-based enumeration flags, added here to `ExportPolicy.SMB`, `ShareInfo` and `memory.New` as plan gap 19's RFC pull request settles them, before S4) and
-  Appendix C's;
+  access-based enumeration flags, added here to `ExportPolicy.SMB`, `ShareInfo` and `memory.New`,
+  before S4, plan gap 19) and Appendix C's;
   `MaximalAccess` from `Root`'s `ShareInfo` (amendment A3); null and guest confinement; a client
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
-  call; tree IDs never reissued within their session; `TREE_CONNECT`, after its last refusal and
+  call; an unknown share `STATUS_BAD_NETWORK_NAME`, with a test; tree IDs never reissued within
+  their session; `TREE_CONNECT`, after its last refusal and
   before `Revoked` can find the tree, enters the tree in the `FileId` table (T7.2), and marks the
   request's state as holding a tree the chain made (T3.4);
   the epic 6 breakdown says what `TREE_CONNECT` answers when the tree IDs run out, whether 0
@@ -1035,8 +1040,7 @@ lsarpc.
   at that cap (RFC 24 §5.1);
   `TREE_DISCONNECT` clears the state's tree, a related member after it that needs a tree answered
   `STATUS_NETWORK_NAME_DELETED`, with a test, and closes the tree's opens, once T7.2 fills the
-  table, in one service call or as an exemption RFC 20 §4.3 gains: a docs pull request settles
-  which before E6 or T7.2 starts, whichever is first (plan gap 36); §18's §4.1 signing
+  table, one `Close` per open (RFC 20 §4.3); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
   RFC 18's plan's S2 (S6a). Those two rows' `CANCEL` steps are T11.5's.
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
@@ -1047,10 +1051,9 @@ lsarpc.
   ceiling rows over loopback.
 - T6.4 srvsvc and wkssvc: `NetShareEnumAll`, `NetShareGetInfo` at its five levels, `NetSrvGetInfo`,
   `NetWkstaGetInfo`; `ListShares` from these files alone; hidden shares omitted.
-- T6.5 lsarpc: `OpenPolicy2`, `LookupSids2/3`, `LookupNames3/4` and `Close` through `Spell` and
-  `Find`, one `Find` per name outside the one-call rule (A5), names in RFC 18 §4.6's qualified
-  spelling; the opnums of plan gap 16 as its RFC pull
-  request settles them.
+- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`,
+  `LookupNames3/4` and `Close` through `Spell` and `Find`, one `Find` per name outside the
+  one-call rule (A5), names in RFC 18 §4.6's qualified spelling (plan gap 16).
 
 ### Epic 7 - Opens and the data path
 
@@ -1073,7 +1076,8 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the volatile half in the session's table, never reissued in its session (RFC 22 §6.1); a request
   acts only on an open of its own tree, another tree's `FileId` answered `STATUS_FILE_CLOSED`, with
   a test, but for the source of a copy or clone (T13.2); the table holding the set of connected
-  trees, and an open of any other, so of a disconnected one, refused under its lock, with a test; a related
+  trees, and an open of any other, so of a disconnected one, refused under its lock, with a
+  test, an open whose `CREATE` ran meanwhile then closed with `Close`, with a test (RFC 20 §4.3); a related
   member's current open, refused `STATUS_FILE_CLOSED` where its tree is not the member's, with a
   test; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
   freed with `FreeState` in the handler (RFC 22 §16.5's row; RFC 14 §5.3; plan gap 14, amendment
@@ -1554,8 +1558,8 @@ settled keeps its number, with what settled it.
     RFC 22 §4.1 and `ServerNames` (RFC 17 §3.1). Epic 4.
 16. **lsarpc's legacy and newest opnums** (RFC 22 §5.2, Appendix G): `OpenPolicy` (6),
     `LookupSids` (15) and `OpenPolicy3` (130), which `smbcacls`, `rpcclient` and the Security
-    tab of Windows 10 and 11 Explorer call. Either §5.2 lists them and T6.5 serves them, or the
-    RFC records the clients it gives up. Epic 6.
+    tab of Windows 10 and 11 Explorer call. Settled: RFC 22 §5.2 lists them and T6.5 serves
+    them. Epic 6.
 17. **An anonymous session's keys** (RFC 22 §4.1; RFC 18 §3.6). Both give an anonymous session no
     key. `develop` derives one from NTLM's all-zero session base key (MS-NLMP 3.3.2), signs with
     it, and encrypts with it only once the connection holds an authenticated session, as Samba
@@ -1576,12 +1580,10 @@ settled keeps its number, with what settled it.
     `OpenRequest` now carries it; `pkg/vfs`'s has no field for it yet, which T9.2 adds and the
     service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
-    `ShareInfo`; RFC 16's `ExportPolicy.SMB`). RFC 22 §5.1 has a share's policy enable guest
-    access and access-based enumeration, but `SMBShareFlags` holds only `Encrypt`, `Hidden` and
-    `ContinuouslyAvailable`, and RFC 17 §3.0 lists encrypt and continuously available. T6.1 has
-    neither flag to answer, and S4's guest session no share to reach. Proposed: the share policy
-    carries both and `ShareInfo` reports them; T6.1 adds both fields, to `pkg/vfs` and
-    `memory.New` too, once the RFC pull request settles them, and S4 waits for it. Epic 6.
+    `ShareInfo`; RFC 16's `ExportPolicy.SMB`). Settled: RFC 16's `ExportPolicy.SMB` and RFC 17
+    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds only `Encrypt`, `Hidden` and
+    `ContinuouslyAvailable`, so T6.1 adds both fields, to `pkg/vfs` and `memory.New` too, before
+    S4. Epic 6.
 20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
     §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
     The service's half is Epic 8's.
@@ -1665,12 +1667,9 @@ settled keeps its number, with what settled it.
     `SRV_REQUEST_RESUME_KEY`). For a `FileId`, settled by RFC 22 §6.1: the volatile half is never
     reissued in its session, and the persistent half must match. A resume key can still name a later
     open. Proposed for the RFC pull request: generation bits in it. Epic 13.
-36. **Closing one tree's opens** (RFC 17, RFC 20 §4.3, RFC 22 Appendix G). `TREE_DISCONNECT` closes
-    every open of the tree, no RFC 17 call does it, and one `Close` per open is more than §4.3
-    allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. The same
-    pull request says how a `CREATE` closes its open when the table refuses it, its tree having
-    been disconnected (T7.2), a second changing call §4.3 does not allow. It settles before E6
-    (T6.1) or T7.2 starts, whichever is first.
+36. **Closing one tree's opens** (RFC 17, RFC 20 §4.3, RFC 22 Appendix G). Settled: RFC 20
+    §4.3 exempts `TREE_DISCONNECT`, and a `CREATE` whose tree was disconnected while it ran,
+    from the one-call rule: one `Close` per open.
 
 ### 6.2 Programme and ownership
 
