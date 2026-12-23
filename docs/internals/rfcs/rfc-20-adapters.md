@@ -1718,11 +1718,13 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `Park` is refused withdraws the waiter its call registered (`CancelLock`,
   `Unwatch`, §4.7): that undoes its own call and changes no file, so it is not
   a second call. In a protocol with no operation that frees a reference
-  (NFSv4.0, SMB), a handler whose call returns `ErrState` (`Revoked`) then
+  (NFSv4.0), a handler whose call returns `ErrState` (`Revoked`) then
   calls `FreeState` once for that reference
   ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)):
   that frees state the service already ended and changes no file, so it is not
-  a second call either. Calls in the
+  a second call either. An SMB handler never does: its client has no revoked
+  set, so no call answers it `Revoked`
+  ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)). Calls in the
   `Principals` area are outside the one-call rule only where a request needs
   them: `SignIn` in a request that sets up a session (SMB's `SESSION_SETUP`),
   and `Find` in a request that carries a SID, a principal's name, a
@@ -1763,11 +1765,9 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   not §4.6's hold, then retries, on the backoff of
   [RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks), those whose error
   [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) says to hold, and it succeeds
-  whatever they answered. A `CREATE` retries its one `Close` the same way. A
-  `Close` answered `ErrState` (`Revoked`) is not retried: the handler calls
-  `FreeState` for that open, as above, on the same context. An open whose
-  `Close` failed or was not reached stays with its session, and ends as the
-  session's other opens do.
+  whatever they answered. A `CREATE` retries its one `Close` the same way. An
+  open whose `Close` failed or was not reached stays with its session, and ends
+  as the session's other opens do.
 - It **MUST NOT** branch on a file's attributes, mode, ACL or type to decide
   whether the operation is allowed. It may branch on them to format the reply.
 
