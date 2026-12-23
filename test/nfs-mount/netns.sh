@@ -16,8 +16,7 @@
 # the same stack is the same NFSv4 client to the server.
 #
 # client_ns_exec runs a command inside a client's namespace with a private
-# /run, its own hostname and its own rpcbind and rpc.statd, the way the NLM
-# interop driver (test/e2e/testdata/nlm/nlm_axis_interop.sh) runs its client.
+# /run, its own hostname and its own rpcbind and rpc.statd.
 # Mounts made under it live in a mount namespace that ends with the command,
 # so a client's whole run has to happen inside one client_ns_exec.
 
