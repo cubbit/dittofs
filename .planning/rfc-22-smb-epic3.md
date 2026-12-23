@@ -76,7 +76,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R8 | `MaxReadSize`, `MaxWriteSize` and `MaxTransactSize` are 8 MiB. | bound | RFC 22 §3.3 | T3.2 |
 | R9 | A second `NEGOTIATE` on a connection is not answered and closes it. | MUST | RFC 22 §4.1 | T3.2 |
 | R10 | A 3.0 or 3.0.2 client's `FSCTL_VALIDATE_NEGOTIATE_INFO` is answered. | MUST | RFC 22 §3.1, Appendix F | T3.5 |
-| R35 | An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up. | MUST | RFC 22 §10; MS-SMB2 3.3.5.15 | T3.5 |
+| R35 | An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up and before R36 is checked. | MUST | RFC 22 §10; MS-SMB2 3.3.5.15 | T3.5 |
 | R36 | A `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below its 24-byte response, 0 included, closes the connection with no reply. | MUST | RFC 22 §10; MS-SMB2 3.3.5.15.12 | T3.5 |
 | R37 | Every gateway node answers the installation's ID as `ServerGuid`, across restarts. | MUST | RFC 22 §3.1 | T3.2, T3.9 |
 
@@ -203,13 +203,14 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - The hash of a session is independent of another session's legs on the same connection.
   - `VALIDATE_NEGOTIATE_INFO` matching the negotiation is answered; one that does not match, or one on 3.1.1, closes the connection (MS-SMB2 3.3.5.15.12).
   - A `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below its 24-byte response, 0 included, closes the connection with no reply (MS-SMB2 3.3.5.15.12).
-  - An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up (MS-SMB2 3.3.5.15).
+  - An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up (MS-SMB2 3.3.5.15) and before its `MaxOutputResponse` is checked.
   - An unknown control code is refused and the connection kept.
   - The preauthentication hash prints and logs as redacted.
 - **Tests:**
   - Hash vector (unit): catches hashing the wrong bytes or order.
   - Mismatched validate on the handler harness (unit): catches a downgrade accepted.
   - Validate with a short `MaxOutputResponse`, 0 included (unit): catches a reply longer than the client asked for.
+  - Validate without the flag and with `MaxOutputResponse` 0 (unit): catches the connection closed where `STATUS_NOT_SUPPORTED` is owed.
   - `IOCTL` without the flag, naming a `FileId` that is not open (unit): catches the `FileId` looked up first.
   - `IOCTL` added to `FuzzCodec`, seeded with its golden vectors: catches an over-read on input offsets.
 - **Rules:** 1, 2, 7, 9, 12.
@@ -243,7 +244,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - Signing uses the session key's first 16 bytes, the whole key only for AES-256 encryption (MS-SMB2 3.3.5.5.3); a 32-byte Kerberos key's vector passes under AES-128 and AES-256.
   - An unsigned request is refused with a zero signature; a bad signature, on any request but a `CANCEL`, is refused signed, its message ID consumed; a `CANCEL` with a bad signature closes the connection with nothing sent (D7); an ID outside the window, on any request but a `CANCEL`, closes the connection with nothing sent.
   - A command sent before `NEGOTIATE`, `CANCEL` included, closes the connection with nothing sent.
-  - A signed `CANCEL` carrying its target's message ID passes `Unwrap` under each signing algorithm and leaves the window as it was.
+  - A signed `CANCEL` carrying its target's message ID passes `Unwrap` under each signing algorithm and leaves the window as it was, and so does a signed asynchronous one carrying any other, 0 included.
   - An unsigned request on a keyless session is accepted, and on a keyed one refused.
   - A chain's members are each signed over their padded bytes.
   - The key type prints and logs as redacted.
@@ -252,6 +253,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - 32-byte key under both AES sizes (unit): catches the whole key used under 128 and a cut key under 256.
   - Refusals over the in-memory key source (unit): catches a second message signed under one message ID.
   - A signed `CANCEL` carrying its target's message ID, under each signing algorithm (unit): catches a `CANCEL` that closes the connection, consumes an ID, or fails AES-GMAC for a missing cancel bit.
+  - A signed asynchronous `CANCEL` whose message ID is 0, under AES-GMAC (unit): catches a window skipped only for the ID of an outstanding request.
   - A 3.1.1 connection with no signing context verifies an AES-CMAC signature (unit): catches AES-GMAC, the head of the server's order, taken when nothing is offered.
   - A `CANCEL` with a bad signature, carrying its target's message ID, under AES-GMAC (unit): catches a signed refusal, which a second such `CANCEL` would repeat under one nonce.
   - Allocation benchmark of sign and check.
@@ -298,6 +300,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - A drain's refusals do not count towards the 511.
   - `ErrDraining` and `ErrMoved` give an interim with the request's credits and those of the members after it (`after`), and no final response.
 - **Tests:**
+  - A `CANCEL` by async ID whose message ID is 0 or another request's names the held request's key (unit): catches a lookup by message ID alone.
   - Interim and final header vectors (unit): catches credits granted twice, or a held request's final response in the sync form (R34). R34's four flags are `wire`'s `TestAReplyEchoesOnlyTheBitsItCarries`, already at develop.
   - `Pends` over each held row and command (unit): catches a non-`CREATE` pending mid-chain.
   - Ceiling over the service that E2's harness builds, with a fault wrapper that delays (unit): catches no ceiling.

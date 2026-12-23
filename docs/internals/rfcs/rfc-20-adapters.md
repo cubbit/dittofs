@@ -2050,7 +2050,8 @@ every request is:
    after `Resolve`, so it can let through a request that releases state
    (`RoleRelease`: a `CLOSE`, a break acknowledgement, and per request an SMB
    `LOCK` that unlocks, never one that locks), and an operation marked
-   `Op.Expired` (re-authentication, logoff). A write that flushes state under
+   `Op.Expired` (re-authentication, logoff). An SMB `CANCEL` ends at
+   `Hold.Cancels`, before this check, so it needs no mark. A write that flushes state under
    a break is refused, though a drain serves it. With its
    not-authenticated answer, a request with no context to an operation whose
    `needs` column asks for one (§4.2);
@@ -4042,9 +4043,10 @@ encrypted SMB message, the inner one. A connection with no transform has no
     3.3.5.2.3 does before 3.3.5.2.4; a message ID outside the window, or one
     already used, closes the connection with nothing signed. Two messages
     signed under one message ID would reuse AES-GMAC's nonce (MS-SMB2 3.1.4.1).
-    A chain member refused at unwrap is held to the same rule. A `CANCEL`
-    carries its target's message ID, so the window neither checks nor records
-    it, and one whose refusal would be signed closes the connection instead
+    A chain member refused at unwrap is held to the same rule. A synchronous
+    `CANCEL` carries its target's message ID and an asynchronous one is matched
+    by its async ID, so the window neither checks nor records either, and one
+    whose refusal would be signed closes the connection instead
     (RFC 22 §4.1).
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2

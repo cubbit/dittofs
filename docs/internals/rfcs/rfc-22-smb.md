@@ -616,13 +616,14 @@ one gateway node's memory; a client that loses the node signs in again.
   checked first (MS-SMB2 3.3.5.2.3), and a message ID outside it, or already
   used, closes the connection with nothing signed, since a second message
   signed under one message ID reuses AES-GMAC's nonce (MS-SMB2 3.1.4.1). A
-  `CANCEL` carries the message ID of the request it ends, so it is not checked
-  against the window and consumes nothing (MS-SMB2 3.3.5.2.3), and its
-  AES-GMAC nonce sets the cancel bit (3.1.4.1). For the same reason it is never
-  refused with a signed response: one whose signature fails closes the connection
-  with no response. An unsigned one on a session that requires signing is refused as
-  any unsigned request is, under a zero signature. A message that fails
-  decryption,
+  synchronous `CANCEL` carries the message ID of the request it ends, and an
+  asynchronous one is matched by its async ID. Neither is checked against the
+  window or consumes an ID (MS-SMB2 3.3.5.2.3), and its AES-GMAC nonce sets the
+  cancel bit (3.1.4.1). It is never refused with a signed response, which would
+  take the nonce of the target's own reply: one whose signature fails closes the
+  connection with no response. One neither signed nor encrypted, naming a
+  session that requires signing, is refused as any unsigned request is, under a
+  zero signature. A message that fails decryption,
   and a second `NEGOTIATE` on a connection, are not answered: the connection
   is closed (MS-SMB2 3.3.5.2.1.1, 3.3.5.4; RFC 20 §4.7's `Conn.Close`). An
   encrypted message's inner headers are checked at unwrap: a malformed one is
@@ -637,10 +638,10 @@ one gateway node's memory; a client that loses the node signs in again.
 - A share's encryption flag ([§5.1](#5.1%20Share%20flags)) is enforced per
   share connection, not per session: a session that does not encrypt may
   connect to an encrypting share, and every request on that tree is then
-  encrypted. Only a client that cannot encrypt at all is refused at tree
-  connect. A `CANCEL` is the exception: no encryption
-  requirement applies to it, since an asynchronous one names no tree (MS-SMB2
-  2.2.1.1, 3.2.4.24) and 3.3.5.16 verifies only the session.
+  encrypted. A `CANCEL` is the exception: no encryption requirement applies to
+  it, since an asynchronous one names no tree (MS-SMB2 2.2.1.1, 3.2.4.24) and
+  3.3.5.16 verifies only the session. Only a client that cannot encrypt at all
+  is refused at tree connect.
 
 - **A session without a key reaches only what admits it.** An anonymous (null)
   session and a guest one are both set up as anonymous
@@ -688,19 +689,26 @@ one gateway node's memory; a client that loses the node signs in again.
   acknowledgement is refused `STATUS_NETWORK_SESSION_EXPIRED`, so a client can
   release what it holds while it renews its ticket.
 
-> decision: a `CANCEL` that fails its check closes the connection instead of
-> being answered. MS-SMB2 3.3.5.2.4 fails a bad signature with
+> decision: a `CANCEL` whose refusal would be signed closes the connection
+> instead of being answered. MS-SMB2 3.3.5.2.4 fails a bad signature with
 > `STATUS_ACCESS_DENIED` and allows disconnecting. The response would be signed
 > under the target's message ID, taking the nonce of the target's own reply,
 > and since the window records no `CANCEL`, a second one would take it again.
 > An expired session's `CANCEL` runs for the same reason and because it only
 > releases, where MS-SMB2 3.3.5.2.9 lists `LOGOFF`, `CLOSE` and `LOCK`.
+> The refusal of a `CANCEL` neither signed nor encrypted is not signed, so it
+> takes no nonce and is
+> answered as any unsigned request's is (3.3.5.2.4). It can carry the message ID
+> of a request still pending, which is accepted because only a client that
+> broke the signing rule receives it.
 > A tree's encryption requirement, which 3.3.5.2.11 applies to other requests,
-> is not applied to a `CANCEL`: an asynchronous one names no tree, and a plain
-> one discloses only identifiers, and the reply to the request
+> is not applied to a `CANCEL`: an asynchronous one names no tree, and an
+> unencrypted one discloses only identifiers, and the reply to the request
 > it ends is still encrypted.
 > Overturned by a client shown to need a response to a `CANCEL` it signed
-> wrongly.
+> wrongly. The expired session's exemption is withdrawn if a `CANCEL` is shown
+> to do more than release, and the encryption one if an unencrypted `CANCEL` is shown
+> to disclose more than identifiers.
 
 - **A request names a session it holds.** Every request but `NEGOTIATE`,
   `SESSION_SETUP`, `ECHO` and `CANCEL` names a session this connection set up
@@ -745,12 +753,13 @@ one gateway node's memory; a client that loses the node signs in again.
 > that browse shares keep working. A guest reaches data only where an operator
 > chose to publish it unsigned, as with `guest ok` on a Samba share; Windows
 > Server and the common NAS products ship with guest access off, as this default
-> is. An encrypting share is excluded because its promise is that no file data
-> travels in clear, and a keyless session cannot keep it. The confinement is
-> this RFC's, not RFC 18's, so no admission rule elsewhere can widen it. Refuse
-> keyless sessions outright if §5.2's services are shown to leak what an
-> unauthenticated caller must not see; withdraw the guest flag if guest shares
-> are shown to be reached by sessions that meant to sign.
+> is. An encrypting share is excluded because its promise is that nothing
+> travels in clear but the tree connect reply and a plain `CANCEL`, and a
+> keyless session cannot keep it. The confinement is this RFC's, not RFC 18's,
+> so no admission rule elsewhere can widen it. Refuse keyless sessions outright
+> if §5.2's services are shown to leak what an unauthenticated caller must not
+> see; withdraw the guest flag if guest shares are shown to be reached by
+> sessions that meant to sign.
 
 ### 4.2 Multichannel only within one node
 
@@ -1868,7 +1877,8 @@ An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` **MUST** be
 `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up (MS-SMB2 3.3.5.15). A
 `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below the 24 bytes of
 its response, 0 included, **MUST** close the connection with no response
-(3.3.5.15.12).
+(3.3.5.15.12). `Flags` is checked first, so a request that breaks both rules
+is answered `STATUS_NOT_SUPPORTED`.
 
 - Server-side copy (`FSCTL_SRV_COPYCHUNK`, and cloning by
   `FSCTL_DUPLICATE_EXTENTS_TO_FILE`) is the service's `Copy` and `Clone`, the
@@ -3217,10 +3227,10 @@ name, a SID, a principal or a client address
 | --- | --- | --- |
 | §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
-| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert it succeeds and its trees remain. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered |
-| §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. | an `IOCTL` run as an FSCTL, or a validation answered into a buffer the client did not offer |
+| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert it succeeds and its trees remain. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
+| §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
 | §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
-| §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, plain or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
+| §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, synchronous or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
 | §3.2 nonces | Encrypt from two channels of one session at once and across a re-authentication: assert every nonce carries the same fill, and the counter values are distinct and form one unbroken run. Set up two 3.0 sessions given one session key: assert their counters start at different values. | a counter kept per connection, or one that starts at zero |
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
 | §4.2 multichannel | smbtorture `smb2.multichannel`; then bind a channel to a session on another node and assert `STATUS_USER_SESSION_DELETED`. | channels accepted across nodes |

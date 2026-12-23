@@ -856,7 +856,7 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
   by control code; an `IOCTL` without `SMB2_0_IOCTL_IS_FSCTL` refused `STATUS_NOT_SUPPORTED`, and
-  a `MaxOutputResponse` below 24 bytes closing the connection (RFC 22 §10).
+  a `MaxOutputResponse` below 24 bytes closing the connection, the flag checked first (RFC 22 §10).
 - T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
   never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's
@@ -978,8 +978,8 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
   L52 cases.
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases, `CANCEL`
-  among them; a null or guest session re-authenticated as a user joins its client (RFC 22 §4.4).
+  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the releases and
+  `CANCEL`; a null or guest session re-authenticated as a user joins its client (RFC 22 §4.4).
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1018,7 +1018,7 @@ lsarpc.
   `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
   an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts (plan gap 36); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
-  RFC 18's plan's S2 (S6a).
+  RFC 18's plan's S2 (S6a). Those two rows' `CANCEL` steps are T11.5's.
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
   each interface a table keyed by opnum; an unknown opnum `DCERPC_FAULT_OP_RNG_ERROR`.
 - T6.3 Named pipes on `IPC$`: the pipe endpoints E7's `CREATE`, `WRITE` and `READ` rows dispatch to
@@ -1228,7 +1228,8 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
   unwatches.
 - T11.5 §18's §7 and §8 rows on `memory.New` and over loopback, the 10^3 cancel race included,
-  and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, §16.5's
+  and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, the
+  `CANCEL` steps of its signing and encryption rows, §16.5's
   chains and share removal, a moved share's lock and notify on `Revoked`, and §6.5's lock-sequence
   replay on `memory.New`, its persistent open made through the service.
 
@@ -1857,10 +1858,10 @@ each check runs").
 | --- | --- |
 | §3.1 dialects | T3.9 |
 | §3.1 server GUID | T3.2, T3.9; the second node (cluster) |
-| §4.1 signing | T3.3 (on vectors), T6.1 |
+| §4.1 signing | T3.3 (on vectors), T6.1, T11.5 (the `CANCEL` steps) |
 | §10 `IOCTL` header | T3.5 |
 | §4.4 client record | T5.4, T10.5 |
-| §4.1, §5.1 encryption | T3.4, T6.1 |
+| §4.1, §5.1 encryption | T3.4, T6.1, T11.5 (the `CANCEL` step) |
 | §3.2 nonces | T3.4 (on the counter), T5.5, T5.6 |
 | §4.1 ticket addresses | T4.3 (the address passed to `SignIn`), T16.1 |
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
