@@ -1138,8 +1138,10 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
 - T8.4 `SET_INFO`: times with -1 and -2 held at the open and `ChangeTime` never suspended, DOS
   attributes, end of file, allocation, disposition as one `SetAttr` through the open, a stream's
   refused by the service and answered `STATUS_NOT_SUPPORTED` (amendment A6, plan gap 6; the
-  stream case is deferred, §6.5), extended attributes compared without case (plan gap 20); the
-  refusals of Appendix E.3.
+  stream case is deferred, §6.5), extended attributes compared without case (plan gap 20); `Mode`
+  and `Position`, with write-through kept in the adapter's open until T10.2 adds
+  `AttrChange.WriteThrough` and changed through it from then on (plan gap 21); the refusals of
+  Appendix E.3.
 - T8.5 Rename and link (§13): the target from the share root, `ReplaceIfExists`, one `Rename` with
   the open as `from.Open`; the refusals of an open target and of a directory with an open inside
   it come from T5.3's `OpenFilesKeepNames`, tested here over loopback against an NFS rename of the
@@ -1220,12 +1222,16 @@ RFC 20 §4.7's `Keep`, §6.4.
   GUID, lease key, principal and share passed for RFC 14's match, which needs the client only
   under a lease and otherwise moves the open to it (RFC 22 §6.4); a lease's name compared by the
   service (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
-  another principal alone
-  `STATUS_ACCESS_DENIED` (RFC 14 §8.1 `ErrAccess`), otherwise `STATUS_OBJECT_NAME_NOT_FOUND`;
-  `FILE_WRITE_THROUGH` passed on the create as `OpenRequest.WriteThrough` and kept in
-  `Open.WriteThrough` (RFC 14 §8.1; plan gap 21); each channel kept by `Keep` while its session holds a durable open (plan gap 10).
+  another principal alone `STATUS_ACCESS_DENIED` (RFC 14 §8.1 `ErrAccess`), otherwise
+  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode kept in
+  `Open.WriteThrough`, set by the create (true on a continuously available share, RFC 22 §9.4)
+  and by `SET_INFO` `Mode`, and answered in `OpenResult`
+  (RFC 14 §8.1; RFC 22 §9.4; plan gap 21); each channel kept by `Keep` while its session holds a
+  durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
-  `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
+  `STATUS_DUPLICATE_OBJECTID`, another principal's or another lease key's as
+  `STATUS_ACCESS_DENIED` first, and one asking a lower oplock answered as RFC 22 §6.4 states;
+  the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
@@ -1422,7 +1428,8 @@ SMB rows.
   does not build: parked (§6.5), its `memory.New` half standing in T7.6 and T9.5.
 - T16.2 In-process rows, durability: stability, a loss reaching `FLUSH`, a durable and a persistent
   open across a restart, a session after a restart, §16.6's persistent state and a lock-sequence
-  replay across a restart, and the workload's I/O at 30 GB with its
+  replay across a restart, the lock and `Mode` steps of §18's "§6.4 client and name" row, which
+  need E8, E10 and E11, and the workload's I/O at 30 GB with its
   sign-out truncate read back cold, guest first and with a lease and a persistent handle once S6a
   holds. The workload row runs at 1 GB in the PR tier's in-process cell, and at 30 GB in a
   nightly cell on ditto (`host:dedicated`, its `/cache` volume), since 30 GB fits no standard
@@ -1598,18 +1605,25 @@ settled keeps its number, with what settled it.
 21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 14 §8.1): settled. The service compares
     the name with the rest of a reconnect's match, under the share's case rule, since a comparison
     after the call would come after the open was reattached. `pkg/vfs`'s `OpenRequest` and
-    `pkg/openstate`'s `ReconnectMatch` change in epic 10, with the client matched only under a
-    lease and `Adopt`, `OpenRequest.WriteThrough` and `Open.WriteThrough`; `Reconnect` answers
-    `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; the `decision:` comment in
+    `pkg/openstate`'s `ReconnectMatch` change in epic 10: the client is matched only under a
+    lease, and `Adopt` is added. Epic 10 also adds `OpenRequest.WriteThrough` and
+    `Open.WriteThrough`, which `SET_INFO` `Mode` changes by `AttrChange.WriteThrough` and
+    `OpenUpdate.WriteThrough`, and which `vfs.OpenResult` answers. `Reconnect` answers
+    `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; a replayed create by
+    another principal, naming a lease key the open's create did not, or naming none for an
+    open under one, answers `ErrAccess` before the session is judged, where `sameCreate` in
+    `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`, and accepts a
+    replay that names none (the key a create named and was refused is not in the open's record,
+    so after a restart a replay naming it is refused, a limit `opens.go` marks); the `decision:` comment in
     `pkg/openstate/durable.go` that matches the client on every reconnect goes. Epic 10 also settles
     how the service learns at a write that its open is persistent or write-through, `CheckIO`
     answering only an error.
-22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`). RFC 22 §6.4
-    grants a durable handle only beside a batch oplock or a lease with handle caching, while
-    RFC 14 §8.1 sets durability per open from its create request, and `OpenResult` does not
-    report the durability granted: T10.1 can only infer it from `OpenResult.Grant`, and the two
-    can disagree. Proposed: RFC 14 §8.1 grants durability only alongside a handle-caching or batch
-    grant, and `OpenResult` reports it. Epic 10.
+22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`): settled. An
+    SMB-durable open is granted only under handle caching, judged when it is made, and
+    `OpenResult` reports the durability and timeout the open holds, from which the adapter builds
+    the response context, on a replay too, but for the two cases RFC 22 §6.4 names.
+    `pkg/openstate` judges it only at the disconnect today, and `pkg/vfs`'s `OpenResult` reports
+    neither: epic 10 changes both.
 23. **A lease on a directory** (RFC 22 §6.2; RFC 14 §2.4). RFC 22 §6.2 grants a lease request on a
     directory none, and the adapter learns the file's type only from `OpenResult`. RFC 14 §2.4 now
     has the service ask open state for no grant on a directory, and §8.1 for no durability, so a
@@ -1905,6 +1919,8 @@ each check runs").
 | §4.4 guest session | T5.4, T5.5, T9.2, T10.1; the `CREATE` half T10.5 |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
+| §6.4 client and name | T10.5, T16.2 (the byte-range lock step, and the `SET_INFO` and `QUERY_INFO` `Mode` steps) |
+| §6.4 durable context | T10.5 |
 | §6.4 directory | T10.5 |
 | §6.4 durable across primary loss | T16.2 |
 | §6.4, §9.4 stable on persistent | T16.2 |
@@ -1965,7 +1981,7 @@ each check runs").
 | §11 inheritance at set | T12.5 |
 | §11 owner SID | T12.5 |
 | §11 null DACL | T12.5 |
-| §16.6: §16.1 to §16.5 translation vectors | each table's subtask: T5.3 (§16.1), T10.3 (§16.2), T7.4 and T8.3 (§16.3), T7.5, T9.2, T10.1 and T11.2 (§16.4), T3.8 (§16.5) |
+| §16.6: §16.1 to §16.5 translation vectors | each table's subtask: T5.3 (§16.1), the cluster stage (§16.2), T7.4 and T8.3 (§16.3), T7.5, T9.2, T10.1 to T10.4 and T11.2 (§16.4), T3.8 (§16.5) |
 | §16.6: §16.4 decoders fuzzed | rule 2, in each decoder's subtask (T7.1, T7.4, T7.8, T11.1, T12.1) |
 | §16.6: §16.4 NLM against an SMB byte-range lock | T16.6 |
 | §16.6: §16.4 SMB deny-write against an NFS write open | T16.6 |

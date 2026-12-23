@@ -541,8 +541,8 @@ type Open struct {
 	Suspended  TimeMask     // Modify, Access: times I/O through it leaves alone (below); zero: none
 	LossSeen   uint64       // volatile: the file's loss sequence it last reported (§8.1)
 	Channel    Channel      // replay ordering of its requests, checked at the primary (§8.1); zero: unordered
-	WriteThrough bool       // every write through it is stable (§8.1); never written
-	Durable    *DurableKeys // what a reconnect or replay must match; nil unless SMB-durable or persistent
+	WriteThrough bool       // every write through it is stable (§8.1); set by the create, changed by Update, true in every answer for a persistent open; never written
+	Durable    *DurableKeys // what a reconnect or replay must match; nil unless its create asked SMB-durable or persistent
 	Clone      *CloneSource // a clone's source, held by no client (§9.2); nil for every other open
 }
 
@@ -563,7 +563,8 @@ type Channel struct {
 	Outstanding [2]uint32 // in flight under Seq and under the ones before it; never written
 }
 
-// DurableKeys is what a reconnect or replay of an SMB-durable or persistent open matches on.
+// DurableKeys is what a reconnect or replay matches on, for an open whose create asked
+// SMB-durable or persistent, granted or not (§8.1).
 type DurableKeys struct {
 	Timeout  time.Duration // how long it is kept once its session ends
 	Create   [16]byte      // the create's own ID: a replay or reconnect must name it; zero: not named
@@ -2649,6 +2650,16 @@ name the stream, not the base file whose table a new primary installs it into.
 The adapter asks such an open durable instead
 ([RFC 22 §6.4](rfc-22-smb.md#6.4%20Durable%20and%20persistent%20handles)).
 
+**An SMB-durable open is granted only under handle caching.** An open that asks
+durable, not persistent, and is answered without a grant holding handle caching
+is recorded with `Durability` none, in the step that makes it, and keeps its
+`Durable.Create`, by which a replay finds it. Handle caching that a later open
+under the same lease key adds does not make it durable: its client was never
+told so, and it would hold its locks and deny mode for its whole `Timeout` after
+a disconnect. `OpenResult.Open` tells the caller the durability the open holds as
+it is answered, a replay included: none for an SMB-durable open whose grant holds
+no handle caching at that moment, as a disconnect then would close it.
+
 **An open of a directory is never durable.** The service **MUST** ask for none,
 leaving `OpenRequest.Durability` none whatever the protocol asked, as it asks
 for no caching grant ([§2.4](#2.4%20CachingGrant)), so a disconnect closes the
@@ -2660,9 +2671,12 @@ open, and through any open on a continuously available share, **MUST** be
 stable before it is acknowledged
 ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing); the service's rule,
 [RFC 17](rfc-17-vfs.md#6.%20Invariants%2C%20and%20the%20test%20of%20each) V19).
-So must every write through an open made write-through: its create sets
-`Open.WriteThrough`, which a reconnect keeps. A persistent open writes it
-nowhere, as its writes are stable without it.
+So must every write through an open while it is write-through: its create sets
+`Open.WriteThrough`, and `Update` sets or clears it later. A write admitted
+after the change is answered follows the new value. A reconnect and a replayed
+create keep and answer the current value, whatever the request asks. A
+persistent open writes it nowhere and always answers it true, as its writes are
+stable without it.
 
 > decision: continuous availability, and with it persistent opens, is opt-in per
 > share and off by default ([RFC 15 §5.3](rfc-15-topology.md#5.3%20Client%20addressing)).
@@ -2741,7 +2755,8 @@ refuses the reconnect, is `ErrAccess`, the open unchanged. Anything else is
 refused as if the open did not exist. An open under a lease key
 and without delete on close is also compared by name: the last component the reconnect presents against `Open.Name`,
 folded by the share's rule the reconnect carries, and another name is
-`ErrInvalid`, the open unchanged.
+`ErrInvalid`, the open unchanged. An open whose `Name` an unlink or a rename over
+it cleared is not compared: there is no name left to present.
 
 **An open under no lease key moves to the client that reconnects it.** When the
 call's client is not the open's, the open, its grant, its locks, its state
@@ -2757,14 +2772,19 @@ persistent open, so a later disconnect of that session times it.
 
 **Replays are answered, never applied twice.** A create marked as a replay
 whose `Durable.Create` names an existing open of the same client returns that
-open (`OpenResult.Replayed`). A create naming a create ID that another open of
-its client holds is `ErrCreateInUse` (`STATUS_DUPLICATE_OBJECTID`): one not
-marked as a replay, a replay of an open that is disconnected, and a replay on
-another session or share than the open's. The service asks this
-(`Opens.Replay`) before it looks up the name or judges the create, so a replay
-answers the open though its file was renamed or unlinked, is not refused for
-the name it finds or the open's own deny modes, and truncates nothing. A replayed
-create, like a replayed lock, is answered in grace too, as it creates no new
+open (`OpenResult.Replayed`). Such a replay is `ErrAccess`, the open unchanged,
+when its principal is not the open's, when it names a lease key the open's create
+did not name, or when it names none and the open is under one; all are judged
+before the session (MS-SMB2 3.3.5.9). An open whose create named a key that was
+refused is under none, so its replay may name that key or none. Otherwise, a
+create naming a create ID that another open of its client holds is
+`ErrCreateInUse` (`STATUS_DUPLICATE_OBJECTID`): one not marked as a replay, a
+replay of an open that is disconnected, and a replay on another session or share
+than the open's. The service asks this (`Opens.Replay`) before it looks up the
+name or judges the create, so a replay answers the open though its file was
+renamed or unlinked, is not refused for the name it finds or the open's own deny
+modes, and truncates nothing. A replayed create, like a replayed lock, is
+answered in grace too, as it creates no new
 state. A lock request on an SMB-durable v2 or persistent
 open names an index and a sequence; if `LockSeq` at that index already holds
 that sequence, the request is answered success without being applied, and
@@ -3437,7 +3457,7 @@ type Opens interface {
 	Reconnect(ctx, who Caller, o OpenID, m ReconnectMatch, s SessionRef) (OpenResult, error) // the open and its lease's state and epoch, which the response carries (MS-SMB2 3.3.5.9.7, 3.3.5.9.12); ErrNotYoursSessioned for a call with no session reconnecting an open created on one (§2.2)
 	Downgrade(ctx, who Caller, o OpenRef, q Seqs, access, deny Access) (seq uint32, err error) // the open's new Seq
 	ConfirmOpen(ctx, who Caller, o OpenRef, q Seqs) (seq uint32, err error)                   // §2.8; the open's new Seq
-	Update(ctx, who Caller, o OpenID, u OpenUpdate) error                   // delete on close and suspended times, through the open (§2.2, §9.4)
+	Update(ctx, who Caller, o OpenID, u OpenUpdate) error                   // delete on close, suspended times and write-through, through the open (§2.2, §8.1, §9.4)
 	DeletePending(ctx, f FileKey) (bool, error)                             // whether f is delete pending (§9.4), whichever open made it so, volatile or durable; an open that asked delete on close and has not closed does not count; changes nothing
 	Close(ctx, who Caller, o OpenRef, q Seqs) (CloseResult, error)          // CloseResult{Orphan bool; Unlink *PendingUnlink}: open state never unlinks; the service runs it
 	Refused(ctx, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error // §2.8: a refusal of a numbered request made before the step, the service's or an adapter's, judged at the owner's home primary and advancing Next as the step's answer cause would; an exempt cause advances nothing, and an owner with no Sequence stays new; ref names the open or lock state when o is zero
@@ -3515,7 +3535,7 @@ type OpenRequest struct {
 	MaxRead       bool          // the caller's maximal access to the file includes read (§8.1's app instance)
 	Reclaim       bool
 	Replay        bool          // a create marked as a replay: one naming its client's open by Durable.Create answers that open (§8.1)
-	WriteThrough  bool          // SMB FILE_WRITE_THROUGH: kept as Open.WriteThrough (§8.1)
+	WriteThrough  bool          // SMB FILE_WRITE_THROUGH: kept as Open.WriteThrough; ignored by a replay (§8.1)
 	Channel       uint16        // the create's channel sequence, the open's first (§8.1)
 	Seqs          Seqs          // the owner sequence presented, checked at its home primary (§2.8)
 	Via           FileID        // the directory it was opened through (§9.5)
@@ -3550,6 +3570,7 @@ type RefKind uint8 // Opened, Locked (a lock state), Delegated, Anonymous
 type OpenUpdate struct {
 	Delete          *bool    // set or clear delete on close (§9.4)
 	Suspend, Resume TimeMask // §2.2
+	WriteThrough    *bool    // set or clear Open.WriteThrough (§8.1)
 }
 
 // ReconnectMatch is what a reconnect presents beside its Caller (§8.1).
@@ -3701,8 +3722,8 @@ var (
 	ErrNoRecall        = errors.New("openstate: acknowledgement of a grant with no recall in flight")
 	ErrRecordChanged   = errors.New("openstate: client record's Adapter changed since it was read")
 	ErrAdapterVersion  = errors.New("openstate: adapter record of a version this node cannot read")
-	ErrInvalid         = errors.New("openstate: request out of bounds: an Adapter record past 4 KiB, a lock list past 64 ranges, an owner past 1,024 bytes, delete on close without delete access")
-	ErrAccess          = errors.New("openstate: the open was not granted the access the request needs, or is another principal's") // §2.2, §8.1, §9.4
+	ErrInvalid         = errors.New("openstate: request out of bounds: an Adapter record past 4 KiB, a lock list past 64 ranges, an owner past 1,024 bytes, delete on close without delete access, a reconnect under a lease naming another file")
+	ErrAccess          = errors.New("openstate: the open was not granted the access the request needs, or is another principal's, or a replay's lease key fails its match") // §2.2, §8.1, §9.4
 	ErrUnavailable     = errors.New("openstate: the client's lease owner is unreachable") // §4.1
 	ErrStopped         = errors.New("openstate: table not started, or stopped")
 	ErrCreateInUse     = errors.New("openstate: create ID names another open of the client") // §8.1: an SMB create's CreateGuid, held by an open its create did not make
@@ -3739,7 +3760,7 @@ Deleted numbers are not reused.
 | L9 | Open state never makes an extent ineligible for eviction or reclamation. | Engine layer: hold an open and a lock on a file, evict and reclaim its extent: assert both proceed. |
 | L11 | (cluster) A primary serves no open state past its node lease expiry less the drift bound. | Pause a primary past its node lease, let a new primary finish grace, resume the old one: assert it grants nothing. |
 | L14 | A delete-pending file refuses every new open and every rename, keeps its name until its last open closes, and then loses that name through the ordinary unlink, run as the marker; it is durable while the file has a persistent open. | Open a file twice over SMB, the first delete-on-close; close the first. The name resolves, a third open through each protocol and a rename are refused `ErrDeletePending`; close the second, the name is gone and the file released; with a second hard link, only the opened name goes. On a directory holding an entry, a set disposition is refused `ErrNotEmpty`, and the close of a delete-on-close open leaves it. Repeat on a persistent open across a failover, and with the last open closed by an administrator's revoke: the unlink runs as the marker. Hold a persistent open and a volatile open of one file and set the disposition through the persistent one, which holds delete access: `F‖id‖dp` is written. Close the persistent open: the record is gone, and the volatile open's close still removes the name. |
-| L15 | A reconnect matches only on principal, share, create ID and lease key, on the client too for an open under a lease key, and moves an open under no lease key to a client that may receive it; it rebinds the open to the reconnecting session, refused for a call with no session when the open was created on one; a replay returns its first result; an app instance closes only another client's open, for a caller that may read the file. | Reconnect an SMB durable v2 open with each of another share, create ID and lease key: each refused, the exact match accepted. As another principal: `ErrAccess`, then the owner accepted. From another client: refused under a lease key, and under none accepted when `Adopt` is set, with the open, its locks and its charges then that client's. Reconnect with no session an open created on one: `ErrNotYoursSessioned`. Replay a create with a dropped reply: one open, `Replayed`. On a persistent open, replay a lock with a sequence after a failover: success and one lock; a two-range lock under one sequence takes both ranges, and its retry after a refusal is applied, not answered as a replay. Reconnect in S2, drop S2's last channel: `Timeout` starts; equal session IDs on two nodes: disconnecting one leaves the other's opens. App instance: B with A's instance closes A's open; a lower version, a caller without read, and A's own second create do not. Under a lease, name another file: refused, the open unchanged. Move one of two v1 durable opens of one client, both with a zero create ID, then the other: both accepted. Reconnect an open made write-through: it stays so. |
+| L15 | A reconnect matches only on principal, share, create ID and lease key, on the client too for an open under a lease key, and moves an open under no lease key to a client that may receive it; it rebinds the open to the reconnecting session, refused for a call with no session when the open was created on one; a replay returns its first result; an app instance closes only another client's open, for a caller that may read the file. | Reconnect an SMB durable v2 open with each of another share, create ID and lease key: each refused, the exact match accepted. As another principal: `ErrAccess`, then the owner accepted. From another client: refused under a lease key, and under none accepted when `Adopt` is set, with the open, its locks and its charges then that client's. Reconnect with no session an open created on one: `ErrNotYoursSessioned`. Replay a create with a dropped reply: one open, `Replayed`. Replay it as another principal, then under a lease key its create did not name, then under none for an open under one, each on the open's session and on another: `ErrAccess` each time, the open unchanged; as the owner on another session: `ErrCreateInUse`. On a persistent open, replay a lock with a sequence after a failover: success and one lock; a two-range lock under one sequence takes both ranges, and its retry after a refusal is applied, not answered as a replay. Reconnect in S2, drop S2's last channel: `Timeout` starts; equal session IDs on two nodes: disconnecting one leaves the other's opens. App instance: B with A's instance closes A's open; a lower version, a caller without read, and A's own second create do not. Under a lease, name another file: refused, the open unchanged. Move one of two v1 durable opens of one client, both with a zero create ID, then the other: both accepted. Reconnect an open made write-through at its create, one made so by `Update`, and one whose mark `Update` cleared: each keeps its current value and answers it. |
 | L16 | One grant per (client, lease key, file); opens under one key never break their own lease; a v2 lease's epoch rises with every change of its kind sent to the holder, and a v1 lease's stays zero; an NFS delegation is never a handle grant; the service asks no grant for an open of a directory (§2.4); a new v2 lease starts at its request's epoch and a timeout raises none; an unasked return of a delegation is valid, an acknowledgement of a lease or oplock with no recall in flight is `ErrNoRecall`; a stat open breaks no grant; a change through an open breaks the caller's other keys. | Open a file twice from one client under one key, then under a second key: the second open does not break the first's lease, the third does, the first lease starts at the request's epoch (smbtorture `v2_epoch1`), each break carries a higher epoch, and no delegation is offered with the handle kind. Through the service (`internal/vfs`), open a directory asking a lease: granted none, and no key is recorded. Return a delegation with no recall outstanding: accepted, the grant gone. Acknowledge a lease break twice, and once after its recall timed out: each `ErrNoRecall`, nothing changed (smbtorture `breaking2`, `breaking5`, `lease.timeout`); an acknowledgement to a kind the recall did not ask is `ErrInvalid`, and the recall stays for a lease and ends at none for an oplock. A stat open from another client against a write lease: no break; one asking write-EA: broken. Rename through an open under key A a file with a lease under key B from the same client: B is broken; with no `via`, it is not. Race first opens under one free key on two files of one primary, by alice and by mallory under one `ClientGuid`: exactly one holds a lease, and the other's open is granted uncached. |
 | L17 | A lock names an owner, and an NFSv4 or NLM owner's locks never conflict with each other; an NLM lock needs no open. A lock request's ranges are granted all or none, at most 64 of them, and only a single range waits; an unlock stops at the first range its owner does not hold, `ErrRangeNotLocked`, which an NFSv4 or NLM owner never meets. A loss of NLM locks raises the durable NSM state number and reports it before grace. | Two NFSv4 lock-owners of one client lock one range: the second refused, its `LockedError` naming the first; one owner's overlapping ranges merge. An NLM lock is held with no open and refuses an overlapping NFSv4 lock. Over SMB, lock three ranges in one call whose third conflicts: refused, none held; a 65-range list: `ErrInvalid`, no step taken; a two-range list asking to wait: answered as not waiting. Unlock three in one call whose second is not held: `ErrRangeNotLocked`, the first released and the third held. Fail over a shard holding two hosts' NLM locks: the number rose before grace, both are reported through `Revoked`, their reclaims granted and a non-reclaim lock `ErrGrace`; a restart notice from one releases its locks at once. |
 | L20 | Each write request is applied whole under one version at the file's primary; overlapping writes resolve byte by byte in the primary's arrival order. | Service layer: two clients, one per protocol, write overlapping 1 MiB extents of distinct patterns 10⁴ times, with commits and offloads between: the overlap holds one writer's pattern, whole, the one acknowledged last. |
@@ -3756,7 +3777,7 @@ Deleted numbers are not reused.
 | L28b | (cluster) A partition between the lease owner and a gateway never expires a client that gateway still serves. | Partition the lease owner from the client's only gateway, not from the store, for two lease periods: the client is not expired while the gateway receives its renewals, and the gateway answers its open-state requests `ErrUnavailable` from half a lease on. |
 | L29 | `ReclaimComplete` is tracked per (client, shard, grace instance), every node start raises every shard's incarnation, and a loss signals every client its records name to reclaim. | An NFSv4.1 client completes, its shard fails over: `ClientStatus.ReclaimNeeded`, its reclaim accepted, grace not ended before it completes again; a reclaim at a shard that lost nothing returns its state, delegations included. On one node, restart twice: the incarnation rises each time (the verifier is RFC 8 E27) and each grace waits for a new completion. An NFSv4.0 client is answered `ErrStaleClient` until it confirms again, across a lease-owner restart. A handover whose old primary dies before the table arrives: `GraceInstance` = the new incarnation before serving. A failover writes no client record. |
 | L29b | A completion ends only the grace instances the client was shown. | Fail shard A over, let the client reclaim; fail shard B over inside the status cache window and deliver `ReclaimComplete` naming A's instance: B's grace is not ended for the client, and its next renewal shows `ReclaimNeeded` for B. With B in grace and A's instance finished, reclaim A's opens again: each is returned as A holds it, never `ErrNoGrace`, and the client's reclaims in B are granted after. |
-| L30 | Only a persistent open survives its primary's restart or failover, and every write through one, through an open made write-through, or through any open on a continuously available share, is stable before it is acknowledged. The service asks no durability for an open of a directory (§8.1). | Through the service (`internal/vfs`), open a directory asking a persistent handle, disconnect, reconnect: no open (`ErrNoReclaim`). Open SMB durable v2, write unstable, restart, reconnect: no open (`ErrNoReclaim`; RFC 22 §18 asserts the wire status). Repeat persistent on a continuously available share: the reconnect succeeds and every acknowledged write reads back. |
+| L30 | Only a persistent open survives its primary's restart or failover, and every write through one, through an open that is write-through, or through any open on a continuously available share, is stable before it is acknowledged. The service asks no durability for an open of a directory, and an SMB-durable open is granted only under handle caching (§8.1). | Through the service (`internal/vfs`), open a directory asking a persistent handle, disconnect, reconnect: no open (`ErrNoReclaim`). Open SMB durable v2 under a lease without handle caching: durability none; add handle caching through a second open under the key, replay the first and disconnect: still none, and no open. Open SMB durable v2 with handle caching, write unstable, restart, reconnect: no open (`ErrNoReclaim`; RFC 22 §18 asserts the wire status). Repeat persistent on a continuously available share: the reconnect succeeds and every acknowledged write reads back. |
 | L30b | A new primary installs every persistent and clone source open of a shard before it answers anything there. | Fail over under a persistent deny-write open with a 300 s `Timeout`; let grace end at 90 s with no reconnect: a write open from another client at 120 s is `ErrShareViolation`, and an NFSv3 write across the open's lock is refused. |
 | L33 | An SMB break that times out cuts the grant to none and keeps the opens, but for its disconnected durable opens that are not persistent, which close; a revoked NFS delegation's writes are refused. | A write delegation's holder never answers a recall; open conflictingly: the open proceeds after the deadline and the holder's later writes are `ErrRevoked`. Repeat with an SMB read-write-handle lease: the open proceeds at 35 s, the lease is none, and the holder's open still exists and its next write is accepted. |
 | L34 | A deferred delete runs as the principal that marked the file, never as the last closer. | P with delete access opens delete-on-close; Q without opens too; P closes, then Q: the name is removed. Q cannot set delete pending: `ErrAccess`. An open asking delete on close without delete access: `ErrInvalid`, no open made. |
