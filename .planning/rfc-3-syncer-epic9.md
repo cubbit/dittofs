@@ -129,7 +129,7 @@ number and title, not copied.
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5), and at the pinned upload pool and `Sched.Parked`; a `ponytail:` at the sampler (D4) and at B3's count, for a head in throttle backoff (D3) |
-| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
+| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T9.1, T9.2 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No public syncer symbol is added; T9.2 adds `Sched.Parked` to the internal scheduler, an accessor only `pool`'s tests call, behind a `decision:` marker as `Credit` and `Quantum` are, and names it in the frozen surface list |
 | rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5; `Sched.Parked` with B3, its only caller |
 
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.2, T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -256,7 +256,7 @@ a schedule, which is RFC 4's (§1.2).
     answers R23. Here both of B3's flows upload, so they compete in one half
     and B3 tests the upload scheduler's cap: fetches would run in the other half and bear on it
     not at all. Flow A keeps the upload half's queue full on a slow store while flow B keeps P/8
-    uploads outstanding on the same store, P the upload pool, pinned at 128, the default `upload_workers` (as B4 pins its pool, T9.2), (16 outstanding; B3 fails before the timer, naming P, if P/8 is below 1), below the P − cap that
+    uploads outstanding on the same store, P the upload pool, pinned at 128, the default `upload_workers` (as B4 pins its pool, #8397), (16 outstanding; B3 fails before the timer, naming P, if P/8 is below 1), below the P − cap that
     A's cap leaves free (at least P/4, RFC 3 §2.10's table). Turns are charged in worker-time
     (§2.9), so fair share alone would give A every worker B does not hold, more than its cap:
     only the cap stops A taking a freed worker while it holds its cap and B has work waiting. With B at P/2, fair share would settle both near P/2,
@@ -674,7 +674,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
 - **Tests:** none of their own: B2's flatness is E3's operation count in `unit` (its T3.1), and
-  B4's one `Get` is E6's single-flight count, which these benchmarks stand on (§1.2). Under the
+  B4's one `Get`, moving with B4, is E6's single-flight count, which these benchmarks stand on (§1.2). Under the
   leak check.
 
 ### T9.3 The `syncer-bench` and `syncer-bench-smoke` cells, and the suites paragraph
