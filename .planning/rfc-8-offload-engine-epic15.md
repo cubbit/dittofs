@@ -783,6 +783,19 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   namespace whose store names no composed configuration, `Pin`, `Current` and `Settings` each
   refused naming it (catches a fallback to another configuration, R65).
 - **Rules:** rule 6, the 41 messages; rule 7, the walk; rule 9, D2's `decision:` at `New`; rule 12, each port with its first caller, D2's members excepted.
+- **As built (2026-12-23):** offload stays off by default for v1.0, so no node composes the
+  offload path and a refusal at `New` would make every default node compose keys. D2's members
+  (`Deps.Carver`, `Deps.Chain`, `Deps.Puts`, their refusal at `New` and its table), `Content`
+  embedding `offload.Store`, and R12's record of the namespace and settings with its read-back
+  test move to the subtask whose port first calls them (T15.6 for the carver and `Store`, T15.8
+  for the chain and puts), with D2's exception to rule 12 dropped; `deps.go` carries the
+  `decision:`. The `Removed` row's "nothing at the remote store" and the `WrapKeys` row's
+  refused pass move with them, since `Run` puts nothing yet. The rows rewritten to the syncer's
+  refusal are 69, not 41, as develop added rows since this plan. The content wiring's `Carver`
+  holds only `Settings`: `Cut`, `ChunkID`, `BlockName` and `NewFold` join it with the ports that
+  call them. `NewOffload` takes its store configurations as an argument rather than through
+  `Params`, and a configuration answers a put's codec by namespace and store (`StoreConfig.Store`),
+  since a codec serves one namespace.
 
 ### T15.6 Carve
 

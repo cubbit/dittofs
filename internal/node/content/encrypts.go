@@ -192,7 +192,7 @@ func (e *Encrypts) fillStore(ctx context.Context, store [16]byte, wake bool) err
 		if n.Store != store {
 			continue
 		}
-		v, gone, err := e.read(ctx, n.ID)
+		v, gone, err := readEncrypts(ctx, e.cp, n.ID)
 		switch {
 		case err != nil:
 			failed[n.ID] = err
@@ -237,7 +237,7 @@ func (e *Encrypts) Fill(ctx context.Context, ns entity.NamespaceID) error {
 
 // fill is Fill, waking Run on a failure only when wake is set.
 func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) error {
-	v, gone, err := e.read(ctx, ns)
+	v, gone, err := readEncrypts(ctx, e.cp, ns)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.settle()
@@ -382,16 +382,15 @@ func (e *Encrypts) signal() {
 	}
 }
 
-// read is ns's stored encrypts, or gone when the namespace's record no
-// longer exists. A namespace that exists and holds no encrypts is an error,
-// so it is answered as encrypting and retried rather than read as false.
-func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone bool, err error) {
-	row, found, err := e.cp.Setting(ctx, entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
+// readEncrypts is ns's bound encrypts as cp holds it; gone when ns has no
+// record, and an error when ns holds no encrypts or one not true or false.
+func readEncrypts(ctx context.Context, cp NamespaceReader, ns entity.NamespaceID) (v, gone bool, err error) {
+	row, found, err := cp.Setting(ctx, entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
 	if err != nil {
 		return false, false, err
 	}
 	if !found {
-		_, exists, err := e.cp.Namespace(ctx, ns)
+		_, exists, err := cp.Namespace(ctx, ns)
 		switch {
 		case err != nil:
 			return false, false, err

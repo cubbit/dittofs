@@ -128,6 +128,11 @@ type Fixture struct {
 	Journal journal.JournalID
 	Node    entity.NodeID // the node the engine runs as, its Deps.Node
 	Dir     string        // the journal's directory, the engine's one device
+	// Offload is the offload path's content wiring of the process running
+	// now: its carver, chain, material and puts. Every start composes it,
+	// whatever a row asks.
+	Offload *content.Offload
+	wiring  wiring
 
 	t      *testing.T
 	logger *slog.Logger
@@ -1359,6 +1364,7 @@ func (f *Fixture) startOrErr() error {
 		t.Fatalf("fixture: open state: %v", err)
 	}
 	f.Opens = opens
+	f.composeOffload(ctx)
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
 	open := d.Open

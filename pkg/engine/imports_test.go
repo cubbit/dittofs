@@ -44,8 +44,9 @@ var allowed = map[string][]string{
 	// The test fixture composes the engine over the real journal, its seam and
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
-	// put the fault-injecting kv.KV under that store.
-	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
+	// put the fault-injecting kv.KV under that store. The offload pipeline's
+	// tests run a pass over a real journal's offers.
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests, "offload_test"},
 	module + "pkg/journal/journaltest/kit": {"enginetest"},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
@@ -63,7 +64,9 @@ var allowed = map[string][]string{
 	// The engine's own package reads the remote tier's errors and the
 	// material errors a fetch ends with, both contracts; its unit tests fetch
 	// through RFC 3's syncer over the codec over that store, the codec's
-	// chain over RFC 5's in-memory key provider.
+	// chain over RFC 5's in-memory key provider. The fixture's store
+	// configuration composes the chain over the key provider's contract and
+	// its in-memory provider, which WrapKeys wraps.
 	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests},
 	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
 	module + "pkg/remote/codec":             {unitTests},
@@ -71,9 +74,15 @@ var allowed = map[string][]string{
 	module + "pkg/transform":                {unitTests},
 	module + "pkg/transform/chain":          {unitTests},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
-	module + "pkg/transform/keys":           {".", unitTests},
-	module + "pkg/transform/keystest":       {unitTests},
+	module + "pkg/transform/keys":           {".", "enginetest", unitTests},
+	module + "pkg/transform/keystest":       {"enginetest", unitTests},
 	module + "internal/archtest":            {internalTests},
+	// The offload pipeline takes the carver's root, whose settings it holds
+	// sealed, never its cut or fold (RFC 8 §2.8). The carver's internal
+	// parameters, which its root reaches, Go's internal rule keeps out of a
+	// direct import. Each other component's contract joins with the port
+	// that first types over it.
+	module + "pkg/carver": {"offload"},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
@@ -180,6 +189,9 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 // forbidden returns why the package at rel, a slash-separated path relative
 // to this directory, may not import path, or "" when it may.
 func forbidden(rel, path string) string {
+	if rel == "offload" && path == "os" {
+		return "the offload pipeline persists nothing of its own"
+	}
 	first, _, _ := strings.Cut(path, "/")
 	if !strings.Contains(first, ".") || within(path, module+"pkg/engine") {
 		return ""
@@ -226,6 +238,40 @@ func packageImports(t *testing.T, dir string) (imports, internal, xtest []string
 		}
 	}
 	return imports, pkg.TestImports, pkg.XTestImports
+}
+
+// TestImportRuleKeepsOffloadOnContracts pins the offload pipeline's row: its
+// production files take the carver's root and the journal's and the scheduler's
+// contracts, and refuse the components' implementations and os, which its
+// tests may import. The contracts every engine package may take, such as the
+// syncer's, it takes here too; the transitive walk holds it to its own row.
+func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
+	for _, c := range []struct {
+		path    string
+		allowed bool
+	}{
+		{module + "pkg/carver", true},
+		{module + "pkg/carver/carve", false},
+		{module + "pkg/carver/assembler", false},
+		{module + "pkg/transform/chain", false},
+		{module + "pkg/remote/codec", false},
+		{module + "pkg/syncer/pool", false},
+		{module + "pkg/journal", true},
+		{module + "pkg/workqueue", true},
+		{module + "pkg/metadata", false},
+		{"os", false},
+		{"context", true},
+	} {
+		if got := forbidden("offload", c.path) == ""; got != c.allowed {
+			t.Errorf("offload importing %s: allowed %v, want %v", c.path, got, c.allowed)
+		}
+	}
+	if why := forbidden("offload_test", "os"); why != "" {
+		t.Errorf("offload's tests may not import os: %s", why)
+	}
+	if forbidden(".", module+"pkg/carver") == "" {
+		t.Errorf("the engine's own files may import the carver's root, want only offload")
+	}
 }
 
 // TestImportRuleKeepsTheCompositionInTests pins that the unit composition's
