@@ -48,12 +48,13 @@ func (e *Engine) place(ctx context.Context) (placement, error) {
 
 	p.ids = ids
 
-	read := e.d.Lifecycle.Tags
+	var tags map[entity.ShareID]entity.TagRecord
 	if e.d.JournalPerDevice {
-		read = e.d.Lifecycle.TagsWithJournals
+		tags, err = e.d.Lifecycle.TagsWithJournals(ctx)
+	} else {
+		tags, err = e.d.Lifecycle.Tags(ctx)
 	}
 
-	tags, err := read(ctx)
 	if err != nil {
 		return placement{}, fmt.Errorf("engine: start: read the shares' tags: %w", err)
 	}
