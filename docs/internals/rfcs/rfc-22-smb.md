@@ -1557,9 +1557,10 @@ and the principal:
   v2; every dialect served sends one, since 2.0.2 is refused (§3);
 - for an open under a lease and without delete on close, the create names the
   open's file, its last component compared under the share's case rule. Another
-  name is `STATUS_INVALID_PARAMETER` and leaves the open as it was
-  (MS-SMB2 3.3.5.9.7). An open whose name an unlink or a rename over it cleared
-  is not compared ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens));
+  name is `STATUS_INVALID_PARAMETER` when every other condition here but the
+  principal's holds, and leaves the open as it was (MS-SMB2 3.3.5.9.7). An open
+  whose name an unlink or a rename over it cleared is not compared
+  ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens));
 - for v2, the `CreateGuid` is the open's;
 - the lease key it presents is the open's, and it presents none for an open
   with none;
@@ -1578,7 +1579,9 @@ holds an open of the same non-zero `CreateGuid`.
 > decision: a v2 reconnect naming another file is `STATUS_INVALID_PARAMETER`,
 > as v1 is. MS-SMB2 3.3.5.9.12 says `STATUS_OBJECT_NAME_NOT_FOUND`, but
 > smbtorture's v2 test, which this document requires to pass (§18), expects the
-> v1 status.
+> v1 status. For v1 too, the name is judged after the other conditions, where
+> 3.3.5.9.7 judges it before most of them: smbtorture's v1 test expects
+> `STATUS_OBJECT_NAME_NOT_FOUND` for another name with no lease context.
 
 > decision: compare the name's last component alone, not its path, where
 > MS-SMB2 3.3.5.9.7 compares the file name the lease holds. The open keeps its
@@ -1689,10 +1692,18 @@ The server must answer it without doing it twice.
   request names, by `CreateGuid`, an existing open of the same client returns
   that open (MS-SMB2 3.3.5.9.10), on any node, because the `CreateGuid` is kept
   with the open ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
-  A replay by another principal, one naming a lease key the open's create did not,
-  or one naming none for an open under a lease key, is `STATUS_ACCESS_DENIED`; one
-  that passes these but comes on another session is `STATUS_DUPLICATE_OBJECTID`
-  (MS-SMB2 3.3.5.9, in that order).
+  A replay by another principal, one naming another lease key or none for an open
+  under a lease key, or one naming a lease key for an open that holds an oplock, is
+  `STATUS_ACCESS_DENIED`; one that passes these but comes on another session or
+  share is `STATUS_DUPLICATE_OBJECTID`. A replay naming a lease key is not refused
+  for it when the open has neither a lease nor an oplock, as when the create's key
+  was refused or its file is a directory.
+
+  > decision: a replay that names a lease key, for an open that holds an oplock, is
+  > refused. MS-SMB2 3.3.5.9 compares the key only where the open has a lease, but
+  > smbtorture's `smb2.replay.replay-dhv2-oplock-lease`, which this document
+  > requires to pass (§18), expects `STATUS_ACCESS_DENIED`. Only a client that
+  > changes the request it replays meets it.
 
   > decision: a replay that names no lease key, for an open under one, is refused.
   > MS-SMB2 3.3.5.9 refuses when the open's key is not equal to the one the request
@@ -3104,10 +3115,10 @@ mapping it needs is here.
 | `Open.Mode.Deny` | the complement of `ShareAccess` over read, write and delete | — | a share bit set allows that access; RFC 14 holds what is refused |
 | `OpenRequest.Backup` | `FILE_OPEN_FOR_BACKUP_INTENT` | — | the service sets `Open.Mode.Privileged` when its caller is privileged (§11, S28); the only open where privilege counts, as `SMBCaps` leaves `PrivilegeOnEveryCall` unset |
 | `Caps` | `SMBCaps` on every call, `CREATE` included: `OpenFilesKeepNames`, `WantOpenID`, `GrantBelongsToOpen`, `ClientIsMachine` | — | `WantOpenID`: the `OpenID` the FileId's persistent half carries (§6.1), which a durable or persistent open needs; `GrantBelongsToOpen`: a grant asked with no lease key, an oplock, is the open's own (§6.2) |
-| `Open.Durability` | `DHnQ`, `DH2Q`; durable only under a batch oplock or a lease with handle caching; persistent when `DH2Q` asks it on a continuously available share; none on a directory | the durable context, from `OpenResult` | §6.4 |
-| `OpenRequest.WriteThrough` | `FILE_WRITE_THROUGH`; true whatever the client asked on a continuously available share, on a connection given persistent handles, as §9.4 says | `FileModeInformation`, from `OpenResult` | kept as `Open.WriteThrough`, changed by `AttrChange.WriteThrough` on a `FileModeInformation` set; a reconnect keeps the current value (RFC 14 §8.1) |
+| `Open.Durability` | `DHnQ`, `DH2Q`; durable only under a batch oplock or a lease with handle caching; persistent when `DH2Q` asks it on a continuously available share; none on a directory | none | the response's durable context comes from `OpenResult`; §6.4 |
+| `OpenRequest.WriteThrough` | `FILE_WRITE_THROUGH`; true whatever the client asked on a continuously available share, on a connection given persistent handles, as §9.4 says | none | kept as `Open.WriteThrough`, changed by `AttrChange.WriteThrough` on a `FileModeInformation` set; a reconnect keeps the current value (RFC 14 §8.1); a `FileModeInformation` query answers it from `OpenResult` |
 | `ReconnectMatch.Name`, `Fold`, `Adopt` | the create's last component; the share's case rule; false for an all-zero `ClientGuid` or a session with a record of its own | none | §6.4 |
-| `Durable.Timeout` | the durable timeout the create negotiated | the durable context, from `OpenResult` | MS-SMB2 3.3.5.9.10 bounds |
+| `Durable.Timeout` | the durable timeout the create negotiated | none | MS-SMB2 3.3.5.9.10 bounds; the response's durable context takes it from `OpenResult` |
 | `Durable.Create` | `CreateGuid` (`DH2Q`, `DH2C`) | — | zero for a v1 durable open |
 | `Durable.Instance` | `AppInstanceId`, `AppInstanceVersion` | — | §6.4 |
 | `Durable.LockSeq` | `LockSequenceNumber` and `LockSequenceIndex` | — | §6.5; durable v2 and persistent opens on 3.x |
@@ -3233,7 +3244,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrState` (`CreateInUse`) — a create naming a create ID another open of the client holds, not marked as a replay, a replay of a disconnected open, or a replay on another session or share than the open's ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `STATUS_DUPLICATE_OBJECTID` |
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | `STATUS_ACCESS_DENIED` |
 | `ErrWrongSecurity` — the share's policy does not admit the session's authentication ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED`, at tree connect and on any later request |
-| `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session; `STATUS_ACCESS_DENIED` for a replayed `CREATE` whose user or lease key is not its open's (MS-SMB2 3.3.5.9) |
+| `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session |
 | `ErrState` (`OpenMode`) — a read, a write or a size change through an open not granted it ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED` (MS-SMB2 3.3.5.12, 3.3.5.13, 3.3.5.21.1) |
 | `ErrInstanceVersion`: an app instance version not above its open's (§6.4) | `STATUS_FILE_FORCED_CLOSED`, matched before `ErrShareViolation`, which it also is |
 | `ErrInvalid` of a lease reconnect naming another file (§6.4) | `STATUS_INVALID_PARAMETER` |
@@ -3620,7 +3631,7 @@ name, a SID, a principal or a client address
 | §3.3 pending ceiling | smbtorture `smb2.credits.1conn_ipc_max_async_credits`: on one connection, `READ`s of empty named pipes on `IPC$` park until 511 are pending, and each one after is `STATUS_INSUFFICIENT_RESOURCES` at once. | no pending ceiling, or one that counts held requests and not parked ones |
 | §3.3 multi-session host through a freeze *(1 node)* | One connection carries 40 sessions, each writing its own 4 GiB profile disk at queue depth 8 with 64 KiB writes. Freeze the share for 20 s, then stall the metadata store for 30 s: assert every write held is answered success after each, none `STATUS_INSUFFICIENT_RESOURCES`, `adapter_held_requests` past 256 during the hold, and `adapter_hold_refusals_total{protocol="smb"}` unchanged. | a per-connection cap that fails a multi-session host's writes during a planned freeze or a short stall |
 | §16.5 share cap on a profile share *(1 node)* | The same 40-session host, its share the only one with calls in flight, the process memory limit set so its writes take the receive pool past three quarters. Assert no `WRITE` is answered `STATUS_INSUFFICIENT_RESOURCES` and `memory_pool_refusals_total{reason="share_cap"}` is unchanged. | a share cap ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) that fails a lone share's guests with I/O errors while no other share waits for the memory |
-| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, then with no lease context, each on its session and on another: assert `STATUS_ACCESS_DENIED` each time, then that the right replay returns the open. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
+| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, then with no lease context, each on its session and on another: assert `STATUS_ACCESS_DENIED` each time, then that the right replay returns the open. Replay the `CREATE` of a directory naming its lease key again: assert the open, with no lease. Replay a `CREATE` made with a batch oplock, naming a lease key: assert `STATUS_ACCESS_DENIED`. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
 | §4.3 session after a restart *(1 node)* | Hold a persistent open made on the node's first session after a start; restart the node and, before the client reconnects, set up a session, which takes the same session ID; drop that session's connection: assert the persistent open's timeout does not start, and the client's reconnect then succeeds. | an open named by a session ID a new process reuses |
 | §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
 | §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. B sends the same waiting `LOCK` twice: assert the first is `STATUS_LOCK_NOT_GRANTED` and the second waits; B then sends an unlock: assert `STATUS_RANGE_NOT_LOCKED` and the second still waits; repeat racing A's unlock, 10^3 times, B unlocking once per success: assert no lock of B's is left. A late `LockWaitOver` of an earlier request, `granted` true, comes while a later `LOCK` waits on the range another client now holds: assert it is not answered success. B closes its open with a `LOCK` waiting: assert `STATUS_RANGE_NOT_LOCKED`. An administrator revokes B's client with a `LOCK` waiting: assert the same. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |

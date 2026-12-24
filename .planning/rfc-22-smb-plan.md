@@ -1230,14 +1230,14 @@ RFC 20 §4.7's `Keep`, §6.4.
   (RFC 14 §8.1; RFC 22 §9.4; plan gap 21); each channel kept by `Keep` while its session holds a
   durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
-  `STATUS_DUPLICATE_OBJECTID`, another principal's or another lease key's as
-  `STATUS_ACCESS_DENIED` first, and one asking a lower oplock answered as RFC 22 §6.4 states;
+  `STATUS_DUPLICATE_OBJECTID`, another principal's, or one whose lease key RFC 22 §6.5
+  refuses, as `STATUS_ACCESS_DENIED` first, and one asking a lower oplock answered as RFC 22 §6.4 states;
   the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
-  no app instance passed for a session with a record of its own (RFC 22 §4.4); `pkg/vfs`'s
-  `ErrInstanceVersion` answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
+  no app instance passed for a session with a record of its own (RFC 22 §4.4); `ErrInstanceVersion`
+  added to `pkg/vfs` and answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
   reconnect, the matching rules, a reconnect after a rename (the old name of a leased file is
   refused, unless the open is delete on close), app instance takeover,
@@ -1611,12 +1611,11 @@ settled keeps its number, with what settled it.
     `Open.WriteThrough`, which `SET_INFO` `Mode` changes by `AttrChange.WriteThrough` and
     `OpenUpdate.WriteThrough`, and which `vfs.OpenResult` answers. `Reconnect` answers
     `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; a replayed create by
-    another principal, naming a lease key the open's create did not, or naming none for an
-    open under one, answers `ErrAccess` before the session is judged, where `sameCreate` in
-    `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`, and accepts a
-    replay that names none (the key a create named and was refused is not in the open's record,
-    so after a restart a replay naming it is refused, a limit `opens.go` marks
-    and epic 10 settles against RFC 14 §8.1); the `decision:` comment in
+    another principal, naming another lease key or none for an open under one, or naming a key
+    for an open that holds an oplock, answers `ErrAccess` before the session is judged, where
+    `sameCreate` in `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`,
+    and accepts a replay that names none, or that names a key for an open under none; the
+    `decision:` comment in
     `pkg/openstate/durable.go` that matches the client on every reconnect goes, and so do the
     comments on `Opens.Reconnect` in `pkg/openstate/opens.go` and on `OpenRequest` in
     `pkg/vfs/open.go` that match the client on every reconnect and leave the name to the adapter.
