@@ -76,7 +76,7 @@ const (
 	NamesPOSIX NameRule = iota + 1
 	// NamesWindows also refuses what a Windows client cannot open: invalid
 	// UTF-8, the characters MS-FSCC forbids, a trailing space or dot, and a
-	// reserved device name.
+	// name ReservedDevice reports.
 	NamesWindows
 )
 
@@ -118,24 +118,35 @@ func ValidateName(name []byte, rule NameRule, fold FoldRule, maxBytes int) error
 	if last := name[len(name)-1]; last == ' ' || last == '.' {
 		return ErrInvalidName
 	}
-	if reservedDevice(string(name)) {
+	if ReservedDevice(name) {
 		return ErrInvalidName
 	}
 	return nil
 }
 
-// reservedDevice reports CON, PRN, AUX, NUL, COM0-9 and LPT0-9 in any case,
-// alone or followed by a dot and anything.
-func reservedDevice(name string) bool {
-	base, _, _ := strings.Cut(name, ".")
-	switch strings.ToUpper(base) {
-	case "CON", "PRN", "AUX", "NUL":
-		return true
+var (
+	devices = [][]byte{[]byte("CON"), []byte("PRN"), []byte("AUX"), []byte("NUL"), []byte("CONIN$"), []byte("CONOUT$")}
+	ports   = [][]byte{[]byte("COM"), []byte("LPT")} // devices once a digit or a superscript 1 to 3 follows
+)
+
+// ReservedDevice reports a name Windows opens a device by: CON, PRN, AUX,
+// NUL, CONIN$, CONOUT$, COM0-9, COM¹-³, LPT0-9 or LPT¹-³ in any case, alone
+// or followed by spaces, a dot and anything (RFC 7 §3.8).
+func ReservedDevice(name []byte) bool {
+	base := name
+	if i := bytes.IndexByte(name, '.'); i >= 0 {
+		base = name[:i]
 	}
-	if len(base) == 4 && base[3] >= '0' && base[3] <= '9' {
-		switch strings.ToUpper(base[:3]) {
-		case "COM", "LPT":
+	base = bytes.TrimRight(base, " ")
+	for _, d := range devices {
+		if bytes.EqualFold(base, d) {
 			return true
+		}
+	}
+	for _, p := range ports {
+		if len(base) > len(p) && bytes.EqualFold(base[:len(p)], p) {
+			n := base[len(p):]
+			return len(n) == 1 && '0' <= n[0] && n[0] <= '9' || string(n) == "¹" || string(n) == "²" || string(n) == "³"
 		}
 	}
 	return false

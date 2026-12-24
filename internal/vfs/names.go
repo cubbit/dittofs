@@ -40,6 +40,7 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		return nil, vfs.File{}, err
 	}
 	defer release()
+	name = a.spelled(c, name)
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpLookup, dir, nil, name, entity.Execute); err != nil {
 		return nil, vfs.File{}, fs.notDir(ctx, a, dir, storeErr(err))
 	}
@@ -181,6 +182,7 @@ func (fs *Filesystem) create(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		return vfs.CreateResult{}, err
 	}
 	defer release()
+	name = a.spelled(c, name)
 	if ca.Attrs, err = fs.owners(ctx, c, ca.Attrs, ca.Owners); err != nil {
 		return vfs.CreateResult{}, err
 	}
@@ -307,6 +309,7 @@ func (fs *Filesystem) Link(ctx context.Context, c vfs.Call, dir vfs.Handle, name
 		return vfs.CreateResult{}, err
 	}
 	defer release()
+	name = a.spelled(c, name)
 	if err := a.same(target); err != nil {
 		return vfs.CreateResult{}, err
 	}
@@ -370,6 +373,7 @@ func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, 
 		return vfs.UnlinkResult{}, err
 	}
 	defer release()
+	name = a.spelled(c, name)
 	fs.through(ctx, a, c, dir.Open)
 	for {
 		seen, err := fs.entry(ctx, a, dir.H, name)
@@ -458,6 +462,7 @@ func (fs *Filesystem) Rename(ctx context.Context, c vfs.Call, from vfs.Target, f
 		return vfs.RenameResult{}, err
 	}
 	defer release()
+	fromName, toName = a.spelled(c, fromName), a.spelled(c, toName)
 	fs.through(ctx, a, c, from.Open)
 	if err := a.same(to); err != nil {
 		return vfs.RenameResult{}, err

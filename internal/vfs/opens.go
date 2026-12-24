@@ -78,6 +78,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	if a == nil {
 		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, req.Disposition)
 	}
+	req.Name = a.spelled(c, req.Name)
 	if req.Reconnect != nil {
 		return fs.reconnect(ctx, a, c, req)
 	}
