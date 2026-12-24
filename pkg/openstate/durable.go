@@ -785,6 +785,12 @@ func (t *Table) keepPending(ctx context.Context, e *entry, o *open, who Caller, 
 // it; nil: the close leaves none it does not already have. A directory that
 // holds an entry, or whose entries cannot be read, is left unmarked, and the
 // close goes on.
+//
+// decision: a close the table makes under a client step takes no admission
+// lock, so a create may commit between this read and the mark. The unlink at
+// the last close then refuses the directory and it stays; until that close it
+// takes no new name. Close such a directory's opens under its admission lock,
+// outside the client step, if a client is seen refused by such a mark.
 func (t *Table) closePending(ctx context.Context, e *entry, o *open) (*entity.DeleteRecord, error) {
 	if !o.Delete.OnClose || e.pending != nil {
 		return nil, nil

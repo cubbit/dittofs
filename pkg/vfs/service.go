@@ -182,7 +182,8 @@ type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
 	// DeletePending reports whether h's file is marked for delete, whichever
 	// open marked it: an open that asked delete on close and has not closed
-	// does not count. It is admitted as GetAttr is.
+	// does not count. It is admitted as GetAttr is, but for a HostCall, which
+	// it refuses.
 	DeletePending(ctx context.Context, c Call, h Handle) (bool, error)
 	// SetAttr changes a's attributes, all or none, but that a size change
 	// failing after the rest applied answers a PartialError naming them.

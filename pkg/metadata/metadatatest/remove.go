@@ -9,6 +9,9 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 func isNotEmpty(err error) bool {
@@ -68,7 +71,11 @@ func testUnlinkAndLink(t *testing.T, kvo Opener) {
 }
 
 func testRemoveDirectory(t *testing.T, kvo Opener) {
-	f := newFS(t, kvo, entity.FoldIdentity)
+	var faults *kvtest.FaultKV
+	f := newFS(t, func(tb testing.TB) kv.KV {
+		faults = kvtest.NewFaultKV(kvo(tb))
+		return faults
+	}, entity.FoldIdentity)
 	ns := f.s.Namespace()
 	d, made := f.create(f.admin, f.root, "d", directory(0o755))
 	holds := func(when string, want bool) {
@@ -80,10 +87,18 @@ func testRemoveDirectory(t *testing.T, kvo Opener) {
 	holds("just made", false)
 	f.create(f.admin, d, "x", regular(0o644))
 	holds("holding a file", true)
+	failed := errors.New("the scan failed")
+	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpScan, Key: "F‖*‖e", Action: sim.FaultAction{Err: failed}})
+	must(t, err)
+	faults.SetFault(sched)
+	if _, err := ns.HasEntries(ctx, made.Share, made.ID); !errors.Is(err, failed) {
+		t.Errorf("HasEntries whose scan failed: %v, want %v", err, failed)
+	}
+	faults.SetFault(nil)
 	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d")); !isNotEmpty(err) {
 		t.Fatalf("removing a non-empty directory: %v", err)
 	}
-	_, err := ns.Unlink(ctx, f.admin, d, []byte("x"))
+	_, err = ns.Unlink(ctx, f.admin, d, []byte("x"))
 	must(t, err)
 	holds("emptied", false)
 	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"))

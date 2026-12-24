@@ -53,6 +53,9 @@ func TestADirectoryHoldingAnEntryIsNotDeleted(t *testing.T) {
 			_, err := n.Close(ctx, c, r.Ref, vfs.Seqs{})
 			n.must(t, err)
 
+			// Another open keeps the directory from its last close, which would
+			// take a wrong mark away again.
+			n.openToDelete(t, c, "d", false)
 			r = n.openToDelete(t, c, "d", true)
 			if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {
 				t.Errorf("the delete-on-close open's close: %v", err)
@@ -117,4 +120,22 @@ func TestACreateWaitsForTheMarkOfItsDirectory(t *testing.T) {
 		t.Errorf("the create that waited: %v, want ErrDeletePending", err)
 	}
 	n.pendingIs(t, c, d.Handle, true)
+}
+
+// A file the store does not hold is stale, as GetAttr answers it, never unmarked; and a host's
+// call, which has no use for the answer, is refused.
+func TestDeletePendingIsRefused(t *testing.T) {
+	n := newNames(t)
+	n.writableRoot(t)
+	ctx := t.Context()
+	h := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular).Handle
+	host := n.admin
+	host.Caps = vfs.NLMCaps
+	if _, err := n.DeletePending(ctx, host, h); !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("DeletePending of a host's call: %v, want ErrInvalid", err)
+	}
+	gone := entity.NewHandle(n.share, entity.NewFileID())
+	if _, err := n.DeletePending(ctx, n.admin, gone); !errors.Is(err, vfs.ErrStale) {
+		t.Errorf("DeletePending of a file the store does not hold: %v, want ErrStale", err)
+	}
 }
