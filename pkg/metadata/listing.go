@@ -3,16 +3,18 @@ package metadata
 import (
 	"bytes"
 	"context"
+	"errors"
 	"iter"
 	"math"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
 
 // Listed is one entry of a listing and the cookie that resumes the listing
-// after it. File is the child's record, in EntriesPlus only.
+// after it. File is the child's record, in EntriesPlus and LookupEntry only.
 type Listed struct {
 	Entry  entity.Entry
 	Cookie uint64
@@ -34,6 +36,41 @@ func (n Namespace) Entries(ctx context.Context, id entity.Identity, dir entity.H
 // EntriesPlus is Entries with each child's File.
 func (n Namespace) EntriesPlus(ctx context.Context, id entity.Identity, dir entity.Handle, after uint64) iter.Seq2[Listed, error] {
 	return n.list(ctx, id, dir, after, true)
+}
+
+// LookupEntry is the one entry EntriesPlus would yield for name, compared as
+// Lookup compares it, under its stored spelling: one entry read and one file
+// read, after the caller's list right on dir is checked, not the traverse
+// right Lookup asks. A name no entry of the share can have, "." and ".."
+// among them, is not found, as any other name a listing does not yield.
+func (n Namespace) LookupEntry(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte) (l Listed, err error) {
+	defer opError(&err, "lookup entry", dir, name)
+	err = n.s.kv.View(ctx, func(r kv.Reader) error {
+		share, d, err := dirIn(r, dir)
+		if err != nil {
+			return err
+		}
+		if err := authorize(r, id, d, entity.ListDirectory); err != nil {
+			return err
+		}
+		b, err := n.s.bound(r, share)
+		if err != nil {
+			return err
+		}
+		e, f, found, err := b.entryIn(r, share, d.ID, name)
+		if errors.Is(err, entity.ErrInvalidName) || errors.Is(err, entity.ErrNameTooLong) || err == nil && !found {
+			return merrs.NewNotFoundError(string(name), "entry")
+		}
+		if err != nil {
+			return err
+		}
+		l = Listed{Entry: e, Cookie: b.digest.Digest(b.fold.Fold(e.Name)), File: f}
+		return nil
+	})
+	if err != nil {
+		return Listed{}, err
+	}
+	return l, nil
 }
 
 func (n Namespace) list(ctx context.Context, id entity.Identity, dir entity.Handle, after uint64, plus bool) iter.Seq2[Listed, error] {

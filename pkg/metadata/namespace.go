@@ -77,6 +77,24 @@ func (b bound) entryKeyFor(share entity.ShareID, dir entity.FileID, name []byte)
 	return entryKey(share, dir, b.digest.Digest(folded), folded), nil
 }
 
+// entryIn is the entry name names in dir and its file, one read each, and
+// false where it names nothing.
+func (b bound) entryIn(r kv.Reader, share entity.ShareID, dir entity.FileID, name []byte) (e entity.Entry, f entity.File, found bool, err error) {
+	key, err := b.entryKeyFor(share, dir, name)
+	if err != nil {
+		return e, f, false, err
+	}
+	v, ok, err := get(r, key)
+	if err != nil || !ok {
+		return e, f, false, err
+	}
+	if e, err = decodeEntry(dir, v); err != nil {
+		return e, f, false, err
+	}
+	f, err = fileIn(r, share, e.Child)
+	return e, f, err == nil, err
+}
+
 // dirIn resolves a handle that must name a directory.
 func dirIn(r kv.Reader, h entity.Handle) (entity.ShareID, entity.File, error) {
 	share, _, err := h.Parse()
@@ -115,22 +133,10 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err != nil {
 			return err
 		}
-		key, err := b.entryKeyFor(share, d.ID, name)
-		if err != nil {
-			return err
-		}
-		v, ok, err := get(r, key)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		var ok bool
+		if _, child, ok, err = b.entryIn(r, share, d.ID, name); err == nil && !ok {
 			return merrs.NewNotFoundError(string(name), "entry")
 		}
-		e, err := decodeEntry(d.ID, v)
-		if err != nil {
-			return err
-		}
-		child, err = fileIn(r, share, e.Child)
 		return err
 	})
 	if err != nil {
@@ -161,23 +167,8 @@ func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_
 		if err != nil {
 			return err
 		}
-		key, err := b.entryKeyFor(share, dirID, name)
-		if err != nil {
-			return err
-		}
-		v, ok, err := get(r, key)
-		if err != nil || !ok {
-			return err
-		}
-		e, err := decodeEntry(dirID, v)
-		if err != nil {
-			return err
-		}
-		if child, err = fileIn(r, share, e.Child); err != nil {
-			return err
-		}
-		found = true
-		return nil
+		_, child, found, err = b.entryIn(r, share, dirID, name)
+		return err
 	})
 	return child, found, err
 }

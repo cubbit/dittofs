@@ -268,32 +268,8 @@ func (fs *Filesystem) cross(ctx context.Context, a *admitted, op vfs.Op, name []
 }
 
 // pseudoReadDir is ReadDir of a pseudo directory: its children after the
-// cursor, in cursor order, each listed only when it leads to a share the
-// caller would be admitted to. A share's mount lists as the share's root,
-// its File as the caller may read it, and is left out where the crossing
-// into it is refused, whatever the listing asks of its entries; a paused
-// share's mount, which the caller reaches after a retry, is crossed the same
-// way and lists as its pseudo directory, its handle and File both. A failure
-// of any share's reads fails the listing.
-//
-// decision: a paused share's mount is listed, as ListShares lists the share,
-// since its admission's ErrDelay is a retry and not a refusal, and it lists
-// as the pseudo directory it is mounted on, the one node whose handle and
-// attributes agree while the share's root answers nothing but ErrDelay: a
-// root's handle beside a pseudo directory's attributes would give one handle
-// two file ids. Lookup of the name answers ErrDelay meanwhile, and once the
-// share resumes both answer the root. RFC 17 §4.9 lists what leads to a share
-// the caller would be admitted to and says nothing of a paused one. Leave the
-// mount out instead if a client is seen caching the pseudo handle as the
-// share and not taking the root's handle a later Lookup answers.
-//
-// decision: a pseudo directory above a share, such as /hr over /hr/payroll,
-// is listed to a caller admission admits there though its share grant gives
-// it nothing below: only the mount checks the grant, by crossing into the
-// share, so a caller with no grant learns the path one level up and not the
-// mount. A lookup reaches any pseudo directory anyway, so this hides nothing
-// a walk does not learn. Check the grants below a pseudo directory too if
-// share paths are found to be secret.
+// cursor, in cursor order, each listed as pseudoEntry says. A failure of any
+// share's reads fails the listing.
 //
 // ponytail: each listing admits the caller to every share below each child,
 // O(shares) admissions a page, and reads each mounted share's root again.
@@ -315,48 +291,104 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 			page.EOF = false
 			break
 		}
-		e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
-		admitted, err := fs.reaching(ctx, c, 0, child)
+		e, listed, err := fs.pseudoEntry(ctx, c, vfs.OpReadDir, t, child, want)
 		if err != nil {
 			return vfs.Page{}, err
 		}
-		if admitted == nil {
+		if !listed {
 			continue
-		}
-		// A mount's number is its pseudo directory's, the file id it is
-		// mounted on, never the share root's.
-		e.Number = child.Number()
-		var f vfs.File
-		if child.Share == nil {
-			e.Handle = child.Handle()
-			if want&vfs.EntryFile != 0 {
-				f = fs.pseudoFile(ctx, c, 0, t, child)
-			}
-		} else {
-			paused := admitted.share.State == entity.ShareQuiesced
-			h, root, err := fs.cross(ctx, admitted, vfs.OpReadDir, e.Name, want&vfs.EntryFile != 0 && !paused)
-			if authz.Refused(err) {
-				continue
-			}
-			if err != nil {
-				return vfs.Page{}, storeErr(err)
-			}
-			e.Handle, f = h, root
-			if paused {
-				e.Handle = child.Handle()
-				if want&vfs.EntryFile != 0 {
-					f = fs.pseudoFile(ctx, c, 0, t, child)
-				}
-			}
-		}
-		if want&vfs.EntryFile != 0 {
-			e.File = &f
-		}
-		if want&vfs.EntryHandle == 0 {
-			e.Handle = nil
 		}
 		page.Entries = append(page.Entries, e)
 		page.Next = e.Cursor
 	}
 	return page, nil
+}
+
+// pseudoLookupEntry is LookupEntry in a pseudo directory: the child name
+// names, as pseudoReadDir lists it, and ErrNotFound for one it leaves out.
+func (fs *Filesystem) pseudoLookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	t, err := fs.tree(ctx)
+	if err != nil {
+		return vfs.DirEntry{}, err
+	}
+	n, ok := t.Node(dir)
+	if !ok {
+		return vfs.DirEntry{}, vfs.ErrStale
+	}
+	child := n.Child(string(name))
+	if child == nil {
+		return vfs.DirEntry{}, vfs.ErrNotFound
+	}
+	e, listed, err := fs.pseudoEntry(ctx, c, vfs.OpLookupEntry, t, child, want)
+	if err == nil && !listed {
+		err = vfs.ErrNotFound
+	}
+	return e, err
+}
+
+// pseudoEntry is a pseudo directory's child as op lists it to the call c,
+// and false where it is left out: it is listed only when it leads to a share
+// the caller would be admitted to. A share's mount lists as the share's root,
+// its File as the caller may read it, and is left out where the crossing
+// into it is refused, whatever the listing asks of its entries; a paused
+// share's mount, which the caller reaches after a retry, is crossed the same
+// way and lists as its pseudo directory, its handle and File both.
+//
+// decision: a paused share's mount is listed, as ListShares lists the share,
+// since its admission's ErrDelay is a retry and not a refusal, and it lists
+// as the pseudo directory it is mounted on, the one node whose handle and
+// attributes agree while the share's root answers nothing but ErrDelay: a
+// root's handle beside a pseudo directory's attributes would give one handle
+// two file ids. Lookup of the name answers ErrDelay meanwhile, and once the
+// share resumes both answer the root. RFC 17 §4.9 lists what leads to a share
+// the caller would be admitted to and says nothing of a paused one. Leave the
+// mount out instead if a client is seen caching the pseudo handle as the
+// share and not taking the root's handle a later Lookup answers.
+//
+// decision: a pseudo directory above a share, such as /hr over /hr/payroll,
+// is listed to a caller admission admits there though its share grant gives
+// it nothing below: only the mount checks the grant, by crossing into the
+// share, so a caller with no grant learns the path one level up and not the
+// mount. A lookup reaches any pseudo directory anyway, so this hides nothing
+// a walk does not learn. Check the grants below a pseudo directory too if
+// share paths are found to be secret.
+func (fs *Filesystem) pseudoEntry(ctx context.Context, c vfs.Call, op vfs.Op, t *pseudofs.Tree, child *pseudofs.Node, want vfs.EntryFields) (vfs.DirEntry, bool, error) {
+	e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
+	admitted, err := fs.reaching(ctx, c, 0, child)
+	if err != nil || admitted == nil {
+		return vfs.DirEntry{}, false, err
+	}
+	// A mount's number is its pseudo directory's, the file id it is
+	// mounted on, never the share root's.
+	e.Number = child.Number()
+	var f vfs.File
+	if child.Share == nil {
+		e.Handle = child.Handle()
+		if want&vfs.EntryFile != 0 {
+			f = fs.pseudoFile(ctx, c, 0, t, child)
+		}
+	} else {
+		paused := admitted.share.State == entity.ShareQuiesced
+		h, root, err := fs.cross(ctx, admitted, op, e.Name, want&vfs.EntryFile != 0 && !paused)
+		if authz.Refused(err) {
+			return vfs.DirEntry{}, false, nil
+		}
+		if err != nil {
+			return vfs.DirEntry{}, false, storeErr(err)
+		}
+		e.Handle, f = h, root
+		if paused {
+			e.Handle = child.Handle()
+			if want&vfs.EntryFile != 0 {
+				f = fs.pseudoFile(ctx, c, 0, t, child)
+			}
+		}
+	}
+	if want&vfs.EntryFile != 0 {
+		e.File = &f
+	}
+	if want&vfs.EntryHandle == 0 {
+		e.Handle = nil
+	}
+	return e, true, nil
 }

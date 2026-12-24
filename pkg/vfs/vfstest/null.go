@@ -100,6 +100,10 @@ func (Null) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte)
 	return nil, vfs.File{}, nil
 }
 
+func (Null) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	return vfs.DirEntry{}, nil
+}
+
 func (Null) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	return vfs.Page{EOF: true}, nil
 }

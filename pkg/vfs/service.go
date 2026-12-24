@@ -165,6 +165,11 @@ type Clients interface {
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.
 type Names interface {
 	Lookup(ctx context.Context, c Call, dir Handle, name []byte) (Handle, File, error)
+	// LookupEntry is a listing of one name: the entry ReadDir would list for
+	// name, compared as Lookup compares it, under its stored spelling, and
+	// ErrNotFound for a name ReadDir would not list, "." and ".." included. It
+	// needs ReadDir's right on dir, not Lookup's.
+	LookupEntry(ctx context.Context, c Call, dir Handle, name []byte, want EntryFields) (DirEntry, error)
 	ReadDir(ctx context.Context, c Call, dir Handle, after Cursor, max int, want EntryFields) (Page, error)
 	// Create makes a directory, symlink, special file, or an NFSv3 regular
 	// file.
@@ -326,6 +331,7 @@ const (
 	OpNoticeCallbacks
 
 	OpLookup
+	OpLookupEntry
 	OpReadDir
 	OpCreate
 	OpLink
@@ -388,7 +394,7 @@ var opNames = [...]string{
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
 	OpHostRestarted: "HostRestarted", OpNoticeCallbacks: "NoticeCallbacks",
-	OpLookup: "Lookup", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
+	OpLookup: "Lookup", OpLookupEntry: "LookupEntry", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpDeletePending: "DeletePending", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
 	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
@@ -457,7 +463,7 @@ func snake(name string) string {
 // check stops seeing it.
 func Mutates(op Op) bool {
 	switch op {
-	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpStreams,
+	case OpPropose, OpTestState, OpLookup, OpLookupEntry, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
 		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
 		return false

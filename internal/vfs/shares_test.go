@@ -1213,7 +1213,7 @@ func TestAPseudoListingIsTheSameWhateverIsAsked(t *testing.T) {
 }
 
 // Crossing from the pseudo-filesystem into a share is decided through the
-// audited chokepoint, by a lookup and by a listing alike.
+// audited chokepoint, by a lookup and by either listing alike.
 func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	rec := &recorder{}
 	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
@@ -1225,6 +1225,8 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	s.must(t, err)
 	_, err = s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle)
 	s.must(t, err)
+	_, err = s.LookupEntry(ctx, admin, root, []byte("data"), vfs.EntryHandle)
+	s.must(t, err)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	var ops []vfs.Op
@@ -1233,8 +1235,8 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 			ops = append(ops, e.Op)
 		}
 	}
-	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir}) {
-		t.Errorf("the crossings audited: %v, want a lookup then a listing", ops)
+	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir, vfs.OpLookupEntry}) {
+		t.Errorf("the crossings audited: %v, want a lookup, a listing and a listing of one name", ops)
 	}
 }
 

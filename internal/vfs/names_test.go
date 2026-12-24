@@ -1236,6 +1236,13 @@ func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
 			}
 			return *p.Entries[0].File, nil
 		}},
+		{"LookupEntry", func(n *names, h vfs.Handle) (vfs.File, error) {
+			e, err := n.LookupEntry(t.Context(), n.admin, n.fs.Root, []byte("f"), vfs.EntryFile)
+			if err != nil || e.File == nil {
+				return vfs.File{}, fmt.Errorf("entry %+v: %w", e, err)
+			}
+			return *e.File, nil
+		}},
 		{"GetAttr", func(n *names, h vfs.Handle) (vfs.File, error) {
 			return n.GetAttr(t.Context(), n.admin, h)
 		}},
