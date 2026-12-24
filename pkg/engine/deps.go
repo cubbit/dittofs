@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -15,6 +16,12 @@ import (
 // component's own type as it. Every member but VersionBlock and FreeSpace is
 // required: New refuses a missing one by name, so a fixture supplies stubs of
 // the whole interface, never nil.
+//
+// decision: Deps holds no carver, chain, puts or material yet, and New
+// refuses none: each joins Deps, refused nil by name at New, with the port
+// of the pipeline that first calls it, so no interface holds a method
+// nothing calls. A default node composes none of the offload path. Add them
+// when the pipeline cuts, pins or puts a block.
 type Deps struct {
 	// Node is this node's identity, from its bootstrap; JournalID looks up its
 	// devices under it.
@@ -91,8 +98,10 @@ type Journal interface {
 	Close() error
 }
 
-// Handle is one share's handle on a journal, as the engine calls it.
+// Handle is one share's handle on a journal, as the engine calls it, and as
+// the offload pipeline calls it.
 type Handle interface {
+	offload.Offers
 	WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (journal.Version, error)
 	ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (n int, missing []journal.Extent, held []journal.Held, asOf journal.Version, err error)
 	// Sync returns, per append stream holding a named record outside a

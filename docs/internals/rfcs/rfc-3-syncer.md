@@ -2166,8 +2166,9 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 
 Conformance says the syncer is correct; these say what it costs. They use the
 real clock — a virtual clock makes time free, the opposite of what a benchmark
-wants — and the in-memory store with a simulated link: a per-call latency and a
-per-byte time, never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)). Each reports throughput, allocations and
+wants. B1, B3 and B4 use the in-memory store with a simulated link, B2 the
+scheduler alone and B5 a real store; the link's per-call latency and per-byte
+time are never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)). Each reports throughput, allocations and
 peak memory, and a result is recorded with the revision it measured.
 
 | # | Measures | Setup | Expect |
@@ -2178,8 +2179,10 @@ peak memory, and a result is recorded with the revision it measured.
 | B4 | joined fetches | N readers on one cold chunk | one transfer, whatever N ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | B5 | the real link | the syncer over a local emulator of the remote service and over a real service, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers` | within a few percent of the raw calls; the gap is what the syncer costs on a real link |
 
-Benchmarks run after a change merges and never gate one; what gates a change
-instead is in [§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing). B5 needs a real store and credentials, and runs where those are.
+Benchmarks never gate a change; they run by hand in the syncer's manual suite
+([§8.6](#8.6%20Recording%20results)), and what gates a change instead is in [§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing).
+`syncer-bench-smoke` runs B1 to B4 once each on every pull request without gating,
+so none rots unseen. B5 needs a real store and credentials, and runs where those are.
 
 B5 reports a fraction of the raw calls' throughput, with the pools' occupancy
 beside it: a low fraction with a pool that is not full means the limit is
@@ -2199,7 +2202,7 @@ section is the plan around it.
 | Scheduler model | S13, S17, S18 and S20 over arrivals no hand-written case thinks of | random flows, classes, block sizes, joins and arrival times on the virtual clock, checked after every dispatch against a reference: the highest class first, deficit round robin within it, who runs next, that no dispatch takes a flow or store past its cap or fair share, and that waiters stay within the bound. A failing run is shrunk and kept |
 | Memory | S2 | held-pool heap checks ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)) |
 | Structure | the dependency set of [§1.4](#1.4%20It%20is%20testable%20on%20its%20own) | an import test |
-| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1–B4 on the in-memory store with a simulated link, B5 on a real store; after merge, never gating ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)) |
+| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone, B5 on a real store; by hand in the syncer's manual suite, and B1 to B4 once per pull request in its smoke cell; never gating a change ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)), though the smoke cell blocks after a merge; B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order, not a speed, is within one round |
 | Soak | leaks and drift | hours, nightly, in the engine's soak on the composed node ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)), against a local emulator of the remote service with outages injected on a cycle, asserting tasks, open connections, `inflight_bytes` and queue depth return to idle after each |
 
 There is no crash test here. The syncer persists nothing (S7), so a crash leaves
@@ -2315,7 +2318,7 @@ B4 is a count, not a speed, and is fully checked in CI.
 
 Beside what [the RFC index](rfc-index.md#Test%20tiers) asks every result to record: the backend and its
 region, round-trip time, bandwidth, block size, the pool sizes and the raw
-calls' throughput (B5); for B1–B4, the in-memory store's simulated latency and per-byte time.
+calls' throughput (B5); for B1, B3 and B4, the in-memory store's simulated latency and per-byte time; B2 has no link.
 
 **Suites.** §7's Group A and B checks against the in-memory store and its fault wrapper and §8's model, memory,
 import, fault-sweep and counted checks run in `unit`, and an allocation count the race detector skews
@@ -2323,9 +2326,10 @@ in an option of `unit` of its own, the syncer's allocation gate, on pull request
 checks (the Group A checks and the lifecycle checks, over RFC 4's codec store on the real store against the local
 emulator behind a fault proxy) run in `integration`. The scheduler model's fuzz
 target, FuzzSched, joins the nightly `fuzz` suite every storage component shares, and its seeds
-run in `unit`. §7.4's benchmarks run in a manual
-suite of the syncer's own, B5 against a real service only where credentials are; §8.1's soak runs in
-the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). None of these but `unit`, `integration` and `fuzz` is registered yet.
+run in `unit`. §7.4's benchmarks run in `syncer-bench`, a manual
+suite of the syncer's own, B5 against a real service only where credentials are, and B1 to B4 once
+each on every pull request in `syncer-bench-smoke`, both in the group `syncer`; §8.1's soak runs in
+the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). The syncer's allocation gate and B5's real-link option are not registered yet, and §8.1's soak has no rows in the engine's soak suite yet.
 
 ## 9. Open questions
 

@@ -26,6 +26,10 @@ import (
 // acknowledges in the rows below.
 var segmentTwo = []SegmentRange{{Segment: 2, Off: 0, Len: 1 << 30}}
 
+// ackParkEvents is room for the parks one acknowledgement reports, so a hook
+// that records them never blocks the call.
+const ackParkEvents = 8
+
 // wantAcknowledgedLoss checks what an acknowledged unread W2 leaves in a
 // journal: the extent reads missing and never W1 beneath it, Since yields its
 // loss, no segment is suspect, and segment 2 is gone from the directory.
@@ -62,6 +66,17 @@ func wantAcknowledgedLoss(t *testing.T, fixture *assembledJournal, j *Journal, h
 	wantRetired(t, fixture, 2)
 }
 
+// wantAckDropped checks that an acknowledgement's result lists exactly want as
+// the files it dropped extents of, with those extents.
+func wantAckDropped(t *testing.T, res AckResult, want ...AckDrop) {
+	t.Helper()
+	if !slices.EqualFunc(res.Dropped, want, func(a, b AckDrop) bool {
+		return a.File == b.File && slices.Equal(a.Extents, b.Extents) && slices.Equal(a.Repairable, b.Repairable)
+	}) {
+		t.Fatalf("AckResult.Dropped = %+v, want %+v", res.Dropped, want)
+	}
+}
+
 // An unread synced write the operator acknowledges on a serving journal reads
 // as lost, never as the write it replaced, through a loss record of reason
 // acknowledged that carries the synced flag, and its segment is retired
@@ -85,6 +100,7 @@ func TestAcknowledgeTurnsAnUnreadWriteIntoALoss(t *testing.T) {
 	if len(res.HoldFiles) != 0 || res.Unnamed {
 		t.Fatalf("Acknowledge answered %+v, want no hold file and nothing unnamed", res)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	var ev *LossEvent
 	for _, l := range j.Losses() {
 		if l.File == fileOf(1) {
@@ -124,6 +140,7 @@ func TestAcknowledgeUnreadableRetiresBeforeItReturns(t *testing.T) {
 	if len(res.HoldFiles) != 0 || res.Unnamed {
 		t.Fatalf("AcknowledgeUnreadable answered %+v, want no hold file and nothing unnamed", res)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
 	if err != nil {
 		t.Fatalf("the plain open after the acknowledgement: %v", err)
@@ -145,7 +162,7 @@ func TestAcknowledgeOfAReadableRangeDropsNothing(t *testing.T) {
 	withLimit(t, j)
 	h := shareOf(t, j, 1)
 	res, err := j.Acknowledge(t.Context(), segmentTwo)
-	if err != nil || len(res.HoldFiles) != 0 {
+	if err != nil || len(res.HoldFiles) != 0 || len(res.Dropped) != 0 {
 		t.Fatalf("Acknowledge of a readable range = %+v, %v, want nothing", res, err)
 	}
 	p := make([]byte, 16)
@@ -167,8 +184,9 @@ type unreadRangeFS struct {
 	on *atomic.Bool
 	// syncDir, while set, fails every directory sync with EIO.
 	syncDir *atomic.Bool
-	// writes, while set, fails every write of a segment with EIO: an
-	// append the device refuses.
+	// writes, while set, fails the next write of a segment with EIO and
+	// clears itself: one append the device refuses. A second refused segment
+	// in a row would stop the stream and fail whatever runs after the fault.
 	writes *atomic.Bool
 	// pass, when set, lets that many reads touching the range through
 	// before the fault fires: a header the scan reads whole whose later
@@ -254,7 +272,7 @@ func (f unreadRangeFile) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (f unreadRangeFile) WriteAt(p []byte, off int64) (int, error) {
-	if f.u.writes != nil && f.u.writes.Load() && strings.HasSuffix(f.name, ".seg") {
+	if f.u.writes != nil && strings.HasSuffix(f.name, ".seg") && f.u.writes.CompareAndSwap(true, false) {
 		return 0, syscall.EIO
 	}
 	return f.File.WriteAt(p, off)
@@ -417,6 +435,7 @@ func TestAcknowledgeAnUnreadTruncateDropsOlderContent(t *testing.T) {
 	if len(res.HoldFiles) != 0 {
 		t.Fatalf("Acknowledge named hold files %v, want none: no hold mark covers the file", res.HoldFiles)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	check := func(j *Journal, h *Handle) {
 		t.Helper()
 		if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 8)) {
@@ -493,9 +512,13 @@ func TestAcknowledgeUnreadableDefersPastTheOpenReserve(t *testing.T) {
 	// A headroom of one record keeps an open reserve of none: every loss of
 	// the acknowledgement defers.
 	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
-	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...); err != nil {
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...)
+	if err != nil {
 		t.Fatalf("AcknowledgeUnreadable: %v", err)
 	}
+	// A deferred loss is taken now and its record written by the retiring
+	// copy: the extent is listed as dropped all the same.
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	for _, id := range []core.SegmentID{1, 2} {
 		wantRetired(t, p.fixture, id)
 	}
@@ -565,10 +588,25 @@ func claimRetirement(t *testing.T, j *Journal) (complete func()) {
 	return func() {
 		j.core.Set().Release(2)
 		// The worker may take the released claim first; its own retirement
-		// then answers the waiter, and this one answers ErrClaimed.
-		if _, err := j.core.Retire(2, segment.NotHeld); err != nil && !errors.Is(err, segment.ErrClaimed) && !errors.Is(err, segment.ErrNotInSet) {
+		// then answers the waiter, and this one answers ErrNotInSet.
+		if _, err := retireUnclaimed(j); err != nil && !errors.Is(err, segment.ErrNotInSet) {
 			t.Errorf("complete the claimed retirement: %v", err)
 		}
+	}
+}
+
+// retireUnclaimed retires segment 2, trying again while the worker holds the
+// claim: its pass gives the claim back or retires the segment itself, and a
+// segment the worker retired answers ErrNotInSet. It gives up with ErrClaimed
+// after a minute, a backstop bound.
+func retireUnclaimed(j *Journal) (segment.Retirement, error) {
+	deadline := time.Now().Add(time.Minute)
+	for {
+		ret, err := j.core.Retire(2, segment.NotHeld)
+		if !errors.Is(err, segment.ErrClaimed) || time.Now().After(deadline) {
+			return ret, err
+		}
+		time.Sleep(time.Millisecond) // the poll's pause
 	}
 }
 
@@ -737,6 +775,196 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 			}
 		case <-time.After(time.Minute):
 			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
+		}
+	})
+	t.Run("another path's retirement landing while the call waits for pending records", func(t *testing.T) {
+		p := truncatePlant(t)
+		j, settle := p.openSettled(t)
+		h := shareOf(t, j, 1)
+		// File 3 lands on the stream file 2 did not take: its unsynced record
+		// is pending on a segment whose sync the hold parks, so the call's
+		// wait for pending records blocks there.
+		writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+		writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+		es, err := j.Inspect().File(fileOf(3))
+		if err != nil || len(es) == 0 {
+			t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+		}
+		hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+		complete := claimRetirement(t, j)
+		parked := make(chan struct{})
+		var once sync.Once
+		j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+		done := make(chan error, 1)
+		go func() {
+			_, err := j.Acknowledge(context.Background(), segmentTwo)
+			done <- err
+		}()
+		select {
+		case <-hold.Reached(): // the call waits for the pending record
+		case <-parked: // the call waits on the claim
+		case err := <-done:
+			t.Fatalf("Acknowledge answered %v before waiting", err)
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+		}
+		settle()
+		p.syncDir.Store(true)
+		complete()
+		hold.Release()
+		select {
+		case err := <-done:
+			p.syncDir.Store(false)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Acknowledge over a retirement whose directory sync failed during its wait for pending records answered %v, want %q", err, want)
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
+		}
+	})
+	// A claim released during the settle wait wakes the call but is not the
+	// retirement's answer: the retirement that follows still answers it,
+	// failed directory sync or durable alike, and the call answers once.
+	for _, tc := range []struct {
+		name    string
+		failDir bool
+	}{
+		{"a claim released during the settle wait, then a retirement whose directory sync failed", true},
+		{"a claim released during the settle wait, then a durable retirement", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := truncatePlant(t)
+			j, settle := p.openSettled(t)
+			h := shareOf(t, j, 1)
+			writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+			writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+			es, err := j.Inspect().File(fileOf(3))
+			if err != nil || len(es) == 0 {
+				t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+			}
+			hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+			if _, _, err := j.core.Set().ClaimRetirement(2); err != nil {
+				t.Fatalf("take the claim on segment 2: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := j.Acknowledge(context.Background(), segmentTwo)
+				done <- err
+			}()
+			select {
+			case <-hold.Reached(): // the call waits for the pending record
+			case err := <-done:
+				t.Fatalf("Acknowledge answered %v before waiting for the pending record", err)
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+			}
+			settle()
+			// The release the worker's requeue reports, then the retirement.
+			// The fault stands before the release: the worker may take the
+			// released claim and retire the segment itself, and its
+			// retirement must meet the same directory sync. Retire then
+			// answers ErrNotInSet, and the call's answer is the check.
+			p.syncDir.Store(tc.failDir)
+			j.core.Set().ReleaseAbandoned(2)
+			ret, rerr := retireUnclaimed(j)
+			p.syncDir.Store(false)
+			if !errors.Is(rerr, segment.ErrNotInSet) && (rerr != nil || ret.Durable == tc.failDir) {
+				t.Fatalf("Retire(2) = %+v, %v; want it to land with Durable %v, or the worker's retirement to have taken it", ret, rerr, !tc.failDir)
+			}
+			hold.Release()
+			var got error
+			select {
+			case got = <-done:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge did not answer within a minute of the retirement") // a backstop bound
+			}
+			switch {
+			case tc.failDir && (got == nil || !strings.Contains(got.Error(), want)):
+				t.Fatalf("Acknowledge over a retirement whose directory sync failed after a claim release answered %v, want %q", got, want)
+			case !tc.failDir && got != nil:
+				t.Fatalf("Acknowledge over a durable retirement after a claim release answered %v, want nil", got)
+			}
+		})
+	}
+	t.Run("a retirement whose answer lands after the settle wait ends", func(t *testing.T) {
+		p := truncatePlant(t)
+		j, settle := p.openSettled(t)
+		h := shareOf(t, j, 1)
+		writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+		writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+		es, err := j.Inspect().File(fileOf(3))
+		if err != nil || len(es) == 0 {
+			t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+		}
+		hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+		// The retirement of segment 2 pauses once the set has given the
+		// segment up and before it reports its failed directory sync.
+		unlinked := make(chan struct{})
+		answer := make(chan struct{})
+		var pause sync.Once
+		j.core.Retirer().SetBeforeAnswer(func(id core.SegmentID) {
+			if id == 2 {
+				pause.Do(func() { close(unlinked); <-answer })
+			}
+		})
+		freeAnswer := sync.OnceFunc(func() { close(answer) })
+		t.Cleanup(freeAnswer)
+		complete := claimRetirement(t, j)
+		parked := make(chan struct{}, ackParkEvents)
+		j.core.SetAckParked(func(core.SegmentID) {
+			select {
+			case parked <- struct{}{}:
+			default:
+			}
+		})
+		done := make(chan error, 1)
+		go func() {
+			_, err := j.Acknowledge(context.Background(), segmentTwo)
+			done <- err
+		}()
+		viaPark := false
+		select {
+		case <-hold.Reached(): // the call waits for the pending record
+		case <-parked: // the call waits on the claim
+			viaPark = true
+		case err := <-done:
+			t.Fatalf("Acknowledge answered %v before waiting", err)
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+		}
+		settle()
+		p.syncDir.Store(true)
+		go complete()
+		select {
+		case <-unlinked:
+		case <-time.After(time.Minute):
+			t.Fatalf("the retirement of segment 2 never left the set within a minute") // a backstop bound
+		}
+		hold.Release()
+		// The call ends its settle wait and looks at a segment already gone:
+		// it answers at once, or parks for the retirement's answer.
+		var got error
+		answered := false
+		if !viaPark {
+			select {
+			case got = <-done:
+				answered = true
+			case <-parked:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge neither answered nor waited within a minute of the segment leaving the set") // a backstop bound
+			}
+		}
+		freeAnswer()
+		if !answered {
+			select {
+			case got = <-done:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge did not answer within a minute of the retirement's answer") // a backstop bound
+			}
+		}
+		p.syncDir.Store(false)
+		if got == nil || !strings.Contains(got.Error(), want) {
+			t.Fatalf("Acknowledge over a retirement whose failed directory sync was reported after the settle wait answered %v, want %q", got, want)
 		}
 	})
 }
@@ -913,7 +1141,6 @@ func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *test
 	unmark.Length = 16
 	off := raw.Record{Kind: uint8(format.KindOffloaded), FileID: fileOf(1).Bytes(), Offset: 0, Length: 16, Seq: 302, Version: raw.Version{Counter: 1}, Tag: 1}
 	p := plantAck(t, nil, []raw.Record{w, unmark, off}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
-	p.writes.Store(true) // the fault the plant holds: every segment write fails
 	j, _ := p.open(t)
 	offloaded := func() bool {
 		es, err := j.Inspect().File(fileOf(1))
@@ -925,6 +1152,7 @@ func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *test
 	if !offloaded() {
 		t.Fatalf("the open rebuilt no offloaded bit from the readable offloaded record")
 	}
+	p.writes.Store(true) // the next segment write fails: the next segment's header, so the unmark record is never appended
 	if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
 		t.Fatalf("the faulted acknowledgement answered nil, want its unmark record's append refused")
 	}

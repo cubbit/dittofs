@@ -173,7 +173,7 @@ Sources are RFC 22 sections unless they name another document.
 | R26 | On a read-only file or directory, setting delete on close through disposition is `STATUS_CANNOT_DELETE`; `DispositionEx` with the ignore read-only flag through an open holding write attributes succeeds; a rename replacing it is `STATUS_ACCESS_DENIED`; reads, renames of it and attribute and EA sets, clearing included, succeed. | MUST | §16.3, RFC 7 §7.9 | T8.3c, T8.4b, T8.5 |
 | R27 | Setting the end of file truncates or extends; an allocation below the end of file truncates to the value rounded up to 4096, never growing the file; one above succeeds and moves neither the end of file nor the reported allocation. | MUST | §9.3 | T8.4b |
 | R28 | A disposition without POSIX semantics is one `SetAttr` setting `DeleteOnClose` through the open. While the mark stands, a `CREATE` or a rename of the marked file, and a create, link or rename into a marked directory, are `STATUS_DELETE_PENDING`. | MUST | §13, §16.3, App. G, RFC 14 §9.4 | T8.4b, T8.5 |
-| R29 | `Position` and `Mode` make no service call: they are held with the open and answered to its own queries, and write-through among them applies to later writes. | MUST | App. G | T8.4b, T8.3b |
+| R29 | `Position` makes no service call, and `Mode` makes none until T10.2 adds `AttrChange.WriteThrough`: from then on a set that changes write-through is one `SetAttr` through the open (plan gap 21). Both are held with the open and answered to its own queries, and write-through among them applies to later writes. | MUST | §9.4, App. G | T8.4b, T8.3b |
 | R30 | SMB matches extended attribute names without case: one `SET_INFO` is one `ChangeXattrs` with the request's whole list, a set replaces the value of the matching name and keeps its spelling, an empty value removes; an EA through a `FileId` passes the open as `Target.Open`; a query by name takes the first matching name in byte order and a full query shows every name. | MUST | §9.5 | T8.4a, T8.4b, T8.3b |
 | R31 | `ChangeXattrs` applies its list in order in one transaction, all or none, with one `Version`, matching by the first upcase table on every share (a name that is not UTF-8 matches only its own bytes); its count and value bounds apply to the result. The attributes a create sets (`CreateArgs.Xattrs`), a `CREATE`'s `ExtA` list among them, are applied by the same rule. `SetXattr`, `RemoveXattr` and `Xattrs` still compare bytes. | MUST | §9.5, RFC 7 §2.7 | T8.4a |
 | R32 | A short name or valid data length set is `STATUS_NOT_SUPPORTED`, a volume label set `STATUS_ACCESS_DENIED`, an object id set `STATUS_NOT_SUPPORTED`. | MUST | App. E.3 | T8.4b |
@@ -498,7 +498,8 @@ internal/adapter/smb/
   `protocol.Open` that hold the two (O15). A time set passes the open in `Target.Open`: the service
   already stores it on the open's grant.
 - **Acceptance criteria:**
-  - Each request makes at most one mutating call; `Position` and `Mode` make none.
+  - Each request makes at most one mutating call; `Position` makes none, and `Mode` none until T10.2
+    adds `AttrChange.WriteThrough` (R29).
   - A -1 time suspends at the primary; the adapter keeps no time state.
   - The refusals of E.3 and the read-only attribute rules hold.
 - **Tests:**

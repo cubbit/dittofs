@@ -149,8 +149,10 @@ walks the same day with alice-pc asking for a persistent handle instead.
 - Losing a primary loses its durable opens, which are then refused on
   reconnect; only persistent opens survive it, and no write acknowledged
   through one is lost.
-- A durable reconnect succeeds only for the same user, share, client
-  identifiers and lease key, within the open's timeout.
+- A durable reconnect succeeds only for the same user, share, create id and
+  lease key, within the open's timeout, and from the same client when the open
+  is under a lease. Such an open, unless it is delete on close, is also matched
+  by its file name, while it has one (§6.4).
 - A request waiting on a lease break never holds a worker, and every break ends,
   by acknowledgement or at its deadline, before the waiting request's own
   deadline.
@@ -182,7 +184,7 @@ is broken, for either protocol.
    client record, which holds no principal
    ([§4.4](#4.4%20The%20client%20record%20is%20the%20machine)).
 2. After a 10 s blip, bob's session sends a reconnect naming alice's FileId. It
-   is refused `STATUS_OBJECT_NAME_NOT_FOUND`: the principal differs
+   is refused `STATUS_ACCESS_DENIED`: the principal differs
    ([§6.4](#6.4%20Durable%20and%20persistent%20handles)).
 3. bob signs out before alice has reconnected. His logoff closes only his own
    session's opens; alice's disconnected open keeps running its timeout
@@ -322,7 +324,7 @@ rule. Assume `profiles` requires encryption and is continuously available.
    naming its old session so P1 tears it down first
    ([§4.3](#4.3%20Reconnect%20after%20a%20node%20is%20lost)), connects to the
    share and reconnects its handle; the reconnect is routed by the FileId to S1,
-   which checks it is the same user, share, client and lease
+   which matches it against the open
    ([§6.4](#6.4%20Durable%20and%20persistent%20handles)). This works for a
    durable open as well as a persistent one: S1 lost nothing. A lock request
    it re-sends because the reply was lost succeeds without being applied twice
@@ -877,8 +879,8 @@ card. A client asks for the server's addresses
 
 > decision: refuse a `ClientGuid` other than the session's, which MS-SMB2
 > 3.3.5.5 leaves optional. The client record is keyed by `ClientGuid` (§4.4), so
-> one session bound under two of them would sit in two records, and a reconnect
-> and an app instance are matched on the connection's. Revisit if a client is
+> one session bound under two of them would sit in two records, and a lease
+> reconnect and an app instance are matched on the connection's. Revisit if a client is
 > captured binding with a second `ClientGuid`.
 
 > decision: no multichannel across nodes. A session's keys, credits, open table
@@ -1499,6 +1501,26 @@ failing; it is offered only on continuously available shares.
 | durable v2 (`DH2Q`), not persistent | as v1 | durable; the client's timeout, 60 s if zero, at most 300 s |
 | durable v2 with `PERSISTENT` | the share is continuously available | persistent, same timeout bound |
 
+The response's durable context states the durability and the timeout the service
+answers (`OpenResult`), on a replayed `CREATE` too, and is left out when it
+answers none. The adapter does not work them out from the lease state: another
+open under the lease key may have changed the lease since
+([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+Two responses leave the context out though the open is durable:
+
+- a reconnect's (MS-SMB2 3.3.5.9.7, 3.3.5.9.12);
+- a replayed `CREATE`'s that asks less than a batch oplock, for an open under no
+  lease key that is not persistent. For any open under no lease key, the response
+  to a replay states the lower of the oplock level asked and the level held, and
+  the open keeps the level and the durability it has.
+
+> decision: a replay that asks a lower oplock level is answered that level. MS-SMB2
+> 3.3.5.9 answers the level held, and 3.3.5.9.10 says the server should state the
+> durability, but smbtorture's `smb2.replay.replay-dhv2-oplock2`, which this
+> document requires to pass (§18), expects the level asked and no durable context.
+> Only a client that changes the request it replays meets the difference.
+> Overturned if a client is seen doing so and relying on the level held.
+
 A session of a connection whose `NEGOTIATE` carried an all-zero `ClientGuid` is
 granted none of the three, whatever the share (§4.4).
 
@@ -1525,13 +1547,22 @@ FileId's persistent half, which names the open and its shard (§6.1), to that
 shard's primary, and find the open there. The path in the request is not used
 to route: a rename since the disconnect, or a shard move of the path, would
 send it to a primary that holds no such open. It succeeds only if every one of
-these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`:
+these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`, but for the name
+and the principal:
 
 - the open is durable or persistent and its timeout has not run out;
-- the session's principal is the open's;
+- the session's principal is the open's. Another principal is
+  `STATUS_ACCESS_DENIED` when nothing else in this section refuses the
+  reconnect, and leaves the open as it was (MS-SMB2 3.3.5.9.7, 3.3.5.9.12);
 - the tree's share is the open's ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees));
-- the connection's `ClientGuid` is the open's, on every reconnect, v1 or v2;
-  every dialect served sends one, since 2.0.2 is refused (§3);
+- for an open under a lease, the connection's `ClientGuid` is the open's, v1 or
+  v2; every dialect served sends one, since 2.0.2 is refused (§3);
+- for an open under a lease and without delete on close, the create names the
+  open's file, its last component compared under the share's case rule. Another
+  name is `STATUS_INVALID_PARAMETER` when every other condition here but the
+  principal's holds, and leaves the open as it was (MS-SMB2 3.3.5.9.7). An open
+  whose name an unlink or a rename over it cleared is not compared
+  ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens));
 - for v2, the `CreateGuid` is the open's;
 - the lease key it presents is the open's, and it presents none for an open
   with none;
@@ -1539,6 +1570,34 @@ these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`:
   on this node was released by `PreviousSessionId`
   ([§4.3](#4.3%20Reconnect%20after%20a%20node%20is%20lost)) before the
   reconnect arrives.
+
+An open under no lease reconnects from any `ClientGuid`, and one that comes
+from another client **moves** to it, in the step that reconnects it
+([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+A connection whose `ClientGuid` is all zero is given no other client's open, and
+neither is a session with a record of its own (§4.4), nor a client that already
+holds an open of the same non-zero `CreateGuid`.
+
+> decision: a v2 reconnect naming another file is `STATUS_INVALID_PARAMETER`,
+> as v1 is. MS-SMB2 3.3.5.9.12 says `STATUS_OBJECT_NAME_NOT_FOUND`, but
+> smbtorture's v2 test, which this document requires to pass (§18), expects the
+> v1 status. For v1 too, the name is judged after the other conditions, where
+> 3.3.5.9.7 judges it before most of them: smbtorture's v1 test expects
+> `STATUS_OBJECT_NAME_NOT_FOUND` for another name with no lease context.
+
+> decision: compare the name's last component alone, not its path, where
+> MS-SMB2 3.3.5.9.7 compares the file name the lease holds. The open keeps its
+> entry's name and no path ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)),
+> and a rename of a directory above the file must not refuse the reconnect. The
+> cost is that a reconnect naming the same file name under another directory
+> succeeds. Revisit if a client is shown to depend on the path being compared.
+
+> decision: match the `ClientGuid` under a lease alone, as MS-SMB2 3.3.5.9.7 and
+> 3.3.5.9.12 do. A lease is named by (`ClientGuid`, lease key), so it cannot
+> follow another client; an oplock belongs to its open. The `ClientGuid` travels
+> in clear, so matching it on an oplock reconnect guards nothing the principal
+> does not. Revisit if a client is shown to reconnect an open under no lease with
+> a `ClientGuid` it should be refused for.
 
 A successful reconnect **MUST** attach the open to the reconnecting session,
 in the step that reconnects it
@@ -1591,13 +1650,14 @@ durable opens that do not survive, removes both halves of that.
 > group-commit age, not unstable writes.
 
 Example: after a 10 s blip alice-pc reconnects within its 60 s timeout; a
-reconnect by bob's session naming alice's FileId is refused, because the
-principal differs.
+reconnect by bob's session naming alice's FileId is refused
+`STATUS_ACCESS_DENIED`, because the principal differs.
 
 **App instance takeover.** A `CREATE` carrying an app instance id
 (`AppInstanceId`) that an open of the same file already holds closes that open
 first, unless that open carries an app instance version and the create's is
 not higher, a create carrying none included, when the create is refused
+`STATUS_FILE_FORCED_CLOSED`, as MS-SMB2 3.3.5.9.13 has it
 ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). The
 version is judged against a matching open of a different client whatever the
 caller's access, as MS-SMB2 3.3.5.9.13 orders it. The primary closes the
@@ -1634,6 +1694,30 @@ The server must answer it without doing it twice.
   request names, by `CreateGuid`, an existing open of the same client returns
   that open (MS-SMB2 3.3.5.9.10), on any node, because the `CreateGuid` is kept
   with the open ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+  A replay by another principal, one naming another lease key for an open under a
+  lease key, or one naming a lease key for an open that holds an oplock, is
+  `STATUS_ACCESS_DENIED`; one that passes these but comes on another session or
+  share is `STATUS_DUPLICATE_OBJECTID`. A replay naming no lease key, for an open
+  under one, is answered with the open and the lease it holds, not the oplock
+  asked. A replay naming a lease key is not refused for it when the open has
+  neither a lease nor an oplock, as when the create's key was refused or its file
+  is a directory.
+
+  > decision: a replay that names a lease key, for an open that holds an oplock, is
+  > refused. MS-SMB2 3.3.5.9 compares the key only where the open has a lease, but
+  > smbtorture's `smb2.replay.replay-dhv2-oplock-lease`, which this document
+  > requires to pass (§18), expects `STATUS_ACCESS_DENIED`. Only a client that
+  > changes the request it replays meets it.
+
+  > decision: a replay that names no lease key, for an open under one, is answered
+  > with the open. MS-SMB2 3.3.5.9 refuses when the open's key is not equal to the
+  > one the request specifies, and does not say what a request that specifies none
+  > is answered. Samba compares the keys only when the request carries a lease
+  > context, and a refusal would report as failed a create that was made. The
+  > response states the lease because MS-SMB2 3.3.5.9 answers the level the open
+  > holds, where Samba answers the oplock asked. Only a client that changes the
+  > request it replays meets it. Overturned if a Windows server is shown to refuse
+  > such a replay, or to answer it without the lease.
 - Every other request naming a FileId, on 3.x, is checked at the primary
   against the open's `Channel.Seq` and its two `Channel.Outstanding` counts — requests
   in flight under `Channel.Seq`, and under the sequences before it — fields of
@@ -2039,6 +2123,16 @@ and nothing else: every file may have holes, sparse or not, and holes are
   mode has `FILE_WRITE_THROUGH`, set at `CREATE` or by `FileModeInformation`
   (MS-FSA 2.1.5.15.8), on a persistent open, and on any open on a continuously
   available share (§6.4).
+- A `FileModeInformation` set that changes write-through is one `SetAttr` through
+  the open with `AttrChange.WriteThrough`, once the adapter has checked the mode as
+  MS-FSA 2.1.5.15.8 does. The open's primary holds the current value, so a
+  reconnect keeps it, and `OpenResult` answers it for the mode a query returns
+  ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+- On a continuously available share the adapter passes `OpenRequest.WriteThrough`
+  true for every open of a file or directory on a connection given
+  `SMB2_GLOBAL_CAP_PERSISTENT_HANDLES`, whatever the client asked
+  (MS-SMB2 3.3.5.9). On a persistent open the mode a query returns always has
+  write-through, whatever a set asked.
 - `FLUSH` is `Commit`.
 - **A stability reply waits for overwrites' existence and the marks.** A stable
   write, and a `FLUSH`, **MUST** be answered once the journal has synced every
@@ -3072,8 +3166,10 @@ mapping it needs is here.
 | `Open.Mode.Deny` | the complement of `ShareAccess` over read, write and delete | — | a share bit set allows that access; RFC 14 holds what is refused |
 | `OpenRequest.Backup` | `FILE_OPEN_FOR_BACKUP_INTENT` | — | the service sets `Open.Mode.Privileged` when its caller is privileged (§11, S28); the only open where privilege counts, as `SMBCaps` leaves `PrivilegeOnEveryCall` unset |
 | `Caps` | `SMBCaps` on every call, `CREATE` included: `OpenFilesKeepNames`, `WantOpenID`, `GrantBelongsToOpen`, `ClientIsMachine` | — | `WantOpenID`: the `OpenID` the FileId's persistent half carries (§6.1), which a durable or persistent open needs; `GrantBelongsToOpen`: a grant asked with no lease key, an oplock, is the open's own (§6.2) |
-| `Open.Durability` | `DHnQ`, `DH2Q`; persistent when `DH2Q` asks it on a continuously available share; none on a directory | — | §6.4 |
-| `Durable.Timeout` | the durable timeout the create negotiated | — | MS-SMB2 3.3.5.9.10 bounds |
+| `Open.Durability` | `DHnQ`, `DH2Q`; durable only under a batch oplock or a lease with handle caching; persistent when `DH2Q` asks it on a continuously available share; none on a directory | none | the response's durable context comes from `OpenResult`; §6.4 |
+| `OpenRequest.WriteThrough` | `FILE_WRITE_THROUGH`; true whatever the client asked on a continuously available share, on a connection given persistent handles, as §9.4 says | none | kept as `Open.WriteThrough`, changed by `AttrChange.WriteThrough` on a `FileModeInformation` set; a reconnect keeps the current value (RFC 14 §8.1); a `FileModeInformation` query answers it from `OpenResult` |
+| `ReconnectMatch.Name`, `Fold`, `Adopt` | the create's last component; the share's case rule; false for an all-zero `ClientGuid` or a session with a record of its own | none | §6.4 |
+| `Durable.Timeout` | the durable timeout the create negotiated | none | MS-SMB2 3.3.5.9.10 bounds; the response's durable context takes it from `OpenResult` |
 | `Durable.Create` | `CreateGuid` (`DH2Q`, `DH2C`) | — | zero for a v1 durable open |
 | `Durable.Instance` | `AppInstanceId`, `AppInstanceVersion` | — | §6.4 |
 | `Durable.LockSeq` | `LockSequenceNumber` and `LockSequenceIndex` | — | §6.5; durable v2 and persistent opens on 3.x |
@@ -3199,8 +3295,10 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrState` (`CreateInUse`) — a create naming a create ID another open of the client holds, not marked as a replay, a replay of a disconnected open, or a replay on another session or share than the open's ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `STATUS_DUPLICATE_OBJECTID` |
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | `STATUS_ACCESS_DENIED` |
 | `ErrWrongSecurity` — the share's policy does not admit the session's authentication ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED`, at tree connect and on any later request |
-| `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session; `STATUS_ACCESS_DENIED` for a replayed `CREATE` whose user or lease key is not its open's (MS-SMB2 3.3.5.9) |
+| `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session |
 | `ErrState` (`OpenMode`) — a read, a write or a size change through an open not granted it ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED` (MS-SMB2 3.3.5.12, 3.3.5.13, 3.3.5.21.1) |
+| `ErrInstanceVersion`: an app instance version not above its open's (§6.4) | `STATUS_FILE_FORCED_CLOSED`, matched before `ErrShareViolation`, which it also is |
+| `ErrInvalid` of a lease reconnect naming another file (§6.4) | `STATUS_INVALID_PARAMETER` |
 | `ErrShareViolation` | `STATUS_SHARING_VIOLATION`; `STATUS_ACCESS_DENIED` for the rename or delete of a directory with an open child (§13), where a delete disposition on a directory that holds an entry is `STATUS_DIRECTORY_NOT_EMPTY` first |
 | `ErrLocked` | `STATUS_FILE_LOCK_CONFLICT` for I/O; `STATUS_LOCK_NOT_GRANTED` for a lock asked to fail at once |
 | `ErrRangeNotLocked` | `STATUS_RANGE_NOT_LOCKED`: an unlock element names a range the open does not hold; the elements before it stay unlocked (§7) |
@@ -3519,13 +3617,13 @@ name, a SID, a principal or a client address
 | S1 | SMB1 and SMB 2.0.2 are never negotiated. |
 | S2 | Session keys, channels, credits and tree connects live on one gateway node and are never stored; a session's channels are all on that node. |
 | S3 | A FileId's persistent half names an RFC 14 open resolvable on any node. |
-| S4 | A durable or persistent reconnect succeeds only for the open's principal, share, `CreateGuid`, `ClientGuid` and lease key. |
+| S4 | A durable or persistent reconnect succeeds only for the open's principal, share, `CreateGuid` and lease key, and, for an open under a lease, its `ClientGuid` and, unless it is delete on close or its name was cleared, its file name (§6.4). |
 | S5 | No worker waits on a break: a conflicting request goes async and the adapter completes it. |
 | S6 | Every oplock and lease is an RFC 14 caching grant, visible to NFS. |
 | S7 | Timestamp suspension is held with the open at the primary. |
 | S8 | A name not valid UTF-8 is never shown through SMB under a substitute spelling. |
 | S9 | Every SMB object the adapter maps names a record another RFC owns; the adapter keeps no durable state but the opaque `Adapter` bytes of those records, reached through the service. |
-| S10 | A write on a persistent open, or on any open on a continuously available share, is stable before it is acknowledged (S22); a durable open is never reconnected after its primary is lost. |
+| S10 | A write on a persistent open, on an open while it is write-through, or on any open on a continuously available share, is stable before it is acknowledged (S22); a durable open is never reconnected after its primary is lost. |
 | S11 | Every session signs or encrypts every request after setup; no share carries its own signing setting. |
 | S12 | A break ends before the request waiting on it: the pending deadline exceeds the break deadline. A timed-out break downgrades the grant and leaves its opens open, but for disconnected durable opens that are not persistent, which close. |
 | S13 | A sharing violation against a handle-cached open is decided only after handle caching is broken. |
@@ -3555,7 +3653,7 @@ name, a SID, a principal or a client address
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
 | §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
-| §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
+| §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused `STATUS_ACCESS_DENIED`. | a principal kept on the SMB client record, or opens checked against it |
 | §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, synchronous or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
 | §3.2 nonces | Encrypt from two channels of one session at once and across a re-authentication: assert every nonce carries the same fill, and the counter values are distinct and form one unbroken run. Set up two 3.0 sessions given one session key: assert their counters start at different values. | a counter kept per connection, or one that starts at zero |
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
@@ -3564,10 +3662,12 @@ name, a SID, a principal or a client address
 | §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Set up a null session: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
 | §4.4 guest session | Set up two guest sessions sending one non-zero `ClientGuid`, on a share whose policy enables guest access: assert each sends `Connect` with `Recovery` never under a name of its own, which is not the `ClientGuid`; a `CREATE` asking for a lease and a durable handle succeeds and gets neither; and a `LOGOFF` of one, then a dropped connection of the other, closes that session's opens alone and releases its record. Re-authenticate a guest as a user: assert it is refused, sends no `Connect`, and releases the guest's record. | a guest's `CREATE` refused for lack of a client; a guest in a machine's record, or in another guest's; a guest's open left behind |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
-| §6.4 matching | Reconnect with another user, another share, another `CreateGuid`; assert each refused. | |
+| §6.4 matching | Reconnect with another share, then another `CreateGuid`: assert each `STATUS_OBJECT_NAME_NOT_FOUND`. Reconnect as another user: assert `STATUS_ACCESS_DENIED`, then that the owner still reconnects. | |
+| §6.4 client and name | Drop a durable open under a batch oplock holding a byte-range lock and reconnect as the same user with a new `ClientGuid`: assert success, and that the unlock and close work. The same under a lease: assert `STATUS_OBJECT_NAME_NOT_FOUND`. Under a lease, name another file: assert `STATUS_INVALID_PARAMETER`, then that the right name succeeds. Reconnect an open made write-through at its `CREATE`, and one made so by `SET_INFO` `Mode`, and write without the flag: assert each write is stable and `QUERY_INFO` `Mode` reports it. Clear it by `SET_INFO` on an open created with it and reconnect: assert `Mode` reports it clear. | a `ClientGuid` matched without a lease, a move that leaves the open refused to its new session, or a name never compared |
+| §6.4 durable context | Ask a durable v2 handle under a lease without handle caching: assert no durable context. Add handle caching through a second open under the same lease key and replay the first `CREATE`: assert no durable context still. Drop the network and reconnect the first: assert `STATUS_OBJECT_NAME_NOT_FOUND`. | a durable context worked out from the lease as it is now |
 | §6.4 directory | On a continuously available share, open a directory asking a persistent handle and a lease: assert the open succeeds with no durable context and no lease. Drop the network and reconnect it, once with the lease key and once without: assert `STATUS_OBJECT_NAME_NOT_FOUND` each time. | a persistent handle granted on a directory |
 | §6.4 durable across primary loss | On a share that is not continuously available, open with a durable v2 handle and write unstable; kill the primary before any flush; reconnect. Assert `STATUS_OBJECT_NAME_NOT_FOUND`. Repeat with only the network dropped and the primary up; assert the reconnect succeeds and every write reads back. | a durable open reclaimed over writes the primary lost |
-| §6.4, §9.4 stable on persistent | On a continuously available share, open persistent and write 10^4 random 64 KiB pieces without write-through, killing the primary at a random moment; reconnect and assert every acknowledged write reads back. | writes on a persistent open answered before the journal sync |
+| §6.4, §9.4 stable on persistent | On a continuously available share, open persistent and write 10^4 random 64 KiB pieces without write-through, killing the primary at a random moment; reconnect and assert every acknowledged write reads back. Query the mode, clear write-through by `SET_INFO` and query again: assert write-through both times. | writes on a persistent open answered before the journal sync |
 | §6.4 routing | Open durable, rename the file's directory from another client, drop the network, reconnect naming the old path. Assert the reconnect finds the open. Then reconnect to the same node with `PreviousSessionId` before the node notices the old connection is dead; assert it succeeds. | a reconnect routed by path, or a previous session left holding the open |
 | §6.4 app instance | Open a file with an app instance id from client A. Then, with the same id: from client B with read access, assert A's open is closed and B's granted; from client A again (same `ClientGuid`), and from client B as a user without read access, assert A's open survives and the create meets its deny mode as an ordinary create. | takeover from any client, or by a caller who cannot read the file |
 | §6.2, §6.3 leases | smbtorture `smb2.lease`, `smb2.oplock`; an NFS open against an SMB RWH lease breaks it and completes. A holder that never acknowledges: assert the waiting `CREATE` completes after the 35 s break deadline and before `recall_timeout`, the holder's lease is none, and its next write through the same open succeeds. | breaks waited on by a worker, a pending request timing out before the break, or opens closed at the break deadline |
@@ -3582,7 +3682,7 @@ name, a SID, a principal or a client address
 | §3.3 pending ceiling | smbtorture `smb2.credits.1conn_ipc_max_async_credits`: on one connection, `READ`s of empty named pipes on `IPC$` park until 511 are pending, and each one after is `STATUS_INSUFFICIENT_RESOURCES` at once. | no pending ceiling, or one that counts held requests and not parked ones |
 | §3.3 multi-session host through a freeze *(1 node)* | One connection carries 40 sessions, each writing its own 4 GiB profile disk at queue depth 8 with 64 KiB writes. Freeze the share for 20 s, then stall the metadata store for 30 s: assert every write held is answered success after each, none `STATUS_INSUFFICIENT_RESOURCES`, `adapter_held_requests` past 256 during the hold, and `adapter_hold_refusals_total{protocol="smb"}` unchanged. | a per-connection cap that fails a multi-session host's writes during a planned freeze or a short stall |
 | §16.5 share cap on a profile share *(1 node)* | The same 40-session host, its share the only one with calls in flight, the process memory limit set so its writes take the receive pool past three quarters. Assert no `WRITE` is answered `STATUS_INSUFFICIENT_RESOURCES` and `memory_pool_refusals_total{reason="share_cap"}` is unchanged. | a share cap ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) that fails a lone share's guests with I/O errors while no other share waits for the memory |
-| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
+| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, on its session and on another: assert `STATUS_ACCESS_DENIED` each time. Replay it with no lease context, then as it was sent: assert the open and its lease both times. Replay the `CREATE` of a directory naming its lease key again: assert the open, with no lease. Replay a `CREATE` made with a batch oplock, naming a lease key: assert `STATUS_ACCESS_DENIED`. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
 | §4.3 session after a restart *(1 node)* | Hold a persistent open made on the node's first session after a start; restart the node and, before the client reconnects, set up a session, which takes the same session ID; drop that session's connection: assert the persistent open's timeout does not start, and the client's reconnect then succeeds. | an open named by a session ID a new process reuses |
 | §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
 | §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. B sends the same waiting `LOCK` twice: assert the first is `STATUS_LOCK_NOT_GRANTED` and the second waits; B then sends an unlock: assert `STATUS_RANGE_NOT_LOCKED` and the second still waits; repeat racing A's unlock, 10^3 times, B unlocking once per success: assert no lock of B's is left. A late `LockWaitOver` of an earlier request, `granted` true, comes while a later `LOCK` waits on the range another client now holds: assert it is not answered success. B closes its open with a `LOCK` waiting: assert `STATUS_RANGE_NOT_LOCKED`. An administrator revokes B's client with a `LOCK` waiting: assert the same. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |
@@ -3814,7 +3914,7 @@ Every share, whatever its policy:
 | Option or context | Maps to |
 | --- | --- |
 | `FILE_DELETE_ON_CLOSE` | pending delete ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) |
-| `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)) |
+| `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)); the open keeps the mark at its primary, so it holds after a reconnect, through another gateway node too; a persistent open does not store it and always answers it set |
 | `FILE_OPEN_REPARSE_POINT` | the symlink itself, not its target |
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
@@ -3940,7 +4040,8 @@ What each method then calls below is
 | `QUERY_INFO` security | `GetACL` | |
 | `QUERY_INFO` quota | `Quota` | |
 | `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
-| `SET_INFO` `Mode`, `Position` | none | the open's I/O flags and byte position, held with the open and answered to its own queries; write-through among them applies to the open's later writes |
+| `SET_INFO` `Mode` | `SetAttr` with `WriteThrough` through the open, when write-through changes; otherwise none | write-through applies to the open's later writes (§9.4); the other I/O flags are held with the adapter's open and answered to its own queries |
+| `SET_INFO` `Position` | none | the byte position, held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Disposition`, `DispositionEx` | `SetAttr` with `DeleteOnClose` through the open; for `DispositionEx`, `DeleteNow` and `IgnoreReadOnly` beside it by its flags | §16.3 |
 | `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
 | `SET_INFO` `Link` | `Link` | |

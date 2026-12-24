@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -23,6 +24,22 @@ import (
 func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
+
+// ReadStateFilesForTest is how many files the read table remembers.
+func (e *Engine) ReadStateFilesForTest() int {
+	n := 0
+	for i := range e.readState.shards {
+		sh := &e.readState.shards[i]
+		sh.mu.Lock()
+		n += len(sh.m)
+		sh.mu.Unlock()
+	}
+	return n
+}
+
+// Quarter is how much of its block a read may miss, 1/Quarter of it, and
+// still ask for only its chunks.
+const Quarter = quarter
 
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.
@@ -639,6 +656,53 @@ func (e *Engine) NotifyVersionLimitForTest(s entity.ShareID) {
 func (e *Engine) GuardHeld(f entity.FileID) bool {
 	fe := e.files.entryOf(f)
 	return fe != nil && fe.guarded.Load()
+}
+
+// OffloadPass is an offload pass over share s's files, at limit, as the
+// engine hands one to offload.Run: its Offers the share's handle and its
+// Capture the engine's own. Register and Removed are the caller's.
+//
+// ponytail: the engine's half of a pass is built here, in test code, until
+// the offload source builds it; move it into the engine then, and point this
+// at it, so the tests exercise the production seam.
+func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int64) (offload.Deps, offload.Pass, error) {
+	b, err := e.boundOf(s)
+	if err != nil {
+		return offload.Deps{}, offload.Pass{}, err
+	}
+	return offload.Deps{Offers: b.h}, offload.Pass{
+		Files: files,
+		Limit: limit,
+		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
+			return e.offerCapture(ctx, b, files)
+		},
+	}, nil
+}
+
+// OfferGuard takes files' guards as an offload pass's capture does.
+func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock func(), err error) {
+	return e.offerGuard(ctx, identityOrder(files))
+}
+
+// HoldUnapplied holds share s's file f out of service, as a start that
+// skipped its step 3 does, with no retry of it.
+func (e *Engine) HoldUnapplied(s entity.ShareID, f entity.FileID) {
+	e.unapplied.mu.Lock()
+	// No retry goroutine: the test drives no re-run, and none starts for
+	// this engine's later holds either.
+	e.unapplied.running = true
+	e.unapplied.mu.Unlock()
+	e.holdUnapplied([]unappliedFile{{key: unappliedKey{share: s, file: f}}})
+}
+
+// GuardTaken reports whether f's guard is held, by a removal or a pass.
+func (e *Engine) GuardTaken(f entity.FileID) bool {
+	fe := e.files.lockOf(f)
+	if fe == nil {
+		return false
+	}
+	defer e.files.unlock(f, fe)
+	return fe.guardDone != nil
 }
 
 // RemovalStalled reports whether f has an item removal_stalled on a loop.
