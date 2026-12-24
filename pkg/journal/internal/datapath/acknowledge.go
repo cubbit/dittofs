@@ -373,7 +373,9 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 	for _, p := range pieces {
 		parts := c.heldAs(id, p)
 		if len(parts) == 0 {
-			parts = []index.Piece{p}
+			// Another cut took the piece since it was read: it reports and
+			// lists the loss, not this call.
+			continue
 		}
 		fresh = append(fresh, parts...)
 	}
@@ -492,7 +494,7 @@ func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piec
 	owner, _ := a.c.index.Owner(id)
 	for _, q := range took {
 		for _, e := range subtract(cut, q.Extent) {
-			for _, part := range a.c.heldBits(id, e, q.Version, q.Offloaded) {
+			for _, part := range a.c.heldBits(id, e, q.Version) {
 				for _, rest := range subtract(cut, part.Extent) {
 					tag := q.Tag
 					if tag == 0 {
@@ -513,13 +515,13 @@ func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piec
 	return firstErr
 }
 
-// heldBits returns the runs of extent e at version v, each with the offloaded
-// bit of the held entry that carries it, clipped to e and in offset order;
-// bytes no held entry covers keep fallback.
-func (c *Core) heldBits(id core.FileID, e core.Extent, v core.Version, fallback bool) []index.Piece {
+// heldBits returns the runs of extent e at version v carried by a held entry
+// still in the index, each with that entry's offloaded bit, clipped to e and
+// in offset order. Bytes no held entry covers answer nothing: their loss
+// belongs to whichever cut took them.
+func (c *Core) heldBits(id core.FileID, e core.Extent, v core.Version) []index.Piece {
 	placed, _ := c.index.Span(id, e)
 	var out []index.Piece
-	cursor := e.Off
 	end := e.Off + e.Len
 	for _, q := range placed {
 		if q.Version != v {
@@ -532,15 +534,8 @@ func (c *Core) heldBits(id core.FileID, e core.Extent, v core.Version, fallback 
 			if lo >= hi {
 				continue
 			}
-			if lo > cursor {
-				out = append(out, index.Piece{Extent: core.Extent{Off: cursor, Len: lo - cursor}, Offloaded: fallback})
-			}
 			out = append(out, index.Piece{Extent: core.Extent{Off: lo, Len: hi - lo}, Offloaded: h.Offloaded})
-			cursor = max(cursor, hi)
 		}
-	}
-	if cursor < end {
-		out = append(out, index.Piece{Extent: core.Extent{Off: cursor, Len: end - cursor}, Offloaded: fallback})
 	}
 	return out
 }

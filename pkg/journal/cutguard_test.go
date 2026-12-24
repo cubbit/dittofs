@@ -1426,3 +1426,93 @@ func TestAcknowledgeUnmarkDuringCutHeldPublishesTheLostBit(t *testing.T) {
 		t.Errorf("acknowledged loss events = %+v, want one clear-bit event over [0,16)", evs)
 	}
 }
+
+// Two callers acknowledge the same range while one repack unit is waited
+// out, and the unit abandons: one settle reports the loss once with the bit
+// read then, and the other adds no event and no raise.
+func TestAcknowledgeTwoCallersSettleTheLossOnceWithTheHeldBit(t *testing.T) {
+	for _, unmark := range []bool{false, true} {
+		name := map[bool]string{false: "kept offloaded", true: "unmarked during the wait"}[unmark]
+		t.Run(name, func(t *testing.T) {
+			w0Extent := []Extent{{Off: 0, Len: 16}}
+			ver := Version{Counter: 3}
+			w0 := rawRecordWrite(200, 3, 16, 0x11)
+			d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+			p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+				[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+			j, h := p.open(t)
+			held, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			t.Cleanup(release)
+			waiting := make(chan struct{}, 8)
+			j.core.SetCutHooks(func() { waiting <- struct{}{} }, nil, nil)
+			j.core.SetAfterCopies(func(seg core.SegmentID) {
+				if seg == 1 {
+					close(held)
+					<-resume
+				}
+			})
+			if err := j.core.WaitSpares(t.Context()); err != nil {
+				t.Fatalf("WaitSpares: %v", err)
+			}
+			if err := h.MarkOffloaded(t.Context(), fileOf(1), w0Extent, ver, ver); err != nil {
+				t.Fatalf("MarkOffloaded: %v", err)
+			}
+			rctx, rcancel := context.WithCancel(t.Context())
+			repacked := make(chan error, 1)
+			go func() {
+				_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{1}})
+				repacked <- err
+			}()
+			select {
+			case <-held:
+			case err := <-repacked:
+				t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+			case <-time.After(time.Minute): // backstop only
+				t.Fatal("the repack of segment 1 never held its copies")
+			}
+			before := j.Stats()
+			acked := make(chan error, 2)
+			for range 2 {
+				go func() {
+					_, err := j.Acknowledge(t.Context(), segmentTwo)
+					acked <- err
+				}()
+			}
+			for range 2 {
+				select {
+				case <-waiting:
+				case <-time.After(time.Minute): // backstop only
+					t.Fatal("an acknowledgement never waited on the repack's copy")
+				}
+			}
+			if unmark {
+				if err := h.Unmark(t.Context(), fileOf(1), w0Extent); err != nil {
+					t.Fatalf("Unmark: %v", err)
+				}
+			}
+			rcancel()
+			release()
+			if err := <-repacked; !errors.Is(err, context.Canceled) {
+				t.Fatalf("Repack = %v, want context.Canceled", err)
+			}
+			var errs []error
+			for range 2 {
+				errs = append(errs, <-acked)
+			}
+			after := j.Stats()
+			evs := newAcknowledgedEvents(before, after, fileOf(1))
+			wantOffloaded := !unmark
+			if len(evs) != 1 || evs[0].Offloaded != wantOffloaded || evs[0].Extent != w0Extent[0] {
+				t.Errorf("acknowledged loss events = %+v, want one over [0,16) with Offloaded %v (errors %v)", evs, wantOffloaded, errs)
+			}
+			if got, want := after.LossGeneration, before.LossGeneration; unmark {
+				if got != want+1 {
+					t.Errorf("LossGeneration = %d, want %d for the unmarked loss", got, want+1)
+				}
+			} else if got != want {
+				t.Errorf("LossGeneration = %d, want %d: the repairable loss raises nothing", got, want)
+			}
+		})
+	}
+}

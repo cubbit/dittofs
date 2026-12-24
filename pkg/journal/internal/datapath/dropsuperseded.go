@@ -400,7 +400,7 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []index.Piece, pending []core.Extent) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range withheld {
-		for _, part := range c.heldBits(id, q.Extent, q.Version, q.Offloaded) {
+		for _, part := range c.heldBits(id, q.Extent, q.Version) {
 			if !slices.ContainsFunc(pending, func(e core.Extent) bool {
 				return part.Extent.Off < e.Off+e.Len && e.Off < part.Extent.Off+part.Extent.Len
 			}) {
