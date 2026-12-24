@@ -2752,13 +2752,13 @@ type Budget struct {
 // Blocks is block metadata's view, satisfied here, one per namespace: every
 // call reads and writes only that namespace's partition (§2.6). Its first
 // block is RFC 9 §8's composite view of block records: its per-namespace calls
-// on NS‖ns records (Lease, State, RecordRecheck, RecordNonce, Settle) use the
-// keys RFC 16 §4.2 defines, and Settle moves retired blocks to deleted through
-// BR (RFC 9 §3.7). Retirement and resurrection are not calls: they happen
-// inside count changes (§7.1). The value types the methods
-// name are declared with block metadata's contract (RFC 9 §8's view types and
-// RFC 16's entity values). The calls after Settle are block metadata's own,
-// outside GC's view.
+// on NS‖ns records (Lease, State, RecordRecheck, RecordNonce, Settle,
+// DrainRecords, FinishDrain) use the keys RFC 16 §4.2 defines, and Settle moves
+// retired blocks to deleted through BR (RFC 9 §3.7). Retirement and resurrection
+// are not calls: they happen inside count changes (§7.1). The value types the
+// methods name are declared with block metadata's contract (RFC 9 §8's view
+// types and RFC 16's entity values). The calls after FinishDrain are block
+// metadata's own, outside GC's view.
 type Blocks interface {
     MarkDue(ctx context.Context, part Partition) iter.Seq2[MarkResult, error] // RFC 9 §3.1, §3.5, §7.5
     Marked(ctx context.Context, part Partition) iter.Seq2[MarkedBlock, error] // RFC 9 §3.1–§3.2
@@ -2782,6 +2782,8 @@ type Blocks interface {
     RecordRecheck(ctx context.Context, r RecheckRecord) error                // RFC 9 §7.5
     RecordNonce(ctx context.Context, n NonceRecord) error                    // RFC 9 §7.5
     Settle(ctx context.Context) error                                        // RFC 9 §3.7
+    DrainRecords(ctx context.Context) error                                  // RFC 9 §7.6
+    FinishDrain(ctx context.Context) error                                   // RFC 9 §7.6
 
     // Block metadata's own calls, outside GC's view.
     Holders(ctx context.Context, h ChunkHash) iter.Seq2[Holder, error]         // reverse index prefix
