@@ -261,6 +261,12 @@ type Tracker struct {
 	// marks off a retirement that still owns them, and a failed queued
 	// retirement releases the worker's token alone. Guarded by rm.
 	inflightOwners map[core.SegmentID]map[uint64]bool
+	// inflightFailed marks a segment whose retirement failed after removing
+	// or renaming storage: its class marks stay until a retry completes, even
+	// when an unmoved retry releases the last hand-over token, and a class-mate
+	// waiting on them answers an error. Cleared with the marks on the
+	// segment's own retirement sweep. Guarded by rm.
+	inflightFailed map[core.SegmentID]bool
 	// ownerSeq numbers the hand-over tokens. Guarded by rm.
 	ownerSeq uint64
 	// released keeps, per segment, the records a re-test's release spent:
@@ -490,12 +496,44 @@ var errClassInFlight = errors.New("reclaim: an identity class is in flight")
 // GateQueuedHandover is the queued retirement's gate, run under the
 // segment's claim: it takes the queued class marks unless a class-mate's
 // flight refuses, and refuses a segment held again so its retry does not
-// unlink the class's last placement. Any refusal after the marks were taken
-// is released by the failed hook before the claim goes.
+// unlink the class's last placement. When the worker's queued token already
+// holds the marks the registry walk is skipped, leaving only the held
+// re-read. Any refusal after the marks were taken is released by the failed
+// hook before the claim goes.
+// MarkRetirementFailed records that seg's retirement failed after removing or
+// renaming storage, so its class marks stay until a retry completes.
+func (t *Tracker) MarkRetirementFailed(seg core.SegmentID) {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	if t.inflightFailed == nil {
+		t.inflightFailed = make(map[core.SegmentID]bool)
+	}
+	t.inflightFailed[seg] = true
+}
+
+// RetirementFailed reports whether seg's in-flight class marks stand over a
+// retirement that failed after removing or renaming storage.
+func (t *Tracker) RetirementFailed(seg core.SegmentID) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	return t.inflightFailed[seg]
+}
+
 func (t *Tracker) GateQueuedHandover(seg core.SegmentID) error {
-	busy, _ := t.takeClassesInFlight(seg, true)
-	if busy != nil {
-		return errClassInFlight
+	t.rm.Lock()
+	queued := false
+	for _, isQueued := range t.inflightOwners[seg] {
+		if isQueued {
+			queued = true
+			break
+		}
+	}
+	t.rm.Unlock()
+	if !queued {
+		busy, _ := t.takeClassesInFlight(seg, true)
+		if busy != nil {
+			return errClassInFlight
+		}
 	}
 	if t.Held(seg) {
 		return segment.ErrHeld
@@ -1397,7 +1435,10 @@ func (t *Tracker) ReleaseQueuedClassesInFlight(seg core.SegmentID) {
 	}
 	wake := false
 	if len(owners) == 0 {
-		wake = t.clearClassesInFlightLocked(seg)
+		delete(t.inflightOwners, seg)
+		if !t.inflightFailed[seg] {
+			wake = t.clearClassesInFlightLocked(seg)
+		}
 	}
 	t.rm.Unlock()
 	if wake {
@@ -1419,6 +1460,10 @@ func (t *Tracker) clearClassesInFlightLocked(seg core.SegmentID) bool {
 		delete(t.inflightOwners, seg)
 		had = true
 	}
+	if t.inflightFailed[seg] {
+		delete(t.inflightFailed, seg)
+		had = true
+	}
 	return had
 }
 
@@ -1436,6 +1481,10 @@ func (t *Tracker) releaseClassesInFlightLocked(seg core.SegmentID, owner uint64)
 	}
 	delete(owners, owner)
 	if len(owners) > 0 {
+		return false
+	}
+	delete(t.inflightOwners, seg)
+	if t.inflightFailed[seg] {
 		return false
 	}
 	return t.clearClassesInFlightLocked(seg)
@@ -1470,6 +1519,7 @@ func (t *Tracker) pruneClassesInFlight() {
 			}
 			if !owned {
 				delete(t.inflightOwners, retiring)
+				delete(t.inflightFailed, retiring)
 			}
 		}
 	}

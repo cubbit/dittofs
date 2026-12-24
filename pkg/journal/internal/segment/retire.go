@@ -120,15 +120,15 @@ type RetirerConfig struct {
 	// segment held again (the queue drops it back to the worker), and any
 	// other error refuses it for a later retry. Nil skips the check.
 	QueuedGate func(id core.SegmentID) error
-	// Failed is called once per queued retirement attempt that took its
-	// claim and then answered an error without completing, before its claim
-	// is released, so a queued hand-over that marked its identity classes in
-	// flight learns the flight ended without a retirement before a waiter
-	// woken by the release can hand the same segment over. A direct caller
-	// passes its own release to RetireOwned or RetireIfPresentOwned, run
-	// before the claim release as well. Nil means no call; the same
+	// Failed is called once per queued retirement attempt, and per owned
+	// direct attempt that lost storage, that took its claim and then
+	// answered an error without completing, before its claim is released,
+	// with whether any storage was removed or renamed before the failure:
+	// a hand-over that marked its identity classes in flight releases them
+	// only when nothing moved, and a caller waiting on the segment learns an
+	// attempt that lost storage failed. Nil means no call; the same
 	// concurrency rule as Durable's holds.
-	Failed func(id core.SegmentID)
+	Failed func(id core.SegmentID, moved bool)
 	// Log is the executor's logger; nil keeps it silent.
 	Log *slog.Logger
 }
@@ -256,9 +256,10 @@ func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
 }
 
 // RetireOwned is Retire for a caller that holds marks in flight for the
-// segment: onFailed releases them before a failed attempt's claim is
-// released, so a waiter woken by the release reads the marks gone.
-func (r *Retirer) RetireOwned(id core.SegmentID, reason Reason, onFailed func()) (Retirement, error) {
+// segment: onFailed is run on every failure with whether any storage was
+// removed or renamed before it, before the claim is released, so the marks
+// are released only when nothing moved.
+func (r *Retirer) RetireOwned(id core.SegmentID, reason Reason, onFailed func(moved bool)) (Retirement, error) {
 	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, onFailed, false)
 }
 
@@ -270,9 +271,10 @@ func (r *Retirer) RetireIfPresent(id core.SegmentID, reason Reason) (Retirement,
 }
 
 // RetireIfPresentOwned is RetireIfPresent for a caller that holds marks in
-// flight for the segment, with onFailed run before a failed attempt's claim
-// is released.
-func (r *Retirer) RetireIfPresentOwned(id core.SegmentID, reason Reason, onFailed func()) (Retirement, error) {
+// flight for the segment, with onFailed run on every failure with whether
+// any storage was removed or renamed before it, before the claim is
+// released.
+func (r *Retirer) RetireIfPresentOwned(id core.SegmentID, reason Reason, onFailed func(moved bool)) (Retirement, error) {
 	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, onFailed, false)
 }
 
@@ -282,7 +284,26 @@ func (r *Retirer) retireQueued(id core.SegmentID, reason Reason) (Retirement, er
 	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, true)
 }
 
-func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), onFailed func(), queued bool) (ret Retirement, err error) {
+func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), onFailed func(moved bool), queued bool) (ret Retirement, err error) {
+	moved := false
+	claimed := false
+	defer func() {
+		if err == nil {
+			return
+		}
+		if onFailed != nil {
+			onFailed(moved)
+		}
+		if claimed {
+			if r.cfg.Failed != nil && (queued || (onFailed != nil && moved)) {
+				r.cfg.Failed(id, moved)
+			}
+			// The claim is released rather than kept: the segment was not
+			// retired, so R57 does not reach it, and the right reason's
+			// retirement may claim again.
+			r.cfg.Set.ReleaseAbandoned(id)
+		}
+	}()
 	// decision: retirement unlinks and recycles nothing while read-only,
 	// because a read-only journal writes nothing it need not. RFC 1 §5.4's
 	// own rule is "takes no spare"; not unlinking goes beyond it, a choice
@@ -304,21 +325,7 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	if err != nil {
 		return Retirement{}, err
 	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		if onFailed != nil {
-			onFailed()
-		}
-		if queued && r.cfg.Failed != nil {
-			r.cfg.Failed(id)
-		}
-		// The claim is released rather than kept: the segment was not
-		// retired, so R57 does not reach it, and the right reason's
-		// retirement may claim again.
-		r.cfg.Set.ReleaseAbandoned(id)
-	}()
+	claimed = true
 	// The reason must name the state the ledger answered.
 	if st != reasonState(reason) {
 		return Retirement{}, ErrWrongReason
@@ -359,9 +366,9 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	}
 
 	if recycle {
-		ret, err = r.recycle(id, class)
+		ret, moved, err = r.recycle(id, class)
 	} else {
-		ret, err = r.unlink(id, st)
+		ret, moved, err = r.unlink(id, st)
 	}
 	// A retirement that completed leaves the queue whoever ran it: an id a
 	// repack retired directly while the worker held it queued would read as
@@ -416,7 +423,7 @@ func reasonState(reason Reason) State {
 // sync it, in that order and never zero first (R40), then hand the spare to
 // the pool in the class its reservation chose. Any failed step is an unlink
 // under whichever of its two names the journal finds (R41), reported as one.
-func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
+func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, bool, error) {
 	fresh := r.cfg.Maker.drawID()
 	oldName := format.SegmentName(id)
 	freshName := format.SegmentName(fresh)
@@ -425,10 +432,10 @@ func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
 	// between the two leaves the old name, the same shape as an unlink's
 	// own crash before its sync.
 	if err := r.cfg.FS.Rename(oldName, freshName); err != nil {
-		return r.recycleFailed(id, class, fresh, "rename", err)
+		return r.recycleFailed(id, class, fresh, "rename", false, err)
 	}
 	if err := r.cfg.FS.SyncDir(); err != nil {
-		return r.recycleFailed(id, class, fresh, "sync_dir", err)
+		return r.recycleFailed(id, class, fresh, "sync_dir", true, err)
 	}
 
 	// ponytail: the zeroing runs through a fresh descriptor, outside the
@@ -439,30 +446,30 @@ func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
 	// bound of record counts a recycle's zeroing descriptor too.
 	f, err := r.cfg.FS.Open(freshName)
 	if err != nil {
-		return r.recycleFailed(id, class, fresh, "open", err)
+		return r.recycleFailed(id, class, fresh, "open", true, err)
 	}
 	zeros := make([]byte, format.SegmentHeaderSize)
 	if n, werr := f.WriteAt(zeros[:format.SegmentHeaderSize], 0); werr != nil || n != format.SegmentHeaderSize {
 		_ = f.Close()
-		return r.recycleFailed(id, class, fresh, "zero", shortWrite(werr, n, format.SegmentHeaderSize))
+		return r.recycleFailed(id, class, fresh, "zero", true, shortWrite(werr, n, format.SegmentHeaderSize))
 	}
 	if n, werr := f.WriteAt(zeros[:format.TrailerSize], r.cfg.Set.cap-format.TrailerSize); werr != nil || n != format.TrailerSize {
 		_ = f.Close()
-		return r.recycleFailed(id, class, fresh, "zero", shortWrite(werr, n, format.TrailerSize))
+		return r.recycleFailed(id, class, fresh, "zero", true, shortWrite(werr, n, format.TrailerSize))
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return r.recycleFailed(id, class, fresh, "sync", err)
+		return r.recycleFailed(id, class, fresh, "sync", true, err)
 	}
 	if err := f.Close(); err != nil {
-		return r.recycleFailed(id, class, fresh, "close", err)
+		return r.recycleFailed(id, class, fresh, "close", true, err)
 	}
 
 	// The ledger moves the segment without changing the footprint (R78) and
 	// takes the spare under its fresh id; the pool holds it ready in the
 	// class its reservation chose.
 	if err := r.cfg.Set.Recycle(id, fresh); err != nil {
-		return r.recycleFailed(id, class, fresh, "ledger", err)
+		return r.recycleFailed(id, class, fresh, "ledger", true, err)
 	}
 	r.cfg.Pool.recycled(fresh, class)
 	r.cfg.Cache.Forget(id)
@@ -492,7 +499,7 @@ func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
 		(*f)(id)
 	}
 	r.signal(ret)
-	return ret, nil
+	return ret, true, nil
 }
 
 // recycleFailed is what a failed recycle step becomes: not a spare, never
@@ -504,21 +511,22 @@ func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
 // operator; the error of a failed step only returns when the fallback itself
 // failed and the segment is still in the set — the one shape a retry exists
 // for.
-func (r *Retirer) recycleFailed(id core.SegmentID, class Class, fresh core.SegmentID, step string, err error) (Retirement, error) {
+func (r *Retirer) recycleFailed(id core.SegmentID, class Class, fresh core.SegmentID, step string, renamed bool, err error) (Retirement, bool, error) {
 	r.cfg.Pool.recycleFailed(class)
 	// The fresh name is remembered beside the segment's own, so the unlink
 	// here — and the retry, should the unlink itself fail — removes both.
 	r.extraNames(id, format.SegmentName(fresh))
-	ret, uerr := r.unlink(id, Sealed)
+	ret, moved, uerr := r.unlink(id, Sealed)
+	moved = moved || renamed
 	if uerr != nil {
-		return ret, fmt.Errorf("segment: retiring %d: recycle %s: %w", uint64(id), step, errors.Join(err, uerr))
+		return ret, moved, fmt.Errorf("segment: retiring %d: recycle %s: %w", uint64(id), step, errors.Join(err, uerr))
 	}
 	// The fallback unlink retired the segment: the recycle's step is a
 	// happened event, not a debt — the operator's Warn names it, and no
 	// caller is handed a retirement its err calls failed.
 	r.log.Warn("segment: a recycle's failed step fell back to an unlink",
 		"segment", uint64(id), "step", step, "err", err)
-	return ret, nil
+	return ret, moved, nil
 }
 
 // unlink unlinks a claimed segment in the state st the retirement already
@@ -527,8 +535,9 @@ func (r *Retirer) recycleFailed(id core.SegmentID, class Class, fresh core.Segme
 // a failed recycle recorded — then the ledger's retire and the bytes' freed
 // count, and last the directory sync that makes the removal durable, whose
 // result the returned Retirement reports.
-func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
+func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, bool, error) {
 	ret := Retirement{ID: id}
+	moved := false
 
 	names := []string{format.SegmentName(id)}
 	// decision: an Ended segment's unlink removes the spare's temporary name
@@ -548,12 +557,19 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 	r.mu.Unlock()
 
 	for _, name := range names {
-		if err := r.cfg.FS.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err := r.cfg.FS.Remove(name)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			// The segment stays in the set, accounted, and the claim goes
-			// back so a retry can take it again: it was not retired.
+			// back so a retry can take it again: it was not retired. A
+			// failure whose name is already gone, or that follows one
+			// removed or renamed, moved storage and keeps the marks in flight.
+			if moved || r.nameAbsent(name) {
+				moved = true
+			}
 			r.unlinkF.Add(1)
-			return ret, fmt.Errorf("segment: retiring %d: unlink %s: %w", uint64(id), name, err)
+			return ret, moved, fmt.Errorf("segment: retiring %d: unlink %s: %w", uint64(id), name, err)
 		}
+		moved = true
 	}
 
 	// The unlink's own durability comes before the ledger gives the segment
@@ -587,7 +603,7 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 		// The unlink — and maybe its sync — are done, while the segment
 		// stays in the set, accounted, for a retry whose unlink finds the
 		// name absent, which a remove that does counts gone.
-		return ret, fmt.Errorf("segment: retiring %d: %w", uint64(id), err)
+		return ret, moved, fmt.Errorf("segment: retiring %d: %w", uint64(id), err)
 	}
 	ret.Freed = freed
 	r.cfg.Cache.Forget(id)
@@ -616,7 +632,19 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 	} else if r.cfg.Undurable != nil {
 		r.cfg.Undurable(ret)
 	}
-	return ret, nil
+	return ret, moved, nil
+}
+
+// nameAbsent reports whether name is gone or cannot be confirmed present:
+// any open failure keeps the class marks in flight, erring on the side that
+// retains a record rather than unlinking its last copy.
+func (r *Retirer) nameAbsent(name string) bool {
+	f, err := r.cfg.FS.Open(name)
+	if err != nil {
+		return true
+	}
+	_ = f.Close()
+	return false
 }
 
 // shortWrite joins a short write's error with its shortness, so the failed

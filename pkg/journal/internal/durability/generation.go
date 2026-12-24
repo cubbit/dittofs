@@ -118,6 +118,9 @@ type dirState struct {
 	// registry reader below, before any instance is built. An entry leaves
 	// on EndDeferral alone.
 	deferred map[core.SegmentID][]Loss
+	// deferredIdx indexes each segment's deferred list by piece, so a
+	// single-entry lookup or end does not scan the list. Guarded by mu.
+	deferredIdx map[core.SegmentID]map[piece]int
 }
 
 // ForgetProcess drops the registry's state for dir and id, as a process
@@ -216,8 +219,9 @@ type claim struct {
 	// taken and reports nothing, and a failed report clears it for a retry.
 	settling bool
 	// withholding marks a Withhold call's claim while its record is being
-	// placed, and ready closes when the call places it or hands it back: a
-	// concurrent Lose or Withhold of the piece waits on ready before it
+	// placed and settling marks a placement claim one Lose call is
+	// reporting; ready closes when that call places, reports or hands the
+	// claim back: a concurrent Lose or Withhold waits on ready before it
 	// settles or cuts.
 	withholding bool
 	ready       chan struct{}
@@ -278,27 +282,16 @@ func (s *dirState) heldLocked(k piece, d *Durability) bool {
 	return c.r == r || !c.r.claimsDead() || c.r.claimServed(c.ev)
 }
 
-// withholdingWait answers the channel a concurrent Lose or Withhold waits
-// on while k's piece is held by a Withhold call still placing its record.
-func (s *dirState) withholdingWait(k piece) (chan struct{}, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, ok := s.pieces[k]
-	if !ok || !c.withholding || c.ready == nil {
-		return nil, false
-	}
-	return c.ready, true
-}
-
-// finishWithholdingLocked ends a withholding claim's wait under rm: ready is
-// closed once and the claim stops answering as withholding. The caller holds
-// mu.
-func finishWithholdingLocked(c *claim) {
+// finishInFlightLocked ends an in-flight placement or withhold wait under rm:
+// ready is closed once and the claim stops answering as in flight. The
+// caller holds mu.
+func finishInFlightLocked(c *claim) {
 	if c.ready != nil {
 		close(c.ready)
 		c.ready = nil
 	}
 	c.withholding = false
+	c.settling = false
 }
 
 // placementToReport answers the placement claim on k that a Lose call reports
@@ -321,6 +314,9 @@ func (s *dirState) placementToReport(k piece, d *Durability, offloaded bool) (cl
 		}
 		c.r = d.reach
 		c.settling = true
+		if c.ready == nil {
+			c.ready = make(chan struct{})
+		}
 		s.pieces[k] = c
 		return c, true
 	}
@@ -333,7 +329,7 @@ func (s *dirState) unsettlePlacement(k piece, d *Durability) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach && c.settling {
-		c.settling = false
+		finishInFlightLocked(&c)
 		s.pieces[k] = c
 	}
 }
@@ -345,7 +341,7 @@ func (s *dirState) markPlacement(k piece, d *Durability, bit bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
-		finishWithholdingLocked(&c)
+		finishInFlightLocked(&c)
 		c.placement, c.placed, c.reported, c.offloaded, c.settling = true, true, false, bit, false
 		s.pieces[k] = c
 	}
@@ -358,7 +354,8 @@ func (s *dirState) markReported(k piece, d *Durability, bit bool, ev uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
-		c.placed, c.reported, c.offloaded, c.settling = true, true, bit, false
+		finishInFlightLocked(&c)
+		c.placed, c.reported, c.offloaded = true, true, bit
 		if ev != 0 {
 			c.ev = ev
 		}
@@ -404,6 +401,9 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 	if !c.placed {
 		delete(s.unsynced, k)
 	}
+	if old, ok := s.pieces[k]; ok {
+		finishInFlightLocked(&old)
+	}
 	s.pieces[k] = c
 }
 
@@ -426,11 +426,16 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 // unsynced record — a debt the caller's own append now pays, so a failure
 // of that append re-holds the piece, never releasing it as though nothing
 // named the loss.
-func (s *dirState) take(k piece, d *Durability, withholding bool) (took, takeover, unsyncedDebt bool) {
+func (s *dirState) take(k piece, d *Durability, withholding bool) (took, takeover, unsyncedDebt bool, wait chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.ready != nil && !c.r.claimsDead() {
+		// A Withhold or settle of the piece is in flight: answer its wait
+		// channel under the same lock so the caller waits and retries.
+		return false, false, false, c.ready
+	}
 	if s.heldLocked(k, d) {
-		return false, false, false
+		return false, false, false, nil
 	}
 	c, had := s.pieces[k]
 	_, unsyncedDebt = s.unsynced[k]
@@ -442,7 +447,7 @@ func (s *dirState) take(k piece, d *Durability, withholding bool) (took, takeove
 	// A claim that reaches the take published its report unread, kept
 	// unplaced ones with rings still served beyond it among them: their
 	// word is the suppression the caller's Reported already carries.
-	return true, had && !c.r.claimServed(c.ev), unsyncedDebt
+	return true, had && !c.r.claimServed(c.ev), unsyncedDebt, nil
 }
 
 // takePiece takes the piece of the loss record an open's Place found on
@@ -507,13 +512,13 @@ func (s *dirState) named(k piece) bool {
 // is what carries the report it never answered to the open that takes
 // the piece over. Pieces of losses whose record is on disk are never
 // released: the take is what stops a second record for them.
-func (s *dirState) release(k piece) {
+func (s *dirState) release(k piece, d *Durability) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.pieces[k]; ok {
-		finishWithholdingLocked(&c)
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		finishInFlightLocked(&c)
+		delete(s.pieces, k)
 	}
-	delete(s.pieces, k)
 }
 
 // holdUnsynced marks the taken piece k as held by a loss record that placed
@@ -699,15 +704,21 @@ func (s *dirState) failedSeqs() []core.Seq {
 func (s *dirState) deferAgainst(seg core.SegmentID, l Loss) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, e := range s.deferred[seg] {
-		if e.Seq == l.Seq && e.Extent == l.Extent {
-			s.deferred[seg][i] = l
-			return
-		}
+	p := piece{l.Seq, l.Extent}
+	if i, ok := s.deferredIdx[seg][p]; ok {
+		s.deferred[seg][i] = l
+		return
 	}
 	if s.deferred == nil {
 		s.deferred = map[core.SegmentID][]Loss{}
 	}
+	if s.deferredIdx == nil {
+		s.deferredIdx = map[core.SegmentID]map[piece]int{}
+	}
+	if s.deferredIdx[seg] == nil {
+		s.deferredIdx[seg] = map[piece]int{}
+	}
+	s.deferredIdx[seg][p] = len(s.deferred[seg])
 	s.deferred[seg] = append(s.deferred[seg], l)
 }
 
@@ -734,21 +745,20 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 	return out
 }
 
-// deferredAgainst returns a copy of the losses stored against seg, in the
-// order they deferred.
 // deferredOne returns the loss stored against seg for the piece seq over
 // ext, without copying the segment's list.
 func (s *dirState) deferredOne(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, l := range s.deferred[seg] {
-		if l.Seq == seq && l.Extent == ext {
-			return l, true
-		}
+	i, ok := s.deferredIdx[seg][piece{seq, ext}]
+	if !ok {
+		return Loss{}, false
 	}
-	return Loss{}, false
+	return s.deferred[seg][i], true
 }
 
+// deferredAgainst returns a copy of the losses stored against seg, in the
+// order they deferred.
 func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -763,20 +773,28 @@ func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 func (s *dirState) endDeferral(seg core.SegmentID, l Loss) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	es := s.deferred[seg]
-	for i, e := range es {
-		if e != l {
-			continue
-		}
-		es = append(es[:i], es[i+1:]...)
-		if len(es) == 0 {
-			delete(s.deferred, seg)
-		} else {
-			s.deferred[seg] = es
-		}
-		return true
+	p := piece{l.Seq, l.Extent}
+	idx := s.deferredIdx[seg]
+	i, ok := idx[p]
+	if !ok {
+		return false
 	}
-	return false
+	es := s.deferred[seg]
+	if es[i] != l {
+		return false
+	}
+	es = slices.Delete(es, i, i+1)
+	delete(idx, p)
+	for q := i; q < len(es); q++ {
+		idx[piece{es[q].Seq, es[q].Extent}] = q
+	}
+	if len(es) == 0 {
+		delete(s.deferred, seg)
+		delete(s.deferredIdx, seg)
+	} else {
+		s.deferred[seg] = es
+	}
+	return true
 }
 
 // DeferredFor returns the deferred losses of the journal the open names by

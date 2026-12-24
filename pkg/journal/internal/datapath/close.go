@@ -31,6 +31,7 @@ func (c *Core) BeginClose() {
 	// An acknowledgement waiting on another path's retirement is no call the
 	// drain counts: the close wakes it, for the retirer it waits on stops.
 	c.ackWaits.closeAll()
+	c.classWaits.closeAll()
 	c.registryMu.Lock()
 	fenced := c.registry.Swap(&[]*Share{})
 	if c.afterSwap != nil {

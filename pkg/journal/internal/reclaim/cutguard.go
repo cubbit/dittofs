@@ -74,6 +74,10 @@ type pieceKey struct {
 type wantedExtent struct {
 	off, n int64
 	ref    int
+	// sticky counts refs left by calls that ended pending or in error, for
+	// a retry to ride on: a successful call's unwant clears them with its
+	// own ref so a repeated drop leaves no want behind.
+	sticky int
 }
 
 type flight struct {
@@ -198,13 +202,36 @@ func (g *CutGuard) Want(file core.FileID, e core.Extent, v core.Version) (unwant
 	}
 }
 
+// KeepWant marks one ref of the drop's want on (file, extent, version) as
+// left by a call that ended pending or in error, so the next successful
+// call's unwant clears it with its own instead of leaving the want behind.
+func (g *CutGuard) KeepWant(file core.FileID, e core.Extent, v core.Version) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ws := g.wants[pieceKey{file, v}]
+	for i := range ws {
+		if ws[i].off == e.Off && ws[i].n == e.Len {
+			if ws[i].sticky < ws[i].ref {
+				ws[i].sticky++
+			}
+			return
+		}
+	}
+}
+
 func (g *CutGuard) unwant(k pieceKey, e core.Extent) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	ws := g.wants[k]
 	for i := range ws {
 		if ws[i].off == e.Off && ws[i].n == e.Len {
-			if ws[i].ref--; ws[i].ref <= 0 {
+			ws[i].ref--
+			ws[i].ref -= ws[i].sticky
+			ws[i].sticky = 0
+			if ws[i].ref <= 0 {
 				g.wants[k] = slices.Delete(ws, i, i+1)
 				if len(g.wants[k]) == 0 {
 					delete(g.wants, k)
@@ -269,13 +296,9 @@ func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []
 	return out
 }
 
-// ForgetMoved drops the recorded placement p of file: a loss record names it
-// durably, it is still where the piece sits and the drop cutting there names
-// it itself, or the segment holding it has left the set and nothing of it
-// can serve again.
-// MarkMovedReported records that the pending answer reported the moved-away
-// source p's loss with bit offloaded, so a later drop of the copy it moved
-// to reports nothing twice.
+// MarkMovedReported records that a pending answer or a settled cut reported
+// the moved-away source p's loss with bit offloaded, so a later drop of the
+// copy it moved to reports nothing twice.
 func (g *CutGuard) MarkMovedReported(file core.FileID, p index.Piece, offloaded bool) {
 	if g == nil {
 		return
@@ -327,6 +350,10 @@ func (g *CutGuard) MovedReported(file core.FileID, p index.Piece) bool {
 	return cursor >= end
 }
 
+// ForgetMoved drops the recorded placement p of file: a loss record names it
+// durably, it is still where the piece sits and the drop cutting there names
+// it itself, or the segment holding it has left the set and nothing of it
+// can serve again.
 func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
 	if g == nil {
 		return

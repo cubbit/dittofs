@@ -1828,8 +1828,10 @@ the two do the same:
    withhold's result before it settles or cuts. At open a synced acknowledged
    loss record supersedes an earlier one for the same file and version over
    the overlapping bytes, so a corrected or split settlement report is the one
-   reported; an older reader keeps the first record's bit, not the corrected
-   one. A bit changed after the settlement's report keeps the settled bit; a
+   reported. An older reader, which dedups a loss by its dropped record and
+   extent alone, keeps the first record's bit for a same-extent correction
+   and reports a split settlement as overlapping events instead. A bit
+   changed after the settlement's report keeps the settled bit; a
    crash after an `Unmark` but before the settlement reports the withheld
    placement record's bit. Two answers can list one extent: a repack copy of a piece
    an earlier call took, a cancelled call's placement record and the retry

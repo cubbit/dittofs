@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,6 +234,9 @@ func TestWithholdConcurrentSettleReportsOnce(t *testing.T) {
 		ev  core.LossEvent
 		err error
 	}
+	waited := make(chan struct{})
+	var waitOnce sync.Once
+	e.d.SetBeforeClaimWait(func() { waitOnce.Do(func() { close(waited) }) })
 	first := make(chan result, 1)
 	go func() {
 		ev, err := e.d.Lose(context.Background(), settled)
@@ -243,14 +247,31 @@ func TestWithholdConcurrentSettleReportsOnce(t *testing.T) {
 	case <-time.After(time.Minute): // backstop only
 		t.Fatal("the first settle never reached its corrected record's sync")
 	}
-	ev, err := e.d.Lose(context.Background(), settled)
-	if err != nil || ev != (core.LossEvent{}) {
-		t.Errorf("the concurrent settle = %+v, %v, want the zero event and nil", ev, err)
+	second := make(chan result, 1)
+	go func() {
+		ev, err := e.d.Lose(context.Background(), settled)
+		second <- result{ev, err}
+	}()
+	select {
+	case <-waited:
+	case r := <-second:
+		t.Fatalf("the concurrent settle returned = %+v, %v before waiting on the first settle", r.ev, r.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the concurrent settle never waited on the first settle")
+	}
+	select {
+	case r := <-second:
+		t.Fatalf("the concurrent settle returned = %+v, %v while the first settle held its sync", r.ev, r.err)
+	default:
 	}
 	close(release)
 	r := <-first
 	if r.err != nil {
 		t.Fatalf("the first settle: %v", r.err)
+	}
+	sr := <-second
+	if sr.err != nil || sr.ev != (core.LossEvent{}) {
+		t.Errorf("the concurrent settle = %+v, %v, want the zero event and nil", sr.ev, sr.err)
 	}
 	if r.ev.SeqNum == 0 || r.ev.Offloaded {
 		t.Errorf("the first settle's event = %+v, want an acknowledged clear-bit event", r.ev)
@@ -286,5 +307,130 @@ func TestWithholdMarkLossErrorRefusesThePlacement(t *testing.T) {
 	}
 	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
 		t.Errorf("after the settled retry: losses = %+v, generation = %d, want one event and one raise", st.Losses, st.LossGeneration)
+	}
+}
+
+// While one Lose settles a withheld placement with a corrected record whose
+// sync fails, a second Lose of the piece waits for the settle and retries
+// after the failure instead of answering "already reported" and cutting the
+// bytes with no report and no generation raise.
+func TestLoseSettlingInFlightDoesNotAnswerReportedWhenItsSyncFails(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason, l.Synced, l.Offloaded = core.LossAcknowledged, true, true
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	l.Offloaded = false
+	if err := e.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, errors.New("sync boom"))); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	var second error
+	var secondEv core.LossEvent
+	ran := false
+	e.d.SetAfterAppend(func() {
+		if !ran {
+			ran = true
+			secondEv, second = e.d.Lose(context.Background(), l)
+		}
+	})
+	if _, err := e.d.Lose(context.Background(), l); err == nil {
+		t.Fatal("the first Lose under a failing sync answered nil, want the sync error")
+	}
+	if second != nil {
+		t.Fatalf("the second Lose = %v, want the retry that succeeds once the failed sync is over", second)
+	}
+	if secondEv.SeqNum == 0 {
+		t.Fatal("the second Lose answered the zero event, want the loss published")
+	}
+	st := e.d.Stats()
+	if len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the failed settle and its retry: losses = %+v, generation = %d, want one event and one raise", st.Losses, st.LossGeneration)
+	}
+}
+
+// A Lose that reaches the take while a Withhold of the same piece has just
+// taken the claim waits for that withhold to place its record and then
+// settles the loss, rather than taking the piece as its own and reporting
+// nothing.
+func TestLoseWaitsForAnInFlightWithholdBeforeSettling(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason, l.Synced, l.Offloaded = core.LossAcknowledged, true, false
+	atTake := make(chan struct{})
+	resumeTake := make(chan struct{})
+	var firstTake atomic.Bool
+	e.d.SetBeforeTake(func() {
+		if firstTake.CompareAndSwap(false, true) {
+			close(atTake)
+			<-resumeTake
+		}
+	})
+	syncReached := make(chan struct{})
+	resumeSync := make(chan struct{})
+	var syncOnce sync.Once
+	e.d.SetBeforeSync(func() {
+		syncOnce.Do(func() {
+			close(syncReached)
+			<-resumeSync
+		})
+	})
+	waitReached := make(chan struct{})
+	var waitOnce sync.Once
+	e.d.SetBeforeClaimWait(func() { waitOnce.Do(func() { close(waitReached) }) })
+	type result struct {
+		ev     core.LossEvent
+		placed bool
+		err    error
+	}
+	lose := make(chan result, 1)
+	go func() {
+		ev, err := e.d.Lose(context.Background(), l)
+		lose <- result{ev: ev, err: err}
+	}()
+	select {
+	case <-atTake:
+	case r := <-lose:
+		t.Fatalf("Lose = %+v, %v before taking the piece", r.ev, r.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("Lose never reached the take")
+	}
+	withhold := make(chan result, 1)
+	go func() {
+		placed, err := e.d.Withhold(context.Background(), l)
+		withhold <- result{placed: placed, err: err}
+	}()
+	select {
+	case <-syncReached:
+	case r := <-withhold:
+		t.Fatalf("Withhold = placed %v, %v before its sync", r.placed, r.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("Withhold never reached its sync")
+	}
+	close(resumeTake)
+	select {
+	case <-waitReached:
+	case r := <-lose:
+		t.Fatalf("Lose returned %+v, %v before waiting on the in-flight withhold", r.ev, r.err)
+	case r := <-withhold:
+		t.Fatalf("Withhold returned placed %v, %v before its sync was released", r.placed, r.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("Lose never waited on the in-flight withhold")
+	}
+	close(resumeSync)
+	w := <-withhold
+	if w.err != nil || !w.placed {
+		t.Fatalf("Withhold = placed %v, %v, want the record placed", w.placed, w.err)
+	}
+	s := <-lose
+	if s.err != nil || s.ev.SeqNum == 0 {
+		t.Fatalf("Lose settling the withhold = %+v, %v, want the loss published", s.ev, s.err)
+	}
+	st := e.d.Stats()
+	if len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the withhold and its settle: losses = %+v, generation = %d, want one event and one raise", st.Losses, st.LossGeneration)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 1 {
+		t.Errorf("%d loss records after the withhold and its settle, want one", len(lh))
 	}
 }

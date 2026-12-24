@@ -37,3 +37,44 @@ func fileOf(n byte) core.FileID {
 	id[0] = n
 	return core.NewFileID(id)
 }
+
+// TestKeepWantClearedByCompletedWant pins a failed call's want being
+// cleared when its retry completes, without clearing a concurrent call's
+// still-active want.
+func TestKeepWantClearedByCompletedWant(t *testing.T) {
+	g := NewCutGuard()
+	v := core.Version{Counter: 3}
+	e := core.Extent{Off: 0, Len: 16}
+	f := fileOf(1)
+	want := g.Want(f, e, v)
+	g.KeepWant(f, e, v)
+	g.noteMoved(f, index.Piece{Extent: e, Version: v})
+	g.MarkMovedReported(f, index.Piece{Extent: e, Version: v}, false)
+	retry := g.Want(f, e, v)
+	retry()
+	if got := g.MovedFrom(f, e, v); len(got) != 0 {
+		t.Errorf("MovedFrom after the retry completed = %+v, want none", got)
+	}
+	if g.MovedReported(f, index.Piece{Extent: e, Version: v}) {
+		t.Error("MovedReported after the retry completed = true, want false")
+	}
+	_ = want // the failed call's closure is never called
+}
+
+func TestUnwantKeepsAConcurrentCallsWant(t *testing.T) {
+	g := NewCutGuard()
+	v := core.Version{Counter: 3}
+	e := core.Extent{Off: 0, Len: 16}
+	f := fileOf(1)
+	first := g.Want(f, e, v)
+	second := g.Want(f, e, v)
+	g.noteMoved(f, index.Piece{Extent: e, Version: v})
+	first()
+	if got := g.MovedFrom(f, e, v); len(got) != 1 {
+		t.Fatalf("MovedFrom after one of two active wants released = %+v, want the moved source kept", got)
+	}
+	second()
+	if got := g.MovedFrom(f, e, v); len(got) != 0 {
+		t.Errorf("MovedFrom after both wants released = %+v, want none", got)
+	}
+}

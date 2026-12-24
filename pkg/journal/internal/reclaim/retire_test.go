@@ -1033,6 +1033,70 @@ func TestReleaseQueuedClassesInFlightKeepsADirectToken(t *testing.T) {
 	}
 }
 
+// TestFailedClassMarksStayAcrossAnUnmovedRetry pins that a segment whose
+// retirement failed after moving storage keeps its class marks even when a
+// retry fails without moving anything and gives back the last hand-over
+// token; only the segment's own sweep clears them.
+func TestFailedClassMarksStayAcrossAnUnmovedRetry(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	tr.MarkRetirementFailed(seg)
+	tr.ReleaseQueuedClassesInFlight(seg)
+	if !tr.RetirementFailed(seg) {
+		t.Fatal("RetirementFailed = false after an unmoved failure released the token, want true")
+	}
+	if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after an unmoved retry failed, want segment %d still busy", busy, seg)
+	}
+	tr.SegmentUnlinked(seg)
+	if tr.RetirementFailed(seg) {
+		t.Fatal("RetirementFailed = true after the segment's own sweep cleared the marks, want false")
+	}
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the sweep, want nil", busy)
+	} else {
+		release()
+	}
+}
+
+// TestGateQueuedHandoverReusesTheWorkerToken pins that the queued
+// retirement's gate skips its registry walk while the worker's queued token
+// already holds the segment's class marks.
+func TestGateQueuedHandoverReusesTheWorkerToken(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	tr.rm.Lock()
+	before := len(tr.inflightOwners[seg])
+	tr.rm.Unlock()
+	if err := tr.GateQueuedHandover(seg); err != nil {
+		t.Fatalf("GateQueuedHandover(seg) = %v, want nil", err)
+	}
+	tr.rm.Lock()
+	after := len(tr.inflightOwners[seg])
+	tr.rm.Unlock()
+	if after != before {
+		t.Errorf("inflightOwners[seg] has %d tokens after GateQueuedHandover, want the worker's %d alone", after, before)
+	}
+	tr.ReleaseQueuedClassesInFlight(seg)
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the queued token released, want the marks cleared", busy)
+	} else {
+		release()
+	}
+}
+
 // TestPruneClassesInFlightNeedsBothVanishedAndSwept: the janitor behind the
 // in-flight class gate clears a mark only when both of the hand-over's ends
 // lie behind it — the retiring segment answers gone from the set, and the

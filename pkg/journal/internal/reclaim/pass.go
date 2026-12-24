@@ -34,7 +34,7 @@ type Durable interface {
 // segment's retirement in the pass's own goroutine.
 type Retirer interface {
 	Retire(id core.SegmentID, reason segment.Reason) (segment.Retirement, error)
-	RetireOwned(id core.SegmentID, reason segment.Reason, onFailed func()) (segment.Retirement, error)
+	RetireOwned(id core.SegmentID, reason segment.Reason, onFailed func(bool)) (segment.Retirement, error)
 }
 
 // Outcome is what one pass did: how many units it ran, the bytes its units
@@ -569,8 +569,11 @@ func (p *Pass) unit(
 	// ledger's own claim itself, and a segment handed over still claimed
 	// would come back refused for ever (Done's own decision).
 	p.sel.Done(seg)
-	ret, terr := p.ret.RetireOwned(seg, reason, release)
-	release()
+	ret, terr := p.ret.RetireOwned(seg, reason, func(moved bool) {
+		if !moved {
+			release()
+		}
+	})
 	if terr != nil {
 		// decision: a claim on the segment that another holder took in the
 		// gap between the claim's release above and Retire's own claim — the

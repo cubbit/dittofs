@@ -499,6 +499,79 @@ func TestAcknowledgeNamesAWaitingSourceBeforeItsWaitIsCancelled(t *testing.T) {
 	assertNeitherServesW0(t, p, j)
 }
 
+// A cancelled acknowledgement that reported the source placement of a piece
+// a repack unit was moving, then the completed repack, then the retry: the
+// retry's loss of the copy is already reported, so it raises nothing and
+// publishes no second event for the same bytes.
+func TestAcknowledgeCancelledWaitAfterCompletedRepackReportsTheLossOnce(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, _ := p.open(t)
+	j.core.Liveness().SetDeferred(1, true) // the source's segment stands
+
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	j.core.SetCutHooks(func() { cancel() }, nil, func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	before := j.Stats()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never reached its repoint")
+	}
+	acked := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(ctx, segmentTwo)
+		acked <- err
+	}()
+	select {
+	case err := <-acked:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the acknowledgement never waited on the copy's flight")
+	}
+	release()
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of segment 1: %v", err)
+	}
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("the acknowledgement's retry: %v", err)
+	}
+	wantAckDropped(t, res)
+	after := j.Stats()
+	if got, want := after.LossGeneration, before.LossGeneration+1; got != want {
+		t.Errorf("LossGeneration = %d, want %d: the cancelled call reported the loss once and the retry adds nothing", got, want)
+	}
+	evs := newAcknowledgedEvents(before, after, fileOf(1))
+	if len(evs) != 1 || evs[0].Extent != (Extent{Off: 0, Len: 16}) || evs[0].Offloaded {
+		t.Errorf("acknowledged loss events = %+v, want one clear-bit event over [0,16)", evs)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
 // An acknowledgement whose cut waits out a repack unit over the dropped
 // piece's segment counts and lists the piece once, whether the unit repoints
 // its copy or abandons it: the cut names the source before it waits, and an
@@ -1303,11 +1376,21 @@ func TestAcknowledgeOverlappingWithholdsReportTheFailingLossOnce(t *testing.T) {
 		res AckResult
 		err error
 	}
+	waited := make(chan struct{})
+	var waitOnce sync.Once
+	j.core.Durability().SetBeforeClaimWait(func() { waitOnce.Do(func() { close(waited) }) })
 	second := make(chan answer, 1)
 	go func() {
 		res, err := j.Acknowledge(t.Context(), segmentTwo)
 		second <- answer{res, err}
 	}()
+	select {
+	case <-waited:
+	case a := <-second:
+		t.Fatalf("the second acknowledgement returned = %+v, %v before waiting on the first withholding", a.res, a.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the second acknowledgement never waited on the first withholding")
+	}
 	rcancel()
 	release()
 	if err := <-repacked; !errors.Is(err, context.Canceled) {

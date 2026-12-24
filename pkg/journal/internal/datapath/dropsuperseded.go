@@ -104,6 +104,15 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			unwant()
 		}
 	}
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		for k := range wanted {
+			c.cutGuard.KeepWant(id, k.e, k.v)
+		}
+	}()
 	limit := 0
 	var withheldAll []index.Piece
 	for round := 0; ; round++ {
@@ -133,6 +142,7 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			pending := pendingOf(bySeg, owed)
 			c.unread.SetPending(id, len(pending) > 0)
 			if len(pending) == 0 {
+				done = true
 				unwantAll()
 			} else if held := pendingOf(bySeg, nil); len(held) > 0 {
 				if err := c.reportWithheld(ctx, id, withheldAll, held); err != nil {

@@ -364,6 +364,10 @@ type Core struct {
 	// path holds the claim of, woken when that retirement's directory sync
 	// answers, or when the core closes.
 	ackWaits retiredWaits
+	// classWaits are the acknowledgements waiting for a class-mate's
+	// in-flight retirement or its class marks, kept apart from ackWaits so
+	// an acknowledgement releasing its own marks never wakes itself.
+	classWaits retiredWaits
 	// ackParked, when set, runs as an acknowledgement starts its wait on
 	// another path's retirement of a segment: a test seam, nil in
 	// production.
@@ -1091,13 +1095,26 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
 			c.ackWaits.done(ret.ID, retiredDurable)
+			c.classWaits.done(ret.ID, retiredDurable)
 		},
 		Undurable: func(ret segment.Retirement) {
 			c.ackWaits.done(ret.ID, retiredNotDurable)
+			c.classWaits.done(ret.ID, retiredNotDurable)
 		},
 		QueuedGate: tr.GateQueuedHandover,
-		Failed:     func(id core.SegmentID) { tr.ReleaseQueuedClassesInFlight(id) },
-		Log:        deps.Log,
+		Failed: func(id core.SegmentID, moved bool) {
+			if moved {
+				// The segment's files moved: keep its class marks until a
+				// retry completes, and answer waiting acknowledgements with
+				// an error instead of parking on them.
+				tr.MarkRetirementFailed(id)
+				c.ackWaits.done(id, retiredFailed)
+				c.classWaits.done(id, retiredFailed)
+				return
+			}
+			tr.ReleaseQueuedClassesInFlight(id)
+		},
+		Log: deps.Log,
 	})
 
 	// The liveness tracker and the retirement worker close the loop the
@@ -1134,7 +1151,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// Marks cleared without a retirement or a claim release wake an
 	// acknowledgement parked on the class-mate's flight to look again.
 	tr.SetClassMarksReleased(func(id core.SegmentID) {
-		c.ackWaits.done(id, retiredReleased)
+		c.classWaits.done(id, retiredReleased)
 	})
 	state.Set.OnSeal(tr.SealObserved)
 	// A claim released without a retirement wakes the acknowledgement parked

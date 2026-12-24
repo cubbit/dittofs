@@ -346,6 +346,7 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 			}
 		}
 		if err != nil {
+			c.cutGuard.KeepWant(id, p.Extent, p.Version)
 			return err
 		}
 		// The cut has named and taken the piece: nothing a repack can copy
@@ -388,6 +389,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		if tag == 0 {
 			tag = owner
 		}
+		reported := c.cutGuard.MovedReported(id, p)
 		l := durability.Loss{
 			Share:     tag,
 			File:      id,
@@ -398,10 +400,12 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			Offloaded: p.Offloaded,
 			Synced:    true,
 			AtOpen:    a.atOpen,
-			Marked: slices.ContainsFunc(took, func(q index.Piece) bool {
+			Marked: reported || slices.ContainsFunc(took, func(q index.Piece) bool {
 				return q.Version == p.Version && q.Extent.Off <= p.Extent.Off &&
 					p.Extent.Off+p.Extent.Len <= q.Extent.Off+q.Extent.Len
 			}),
+			Reported: reported,
+			Raised:   reported,
 		}
 		counted := false
 		if a.atOpen && !c.takeOpenReserve() {
@@ -504,8 +508,12 @@ func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piec
 						Share: tag, File: id, Extent: rest, Version: q.Version, Seq: q.Seq,
 						Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
 						AtOpen: a.atOpen, Marked: true,
-					}); err != nil && firstErr == nil {
-						firstErr = err
+					}); err != nil {
+						if firstErr == nil {
+							firstErr = err
+						}
+					} else {
+						a.c.cutGuard.MarkMovedReported(id, index.Piece{Extent: rest, Version: q.Version}, part.Offloaded)
 					}
 					a.list(id, rest, part.Offloaded)
 				}
@@ -845,8 +853,11 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// promise. Overturned by a hook settable on a running journal, which
 		// would let a row retire the segment from the other path at exactly
 		// that point.
-		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, release)
-		release()
+		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, func(moved bool) {
+			if !moved {
+				release()
+			}
+		})
 		switch {
 		case rerr == nil:
 			// The call's own retirement: its answer reaches gone too, and
@@ -940,9 +951,22 @@ func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
 			return nil
 		}
 		b := busy[0]
-		done := c.ackWaits.wait(b)
+		failedMate := func() error {
+			return fmt.Errorf(
+				"journal: the acknowledged segment %d cannot retire: the class-mate %d failed after removing storage",
+				seg, b,
+			)
+		}
+		if c.liveness.RetirementFailed(b) {
+			return failedMate()
+		}
+		done := c.classWaits.wait(b)
+		if c.liveness.RetirementFailed(b) {
+			c.classWaits.cancel(b, done)
+			return failedMate()
+		}
 		if !slices.Contains(c.liveness.ClassesInFlight(seg), b) {
-			c.ackWaits.cancel(b, done)
+			c.classWaits.cancel(b, done)
 			continue
 		}
 		if c.ackParked != nil {
@@ -950,12 +974,15 @@ func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
 		}
 		select {
 		case r := <-done:
-			c.ackWaits.cancel(b, done)
+			c.classWaits.cancel(b, done)
 			if r == retiredClosed {
 				return core.ErrClosed
 			}
+			if r == retiredFailed {
+				return failedMate()
+			}
 		case <-ctx.Done():
-			c.ackWaits.cancel(b, done)
+			c.classWaits.cancel(b, done)
 			return ctx.Err()
 		case <-c.dur.ReadOnlyCh():
 			select {
@@ -965,7 +992,7 @@ func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
 				}
 			default:
 			}
-			c.ackWaits.cancel(b, done)
+			c.classWaits.cancel(b, done)
 			return fmt.Errorf(
 				"journal: the acknowledged segment %d cannot retire in a read-only journal: %w",
 				seg,
@@ -983,6 +1010,11 @@ func retiredResult(seg core.SegmentID, r retiredAnswer) error {
 	case retiredNotDurable:
 		return fmt.Errorf(
 			"journal: the acknowledged segment %d was unlinked, but its directory sync failed",
+			seg,
+		)
+	case retiredFailed:
+		return fmt.Errorf(
+			"journal: the acknowledged segment %d cannot retire: its retirement failed after removing storage",
 			seg,
 		)
 	}
@@ -1044,6 +1076,10 @@ const (
 	retiredNotDurable
 	// retiredReleased is a claim released without a retirement: look again.
 	retiredReleased
+	// retiredFailed is a retirement that failed after removing or renaming
+	// storage: its class marks stay for the retry, and a waiter answers an
+	// error rather than waiting on them.
+	retiredFailed
 )
 
 // retiredWaits hands each waiter of a segment its retirement's answer.
