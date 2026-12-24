@@ -521,10 +521,39 @@ func (t *Tracker) RetirementFailed(seg core.SegmentID) bool {
 // refusal after the marks were taken is released by the failed hook before
 // the claim goes.
 func (t *Tracker) GateQueuedHandover(seg core.SegmentID) error {
-	busy, _ := t.takeClassesInFlight(seg, true)
+	busy, release := t.takeClassesInFlight(seg, true)
 	if busy != nil {
 		return segment.ErrClassInFlight
 	}
+	if t.Held(seg) {
+		release()
+		return segment.ErrHeld
+	}
+	return nil
+}
+
+// ValidateDirectHandover re-walks the current identity classes of seg under
+// the claim a direct hand-over took, marking any class registered since its
+// pre-claim mark under the hand-over's standing token, then re-reads Held. It
+// answers segment.ErrClassInFlight when a class-mate's flight refuses and
+// segment.ErrHeld when the segment is held again. The caller's token must
+// already stand from MarkClassesInFlight; this adds no token of its own.
+func (t *Tracker) ValidateDirectHandover(seg core.SegmentID) error {
+	t.rm.Lock()
+	classes, busy := t.classesOfLocked(seg)
+	if len(busy) > 0 {
+		t.rm.Unlock()
+		return segment.ErrClassInFlight
+	}
+	if len(classes) > 0 {
+		if t.inflight == nil {
+			t.inflight = make(map[recId]core.SegmentID)
+		}
+		for _, id := range classes {
+			t.inflight[id] = seg
+		}
+	}
+	t.rm.Unlock()
 	if t.Held(seg) {
 		return segment.ErrHeld
 	}
@@ -1305,11 +1334,9 @@ type spentRec struct {
 // to the marks' owners, which its own release gives back while another
 // hand-over's token still holds the marks.
 //
-// ponytail: the walk visits every registered record of every file,
-// O(all registered records), under rm per hand-over. Upgrade to an
-// identity-keyed secondary index beside identities, one per-segment
-// membership set, when a hand-over's walk shows in a profile. Its sibling
-// registeredIn marks the same pattern.
+// The walk reads segClasses[seg], the per-segment class index kept in step
+// with recs under rm, so its cost is the segment's classes rather than every
+// registered record.
 func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
 	refused, _ = t.markClassesInFlightOwned(seg)
 	return refused
@@ -1387,9 +1414,6 @@ func (t *Tracker) takeClassesInFlight(seg core.SegmentID, queued bool) (busy []c
 	classes, busy := t.classesOfLocked(seg)
 	if len(busy) > 0 {
 		return busy, func() {}
-	}
-	if len(classes) == 0 {
-		return nil, func() {}
 	}
 	if t.inflight == nil {
 		t.inflight = make(map[recId]core.SegmentID)
@@ -1568,7 +1592,11 @@ func (t *Tracker) SegmentUnlinked(seg core.SegmentID) {
 	// The hand-over's flight ends at the unlink: the class's survivors are
 	// re-held below, so its marks go with the landing whether or not the
 	// directory sync proved the removal.
-	for id, class := range t.identities {
+	for id := range t.segClasses[seg] {
+		class := t.identities[id]
+		if class == nil {
+			continue
+		}
 		if _, gone := class[seg]; !gone {
 			continue
 		}

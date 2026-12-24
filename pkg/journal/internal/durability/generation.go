@@ -110,10 +110,10 @@ type dirState struct {
 	unsynced map[piece]struct{}
 
 	// seqPieces indexes each taken piece's extents by its dropped sequence
-	// number, so a Place can see whether an earlier reported loss of the
-	// same record already covers a split settlement's remainder. Guarded by
-	// mu, like pieces.
-	seqPieces map[core.Seq]map[core.Extent]struct{}
+	// number, so a Place and Named can see whether earlier reported losses of
+	// the same record cover a piece or split settlement's remainder. Guarded
+	// by mu, like pieces.
+	seqPieces map[core.Seq][]core.Extent
 
 	// deferred holds, per segment, the losses a Lose deferred against it —
 	// one entry per deferred piece taken, the entry the copy that retires
@@ -416,12 +416,9 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 		finishInFlightLocked(&old)
 	} else {
 		if s.seqPieces == nil {
-			s.seqPieces = map[core.Seq]map[core.Extent]struct{}{}
+			s.seqPieces = map[core.Seq][]core.Extent{}
 		}
-		if s.seqPieces[k.seq] == nil {
-			s.seqPieces[k.seq] = map[core.Extent]struct{}{}
-		}
-		s.seqPieces[k.seq][k.ext] = struct{}{}
+		s.seqPieces[k.seq] = append(s.seqPieces[k.seq], k.ext)
 	}
 	s.pieces[k] = c
 }
@@ -490,7 +487,12 @@ func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent, o
 	if s.heldLocked(k, d) {
 		return false
 	}
-	for oldExt := range s.seqPieces[dropped] {
+	// decision: containment is checked against one covering earlier extent,
+	// not the union of adjacent reported pieces: a remainder covered by two
+	// pieces is republished on reopen, a duplicate report, never a lost loss.
+	// Extend to coverage of a union if duplicate open events after split
+	// settlements show in a profile.
+	for _, oldExt := range s.seqPieces[dropped] {
 		if oldExt.Len < ext.Len || oldExt.Off > ext.Off || oldExt.Off+oldExt.Len < ext.Off+ext.Len {
 			continue
 		}
@@ -530,8 +532,73 @@ func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent, o
 func (s *dirState) named(k piece) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.pieces[k]
-	return ok && !c.unplaced && (c.placed || !c.r.claimsDead() || c.r.claimServed(c.ev))
+	return s.namedLocked(k)
+}
+
+// namedLocked answers named under mu. The caller holds mu.
+func (s *dirState) namedLocked(k piece) bool {
+	if c, ok := s.pieces[k]; ok && s.namedClaimLocked(c) {
+		return true
+	}
+	if k.ext.Len <= 0 {
+		return false
+	}
+	end := k.ext.Off + k.ext.Len
+	var cover []core.Extent
+	for _, oldExt := range s.seqPieces[k.seq] {
+		if oldExt == k.ext {
+			continue
+		}
+		c, ok := s.pieces[piece{k.seq, oldExt}]
+		if !ok || !s.namedClaimLocked(c) {
+			continue
+		}
+		lo, hi := max(k.ext.Off, oldExt.Off), min(end, oldExt.Off+oldExt.Len)
+		if lo < hi {
+			cover = append(cover, core.Extent{Off: lo, Len: hi - lo})
+		}
+	}
+	if len(cover) == 0 {
+		return false
+	}
+	slices.SortFunc(cover, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	cursor := k.ext.Off
+	for _, e := range cover {
+		if e.Off > cursor {
+			return false
+		}
+		if e.Off+e.Len > cursor {
+			cursor = e.Off + e.Len
+		}
+		if cursor >= end {
+			return true
+		}
+	}
+	return cursor >= end
+}
+
+// namePiece records that a record on disk names k without publishing an
+// event, keeping any existing claim and the offloaded bit it carries.
+func (s *dirState) namePiece(d *Durability, dropped core.Seq, ext core.Extent, offloaded bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := piece{dropped, ext}
+	if s.namedLocked(k) {
+		return
+	}
+	if old, ok := s.pieces[k]; ok {
+		old.unplaced = false
+		old.placed = true
+		s.pieces[k] = old
+		return
+	}
+	s.takeoverLocked(k, claim{r: d.reach, placed: true, reported: true, offloaded: offloaded})
+}
+
+// namedClaimLocked reports whether claim c names its piece for the planner.
+// The caller holds mu.
+func (s *dirState) namedClaimLocked(c claim) bool {
+	return !c.unplaced && (c.placed || !c.r.claimsDead() || c.r.claimServed(c.ev))
 }
 
 // release hands back a piece a live take claimed: the loss record it names
@@ -547,10 +614,17 @@ func (s *dirState) release(k piece, d *Durability) {
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
 		finishInFlightLocked(&c)
 		delete(s.pieces, k)
-		if set := s.seqPieces[k.seq]; set != nil {
-			delete(set, k.ext)
-			if len(set) == 0 {
+		if exts := s.seqPieces[k.seq]; exts != nil {
+			for i, e := range exts {
+				if e == k.ext {
+					exts = slices.Delete(exts, i, i+1)
+					break
+				}
+			}
+			if len(exts) == 0 {
 				delete(s.seqPieces, k.seq)
+			} else {
+				s.seqPieces[k.seq] = exts
 			}
 		}
 	}

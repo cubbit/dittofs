@@ -1826,12 +1826,13 @@ the two do the same:
    drop list, and a bit that changed appends a corrected loss record. A cut
    that finds a placement record withheld and still placing waits for that
    withhold's result before it settles or cuts. At open a synced acknowledged
-   loss record supersedes an earlier one for the same file, version and
-   dropped record over the overlapping bytes, so a corrected or split
-   settlement report is the one reported while different dropped records keep
-   their own pieces. An older reader, which dedups a loss by its dropped
-   record and extent alone, keeps the first record's bit for a same-extent
-   correction and reports a split settlement as overlapping events instead. A bit
+   loss record supersedes an earlier one for the same file and version over
+   the overlapping bytes, so a corrected, split or copy settlement report is
+   the one reported, while every dropped record still names its own piece for
+   loss planning. An older reader, which dedups a loss by its dropped record
+   and extent alone, keeps the first record's bit for a same-extent correction
+   and reports a split settlement or a copy's settlement over its source as
+   overlapping or stale-bit events instead. A bit
    changed after the settlement's report keeps the settled bit; a
    crash after an `Unmark` but before the settlement reports the withheld
    placement record's bit. Two answers can list one extent: a repack copy of a piece

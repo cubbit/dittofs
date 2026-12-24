@@ -611,7 +611,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	}
 	busy, release := w.tr.markClassesInFlightQueued(id)
 	if busy {
-		w.requeue(id)
+		w.requeueWaking(id)
 		return
 	}
 	// The re-read past the gate: the first Held read (above) can have
@@ -696,20 +696,16 @@ func (w *Worker) requeue(id core.SegmentID) {
 // whose record no sync reaches, or a record that stays unread until that
 // acknowledgement retires its segment.
 //
-// decision: only the unread and the frozen-tail refusals wake, the two the
-// acknowledgement answers for itself: it retires the unread records it
-// acknowledged, and before it unlinks it waits for every record pending when
-// it first looks. That wait need not cover a tail the worker froze later, and
-// need not: the segment was sealed or ended before the acknowledgement looked,
-// so whatever emptied it was appended before that look and is in the wait.
-// The ceiling is a write whose window fails after the call's last wait: the
-// older bytes it holds again are repacked and waited for anew when the call
-// sees the segment held, but a retried overwrite of them appended after that
-// last wait is not waited on, and a crash there can lose both versions. The
-// class gate it takes itself before unlinking; waking it on any other refusal
-// would let it unlink past a check it does not make. Overturned by an
-// acknowledgement that makes the worker's every check, which could then be
-// woken on all of them.
+// decision: the unread, frozen-tail and class-in-flight refusals wake, the
+// three the acknowledgement answers for itself: it retires the unread records
+// it acknowledged, before it unlinks it waits for every record pending when
+// it first looks, and it takes the class gate itself and waits out a busy
+// class-mate. Waking it on any other refusal would let it unlink past a check
+// it does not make: a frozen tail need not cover a write whose window fails
+// after the call's last wait, so a retried overwrite of older bytes appended
+// after that wait is not waited on, and a crash there can lose both versions.
+// Overturned by an acknowledgement that makes the worker's every check, which
+// could then be woken on all of them.
 func (w *Worker) requeueWaking(id core.SegmentID) {
 	w.segs.ReleaseAbandoned(id)
 	w.enqueue(id)

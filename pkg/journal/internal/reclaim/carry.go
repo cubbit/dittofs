@@ -209,13 +209,6 @@ func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entr
 			cur.File == entry.File && cur.Version == entry.Version {
 			entry = cur
 		}
-	} else {
-		for _, cur := range c.deferred(seg) {
-			if cur.File == entry.File && cur.Version == entry.Version && cur.Seq == entry.Seq && cur.Extent == entry.Extent {
-				entry = cur
-				break
-			}
-		}
 	}
 	if c.admit == nil {
 		return fmt.Errorf("reclaim: carrying segment %d: a deferred loss of file %v seq %d arrived with no admission wired", seg, entry.File, entry.Seq)

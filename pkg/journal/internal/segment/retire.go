@@ -120,6 +120,12 @@ type RetirerConfig struct {
 	// segment held again (the queue drops it back to the worker), and any
 	// other error refuses it for a later retry. Nil skips the check.
 	QueuedGate func(id core.SegmentID) error
+	// OwnedGate is consulted by every owned direct retirement attempt while
+	// it holds the segment's claim, after the reason check and before any
+	// storage moves: it re-walks the segment's current identity classes and
+	// Held under the claim, answering ErrClassInFlight or ErrHeld to refuse
+	// the attempt. Nil skips the check.
+	OwnedGate func(id core.SegmentID) error
 	// Failed is called once per queued retirement attempt, and per owned
 	// direct attempt that lost storage, that took its claim and then
 	// answered an error without completing, before its claim is released,
@@ -252,7 +258,7 @@ func NewRetirer(c RetirerConfig) *Retirer {
 // and its freed is the cap the spare pool took, with the footprint
 // unchanged; only a successful unlink lowers the storage in use.
 func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, false)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, false, false)
 }
 
 // RetireOwned is Retire for a caller that holds marks in flight for the
@@ -261,24 +267,25 @@ func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
 // caller's hand-over token back; the failed hook has already marked the
 // segment when storage moved, so the marks stay for a retry.
 func (r *Retirer) RetireOwned(id core.SegmentID, reason Reason, onFailed func(moved bool)) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, onFailed, false)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, onFailed, false, true)
 }
 
-// RetireIfPresentOwned is RetireIfPresent for a caller that holds marks in
-// flight for the segment, with onFailed run on every failure with whether
-// any storage was removed or renamed before it, before the claim is
-// released.
+// RetireIfPresentOwned is Retire for a caller that knows another path may
+// retire the segment first and holds marks in flight for it: an id out of the
+// set answers ErrNotInSet uncounted and unlogged, and onFailed runs on every
+// failure with whether any storage was removed or renamed before it, before
+// the claim is released.
 func (r *Retirer) RetireIfPresentOwned(id core.SegmentID, reason Reason, onFailed func(moved bool)) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, onFailed, false)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, onFailed, false, true)
 }
 
 // retireQueued is the executor's own queued retirement, whose failure
 // reports to the failed hook as a queued hand-over's.
 func (r *Retirer) retireQueued(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, true)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, true, false)
 }
 
-func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), onFailed func(moved bool), queued bool) (ret Retirement, err error) {
+func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), onFailed func(moved bool), queued, owned bool) (ret Retirement, err error) {
 	moved := false
 	claimed := false
 	defer func() {
@@ -328,6 +335,11 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	}
 	if queued && r.cfg.QueuedGate != nil {
 		if gateErr := r.cfg.QueuedGate(id); gateErr != nil {
+			return Retirement{}, gateErr
+		}
+	}
+	if owned && r.cfg.OwnedGate != nil {
+		if gateErr := r.cfg.OwnedGate(id); gateErr != nil {
 			return Retirement{}, gateErr
 		}
 	}

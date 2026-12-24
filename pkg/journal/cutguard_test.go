@@ -776,7 +776,7 @@ func waitCutWaitingAndAnswer(t *testing.T, waiting <-chan struct{}, acked <-chan
 		gotWaiting bool
 		gotAck     bool
 	)
-	for !(gotWaiting && gotAck) {
+	for !gotWaiting || !gotAck {
 		select {
 		case <-waiting:
 			gotWaiting = true
@@ -935,6 +935,116 @@ func TestAcknowledgeMarkingPartOffloadedDuringTheWaitPublishesThePartsAlone(t *t
 		if ev.Extent != wantEvs[i].Extent || ev.Offloaded != wantEvs[i].Offloaded {
 			t.Errorf("the reopened journal's loss event %d = %+v, want extent %v Offloaded %v", i, ev, wantEvs[i].Extent, wantEvs[i].Offloaded)
 		}
+	}
+}
+
+// The same marking during the wait with the repack completing: the source
+// placement record written before the wait carries the stale bit, while the
+// completed copy's settlement records report the two parts; the reopen
+// reports those parts alone and still names the source dropped piece.
+func TestAcknowledgeMarkingPartOffloadedDuringTheWaitWithCompletedRepackReopensToTheParts(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, h := p.open(t)
+	w0Version := Version{Counter: 3}
+	const partLen = 8
+
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	waiting := make(chan struct{}, 1)
+	var duringErr error
+	var duringOnce sync.Once
+	j.core.SetCutHooks(func() {
+		duringOnce.Do(func() {
+			duringErr = h.MarkOffloaded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: partLen}}, w0Version, w0Version)
+		})
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, nil)
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+	before := j.Stats()
+	acked := make(chan error, 1)
+	var ackRes AckResult
+	go func() {
+		var err error
+		ackRes, err = j.Acknowledge(t.Context(), segmentTwo)
+		acked <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-acked:
+		t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the acknowledgement never waited on the repack's copy")
+	}
+	release()
+	if err := <-repacked; err != nil {
+		t.Fatalf("Repack = %v, want the completed repack", err)
+	}
+	if err := <-acked; err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if duringErr != nil {
+		t.Fatalf("MarkOffloaded of W0's [0,8) during the cut's wait: %v", duringErr)
+	}
+	wantAckDropped(t, ackRes, AckDrop{File: fileOf(1),
+		Extents:    []Extent{{Off: partLen, Len: 16 - partLen}},
+		Repairable: []Extent{{Off: 0, Len: partLen}}})
+	wantEvs := []Extent{
+		{Off: 0, Len: partLen},
+		{Off: partLen, Len: 16 - partLen},
+	}
+	wantOffloaded := []bool{true, false}
+	checkEvs := func(t *testing.T, evs []LossEvent) {
+		t.Helper()
+		if len(evs) != len(wantEvs) {
+			t.Fatalf("acknowledged loss events = %+v, want the two parts %v", evs, wantEvs)
+		}
+		for i, ev := range evs {
+			if ev.Extent != wantEvs[i] || ev.Offloaded != wantOffloaded[i] {
+				t.Errorf("acknowledged loss event %d = %+v, want extent %v Offloaded %v", i, ev, wantEvs[i], wantOffloaded[i])
+			}
+		}
+	}
+	after := j.Stats()
+	checkEvs(t, newAcknowledgedEvents(before, after, fileOf(1)))
+
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fault.Store(false)
+	p.fs.FS = p.fixture.seam.FS()
+	j2, _ := p.open(t)
+	checkEvs(t, newAcknowledgedEvents(Stats{}, j2.Stats(), fileOf(1)))
+	if !j2.core.Durability().Named(core.Seq(200), Extent{Off: 0, Len: 16}) {
+		t.Error("the reopened journal does not name the source dropped piece, want it named for loss planning")
 	}
 }
 

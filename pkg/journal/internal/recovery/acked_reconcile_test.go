@@ -72,13 +72,12 @@ func TestReconcileAckedLossesLatestRecordWinsPerByte(t *testing.T) {
 			want{dropped: 3, ext: core.Extent{Off: 8, Len: 16}, offloads: true})
 	})
 
-	t.Run("different dropped records keep their own pieces", func(t *testing.T) {
+	t.Run("a copy settlement supersedes the source placement bit", func(t *testing.T) {
 		got := reconcileAckedLosses([]decoded{
 			acked(10, 3, 0, 16, false, v),
 			acked(11, 5, 0, 16, true, v),
 		})
 		check(t, got,
-			want{dropped: 3, ext: core.Extent{Off: 0, Len: 16}, offloads: false},
 			want{dropped: 5, ext: core.Extent{Off: 0, Len: 16}, offloads: true})
 	})
 

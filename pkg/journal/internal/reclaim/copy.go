@@ -94,9 +94,10 @@ type Copier struct {
 	corrupt    Corrupter
 	// deferred answers, per segment, the losses whose record the copy that
 	// retires the segment owes — the registry the layer that defers them
-	// keeps, mapped field by field. admit is the admission every appending
-	// call asks before it draws, and drawn pairs an admitted draw with its
-	// appended record. The three are one wiring: deferred without admit is
+	// keeps, mapped field by field; deferredOne looks one entry up for the
+	// carry's refresh before writing its record. admit is the admission every
+	// appending call asks before it draws, and drawn pairs an admitted draw
+	// with its appended record. The wirings are one: deferred without admit is
 	// a caller bug Carry answers with an error.
 	deferred    func(core.SegmentID) []DeferredLoss
 	deferredOne func(core.SegmentID, core.Seq, core.Extent) (DeferredLoss, bool)
@@ -135,21 +136,14 @@ type Copier struct {
 //
 // deferred answers, per segment, the losses whose record the copy that
 // retires the segment owes — the registry the layer that defers them keeps,
-// mapped field by field; nil defers nothing, the only nil wiring beside a
-// nil admit and drawn, which no deferred entry ever reaches. admit is the
-// admission every appending call asks before it draws — the headroom's own,
-// consulted once per deferred loss under the class the repack reserve
-// serves — and drawn pairs each admitted draw with the record that
-// appended.
-func NewCopier(ix *index.Index, c *index.Counters, st *segment.Streams, un *unread.Set, tr *Tracker, dom Domains, forgetting func(core.ShareTag) bool, corrupt Corrupter, clk core.Clock, log *slog.Logger, deferred func(core.SegmentID) []DeferredLoss, admit func(capacity.RecordClass) (capacity.Draw, error), drawn func(capacity.Draw, core.SegmentID), waitSpare func(context.Context) error) *Copier {
-	return &Copier{ix: ix, counters: c, streams: st, un: un, tracker: tr, dom: dom, forgetting: forgetting, corrupt: corrupt, deferred: deferred, admit: admit, drawn: drawn, waitSpare: waitSpare, clock: clk, log: log}
-}
-
-// SetDeferredLookup installs the one-entry deferred-loss lookup the carry
-// uses to refresh an entry before writing its record, avoiding a copy of the
-// segment's whole deferred list per entry. Nil keeps the list scan.
-func (c *Copier) SetDeferredLookup(lookup func(core.SegmentID, core.Seq, core.Extent) (DeferredLoss, bool)) {
-	c.deferredOne = lookup
+// mapped field by field; deferredOne looks one entry up for the carry's
+// refresh. nil defers nothing, the only nil wiring beside a nil admit and
+// drawn, which no deferred entry ever reaches. admit is the admission every
+// appending call asks before it draws — the headroom's own, consulted once
+// per deferred loss under the class the repack reserve serves — and drawn
+// pairs each admitted draw with the record that appended.
+func NewCopier(ix *index.Index, c *index.Counters, st *segment.Streams, un *unread.Set, tr *Tracker, dom Domains, forgetting func(core.ShareTag) bool, corrupt Corrupter, clk core.Clock, log *slog.Logger, deferred func(core.SegmentID) []DeferredLoss, deferredOne func(core.SegmentID, core.Seq, core.Extent) (DeferredLoss, bool), admit func(capacity.RecordClass) (capacity.Draw, error), drawn func(capacity.Draw, core.SegmentID), waitSpare func(context.Context) error) *Copier {
+	return &Copier{ix: ix, counters: c, streams: st, un: un, tracker: tr, dom: dom, forgetting: forgetting, corrupt: corrupt, deferred: deferred, deferredOne: deferredOne, admit: admit, drawn: drawn, waitSpare: waitSpare, clock: clk, log: log}
 }
 
 // Copy copies the live content of seg, whose claim the caller holds. The

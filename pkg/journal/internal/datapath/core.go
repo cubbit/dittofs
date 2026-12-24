@@ -1107,6 +1107,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			c.classWaits.done(ret.ID, retiredNotDurable)
 		},
 		QueuedGate: tr.GateQueuedHandover,
+		OwnedGate:  tr.ValidateDirectHandover,
 		Failed: func(id core.SegmentID, moved bool) {
 			if moved {
 				// The segment's files moved: keep its class marks until a
@@ -1214,19 +1215,19 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			}
 			return out
 		},
+		func(seg core.SegmentID, seq core.Seq, ext core.Extent) (reclaim.DeferredLoss, bool) {
+			l, ok := d.DeferredLoss(seg, seq, ext)
+			if !ok {
+				return reclaim.DeferredLoss{}, false
+			}
+			return deferredLossOf(l), true
+		},
 		c.headroom.Admit, c.headroom.Drawn,
 		// A copy's roll refused for want of a reserve spare waits the
 		// pool's own settle once — the refill racing the unit — before
 		// the refusal is the caller's: the model's repack-and-forget
 		// mix drew the flake this closes.
 		c.pool.WaitReserveSpare)
-	cop.SetDeferredLookup(func(seg core.SegmentID, seq core.Seq, ext core.Extent) (reclaim.DeferredLoss, bool) {
-		l, ok := d.DeferredLoss(seg, seq, ext)
-		if !ok {
-			return reclaim.DeferredLoss{}, false
-		}
-		return deferredLossOf(l), true
-	})
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
 		Selector:   c.selector,
 		Copier:     cop,

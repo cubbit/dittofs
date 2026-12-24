@@ -334,6 +334,10 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 			cut, err = a.dropHeld(ctx, id, cur, took)
 			release()
 		}
+		// decision: a failed wait still reports and lists its bytes after the
+		// call's context is cancelled, so the loss and generation land before
+		// the error returns. The ceiling is a concurrent claim or stalled sync
+		// that keeps that report blocked past the caller's cancellation.
 		rctx := ctx
 		if err != nil {
 			rctx = context.WithoutCancel(ctx)
@@ -500,7 +504,7 @@ func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piec
 		for _, e := range subtract(cut, q.Extent) {
 			held := a.c.heldBits(id, e, q.Version)
 			if len(held) == 0 {
-				a.c.log.Warn("journal: a withheld placement covers no held bytes left to report",
+				a.c.log.Debug("journal: a withheld placement covers no held bytes left to report",
 					"file", id, "seq", q.Seq, "extent", e)
 			}
 			for _, part := range held {
@@ -560,9 +564,8 @@ func (c *Core) heldBits(id core.FileID, e core.Extent, v core.Version) []index.P
 // deferral of l's piece against its segment: an entry an earlier journal of
 // this process raised and never carried, which the open counted already.
 func (c *Core) deferredAlready(l durability.Loss) bool {
-	return slices.ContainsFunc(c.dur.DeferredAgainst(l.Seg), func(e durability.Loss) bool {
-		return e.File == l.File && e.Seq == l.Seq && e.Extent == l.Extent
-	})
+	e, ok := c.dur.DeferredLoss(l.Seg, l.Seq, l.Extent)
+	return ok && e.File == l.File
 }
 
 // SetOpenReserveLeft seeds the open reserve's records the open's own loss
@@ -850,7 +853,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if st == segment.Ended {
 			reason = segment.ReasonEnded
 		}
-		// decision: the retirement goes through RetireIfPresent, so a segment
+		// decision: the retirement goes through RetireIfPresentOwned, so a segment
 		// another path retired between the look above and this call answers
 		// ErrNotInSet uncounted and the call's registration takes that
 		// retirement's answer. The quiet claim is held by the segment tier's
@@ -870,9 +873,10 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 				return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
 			}
 			return nil
-		case errors.Is(rerr, segment.ErrClaimed):
-			// Another path's retirement or hold keeps the segment: any other
-			// retirement's marks stay, and its sync's answer reaches gone.
+		case errors.Is(rerr, segment.ErrClaimed), errors.Is(rerr, segment.ErrNotInSet):
+			// Another path's retirement or hold keeps the segment, or another
+			// path retired it since the look above: any other retirement's
+			// marks stay, and its sync's answer reaches gone.
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
@@ -883,17 +887,13 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 				continue
 			}
 			return werr
-		case errors.Is(rerr, segment.ErrNotInSet):
-			// Another path retired the segment since the look above: its
-			// sync's answer reaches gone.
-			if c.ackParked != nil {
-				c.ackParked(seg)
+		case errors.Is(rerr, segment.ErrClassInFlight):
+			if err := c.waitClassMates(ctx, seg); err != nil {
+				return err
 			}
-			again, werr := c.waitRetired(ctx, seg, gone)
-			if again {
-				continue
-			}
-			return werr
+			continue
+		case errors.Is(rerr, segment.ErrHeld):
+			continue
 		default:
 			// A retirement that claimed and failed released this call's
 			// hand-over token before its claim release: the marks stand when
@@ -1015,11 +1015,6 @@ func retiredResult(seg core.SegmentID, r retiredAnswer) error {
 	case retiredNotDurable:
 		return fmt.Errorf(
 			"journal: the acknowledged segment %d was unlinked, but its directory sync failed",
-			seg,
-		)
-	case retiredFailed:
-		return fmt.Errorf(
-			"journal: the acknowledged segment %d cannot retire: its retirement failed after removing storage",
 			seg,
 		)
 	}

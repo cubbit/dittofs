@@ -348,10 +348,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	}
 
 	dropWithhold := func() {
+		d.dir.release(k, d)
 		if retaken {
 			d.dir.holdUnsynced(k)
-		} else {
-			d.dir.release(k, d)
 		}
 	}
 	var ev core.LossEvent
@@ -530,6 +529,7 @@ func (d *Durability) reportClaimed(ctx context.Context, l Loss, c claim) (core.L
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+	// Validates the reason before any corrected record names it.
 	format.LossReasonOf(l.Reason)
 	if c.offloaded != l.Offloaded {
 		if recErr := d.refuse(); recErr != nil {
@@ -779,6 +779,14 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 	// Lose's: past this instance's stop it holds only as far as a reader
 	// reached that event.
 	d.dir.setClaimEvent(piece{dropped, ev.Extent}, d, published.SeqNum)
+}
+
+// Name records that a loss record on disk names the dropped record's piece
+// over ev.Extent, without publishing an event: a synced acknowledged record's
+// bytes may be reported by another record's settlement, while its own dropped
+// record must still answer Named so the open's loss planner skips it.
+func (d *Durability) Name(ev core.LossEvent, dropped core.Seq) {
+	d.dir.namePiece(d, dropped, ev.Extent, ev.Offloaded)
 }
 
 // RecordSuperseded appends and syncs the superseded loss record of a piece an

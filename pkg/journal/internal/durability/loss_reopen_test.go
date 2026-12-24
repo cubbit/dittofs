@@ -616,3 +616,20 @@ func TestPlaceSuppressesASplitRemainderCoveredByAnEarlierReadLoss(t *testing.T) 
 		t.Fatalf("the reopen's ring = %+v, want the corrected bit part reported", got)
 	}
 }
+
+// TestNamedCountsAcknowledgedFragmentsCoveringThePiece pins the planner's
+// named answer over an acknowledged loss split into covering fragments.
+func TestNamedCountsAcknowledgedFragmentsCoveringThePiece(t *testing.T) {
+	e := newEnv(t)
+	v := core.Version{Counter: 3}
+	for _, off := range []int64{0, 8} {
+		e.d.Place(core.LossEvent{File: file(2), Extent: core.Extent{Off: off, Len: 8}, Version: v,
+			Reason: core.LossAcknowledged, Synced: true}, 9)
+	}
+	if !e.d.Named(9, core.Extent{Off: 0, Len: 16}) {
+		t.Fatal("Named over the covered extent = false, want true from the two fragments")
+	}
+	if e.d.Named(9, core.Extent{Off: 0, Len: 17}) {
+		t.Fatal("Named over an extent the fragments do not cover = true, want false")
+	}
+}

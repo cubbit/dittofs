@@ -109,22 +109,20 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		if done {
 			return
 		}
-		bySegNow := c.superseded(id, extents, through)
-		for k := range wanted {
-			keep := false
-			for _, ps := range bySegNow {
-				for _, q := range ps {
-					if q.Version == k.v && extentOverlaps(q.Extent, k.e) {
-						keep = true
-						break
-					}
-				}
-				if keep {
-					break
-				}
+		byVersion := map[core.Version][]index.Piece{}
+		for _, ps := range c.superseded(id, extents, through) {
+			for _, q := range ps {
+				byVersion[q.Version] = append(byVersion[q.Version], q)
 			}
+		}
+		for k := range wanted {
+			keep := slices.ContainsFunc(byVersion[k.v], func(q index.Piece) bool {
+				return extentOverlaps(q.Extent, k.e)
+			})
 			if keep {
 				c.cutGuard.KeepWant(id, k.e, k.v)
+			} else {
+				wanted[k]()
 			}
 		}
 	}()
@@ -195,6 +193,9 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			bySegNow := c.superseded(id, extents, through)
 			pending := pendingOf(bySegNow, c.owed(s.Tag, id, extents))
 			if len(pending) > 0 {
+				// decision: the failure still reports its withheld bytes after
+				// cancellation; the ceiling is a concurrent claim or stalled sync
+				// that keeps that report blocked past the caller's cancellation.
 				if rerr := c.reportWithheld(context.WithoutCancel(ctx), id, withheldAll, pendingOf(bySegNow, nil)); rerr != nil {
 					return pending, errors.Join(err, rerr)
 				}

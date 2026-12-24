@@ -1033,6 +1033,58 @@ func TestReleaseQueuedClassesInFlightKeepsADirectToken(t *testing.T) {
 	}
 }
 
+// TestValidateDirectHandoverMarksALateClass pins the under-claim direct
+// gate: a class registered after the caller's pre-claim mark is marked under
+// the standing token, while the token stays the caller's to release, and a
+// segment held again refuses with ErrHeld.
+func TestValidateDirectHandoverMarksALateClass(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	busy, release := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	late := func(s core.SegmentID) Rec {
+		r := oneRec(s)
+		r.File = fid(4)
+		r.Pair = index.Numbers{Version: ver(3), Seq: 2}
+		r.Seq = 2
+		return r
+	}
+	tr.Register(late(seg))
+	tr.Register(late(mate))
+	if err := tr.ValidateDirectHandover(seg); err != nil {
+		t.Fatalf("ValidateDirectHandover(seg) = %v, want nil", err)
+	}
+	if busy, r := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v, want segment %d busy through the late class", busy, seg)
+	} else {
+		r()
+	}
+	release()
+	if busy, r := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the direct token released, want nil", busy)
+	} else {
+		r()
+	}
+
+	heldSeg := f.takeIn(t)
+	if busy, releaseHeld := tr.MarkClassesInFlight(heldSeg); busy != nil {
+		t.Fatalf("MarkClassesInFlight(heldSeg) = %v, want nil", busy)
+	} else {
+		held := late(heldSeg)
+		held.File = fid(5)
+		held.Pair = index.Numbers{Version: ver(4), Seq: 3}
+		held.Seq = 3
+		tr.Register(held)
+		if err := tr.ValidateDirectHandover(heldSeg); !errors.Is(err, segment.ErrHeld) {
+			t.Fatalf("ValidateDirectHandover over a segment held again = %v, want %v", err, segment.ErrHeld)
+		}
+		releaseHeld()
+	}
+}
+
 // TestFailedClassMarksStayAcrossAnUnmovedRetry pins that a segment whose
 // retirement failed after moving storage keeps its class marks even when a
 // retry fails without moving anything and gives back the last hand-over
@@ -1073,8 +1125,9 @@ func TestGateQueuedHandoverMarksAClassRegisteredAfterTheWorkerToken(t *testing.T
 	f := newFixture(t)
 	tr := New(f.ix, nil)
 	seg, mate := f.seg, f.takeIn(t)
+	dummy := f.takeIn(t)
 	tr.Register(oneRec(seg))
-	tr.Register(oneRec(mate))
+	tr.Register(oneRec(dummy))
 	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
 		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
 	}

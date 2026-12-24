@@ -156,12 +156,11 @@ func TestWorkerFrozenTailRequeueReportsTheClaimRelease(t *testing.T) {
 	}
 }
 
-// TestWorkerClassRefusalReleasesQuietly pins a refusal that must not wake an
-// acknowledgement parked on the claim: a candidate whose identity class is in
-// flight under another segment is requeued with its claim released
-// unreported, for the acknowledgement takes the class gate itself and waits
-// on the class-mate's flight rather than on this release.
-func TestWorkerClassRefusalReleasesQuietly(t *testing.T) {
+// TestWorkerClassRefusalReleasesReported pins that a candidate whose identity
+// class is in flight under another segment releases its claim reported, so an
+// acknowledgement parked on that claim wakes, takes the class gate itself and
+// waits out the class-mate's flight instead of parking on the worker's retry.
+func TestWorkerClassRefusalReleasesReported(t *testing.T) {
 	f := newRetireFixture(t)
 	w := NewWorker(f.set, f.tr, nil, f.retirer)
 	w.tickEvery = 10 * time.Millisecond
@@ -203,9 +202,12 @@ func TestWorkerClassRefusalReleasesQuietly(t *testing.T) {
 		t.Fatal("the worker never passed over the class-refused source twice")
 	}
 	select {
-	case <-released:
-		t.Fatalf("the worker's class refusal of segment %d reported its claim release, want it quiet", src)
-	default:
+	case id := <-released:
+		if id != src {
+			t.Fatalf("the worker's class refusal reported segment %d, want %d", id, src)
+		}
+	case <-time.After(2 * time.Second): // a backstop bound
+		t.Fatalf("the worker's class refusal of segment %d released its claim quietly, want it reported", src)
 	}
 }
 

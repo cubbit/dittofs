@@ -462,3 +462,56 @@ func TestDeferredLoseOfAReportedPlacementRegistersTheDeferral(t *testing.T) {
 		t.Fatal("EndDeferral = false, want the registered entry ended")
 	}
 }
+
+// Name records a synced acknowledged loss record for the planner without
+// overwriting a placed claim's bit: settling the placement with the bit the
+// record carries appends no corrected record.
+func TestNameKeepsAPlacedClaimsBit(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason, l.Synced, l.Offloaded = core.LossAcknowledged, true, true
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	e.d.Name(core.LossEvent{File: l.File, Extent: l.Extent, Version: l.Version,
+		Reason: core.LossAcknowledged, Offloaded: false, Synced: true}, l.Seq)
+	if _, err := e.d.Lose(context.Background(), l); err != nil {
+		t.Fatalf("Lose settling the placement: %v", err)
+	}
+	if _, bodies := e.lossRecords(); len(bodies) != 1 {
+		t.Fatalf("%d loss records after Name and settling Lose, want the single placement record", len(bodies))
+	}
+}
+
+// A Withhold refused on a piece reopened from an earlier placed-but-unsynced
+// loss must hand its claim back before keeping the unsynced debt: the claim's
+// wait channel closes, so the retry and a later Lose do not wedge on it.
+func TestWithholdRefusalOnARetakenUnsyncedPieceDoesNotWedgeLaterCalls(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason, l.Synced, l.Offloaded = core.LossAcknowledged, true, false
+	if err := e.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, errors.New("sync boom"))); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if _, err := e.d.Lose(context.Background(), l); err == nil {
+		t.Fatal("Lose under a failing sync answered nil, want the sync error")
+	}
+	e.d.Stop()
+
+	reopen := e.newDurability()
+	refuse := errors.New("refused")
+	reopen.SetReadOnly(func() error { return refuse })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // backstop bound only
+	defer cancel()
+	if placed, err := reopen.Withhold(ctx, l); !errors.Is(err, refuse) || placed {
+		t.Fatalf("Withhold under refusal = placed %v, %v, want the refusal with no placement", placed, err)
+	}
+	reopen.SetReadOnly(func() error { return nil })
+	if placed, err := reopen.Withhold(ctx, l); err != nil || !placed {
+		t.Fatalf("Withhold retry = placed %v, %v, want the record placed", placed, err)
+	}
+	ev, err := reopen.Lose(ctx, l)
+	if err != nil || ev.SeqNum == 0 {
+		t.Fatalf("Lose settling the retried placement = %+v, %v, want the loss published", ev, err)
+	}
+}

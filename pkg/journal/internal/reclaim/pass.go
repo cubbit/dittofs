@@ -588,7 +588,7 @@ func (p *Pass) unit(
 		// retiring stalls this segment's reclamation until it releases — the
 		// worker's tick scan then offers the segment for retirement — as the
 		// queue's own ErrClaimed retry does.
-		if errors.Is(terr, segment.ErrClaimed) {
+		if errors.Is(terr, segment.ErrClaimed) || errors.Is(terr, segment.ErrClassInFlight) || errors.Is(terr, segment.ErrHeld) {
 			refused[seg] = struct{}{}
 			return bytes, 0, false, nil
 		}
