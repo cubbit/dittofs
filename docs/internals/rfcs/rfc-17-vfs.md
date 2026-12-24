@@ -1046,10 +1046,13 @@ list sets the new file's access list in place of the inherited one, in the
 create's transaction; the new file's permission bits are then the list's, as
 `Mode` reads it, and only setuid, setgid and sticky come from `Attrs.Mode`. Its
 audit list stays the inherited one unless the set names the audit list, which
-needs the system-security right: without it the create is `ErrAccess` and
-nothing is created. `CreateArgs.Umask` is applied to the mode only when the new
-file inherits no entry and the set names no access list, and is ignored
-otherwise ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
+needs the system-security right: without it the create is `ErrAccess` with
+cause `SystemSecurity`, as an `Open` asking that right is, and nothing is
+created. The code answers a plain `ErrAccess` today: the cause comes with
+RFC 22's security descriptors. `CreateArgs.Umask` is applied to the mode only
+when the new file inherits no entry and the set names no access list, and is
+ignored otherwise
+([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
 parts a protocol's attribute names is that protocol's RFC's
 ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
 `CreateArgs.Xattrs` are applied to the new file, in order, in that transaction,
@@ -1660,7 +1663,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | --- | --- | --- |
 | `ErrNotFound`, `ErrExist`, `ErrNotEmpty` | the name or entry is not as the call needs | — |
 | `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, or the file an `Open` opens, below; absent for any other entry met by name |
-| `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; absent otherwise |
+| `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or a caller without `admin` needs the system-security right ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)); or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; `SystemSecurity` when an `Open` asking the system-security right, or a create naming the audit list, was refused that right; absent otherwise |
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
