@@ -109,17 +109,6 @@ func existingPath(p string) (string, error) {
 	}
 }
 
-// statPath is existingPath's result and its os.Stat, for a reader that needs
-// the device the platform's stat reports.
-func statPath(p string) (string, os.FileInfo, error) {
-	real, err := existingPath(p)
-	if err != nil {
-		return "", nil, err
-	}
-	fi, err := os.Stat(real)
-	return real, fi, err
-}
-
 // apfsDisk matches the whole disk of a macOS mount source: every volume
 // diskNsM of an APFS container diskN shares its free space.
 var apfsDisk = regexp.MustCompile(`^/dev/(disk[0-9]+)s[0-9]+`)

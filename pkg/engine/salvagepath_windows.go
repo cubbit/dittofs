@@ -65,7 +65,7 @@ func deviceIoControl(device string, code uint32, in []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }() // a query handle: its close loses nothing
 	var inp *byte
 	if len(in) > 0 {
 		inp = unsafe.SliceData(in)

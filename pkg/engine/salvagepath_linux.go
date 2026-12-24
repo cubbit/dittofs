@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"os"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -11,10 +10,14 @@ import (
 // salvagePathID is the identity of the directory p on this host, read from
 // its stat device, the mount table and sysfs.
 func salvagePathID(p string) (pathID, error) {
-	real, fi, err := statPath(p)
+	real, err := existingPath(p)
 	if err != nil {
 		return pathID{}, err
 	}
-	dev := fi.Sys().(*syscall.Stat_t).Dev
+	var st unix.Stat_t
+	if err := unix.Stat(real, &st); err != nil {
+		return pathID{}, &os.PathError{Op: "stat", Path: real, Err: err}
+	}
+	dev := st.Dev
 	return linuxPathID(os.DirFS("/"), real, dev, fmt.Sprintf("%d:%d", unix.Major(dev), unix.Minor(dev)))
 }
