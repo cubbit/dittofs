@@ -223,6 +223,7 @@ Sources are RFC 22 sections unless they name another document.
 ## 4. Decisions this epic takes
 
 - **D1. The name mapping is one pure function pair in `translate`**, taking the share's name rule,
+  `Capabilities.Names`,
   used by the path parser, the listing, the reparse buffer and the notification of E11. One place
   keeps a name spelled the same everywhere. `decision:` at the function.
 - **D2. Access rights per information class are a pure table in `translate`, checked by the handler
@@ -418,7 +419,7 @@ internal/adapter/smb/
 - **Deliverables:** `ChangeXattrs(ctx, c Call, t Target, xs []Xattr) (WCC, error)` on the
   attributes interface, the metadata store's `Files.ChangeXattrs` and `memory.New`, and the `Faults`,
   `Null` and mutation record support; where E7's T7.5 has landed, its create applying its attributes
-  by the same rule; and `vfs.FoldRule`, `vfs.FoldUpcase` and `Capabilities.Fold` (RFC 17 §3.0), with
+  by the same rule; and `vfs.FoldRule`, `vfs.FoldUpcase`, `Capabilities.Fold` and `Capabilities.Names` (RFC 17 §3.0), with
   the upcase fold answering a name that is not UTF-8 unchanged (RFC 16 §4.6), where today it still
   folds that name's valid letters.
 - **Acceptance criteria:**
@@ -796,4 +797,4 @@ A suggestion only: one pull request per subtask works as well.
   store's `FoldRule` with its `Fold`, and `Capabilities.Fold` is the share's.
 - **O15.** Epic 1's document lets the owner of `protocol.Open` add fields, and an epic it names; it
   names E6 and not E8. E7's or epic 1's document has to allow the `Access`, `Position` and `Mode`
-  fields, and E6's the `FileIDHigh` and `Fold` fields of `protocol.Tree`.
+  fields, and E6's the `FileIDHigh`, `Fold` and `Names` fields of `protocol.Tree`.

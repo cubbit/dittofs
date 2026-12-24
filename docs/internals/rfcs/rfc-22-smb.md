@@ -2534,7 +2534,8 @@ one who may list the directory and not traverse it, as over NFSv3
 ### 12.3 Names SMB cannot carry
 
 A stored name is bytes ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary));
-SMB carries UTF-16. Three cases:
+SMB carries UTF-16. The share's name rule is `Capabilities.Names`
+([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). Three cases:
 
 1. **Valid UTF-8 with no character Windows reserves**: converted both ways.
 2. **Valid UTF-8 containing a reserved character** — a control character, one of
