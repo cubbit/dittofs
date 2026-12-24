@@ -2116,7 +2116,13 @@ takes a `vfs.Call`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and
 `Client`, the SMB session's or the NFSv4.1 session a `SEQUENCE` names, and
-`Channel`, an SMB request's `ChannelSequence` and replay flag. Where no session
+`Channel`, an SMB 3.x request's `ChannelSequence`, its replay flag and whether
+its command is refused when stale, to which the row's `Resolve` adds the open
+the request's FileId names; its `Open` stays zero, which asks for no check,
+for a request that names no FileId, and a `CREATE` still carries its sequence,
+the new open's first
+([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+Where no session
 names the client, the row's `Resolve` (§4.7), which the pipeline runs before
 the handler, sets `Client` on the member's `r.Call` from its decoded arguments:
 over NFSv4.0 the client on the state its

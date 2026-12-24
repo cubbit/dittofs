@@ -1232,8 +1232,10 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
   `STATUS_DUPLICATE_OBJECTID`, another principal's, or one whose lease key RFC 22 §6.5
   refuses, as `STATUS_ACCESS_DENIED` first, and one asking a lower oplock answered as RFC 22 §6.4 states;
-  the request's `Channel` from its channel sequence and replay flag on
-  3.x; no replay matched by message ID.
+  the request's `Channel` on 3.x: the open its FileId names, its channel sequence and replay
+  flag, and `Refuse` for a `WRITE`, `SET_INFO` or `IOCTL`, on every service call it makes, or on
+  one `DeletePending` where it makes none; `StaleChannel` as `STATUS_FILE_NOT_AVAILABLE`, never
+  held; `OpenResult.Replayed` counted in `adapter_record_replays_total`; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
   no app instance passed for a session with a record of its own (RFC 22 §4.4); `ErrInstanceVersion`
@@ -1619,12 +1621,17 @@ settled keeps its number, with what settled it.
     `pkg/openstate/durable.go` that matches the client on every reconnect goes, and so do the
     comments on `Opens.Reconnect` in `pkg/openstate/opens.go` and on `OpenRequest` in
     `pkg/vfs/open.go` that match the client on every reconnect and leave the name to the adapter.
-    `Opens.Renamed`, which matches the old name byte for byte, follows the share's fold rule, a
-    change to its signature that RFC 14 §11.3 still needs, so a rename spelled in another case
-    leaves no stale name. A record a crash or a failed write leaves with the old name
-    (RFC 14 §9.4) is still compared: epic 10 settles its answer. Epic 10 also settles
-    how the service learns at a write that its open is persistent or write-through, `CheckIO`
-    answering only an error.
+    Epic 10 also makes `CheckIO` answer whether the open is write-through, which the service
+    reads at each write (RFC 14 §8.1, §11.3), passes the share's fold rule to `Opens.Renamed`,
+    so a rename spelled in another case leaves no stale name, and has `Renamed` run the rename's
+    transaction, which writes the persistent opens' records under the new name, so a crash leaves
+    none under the old one (RFC 14 §9.4), and has the service
+    judge `Call.Channel` through `Opens.Channel` (RFC 17 §3.0): today `CheckIO` answers only an
+    error, `Renamed` compares names byte for byte and writes the records after the rename commits,
+    and nothing calls `Opens.Channel`. Epic 10 also
+    adds `kv.ErrInDoubt` (RFC 16 §4.1), its cases in the store's conformance suite among them: on
+    `develop` `fdbkv` returns a retry's error, and a deadline that ends a commit, with no such mark,
+    and `badgerkv` returns a commit's write or sync error the same way.
 22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`): settled. An
     SMB-durable open is granted only under handle caching, judged when it is made, and
     `OpenResult` reports the durability and timeout the open holds, from which the adapter builds
