@@ -914,7 +914,7 @@ reconnected open finds its lease as it left it.
 ```go
 // Watch is a client's request to hear about changes under a directory. It
 // ends with its client's lease, or when its directory is marked for deletion
-// (below), and is never reclaimed (§8). A change other than
+// or removed (below), and is never reclaimed (§8). A change other than
 // ChangeDeletePending is delivered only if the watch's client may traverse to
 // it (RFC 17's callbacks).
 type Watch struct {
@@ -927,7 +927,7 @@ type Watch struct {
 
 // Change is one change a watch reports.
 type Change struct {
-	What   ChangeMask // the kind of change; ChangeEnumerate: changes were dropped, and the client lists the directory again; ChangeDeletePending: the directory itself became delete pending, and the watch has ended
+	What   ChangeMask // the kind of change; ChangeEnumerate: changes were dropped, and the client lists the directory again; ChangeDeletePending: the directory itself became delete pending or was removed, and the watch has ended
 	Name   []byte     // the entry changed, as its path from the directory Changed names
 	To     []byte     // a rename's new path; nil otherwise
 	Nested bool       // made below the directory, not in it: only a recursive watch reports it
@@ -966,7 +966,7 @@ hears nothing of what the client reads, so what the client has not read is the
 `Sink`'s to bound. A recursive watch's markers count against the
 same cap at each descendant shard's primary.
 
-**A directory marked for deletion ends its watches.** The step that makes a
+**A directory marked for deletion, or removed, ends its watches.** The step that makes a
 directory delete pending ([§9.4](#9.4%20Delete%20on%20close)), a
 set-disposition or the close of an open with `Delete.OnClose`, also ends every
 watch held on that directory, drops the changes each still held, and hands the
@@ -976,13 +976,26 @@ without the traverse check of
 [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks), and forgets the watch with it.
 `Watch` on a delete-pending directory is refused `ErrDeletePending`. A watch on
 a directory above stays, and hears of the removal when the name goes. Clearing
-the mark brings no watch back. A removal that marks nothing, an NFS `RMDIR` or a
-delete with POSIX semantics, ends no watch.
+the mark brings no watch back. A removal that marks nothing, a delete with POSIX
+semantics, an NFS `RMDIR` or a rename over the directory, ends its watches the
+same way, in the `Renamed` step that follows its commit
+([§9.4](#9.4%20Delete%20on%20close)). The service refuses a `Watch` on a removed
+directory, one other than a share's root whose `Nlink` is zero,
+`ErrDeletePending` too.
 
 > decision: the mark ends the watch, not the unlink, as MS-FSA 2.1.5.15.3
 > completes the pending notifications. The watcher's own open delays the unlink,
-> so a client told only then would hold its open for ever. The cost: a client
-> whose mark is cleared again has to ask anew.
+> so a client told only then would hold its open for ever. Unlike MS-FSA, whose
+> refusal is the marking open's alone and outlasts the mark (2.1.5.11), every
+> watching open's next request is told, and a new watch is refused only while
+> the mark stands. The cost: a client whose mark is cleared again has to ask
+> anew.
+
+> decision: a removal that marks nothing ends the watches whatever protocol made
+> it. MS-FSA 2.1.5.15.4 completes the pending notifications of a delete with
+> POSIX semantics, and says nothing of an NFS `RMDIR` or a rename over the
+> directory. No change can come in a removed directory, so a watch left on it
+> would leave its client waiting for ever.
 
 > ponytail: 1,024 watches a client and 64 changes a watch, proposed. Raise them
 > if `openstate_held{kind="watch"}` or the `enumerate` share of
@@ -2315,9 +2328,10 @@ grant with write caching — an NFS write delegation, an SMB oplock or lease wit
 write — on a file whose mode has the setuid or setgid bit, and **MUST** recall
 the write caching of any grant held on a file when a mode change sets either
 bit. The service says which: an open carries `SetID`, the bits as it read the
-mode, and a mode change that sets either is a `CheckChange` with `ChangeSetID`,
+mode, and a mode change that sets either is a `CheckChange` with `ChangeSetID`
+beside `ChangeAttrs`,
 which recalls the write caching of every grant on the file, the caller's own
-included; any other attribute change is `ChangeAttrs`. A write clears both
+included; any other attribute change carries no `ChangeSetID`. A write clears both
 bits, and only the server can clear them: a write its
 holder buffers never reaches the server, and the Linux client does not clear
 them itself under a write delegation, so the bits would outlive the write.
@@ -2968,7 +2982,7 @@ rode on has been answered or had none behind it: it is logged and counted
 A delete with POSIX semantics (`FILE_DISPOSITION_POSIX_SEMANTICS`) is not
 delete pending: it unlinks the name at once, and the opens keep the file alive
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), exactly as an NFS
-`REMOVE` does. Delete pending is not a holder
+`REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). Delete pending is not a holder
 ([RFC 7 §4.4](rfc-7-namespace-metadata.md#4.4%20There%20is%20no%20third%20holder)):
 it keeps nothing alive; it is an unlink waiting for the opens to end.
 
@@ -3412,7 +3426,7 @@ type Opens interface {
 	Flushed(ctx, who Caller, o OpenID, loss uint64) error                   // ErrLost once per loss (§8.1)
 	Durable(ctx, f FileKey) (recs []entity.OpenRecord, commit func(committed bool), err error) // §9.1: the unlink writes recs in its transaction
 	Releasing(ctx, f FileKey) (done func(released bool), err error)          // §9.1: under the file's admission lock, marks f releasing; ErrFileOpen if an open exists, ErrReleasing if already marked; done(false) clears the mark
-	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte) error // §9.4: after a rename commits, moves the Via and Name of f's opens made through the old entry; a nil toName and zero toDir, after an unlink or a rename over f, clears them
+	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte) error // §9.4: after a rename commits, moves the Via and Name of f's opens made through the old entry; a nil toName and zero toDir, after an unlink or a rename over f, clears them and, for a directory, ends its watches (§2.5)
 	Entry(ctx, who Caller, f FileKey, o OpenRef) (dir FileID, name []byte, err error) // the Via and Name of the open o names, a lock state's open's for a Locked one, as renames have moved them; zero and nil for one made by handle, one whose entry was removed, or an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §3.5 reports a change to f's attributes or data there
 	Suspended(ctx, who Caller, f FileKey, o OpenRef) (TimeMask, error)     // the times the open o names leaves alone, a lock state's open's for a Locked one; zero for an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §5.1 passes them with the write (§2.2)
 	Privileged(ctx, who Caller, f FileKey, o OpenRef) (bool, error)        // whether the open o names, a lock state's open's for a Locked one, was granted privileged, as a backup-intent open by a privileged caller is; false for an anonymous or delegated reference; changes nothing
@@ -3760,7 +3774,7 @@ Deleted numbers are not reused.
 | L71 | A client whose `Recovery` is notice adopts its first state: a `Connect` under a zero `Boot` returns its name's record, created under 0 only without `Existing`, and a record under 0 takes the first nonzero `Boot` with no reboot; any other change of `Boot` is a reboot. | Connect a notice client under 0, then under 5: one ID, its opens kept, `Boot` 5. Under 5 then 6: a reboot, the old ID's locks released. Under 5 then 0: the record returned unchanged. With `Existing` and no record: `ErrNotFound` and no record written. A `Connect` under 5 with new `Adapter` bytes: the record holds them. |
 | L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
 | L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal (on a protected record any other principal and the owner's proof, on one without `Protect` only another principal whose held ID is not the record's), then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; on a protected record, from another principal or from a caller that does not prove its owner, `ErrClientInUse`; on a record without `Protect`, from another principal holding ID 1 under 5, a rebind, and holding ID 9, `ErrClientInUse`. |
-| L74 | A directory that becomes delete pending ends every watch held on it, each told `ChangeDeletePending` once, and takes no new one while the mark stands (§2.5). | Watch a directory from one client with a filter that no change matches, and its parent, recursively, from another. Mark the directory by a set-disposition, and in a second run by closing an open with `Delete.OnClose`: the first watch is told `ChangeDeletePending` with no sweep, its client's watch count falls by one, and the parent's watch is told nothing. A new `Watch` on the directory is `ErrDeletePending`. Clear the mark: a new `Watch` is granted, and the old one hears nothing. Remove an empty watched directory over NFS: its watch does not end. |
+| L74 | A directory that becomes delete pending, or is removed, ends every watch held on it, each told `ChangeDeletePending` once, and takes no new one while the mark stands or once it is removed (§2.5). | Watch a directory from one client with a filter that no change matches, and its parent, recursively, from another. Mark the directory by a set-disposition, and in a second run by closing an open with `Delete.OnClose`: the first watch is told `ChangeDeletePending` with no sweep, its client's watch count falls by one, and the parent's watch is told nothing. A new `Watch` on the directory is `ErrDeletePending`. Clear the mark: a new `Watch` is granted, and the old one hears nothing. Remove an empty watched directory held open, by a delete with POSIX semantics, by an NFS `RMDIR` and by a rename over it: each time its watch is told `ChangeDeletePending` once, and a new `Watch` through the service is `ErrDeletePending`. Rename a watched directory: its watch stays. |
 
 ## 13. Conformance
 

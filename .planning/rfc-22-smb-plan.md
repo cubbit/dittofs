@@ -1261,7 +1261,7 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
   to the request's buffer, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
   leaves the watch; `Change.Dir`, set by the service, and `ChangeDeletePending`, by which open state
-  ends a marked directory's watches (RFC 14 §2.5).
+  ends a marked or removed directory's watches (RFC 14 §2.5).
 - T11.5 §18's §7 and §8 rows on `memory.New` and over loopback, the 10^3 cancel race included,
   and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, the
   `CANCEL` steps of its signing and encryption rows, §16.5's
