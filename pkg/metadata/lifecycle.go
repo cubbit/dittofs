@@ -451,6 +451,9 @@ func (s *Store) renameShardJournal(ctx context.Context, old, id [16]byte) error 
 				if err != nil {
 					return err
 				}
+				if shard >= uint64(entity.ShardLimit) {
+					return merrs.NewInvalidArgumentError("a shard record's key does not decode")
+				}
 
 				sh, err := decodeShard(entity.ShardID(shard), row.Value)
 				if err != nil {
@@ -676,7 +679,7 @@ func shareShards(r kv.Reader, share entity.ShareID, journals bool) (entity.TagSt
 		}
 
 		shard, rest, err := keys.ReadUint64(row.Key[len(shardsPrefix(share)):])
-		if err != nil || len(rest) != 0 {
+		if err != nil || len(rest) != 0 || shard >= uint64(entity.ShardLimit) {
 			return 0, nil, merrs.NewInvalidArgumentError("a share's shard row does not decode")
 		}
 
