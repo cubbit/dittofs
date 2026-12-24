@@ -285,14 +285,18 @@ process, or to its container, are not pooled:
   two collections;
 - **code, and memory-mapped files** whose pages the kernel can drop.
 
-Two bounded consumers are not pooled either, because they are fixed by count:
+Three bounded consumers are not pooled either, two because they are fixed by
+count and the third by a cap of its own:
 
 - **the event rings** of [RFC 25 §4.3](rfc-25-observability.md#4.3%20From%20the%20emit%20point%20to%20the%20spool):
   16,384 `access`, 4,096 `quota` and 4,096 `logon` entries of at most 1 KiB
   each, allocated at start — at most 24 MiB per node, whatever the load;
 - **management-API calls**, at most 64 at once
   ([RFC 23 §4.3](rfc-23-control-plane.md#4.3%20Writes)), which draw on none of
-  the pools.
+  the pools;
+- **the changes SMB buffers for change notifications**
+  ([RFC 22 §8](rfc-22-smb.md#8.%20Change%20notification)): at most 5% of *L*
+  per node.
 
 The unpooled quarter of *L* (§2.3) is the margin for all of these, and, during
 grace only, for the open-state pool's reclaim allowance (§4.6), at most one more
@@ -1304,6 +1308,7 @@ from here. The inventory, from the socket down:
 | held SMB requests | the floor per connection, the hold pool | [RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests), [§4.3](#4.3%20Held%20requests%3A%20where%20their%20bytes%20go) | `STATUS_INSUFFICIENT_RESOURCES`, from the adapter, for a hold that starts on a returned `ErrDelay`; a call still in the service is not refused while it runs |
 | blocked lock waiters | 1,024 per client per primary, charged to the open-state pool | [RFC 14 §5.5](rfc-14-open-state.md#5.5%20A%20client%27s%20grants%20are%20bounded), [§4.6](#4.6%20Open%20state) | `DelayResources` |
 | directory watches, and the changes each holds undelivered | 1,024 watches per client per primary, charged to the open-state pool; 64 changes or 64 KiB per watch | [RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch) | a new watch `DelayResources`; past a watch's bound its changes collapse to one rescan |
+| changes buffered for SMB's next `CHANGE_NOTIFY` | 5% of *L* per node, with no share per client (§2.2) | [RFC 22 §8](rfc-22-smb.md#8.%20Change%20notification) | the open's buffer is emptied, and its next request is told to list the directory again |
 | recalls not yet sent (the open-state outbox) | 4,096 per primary | [RFC 14 §5.4](rfc-14-open-state.md#5.4%20How%20a%20grant%20is%20obtained%2C%20and%20where%20it%20pays) | a request that would start another recall `DelayResources`; no deadline runs while a recall waits |
 | callbacks to clients | the writer's queue, the callback deadline | [RFC 20 §3.3](rfc-20-adapters.md#3.3%20Callbacks%20are%20the%20adapter%27s%20to%20deliver) | the client is not answering |
 | a `Disconnect` the node's retrier repeats | one pending per client record per adapter | [RFC 20 §3.2](rfc-20-adapters.md#3.2%20A%20connection%27s%20lifecycle) | a newer one for the same client record and adapter replaces the pending one |

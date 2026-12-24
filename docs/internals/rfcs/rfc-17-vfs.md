@@ -1294,7 +1294,8 @@ freeze past `migration.freeze_timeout` plus the break deadline
 refuses settings that break either. `ErrBlocked` holds no worker and has no
 deadline: it ends only as its waiter does
 ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)), and an adapter
-that answers it other than as granted calls `CancelLock` first.
+that answers it other than as granted calls `CancelLock` first, unless `Revoked`
+ended the wait.
 
 **Recalls after one is revoked.** After one of a client's recalls is revoked, the
 primary **MUST** stop offering that client grants for one lease period; the
@@ -1397,7 +1398,9 @@ breaks sent elsewhere.
 when the watch's identity may traverse every directory between the watched one
 and the change, evaluated through the chokepoint ([§4.6](#4.6%20One%20chokepoint))
 at delivery. A recursive watch never reports names below a directory its holder
-cannot enter.
+cannot enter. A `ChangeDeletePending` names no entry: it is delivered without
+this check, and the service forgets the watch with it
+([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)).
 
 **A watch's changes arrive in the order they committed.** `Notify` hands a
 client the changes of one watch in the order their operations committed in the
@@ -1551,7 +1554,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `LookupEntry` | `Namespace.LookupEntry`; `ReadDir`'s rights, filter and fields, for one entry; `ErrNotFound` for a name the listing would not yield | `Overlay` | as `Lookup` |
 | `ReadDir` | `Namespace.Entries` or `EntriesPlus` | `Overlay` per entry, batched per primary through `Peers.Overlay` | the directory's primary |
 | `Create`, `Link` | `Namespace.Create`, with the umask, ACL set and extended attributes its `CreateArgs` carry, / `Link`, `Checks.CheckChange` on the parent, and for `Link` on the linked file, `ChangeAttrs`, whose link count and change time change | `Draw` (parent, new file) | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
-| `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed` after a rename, and after an unlink or a rename over a file to clear its opens' entry | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
+| `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed` after a rename, and after an unlink or a rename over a file or directory to clear its opens' entry and end a directory's watches ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close and suspended times; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
@@ -1569,7 +1572,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `Copy`, `Clone` | `Checks.CheckIO` on both; `Opens.Suspended` for the times the destination's open suspends | `Copy`, `Clone`, each with the admitted hook (`WithAdmitted`, §5.9 step 4) and the suspended times (`WithSuspended`); across shards `Read` and `Write` | the destination's primary, reading at the source's across shards through `Peers.ReadAt` |
 | `Lock`, `CancelLock`, `TestLock`, `Unlock` | `Locks.Lock`, `CancelLock`, `TestLock`, `Unlock`, each passing the call's `LockOwner`, or `Lock` and `Unlock` the mark that takes the lock state's (§3.1), and `Unlock` its `LockSequence`; `Files.Authorize` through `authz.LockState` for a `Lock` or `TestLock` under no open (§5.11) | — | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)); an NFSv4.0 owner's sequence at its home primary through `Peers.Sequence` |
 | `AckRecall` | `Grants.AckRecall`, `GrantNone` included | — | the primary of the shard the `GrantID` names |
-| `Watch`, `Unwatch` | `Watches.Watch`, `Unwatch` | — | the directory's primary; `Unwatch`, the primary of the shard the `WatchID` names |
+| `Watch`, `Unwatch` | `Files.Get` for `Watch`, whose directory must not be removed; `Watches.Watch`, `Unwatch` | — | the directory's primary; `Unwatch`, the primary of the shard the `WatchID` names |
 | `Root`, `SecInfo`, `ListShares` | `ShareIndex`: share records, export policy and the name and path indexes ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)); `Files.Root` | — | lease owner |
 | `SignIn`, `Keyless`, `ServerNames`, `Spell`, `Find` | RFC 18's authenticator and principal mapping, held by the filesystem ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [§4.1](rfc-18-identity.md#4.1%20Two%20directions%2C%20one%20mapping)) | — | the local filesystem; never forwarded |
 | `StatFS`, `Quota` | `Capacity.Info`, `Capacity.Usage`; the quota record (gap: no view but `ControlPlane.Quotas`) | — | primary |
@@ -1669,7 +1672,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
 | `ErrRangeNotLocked` | an `Unlock` named a range the owner does not hold | — |
 | `ErrShareViolation` | a deny mode others hold conflicts, decided after handle caching is broken ([§5.3](#5.3%20Open%20and%20close)); or, when an owner opens a file it already holds open, the request's whole access or deny meets that open's own deny or access, decided before any break, since none can lift it ([RFC 14 §6](rfc-14-open-state.md#6.%20A%20deny%20mode%20is%20checked%20at%20open)) | — |
-| `ErrDeletePending` | the file is marked delete on close ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) | — |
+| `ErrDeletePending` | the file is marked delete on close ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)), or a `Watch` names a removed directory ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | — |
 | `ErrGrace` | the shard is in grace and the request needs, or conflicts with, state that may still be reclaimed | `*Grace{Until}`: when the shard's grace ends, so a holding adapter bounds its hold from the error (RFC 20 §4.6) |
 | `ErrDelay` | retry shortly | `*Delay{Cause; Until; Moved}`, below |
 | `ErrBlocked` | a lock waits, and will be granted through `LockWaitOver`: the service's answer for RFC 14's `LockResult{Waiting: true}` | — |
@@ -2581,6 +2584,11 @@ func (s *Filesystem) unlinkLocked(ctx context.Context, c Caller, dir Target, nam
 		orphan, err = s.meta.Namespace.Unlink(ctx, c.Resolved(), v, dir.H, name, grantOf(dir.Open))
 		r.Dir.After = s.overlaid(ctx, dir.H)
 	}, fileOf(dir.H), f.ID)
+	if err == nil { // still under the admission locks: clears its opens' entry, and ends a directory's watches (RFC 14 §2.5)
+		if rerr := s.opens.Renamed(ctx, keyOf(f), fileOf(dir.H), name, FileID{}, nil); rerr != nil {
+			s.log.Warn("open names not cleared", "err", rerr)
+		}
+	}
 	if err == nil && orphan.File != 0 {
 		retry, derr := s.engine.Delete(ctx, f.Share, orphan.File) // aborts while an open holds it (RFC 7 §4.5); the last close releases (§5.3)
 		switch {
@@ -2652,6 +2660,11 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 	if err == nil { // still under the admission locks: the opens made through the old entry follow it (RFC 14 §9.4)
 		if rerr := s.opens.Renamed(ctx, keyOf(src), fileOf(from.H), fromName, fileOf(to), toName); rerr != nil {
 			s.log.Warn("open names not moved", "err", rerr) // the rename committed; a stale record is safe (RFC 14 §9.4)
+		}
+		if exists { // the replaced target's entry is gone, as after an unlink
+			if rerr := s.opens.Renamed(ctx, keyOf(dst), fileOf(to), toName, FileID{}, nil); rerr != nil {
+				s.log.Warn("open names not cleared", "err", rerr)
+			}
 		}
 	}
 	if err == nil && orphan.File != 0 {
@@ -3247,7 +3260,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V20 | A journal-limit or capacity refusal is `ErrDelay` while space can be freed, never `ErrNoSpace` for a deadline; `ErrNoSpace` and `ErrQuota` are answered at once. | With the journal full of dirty bytes and the remote reachable, a write returns `ErrDelay(DelayCapacity)` and succeeds on retry once offload frees space; with the store unreachable past the deadline, still `ErrDelay`; with the store refusing puts as denied, `ErrNoSpace` at once. |
 | V21 | A deny-mode refusal is decided only after the handle-caching grants covering the conflicting opens are broken. | An SMB open, an NFSv4 `OPEN` and an NFSv3 `WRITE` meeting a deny mode held only in an SMB handle cache each get `ErrDelay`, the lease is broken, and the retry succeeds. |
 | V22 | An unprivileged caller's write, truncate, deallocate, copy or clone into a setuid or setgid file — the owner's included — clears the bits in a committed change before the bytes are staged. | bob writes alice's setuid file and `GetAttr` before any commit shows the bit clear; again with alice, unprivileged, then with a deallocate, a copy and a clone; an unprivileged append to a setuid, append-only file succeeds and clears the bit, and a write below its size is `ErrPerm` and clears nothing. A write of no byte by bob into alice's setuid file leaves the bit set and `mtime` unchanged, and breaks no other client's write-caching grant. |
-| V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
+| V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns, but for one `Revoked` ended. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
 | V24 | I/O under a delegation is served only to the client holding it and authorised for the caller's own principal. | An NFSv4.1 client with a write delegation writes as a second principal that may write the file, then a third that may not: the first accepted, the second `ErrAccess`; another client presenting the stateid gets `NotYours`. |
 | V25 | `Write` samples the verifier before staging, `Copy` before its first chunk is staged and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`, except as [RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal) says for a device re-initialisation. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; a copy held after its first chunk is staged, then a loss, then the copy finishing and a `Commit` of its destination: the copy's verifier differs from the `Commit`'s, and with no loss the two agree; an SMB flush through each of two opens of such a file fails once, then succeeds. |
 | V26 | Copy and clone refuse overlap, a range past the source's size, a clone over `clone_max_len`, a namespace or (cluster) shard crossing and an `Incomplete` source, each changing nothing; a copy across shards is the service's; a Lost source run is copied as Lost; a clone is atomic, a copy may be short. | Each refusal returns its error and leaves the destination unchanged and readable, a copy whose range ends one byte past the source's size among them; a `COPY` whose deadline passes partway answers a short count; the destination holds those bytes, and the chunk the deadline met completes past it, which a continuing copy rewrites, and nothing past that chunk changes; a clone of a source with a Lost run reads Lost there at the destination. |

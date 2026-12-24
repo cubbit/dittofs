@@ -1728,9 +1728,11 @@ that against every protocol; this section maps the SMB request.
   `STATUS_LOCK_NOT_GRANTED`. Without that flag the request goes async, as a
   break does ([§6.3](#6.3%20Breaks)), and its waiter has RFC 14's one
   lifetime ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)): it
-  completes on grant, on `CANCEL` (`STATUS_CANCELLED`), or when its open
-  closes or its connection ends, and with `STATUS_NETWORK_NAME_DELETED` when
-  `Revoked` reports its share removed or moved (§6.3, §16.5).
+  completes on grant, on `CANCEL` (`STATUS_CANCELLED`), when its open
+  closes or its connection ends, when the open's next `LOCK` or a
+  `LockWaitOver` with `granted` false ends it (below), and when `Revoked`
+  reports its share removed or moved (`STATUS_NETWORK_NAME_DELETED`, §6.3,
+  §16.5) or its client's state released (below).
 - **A waiting lock has no deadline.** The adapter **MUST NOT** answer it on a
   timer; it holds no worker and is exempt from the per-call deadline
   ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)).
@@ -1741,7 +1743,44 @@ that against every protocol; this section maps the SMB request.
   first, the request is answered success, even on `CANCEL`. Without the order,
   a lock is granted after its request was answered failed: an orphan lock no
   client knows it holds, refusing every other client of the range until the
-  open closes.
+  open closes. The exception is a wait that `Revoked` ends: the service has
+  already dropped the waiter, so no `CancelLock` precedes the answer.
+- **An open has one waiting lock.** RFC 14 keeps one waiter per owner of locks
+  in a file, and here the owner is the open. A `LOCK` that takes a lock, its
+  flags checked, on an open whose earlier `LOCK` still waits, the same range and
+  type and `FAIL_IMMEDIATELY` included, ends that wait first: the adapter
+  **MUST** call `CancelLock` for the earlier request, answer it success if that
+  reports the lock granted and `STATUS_LOCK_NOT_GRANTED` if not, and only then
+  call `Lock` for the new one. An unlock ends no wait. A replay of a `LOCK` that
+  still waits matches no stored lock sequence (§6.5), so it is a new request
+  under this rule: the first is answered and the replay waits at the back of the
+  queue.
+- **One at a time per open.** The adapter runs these steps, from each call of
+  `Lock`, a re-run's included, to its answer, its hold or its `Park`, and those
+  of a `CANCEL`, a close, a connection's end, a `Revoked` and a `LockWaitOver`,
+  one at a time per open, and answers a `LOCK` that comes after the close began
+  as one on a closed open.
+- **A `LockWaitOver` may be an earlier request's**, since it names an owner and a
+  range, not a request, and reports come in no order. One that finds no request
+  waiting, or one waiting on another range, answers nothing. Otherwise, whatever
+  `granted` says, the adapter **MUST** call `CancelLock` for the waiting
+  request's range, and answer it success if that reports the lock granted and
+  `STATUS_LOCK_NOT_GRANTED` if not. It returns `refused` false and no error each
+  time. The cost: a late report can end a newer wait early, never answer it
+  success with no lock.
+- **`granted` false** says the wait ended with no lock: a grant refused, at the
+  client's limit of ranges or by a failed write, a committed release, or a
+  durable open that lost its session. A replaced waiter, RFC 14's other cause,
+  does not arise here, since `CancelLock` comes first.
+- **A waiting lock whose open closes is `STATUS_RANGE_NOT_LOCKED`**, once
+  `CancelLock` returns, whether a `CLOSE`, a `TREE_DISCONNECT`, a `LOGOFF` or a
+  failed re-authentication closed it; success if the lock was granted first. One
+  whose connection ended is not answered.
+- **A waiting lock whose client's state is released is `STATUS_RANGE_NOT_LOCKED`
+  too**, when `Revoked` reports `RevokedLeaseExpired` or `RevokedByAdmin`: its
+  open ended with it
+  ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
+  It is never success, since a lock granted first was released as well.
 - A read or write across a range another open has locked is
   `STATUS_FILE_LOCK_CONFLICT`.
 - A lock request from another client on a file under a grant with read or
@@ -1762,24 +1801,78 @@ that against every protocol; this section maps the SMB request.
 > differs. Revisit if a client is shown to send such arrays and depend on the
 > ranges taken before the bad element.
 
+> decision: an open's second `LOCK` ends its first one's wait, where Windows
+> keeps both waiting (MS-FSA 2.1.5.8). `LockWaitOver` and `CancelLock` name an
+> owner and a range, not a request, so with two requests on one waiter a cancel
+> of one could drop the wait of the other. The cost reaches a `LOCK` that does
+> not wait: a try-lock of another range on the open ends its waiting lock too.
+> Revisit, with a waiter per request in RFC 14, if a client is shown to keep two
+> lock calls waiting on one handle, or to try-lock a range while another waits.
+
+> decision: MS-SMB2 3.3.4.17 cancels a closed open's requests, which 3.3.5.16
+> answers `STATUS_CANCELLED`. Samba's server answers a waiting lock
+> `STATUS_RANGE_NOT_LOCKED`, and smbtorture's `smb2.lock.cancel`, which §18 runs,
+> expects it, so this server does too. Revisit if a capture of a Windows server
+> shows another status.
+
 ## 8. Change notification
 
 Explorer asks to be told when a directory changes (`CHANGE_NOTIFY`) so its
 window refreshes by itself. The request waits until something changes. Each
 request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
 
+- **Checked before any call.** A `CHANGE_NOTIFY` on an open that is not of a
+  directory is `STATUS_INVALID_PARAMETER`, and one whose open was not granted
+  `FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED` (MS-SMB2 3.3.5.19).
 - The first request on an open registers an RFC 14 watch; later requests reuse
-  it. The request's completion filter is the watch's mask, and `WATCH_TREE` its
-  recursion.
+  it. The first request's completion filter is the watch's mask, by the table
+  below, and its `WATCH_TREE` the recursion; both are ignored in later requests
+  on the open (MS-SMB2 3.3.1.3).
+- **One at a time per open.** The adapter runs a request's `Watch`, until the
+  request is recorded as outstanding, a close's `Unwatch` and a `Revoked` one at
+  a time per open. A `Notify` for a `WatchID` it does not know, while a `Watch` is in flight, is
+  kept until that `Watch` returns, never dropped: a lost `ChangeDeletePending`
+  would leave the request pending for ever.
 - A request goes async and completes with the changes `Notify` delivered
   ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)).
-- Changes arriving with no request outstanding are buffered per open up to the
-  request's `OutputBufferLength`; past it, the next request completes
-  `STATUS_NOTIFY_ENUM_DIR`, and the client re-lists the directory.
+- Changes arriving with no request outstanding are buffered per open. They are
+  measured against the `OutputBufferLength` of the oldest request outstanding,
+  the one that completes with them, or, for a parked request, against the
+  small-class reply it keeps ([§3.3](#3.3%20Sizes%20and%20credits)) if that is
+  smaller: if they do not all fit, it completes `STATUS_NOTIFY_ENUM_DIR`
+  (MS-FSA 2.1.5.11.1), the adapter empties the buffer, and the client re-lists
+  the directory.
+- **The buffered changes of a node share one cap**, 5% of the process memory
+  limit ([RFC 24 §2.2](rfc-24-resources.md#2.2%20What%20is%20outside%20the%20budget)),
+  with no share per client under it. A change that would pass it empties its
+  open's buffer, and that open's next request completes
+  `STATUS_NOTIFY_ENUM_DIR`.
+- A `ChangeEnumerate` from the service, which has dropped changes
+  ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)), completes the oldest
+  request outstanding, or else the open's next one, `STATUS_NOTIFY_ENUM_DIR`,
+  whatever the filter.
+- **A directory marked for deletion, or removed, ends the watch.** A `ChangeDeletePending`
+  ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) empties the open's buffer
+  and completes every request outstanding on the open, or else its next one,
+  `STATUS_DELETE_PENDING`, whatever the filter. The request after that is a
+  first request again: it registers a new watch, by its own filter and
+  `WATCH_TREE`, which is refused `STATUS_DELETE_PENDING` while the mark stands,
+  and always once the directory is removed.
+  The adapter calls no `Unwatch` for a watch that ended so, and one that raced
+  the mark or the removal and finds no watch counts as done.
+- **A `CANCEL` ends its request, not the watch.** The request completes
+  `STATUS_CANCELLED`, and changes go on being buffered for the open's next one.
+  A request whose `Park` is refused calls `Unwatch` only if it registered the
+  watch; one that reused it leaves the watch and what it buffered.
+- The adapter calls `Unwatch` when the open closes or its session ends, since
+  the service would keep the watch until the client's lease ends.
 - Closing the open, or the share's removal or move reported through `Revoked`
   ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)), ends the watch; a request
   outstanding then completes
-  `STATUS_NOTIFY_CLEANUP`.
+  `STATUS_NOTIFY_CLEANUP`. So does one whose client's state is released
+  (`RevokedLeaseExpired`, `RevokedByAdmin`), with no `Unwatch`: the service has
+  already dropped the watch
+  ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
 - **A name in a notification is spelled as a listing spells it.** Every name
   in a `FILE_NOTIFY_INFORMATION` entry **MUST** pass through §12.3: a name with
   a character Windows reserves is reported in its private-use spelling, and a
@@ -1803,6 +1896,33 @@ request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
   reported to no watch, as
   [RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision
   says, until the store keeps a file's names.
+
+The completion filter's bits (MS-SMB2 2.2.35) select these changes:
+
+| `FILE_NOTIFY_CHANGE_*` | RFC 14 `ChangeMask` |
+| --- | --- |
+| `FILE_NAME`, `DIR_NAME` | `AddEntry`, `Remove`, `Rename`; with only one of the two bits, one of these whose `Dir` says the other kind is dropped and the request stays pending |
+| `ATTRIBUTES`, `EA` | `Attrs`, which a mode change that sets setuid or setgid carries beside `SetID` |
+| `SIZE` | `Size` |
+| `LAST_WRITE`, `LAST_ACCESS`, `CREATION` | `Times` |
+| `SECURITY` | `Security` |
+| `STREAM_NAME`, `STREAM_SIZE`, `STREAM_WRITE` | `Streams` |
+
+And each change is reported as (MS-FSCC 2.7.1):
+
+| Change | Action |
+| --- | --- |
+| `AddEntry` | `FILE_ACTION_ADDED` |
+| `Remove` | `FILE_ACTION_REMOVED` |
+| `Rename` | `FILE_ACTION_RENAMED_OLD_NAME`, then `FILE_ACTION_RENAMED_NEW_NAME` |
+| any other | `FILE_ACTION_MODIFIED` |
+
+> decision: bits that share a `ChangeMask` over-report: a filter of `EA` alone
+> also hears an attribute change. The client re-reads what it is told of, so the
+> cost is one extra read, where a finer mask would cost every protocol a bit for
+> what one asks. Revisit if a client is shown to act on the change without
+> reading. A stream's change is `FILE_ACTION_MODIFIED` and not a stream action,
+> since a `Change` names the file and not the stream.
 
 ## 9. File information
 
@@ -2990,7 +3110,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_BAD_NETWORK_NAME` for a `TREE_CONNECT`'s share name; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
-| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY` |
+| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY`; on a `CHANGE_NOTIFY`, `ErrNotDir` is `STATUS_INVALID_PARAMETER` (§8) |
 | `ErrAccess` | `STATUS_ACCESS_DENIED` |
 | `ErrAccess` with cause `ReadOnly` — the read-only marker refused a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `STATUS_CANNOT_DELETE` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | as `ErrStale` (the rows below), which it cannot be told from |
@@ -3008,7 +3128,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file its cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a copychunk or duplicate-extents from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `STATUS_UNEXPECTED_IO_ERROR` at once |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
-| `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, or after `CancelLock` |
+| `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7) |
 | `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `STATUS_NETWORK_NAME_DELETED` for every request on a tree connected to it, so the client drops the tree; a new `TREE_CONNECT` to its name, now free, is `STATUS_BAD_NETWORK_NAME`; a durable handle's reconnect is `STATUS_OBJECT_NAME_NOT_FOUND`. A request held pending on the share's state is answered when `Revoked` reports it as `RevokedShare` with `Moved` unset ([RFC 14 §11](rfc-14-open-state.md#11.%20Interface), [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)): an outstanding `CHANGE_NOTIFY` with `STATUS_NOTIFY_CLEANUP`, a waiting lock or any other with `STATUS_NETWORK_NAME_DELETED`; the waiter is already gone, so no `CancelLock` precedes it |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `STATUS_DISK_FULL` at once |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_DISK_FULL` at once for a share-wide or project quota, the volume the client sees; `STATUS_DISK_QUOTA_EXCEEDED` at once for a user or group one |
@@ -3370,7 +3490,7 @@ name, a SID, a principal or a client address
 | S18 | Each snapshot reports its own volume serial and file ids, never the live share's or another snapshot's. |
 | S19 | A null session reaches no share but `IPC$`; a guest session reaches `IPC$` and only shares whose policy enables guest access and that do not encrypt, decided at `TREE_CONNECT`. |
 | S20 | An SMB client record is one `ClientGuid`, or one authenticated session of an all-zero one, and holds no principal; every check of who may use an open is against the open's principal. |
-| S21 | A waiting lock has no deadline, and is answered other than as granted only after `CancelLock` returns; a request refused `ErrGrace` is held until grace ends plus 35 s. |
+| S21 | A waiting lock has no deadline, and is answered other than as granted only after `CancelLock` returns or once `Revoked` ended the wait; a request refused `ErrGrace` is held until grace ends plus 35 s. |
 | S22 | A stability reply waits for the journal sync of its range, the existence commit of every pending overwrite of committed content in it, and, where its range covers committed content, a recorded sync mark covering the sync; a loss of acknowledged writes fails the next `FLUSH` of every open across it, once. |
 | S23 | A share's journal limit is held pending like a full journal; a transient capacity refusal is held up to `pending_timeout` and answered `STATUS_DISK_FULL` only there; only a logical quota or a permanent cause is answered at once. A request refused for a frozen share is held until the freeze ends plus 35 s. |
 | S24 | A copy or clone of overlapping ranges of one file, or a duplicate-extents over `clone_max_len`, is `STATUS_INVALID_PARAMETER` and changes nothing; one across namespaces is `STATUS_NOT_SUPPORTED`; duplicate-extents is atomic, copychunk runs in bounded chunks. |
@@ -3419,9 +3539,9 @@ name, a SID, a principal or a client address
 | §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
 | §4.3 session after a restart *(1 node)* | Hold a persistent open made on the node's first session after a start; restart the node and, before the client reconnects, set up a session, which takes the same session ID; drop that session's connection: assert the persistent open's timeout does not start, and the client's reconnect then succeeds. | an open named by a session ID a new process reuses |
 | §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
-| §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |
+| §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. B sends the same waiting `LOCK` twice: assert the first is `STATUS_LOCK_NOT_GRANTED` and the second waits; B then sends an unlock: assert `STATUS_RANGE_NOT_LOCKED` and the second still waits; repeat racing A's unlock, 10^3 times, B unlocking once per success: assert no lock of B's is left. A late `LockWaitOver` of an earlier request, `granted` true, comes while a later `LOCK` waits on the range another client now holds: assert it is not answered success. B closes its open with a `LOCK` waiting: assert `STATUS_RANGE_NOT_LOCKED`. An administrator revokes B's client with a `LOCK` waiting: assert the same. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |
 | §6.3 handle before sharing, NFS | Client A opens with deny-write under an RWH lease and closes its handle locally; an NFSv4 client opens for write and an NFSv3 client writes. Assert each is told to retry while A's handle caching is broken, then succeeds. | an NFS request refused by a deny mode only a handle cache held |
-| §8 notify | smbtorture `smb2.notify`; overflow returns `STATUS_NOTIFY_ENUM_DIR`; a change made over NFS is reported, except a regular file's through no open made by name ([RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision). **(cluster)** With a subtree below the watched directory placed in its own shard, a create in that subtree completes a recursive watch `STATUS_NOTIFY_ENUM_DIR`; create a new shard below the directory after registration and assert a create in it does the same. On a `posix` share, over NFS, create `a:b` and a non-UTF-8 name in the watched directory: assert the first reported as `a` U+F022 `b` and the second not reported. | a recursive watch that sees only its own primary's changes, or a notification naming a file as no listing does |
+| §8 notify | smbtorture `smb2.notify`, `smb2.notify.rmdir1` to `rmdir4` included; a directory marked for deletion completes a pending request `STATUS_DELETE_PENDING` while the watcher's open stays, its user allowed to list the directory and not to traverse it included, and with none pending, the open's next one; the directory removed by a delete with POSIX semantics, by an NFS `RMDIR` or by an NFS rename over it does the same; overflow returns `STATUS_NOTIFY_ENUM_DIR`; with a small memory limit and changes buffered for one open up to the node's cap, a change for a second open empties the second's buffer alone: its next request is `STATUS_NOTIFY_ENUM_DIR`, the first's returns its changes; with a filter of `ATTRIBUTES`, a mode change that sets setuid completes the request; a request after a `CANCEL` is answered the change made between them; with a filter of `DIR_NAME` alone, a file's create leaves the request pending and a directory's completes it; a change made over NFS is reported, except a regular file's through no open made by name ([RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision). **(cluster)** With a subtree below the watched directory placed in its own shard, a create in that subtree completes a recursive watch `STATUS_NOTIFY_ENUM_DIR`; create a new shard below the directory after registration and assert a create in it does the same. On a `posix` share, over NFS, create `a:b` and a non-UTF-8 name in the watched directory: assert the first reported as `a` U+F022 `b` and the second not reported. An administrator revokes the watcher's client with a request outstanding: assert `STATUS_NOTIFY_CLEANUP`. | a recursive watch that sees only its own primary's changes, a request left pending on a removed directory, or a notification naming a file as no listing does |
 | §9 info classes | smbtorture `smb2.getinfo`, `smb2.setinfo`, `smb2.dir`, `smb2.streams`, with `smb2.streams.io` a known failure because a named stream is not deleted on its own ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)), and `smb2.streams.names`, `smb2.streams.rename`, `smb2.streams.rename2` and `smb2.streams.basefile-rename-with-open-stream` known failures until a named stream can be renamed and a rename of a base file with an open stream is refused as Windows does; MS-FSA test cases for the classes of Appendix E.1. | |
 | §12.1 stream delete and rename | `CREATE` a named stream asking `DELETE` with `FILE_DELETE_ON_CLOSE`: assert `STATUS_NOT_SUPPORTED`. Through an open of an existing stream holding `DELETE`, set the disposition with `FileDispositionInformation`, then with `FileDispositionInformationEx`, then clear it: assert each `STATUS_NOT_SUPPORTED`; close the open and assert the stream and its base file are still there. Through a stream's open holding `DELETE`, rename it to a name with no stream, and to `:other:$DATA`, and through the base file's open holding `DELETE`, rename it to `:other`: assert each `STATUS_NOT_SUPPORTED` and nothing renamed; through a stream's open without `DELETE`, rename it to a name with no stream: assert `STATUS_ACCESS_DENIED`; through the base file's open without `DELETE`, rename it to an existing stream's name: assert `STATUS_NOT_SUPPORTED` and nothing renamed. Through a stream's open, rename it onto an existing file's name with `ReplaceIfExists` clear: assert `STATUS_ACCESS_DENIED` without `DELETE` and `STATUS_NOT_SUPPORTED` with it, never `STATUS_OBJECT_NAME_COLLISION`. Hold a stream's open with `DELETE` that shares delete, unlink its base file's name over NFS and create another file under it, then rename through the open: assert `STATUS_NOT_SUPPORTED` and the other file still named so. Rename a file to `b::$DATA`, to `b:s:$data` and to `b:s:$X`: assert it named `b`, then `STATUS_NOT_SUPPORTED`, then `STATUS_OBJECT_NAME_INVALID`, and no entry named `b::$DATA` or `b:s:$data`. | a stream delete answered `STATUS_INVALID_PARAMETER`, or taken as the base file's delete; a rename through a stream's open applied to its base file, or answered `STATUS_INVALID_PARAMETER`; a stream target sent to `Rename` as a `base:stream` entry, or answered `STATUS_OBJECT_NAME_COLLISION`; a stream's rename refused only after the target or the base name is looked up; a rename target parsed apart from `CREATE`'s path |
 | §9.3 timestamps | smbtorture `smb2.timestamps`; −1 on one open, write through it and through a second open on another node: only the second moves `LastWriteTime`. −1 on `ChangeTime` too, write through the first open, and assert an NFSv3 `GETATTR` shows `ctime` moved. | suspension in adapter memory, or a frozen NFS ctime |
@@ -3498,6 +3618,7 @@ that starts passing means the decision changed and this list is stale.
 | smbtorture `smb2.name-mangling.mangle`, `smb2.name-mangling.mangled-mask` | no 8.3 short names (§9.2, Appendix E.3) |
 | smbtorture `smb2.dirlease` tests | no directory leases (§6.2) |
 | smbtorture `smb2.session.reauth2` to `reauth5`, and `smb2.reauth2` to `reauth5` in the Kerberos run | a re-authentication never changes the principal (§4.1); only while the harness pins an smbtorture without Samba's fix for CVE-2026-120972, as 4.22.6 is |
+| smbtorture `smb2.notify.mask-change` | a rename is not reported to a filter of `ATTRIBUTES` alone (§8) |
 | smbtorture `smb2.persistent-open.directory-disconnect` | no persistent handle on a directory (§6.4) |
 | WPTS `BVT_Negotiate_SMB2002`, `BVT_Negotiate_Compatible_2002` | SMB 2.0.2 refused (§3.1) |
 | WPTS `Negotiate_SMB311_IsServerToClientNotificationsSupported` | `SMB2_GLOBAL_CAP_NOTIFICATIONS` clear (§3.1) |
@@ -3744,11 +3865,11 @@ What each method then calls below is
 | --- | --- | --- |
 | `NEGOTIATE` | none (adapter only) | the `ClientGuid` is kept with the connection; the client is registered at an authenticated `SESSION_SETUP`, each session's own for an all-zero `ClientGuid` (§4.4) ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) |
 | `SESSION_SETUP` | RFC 18's authenticator, then `Connect` at the first authenticated or guest one that completes for the session's client on this node (§4.4), again after the node's entry was removed or at each new node epoch or when the `Connect` it skipped behind failed, storing the `Gen` each returns and, if the node then holds no session of the client, a session counted from the step that decides its `Connect` or skips it (the setup's connection dropped, or a re-list landed after the last `LOGOFF`), sending `Disconnect` with `Last` and that `Gen`; a counted setup that ends before it reaches the session table is uncounted under the per-client step; a setup that skipped its `Connect` answers only once a `Connect` has listed the node ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | a break with every open disconnected and one persistent is sent from the adapter's session table ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); a failed re-authentication's teardown ends the session as `LOGOFF` does |
-| `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
+| `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); before it, `CancelLock` and `Unwatch` for each open as `CLOSE` |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
-| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; one `Close` per open, which [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows here |
+| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; one `Close` per open, which [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows here; before each, `CancelLock` and `Unwatch` as `CLOSE`, on the same context |
 | `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
-| `CLOSE` | `Close` | |
+| `CLOSE` | `Close` | before it, `CancelLock` for the open's waiting lock and `Unwatch` for its watch (§7, §8) |
 | `FLUSH` | `Commit` | |
 | `READ`, `WRITE` | `Read`, `Write` | |
 | `LOCK` | `Lock` or `Unlock`, every element in one call | ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -3777,7 +3898,7 @@ What each method then calls below is
 | `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
 | `SET_INFO` security | `SetACL` | |
 | `OPLOCK_BREAK` (lease or oplock acknowledgement) | `AckRecall` | `NoRecall` and `ErrInvalid` as §6.2 maps them |
-| `CANCEL` | `CancelLock` for a waiting lock, `Unwatch` for a notification; otherwise none | |
+| `CANCEL` | `CancelLock` for a waiting lock; otherwise none, a notification's watch staying (§8) | |
 | `ECHO` | none (adapter only) | |
 | srvsvc `NetShareEnumAll` | `ListShares` | |
 | srvsvc `NetShareGetInfo` | `ListShares`, filtered by name | |

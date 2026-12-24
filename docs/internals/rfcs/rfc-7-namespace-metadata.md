@@ -2757,7 +2757,7 @@ here. Each adapter maps every row through its one error table
 | `ErrWrongShare` | a handle of another share than the one asked ([§6.3](#6.3%20Staleness%20is%20reported%2C%20never%20guessed)) |
 | `ErrCrossShare` | a rename or link whose directories, or whose directory and target, are in different shares ([§5.1](#5.1%20One%20transaction)) |
 | `ErrCrossProject` | a rename or link across tree quotas ([§2.8](#2.8%20A%20share%20is%20one%20filesystem)) |
-| `ErrDeletePending` | returned by the filesystem service, which holds open state, for an open of a delete-pending file or a create, link or rename into a delete-pending directory ([§8.2](#8.2%20A%20delete%20on%20close%20is%20an%20ordinary%20unlink%2C%20later)); listed so the set the adapters map is whole |
+| `ErrDeletePending` | returned by the filesystem service, which holds open state, for an open of a delete-pending file, a create, link or rename into a delete-pending directory, or a `Watch` on a delete-pending or removed one ([§8.2](#8.2%20A%20delete%20on%20close%20is%20an%20ordinary%20unlink%2C%20later)); listed so the set the adapters map is whole |
 | `ErrInconsistent` | a store invariant the server's own state breaks ([§4.1](#4.1%20%60nlink%60%20is%20exactly%20its%20entries), [§11.1](#11.1%20Interface)) |
 | `ErrDelay` (`DelayConflict`) | a conflict still unresolved at the caller's deadline ([§11.1](#11.1%20Interface)) |
 | `ErrVersionBehind` | internal: the filesystem service re-draws and retries, and it never reaches an adapter ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) |
