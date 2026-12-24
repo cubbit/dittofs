@@ -2,6 +2,7 @@ package entity
 
 import (
 	"bytes"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -58,22 +59,30 @@ func spelling(r rune, chars string) rune {
 }
 
 // UnspellReserved is name, valid UTF-8, with each code point that spells a
-// character replaced by that character, a space's and a dot's wherever they
-// are; a name with none is answered as given, uncopied.
+// character replaced by that character, a space's and a dot's only in the run
+// of them, spelled or not, that ends the name: elsewhere SpellReserved never
+// writes one, and replacing it would give two names one file. A name with
+// none is answered as given, uncopied.
 func UnspellReserved(name []byte) []byte {
-	if !bytes.ContainsFunc(name, func(r rune) bool { return unspelling(r) != r }) {
+	end := len(bytes.TrimRightFunc(name, func(r rune) bool {
+		return strings.ContainsRune(tailChars, unspelling(r, spelledChars))
+	}))
+	if end == len(name) && !bytes.ContainsFunc(name, func(r rune) bool { return unspelling(r, reservedChars) != r }) {
 		return name
 	}
-	return bytes.Map(unspelling, name)
+	body := bytes.Map(func(r rune) rune { return unspelling(r, reservedChars) }, name[:end])
+	tail := bytes.Map(func(r rune) rune { return unspelling(r, spelledChars) }, name[end:])
+	return append(body, tail...)
 }
 
-// unspelling is the character r spells, r itself when it spells none.
-func unspelling(r rune) rune {
+// unspelling is the character r spells, a control or one of chars, a prefix
+// of spelledChars; r itself when it spells none.
+func unspelling(r rune, chars string) rune {
 	switch c := r - privateUse; {
 	case 0 < c && c < firstPrinted:
 		return c
-	case firstPrinted <= c && int(c-firstPrinted) < len(spelledChars):
-		return rune(spelledChars[c-firstPrinted])
+	case firstPrinted <= c && int(c-firstPrinted) < len(chars):
+		return rune(chars[c-firstPrinted])
 	}
 	return r
 }

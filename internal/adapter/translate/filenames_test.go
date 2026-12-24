@@ -58,7 +58,9 @@ func TestSMBNamesShownAndHidden(t *testing.T) {
 		{"CON", "CON", "CON"},
 		{"\uf000\uf02a\uf07f", "\uf000\uf02a\uf07f", "\uf000\uf02a\uf07f"},
 		{"\uf001", "", "\uf001"},
-		{"a\uf029b", "", "a\uf029b"},
+		{"a\uf029b", "a\uf029b", "a\uf029b"},
+		{"a\uf029", "", "a\uf029"},
+		{"a\uf028.", "", "a\uf028."},
 		{"a:\uf022", "", ""},
 		{"a:b", "a\uf022b", ""},
 		{"\xff", "", ""},
@@ -91,7 +93,9 @@ func TestSMBNamesAcceptedAndRefused(t *testing.T) {
 		{name: "a.", posix: "a.", windows: "a."},
 		{name: "a ", posix: "a ", windows: "a "},
 		{name: "a\uf022s", posix: "a:s", windows: "a\uf022s"},
-		{name: "a\uf028b", posix: "a b", windows: "a\uf028b"},
+		{name: "a\uf028b", posix: "a\uf028b", windows: "a\uf028b"},
+		{name: "a\uf028b\uf028\uf029", posix: "a\uf028b .", windows: "a\uf028b\uf028\uf029"},
+		{name: "a\uf028.", posix: "a .", windows: "a\uf028."},
 		{name: "\uf000\uf02a\uf07f", posix: "\uf000\uf02a\uf07f", windows: "\uf000\uf02a\uf07f"},
 		{name: "\uf029", windows: "\uf029"},
 		{name: "\uf029\uf029", windows: "\uf029\uf029"},
@@ -162,7 +166,7 @@ func FuzzSMBNames(f *testing.F) {
 		f.Add([]byte(name))
 		f.Add([]byte(spelled))
 	}
-	for _, seed := range []string{"", ".", "..", "...", "a. .", "\uf029\uf029", "a:\uf022", "a\uf028b", "\xff", "\xed\xa0\x80", "CON", "a/b", "\x00", "\uf02a"} {
+	for _, seed := range []string{"", ".", "..", "...", "a. .", "\uf029\uf029", "a:\uf022", "a\uf028b", "a\uf028.", "\xff", "\xed\xa0\x80", "CON", "a/b", "\x00", "\uf02a"} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, name []byte) {
