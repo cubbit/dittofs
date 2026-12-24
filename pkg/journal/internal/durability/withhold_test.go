@@ -188,8 +188,14 @@ func TestWithholdDeferredSettleReplacesTheDeferralsBit(t *testing.T) {
 		t.Fatalf("DeferredAgainst(%d) = %+v, want one entry with the settled clear bit", second.Seg, deferred)
 	}
 	old := first
-	if !e.d.EndDeferral(second.Seg, old) {
-		t.Error("EndDeferral with the old bit = false, want true: the entry is matched by its piece")
+	if e.d.EndDeferral(second.Seg, old) {
+		t.Error("EndDeferral with the old bit = true, want false: the replaced entry must not end unwritten")
+	}
+	if left := e.d.DeferredAgainst(second.Seg); len(left) != 1 {
+		t.Errorf("DeferredAgainst(%d) = %+v after ending the old entry, want the current entry kept", second.Seg, left)
+	}
+	if !e.d.EndDeferral(second.Seg, deferred[0]) {
+		t.Error("EndDeferral with the current entry = false, want true")
 	}
 	if left := e.d.DeferredAgainst(second.Seg); len(left) != 0 {
 		t.Errorf("DeferredAgainst(%d) = %+v after EndDeferral, want empty", second.Seg, left)

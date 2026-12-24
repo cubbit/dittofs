@@ -365,6 +365,19 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 	c := a.c
 	marks := c.index.HoldMarks(id)
 	owner, _ := c.index.Owner(id)
+	// decision: the held pieces and their offloaded bits are read again after
+	// the cut's withheld records and held hook, before any loss record is
+	// built; a bit changed during a record's own sync is reported as read
+	// here. Overturned by a loss that re-reads the index after its sync.
+	var fresh []index.Piece
+	for _, p := range pieces {
+		parts := c.heldAs(id, p)
+		if len(parts) == 0 {
+			parts = []index.Piece{p}
+		}
+		fresh = append(fresh, parts...)
+	}
+	pieces = fresh
 	for _, p := range pieces {
 		if slices.ContainsFunc(marks, func(m index.HoldMark) bool { return p.Version.Compare(m.Version) <= 0 }) {
 			a.holdFiles[id] = true
@@ -942,6 +955,7 @@ func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
 		}
 		select {
 		case r := <-done:
+			c.ackWaits.cancel(b, done)
 			if r == retiredClosed {
 				return core.ErrClosed
 			}

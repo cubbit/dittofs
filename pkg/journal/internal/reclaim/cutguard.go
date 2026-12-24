@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 
@@ -45,6 +46,17 @@ type CutGuard struct {
 	// findable for the retry.
 	wants map[pieceKey][]wantedExtent
 	moved map[pieceKey][]index.Piece
+	// reported holds, per file and version, the moved-away sources whose
+	// loss a DropSuperseded pending answer has already reported with the bit
+	// written here, so the repeat dropping the copy reports nothing twice.
+	reported map[pieceKey][]reportedSource
+}
+
+// reportedSource is one moved-away source whose pending answer reported its
+// loss, with the offloaded bit the event carried.
+type reportedSource struct {
+	piece     index.Piece
+	offloaded bool
 }
 
 // pieceKey is the identity a drop names its piece by: the file whose content
@@ -77,7 +89,8 @@ type dropKey struct {
 // NewCutGuard returns a guard with no flight and no drop.
 func NewCutGuard() *CutGuard {
 	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{},
-		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{}}
+		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{},
+		reported: map[pieceKey][]reportedSource{}}
 }
 
 // begin opens the flight of seg for file, before the copier appends a copy
@@ -196,6 +209,7 @@ func (g *CutGuard) unwant(k pieceKey, e core.Extent) {
 				if len(g.wants[k]) == 0 {
 					delete(g.wants, k)
 					delete(g.moved, k)
+					delete(g.reported, k)
 				}
 			}
 			return
@@ -259,6 +273,60 @@ func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []
 // durably, it is still where the piece sits and the drop cutting there names
 // it itself, or the segment holding it has left the set and nothing of it
 // can serve again.
+// MarkMovedReported records that the pending answer reported the moved-away
+// source p's loss with bit offloaded, so a later drop of the copy it moved
+// to reports nothing twice.
+func (g *CutGuard) MarkMovedReported(file core.FileID, p index.Piece, offloaded bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	k := pieceKey{file, p.Version}
+	for i := range g.reported[k] {
+		if g.reported[k][i].piece == p {
+			g.reported[k][i].offloaded = offloaded
+			return
+		}
+	}
+	g.reported[k] = append(g.reported[k], reportedSource{piece: p, offloaded: offloaded})
+}
+
+// MovedReported reports whether a pending answer already reported moved
+// sources covering p's whole extent at p's version and offloaded bit.
+func (g *CutGuard) MovedReported(file core.FileID, p index.Piece) bool {
+	if g == nil || p.Extent.Len <= 0 {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var cover []core.Extent
+	end := p.Extent.Off + p.Extent.Len
+	for _, r := range g.reported[pieceKey{file, p.Version}] {
+		if r.offloaded != p.Offloaded {
+			continue
+		}
+		lo, hi := max(p.Extent.Off, r.piece.Extent.Off), min(end, r.piece.Extent.Off+r.piece.Extent.Len)
+		if lo < hi {
+			cover = append(cover, core.Extent{Off: lo, Len: hi - lo})
+		}
+	}
+	slices.SortFunc(cover, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	cursor := p.Extent.Off
+	for _, e := range cover {
+		if e.Off > cursor {
+			return false
+		}
+		if e.Off+e.Len > cursor {
+			cursor = e.Off + e.Len
+		}
+		if cursor >= end {
+			return true
+		}
+	}
+	return cursor >= end
+}
+
 func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
 	if g == nil {
 		return

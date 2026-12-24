@@ -215,6 +215,12 @@ type claim struct {
 	// and not yet marked reported: a concurrent settle finds the claim
 	// taken and reports nothing, and a failed report clears it for a retry.
 	settling bool
+	// withholding marks a Withhold call's claim while its record is being
+	// placed, and ready closes when the call places it or hands it back: a
+	// concurrent Lose or Withhold of the piece waits on ready before it
+	// settles or cuts.
+	withholding bool
+	ready       chan struct{}
 }
 
 // heldLocked answers whether the claim on k still bars d from taking it:
@@ -272,6 +278,29 @@ func (s *dirState) heldLocked(k piece, d *Durability) bool {
 	return c.r == r || !c.r.claimsDead() || c.r.claimServed(c.ev)
 }
 
+// withholdingWait answers the channel a concurrent Lose or Withhold waits
+// on while k's piece is held by a Withhold call still placing its record.
+func (s *dirState) withholdingWait(k piece) (chan struct{}, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.pieces[k]
+	if !ok || !c.withholding || c.ready == nil {
+		return nil, false
+	}
+	return c.ready, true
+}
+
+// finishWithholdingLocked ends a withholding claim's wait under rm: ready is
+// closed once and the claim stops answering as withholding. The caller holds
+// mu.
+func finishWithholdingLocked(c *claim) {
+	if c.ready != nil {
+		close(c.ready)
+		c.ready = nil
+	}
+	c.withholding = false
+}
+
 // placementToReport answers the placement claim on k that a Lose call reports
 // with l: an unreported one, from this instance or a stopped one, or one
 // already reported whose offloaded bit differs from l's. A stopped claim is
@@ -316,6 +345,7 @@ func (s *dirState) markPlacement(k piece, d *Durability, bit bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		finishWithholdingLocked(&c)
 		c.placement, c.placed, c.reported, c.offloaded, c.settling = true, true, false, bit, false
 		s.pieces[k] = c
 	}
@@ -396,7 +426,7 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 // unsynced record — a debt the caller's own append now pays, so a failure
 // of that append re-holds the piece, never releasing it as though nothing
 // named the loss.
-func (s *dirState) take(k piece, d *Durability) (took, takeover, unsyncedDebt bool) {
+func (s *dirState) take(k piece, d *Durability, withholding bool) (took, takeover, unsyncedDebt bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.heldLocked(k, d) {
@@ -404,7 +434,11 @@ func (s *dirState) take(k piece, d *Durability) (took, takeover, unsyncedDebt bo
 	}
 	c, had := s.pieces[k]
 	_, unsyncedDebt = s.unsynced[k]
-	s.takeoverLocked(k, claim{r: d.reach})
+	fresh := claim{r: d.reach, withholding: withholding}
+	if withholding {
+		fresh.ready = make(chan struct{})
+	}
+	s.takeoverLocked(k, fresh)
 	// A claim that reaches the take published its report unread, kept
 	// unplaced ones with rings still served beyond it among them: their
 	// word is the suppression the caller's Reported already carries.
@@ -476,6 +510,9 @@ func (s *dirState) named(k piece) bool {
 func (s *dirState) release(k piece) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok {
+		finishWithholdingLocked(&c)
+	}
 	delete(s.pieces, k)
 }
 
@@ -699,6 +736,19 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 
 // deferredAgainst returns a copy of the losses stored against seg, in the
 // order they deferred.
+// deferredOne returns the loss stored against seg for the piece seq over
+// ext, without copying the segment's list.
+func (s *dirState) deferredOne(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.deferred[seg] {
+		if l.Seq == seq && l.Extent == ext {
+			return l, true
+		}
+	}
+	return Loss{}, false
+}
+
 func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -715,7 +765,7 @@ func (s *dirState) endDeferral(seg core.SegmentID, l Loss) bool {
 	defer s.mu.Unlock()
 	es := s.deferred[seg]
 	for i, e := range es {
-		if e.Seq != l.Seq || e.Extent != l.Extent {
+		if e != l {
 			continue
 		}
 		es = append(es[:i], es[i+1:]...)

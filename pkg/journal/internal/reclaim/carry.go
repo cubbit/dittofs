@@ -204,10 +204,17 @@ func (c *Copier) Carry(ctx context.Context, seg core.SegmentID, res Result) (Car
 func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entry DeferredLoss, out *CarryResult) error {
 	// A settlement may have replaced the entry's offloaded bit since the
 	// walk snapshot it: build the record from the current entry.
-	for _, cur := range c.deferred(seg) {
-		if cur.File == entry.File && cur.Version == entry.Version && cur.Seq == entry.Seq && cur.Extent == entry.Extent {
+	if c.deferredOne != nil {
+		if cur, ok := c.deferredOne(seg, entry.Seq, entry.Extent); ok &&
+			cur.File == entry.File && cur.Version == entry.Version {
 			entry = cur
-			break
+		}
+	} else {
+		for _, cur := range c.deferred(seg) {
+			if cur.File == entry.File && cur.Version == entry.Version && cur.Seq == entry.Seq && cur.Extent == entry.Extent {
+				entry = cur
+				break
+			}
 		}
 	}
 	if c.admit == nil {

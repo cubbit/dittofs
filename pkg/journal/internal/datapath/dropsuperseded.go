@@ -3,6 +3,7 @@ package datapath
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -133,8 +134,10 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			c.unread.SetPending(id, len(pending) > 0)
 			if len(pending) == 0 {
 				unwantAll()
-			} else if err := c.reportWithheld(ctx, id, withheldAll, pending); err != nil {
-				return pending, err
+			} else if held := pendingOf(bySeg, nil); len(held) > 0 {
+				if err := c.reportWithheld(ctx, id, withheldAll, held); err != nil {
+					return pending, err
+				}
 			}
 			return pending, nil
 		}
@@ -157,7 +160,14 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		}
 		if err != nil {
 			c.unread.SetPending(id, true)
-			return pendingOf(c.superseded(id, extents, through), c.owed(s.Tag, id, extents)), err
+			bySegNow := c.superseded(id, extents, through)
+			pending := pendingOf(bySegNow, c.owed(s.Tag, id, extents))
+			if len(pending) > 0 {
+				if rerr := c.reportWithheld(ctx, id, withheldAll, pendingOf(bySegNow, nil)); rerr != nil {
+					return pending, errors.Join(err, rerr)
+				}
+			}
+			return pending, err
 		}
 	}
 }
@@ -270,10 +280,11 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 			if tag == 0 {
 				tag = owner
 			}
+			reported := c.cutGuard.MovedReported(id, p)
 			l := durability.Loss{
 				Share: tag, File: id, Extent: p.Extent, Version: p.Version, Seq: p.Seq,
 				Reason: core.LossAcknowledged, Offloaded: p.Offloaded, Synced: true,
-				Deferred: true, Seg: seg,
+				Deferred: true, Seg: seg, Reported: reported, Raised: reported, Marked: reported,
 			}
 			// One count per registry entry, as the acknowledgement's drop
 			// counts (deferredAlready): an entry a journal of this process
@@ -381,10 +392,11 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 	return nil, withheld, func() {}, nil
 }
 
-// reportWithheld reports the withheld moved sources whose extents are still
-// pending: no round reaches their copies before the call answers, so the
-// loss is reported here with each part's held bit instead of waiting for a
-// copy settle that may never come in this call.
+// reportWithheld reports the withheld moved sources whose extents still have
+// held copy pieces: no round reaches those copies before the call answers,
+// so the loss is reported here with each part's held bit instead of waiting
+// for a copy settle that may never come in this call. A source whose copy
+// already dropped reported its own loss already and overlaps nothing held.
 func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []index.Piece, pending []core.Extent) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range withheld {
@@ -404,6 +416,7 @@ func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []in
 			}); err != nil {
 				return err
 			}
+			c.cutGuard.MarkMovedReported(id, index.Piece{Extent: part.Extent, Version: q.Version}, part.Offloaded)
 		}
 	}
 	return nil

@@ -98,9 +98,10 @@ type Copier struct {
 	// call asks before it draws, and drawn pairs an admitted draw with its
 	// appended record. The three are one wiring: deferred without admit is
 	// a caller bug Carry answers with an error.
-	deferred func(core.SegmentID) []DeferredLoss
-	admit    func(capacity.RecordClass) (capacity.Draw, error)
-	drawn    func(capacity.Draw, core.SegmentID)
+	deferred    func(core.SegmentID) []DeferredLoss
+	deferredOne func(core.SegmentID, core.Seq, core.Extent) (DeferredLoss, bool)
+	admit       func(capacity.RecordClass) (capacity.Draw, error)
+	drawn       func(capacity.Draw, core.SegmentID)
 	// waitSpare waits the pool's settle for a reserve spare the roll wants,
 	// the refill's event the one wait; nil keeps a refused roll the error it
 	// was — the shape the tests that drive the copier alone take.
@@ -142,6 +143,13 @@ type Copier struct {
 // appended.
 func NewCopier(ix *index.Index, c *index.Counters, st *segment.Streams, un *unread.Set, tr *Tracker, dom Domains, forgetting func(core.ShareTag) bool, corrupt Corrupter, clk core.Clock, log *slog.Logger, deferred func(core.SegmentID) []DeferredLoss, admit func(capacity.RecordClass) (capacity.Draw, error), drawn func(capacity.Draw, core.SegmentID), waitSpare func(context.Context) error) *Copier {
 	return &Copier{ix: ix, counters: c, streams: st, un: un, tracker: tr, dom: dom, forgetting: forgetting, corrupt: corrupt, deferred: deferred, admit: admit, drawn: drawn, waitSpare: waitSpare, clock: clk, log: log}
+}
+
+// SetDeferredLookup installs the one-entry deferred-loss lookup the carry
+// uses to refresh an entry before writing its record, avoiding a copy of the
+// segment's whole deferred list per entry. Nil keeps the list scan.
+func (c *Copier) SetDeferredLookup(lookup func(core.SegmentID, core.Seq, core.Extent) (DeferredLoss, bool)) {
+	c.deferredOne = lookup
 }
 
 // Copy copies the live content of seg, whose claim the caller holds. The

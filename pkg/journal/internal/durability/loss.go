@@ -178,12 +178,28 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		return core.LossEvent{}, false, errors.New("durability: a withheld placement loss cannot be deferred")
 	}
 
+	// A piece a Withhold call is still placing is waited for before this
+	// call settles or cuts, so a withheld record that lands is reported as
+	// one placement and one that fails leaves the piece to this call.
+	k := piece{l.Seq, l.Extent}
+	for {
+		ready, waiting := d.dir.withholdingWait(k)
+		if !waiting {
+			break
+		}
+		select {
+		case <-ready:
+			continue
+		case <-ctx.Done():
+			return core.LossEvent{}, false, ctx.Err()
+		}
+	}
+
 	// A settlement whose piece a placement record already named reports that
 	// claim with the bit read now, or corrects a reported one whose bit
 	// changed, instead of appending a duplicate record. A deferred
 	// settlement still registers its deferral for the copy that retires the
 	// segment, which writes the record with the settled bit.
-	k := piece{l.Seq, l.Extent}
 	if !withhold {
 		if c, ok := d.dir.placementToReport(k, d, l.Offloaded); ok {
 			if l.Deferred {
@@ -210,7 +226,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// failure of the append hands that debt back, never releasing the
 	// piece as though nothing named the loss.
 	retaken := false
-	if took, takeover, debt := d.dir.take(k, d); !took {
+	if took, takeover, debt := d.dir.take(k, d, withhold); !took {
 		if l.Deferred {
 			// A deferred loss re-planned at open: its record is the retiring
 			// copy's to write, and this instance's index still lacks the cut
@@ -296,7 +312,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// reports no write lost, so Since does not yield it and it needs no
 	// Settle; a marker would make a later DropOlder inherit one that nothing
 	// settles. Withdraw this if a superseded loss ever has to be settled.
-	if l.Synced && !l.Marked && l.Reason != core.LossSuperseded {
+	if l.Synced && !l.Marked && l.Reason != core.LossSuperseded && (!withhold || recErr == nil) {
 		delta, touched, err := d.markLoss(l.File, l.Extent, l.Version)
 		if err != nil {
 			d.log.Error("a synced loss left no marker", "file", l.File, "err", err)
@@ -347,7 +363,12 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// unrecorded piece is the reconcile's to write. Withdraw this if a
 	// superseded loss ever covers a whole dropped record.
 	if recErr != nil {
-		if l.Reason != core.LossSuperseded {
+		if withhold {
+			// A withheld placement that never placed leaves no failed-list
+			// word: the piece is handed back, nothing dropped, and a retry
+			// places and settles the loss itself.
+			d.dir.release(k)
+		} else if l.Reason != core.LossSuperseded {
 			// A failure the read-only refusal turned back — like a
 			// reported loss re-appending a record its window failed —
 			// reached its writer by that refusal rather than by any
@@ -383,9 +404,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			// A piece retaken from an earlier unsynced record stays held
 			// too: that record is still on disk, so a failed retry frees
 			// nothing.
-			if withhold {
-				d.dir.release(k)
-			} else if at == (segment.Location{}) && !retaken {
+			if at == (segment.Location{}) && !retaken {
 				if !d.reach.claimsDead() {
 					d.dir.release(k)
 				} else {
@@ -667,12 +686,7 @@ func (d *Durability) PlacedUnsynced(seq core.Seq, ext core.Extent) bool {
 // the flags the retiring copy's record will carry, so a reopened index can
 // re-plan the cut the deferral's own instance applied.
 func (d *Durability) DeferredLoss(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
-	for _, l := range d.dir.deferredAgainst(seg) {
-		if l.Seq == seq && l.Extent == ext {
-			return l, true
-		}
-	}
-	return Loss{}, false
+	return d.dir.deferredOne(seg, seq, ext)
 }
 
 // DeferredAgainst returns the losses whose record the copy that retires seg

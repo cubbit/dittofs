@@ -1817,14 +1817,21 @@ the two do the same:
    answer returned with an error lists what dropped before the error. A loss
    record placed but answered with an error keeps its piece taken and no call
    lists its extent; a record refused outright hands the piece back, and the
-   retry lists it. A cut that waits out a repack copy first appends and syncs
-   a loss record naming the source placement without reporting the loss; when
-   the cut settles it reports the loss with the offloaded bit the bytes carry
-   then, in the event, the generation and the drop list, and a bit that
-   changed appends a corrected loss record. At open a synced acknowledged loss
-   record supersedes an earlier one for the same file and version over the
-   overlapping bytes, so a corrected or split settlement report is the one
-   reported. Two answers can list one extent: a repack copy of a piece
+   retry lists it. A withheld placement record that fails or is refused hands
+   the piece back without joining the failed list, so nothing drops and a
+   retry places and reports it whole. A cut that waits out a repack copy first
+   appends and syncs a loss record naming the source placement without
+   reporting the loss; when the cut settles it reports the loss with the
+   offloaded bit the bytes carry then, in the event, the generation and the
+   drop list, and a bit that changed appends a corrected loss record. A cut
+   that finds a placement record withheld and still placing waits for that
+   withhold's result before it settles or cuts. At open a synced acknowledged
+   loss record supersedes an earlier one for the same file and version over
+   the overlapping bytes, so a corrected or split settlement report is the one
+   reported; an older reader keeps the first record's bit, not the corrected
+   one. A bit changed after the settlement's report keeps the settled bit; a
+   crash after an `Unmark` but before the settlement reports the withheld
+   placement record's bit. Two answers can list one extent: a repack copy of a piece
    an earlier call took, a cancelled call's placement record and the retry
    that settles it, and a retry through `AcknowledgeUnreadable`, whose
    failed try closed its journal. The engine persists each answer before it

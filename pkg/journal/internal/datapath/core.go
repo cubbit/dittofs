@@ -1165,39 +1165,47 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pins := reclaim.NewPins()
 	c.offerPins = newOfferPins(pins, tr)
 	c.selector = reclaim.NewSelector(state.Set, state.Index, pun, d, pins)
+	cop := reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
+		func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
+			out, err := d.Corrupt(ctx, durability.Corruption{
+				Share: bad.Tag, File: bad.File, Record: bad.Record,
+				Seq: bad.Seq, Version: bad.Version, Extent: bad.Extent, DomainHeld: true,
+			})
+			if err != nil {
+				return 0, err
+			}
+			switch out.Kind {
+			case durability.CorruptDropped:
+				return reclaim.CorruptDropped, nil
+			case durability.CorruptUseCopy:
+				return reclaim.CorruptUseCopy, nil
+			}
+			return 0, fmt.Errorf("datapath: the durability layer answered corrupt with an outcome %d no mapping names", out.Kind)
+		},
+		deps.Clock, deps.Log,
+		func(seg core.SegmentID) []reclaim.DeferredLoss {
+			var out []reclaim.DeferredLoss
+			for _, l := range d.DeferredAgainst(seg) {
+				out = append(out, deferredLossOf(l))
+			}
+			return out
+		},
+		c.headroom.Admit, c.headroom.Drawn,
+		// A copy's roll refused for want of a reserve spare waits the
+		// pool's own settle once — the refill racing the unit — before
+		// the refusal is the caller's: the model's repack-and-forget
+		// mix drew the flake this closes.
+		c.pool.WaitReserveSpare)
+	cop.SetDeferredLookup(func(seg core.SegmentID, seq core.Seq, ext core.Extent) (reclaim.DeferredLoss, bool) {
+		l, ok := d.DeferredLoss(seg, seq, ext)
+		if !ok {
+			return reclaim.DeferredLoss{}, false
+		}
+		return deferredLossOf(l), true
+	})
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
-		Selector: c.selector,
-		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
-			func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
-				out, err := d.Corrupt(ctx, durability.Corruption{
-					Share: bad.Tag, File: bad.File, Record: bad.Record,
-					Seq: bad.Seq, Version: bad.Version, Extent: bad.Extent, DomainHeld: true,
-				})
-				if err != nil {
-					return 0, err
-				}
-				switch out.Kind {
-				case durability.CorruptDropped:
-					return reclaim.CorruptDropped, nil
-				case durability.CorruptUseCopy:
-					return reclaim.CorruptUseCopy, nil
-				}
-				return 0, fmt.Errorf("datapath: the durability layer answered corrupt with an outcome %d no mapping names", out.Kind)
-			},
-			deps.Clock, deps.Log,
-			func(seg core.SegmentID) []reclaim.DeferredLoss {
-				var out []reclaim.DeferredLoss
-				for _, l := range d.DeferredAgainst(seg) {
-					out = append(out, deferredLossOf(l))
-				}
-				return out
-			},
-			c.headroom.Admit, c.headroom.Drawn,
-			// A copy's roll refused for want of a reserve spare waits the
-			// pool's own settle once — the refill racing the unit — before
-			// the refusal is the caller's: the model's repack-and-forget
-			// mix drew the flake this closes.
-			c.pool.WaitReserveSpare),
+		Selector:   c.selector,
+		Copier:     cop,
 		Tracker:    tr,
 		Index:      state.Index,
 		Set:        state.Set,
@@ -1205,12 +1213,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable:    d,
 		Retirer:    c.retirer,
 		EndDeferral: func(seg core.SegmentID, e reclaim.DeferredLoss) bool {
-			for _, l := range d.DeferredAgainst(seg) {
-				if l.File == e.File && l.Version == e.Version && l.Seq == e.Seq && l.Extent == e.Extent {
-					return d.EndDeferral(seg, l)
-				}
+			l, ok := d.DeferredLoss(seg, e.Seq, e.Extent)
+			if !ok || deferredLossOf(l) != e {
+				return false
 			}
-			return false
+			return d.EndDeferral(seg, l)
 		},
 		Account: c.Account,
 		Reserve: reclaim.Reserve{
