@@ -3105,7 +3105,7 @@ type Deps struct {
 
 // Entries is the one read open state makes of the namespace.
 type Entries interface {
-	HasEntries(ctx context.Context, dir FileID) (bool, error) // any entry, whoever may list it; reads at most one
+	HasEntries(ctx context.Context, share ShareID, dir FileID) (bool, error) // any entry, whoever may list it; reads at most one
 }
 
 // Clock is the subset of the node's clock the table reads, declared here as
