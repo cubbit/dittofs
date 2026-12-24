@@ -2380,7 +2380,8 @@ past the budget is treated as one at it:
   new one until its count falls below the budget.
 
 The count is the primary's alone and volatile: a client may hold up to the
-budget at each primary it reaches, and a new primary starts every count at zero.
+budget at each primary it reaches, or past it where a restart, a takeover or a
+move takes it there as above, and a new primary starts every count at zero.
 
 > ponytail: at the budget a client gets no new grants and keeps its old ones;
 > nothing tracks which it uses. Add a per-grant last-use time and recall the
