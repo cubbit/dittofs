@@ -557,13 +557,14 @@ func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) boo
 
 		// The device's shares as placed now: one moved off the device since
 		// is not attached here.
+		waited := shares
 		shares, tags = p.on(e.d.Devices, dir, shares)
 
 		var o opened
 
 		o, err = e.startOver(ctx, dir, p.ids[dir], shares, tags, p.tags, &u)
 		if err == nil {
-			return e.attached(dir, p, o, &u)
+			return e.attached(dir, p, o, waited, &u)
 		}
 
 		err = u.unwind(err)
@@ -576,8 +577,9 @@ func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) boo
 
 // attached ends a retried open of device dir whose steps succeeded: a journal
 // open is published as Start's is, unless Close began, and o's refusal ends
-// the retry or not as retryRefused says. It reports whether the retry is over.
-func (e *Engine) attached(dir string, p placement, o opened, u *undo) bool {
+// the retry or not as retryRefused says; waited is the shares the retry was
+// for. It reports whether the retry is over.
+func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *undo) bool {
 	if o.journal == nil {
 		return e.retryRefused(&o)
 	}
@@ -598,9 +600,24 @@ func (e *Engine) attached(dir string, p placement, o opened, u *undo) bool {
 
 		e.publishOpened(&o)
 
+		// A share placed here at Start whose shards moved since is not
+		// attached: it forgets its old device, and one the match now
+		// refuses is held back as Start holds one back.
+		for id, d := range e.placed {
+			if d == dir && p.of[id] != dir {
+				delete(e.placed, id)
+			}
+		}
+
 		for id, d := range p.of {
 			if d == dir {
 				e.placed[id] = d
+			}
+		}
+
+		for _, s := range waited {
+			if err, ok := p.unplaced[s.ID]; ok {
+				e.unmatched[s.ID] = err
 			}
 		}
 	}

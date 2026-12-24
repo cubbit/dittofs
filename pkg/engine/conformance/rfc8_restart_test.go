@@ -1170,7 +1170,7 @@ func TestRFC8A_RefusedMatch(t *testing.T) {
 	}
 
 	t.Run("start, Bind and the next start", func(t *testing.T) {
-		f, a, zero, split, _ := refusedAtStart(t)
+		f, a, zero, split, second := refusedAtStart(t)
 		if !serves(f, f.Second.ID) {
 			t.Error("the matching share is not served")
 		}
@@ -1191,11 +1191,19 @@ func TestRFC8A_RefusedMatch(t *testing.T) {
 		late := map[string]engine.Share{}
 		for _, c := range []struct {
 			name, share string
-			id          journal.JournalID
-		}{{noJournal, "late-foreign", journal.JournalID{0xee}}, {zeroID, "late-zero", journal.JournalID{}}} {
+			place       func(s engine.Share)
+		}{
+			{noJournal, "late-foreign", func(s engine.Share) { f.Place(s, journal.JournalID{0xee}) }},
+			{zeroID, "late-zero", func(s engine.Share) { f.Place(s, journal.JournalID{}) }},
+			{twoIDs, "late-split", func(s engine.Share) {
+				f.Place(s, f.Journal)
+				s.Shard = entity.ShardLimit - 2 // a second shard of its share
+				f.Place(s, second)
+			}},
+		} {
 			name := c.name
 			s := enginetest.AddShare(t, f.FS.Store, c.share, 0)
-			f.Place(s, c.id)
+			c.place(s)
 			late[name] = s
 			if err := f.E.Bind(bounded(t), s); !errors.Is(err, vfserr.ErrUnavailable) {
 				t.Errorf("Bind of a new share (%s) = %v, want ErrUnavailable", name, err)
@@ -1208,7 +1216,7 @@ func TestRFC8A_RefusedMatch(t *testing.T) {
 
 		// Not retried: the clock moving attaches none of them.
 		f.Clock.Advance(2 * rangeRetryEvery)
-		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID]} {
+		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
 			if attached(f, s) {
 				t.Errorf("share %v attached with no new start, want its refusal kept", s.ID)
 			}
@@ -1230,13 +1238,16 @@ func TestRFC8A_RefusedMatch(t *testing.T) {
 			other.Shard = entity.ShardLimit - 1
 			f.Place(other, f.Journal)
 			f.Place(late[zeroID], f.Journal)
+			lateOther := late[twoIDs]
+			lateOther.Shard = entity.ShardLimit - 2
+			f.Place(lateOther, f.Journal)
 		})
-		for _, s := range []engine.Share{zero, split, late[noJournal], late[zeroID]} {
+		for _, s := range []engine.Share{zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
 			if err := f.E.Bind(bounded(t), s); err != nil {
 				t.Errorf("Bind of share %v after the next start = %v, want it attached", s.ID, err)
 			}
 		}
-		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID]} {
+		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
 			if !attached(f, s) || shareRaised(f, s.ID, unmatched) || f.E.Stats().Shares[s.ID].Refused != nil {
 				t.Errorf("share %v after the next start: attached %v, stats %+v; want it attached, no refusal and no %s",
 					s.ID, attached(f, s), f.E.Stats().Shares[s.ID], unmatched)

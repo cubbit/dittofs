@@ -221,7 +221,7 @@ func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, erro
 	}
 
 	if dir, err = deviceOf(e.d.Devices, ids, journals); err != nil {
-		return "", fmt.Errorf("engine: share %v: %w", id, err)
+		return "", fmt.Errorf("share %v: %w", id, err)
 	}
 
 	e.mu.Lock()

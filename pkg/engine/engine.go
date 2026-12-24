@@ -65,6 +65,11 @@ type Engine struct {
 	// it took it: every stranded tag's export fails with it (RFC 1 §3).
 	salvageRefused error
 
+	// unmatched is each share the journal match refused, at Start or at a
+	// Bind, with the refusal: held back until the next start, and dropped by
+	// the share's removal. Stats reports it under share_journal_unmatched.
+	unmatched map[entity.ShareID]error
+
 	conds conditionSet // the conditions raised as the engine runs
 	// unreadRaised is when each journal's journal_range_unreadable was first
 	// raised, kept past its clearing for unreadReraiseWindow.
@@ -212,6 +217,7 @@ func New(d Deps) (*Engine, error) {
 		busy:       map[entity.ShareID]struct{}{},
 		raised:     map[entity.ShardID]struct{}{},
 		placed:     map[entity.ShareID]string{},
+		unmatched:  map[entity.ShareID]error{},
 		unsuitable: map[string]bool{},
 		owed:       map[string]bool{},
 		ended:      make(chan struct{}),
@@ -368,9 +374,7 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 
 	e.placed = p.of
 
-	for id, err := range unplaced {
-		e.health.Shares[id] = ShareStats{Refused: err}
-	}
+	maps.Copy(e.unmatched, unplaced)
 
 	e.started = true
 	e.salvageRefused = salvage
@@ -537,6 +541,12 @@ func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
 	js := e.journals
+	for id, err := range e.unmatched {
+		sh := s.Shares[id]
+		sh.Refused = err
+		sh.Conditions = append(sh.Conditions, unmatchedCondition(id, err))
+		s.Shares[id] = sh
+	}
 	e.mu.Unlock()
 
 	table := e.table()
@@ -596,13 +606,6 @@ func (e *Engine) Stats() Stats {
 		if !b.removed && e.d.JournalPerDevice {
 			sh := s.Shares[id]
 			sh.Device = b.dev
-			s.Shares[id] = sh
-		}
-	}
-
-	for id, sh := range s.Shares {
-		if unmatched(sh.Refused) {
-			sh.Conditions = append(sh.Conditions, unmatchedCondition(id, sh.Refused))
 			s.Shares[id] = sh
 		}
 	}

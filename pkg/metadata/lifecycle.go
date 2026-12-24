@@ -286,7 +286,9 @@ func (s *Store) RecordJournal(
 // one names its identity again, over the first's, and drops the first's
 // marks: the conflict only reports the broken contract. Make the
 // device's index a lock held from the first transaction to the last if two
-// callers can ever record one device at once.
+// callers can ever record one device at once. No shard carries replicas yet,
+// so every shard naming the replaced identity is rewritten; skip those with
+// replicas once shards have them (RFC 10 §2.2).
 func (s *Store) RecordJournalMovingShards(
 	ctx context.Context,
 	id [16]byte,

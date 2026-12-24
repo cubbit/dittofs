@@ -164,6 +164,11 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return errNotStarted
+	case e.unmatched[s.ID] != nil && e.table()[s.ID] == nil:
+		cause := e.unmatched[s.ID]
+		e.mu.Unlock()
+
+		return heldBack(s.ID, cause)
 	}
 	e.mu.Unlock()
 
@@ -183,15 +188,15 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 
 		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
 	case b == nil && unmatched(placeErr):
-		e.health.Shares[s.ID] = ShareStats{Refused: placeErr}
+		e.unmatched[s.ID] = placeErr
 		e.mu.Unlock()
 		e.d.Logger.Warn("share refused at bind", "share", s.ID, "err", placeErr)
 
-		return fmt.Errorf("engine: share %v: %w: %w", s.ID, placeErr, vfserr.ErrUnavailable)
+		return fmt.Errorf("engine: %w: %w", placeErr, vfserr.ErrUnavailable)
 	case b == nil && placeErr != nil:
 		e.mu.Unlock()
 
-		return placeErr
+		return storeErr(placeErr)
 	case e.unsuitable[dir] && b.holdsNoJournal():
 		if e.retrying.latest == nil {
 			e.retrying.latest = map[entity.ShareID]Share{}

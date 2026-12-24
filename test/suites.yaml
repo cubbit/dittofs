@@ -339,7 +339,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzBlockRecord$ -fuzztime=5m ./pkg/metadata/
-      - { sh: 't=FuzzShardRecord; p=./pkg/metadata/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=1m $p' }
+      - go test -run=^$ -fuzz=^FuzzShardRecord$ -fuzztime=1m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - go test -run=^$ -fuzz=^FuzzSched$ -fuzztime=5m ./pkg/syncer/pool/internal/sched/
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's: decode, encode and decode

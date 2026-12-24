@@ -219,8 +219,9 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 // tag forgotten in each device's journal that lists it, and waits, as above,
 // while any device has none open: no placement says which journal holds it.
 // A journal that lists no record of the tag is left alone, so it takes no
-// forget record. Revisit when placement can move a share's shards between
-// devices.
+// forget record. With a device lost for good, such a removal never finishes
+// and its condition stays raised until an operator acknowledges the loss.
+// Revisit when placement can move a share's shards between devices.
 func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) (err error) {
 	// The cached placement, and a journal match's refusal, go once the tag
 	// is forgotten; deviceFor below may have cached the placement again.
@@ -228,9 +229,7 @@ func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.Shar
 		if err == nil {
 			e.mu.Lock()
 			delete(e.placed, id)
-			if unmatched(e.health.Shares[id].Refused) {
-				delete(e.health.Shares, id) // share_journal_unmatched goes with it
-			}
+			delete(e.unmatched, id) // share_journal_unmatched goes with it
 			e.mu.Unlock()
 		}
 	}()
@@ -239,11 +238,20 @@ func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.Shar
 		return nil
 	}
 
+	e.mu.Lock()
+	refused := e.unmatched[id] != nil
+	e.mu.Unlock()
+
 	dirs, all := []string{dir}, false
-	if dir == "" {
+	switch {
+	case refused:
+		// Its shards may name one device's journal by now, but the tag's
+		// records stay where the share last served, which no placement names.
+		dirs, all = e.d.Devices, true
+	case dir == "":
 		d, err := e.deviceFor(ctx, id)
 		switch {
-		case errors.Is(err, errUnplaced), errors.Is(err, errSplit):
+		case unmatched(err):
 			dirs, all = e.d.Devices, true
 		case err != nil:
 			return err

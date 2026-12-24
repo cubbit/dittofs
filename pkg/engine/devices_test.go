@@ -38,6 +38,13 @@ func twoDevices(t *testing.T) (f *enginetest.Fixture, second string, a, b entity
 	return f, second, fa.ID, fb.ID
 }
 
+// deviceCtx is a context bounding one call of a two-device row.
+func deviceCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func bindNow(t *testing.T, f *enginetest.Fixture, s engine.Share) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
@@ -212,22 +219,28 @@ func unmatchedRaised(f *enginetest.Fixture, id entity.ShareID) bool {
 // its shards are corrected too; its Drop forgets its tag in every device's
 // journal and clears the condition.
 func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
+	// extra is a second shard of the fixture's share, a number no share
+	// was given.
+	extra := func(f *enginetest.Fixture) engine.Share {
+		s := f.Share
+		s.Shard = entity.ShardLimit - 1
+		return s
+	}
 	for _, c := range []struct {
-		name  string
-		place func(f *enginetest.Fixture, second journal.JournalID)
-		want  string
+		name    string
+		place   func(f *enginetest.Fixture, second journal.JournalID)
+		correct func(f *enginetest.Fixture)
+		want    string
 	}{
 		{"a third identity", func(f *enginetest.Fixture, _ journal.JournalID) {
 			f.Place(f.Share, journal.JournalID{0xee})
-		}, "name no journal of this node's devices"},
+		}, func(f *enginetest.Fixture) { f.Place(f.Share, f.Journal) }, "name no journal of this node's devices"},
 		{"the zero identity", func(f *enginetest.Fixture, _ journal.JournalID) {
 			f.Place(f.Share, journal.JournalID{})
-		}, "they name none, and the node has 2 devices"},
+		}, func(f *enginetest.Fixture) { f.Place(f.Share, f.Journal) }, "they name none, and the node has 2 devices"},
 		{"two devices' journals", func(f *enginetest.Fixture, second journal.JournalID) {
-			other := f.Share
-			other.Shard = entity.ShardLimit - 1 // a shard number no share was given
-			f.Place(other, second)
-		}, "name more than one journal"},
+			f.Place(extra(f), second)
+		}, func(f *enginetest.Fixture) { f.Place(extra(f), f.Journal) }, "name more than one journal"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, second, a, b := twoDevices(t)
@@ -245,15 +258,15 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 				t.Errorf("share_journal_unmatched is not raised for the refused share %v", f.Share.ID)
 			}
 			var delay *vfserr.Delay
-			if _, err := f.E.Read(t.Context(), f.Share.ID, a, 0, make([]byte, 1)); !errors.As(err, &delay) || delay.Cause != vfserr.DelayFrozen {
+			if _, err := f.E.Read(deviceCtx(t), f.Share.ID, a, 0, make([]byte, 1)); !errors.As(err, &delay) || delay.Cause != vfserr.DelayFrozen {
 				t.Errorf("Read of the refused share = %v, want ErrDelay with DelayFrozen", err)
 			}
-			if err := f.E.Bind(t.Context(), f.Share); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), c.want) {
+			if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("Bind of the share = %v, want ErrUnavailable naming %q", err, c.want)
 			}
-			f.Place(f.Share, f.Journal)
-			if err := f.E.Bind(t.Context(), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
-				t.Errorf("Bind of the share once its shard names the first journal = %v, want ErrUnavailable until the next start", err)
+			c.correct(f)
+			if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind of the share once its shards name the first journal = %v, want ErrUnavailable until the next start", err)
 			}
 
 			bindNow(t, f, f.Second)
@@ -264,7 +277,6 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 			if !tags(t, f, f.Dir)[f.Share.Tag] {
 				t.Fatalf("device %s's journal does not hold tag %d before the Drop", f.Dir, f.Share.Tag)
 			}
-			c.place(f, id) // unplaced again, so the Drop finds no one journal
 			ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
 			defer cancel()
 			if err := f.E.Drop(ctx, f.Share.ID, f.Share.Tag); err != nil {
@@ -281,6 +293,66 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// awaitOpen advances the clock until device dir's journal opens on its
+// retry.
+func awaitOpen(t *testing.T, f *enginetest.Fixture, dir string) {
+	t.Helper()
+	for deadline := time.Now().Add(deviceBound); f.E.Stats().Journals[dir].Stats == nil; {
+		if time.Now().After(deadline) {
+			t.Fatalf("device %s's journal did not open on the retry", dir)
+		}
+		f.Clock.Advance(retryEvery)
+		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
+	}
+}
+
+// RFC 8 §2.5: a share the journal match refused stays held back across a
+// refused device's retried open. One refused at the start whose shard is then
+// corrected onto the refused device answers its Bind ErrUnavailable, not
+// ErrDelay, and the retry does not attach it; one placed on the refused
+// device whose shard then names a foreign journal is held back by the retry
+// under share_journal_unmatched, and its Bind answers ErrUnavailable.
+func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
+	t.Run("corrected onto the refused device", func(t *testing.T) {
+		f, _, _, _ := twoDevices(t)
+		f.RestartAfter(func() {
+			f.Place(f.Share, journal.JournalID{0xee})
+			f.RefuseOpens(true)
+		})
+		t.Cleanup(func() { f.RefuseOpens(false) })
+		f.Place(f.Share, f.Journal)
+		if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind of a refused share corrected onto the refused device = %v, want ErrUnavailable", err)
+		}
+		f.RefuseOpens(false)
+		awaitOpen(t, f, f.Dir)
+		if got := f.E.Stats().Journals[f.Dir].TagShares[f.Share.Tag]; !got.IsZero() {
+			t.Errorf("the retry attached the refused share as %v, want it held back until the next start", got)
+		}
+		if !unmatchedRaised(f, f.Share.ID) {
+			t.Errorf("share_journal_unmatched cleared by the retry, want it raised until the next start")
+		}
+	})
+
+	t.Run("moved off the refused device", func(t *testing.T) {
+		f, _, _, _ := twoDevices(t)
+		f.RestartAfter(func() { f.RefuseOpens(true) })
+		t.Cleanup(func() { f.RefuseOpens(false) })
+		f.Place(f.Share, journal.JournalID{0xee})
+		f.RefuseOpens(false)
+		awaitOpen(t, f, f.Dir)
+		if !unmatchedRaised(f, f.Share.ID) {
+			t.Errorf("share_journal_unmatched not raised for a share the retry found placed nowhere")
+		}
+		if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind of a share the retry found placed nowhere = %v, want ErrUnavailable", err)
+		}
+		if got := f.E.Stats().Journals[f.Dir].TagShares[f.Share.Tag]; !got.IsZero() {
+			t.Errorf("the share placed nowhere is attached as %v on device %s, want it held back", got, f.Dir)
+		}
+	})
 }
 
 // RFC 8 §9.1: a clone between shares on two devices' journals is refused as
@@ -308,7 +380,7 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
 	f.Place(foreign, journal.JournalID{0xee})
 	const want = "name no journal of this node's devices"
-	if err := f.E.Bind(t.Context(), foreign); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), want) {
+	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), want) {
 		t.Errorf("Bind of a share naming a foreign journal = %v, want ErrUnavailable naming %q", err, want)
 	}
 	if got := f.E.Stats().Shares[foreign.ID].Refused; got == nil || !strings.Contains(got.Error(), want) {
@@ -322,7 +394,7 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	}
 
 	f.Place(foreign, f.Journal)
-	if err := f.E.Bind(t.Context(), foreign); !errors.Is(err, vfserr.ErrUnavailable) {
+	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("a second Bind once the shard names the device's journal = %v, want ErrUnavailable until the next start", err)
 	}
 	f.Clock.Advance(time.Minute)
