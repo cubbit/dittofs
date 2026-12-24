@@ -1724,7 +1724,8 @@ two files report one id.
   of the `ShareID` under the share's digest key, followed by `Number`, so it is
   unique across the installation and reveals neither the `ShareID` nor a
   `FileID`. The digest is the first 8 bytes of keyed BLAKE3 over `/file-id/`
-  followed by the `ShareID`. The key is the one that orders the share's entries
+  followed by the `ShareID`, read big-endian. The key is the one that orders
+  the share's entries
   ([§3.5](#3.5%20A%20cookie%20survives%20concurrent%20mutation)): 32 random bytes drawn in the
   transaction that creates the share, kept in its record and never changed
   ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)). So every node and every restart computes one digest. No
