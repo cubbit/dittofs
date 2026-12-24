@@ -1,0 +1,30 @@
+# An SMB2 WRITE request (MS-SMB2 2.2.21) of "hello" at 4096, written by hand,
+# its session, tree and file those of create-reply.hex. Positions count from
+# the SMB2 header's first byte. Multi-byte fields are little-endian (MS-SMB2
+# 2.2).
+fe 53 4d 42                 # [0,4)     ProtocolId 0xFE 'S' 'M' 'B'
+40 00                       # [4,6)     StructureSize 64
+01 00                       # [6,8)     CreditCharge 1
+00 00 00 00                 # [8,12)    ChannelSequence 0, Reserved 0
+09 00                       # [12,14)   Command 0x0009, WRITE
+01 00                       # [14,16)   CreditRequest 1
+00 00 00 00                 # [16,20)   Flags: none
+00 00 00 00                 # [20,24)   NextCommand 0: no member follows
+05 00 00 00 00 00 00 00     # [24,32)   MessageId 5
+00 00 00 00                 # [32,36)   Reserved
+66 f6 7c c8                 # [36,40)   TreeId
+35 9f 24 4f 00 00 00 00     # [40,48)   SessionId
+00 00 00 00 00 00 00 00     # [48,64)   Signature: not signed
+00 00 00 00 00 00 00 00
+31 00                       # [64,66)   StructureSize 49
+70 00                       # [66,68)   DataOffset 112
+05 00 00 00                 # [68,72)   Length 5
+00 10 00 00 00 00 00 00     # [72,80)   Offset 4096
+32 80 ad b4 00 00 00 00     # [80,96)   FileId: Persistent, then Volatile
+66 44 93 43 00 00 00 00
+00 00 00 00                 # [96,100)  Channel 0: none
+00 00 00 00                 # [100,104) RemainingBytes 0
+00 00                       # [104,106) WriteChannelInfoOffset 0: no channel information
+00 00                       # [106,108) WriteChannelInfoLength 0
+00 00 00 00                 # [108,112) Flags 0
+68 65 6c 6c 6f              # [112,117) Buffer: "hello"

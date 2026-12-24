@@ -295,11 +295,11 @@ func stale(t *testing.T, root string) (checked int, differ []string) {
 	return checked, differ
 }
 
-// Every generated file under the SMB adapter is what a fresh run of the
-// generator writes, so a hand edit, or a change to the generator or to the
+// Every generated file under the adapters is what a fresh run of the
+// generator writes, SMB's harness's among them, so a hand edit, or a change to the generator or to the
 // structs not regenerated, fails here.
 func TestGeneratedCodeIsFresh(t *testing.T) {
-	checked, differ := stale(t, filepath.Join("..", ".."))
+	checked, differ := stale(t, filepath.Join("..", "..", ".."))
 	if checked == 0 {
 		t.Fatal("no generated file found: the walk matches nothing")
 	}

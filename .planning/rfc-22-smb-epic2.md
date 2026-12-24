@@ -44,8 +44,9 @@ state's refusal of a stream's rename; the tests the maximal-access rules still l
 
 - The handler runner, the record of mutating calls with each call's reference and answer, the
   capture cut script and the import test's entry call sites and file sizes: built by RFC 21's
-  epic 2, already on `develop` and reused. The one change here is that the runner's reply carries
-  the row's role (D2).
+  epic 2, already on `develop` and reused. Two changes are made here: the runner's reply carries
+  the row's role (D2), and the runner knows the `Close` calls SMB makes outside the one-call rule
+  (D5).
 - The SMB2 header codec and its fuzz target: RFC 20's epic 6.
 - The request state, handler set and operation table: E1.
 - The scripted SMB client: E5.
@@ -252,12 +253,19 @@ the epic adds only the tests it lacks.
   an open records all hold the same spelling. A `decision:` marker at the site names RFC 7 §3.8
   and what would overturn it: NFS clients found to need the bytes they wrote, served by the
   `posix` rule.
+- **D5, SMB's `Close` calls outside the one-call rule are the runner's to judge.** NFS has none, so
+  the runner counted every `Close`. A test names the opens of the tree its `TREE_DISCONNECT` ends,
+  or says that its `CREATE`'s tree was disconnected while it ran, and the record keeps the open an
+  `Open` answered, so the `CREATE`'s own is told from another. Each of those opens must be closed,
+  and a `Close` is repeated only after one that failed (RFC 20 §4.3). A `decision:` marker in the
+  runner: it allows a repeat after any failure, since which ones SMB holds is its error table's to
+  say.
 
 ## 5. Target tree
 
 ```text
 internal/adapter/adaptertest/
-  handler.go                     T2.1  Role in the runner's reply
+  handler.go                     T2.1  Role in the runner's reply; SMB's Close calls
   smbharness/                    T2.1  SMB's request, header and reply bytes
 test/pcap-corpus/
   README.md                      T2.2  SMB captures: signed, not encrypted
@@ -268,6 +276,7 @@ internal/vfs/                    T2.4  private-use spelling at every name; T2.5 
 pkg/metadata/entity/names.go     T2.4  device names, ReservedDevice exported, comments
 pkg/openstate/                   T2.4  refusal of a stream's rename
 pkg/vfs/open.go                  T2.5  stream name in OpenRequest
+pkg/vfs/vfstest/mutations.go     T2.1  the open an Open answered
 ```
 
 ## 6. Subtasks
@@ -282,7 +291,7 @@ pkg/vfs/open.go                  T2.5  stream name in OpenRequest
   header, the harness builds the request with the state its test sets up (session, tree, `FileId`
   table), runs the row through `adaptertest.Runner` with the expectation the test states, and lays
   out the SMB2 reply header and body to compare with golden bytes; `Runner` returns the row's
-  role (D2).
+  role (D2) and judges SMB's `Close` calls (D5).
 - **Acceptance criteria:**
   - A row on `memory.New` answers its golden reply; an injected `vfs` error answers the status the
     table maps it to.

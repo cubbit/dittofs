@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,13 +75,22 @@ type Expect struct {
 	// credential's claimed uid, or a security descriptor or ACL naming one:
 	// its Find calls are outside the rule.
 	NamesPrincipal bool
+	// TreeOpens is the opens of the tree a request disconnects (SMB's
+	// TREE_DISCONNECT). It is due to close each, and its Close of one, with
+	// the repeats of one that failed, is outside the rule.
+	TreeOpens []vfs.OpenRef
+	// TreeGone is a request whose tree was disconnected while it ran (SMB's
+	// CREATE). It is due to close the open its own Open made, and that Close,
+	// with the repeats of one that failed, is outside the rule.
+	TreeGone bool
 }
 
 // Reply is what a row answered: its status, mapped through the table, and
 // what its Encode wrote after the status, which the protocol's header writes.
 type Reply struct {
 	Status core.Status
-	Body   []byte // nil where the arguments did not decode: a status alone
+	Role   core.Role // what the request does to state: its row's, or what its row says of the arguments, once they resolved
+	Body   []byte    // nil where the arguments did not decode: a status alone
 }
 
 // room is the reply room a row's Bound is handed: wide enough that no READ
@@ -113,14 +123,18 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	inv, _, err := op.Decode(args, r.Version)
 	if err != nil {
 		s, _, _, _ := tab.Errors.Map(fmt.Errorf("%w: %v", core.ErrDecode, err), op, r.Version)
-		return Reply{Status: s}, rn.judge(false, e)
+		return Reply{Status: s, Role: op.Role}, rn.judge(false, e)
 	}
 	bound, berr := inv.Bound(r, room)
 	if berr != nil {
 		t.Fatalf("adaptertest: row %s has no byte of room in %d: %v", op.Name, room, berr)
 	}
+	role := op.Role
 	err = inv.Resolve(r)
 	if err == nil {
+		if inv.Role != nil {
+			role = inv.Role(r)
+		}
 		err = inv.Call(t.Context(), r)
 	}
 	if errors.Is(err, core.ErrParked) {
@@ -143,7 +157,7 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	if body == nil {
 		body = []byte{}
 	}
-	return Reply{Status: s, Body: body}, rn.judge(errors.Is(err, parkRefused), e)
+	return Reply{Status: s, Role: role, Body: body}, rn.judge(errors.Is(err, parkRefused), e)
 }
 
 // judge is the request's verdict: the one-call rule over the record, refused
@@ -174,11 +188,12 @@ var parkRefused = func() error {
 // verdict judges a request's mutating calls, in the order they started,
 // against the one-call rule: the calls left once each exemption e and the
 // record allow is taken out are at most one, and that one is e.Call, which
-// some call of the request made.
+// some call of the request made. Each open it is due to close outside the
+// rule, it closed.
 func verdict(calls []vfstest.Mutation, refused bool, e Expect) error {
 	var counted []string
 	made := false
-	ex := exemptions{refused: refused, e: e, used: make([]bool, len(calls))}
+	ex := exemptions{refused: refused, e: e, used: make([]bool, len(calls)), closes: closes(calls, e)}
 	for i, m := range calls {
 		made = made || m.Op == e.Call
 		if !ex.exempt(calls[:i], m) {
@@ -195,16 +210,45 @@ func verdict(calls []vfstest.Mutation, refused bool, e Expect) error {
 	case len(counted) == 1 && counted[0] != e.Call.String():
 		return fmt.Errorf("a %s call, where the request is due a %s", counted[0], e.Call)
 	}
+	for _, o := range ex.closes {
+		if _, ok := lastClose(calls, o); !ok {
+			return fmt.Errorf("no Close call of open %+v, which the request is due to close", o)
+		}
+	}
 	return nil
+}
+
+// closes is the opens a request that made calls is due to close outside the
+// rule: those e names of the tree it disconnects and, where its tree is gone,
+// each its own Open made.
+func closes(calls []vfstest.Mutation, e Expect) []vfs.OpenRef {
+	opens := slices.Clone(e.TreeOpens)
+	for _, m := range calls {
+		if e.TreeGone && m.Made != nil {
+			opens = append(opens, *m.Made)
+		}
+	}
+	return opens
+}
+
+// lastClose is the last Close of o among calls, and whether there is one.
+func lastClose(calls []vfstest.Mutation, o vfs.OpenRef) (m vfstest.Mutation, ok bool) {
+	for _, c := range calls {
+		if c.Op == vfs.OpClose && sameOpen(*c.Open, o) {
+			m, ok = c, true
+		}
+	}
+	return m, ok
 }
 
 // exemptions is one request's exemptions as its calls are judged in order:
 // what the request is, and which earlier calls have already exempted a later
 // one, each of which exempts one call at most.
 type exemptions struct {
-	refused bool   // the request's Park was refused
-	e       Expect // what the caller says the request is
-	used    []bool // by index into the calls, an earlier call that has exempted one
+	refused bool          // the request's Park was refused
+	e       Expect        // what the caller says the request is
+	used    []bool        // by index into the calls, an earlier call that has exempted one
+	closes  []vfs.OpenRef // the opens the request is due to close outside the rule
 
 	// A completing leg's client-record calls exempted so far.
 	connected, added bool
@@ -236,6 +280,11 @@ type exemptions struct {
 // earlier Watch of the request, unmatched by ID since the record keeps no
 // Watch's answer. Each Lock or Watch exempts one withdrawal. Match the range
 // and the watch's ID if the record comes to keep them.
+//
+// decision: a Close repeated after one that failed is exempted whatever the
+// failure: which ones a protocol holds and retries is its error table's to
+// say, and the runner names no protocol. Give Expect those failures if a
+// handler is seen to repeat one its protocol does not hold.
 func (x *exemptions) exempt(before []vfstest.Mutation, m vfstest.Mutation) bool {
 	switch m.Op {
 	case vfs.OpCancelLock:
@@ -249,6 +298,12 @@ func (x *exemptions) exempt(before []vfstest.Mutation, m vfstest.Mutation) bool 
 			var se *vfs.StateError
 			return errors.As(p.Err, &se) && se.Kind == vfs.StateRevoked && p.Open != nil && sameState(p.Open.State, m.State)
 		})
+	case vfs.OpClose:
+		if !slices.ContainsFunc(x.closes, func(o vfs.OpenRef) bool { return sameOpen(o, *m.Open) }) {
+			return false
+		}
+		last, again := lastClose(before, *m.Open)
+		return !again || last.Err != nil
 	case vfs.OpDisconnect:
 		// A repeat at the non-zero Gen the previous one returned, as often as
 		// each answers one: zero says the entry is gone.
@@ -292,6 +347,15 @@ func (x *exemptions) take(before []vfstest.Mutation, answers func(vfstest.Mutati
 		}
 	}
 	return false
+}
+
+// sameOpen reports whether a and b name one open: an open issued an OpenID
+// (SMB's) by that ID in its shard, any other by its State.
+func sameOpen(a, b vfs.OpenRef) bool {
+	if a.Open != 0 || b.Open != 0 {
+		return a.Open == b.Open && a.State.Shard == b.State.Shard
+	}
+	return sameState(a.State, b.State)
 }
 
 // sameState reports whether a and b name one piece of state: its type, shard,
