@@ -782,9 +782,18 @@ func (t *Table) keepPending(ctx context.Context, e *entry, o *open, who Caller, 
 
 // closePending is the delete pending o's close leaves e's file, written
 // while a persistent open other than o holds it, before the close applies
-// it; nil: the close leaves none it does not already have.
+// it; nil: the close leaves none it does not already have. A directory that
+// holds an entry, or whose entries cannot be read, is left unmarked, and the
+// close goes on.
 func (t *Table) closePending(ctx context.Context, e *entry, o *open) (*entity.DeleteRecord, error) {
 	if !o.Delete.OnClose || e.pending != nil {
+		return nil, nil
+	}
+	switch held, err := t.d.Entries.HasEntries(ctx, o.share, e.file); {
+	case err != nil:
+		t.d.Logger.Error("delete on close dropped: the directory's entries cannot be read", "share", o.share, "file", e.file, "err", err)
+		return nil, nil
+	case held:
 		return nil, nil
 	}
 	p := pendingFrom(o, o.Delete.By)
@@ -993,7 +1002,7 @@ func (v opens) CloneClose(ctx context.Context, id entity.OpenID) error {
 		if o == nil || o.ID != id || o.Clone == nil {
 			return ErrBadState
 		}
-		r := CloseResult{Unlink: t.closeOpen(ctx, e, o, &out)}
+		r := CloseResult{Unlink: t.closeOpen(ctx, e, o, nil, &out)}
 		r.Orphan = e.unlinked && len(e.opens) == 0
 		out.close(f, r)
 		return nil

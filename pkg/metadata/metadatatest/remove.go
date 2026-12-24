@@ -71,12 +71,21 @@ func testRemoveDirectory(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	ns := f.s.Namespace()
 	d, made := f.create(f.admin, f.root, "d", directory(0o755))
+	holds := func(when string, want bool) {
+		t.Helper()
+		if got, err := ns.HasEntries(ctx, made.Share, made.ID); err != nil || got != want {
+			t.Errorf("HasEntries of the directory %s: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	holds("just made", false)
 	f.create(f.admin, d, "x", regular(0o644))
+	holds("holding a file", true)
 	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d")); !isNotEmpty(err) {
 		t.Fatalf("removing a non-empty directory: %v", err)
 	}
 	_, err := ns.Unlink(ctx, f.admin, d, []byte("x"))
 	must(t, err)
+	holds("emptied", false)
 	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"))
 	if err != nil || o.File != made.ID {
 		t.Fatalf("removing the empty directory: %v, %v", o, err)

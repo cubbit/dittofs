@@ -537,15 +537,16 @@ func TestEveryAttributesCallIsAdmitted(t *testing.T) {
 	c := proven(s.alice.Principal, outside)
 	tg := vfs.Target{H: h}
 	calls := map[string]func() error{
-		"GetAttr":     func() error { _, err := s.GetAttr(ctx, c, h); return err },
-		"SetAttr":     func() error { _, err := s.SetAttr(ctx, c, tg, size(0)); return err },
-		"GetACL":      func() error { _, err := s.GetACL(ctx, c, h, vfs.ACLAccess); return err },
-		"SetACL":      func() error { _, err := s.SetACL(ctx, c, tg, entity.ACLFromMode(0o600, false)); return err },
-		"Xattrs":      func() error { _, err := s.Xattrs(ctx, c, h); return err },
-		"SetXattr":    func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
-		"RemoveXattr": func() error { _, err := s.RemoveXattr(ctx, c, tg, []byte("a")); return err },
-		"Streams":     func() error { _, err := s.Streams(ctx, c, h); return err },
-		"Access":      func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
+		"GetAttr":       func() error { _, err := s.GetAttr(ctx, c, h); return err },
+		"DeletePending": func() error { _, err := s.DeletePending(ctx, c, h); return err },
+		"SetAttr":       func() error { _, err := s.SetAttr(ctx, c, tg, size(0)); return err },
+		"GetACL":        func() error { _, err := s.GetACL(ctx, c, h, vfs.ACLAccess); return err },
+		"SetACL":        func() error { _, err := s.SetACL(ctx, c, tg, entity.ACLFromMode(0o600, false)); return err },
+		"Xattrs":        func() error { _, err := s.Xattrs(ctx, c, h); return err },
+		"SetXattr":      func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
+		"RemoveXattr":   func() error { _, err := s.RemoveXattr(ctx, c, tg, []byte("a")); return err },
+		"Streams":       func() error { _, err := s.Streams(ctx, c, h); return err },
+		"Access":        func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, vfs.ErrAccess) {

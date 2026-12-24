@@ -132,6 +132,10 @@ func (Null) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a vfs.AttrCha
 	return vfs.WCC{}, nil
 }
 
+func (Null) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	return false, nil
+}
+
 func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	return vfs.ACL{}, nil
 }

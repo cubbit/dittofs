@@ -41,6 +41,7 @@ var (
 
 	ErrShareViolation = errors.New("openstate: deny mode conflict")
 	ErrDeletePending  = errors.New("openstate: file is delete pending")
+	ErrNotEmpty       = errors.New("openstate: directory holds an entry, so it is not marked for delete")
 	ErrFileOpen       = errors.New("openstate: file has an open, so it is not released")
 	ErrReleasing      = errors.New("openstate: file is being released") // answered as for a released file, stale
 	ErrAccess         = errors.New("openstate: the open was not granted the access the request needs")

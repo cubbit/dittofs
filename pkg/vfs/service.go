@@ -180,6 +180,10 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// DeletePending reports whether h's file is marked for delete, whichever
+	// open marked it: an open that asked delete on close and has not closed
+	// does not count. It is admitted as GetAttr is.
+	DeletePending(ctx context.Context, c Call, h Handle) (bool, error)
 	// SetAttr changes a's attributes, all or none, but that a size change
 	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
@@ -329,6 +333,7 @@ const (
 	OpRename
 
 	OpGetAttr
+	OpDeletePending
 	OpSetAttr
 	OpGetACL
 	OpSetACL
@@ -384,7 +389,7 @@ var opNames = [...]string{
 	OpHostRestarted: "HostRestarted", OpNoticeCallbacks: "NoticeCallbacks",
 	OpLookup: "Lookup", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
-	OpGetAttr: "GetAttr", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
+	OpGetAttr: "GetAttr", OpDeletePending: "DeletePending", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
 	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
 	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
@@ -443,15 +448,15 @@ func snake(name string) string {
 // a SignIn or Find a request needs) are true for it too: the handler
 // check exempts them by the request they came in, never by their operation.
 //
-// decision: the calls that change nothing are exactly the twenty-three in the
-// switch below, the service contract's list of calls a handler may repeat.
+// decision: the calls that change nothing are exactly those in the switch
+// below, the service contract's list of calls a handler may repeat.
 // Record, ClientByName, Owns and Spell are on it: an NFSv4 GETATTR asking for owner and
 // owner_group spells twice, and a READDIR asking for them once per entry.
 // A call added here must change nothing, as the one-call
 // check stops seeing it.
 func Mutates(op Op) bool {
 	switch op {
-	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
+	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
 		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
 		return false

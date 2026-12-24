@@ -41,6 +41,7 @@ type fixture struct {
 	clock   *sim.TestClock
 	content *contenttest.Memory       // the fixture's share bound
 	engine  *contenttest.FaultContent // content, as the filesystem calls it
+	entries *entriesRead
 }
 
 func memKV(tb testing.TB) kv.KV {
@@ -73,7 +74,8 @@ func newFixtureOver(t testing.TB, d Deps, fs *metadatatest.FS) *fixture {
 		t.Fatal(err)
 	}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	entries := &entriesRead{Entries: fs.Store.Namespace()}
+	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Entries: entries, Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +95,22 @@ func newFixtureOver(t testing.TB, d Deps, fs *metadatatest.FS) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(tab.Stop)
-	return &fixture{Filesystem: s, tab: tab, fs: fs, clock: clock, content: content, engine: engine}
+	return &fixture{Filesystem: s, tab: tab, fs: fs, clock: clock, content: content, engine: engine, entries: entries}
+}
+
+// entriesRead is the store's entries, holding each answer back until after
+// returns, when it is set.
+type entriesRead struct {
+	openstate.Entries
+	after func()
+}
+
+func (e *entriesRead) HasEntries(ctx context.Context, share entity.ShareID, dir entity.FileID) (bool, error) {
+	held, err := e.Entries.HasEntries(ctx, share, dir)
+	if e.after != nil {
+		e.after()
+	}
+	return held, err
 }
 
 // newFilesystem is a serving filesystem, drained and stopped when the test

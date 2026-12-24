@@ -11,7 +11,7 @@ import (
 // method may change state.
 var readOnly = map[vfs.Op]bool{
 	vfs.OpPropose: true, vfs.OpTestState: true, vfs.OpLookup: true, vfs.OpReadDir: true,
-	vfs.OpGetAttr: true, vfs.OpGetACL: true, vfs.OpXattrs: true, vfs.OpStreams: true,
+	vfs.OpGetAttr: true, vfs.OpDeletePending: true, vfs.OpGetACL: true, vfs.OpXattrs: true, vfs.OpStreams: true,
 	vfs.OpAccess: true, vfs.OpRead: true, vfs.OpSeek: true, vfs.OpTestLock: true,
 	vfs.OpRoot: true, vfs.OpSecInfo: true, vfs.OpListShares: true, vfs.OpStatFS: true,
 	vfs.OpQuota: true, vfs.OpSnapshots: true, vfs.OpMoveTarget: true, vfs.OpRecord: true, vfs.OpClientByName: true, vfs.OpOwns: true, vfs.OpSpell: true,

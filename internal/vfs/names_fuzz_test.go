@@ -50,7 +50,7 @@ func fuzzShare(f *testing.F, names entity.NameRule) (*Filesystem, vfs.Call, vfs.
 		}
 	}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: st, Clients: st.Clients(), Opens: st.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	tab, err := openstate.New(openstate.Deps{Records: st, Clients: st.Clients(), Opens: st.Opens(), Entries: st.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {
 		f.Fatal(err)
 	}
