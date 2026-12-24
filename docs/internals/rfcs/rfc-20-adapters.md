@@ -2001,6 +2001,7 @@ package gss
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done
+	Size() int64       // the bytes it keeps while it waits for its next token, which Exchanges charges
 }
 
 // Context is what a finished exchange leaves: what it proved, the keys,
@@ -2035,6 +2036,14 @@ const (
 type Exchanges struct{ /* … */ }
 
 func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
+
+// StepEstablished is Step outside the count, for a session already set up that
+// re-authenticates or binds to this connection (RFC 22 §4.1). Drop removes one
+// exchange and Close every one, a leg running included. An exchange there is
+// no room for is ErrTooManyExchanges, which is no logon failure.
+func (x *Exchanges) StepEstablished(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
+func (x *Exchanges) Drop(key Key)
+func (x *Exchanges) Close()
 
 // Identity builds a request's Identity from a context. It is the one place
 // either protocol builds one from a security context (§4.4). An AUTH_SYS or
