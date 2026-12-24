@@ -2,7 +2,6 @@ package vfs
 
 import (
 	"bytes"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -60,8 +59,12 @@ func privateUse(r rune) rune {
 	if 0 < r && r < 0x20 {
 		return 0xF000 + r
 	}
-	if i := strings.IndexRune(reservedChars, r); i >= 0 {
-		return 0xF020 + rune(i)
+	p := rune(0xF020)
+	for _, c := range reservedChars {
+		if r == c {
+			return p
+		}
+		p++
 	}
 	return 0
 }
