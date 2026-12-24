@@ -114,6 +114,12 @@ type RetirerConfig struct {
 	// retirement another path runs learns it ended without one. Nil means no
 	// call; the same concurrency rule as Durable's holds.
 	Undurable func(Retirement)
+	// QueuedGate is consulted by every queued retirement attempt while it
+	// holds the segment's claim, after the reason check and before any
+	// storage moves: a nil answer proceeds, ErrHeld refuses the attempt as a
+	// segment held again (the queue drops it back to the worker), and any
+	// other error refuses it for a later retry. Nil skips the check.
+	QueuedGate func(id core.SegmentID) error
 	// Failed is called once per queued retirement attempt that took its
 	// claim and then answered an error without completing, before its claim
 	// is released, so a queued hand-over that marked its identity classes in
@@ -316,6 +322,11 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	// The reason must name the state the ledger answered.
 	if st != reasonState(reason) {
 		return Retirement{}, ErrWrongReason
+	}
+	if queued && r.cfg.QueuedGate != nil {
+		if gateErr := r.cfg.QueuedGate(id); gateErr != nil {
+			return Retirement{}, gateErr
+		}
 	}
 
 	// decision: the choice between the unlink and the recycle is made here,
@@ -873,6 +884,10 @@ func (r *Retirer) pass() {
 		switch {
 		case err == nil:
 			// Retire dropped the id itself.
+		case errors.Is(err, ErrHeld):
+			// Held again while queued: drop it back to the worker, whose
+			// scan offers it again once nothing holds it.
+			r.dropQueued(id)
 		case errors.Is(err, ErrNotInSet), errors.Is(err, ErrWrongState), errors.Is(err, ErrWrongReason):
 			// ErrNotInSet is the ledger's own double retire, which it
 			// already counted and logged at Warn; the other two are a bug

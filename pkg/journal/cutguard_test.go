@@ -1083,3 +1083,98 @@ func TestAcknowledgeNamesEveryPieceOfTheWaitedOnRecord(t *testing.T) {
 		}
 	}
 }
+
+// A cancelled acknowledgement reports the withheld placement's loss with the
+// held bit before it returns, so the generation rises at the cancelled call
+// and a close and reopen in the same process keeps it raised while the found
+// record publishes the same clear bit.
+func TestAcknowledgeCancelledWaitReportsTheHeldBitAcrossAReopen(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, _ := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	waiting := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+		cancel()
+	}, nil, nil)
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+	before := j.Stats()
+	acked := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(ctx, segmentTwo)
+		acked <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-acked:
+		t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the acknowledgement never waited on the repack's copy")
+	}
+	if err := <-acked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", err)
+	}
+	rcancel()
+	release()
+	if err := <-repacked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Repack = %v, want the cancelled context when it abandons", err)
+	}
+	after := j.Stats()
+	if got, want := after.LossGeneration, before.LossGeneration+1; got != want {
+		t.Errorf("LossGeneration = %d at the cancelled call, want %d", got, want)
+	}
+	evs := newAcknowledgedEvents(before, after, fileOf(1))
+	if len(evs) != 1 || evs[0].Offloaded || evs[0].Extent != (Extent{Off: 0, Len: 16}) {
+		t.Errorf("acknowledged loss events at the cancelled call = %+v, want one clear-bit event over [0,16)", evs)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	p.fault.Store(false)
+	j2, _ := p.open(t)
+	if got := j2.Stats().LossGeneration; got < before.LossGeneration+1 {
+		t.Errorf("LossGeneration after the reopen = %d, want at least %d", got, before.LossGeneration+1)
+	}
+	reopened := newAcknowledgedEvents(Stats{}, j2.Stats(), fileOf(1))
+	if len(reopened) == 0 {
+		t.Fatal("the reopened journal published no acknowledged loss for file 1")
+	}
+	for _, ev := range reopened {
+		if ev.Offloaded || ev.Extent != (Extent{Off: 0, Len: 16}) {
+			t.Errorf("the reopened journal's loss event = %+v, want [0,16) with Offloaded false", ev)
+		}
+	}
+}

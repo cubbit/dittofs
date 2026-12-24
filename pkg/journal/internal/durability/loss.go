@@ -316,6 +316,10 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	var ev core.LossEvent
 	if withhold {
 		if recErr == nil {
+			if firstErr != nil {
+				d.dir.release(k)
+				return core.LossEvent{}, false, firstErr
+			}
 			d.dir.markPlacement(k, d, l.Offloaded)
 			return core.LossEvent{}, true, nil
 		}
@@ -473,20 +477,24 @@ func (d *Durability) publishLoss(l Loss, k piece) core.LossEvent {
 // now, and marks the claim reported. A refused the corrected record returns
 // the error with the claim left to the retry.
 func (d *Durability) reportClaimed(ctx context.Context, l Loss, c claim) (core.LossEvent, error) {
-	if err := ctx.Err(); err != nil {
+	k := piece{l.Seq, l.Extent}
+	fail := func(err error) (core.LossEvent, error) {
+		d.dir.unsettlePlacement(k, d)
 		return core.LossEvent{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	format.LossReasonOf(l.Reason)
-	k := piece{l.Seq, l.Extent}
 	if c.offloaded != l.Offloaded {
 		if recErr := d.refuse(); recErr != nil {
-			return core.LossEvent{}, recErr
+			return fail(recErr)
 		}
 		var settle func(placed core.SegmentID)
 		if d.lossAdmit != nil {
 			var err error
 			if settle, err = d.lossAdmit(l.AtOpen); err != nil {
-				return core.LossEvent{}, err
+				return fail(err)
 			}
 		}
 		at, recErr := d.appendRecord(l)
@@ -503,7 +511,7 @@ func (d *Durability) reportClaimed(ctx context.Context, l Loss, c claim) (core.L
 			} else {
 				d.log.Error("a corrected loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
 			}
-			return core.LossEvent{}, recErr
+			return fail(recErr)
 		}
 	}
 	ev := d.publishLoss(l, k)

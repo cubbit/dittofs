@@ -557,7 +557,7 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 	// swept class's survivor or emptied it, so every mark naming this
 	// segment goes with them and the classes' candidates answer from their
 	// own holds again.
-	t.clearClassesInFlightLocked(seg)
+	wake := t.clearClassesInFlightLocked(seg)
 	// The released set left with the segment's bytes: a record the re-test
 	// spent is no longer recoverable once nothing holds the bytes its
 	// release covered.
@@ -684,6 +684,9 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		t.pendingGone[seg] = append(t.pendingGone[seg], files...)
 	}
 	t.rm.Unlock()
+	if wake {
+		t.notifyClassMarksReleased(seg)
+	}
 	for _, unpin := range reappendUnpin {
 		t.Unpin(unpin)
 	}

@@ -211,6 +211,10 @@ type claim struct {
 	// placement claim, so a settle whose bit differs appends a corrected
 	// record and reports it.
 	offloaded bool
+	// settling marks a placement claim one Lose call has taken to report
+	// and not yet marked reported: a concurrent settle finds the claim
+	// taken and reports nothing, and a failed report clears it for a retry.
+	settling bool
 }
 
 // heldLocked answers whether the claim on k still bars d from taking it:
@@ -252,6 +256,11 @@ func (s *dirState) heldLocked(k piece, d *Durability) bool {
 	if c.r != r && c.unplaced {
 		return false
 	}
+	// A settle in progress holds the piece for every taker while its
+	// instance lives; a stopped one lets the open take over.
+	if c.placement && c.settling && !c.r.claimsDead() {
+		return true
+	}
 	// An unreported placement loss was never answered by a reader, so only
 	// its own instance's second take (a repeated withhold) is held: another
 	// instance or the open that finds the record on disk reports it.
@@ -274,25 +283,30 @@ func (s *dirState) placementToReport(k piece, d *Durability, offloaded bool) (cl
 	if !ok || !c.placement {
 		return claim{}, false
 	}
-	if !c.reported {
+	if !c.reported || c.offloaded != offloaded {
+		if c.settling && !c.r.claimsDead() {
+			return claim{}, false
+		}
 		if c.r != d.reach && !c.r.claimsDead() {
 			return claim{}, false
 		}
 		c.r = d.reach
+		c.settling = true
 		s.pieces[k] = c
 		return c, true
 	}
-	if c.offloaded != offloaded {
-		if c.r != d.reach {
-			if !c.r.claimsDead() {
-				return claim{}, false
-			}
-			c.r = d.reach
-			s.pieces[k] = c
-		}
-		return c, true
-	}
 	return claim{}, false
+}
+
+// unsettlePlacement clears the settle mark of the placement claim d holds on
+// k after a report that failed before publishing, leaving it for the retry.
+func (s *dirState) unsettlePlacement(k piece, d *Durability) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach && c.settling {
+		c.settling = false
+		s.pieces[k] = c
+	}
 }
 
 // markPlacement marks the claim d holds on k as a placement record's, with
@@ -302,7 +316,7 @@ func (s *dirState) markPlacement(k piece, d *Durability, bit bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
-		c.placement, c.placed, c.reported, c.offloaded = true, true, false, bit
+		c.placement, c.placed, c.reported, c.offloaded, c.settling = true, true, false, bit, false
 		s.pieces[k] = c
 	}
 }
@@ -314,7 +328,7 @@ func (s *dirState) markReported(k piece, d *Durability, bit bool, ev uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
-		c.placed, c.reported, c.offloaded = true, true, bit
+		c.placed, c.reported, c.offloaded, c.settling = true, true, bit, false
 		if ev != 0 {
 			c.ev = ev
 		}

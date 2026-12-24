@@ -334,7 +334,17 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 			cut, err = a.dropHeld(ctx, id, cur, took)
 			release()
 		}
-		a.listTook(id, took, coalesce(cut))
+		rctx := ctx
+		if err != nil {
+			rctx = context.WithoutCancel(ctx)
+		}
+		if rerr := a.listTook(rctx, id, took, coalesce(cut)); rerr != nil {
+			if err == nil {
+				err = rerr
+			} else {
+				err = errors.Join(err, rerr)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -459,20 +469,35 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 	return listed, nil
 }
 
-// listTook lists the bytes of the placements' extents that cut did not
-// list, each by the held bit it carries now: a placement whose wait or cut
-// failed is listed with the bit the held entries carry at that point, and a
-// piece the cut took after moving is left to the cut's own list.
-func (a *ackRun) listTook(id core.FileID, took []index.Piece, cut []core.Extent) {
+// listTook reports and lists the bytes of the placements' extents that cut
+// did not cover, each by the held bit it carries now: a placement whose wait
+// or cut failed is reported and listed with the bit the held entries carry at
+// that point, and a piece the cut took after moving is left to the cut's own
+// report and list.
+func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piece, cut []core.Extent) error {
+	var firstErr error
+	owner, _ := a.c.index.Owner(id)
 	for _, q := range took {
 		for _, e := range subtract(cut, q.Extent) {
 			for _, part := range a.c.heldBits(id, e, q.Version, q.Offloaded) {
 				for _, rest := range subtract(cut, part.Extent) {
+					tag := q.Tag
+					if tag == 0 {
+						tag = owner
+					}
+					if _, err := a.c.dur.Lose(ctx, durability.Loss{
+						Share: tag, File: id, Extent: rest, Version: q.Version, Seq: q.Seq,
+						Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
+						AtOpen: a.atOpen, Marked: true,
+					}); err != nil && firstErr == nil {
+						firstErr = err
+					}
 					a.list(id, rest, part.Offloaded)
 				}
 			}
 		}
 	}
+	return firstErr
 }
 
 // heldBits returns the runs of extent e at version v, each with the offloaded
@@ -894,10 +919,12 @@ func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan re
 
 // waitClassMates waits until no identity class registered in seg is in
 // flight under another segment, parking on a busy segment's retirement
-// answer and looking again once it ends. A retirement that took its claim
-// and failed clears its class marks and wakes the wait; a class-mate re-held
-// on the other side of its class's sweep answers the next look's Held read.
-// A read-only journal runs no retirement, so the wait answers its refusal.
+// answer and looking again once it ends or the marks are released. A
+// retirement that took its claim and failed, or a hand-over giving back the
+// last marks naming the segment, clears them and wakes the wait; a
+// class-mate re-held on the other side of its class's sweep answers the next
+// look's Held read. A read-only journal runs no retirement, so the wait
+// answers its refusal.
 func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
 	for {
 		busy := c.liveness.ClassesInFlight(seg)

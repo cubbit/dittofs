@@ -286,3 +286,141 @@ func TestAcknowledgeCancelReleasesItsClassMarks(t *testing.T) {
 		t.Fatalf("ClassesInFlight(1) = %v after the cancelled acknowledgement, want none: its class marks must be released", busy)
 	}
 }
+
+// TestFailedClassMateRetirementDoesNotUnlinkOnStaleRetry pins the queued
+// retirement's gate on its retry: segment 1's unlink fails once, segment 2
+// then retires and re-holds segment 1 as the class's survivor, and segment
+// 1's queued retry must find it held and drop rather than unlink the last
+// copy of the delete record.
+func TestFailedClassMateRetirementDoesNotUnlinkOnStaleRetry(t *testing.T) {
+	p := classTestPlant(t)
+	failOnce := &removeOnceFault{FS: p.fs.FS, name: format.SegmentName(1), failed: make(chan struct{})}
+	p.fs.FS = failOnce
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	retryReached := make(chan struct{})
+	releaseRetry := make(chan struct{})
+	var releaseRetryOnce sync.Once
+	release := func() { releaseRetryOnce.Do(func() { close(releaseRetry) }) }
+	t.Cleanup(release)
+	var attempts atomic.Int32
+	j.core.Retirer().SetRetireHook(func(id core.SegmentID, _ segment.Reason) {
+		if id == 1 && attempts.Add(1) == 2 {
+			close(retryReached)
+			<-releaseRetry
+		}
+	})
+	releaseKeep(t, h)
+	j.core.PromptRetirement(1)
+	select {
+	case <-failOnce.failed:
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("segment 1's first unlink never failed")
+	}
+	select {
+	case <-retryReached:
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("segment 1's queued retirement never reached its retry")
+	}
+	acked := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(t.Context(), segmentTwo)
+		acked <- err
+	}()
+	select {
+	case err := <-acked:
+		if err != nil {
+			t.Fatalf("Acknowledge: %v", err)
+		}
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the acknowledgement never retired segment 2 past the released class marks")
+	}
+	release()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if _, err := j.core.Set().State(1); errors.Is(err, segment.ErrNotInSet) {
+			t.Fatal("segment 1 was unlinked by its queued retry while held again as the class's survivor")
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fault.Store(false)
+	p.fs.FS = p.fixture.seam.FS()
+	_, h = p.open(t)
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); bytes.Contains(got, []byte{0x11}) {
+		t.Fatalf("file 1's [0,16) after the crash read %x missing %v, want no byte of the deleted write", got, missing)
+	}
+}
+
+// removeOnceFault fails the first Remove of one segment name and lets later
+// removes reach the base filesystem.
+type removeOnceFault struct {
+	storage.FS
+	name   string
+	once   sync.Once
+	failed chan struct{}
+}
+
+func (f *removeOnceFault) Remove(name string) error {
+	if name != f.name {
+		return f.FS.Remove(name)
+	}
+	first := false
+	f.once.Do(func() { first = true })
+	if first {
+		close(f.failed)
+		return syscall.EIO
+	}
+	return f.FS.Remove(name)
+}
+
+// TestAcknowledgeWakesWhenClassMarksAreReleased pins the waitClassMates wake:
+// an acknowledgement parked on a class-mate's marks looks again when the last
+// hand-over holding them releases, rather than sleeping on the segment.
+func TestAcknowledgeWakesWhenClassMarksAreReleased(t *testing.T) {
+	p := classTestPlant(t)
+	j, _ := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	busy, release := j.core.Liveness().MarkClassesInFlight(1)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(1) = %v, want nil", busy)
+	}
+	var releaseOnce sync.Once
+	releaseMarks := func() { releaseOnce.Do(release) }
+	t.Cleanup(releaseMarks)
+	parked := make(chan core.SegmentID, 1)
+	j.core.SetAckParked(func(id core.SegmentID) {
+		if id != 1 {
+			return
+		}
+		select {
+		case parked <- id:
+		default:
+		}
+		releaseMarks()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // backstop bound only
+	defer cancel()
+	if _, err := j.Acknowledge(ctx, segmentTwo); err != nil {
+		t.Fatalf("Acknowledge past a released class mark: %v", err)
+	}
+	select {
+	case id := <-parked:
+		if id != 1 {
+			t.Fatalf("Acknowledge parked on segment %d, want 1", id)
+		}
+	default:
+		t.Fatal("Acknowledge never parked on the class mark's segment")
+	}
+	p.segmentTwoGone(t)
+}

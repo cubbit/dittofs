@@ -1325,3 +1325,39 @@ func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
 		t.Fatal("the segment was never retired after its record read: the guard did not answer the name")
 	}
 }
+
+// TestClassMarksReleasedWakesOnLastRelease pins the class gate's release
+// wake: releasing one of two hand-over tokens wakes nobody, and the last
+// release reports the segment ready for a waiter to look again.
+func TestClassMarksReleasedWakesOnLastRelease(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	woke := make(chan core.SegmentID, 2)
+	tr.SetClassMarksReleased(func(id core.SegmentID) { woke <- id })
+	busy, first := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	if busy, second := tr.MarkClassesInFlight(seg); busy != nil {
+		t.Fatalf("second MarkClassesInFlight(seg) = %v, want nil", busy)
+	} else {
+		first()
+		select {
+		case id := <-woke:
+			t.Fatalf("the first release woke on segment %d, want no wake while a token remains", id)
+		default:
+		}
+		second()
+	}
+	select {
+	case id := <-woke:
+		if id != seg {
+			t.Fatalf("the last release woke on segment %d, want %d", id, seg)
+		}
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the last release woke nobody")
+	}
+}

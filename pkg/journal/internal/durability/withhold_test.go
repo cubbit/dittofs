@@ -3,7 +3,9 @@ package durability_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -194,5 +196,89 @@ func TestWithholdDeferredSettleReplacesTheDeferralsBit(t *testing.T) {
 	}
 	if lh, _ := e.lossRecords(); len(lh) != 1 {
 		t.Errorf("%d loss records after the deferred settles, want the withheld one alone", len(lh))
+	}
+}
+
+// TestWithholdConcurrentSettleReportsOnce pins two settlements racing on one
+// withheld placement: the first call marks the claim settling before it
+// appends its correction, and the second reports nothing and raises nothing,
+// so the loss event and the generation raise land once.
+func TestWithholdConcurrentSettleReportsOnce(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	l.Offloaded = true
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	settled := l
+	settled.Offloaded = false
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	e.d.SetBeforeSync(func() {
+		once.Do(func() {
+			close(reached)
+			<-release
+		})
+	})
+	type result struct {
+		ev  core.LossEvent
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		ev, err := e.d.Lose(context.Background(), settled)
+		first <- result{ev, err}
+	}()
+	select {
+	case <-reached:
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the first settle never reached its corrected record's sync")
+	}
+	ev, err := e.d.Lose(context.Background(), settled)
+	if err != nil || ev != (core.LossEvent{}) {
+		t.Errorf("the concurrent settle = %+v, %v, want the zero event and nil", ev, err)
+	}
+	close(release)
+	r := <-first
+	if r.err != nil {
+		t.Fatalf("the first settle: %v", r.err)
+	}
+	if r.ev.SeqNum == 0 || r.ev.Offloaded {
+		t.Errorf("the first settle's event = %+v, want an acknowledged clear-bit event", r.ev)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the concurrent settles: losses = %+v, generation = %d, want one event and one raise", st.Losses, st.LossGeneration)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 2 {
+		t.Errorf("%d loss records after the concurrent settles, want the withheld record and one correction", len(lh))
+	}
+}
+
+// TestWithholdMarkLossErrorRefusesThePlacement pins a withholding whose
+// marker could not be cut: the record does not stand placed, the error
+// reaches the caller, and the retry places the record again once the marker
+// lands.
+func TestWithholdMarkLossErrorRefusesThePlacement(t *testing.T) {
+	e := newEnv(t)
+	e.markErr = errors.New("mark boom")
+	l := loss(11)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	if placed, err := e.d.Withhold(context.Background(), l); err == nil || placed {
+		t.Fatalf("Withhold with a failing marker = %v, %v, want the marker error and no placement", placed, err)
+	}
+	e.markErr = nil
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold retry = %v, %v, want the record placed", placed, err)
+	}
+	ev, err := e.d.Lose(context.Background(), l)
+	if err != nil || ev.SeqNum == 0 {
+		t.Fatalf("Lose settling the retried placement = %+v, %v, want a published event", ev, err)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the settled retry: losses = %+v, generation = %d, want one event and one raise", st.Losses, st.LossGeneration)
 	}
 }

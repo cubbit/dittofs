@@ -1095,8 +1095,9 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Undurable: func(ret segment.Retirement) {
 			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
-		Failed: func(id core.SegmentID) { tr.ReleaseQueuedClassesInFlight(id) },
-		Log:    deps.Log,
+		QueuedGate: tr.GateQueuedHandover,
+		Failed:     func(id core.SegmentID) { tr.ReleaseQueuedClassesInFlight(id) },
+		Log:        deps.Log,
 	})
 
 	// The liveness tracker and the retirement worker close the loop the
@@ -1129,6 +1130,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	tr.SetMember(func(id core.SegmentID) bool {
 		_, err := state.Set.State(id)
 		return err == nil
+	})
+	// Marks cleared without a retirement or a claim release wake an
+	// acknowledgement parked on the class-mate's flight to look again.
+	tr.SetClassMarksReleased(func(id core.SegmentID) {
+		c.ackWaits.done(id, retiredReleased)
 	})
 	state.Set.OnSeal(tr.SealObserved)
 	// A claim released without a retirement wakes the acknowledgement parked
