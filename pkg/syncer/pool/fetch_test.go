@@ -544,6 +544,35 @@ func TestFetchSlowLoopBodyLeavesTheStoresRateAlone(t *testing.T) {
 	})
 }
 
+// A caller that holds a chunk and then leaves the loop leaves the store's rate
+// alone: the time it held the chunk is its own, not the store's (RFC 3 §2.4).
+func TestFetchHeldThenLeftLeavesTheStoresRateAlone(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		fetch := func(hold time.Duration) int64 {
+			e := newFetchEnv(t, 1)
+			name, _, _ := e.putBlock(t, 1)
+			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
+			for _, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+				if err != nil {
+					t.Fatalf("Fetch yielded %v, want no error", err)
+				}
+				<-e.clock.After(hold)
+				break
+			}
+			return pool.Rate(e.s, pool.FetchHalf, e.id)
+		}
+		quick := fetch(0)
+		held := fetch(10 * time.Minute)
+		if quick == pool.DefaultRate {
+			t.Fatalf("store rate after a fetch left at once = the default %d, want it folded", quick)
+		}
+		if held != quick {
+			t.Errorf("store rate after a fetch held 10 min then left = %d, want %d, one left at once", held, quick)
+		}
+	})
+}
+
 // A flow whose fetch held the worker far past its charge, its loop body slow,
 // is corrected by that whole hold, not by its time in the store: with a fetch
 // of its own queued first and two of another flow's after, the other flow's

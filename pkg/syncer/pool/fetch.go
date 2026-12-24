@@ -100,13 +100,14 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 		if !h.pauseWindow(tr) {
 			return ctx.Err()
 		}
-		if !fl.hand(ch) {
+		moved := fl.hand(ch)
+		pulled = h.clock.Elapsed() // a caller's hold is its own, not the store's
+		if !moved {
 			// Every caller left at ch, still lent its bytes: pull no more.
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		h.resumeWindow(tr)
-		pulled = h.clock.Elapsed()
 	}
 	fl.finished()
 	return nil

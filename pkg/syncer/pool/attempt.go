@@ -289,7 +289,9 @@ func (l *loop) end(err error) {
 		// panicked: a caller leaving fails nothing. It hands health an
 		// outcome that neither counts nor says ok, and it neither raises the
 		// throttle limit nor refunds the budget: it proves nothing about the
-		// store. A caller that left after moving past the last chunk saw the
+		// store. So ok includes a fetch that got nothing, such as one whose
+		// caller's deadline ended on a hung store. A caller that left after
+		// moving past the last chunk saw the
 		// stream end whole, so its try ends nil, not here. Revisit if a
 		// dashboard reads ok as bytes delivered.
 		sh.outcomes[outcomeOK].Add(1)

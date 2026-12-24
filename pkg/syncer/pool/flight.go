@@ -18,7 +18,8 @@ import (
 // caller's deadline ends it, and is cancelled once no caller is left, which
 // stops the store's read, or takes the fetch out of its queue.
 //
-// ponytail: a lone caller pays one channel hand-off per chunk. Let the caller
+// ponytail: a lone caller pays two channel hand-offs per chunk, the chunk
+// and its move past it. Let the caller
 // drive the codec until a first join if a benchmark shows the hand-off.
 //
 // decision: the get runs on the flight's goroutine, which recovers no panic,
@@ -40,8 +41,9 @@ type flight struct {
 	delivered bool // the store's stream ended whole: nothing more is to come
 	handed    int  // the chunks handed so far, to whichever callers were attached
 
-	// failed is the last error a get of the store yielded, and failedHash
-	// the hash the store's Get yielded with it.
+	// failed is the error the current try's get yielded when it is final,
+	// one the loop does not retry or one after a chunk was handed, and
+	// failedHash the hash the store's Get yielded with it.
 	failed     error
 	failedHash [32]byte
 

@@ -348,11 +348,13 @@ func (r *reader) startsBlock(ctx context.Context, name entity.BlockName, p part)
 //
 // ponytail: any error ends the fetch, since the syncer ends the stream
 // there, so a fetch by range fails every part of the block not yet filled,
-// healthy chunks after a bad one included; a whole-block fetch fetches the
-// wanted chunks not yet yielded again by range only when that error is
+// healthy chunks after a bad one in the block included, even those before it
+// in the file, since want is in block order: a repeated chunk, file A B A
+// read from the second chunk, fetches A first. A whole-block fetch fetches
+// the wanted chunks not yet yielded again by range only when that error is
 // corruption or destroyed material, and an unwanted chunk's unavailable
-// material fails the read unavailable. Fetch the chunks after a bad one
-// again, alone, if corrupt chunk records show in the field, and fetch by range
+// material fails the read unavailable. Fetch the other chunks again, without
+// the bad one, before a flow is opened in production, and fetch by range
 // after any error an unwanted chunk ended the stream with, if blocks of
 // several materials or corrupt neighbours show in the field.
 //
