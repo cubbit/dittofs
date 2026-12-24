@@ -403,9 +403,6 @@ func asResult(inv core.Invocation) core.Invocation {
 	enc := inv.Encode
 	inv.Encode = func(out *resources.Buf, v core.Version) error {
 		at := len(out.B)
-		if at < 4 {
-			return errMember
-		}
 		if err := enc(out, v); err != nil {
 			return err
 		}

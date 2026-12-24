@@ -389,8 +389,10 @@ func NewOpTable(errs *ErrorTable, holds bool, ops ...*Op) *OpTable {
 	}
 	// A compound is refused whole, with no operation, past its cap or past a
 	// quarter of the reply pool's ceiling, so a table with a compound row
-	// maps both refusals for every operation and version; one without needs
-	// neither, since nothing else raises them.
+	// maps both refusals for every operation and version. One without never
+	// raises ErrTooLong, and raises ErrReplyTooBig only from an operation
+	// whose own reply can pass the ceiling: the protocol's totality test
+	// checks that row, since only it knows which operations those are.
 	if slices.ContainsFunc(ops, func(op *Op) bool { return op.Members != nil }) {
 		for _, err := range []error{ErrTooLong, ErrReplyTooBig} {
 			if !errs.mapsEverywhere(err) {

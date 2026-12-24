@@ -88,6 +88,9 @@ func (security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (cor
 		xorKey(args, s)
 	}
 	binary.BigEndian.PutUint32(hd[offSession:], s)
+	if t, ok := h.(*tagged); ok {
+		return t, nil // sent under session 0, its tag read with its header
+	}
 
 	return withTag(hd, arguments(rec.B, off, hd)), nil
 }

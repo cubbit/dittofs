@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -448,19 +449,30 @@ func TestAStatusHeldToItsBoundDropsNoMarkItDidNotMake(t *testing.T) {
 	})
 }
 
-// failingEncode is the real header codec with its Encode failing once armed:
-// a fault wrapper around the implementation, which everything else answers.
+// failingEncode is the real header codec with one encode of a reply failing
+// once armed: a fault wrapper around the implementation, which everything else
+// answers.
 type failingEncode struct {
 	core.HeaderCodec
-	fail bool
+	nth int // the encode that fails, counted from when it is set; 0 for none
 }
 
 func (f *failingEncode) Encode(h core.Header, s core.Status, out *resources.Buf) error {
-	if f.fail {
-		return errNoEncode
+	if err := f.next(); err != nil {
+		return err
 	}
 
 	return f.HeaderCodec.Encode(h, s, out)
+}
+
+// next counts one encode, the header's or one of another encoder the test
+// hands it, and is its fault.
+func (f *failingEncode) next() error {
+	if f.nth--; f.nth == 0 {
+		return errNoEncode
+	}
+
+	return nil
 }
 
 // A reply whose encoding fails ends its request with the mark dropped: no
@@ -479,7 +491,7 @@ func TestAReplyThatDoesNotEncodeDropsTheMark(t *testing.T) {
 			st.Header = enc
 		}}, 1<<20)
 
-		enc.fail = true
+		enc.nth = 1
 
 		mark := testproto.Msg{
 			Op: testproto.OpEcho, Version: 1, ID: 1, Payload: []byte("x"),
@@ -519,7 +531,7 @@ func TestAReplyThatDoesNotEncodeDropsNoMarkItDidNotMake(t *testing.T) {
 
 		refuted.arm(core.ErrMoved)
 
-		enc.fail = true
+		enc.nth = 1
 
 		mark := testproto.Msg{
 			Op: testproto.OpEcho, Version: 1, ID: 1, Payload: []byte("x"),
@@ -533,47 +545,107 @@ func TestAReplyThatDoesNotEncodeDropsNoMarkItDidNotMake(t *testing.T) {
 	})
 }
 
-// A compound whose reply header does not encode ends before any member
-// runs, its own mark dropped: a compound held as a call still running would
-// answer every retransmission of it with the connection's close (RFC 20
-// section 4.7).
-func TestACompoundWhoseReplyDoesNotEncodeDropsTheMark(t *testing.T) {
+// A compound's reply may fail to encode at its header, at its head, at a
+// result, or at the head rewritten with the final status. Each ends the
+// compound the same way: nothing is sent, its place and its own mark are let
+// go, and the connection closes with the fault. A compound held as a call
+// still running would answer every retransmission of it with the
+// connection's close (RFC 20 section 4.7).
+func TestACompoundWhoseReplyDoesNotEncodeLetsGoOfAllItHolds(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
 
-	l := &ledgerReplay{}
-	enc := &failingEncode{}
-	s := newServedOn(t, 1<<20, adapter.Deps{}, func(p core.Protocol) core.Protocol {
-		return edited{p, func(st *core.Stages) {
-			l.ReplayCache = st.Replay
-			st.Replay = l
-			enc.HeaderCodec = st.Header
-			st.Header = enc
-		}}
-	})
+	echo := testproto.Msg{Op: testproto.OpEcho}
+	for _, c := range []struct {
+		name    string
+		members []testproto.Msg
+		closes  bool // an Echo closes the connection, then answers
+		nth     int  // the encode that fails: the header, the head, each result, the head again
+	}{
+		{"its header", []testproto.Msg{echo}, false, 1},
+		{"its head", []testproto.Msg{echo}, false, 2},
+		{"a member's result", []testproto.Msg{echo}, false, 3},
+		{"the head rewritten", []testproto.Msg{echo}, false, 4},
+		{"the result of a member that did not decode", []testproto.Msg{{Op: testproto.OpEcho, Payload: badPayload}}, false, 3},
+		{"the result of a member the close kept from running", []testproto.Msg{echo, echo}, true, 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					s    *served
+					flow core.FlowControl
+				)
 
-	_, d0 := l.counts()
+				l, enc := &ledgerReplay{}, &failingEncode{}
+				s = newServedOn(t, 1<<20, adapter.Deps{}, func(p core.Protocol) core.Protocol {
+					return edited{retable(p, func(op *core.Op, member bool) {
+						dec := op.Decode
 
-	enc.fail = true
+						switch {
+						case op.Members != nil:
+							op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+								inv, n, err := dec(b, v)
+								head := inv.EncodeHead
+								inv.EncodeHead = func(out *resources.Buf, status core.Status, count int, v core.Version) error {
+									if err := enc.next(); err != nil {
+										return err
+									}
 
-	put := testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}
-	s.compound(1, put)
+									return head(out, status, count, v)
+								}
 
-	// A dropped connection raises no event the served seam can wait for, so
-	// the ledger's count is the condition polled, one backstop the wait.
-	_, drops := l.counts()
+								return inv, n, err
+							}
+							result := op.Members.EncodeResult
+							op.Members.EncodeResult = func(out *resources.Buf, code uint32, status core.Status, v core.Version) error {
+								if err := enc.next(); err != nil {
+									return err
+								}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for drops-d0 == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+								return result(out, code, status, v)
+							}
+						case member && op.Code == testproto.OpEcho:
+							dec = malformed(dec)
+							op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+								inv, n, err := dec(b, v)
+								if c.closes {
+									inv.Call = func(context.Context, *core.Request) error {
+										s.p.Close()
 
-		_, drops = l.counts()
-	}
+										return nil
+									}
+								}
 
-	if drops-d0 != 1 {
-		t.Errorf(
-			"the compound that did not encode dropped %d marks, want the one its own lookup made",
-			drops-d0,
-		)
+								return inv, n, err
+							}
+						}
+					}), func(st *core.Stages) {
+						l.ReplayCache, st.Replay = st.Replay, l
+						enc.HeaderCodec, st.Header = st.Header, enc
+						flow = st.Flow
+					}}
+				})
+
+				_, before := l.counts()
+				enc.nth = c.nth
+				s.compound(1, c.members...)
+
+				if err := s.closeErr(t); !strings.Contains(err.Error(), errNoEncode.Error()) {
+					t.Errorf("the connection closed with %v, want the encode's fault", err)
+				}
+
+				if _, drops := l.counts(); drops-before != 1 {
+					t.Errorf("the compound dropped %d marks, want the one its own lookup made", drops-before)
+				}
+
+				if n, _ := flow.InFlight(); n != 0 {
+					t.Errorf("%d requests still hold their place, want none", n)
+				}
+
+				if !s.sentNothing() {
+					t.Error("a compound that did not encode was answered")
+				}
+			})
+		})
 	}
 }
 
