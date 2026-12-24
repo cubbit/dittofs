@@ -102,7 +102,8 @@ server (or Windows) for SMB security descriptors. Capture with `tcpdump -i any
 | SMB areas (`smb/<area>`) | Samba's client ↔ Samba member of an AD domain, in containers, on a throwaway host | `sudo SMB_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/smb-record.sh <outdir> [area...]` | `smb2` |
 
 The SMB captures are signed and never encrypted: the client requires signing, and an encrypted
-message could not be cut. `smb-record.sh` fails an area that breaks either rule.
+message could not be cut. `smb-record.sh` fails an area that breaks either rule, or that holds no
+SMB2 frame.
 
 See each feature's `CAPTURE.md` for the exact commands used.
 

@@ -92,9 +92,11 @@ func checkSambaCaptures(dir string, areas map[string]string) []string {
 				continue
 			}
 			// A chain's members may be answered in messages of their own, so
-			// a reply answers one of its request's members.
+			// a reply answers one of its request's members. It names that
+			// member's session, or the new one where the member names none.
 			if !reply || !slices.ContainsFunc(asked, func(q *Header) bool {
-				return q.MessageID() == heads[0].MessageID() && q.Command() == heads[0].Command()
+				return q.MessageID() == heads[0].MessageID() && q.Command() == heads[0].Command() &&
+					(q.SessionID() == heads[0].SessionID() || q.SessionID() == 0)
 			}) {
 				fail("%s: not a reply to the request beside it", name)
 			}
@@ -159,6 +161,8 @@ func TestSambaCaptureCheckReports(t *testing.T) {
 		binary.LittleEndian.PutUint64(h[offMessageID:], id)
 		return hex.EncodeToString(h)
 	}
+	// of is the message m under session.
+	of := func(session, m string) string { return m[:2*offSessionID] + session + m[2*offSessionID+len(session):] }
 	// chained is two messages as one chain, and cut the same without its
 	// second member.
 	first := msg(5, 4, signed)
@@ -186,6 +190,10 @@ func TestSambaCaptureCheckReports(t *testing.T) {
 		{"no request", map[string]string{"samba-io-read-request": "", "samba-io-read-reply": ""}, "area io: a request false, a reply false"},
 		{"a reply to another message", map[string]string{"samba-io-read-reply": msg(8, 5, signed|FlagServerToRedir)}, "samba-io-read-reply: not a reply"},
 		{"a reply to another command", map[string]string{"samba-io-read-reply": msg(9, 4, signed|FlagServerToRedir)}, "samba-io-read-reply: not a reply"},
+		{"a reply that names its new session", map[string]string{"samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir))}, ""},
+		{"a reply to another session's request", map[string]string{
+			"samba-io-read-request": of("01", msg(8, 4, signed)), "samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir)),
+		}, "samba-io-read-reply: not a reply"},
 		{"a request cut as a reply", map[string]string{"samba-io-read-reply": msg(8, 4, signed)}, "samba-io-read-reply: not a reply"},
 		{"a reply cut as a request", map[string]string{"samba-io-read-request": msg(8, 4, signed|FlagServerToRedir)}, "samba-io-read-request: a server's"},
 		{"an answer cut as a notification", map[string]string{"samba-io-break-notification": msg(18, 7, FlagServerToRedir)}, "samba-io-break-notification: not a message"},

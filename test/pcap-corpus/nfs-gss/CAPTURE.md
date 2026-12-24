@@ -58,7 +58,8 @@ session key and the authenticator's subkey, and check the client's and
 knfsd's MIC and Wrap tokens. With it, `tshark -o kerberos.decrypt:TRUE -o
 kerberos.file:nfs.keytab` decrypts every ticket and authenticator here. The
 machine principal's keytab is not committed: no message here is encrypted
-under its key. No other key of any realm is in the corpus.
+under its key. The corpus's one other key, `../smb/session/cifs.keytab`, is of
+another realm.
 
 ## Host
 
