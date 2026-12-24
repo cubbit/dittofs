@@ -64,7 +64,7 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 
 		fe, err := e.admitAfterStaging(ctx, f)
 		if err != nil {
-			return admitted{}, err
+			return admitted{}, e.waitErr(b, f, err)
 		}
 
 		if err := fe.refuseWrite(x); err != nil {
@@ -89,7 +89,7 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 				return admitted{}, err
 			}
 
-			return admitted{}, e.journalErr(err)
+			return admitted{}, e.journalWaitErr(b, f, err)
 		}
 
 		return admitted{ver: ver, fe: fe}, nil
