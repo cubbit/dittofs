@@ -1656,13 +1656,11 @@ settled keeps its number, with what settled it.
     listing's rights and access-based filter. A property test holds that it and the scan return the
     same entry, over names known to trouble SMB clients; a pattern holding `<`, `>` or `"` scans as
     any wildcard does. The service's call and its use are Epic 8's (T8.6).
-27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). On a `posix` share a
-    mid-name U+F028 or U+F029 is stored as the space or dot, and only a trailing one maps back, so
-    `a` U+F028 `b` lists as `a b`, a name another client's file may hold. Settled by A7 (Simone,
-    13 Nov, with the user's choices): on a `windows` share the name exists once, in its private-use
-    spelling (RFC 7 §3.8); on a `posix` share the ambiguity is accepted, §12.3's mapping staying as
-    it is, with no promise across protocols. T2.4 builds the service's half, T8.1 tests what SMB
-    shows. Epics 2 and 8.
+27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). Settled by RFC 22 §12.3: on
+    a `posix` share U+F028 and U+F029 map back only in the run of spaces and periods that ends the
+    name, and are ordinary characters anywhere else, so `a` U+F028 `b` never opens the file `a b`. On
+    a `windows` share the name exists once, in its private-use spelling (RFC 7 §3.8). T2.4 builds the
+    service's half, T8.1 tests what SMB shows. Epics 2 and 8.
 28. **The stream split and the unmapping** (RFC 22 §12.1, §12.3). Settled by RFC 22 §12.1: a path is
     split at the wire's `:` before any private-use character is mapped back, on either kind of share,
     and `name:`, `name:stream:` and a stream on an inner component are refused. Epics 7 and 8.

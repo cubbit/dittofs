@@ -136,7 +136,7 @@ Sources are RFC 22 sections unless they name another document.
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R1 | A valid UTF-8 name with no reserved character is converted both ways unchanged. | invariant | §12.3 | T8.1 |
-| R2 | On a `posix` share a reserved character (a control character, one of `" * : < > ? \ \|`, a trailing space or period) is shown as its private-use code point, and an SMB name holding those points is converted back. U+F02A to U+F07F are ordinary characters there. | MUST | §12.3, App. B | T8.1 |
+| R2 | On a `posix` share a reserved character (a control character, one of `" * : < > ? \ \|`, a trailing space or period) is shown as its private-use code point, and an SMB name holding those points is converted back, U+F028 and U+F029 only in the run of spaces and periods that ends it. U+F02A to U+F07F are ordinary characters there. | MUST | §12.3, App. B | T8.1 |
 | R3 | On a `windows` share neither direction maps: a stored name, private-use points included, is shown and stored as it is, and a reserved character a call over NFS gave is seen in its private-use spelling. | invariant | §12.3, RFC 7 §3.8 | T8.1 |
 | R4 | A name that is not valid UTF-8, or that the mapping cannot round-trip, is not listed and cannot be opened; a directory holding only such names answers `STATUS_DIRECTORY_NOT_EMPTY` to delete. | MUST | §12.3 | T8.1, T8.3a, T8.4b, T8.6b |
 | R5 | A UTF-16 name with an unpaired surrogate is `STATUS_OBJECT_NAME_INVALID`. | MUST | §12.3 | T8.1 |

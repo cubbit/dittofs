@@ -8,7 +8,7 @@ import (
 )
 
 // NameToSMB is the name SMB shows for stored, an entry's or a stream's, on a
-// share of rule, and false for a name it hides: one that is not valid UTF-8,
+// share of rule, and "" and false for a name it hides: one that is not valid UTF-8,
 // one no share stores, and one NameFromSMB would not take back to the same
 // bytes, as on a posix share a name already holding a code point that spells
 // a reserved character (RFC 22 section 12.3).
@@ -24,7 +24,10 @@ func NameToSMB(stored []byte, rule vfs.NameRule) (string, bool) {
 		return "", false
 	}
 	if rule == vfs.NamesWindows {
-		return string(stored), !holdsReserved(stored)
+		if holdsReserved(stored) {
+			return "", false
+		}
+		return string(stored), true
 	}
 	if !bytes.Equal(vfs.UnspellReserved(stored), stored) {
 		return "", false

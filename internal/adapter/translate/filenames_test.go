@@ -58,6 +58,7 @@ func TestSMBNamesShownAndHidden(t *testing.T) {
 		{"CON", "CON", "CON"},
 		{"\uf000\uf02a\uf07f", "\uf000\uf02a\uf07f", "\uf000\uf02a\uf07f"},
 		{"\uf001", "", "\uf001"},
+		{"a\uf028b", "a\uf028b", "a\uf028b"},
 		{"a\uf029b", "a\uf029b", "a\uf029b"},
 		{"a\uf029", "", "a\uf029"},
 		{"a\uf028.", "", "a\uf028."},
@@ -72,7 +73,7 @@ func TestSMBNamesShownAndHidden(t *testing.T) {
 		{"..", "", ""},
 	} {
 		for i, want := range []string{c.posix, c.windows} {
-			if got, ok := NameToSMB([]byte(c.stored), rules[i]); got != want && ok || ok != (want != "") {
+			if got, ok := NameToSMB([]byte(c.stored), rules[i]); got != want || ok != (want != "") {
 				t.Errorf("%v: %q is shown as %q, %v; want %q", rules[i], c.stored, got, ok, want)
 			}
 		}
@@ -93,6 +94,7 @@ func TestSMBNamesAcceptedAndRefused(t *testing.T) {
 		{name: "a.", posix: "a.", windows: "a."},
 		{name: "a ", posix: "a ", windows: "a "},
 		{name: "a\uf022s", posix: "a:s", windows: "a\uf022s"},
+		{name: "a\uf029b", posix: "a\uf029b", windows: "a\uf029b"},
 		{name: "a\uf028b", posix: "a\uf028b", windows: "a\uf028b"},
 		{name: "a\uf028b\uf028\uf029", posix: "a\uf028b .", windows: "a\uf028b\uf028\uf029"},
 		{name: "a\uf028.", posix: "a .", windows: "a\uf028."},
