@@ -386,6 +386,7 @@ func TestDiffComparesAllButTheFieldsNamed(t *testing.T) {
 		{"a longer security blob", setup(0, "longer"), setup(0, "blob"), blob, ""},
 		{"a longer security blob beside another flag", setup(1, "longer"), setup(0, "blob"), blob, "byte 66 "},
 		{"a byte more", append(bytes.Clone(want), 0), want, nil, "153 bytes compared, want 152"},
+		{"a byte fewer", want[:len(want)-1], want, nil, "151 bytes compared, want 152"},
 		{"a field past the reply's end", want[:140], want, []smbharness.Field{fileID}, "the reply: FileId, 16 bytes at 128, is not in its 140 bytes"},
 	} {
 		if got := smbharness.Diff(c.got, c.want, c.except...); (got == "") != (c.diff == "") || !strings.Contains(got, c.diff) {

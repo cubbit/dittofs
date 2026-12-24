@@ -68,7 +68,7 @@ type Expect struct {
 	// so is SignIn.
 	Completes bool
 	// FreesRevoked is a request in a protocol with no operation that frees a
-	// reference (NFSv4.0, SMB): its FreeState of a reference its call was
+	// reference (NFSv4.0): its FreeState of a reference its call was
 	// answered revoked for is outside the rule.
 	FreesRevoked bool
 	// NamesPrincipal is a request that carries a SID, a principal's name, a
@@ -189,7 +189,8 @@ var parkRefused = func() error {
 // against the one-call rule: the calls left once each exemption e and the
 // record allow is taken out are at most one, and that one is e.Call, which
 // some call of the request made. Each open it is due to close outside the
-// rule, it closed.
+// rule, it asked to close. A Close that failed counts, since a request may
+// answer the failure, so a test that needs the open gone reads the service.
 func verdict(calls []vfstest.Mutation, refused bool, e Expect) error {
 	var counted []string
 	made := false

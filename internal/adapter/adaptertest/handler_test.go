@@ -155,7 +155,7 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 	open := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: 1}
-	var opens [4]vfs.OpenRef
+	var opens [5]vfs.OpenRef
 	for i := range opens {
 		res, err := rn.Mem.Open(t.Context(), opener, open)
 		if err != nil {
@@ -383,8 +383,17 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 			Expect{TreeOpens: opens[:1]}, ""},
 		{"a Close of an open of the tree disconnected, repeated once it succeeded", closing(opens[1], nil, nil),
 			Expect{TreeOpens: opens[1:2]}, "a Close call, where the request is due none"},
+		{"a Close of an open of the tree disconnected, repeated once a repeat succeeded", closing(opens[4], vfs.ErrIO, nil, nil),
+			Expect{TreeOpens: opens[4:]}, "a Close call, where the request is due none"},
 		{"a Close of one open of the tree disconnected and none of another", closing(opens[2], nil),
 			Expect{TreeOpens: opens[2:4]}, "no Close call of open"},
+		{"an Open that fails on a tree now gone", func(*testing.T) func(context.Context, *core.Request) error {
+			return func(ctx context.Context, _ *core.Request) error {
+				rn.Faults.Fail(vfs.OpOpen, vfs.ErrIO)
+				_, err := rn.Rec.Open(ctx, opener, open)
+				return err
+			}
+		}, Expect{Call: vfs.OpOpen, TreeGone: true}, ""},
 		{"no Close of the open made on a tree now gone", func(t *testing.T) func(context.Context, *core.Request) error {
 			return func(ctx context.Context, _ *core.Request) error {
 				_, err := rn.Rec.Open(ctx, opener, open)

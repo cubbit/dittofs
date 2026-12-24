@@ -5,8 +5,8 @@
 whose access checks open files under many of them. Only the frames with a payload on the member's
 port 445 are kept. `reference.skel` is its skeleton.
 
-Every request is signed and none is encrypted, but for `NEGOTIATE`, `SESSION_SETUP` and `ECHO`,
-which Samba's client never signs.
+Every request is signed and none is encrypted, but for `NEGOTIATE`, `ECHO` and the
+`SESSION_SETUP` of a session with no key yet, which Samba's client does not sign.
 
 **Gaps:**
 

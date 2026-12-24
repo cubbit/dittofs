@@ -25,8 +25,9 @@
 #
 # Every client requires signing and none asks for encryption: an encrypted
 # message cannot be cut. An area with an encrypted message fails, and so does
-# one with an unsigned request, but for NEGOTIATE, SESSION_SETUP and ECHO, which
-# Samba's client never signs, and the session area's anonymous session, which
+# one with no SMB2 frame, or with an unsigned request, but for NEGOTIATE, ECHO
+# and the SESSION_SETUP of a session with no key yet, which Samba's client does
+# not sign, and the two requests of the session area's anonymous session, which
 # has no key.
 #
 # For the durable area alone the share also gets `kernel share modes = no` and
@@ -184,26 +185,36 @@ rpc() { docker exec "$client" rpcclient "ncacn_np:$server" -U "$user" --client-p
 # traffic with the member's SMB port.
 start_dump() {
   mkdir -p "$out/$1"
+  rm -f "$out/$1/reference.pcap" "$out/$1/refused.pcap" # an earlier run's, whose keytab this one replaces
   capture_start "$bridge" "host $client_ip and host $ref_ip and tcp port 445" "$scratch/$1.pcap"
 }
 
 # frames <capture> <filter>: how many of its frames the filter matches.
 frames() { tshark -r "$1" -Y "$2" 2>/dev/null | wc -l; }
 
-# stop_dump <area>: keep the frames with a payload, and refuse an encrypted
-# message, which opens with 0xFD 'SMB' after its direct-TCP header, and an
-# unsigned request. tshark works in $scratch: Ubuntu's AppArmor profile gives
-# it no other directory.
+# stop_dump <area>: keep the frames with a payload, unless none is SMB2, one is
+# an encrypted message, which opens with 0xFD 'SMB' after its direct-TCP header,
+# or a request that should be signed is not: the session area's anonymous
+# session alone sends such, a TREE_CONNECT and a TREE_DISCONNECT. No
+# SESSION_SETUP is checked: one of a session with no key yet is unsigned, and
+# nothing in its header tells it from a reauthentication or a bind. A capture
+# refused is kept as refused.pcap. tshark works in $scratch: Ubuntu's AppArmor
+# profile gives it no other directory.
 stop_dump() {
   sleep 1 # bounded: lets the last replies cross the bridge before the capture stops
   capture_stop
-  local f="$scratch/$1.reference.pcap" encrypted unsigned
+  local f="$scratch/$1.reference.pcap" smb2 encrypted unsigned anonymous=0
   tshark -r "$scratch/$1.pcap" -Y 'tcp.len > 0' -F pcap -w "$f" 2>/dev/null
-  cp "$f" "$out/$1/reference.pcap"
+  smb2="$(frames "$f" smb2)"
   encrypted="$(frames "$f" 'tcp.payload[4:4] == fd:53:4d:42')"
   unsigned="$(frames "$f" 'smb2.flags.response == 0 && smb2.flags.signature == 0 && !(smb2.cmd in {0, 1, 13})')"
-  echo "$1: $(frames "$f" smb2) SMB2 frames, $(stat -c %s "$f") bytes, $encrypted encrypted, $unsigned requests unsigned"
-  ((encrypted == 0)) && [[ "$1" == session || "$unsigned" -eq 0 ]]
+  echo "$1: $smb2 SMB2 frames, $(stat -c %s "$f") bytes, $encrypted encrypted, $unsigned requests unsigned"
+  [[ "$1" != session ]] || anonymous=2
+  if ((smb2 == 0 || encrypted != 0 || unsigned != anonymous)); then
+    cp "$f" "$out/$1/refused.pcap"
+    return 1
+  fi
+  cp "$f" "$out/$1/reference.pcap"
 }
 
 area_session() {
