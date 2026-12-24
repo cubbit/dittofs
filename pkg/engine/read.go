@@ -61,6 +61,9 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	// no read's latency. Count it once RFC 8 §14 names a series for refusals.
 	start := e.d.Clock.Elapsed()
 	r := reader{e: e, b: b, s: s, f: f}
+	if b.flow != nil { // only a share that can fetch keeps read state
+		r.continues = e.readState.touch(f, off, int64(len(dst)))
+	}
 	n, err := r.window(ctx, off, dst)
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
@@ -69,18 +72,20 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	return n, err
 }
 
-// reader is one read in progress: its file, whether any part of it read as
-// zeros or was fetched, and the pass's journal answer, asOf and the pending
-// operations at or below it, which a re-resolution resolves under again.
+// reader is one read in progress: its file, whether it continues where the
+// file's last read ended, whether any part of it read as zeros or was
+// fetched, and the pass's journal answer, asOf and the pending operations at
+// or below it, which a re-resolution resolves under again.
 type reader struct {
-	e       *Engine
-	b       *binding
-	s       entity.ShareID
-	f       entity.FileID
-	zeros   bool
-	fetched bool
-	ops     []pendingOp
-	asOf    entity.JournalVersion
+	e         *Engine
+	b         *binding
+	s         entity.ShareID
+	f         entity.FileID
+	continues bool
+	zeros     bool
+	fetched   bool
+	ops       []pendingOp
+	asOf      entity.JournalVersion
 }
 
 // window reads dst at off, passes until one needs no asking again. Each
