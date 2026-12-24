@@ -137,7 +137,7 @@ COMPARISONS = {
         "points": {
             "small operations": ("getattr-conn", "getattr-node", "lookup-conn", "lookup-node"),
             "throughput": tuple(f"v{v}-{rw}-n{n}" for v in ("3", "41") for rw in ("read", "write") for n in (1, 4)),
-            "latency under load": ("write-p99",),
+            "latency under load": ("write-p99", "write-rate", "write-random-p99", "write-random-rate"),
             "untar": ("untar-wall",),
         },
     },
@@ -211,7 +211,8 @@ FIGURES = {
         "throughput": "MiB/s, NFSv3 read {v3-read-n1}, write {v3-write-n1}, nconnect 4 read {v3-read-n4}, "
                       "write {v3-write-n4}; NFSv4.1 read {v41-read-n1}, write {v41-write-n1}, "
                       "nconnect 4 read {v41-read-n4}, write {v41-write-n4}",
-        "latency under load": "4K write p99 {write-p99} ms",
+        "latency under load": "4K writes in order, p99 {write-p99} ms, {write-rate} a second; "
+                              "at random offsets, p99 {write-random-p99} ms, {write-random-rate} a second",
         "untar": "{untar-wall} s",
     },
 }
@@ -288,8 +289,8 @@ def measure(target_dir, kind):
         return doc
 
     if kind == "nfs-night":
-        # nfsops's calls a second and its write probe's p99, fio's 1 MiB sequential MiB/s on
-        # each mount, and the untar's wall time.
+        # nfsops's calls a second, its write probe's p99 and the writes a second of the load
+        # beside it, fio's 1 MiB sequential MiB/s on each mount, and the untar's wall time.
         for path in sorted(glob.glob(f"{target_dir}/smallops/*.json")):
             name = os.path.basename(path)[:-5]
             doc = maybe_load(name, path, "seconds")
@@ -300,6 +301,8 @@ def measure(target_dir, kind):
             doc = maybe_load(name, path, "p99_ms")
             if doc is not None:
                 points[name] = ("latency under load", doc["p99_ms"], "ms p99", False)
+                points[name.removesuffix("-p99") + "-rate"] = (
+                    "latency under load", doc["calls"] / doc["seconds"], "ops/s", True)
         for path in sorted(glob.glob(f"{target_dir}/throughput/*.json")):
             name = os.path.basename(path)[:-5]
             doc = maybe_load(name, path)
@@ -420,8 +423,9 @@ def label(name):
     m = re.match(r"v(3|41)-(read|write)-n(\d+)$", name)
     if m:
         return f"NFSv{'3' if m.group(1) == '3' else '4.1'} 1M sequential {m.group(2)}, nconnect {m.group(3)}"
-    if name == "write-p99":
-        return "4K write p99 under load"
+    m = re.match(r"write-(random-)?(p99|rate)$", name)
+    if m:
+        return f"{'random ' if m.group(1) else ''}4K {'write p99' if m.group(2) == 'p99' else 'writes a second'} under load"
     if name == "untar-wall":
         return "the untar's wall time"
     return name
