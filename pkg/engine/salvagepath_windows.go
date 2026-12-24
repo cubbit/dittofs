@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -50,7 +49,7 @@ func salvagePathID(p string) (pathID, error) {
 	// The final path names the volume by its GUID, \\?\Volume{...}\..., which
 	// opens as the volume without what follows its closing brace.
 	final := make([]uint16, maxLongPath)
-	n, err := windows.GetFinalPathNameByHandle(h, &final[0], uint32(len(final)), volumeNameGUID)
+	n, err := windows.GetFinalPathNameByHandle(h, &final[0], maxLongPath, volumeNameGUID)
 	if err != nil {
 		return pathID{}, fmt.Errorf("volume of %s: %w", abs, err)
 	}
@@ -62,15 +61,15 @@ func salvagePathID(p string) (pathID, error) {
 	if err != nil {
 		return pathID{}, fmt.Errorf("disks of %s: %w", abs, err)
 	}
-	query := make([]byte, storagePropertyQuerySize) // StorageDeviceProperty, PropertyStandardQuery: both zero
+	query := new([storagePropertyQuerySize]byte) // StorageDeviceProperty, PropertyStandardQuery: both zero
 	return windowsPathID(serial, extents, func(disk uint32) ([]byte, error) {
 		return deviceIoControl(fmt.Sprintf(`\\.\PhysicalDrive%d`, disk), ioctlStorageQueryProperty, query)
 	})
 }
 
 // deviceIoControl opens device for no access, which a query needs, and
-// answers code's output for in.
-func deviceIoControl(device string, code uint32, in []byte) ([]byte, error) {
+// answers code's output for in, the property query or nil for none.
+func deviceIoControl(device string, code uint32, in *[storagePropertyQuerySize]byte) ([]byte, error) {
 	name, err := windows.UTF16PtrFromString(device)
 	if err != nil {
 		return nil, err
@@ -81,12 +80,13 @@ func deviceIoControl(device string, code uint32, in []byte) ([]byte, error) {
 	}
 	defer func() { _ = windows.CloseHandle(h) }() // a query handle: its close loses nothing
 	var inp *byte
-	if len(in) > 0 {
-		inp = unsafe.SliceData(in)
+	var inLen uint32
+	if in != nil {
+		inp, inLen = &in[0], storagePropertyQuerySize
 	}
 	out := make([]byte, ioctlAnswerSize)
 	var n uint32
-	if err := windows.DeviceIoControl(h, code, inp, uint32(len(in)), &out[0], uint32(len(out)), &n, nil); err != nil {
+	if err := windows.DeviceIoControl(h, code, inp, inLen, &out[0], ioctlAnswerSize, &n, nil); err != nil {
 		return nil, err
 	}
 	return out[:n], nil
