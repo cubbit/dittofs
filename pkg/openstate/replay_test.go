@@ -597,7 +597,9 @@ func TestUnversionedCreateKeepsAVersionedOpen(t *testing.T) {
 }
 
 // A replayed create naming another lease key than its open's is refused; one
-// carrying no lease context is still the open's replay.
+// carrying no lease context is still the open's replay, and so is one naming
+// a key where the open has none, as MS-SMB2 3.3.5.9 compares the key only of
+// an open under a lease.
 func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, smbMachine("pc-a"))
@@ -611,6 +613,12 @@ func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	r.Lease, r.Want = LeaseKey{}, 0
 	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || !res.Replayed || res.Open.ID != first.ID {
 		t.Errorf("a replay with no lease context: %+v, %v; want the open, Replayed", res, err)
+	}
+	r = keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Minute, 8)
+	keyless := f.mustOpen(t, a, file, r)
+	r.Replay, r.Lease, r.Want = true, LeaseKey{2}, rh
+	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || !res.Replayed || res.Open.ID != keyless.ID {
+		t.Errorf("a replay naming a key of an open with none: %+v, %v; want the open, Replayed", res, err)
 	}
 }
 
