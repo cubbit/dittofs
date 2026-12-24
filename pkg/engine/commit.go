@@ -49,7 +49,7 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 	marks, err := e.syncMarks(sctx, b, fileID(f))
 	end(err)
 	if err != nil {
-		return vfserr.Verifier{}, 0, e.journalErr(err)
+		return vfserr.Verifier{}, 0, e.journalWaitErr(b, f, err)
 	}
 	if len(runs) > 0 {
 		// decision: appends and hole fills are never waited for: a crash
@@ -158,7 +158,7 @@ func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f 
 		if !ok {
 			var err error
 			if marks, err = e.syncMarks(ctx, b, fileID(f)); err != nil {
-				return e.journalErr(err)
+				return e.journalWaitErr(b, f, err)
 			}
 		}
 	}
@@ -216,6 +216,27 @@ func (e *Engine) waitErr(b *binding, f entity.FileID, err error) error {
 		return e.failAnswer(b, f)
 	}
 	return err
+}
+
+// lateErr is the answer for a call that waits on none of its file's commits, so
+// a commit that failed says nothing of it: its deadline is ErrDelay with
+// DelayCommit; any other error is itself.
+func lateErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &vfserr.Delay{Cause: vfserr.DelayCommit}
+	}
+	return err
+}
+
+// journalWaitErr is the answer for a sync of f that the journal did not
+// complete: the caller's deadline is waitErr's, as in the
+// waits that follow the sync, never the context's error; any other is
+// journalErr's.
+func (e *Engine) journalWaitErr(b *binding, f entity.FileID, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return e.waitErr(b, f, err)
+	}
+	return e.journalErr(err)
 }
 
 // instanceID is the process instance, drawn at random when the engine is
