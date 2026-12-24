@@ -430,8 +430,7 @@ func TestABindAfterTheLateAttachSucceeds(t *testing.T) {
 
 // A late attach on a default node holds no share back: a share handed to
 // Start with no record, one whose removal finished, attaches on the retried
-// open with no refusal and no share_journal_unmatched, as before per-device
-// journals.
+// open with no refusal and no share_journal_unmatched.
 func TestALateAttachOnADefaultNodeHoldsNoShare(t *testing.T) {
 	s := newStarter(t, withOpens(unsuitable()))
 	s.closeAtEnd(t)
@@ -453,7 +452,7 @@ func TestALateAttachOnADefaultNodeHoldsNoShare(t *testing.T) {
 	}
 
 	if got := s.e.Stats().Shares[gone.ID]; got.Refused != nil || len(got.Conditions) != 0 {
-		t.Errorf("the share with no record has stats %+v after the retry, want no refusal and no condition", got)
+		t.Errorf("the share with no record after the retry: Refused %v and %d conditions, want neither", got.Refused, len(got.Conditions))
 	}
 }
 

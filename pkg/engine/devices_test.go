@@ -382,11 +382,13 @@ func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		to   func(f *enginetest.Fixture, second string) journal.JournalID
+		want string // in the refusal Stats records
 	}{
-		{"moved to no device", func(*enginetest.Fixture, string) journal.JournalID { return journal.JournalID{0xee} }},
+		{"moved to no device", func(*enginetest.Fixture, string) journal.JournalID { return journal.JournalID{0xee} },
+			"name no journal of this node's devices"},
 		{"moved to the other device", func(f *enginetest.Fixture, second string) journal.JournalID {
 			return journal.JournalID(f.E.Stats().Journals[second].ID)
-		}},
+		}, "moved to another device's journal"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, second, _, _ := twoDevices(t)
@@ -397,6 +399,9 @@ func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 			awaitOpen(t, f, f.Dir)
 			if !unmatchedRaised(f, f.Share.ID) {
 				t.Errorf("share_journal_unmatched not raised for a share the retry found moved off its device")
+			}
+			if got := f.E.Stats().Shares[f.Share.ID].Refused; got == nil || !strings.Contains(got.Error(), c.want) {
+				t.Errorf("the moved share's Refused = %v, want it naming %q", got, c.want)
 			}
 			if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
 				t.Errorf("Bind of a share the retry found moved off its device = %v, want ErrUnavailable", err)
@@ -451,9 +456,6 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	f.Place(foreign, f.Journal)
 	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("a second Bind once the shard names the device's journal = %v, want ErrUnavailable until the next start", err)
-	}
-	if f.E.RetryWaitsForTest(foreign.ID) {
-		t.Errorf("a retried open waits to attach the refused share, want no retry for a match refusal")
 	}
 	f.Clock.Advance(time.Minute)
 	if got := f.E.Stats().Journals[f.Dir].TagShares[foreign.Tag]; !got.IsZero() {

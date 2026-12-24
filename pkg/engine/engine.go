@@ -60,7 +60,7 @@ type Engine struct {
 	raised   map[entity.ShardID]struct{} // the shards whose incarnation this process raised
 	starting bool                        // a Start runs: a lifecycle call answers ErrDelay
 	started  bool                        // a Start succeeded
-	health   Stats                       // the shares refused at start, but the match's, and the conditions raised
+	health   Stats                       // the shares refused at start, except the match's in unmatched, and the conditions raised
 	// salvageRefused is why the last Start refused Deps.SalvagePath, nil when
 	// it took it: every stranded tag's export fails with it (RFC 1 §3).
 	salvageRefused error
@@ -406,11 +406,12 @@ func (e *Engine) publishOpened(o *opened) {
 	maps.Copy(t, o.table)
 	e.shares.Store(&t)
 
-	// The device's journal replaces any listed for it, so journalOn never
-	// answers a journal an earlier open of the device published; none is
-	// listed today, as a device's open is retried only while it has none,
-	// so the replaced one is not closed. A new slice, as Stats and
-	// SparesReady range over the old one outside mu.
+	// The device's journal replaces any listed for it, in a new slice, as
+	// Stats and SparesReady range over the old one outside mu.
+	//
+	// decision: the replaced journal is not closed, since none is listed
+	// today: a device's open is retried only while it has none. Close it
+	// here once a device can open a journal over one still listed.
 	if o.journal != nil {
 		js := make([]*versionLimit, 0, len(e.journals)+1)
 		for _, vl := range e.journals {

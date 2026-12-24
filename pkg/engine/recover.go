@@ -625,7 +625,7 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 			if err, ok := refused[s.ID]; ok {
 				held[s.ID] = err
 			} else if d := p.of[s.ID]; d != "" && d != dir {
-				held[s.ID] = fmt.Errorf("share %v: %w: device %s's, not %s's", s.ID, errMoved, d, dir)
+				held[s.ID] = fmt.Errorf("share %v: device %s's, not %s's: %w", s.ID, d, dir, errMoved)
 			}
 		}
 		maps.Copy(e.unmatched, held)

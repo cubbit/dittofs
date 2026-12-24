@@ -152,7 +152,7 @@ func unmatchedCondition(id entity.ShareID, cause error) Condition {
 		Name:    conditionShareJournalUnmatched,
 		Subject: Subject{Scope: ScopeShare, ID: id.String()},
 		Cause:   cause,
-		Detail:  "the share is not attached until a start finds its shards naming one of this node's journals",
+		Detail:  "the share is not attached until the next start matches its shards to one of this node's journals",
 	}
 }
 
