@@ -130,9 +130,10 @@ func TestAPosixShareSpellsNoName(t *testing.T) {
 	}
 }
 
-// Every operation an NFS client gives a reserved character to reaches the
-// entry stored in its spelling, and open state holds that spelling too: a
-// delete on close asked before such a rename still removes the file.
+// Every operation an NFS client gives a reserved character to, its MNT's
+// lookups included, reaches the entry stored in its spelling, and open state
+// holds that spelling too: a delete on close asked before such a rename still
+// removes the file.
 func TestEveryOperationReachesASpelledName(t *testing.T) {
 	n := newFoldNames(t)
 	ctx := t.Context()
@@ -165,7 +166,12 @@ func TestEveryOperationReachesASpelledName(t *testing.T) {
 	_, err = n.Unlink(ctx, nfs, at, []byte("c."))
 	n.must(t, err)
 	listed("an unlink of c.", "a\uf022")
-	n.create(t, nfs, d, "e ", vfs.CreateDir)
+	e := n.create(t, nfs, d, "e ", vfs.CreateDir)
+	mnt := nfs
+	mnt.Caps = vfs.MountCaps
+	if h, _, err := n.Lookup(ctx, mnt, d, []byte("e ")); err != nil || !bytes.Equal(h, e.Handle) {
+		t.Errorf("MNT's lookup of e and a space: %v, want the directory created", err)
+	}
 	_, err = n.Rmdir(ctx, nfs, at, []byte("e "))
 	n.must(t, err)
 	listed("an rmdir of e and a space", "a\uf022")
