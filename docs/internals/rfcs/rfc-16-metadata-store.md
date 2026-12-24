@@ -2642,6 +2642,8 @@ apart from `s` and `i`, as on NTFS.
 The table maps UTF-16 code units, so it is defined only for names that are
 valid UTF-8; a case-insensitive share refuses any other name at the boundary,
 whatever its name rule ([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)).
+Folding such a name under it, as a comparison of extended attribute names may,
+**MUST** answer the name unchanged, whole, so it matches only its own bytes.
 
 > decision: the first table is Windows' own mapping set rather than Unicode's, so a name
 > pair that is one file on an NTFS volume is one entry here and a pair that is

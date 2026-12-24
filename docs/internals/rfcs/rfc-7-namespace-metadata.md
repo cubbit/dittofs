@@ -1721,9 +1721,18 @@ two files report one id.
 
 - Every protocol's 64-bit file id is `Number` ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)).
 - A wider file id a protocol reports is a 64-bit keyed digest
-  of the `ShareID` under an installation secret, followed by `Number`, so it is
+  of the `ShareID` under the share's digest key, followed by `Number`, so it is
   unique across the installation and reveals neither the `ShareID` nor a
-  `FileID`.
+  `FileID`. The digest is the first 8 bytes of keyed BLAKE3 over `/file-id/`
+  followed by the `ShareID`. The key is the one that orders the share's entries
+  ([§3.5](#3.5%20A%20cookie%20survives%20concurrent%20mutation)): 32 random bytes drawn in the
+  transaction that creates the share, kept in its record and never changed
+  ([§3.3](#3.3%20Case)). So every node and every restart computes one digest. No
+  entry's digest is taken over the same input, since no name holds a `/`
+  ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)). The key never leaves the
+  service: an adapter is given the digest
+  ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)'s `FilesystemInfo.FileIDHigh`), and no
+  answer, log or label holds the key.
 - A named stream reports its base file's id ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)).
 - A file seen through a snapshot reports ids that differ from the live file's
   and from every other snapshot's ([RFC 12 §2.5](rfc-12-snapshots.md#2.5%20Browsing%20a%20snapshot)). The allocator issues numbers
@@ -1737,9 +1746,17 @@ two files report one id.
   therefore reports its own id, and each snapshot also reports its own
   filesystem identity, derived from the share and the snapshot's ordinal, never
   the share's. The high half of its wider id is a keyed digest of the
-  `ShareID` and the cut under the same secret.
+  `ShareID` and the cut under the same key.
 
 `Number` is not an index: nothing resolves a number to a file.
+
+> decision: the wider id is keyed by the share's digest key, not by a secret of
+> the installation. The share's key is already minted, stored, replicated and
+> carried by an import with the share, so there is nothing new to make, seal,
+> rotate or lose. Rejected: a sealed `Secret` like the management API's signing
+> key, which every node would have to unseal before it could answer a file id,
+> and whose rotation would change every id a client holds. Overturned if the
+> digest key ever has to change during a share's life.
 
 > decision: a snapshot ordinal is reused, but only 24 h after its snapshot is
 > deleted ([RFC 12 §2.5](rfc-12-snapshots.md#2.5%20Browsing%20a%20snapshot)), so a client that cached an id from a deleted snapshot
@@ -2062,7 +2079,13 @@ for every caller, privileged included, and every protocol:
 
 - **A delete mark may ask to ignore the marker.** A delete-on-close mark set
   through an open whose grant holds write attributes, with the request's
-  ignore-read-only option, is not refused; no other operation has the option.
+  ignore-read-only option (`AttrChange.IgnoreReadOnly`,
+  [RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)), is not refused, nor is that
+  request when it asks the delete at once; no other operation has the option.
+  `Unlink` is told by `OpenGrant.IgnoreReadOnly`
+  ([§11.1](#11.1%20Interface)), which the service sets for the deferred unlink of a
+  mark it accepted and for a delete at once with the option, and never else, so an unlink
+  through an open that asked nothing still meets the marker.
 - **The marker is read when the access is decided.** A write through an open
   is decided by the open's grant (§7.2), so an open granted write before the
   marker was set keeps writing, unlike §7.8's flags; a write or truncate
@@ -2608,10 +2631,11 @@ type Namespace interface {
 // privileged — an open the service marked so (§7.4) — and the
 // directory it was resolved through (§7.7).
 type OpenGrant struct {
-	File       FileID
-	Granted    Access
-	Privileged bool
-	Via        Handle
+	File           FileID
+	Granted        Access
+	Privileged     bool
+	Via            Handle
+	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it (§7.9)
 }
 
 // Orphaned names the file an operation left with no entry; zero when none.
@@ -2798,7 +2822,7 @@ interfaces of [§11.1](#11.1%20Interface) and never read a key.
 | [§3.3](#3.3%20Case) case | On a case-insensitive share, create `README`, then `readme`. Assert the second conflicts, a lookup of `ReadMe` reads one key, and a listing returns `README` as given. |
 | [§3.3](#3.3%20Case) fold rule fixed | Change the case sensitivity of a share holding a file: assert refused. Copy a case-sensitive share's directory holding `a.txt` and `A.txt` into a case-insensitive share: assert the second create fails as existing, the first file is intact, and nothing was renamed. Import a share whose fold rule this binary does not implement: assert refused before anything is published. Import a case-insensitive share: assert every name found by lookup and a cookie taken before the export resumes in the import. |
 | [§3.5](#3.5%20A%20cookie%20survives%20concurrent%20mutation) cookie | Delete an entry before the cursor mid-listing. Assert no untouched entry is skipped or repeated. Then evict every cached cookie and assert the listing resumes rather than restarting. |
-| [§6.5](#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused) file id | Create and release 10⁶ files across two shards, failing one primary over mid-range and restarting. Assert no number was issued twice, released ones included, and that a surviving file reports the same `Number` and wider id after the restart, the failover and a move to another shard. A derivation from the `FileID` or the handle fails the first assertion; a counter held in memory fails the second. |
+| [§6.5](#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused) file id | Create and release 10⁶ files across two shards, failing one primary over mid-range and restarting. Assert no number was issued twice, released ones included, and that a surviving file reports the same `Number` and wider id after the restart, the failover and a move to another shard, and that files of two shares holding one `Number` report different wider ids. A derivation from the `FileID` or the handle fails the first assertion; a counter held in memory fails the second. |
 | [§2.10](#2.10%20Exclusive%20create) exclusive create | Create exclusively, drop the reply, retry with the same verifier: assert success and the same file. Create a file of mode `0444` exclusively, asking write, and retry as the creator and as another principal: assert the first granted and the second refused. Retry with another verifier: assert "exists". `SetAttrs`, retry with the first: assert "exists". Assert no time attribute ever read back as the verifier. Repeat the first retry across a failover. |
 | [§3.7](#3.7%20No%20short%20names) short names | Create a long name; look up an abbreviated form of it. Assert not found, and that no alternate name was stored. |
 | [§9.2](#9.2%20Timestamps) change info | 64 clients create in one directory. Assert every reply's change info has `atomic` false and `after` greater than `before`. |

@@ -42,8 +42,7 @@ name rules.
 access-based filter of T8.6a and the loopback rows (they need a tree), and S2b for the stream rows.
 E7's open table, `FileId` lookup, path parser and `CREATE` row. E5 for the calls SMB states,
 `OpenFilesKeepNames` among them. E3's error table and `ioctl` table. E1's state types, where they
-have landed. The open points O10 to O14 need RFC changes before the subtasks they name close,
-and the ruling of #8591 comes before T8.4b closes.
+have landed. The ruling of #8591 comes before T8.4b closes.
 
 **Blocks:** E11 (a notification spells names as a listing does), E12 (the security and quota classes
 go through the `QUERY_INFO` and `SET_INFO` rows) and E13 (the volume serial, the file id digest and the control codes),
@@ -149,9 +148,9 @@ Sources are RFC 22 sections unless they name another document.
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R9 | The file classes `Basic`, `Standard`, `Internal`, `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` and `NormalizedName`, and the file system classes `FsVolume`, `FsSize`, `FsFullSize`, `FsDevice`, `FsAttribute`, `FsObjectId` and `FsSectorSize` (4096), are answered in their MS-FSCC layouts. | MUST | §9.1, App. E.1 | T8.2, T8.3b |
-| R10 | Every file id reported is RFC 7's `Number`, or the 128-bit id: a 64-bit keyed digest of the `ShareID` under an installation secret, followed by `Number`. No bit of the `FileID` is in either. A stream reports its base file's id. | MUST | §9.1, §16.3, RFC 7 §6.5 | T8.3d, T8.3b, T8.6b |
+| R10 | Every file id reported is RFC 7's `Number`, or the 128-bit id: a 64-bit keyed digest of the `ShareID` under the share's digest key, followed by `Number`. No bit of the `FileID` is in either. A stream reports its base file's id. | MUST | §9.1, §16.3, RFC 7 §6.5 | T8.3d, T8.3b, T8.6b |
 | R11 | The volume reports `NTFS`, the flags of E.2 with `CASE_SENSITIVE_SEARCH` only on a case-sensitive share, a maximum component length of 255, and the share name as its label; the volume serial and object id come from the `ShareID`, through the function `CREATE` uses. | MUST | §9.1, App. E.1, E.2 | T8.3b |
-| R12 | `FsSize` and `FsFullSize` report the share's usage, or its project's, from `StatFS`, and the caller's quota where one applies, from `Quota` for the caller's principal (O11). | invariant | App. E.1 | T8.3b |
+| R12 | `FsSize` and `FsFullSize` report the share's usage, or its project's, from `StatFS`, and the caller's quota where one applies, from `Quota` with a zero principal, the caller as the share maps it. | invariant | App. E.1, App. G, RFC 17 §5.6 | T8.3b |
 | R13 | Attributes follow §16.3: directory and reparse from the file type; read-only, hidden, system, archive and sparse from their stored markers; `NORMAL` only when none is set and the file is not a directory; the ignored bits are never reported. | MUST | §16.3 | T8.3b, T8.6b |
 | R14 | Creation, last access, last write and change times are Birth, Access, Modify and Change; the end of file is `Size` and the allocation size is `Charged` rounded up to 4096. | MUST | §9.3, §16.3 | T8.3b, T8.6b |
 | R15 | Short names are empty everywhere and `FileAlternateNameInformation` is `STATUS_OBJECT_NAME_NOT_FOUND`. | MUST | §16.3, App. E.3 | T8.3b, T8.6b |
@@ -159,7 +158,7 @@ Sources are RFC 22 sections unless they name another document.
 | R17 | A buffer under a class's fixed part is `STATUS_INFO_LENGTH_MISMATCH`; variable data that does not fit is cut and answered `STATUS_BUFFER_OVERFLOW`, carried as a value of its own and never as a truncated success. A list of streams or extended attributes returns whole entries only. | MUST | §16.5, MS-SMB2 3.3.5.20.1, 3.3.5.20.2, MS-FSA 2.1.5.12 | T8.3b |
 | R18 | A class MS-FSCC does not document, and a query-only class on `SET_INFO`, is `STATUS_INVALID_INFO_CLASS`; a documented one that is not supported is `STATUS_NOT_SUPPORTED`. | SHOULD | MS-SMB2 3.3.5.20.1, 3.3.5.21.1 | T8.3b, T8.4b |
 | R19 | A query or set of a class that needs a right the open does not hold is `STATUS_ACCESS_DENIED`: read attributes for `Basic`, `All`, `NetworkOpen` and `AttributeTag` queries and write attributes for `Basic` sets; read and write EA for `FullEa`; `DELETE` for rename and disposition; write data for end of file and allocation. The open's right is the granted access its entry carries. | MUST | MS-SMB2 3.3.5.20.1, 3.3.5.21.1 | T8.3d, T8.3b, T8.4b, T8.5 |
-| R60 | An open's entry carries the access the service granted it, with `MAXIMUM_ALLOWED` and the generic rights resolved. | invariant | §16.4's `Open.Mode.Access` row (O13) | T8.3d |
+| R60 | An open's entry carries the access the service granted it, with `MAXIMUM_ALLOWED` and the generic rights resolved. | invariant | §16.4's `Open.Mode.Access` row, RFC 17 §3.0 | T8.3d |
 | R20 | `QUERY_INFO` decode and encode allocate nothing. | bound | RFC 20 §6.10 | T8.2, T8.3b |
 
 ### 3.3 Setting information
@@ -180,7 +179,7 @@ Sources are RFC 22 sections unless they name another document.
 | R32 | A short name or valid data length set is `STATUS_NOT_SUPPORTED`, a volume label set `STATUS_ACCESS_DENIED`, an object id set `STATUS_NOT_SUPPORTED`. | MUST | App. E.3 | T8.4b |
 | R52 | A `FileBasicInformation` time set through an open whose grant holds `FILE_WRITE_ATTRIBUTES`, a mode bit's grant included, stores the client's time, owner or not; the other changes such a set carries keep the owner rule. | invariant | §6.1 | T8.4b, T8.8 |
 | R54 | A disposition set on a directory that holds any entry, one SMB hides included, is `STATUS_DIRECTORY_NOT_EMPTY` and changes nothing; an open with `FILE_DELETE_ON_CLOSE` on it succeeds, and its close succeeds and marks nothing while the directory holds an entry. | MUST | §13, RFC 14 §9.4, MS-FSA 2.1.5.15.3, 2.1.5.5 | T8.3a, T8.4b |
-| R57 | A disposition with `FILE_DISPOSITION_POSIX_SEMANTICS` is not delete pending: it unlinks the open's current name at once, and the opens keep the file alive. The refusals of a disposition hold for it: a missing `DELETE`, the read-only marker and a directory that holds an entry. | MUST | RFC 14 §9.4, §16.3 (no call carries it, O10) | T8.3c, T8.4b |
+| R57 | A disposition with `FILE_DISPOSITION_POSIX_SEMANTICS` is not delete pending: it unlinks the open's current name at once, and the opens keep the file alive. The refusals of a disposition hold for it: a missing `DELETE`, the read-only marker and a directory that holds an entry. | MUST | RFC 14 §9.4, §16.3, RFC 17 §5.3 | T8.3c, T8.4b |
 | R55 | A `FullEa` set through an open of a reparse point is `STATUS_EAS_NOT_SUPPORTED` and makes no call. | MUST | §9.5, MS-FSA 2.1.5.15.6 | T8.4b |
 | R56 | A `ChangeXattrs` list whose values together pass the share's value bound, a repeated name counting each time, is refused `ErrInvalid` with `TooBig` and changes nothing; SMB answers `TooBig` with `STATUS_EA_TOO_LARGE`. | MUST | RFC 17 §3.5, §16.5 | T8.4a, T8.4b |
 
@@ -206,7 +205,7 @@ Sources are RFC 22 sections unless they name another document.
 | R51 | `LookupEntry` answers the one entry a listing of the directory would yield for the name, compared as `Lookup` compares it, under its stored spelling, with the listing's rights, access-based filter and fields; a name the listing would not yield, hidden ones among them, is `ErrNotFound`. | MUST | RFC 17 §3.5, RFC 7, RFC 19 §3.7 | T8.6a |
 | R43 | Case rules are the share's; SMB adds no folding and offers no POSIX extensions. Stream names compare without case on every share, folded by the share's upcase table, or by the first table on a case-sensitive share. | MUST | §12.1, §12.2 | T8.6b, T8.8 |
 | R58 | On a share with access-based enumeration, `ReadDir` and `LookupEntry` for a call that does not state `ListsEveryEntry` yield only the entries RFC 19 §3.7 lets through. The filter is the service's, never the adapter's. | MUST | §5.1, RFC 19 §3.7 | T8.6a |
-| R59 | A wildcard pattern is matched under the share's case rule and a `FullEa` query by name under the first upcase table, with a comparison the service exports: the adapter folds nothing of its own and imports no metadata package. | MUST | §9.5, §12.2, §16 (O14) | T8.4a, T8.3b, T8.6b |
+| R59 | A wildcard pattern is matched under the share's case rule and a `FullEa` query by name under the first upcase table, with the fold `pkg/vfs` exports: the adapter has no fold of its own and imports no metadata package. | MUST | §9.5, §12.2, §16, RFC 17 §3.0 | T8.4a, T8.3b, T8.6b |
 | R44 | `FileStreamInformation` lists `::$DATA` (files only) and `:name:$DATA` for each stream. | MUST | §12.1 | T8.8 |
 
 ### 3.6 Reparse points
@@ -244,7 +243,7 @@ Sources are RFC 22 sections unless they name another document.
   entry read: it counts every entry and checks no right, or a hidden name would be deleted with its
   directory.
 - **D7. The adapter asks the service for what only the service knows.** The granted access comes
-  back from the open, the 128-bit id and the name comparison come from the service, so no secret and
+  back from the open, the 128-bit id's digest and the name fold come from the service, so no key and
   no upcase table is in the adapter.
 
 ## 5. Target tree
@@ -258,7 +257,7 @@ pkg/vfs/              DeletePending [T8.3a], delete options [T8.3c], granted acc
                       file id [T8.3d], ChangeXattrs and name comparison [T8.4a], LookupEntry [T8.6a]
 internal/vfs/         their implementations [T8.3a, T8.3c, T8.3d, T8.4a], LookupEntry and the
                       listing's filter [T8.6a]
-pkg/metadata/         the deferred unlink's open grant [T8.3c], the installation secret [T8.3d],
+pkg/metadata/         the deferred unlink's open grant [T8.3c], the share's file id digest [T8.3d],
                       ChangeXattrs [T8.4a], LookupEntry [T8.6a]
 pkg/vfs/vfstest/      Faults, Null and the mutation record [T8.3a, T8.3c, T8.4a, T8.6a]
 internal/adapter/smb/
@@ -360,12 +359,11 @@ internal/adapter/smb/
 
 **Subtask T8.3c estimate: 3.5 man-days.**
 
-- **Track:** C. **Depends on:** S2, T8.3a, and the RFC change of O10.
+- **Track:** C. **Depends on:** S2, T8.3a.
 - **Covers:** R26, R36, R57.
-- **Deliverables:** the ignore read-only option and the POSIX delete on the attribute change a set
-  through an open carries (`AttrChange` has no field for either, O10), honoured where the service
-  refuses a read-only file today; the store's `Unlink` taking the marking open's grant (RFC 7 §11.1's
-  `OpenGrant`), and the deferred unlink passing it in place of resolving the principal afresh; the
+- **Deliverables:** `AttrChange.IgnoreReadOnly` and `AttrChange.DeleteNow` (RFC 17 §5.3), the first
+  honoured where the service refuses a read-only file today; the store's `Unlink` taking the marking open's grant (RFC 7 §11.1's
+  `OpenGrant`, with its `IgnoreReadOnly`), and the deferred unlink passing it in place of resolving the principal afresh; the
   unlink at once of the open's current name; `memory.New`, `Faults` and `Null` support.
 - **Acceptance criteria:**
   - With the option, through an open holding `FILE_WRITE_ATTRIBUTES`, a read-only file is marked and
@@ -373,6 +371,7 @@ internal/adapter/smb/
   - A mark set before the read-only marker is not refused at the close.
   - A `DELETE` granted through the parent still removes the name after that grant is withdrawn.
   - A POSIX delete removes the name while other opens stay open, and sets no delete pending.
+  - Either field without `DeleteOnClose` true, and `DeleteNow` beside another change, is `ErrInvalid`.
 - **Tests:**
   - Open with `DELETE` granted only by the parent's delete child, set disposition, withdraw it,
     close: the name is gone. Catches the principal resolved afresh. No privilege is involved.
@@ -390,21 +389,22 @@ internal/adapter/smb/
 
 **Subtask T8.3d estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** S2, and the RFC changes of O12 and O13. Whichever of this and E7's
+- **Track:** C. **Depends on:** S2. Whichever of this and E7's
   T7.5 merges second makes `CREATE` keep the granted access on the open's entry.
 - **Covers:** R10, R19, R60.
-- **Deliverables:** the granted access on `vfs.OpenResult`, which answers `MaximalAccess` and not the
-  grant today; an `Access` field on `protocol.Open` set from it (O15); the installation secret the
-  file ids are keyed with, and the service's answer of a share's 64-bit keyed digest (O12).
+- **Deliverables:** `OpenResult.Granted` (RFC 17 §3.0), on a reconnect and a replay too; an `Access`
+  field on `protocol.Open` set from it (O15); the digest of the `ShareID` under the share's digest key
+  (RFC 7 §6.5), answered by `StatFS` as `FilesystemInfo.FileIDHigh` and kept on `protocol.Tree` (O15).
 - **Acceptance criteria:**
   - An open asking `MAXIMUM_ALLOWED` carries the resolved mask, never the bit.
   - The 128-bit id of a file is the same after a restart, differs between two shares and ends in the
     file's `Number`.
-  - The secret leaves the service in no result, log or label.
+  - The share's digest key leaves the service in no result, log or label.
+  - A reconnect and a replay answer the access stored with the open, after an ACL change too.
 - **Tests:**
   - `MAXIMUM_ALLOWED` and a narrower request on one file: the two entries' masks. Catches the
     requested mask or `MaximalAccess` kept as the grant.
-  - The digest before and after a restart, and on two shares. Catches a secret minted per process,
+  - The digest before and after a restart, and on two shares. Catches a key minted per process,
     or a digest that leaves out the `ShareID`.
 - **Rules:** 1, 3, 6, 7, 8, 9, 10, 11, 12.
 
@@ -412,25 +412,27 @@ internal/adapter/smb/
 
 **Subtask T8.4a estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** S2, and the RFC change of O14. Whichever of this and E7's T7.5 merges second
+- **Track:** C. **Depends on:** S2. Whichever of this and E7's T7.5 merges second
   makes the create apply its attributes by this rule (`CreateArgs.Xattrs`).
 - **Covers:** R30, R31, R56, R59.
 - **Deliverables:** `ChangeXattrs(ctx, c Call, t Target, xs []Xattr) (WCC, error)` on the
   attributes interface, the metadata store's `Files.ChangeXattrs` and `memory.New`, and the `Faults`,
   `Null` and mutation record support; where E7's T7.5 has landed, its create applying its attributes
-  by the same rule; and a name comparison exported by `pkg/vfs`, under the share's case rule or the
-  first upcase table (O14).
+  by the same rule; and `vfs.FoldRule`, `vfs.FoldUpcase` and `Capabilities.Fold` (RFC 17 §3.0), with
+  the upcase fold answering a name that is not UTF-8 unchanged (RFC 16 §4.6), where today it still
+  folds that name's valid letters.
 - **Acceptance criteria:**
   - All or none, one `Version`, folded by the first upcase table, first stored spelling kept, empty
     value removes every match.
   - It refuses the names, values and counts `SetXattr` refuses, over the whole result.
-  - `A.TXT` and `a.txt` compare equal under an upcase rule and not under a case-sensitive one.
+  - `A.TXT` and `a.txt` fold alike under an upcase rule and not under a case-sensitive one.
 - **Tests:**
   - Storetest rows: replace keeps spelling; remove of two names differing in case; a list whose last
     entry is over the bound changes nothing. Catches a partial apply or a byte compare.
   - A list whose values pass the bound only together, one name repeated among them: `TooBig`,
     nothing changes. Catches a bound checked value by value.
-  - A non-UTF-8 stored name is matched only by its own bytes. Catches a fold of invalid bytes.
+  - A non-UTF-8 stored name is matched only by its own bytes: `a` 0xFF is not `A` 0xFF. Catches a fold
+    of the valid letters around invalid bytes.
   - Comparison rows under both rules, one with a letter only the upcase table folds. Catches Go's
     case folding used in its place.
   - One `ChangeXattrs` is one entry of the mutation record. Catches a loop of `SetXattr`.
@@ -443,26 +445,29 @@ internal/adapter/smb/
 
 **Subtask T8.3b estimate: 4.5 man-days.**
 
-- **Track:** C. **Depends on:** T8.1, T8.2, T8.3a, T8.3d, T8.4a, E7's `FileId` lookup, and
-  the RFC change of O11.
+- **Track:** C. **Depends on:** T8.1, T8.2, T8.3a, T8.3d, T8.4a, E7's `FileId` lookup.
 - **Covers:** R9 to R20, R29, R30, R59.
 - **Deliverables:** the file and file system classes of `ops/queryinfo.go`: `GetAttr`, `StatFS`,
-  `Quota`, `Streams`, `Xattrs`, `Access` and `DeletePending` calls, the attribute mapping, the class
+  `Quota`, `Streams`, `Xattrs` and `DeletePending` calls, `Quota` answering for the caller when its
+  principal is zero (RFC 17 §5.6; `ErrInvalid` today), the attribute mapping, the class
   access table checked against the open's `Access`, and
   §16.3's golden file of attribute bits, times and ids.
 - **Acceptance criteria:**
-  - Each class makes only the read-only calls Appendix G names for it, `All` also makes the calls
-    its `Ea` and `Access` parts need, and `FsSize` and `FsFullSize` also call `Quota` (O11);
-    `NormalizedName` and `All` spell names through T8.1.
+  - Each class makes only the read-only calls Appendix G names for it, `All`'s `Xattrs` and the
+    `Quota` of `FsSize` and `FsFullSize` among them.
+  - `Access`, alone and in `All`, is the open's `Access` with no service call.
+  - `NormalizedName` and `All` spell names through T8.1.
   - No 8 byte window of the `FileID` appears in any reported id.
-  - `FullEa` by name matches with the service's comparison and returns the first match in byte order;
+  - `FullEa` by name matches with `vfs.FoldUpcase` and returns the first match in byte order;
     the full query lists every name.
 - **Tests:**
   - Each class on `memory.New` against its golden bytes. Catches `Charged` not rounded, a wrong time
     field or a stale attribute bit.
   - Query ids for a file and check the `FileID` is absent. Catches the handle leaking.
-  - `FsSize` and `FsFullSize` for a caller whose quota is tighter than the share's. Catches the
-    share's numbers reported alone.
+  - `FsSize` and `FsFullSize` for a caller whose quota is tighter than the share's, and on a share
+    that squashes all. Catches the share's numbers reported alone, or the signed-in user's quota.
+  - `Access` through an open for read alone, after the file's ACL grants more and then less: the
+    open's grant each time. Catches the caller's rights of now reported.
   - `FileAlternateNameInformation`: `STATUS_OBJECT_NAME_NOT_FOUND`. Catches a short name made up.
   - Buffers one byte under the fixed part and one byte under the whole answer. Catches a truncated
     success.
@@ -599,10 +604,10 @@ internal/adapter/smb/
 
 **Subtask T8.6b estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** T8.1, T8.2, T8.3b, T8.4a, T8.6a, and the RFC change of O11.
+- **Track:** C. **Depends on:** T8.1, T8.2, T8.3b, T8.4a, T8.6a.
 - **Covers:** R4, R10, R13 to R15, R38 to R43, R59.
-- **Deliverables:** `ops/querydir.go`: cursor on the open, the MS-FSA pattern match through the
-  service's comparison, `.` and `..` added to a scan (`.` by `GetAttr`, `..` by `Lookup`), `Fit`, the one name path.
+- **Deliverables:** `ops/querydir.go`: cursor on the open, the MS-FSA pattern match over
+  names folded by `Capabilities.Fold`, `.` and `..` added to a scan (`.` by `GetAttr`, `..` by `Lookup`, left out where that is `ErrAccess`), `Fit`, the one name path.
 - **Acceptance criteria:**
   - A directory of 10^4 entries lists each once across pages, hidden names skipped.
   - A non-empty pattern with no wildcard makes one `LookupEntry` and no `ReadDir`; an empty one lists.
@@ -615,7 +620,8 @@ internal/adapter/smb/
     the tag field for the first and in the extended attribute size for the second. Catches the field left at zero, or the tag put in both.
   - `*.TXT` against a stored `a.txt` on a share that compares case and one that does not. Catches a
     byte compare in the pattern match.
-  - A scan of a subdirectory and of the share's root yields `.` and `..` once. Catches them missing.
+  - A scan of a subdirectory and of the share's root yields `.` and `..` once, and only `.` for a
+    caller who may list and not traverse. Catches them missing, or the whole listing refused.
   - List 10^4 entries with a small buffer. Catches an entry lost or repeated at a page edge.
   - Wildcard vectors from MS-FSA and Samba, and the empty pattern. Catches `<`, `>` and `"` treated
     as literals, or an empty pattern matching nothing.
@@ -689,13 +695,7 @@ internal/adapter/smb/
 flowchart LR
   S2(["S2 test foundations in CI"])
   S2b(["S2b stream and directory RFC changes"])
-  RFC(["RFC changes of O10 to O14"])
   S2 --> T3a["T8.3a delete pending"]
-  RFC --> T3c
-  RFC --> T3d
-  RFC --> T4a
-  RFC --> T3
-  RFC --> T6
   T3a --> T3
   T3a --> T4b
   T3a --> T3c["T8.3c delete through an open"]
@@ -735,7 +735,7 @@ flowchart LR
   E7 --> T1
   E7 --> T7
   classDef sync fill:none,stroke:#888,stroke-width:2px
-  class S2,S2b,RFC,T25,E3,E5,E6,E7 sync
+  class S2,S2b,T25,E3,E5,E6,E7 sync
 ```
 
 ## 8. Suggested pull requests
@@ -744,13 +744,13 @@ A suggestion only: one pull request per subtask works as well.
 
 | PR | Subtasks | Man-days | After | Why together |
 |----|----------|----------|-------|--------------|
-| 1 | T8.3a, T8.3c | 5.5 | S2, O10 | delete on close in the service |
-| 2 | T8.3d, T8.4a | 6.5 | S2, O12, O13, O14 | what a query asks the service for |
+| 1 | T8.3a, T8.3c | 5.5 | S2 | delete on close in the service |
+| 2 | T8.3d, T8.4a | 6.5 | S2 | what a query asks the service for |
 | 3 | T8.6a | 4.5 | S2, E6 | the listing's two service changes |
 | 4 | T8.1, T8.2 | 6 | S2, T2.4, E7 | pure mappings and codecs |
-| 5 | T8.3b | 4.5 | PR 1, 2, 4, E7, O11 | the first row that reports a file |
+| 5 | T8.3b | 4.5 | PR 1, 2, 4, E7 | the first row that reports a file |
 | 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, #8591 | every change through `SET_INFO` |
-| 7 | T8.6b | 4 | PR 3, 5, O11 | the listing |
+| 7 | T8.6b | 4 | PR 3, 5 | the listing |
 | 8 | T8.7 | 2 | PR 4, E3, E7 | reparse points |
 | 9 | T8.8 | 2 | PR 6, 7, 8, S2b, T2.5 | streams and the suite rows |
 
@@ -783,24 +783,17 @@ A suggestion only: one pull request per subtask works as well.
   `STATUS_BUFFER_OVERFLOW` with a cut name in MS-FSA, and MS-SMB2 3.3.4.4 sends a failure as an
   error response, which carries no entry. RFC 22 does not say; T8.6b settles it from a Windows
   capture before its vectors are written.
-- **O10.** RFC 22 §16.3 names "the neutral ignore-read-only option" and RFC 14 §9.4 says a delete with
-  POSIX semantics unlinks at once, but RFC 17's `AttrChange` has no field for either, and RFC 22
-  Appendix G maps `DispositionEx` to `SetAttr` with `DeleteOnClose` alone. An RFC change names how
-  both reach the service before T8.3c closes.
-- **O11.** RFC 22 Appendix E.1 has `FsSize` and `FsFullSize` report "the caller's quota where one
-  applies"; Appendix G gives the file system classes `StatFS` alone, which answers the share's or
-  project's. An RFC change adds `Quota` to that row before T8.3b closes. Its
-  `QUERY_DIRECTORY` row names `ReadDir` and `LookupEntry` alone, and T8.6b reads the entry of `.`
-  with `GetAttr` and that of `..` with `Lookup`: the same change names both calls before T8.6b closes.
-- **O12.** RFC 7 §6.5 keys the wider file id with "an installation secret" that no RFC says where to
-  keep, and no service call answers the digest. An RFC change settles both before T8.3d closes.
-- **O13.** RFC 17's `OpenResult` answers `MaximalAccess` and not the granted access. Appendix G also
-  answers the `Access` class by the `Access` call, which gives the caller's rights now and not the
-  open's grant; T8.3b follows Appendix G until an RFC change says otherwise. An RFC change adds the
-  granted access to `OpenResult` before T8.3d closes.
-- **O14.** RFC 22 §16 has the adapter import no metadata package, and no RFC names a comparison of
-  names it can call for a wildcard pattern or an extended attribute query. An RFC change names one
-  before T8.4a closes.
+- **O10. Settled** by [RFC 17 §5.3](../docs/internals/rfcs/rfc-17-vfs.md#5.3%20Open%20and%20close): `AttrChange.IgnoreReadOnly`
+  and `AttrChange.DeleteNow` beside `DeleteOnClose`; RFC 22 §16.3 maps every `DispositionEx` flag.
+- **O11. Settled** by [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case) (`.` and `..`) and its Appendix G
+  (`Quota` for `FsSize` and `FsFullSize`), with [RFC 17 §5.6](../docs/internals/rfcs/rfc-17-vfs.md#5.6%20Quota) for whose quota.
+- **O12. Settled** by [RFC 7 §6.5](../docs/internals/rfcs/rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused):
+  the share's digest key, already in its record, keys the digest; no installation secret is added.
+  `StatFS` answers the digest as `FilesystemInfo.FileIDHigh`.
+- **O13. Settled** by [RFC 17 §3.0](../docs/internals/rfcs/rfc-17-vfs.md#3.0%20Value%20types): `OpenResult.Granted`. The
+  `Access` class answers it, with no service call (RFC 22 Appendix G).
+- **O14. Settled** by [RFC 17 §3.0](../docs/internals/rfcs/rfc-17-vfs.md#3.0%20Value%20types): `pkg/vfs` exports the
+  store's `FoldRule` with its `Fold`, and `Capabilities.Fold` is the share's.
 - **O15.** Epic 1's document lets the owner of `protocol.Open` add fields, and an epic it names; it
   names E6 and not E8. E7's or epic 1's document has to allow the `Access`, `Position` and `Mode`
-  fields.
+  fields, and E6's the `FileIDHigh` and `Fold` fields of `protocol.Tree`.

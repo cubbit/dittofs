@@ -2982,9 +2982,20 @@ rode on has been answered or had none behind it: it is logged and counted
 A delete with POSIX semantics (`FILE_DISPOSITION_POSIX_SEMANTICS`) is not
 delete pending: it unlinks the name at once, and the opens keep the file alive
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), exactly as an NFS
-`REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). Delete pending is not a holder
+`REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). The service runs it as an
+unlink of the entry `Opens.Entry` answers, through the asking open
+([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)): open state is asked `CheckChange` and told
+`Renamed`, as for any unlink, and `Opens.Update` is not called, so no mark is
+set. Delete pending is not a holder
 ([RFC 7 §4.4](rfc-7-namespace-metadata.md#4.4%20There%20is%20no%20third%20holder)):
 it keeps nothing alive; it is an unlink waiting for the opens to end.
+
+> decision: a delete with POSIX semantics removes the name when it is asked.
+> MS-FSCC 2.4.12 removes it when the asking handle closes. Rejected: a second
+> kind of mark that runs at that one open's close, which every close path would
+> have to carry for a window a client spends between two requests. The cost: a
+> client that clears the disposition before it closes finds the name already
+> gone. Overturned by a client seen to do that.
 
 **Durability.** Delete pending is volatile with the opens that cause it. While
 the file has a persistent open it **MUST** be durable: a `DeleteRecord`,
