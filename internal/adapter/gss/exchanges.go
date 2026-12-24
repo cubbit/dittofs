@@ -52,7 +52,8 @@ type exchange struct {
 	counted bool
 	waiting uint64      // the number of the wait it is in; 0 while a leg runs
 	timer   *time.Timer // the last wait's, nil before the first
-	charge  resources.Reservation
+	charged int64       // what charges add up to
+	charges []resources.Reservation
 }
 
 // NewExchanges is an Exchanges that holds no exchange: one completes in its
@@ -93,7 +94,8 @@ func (x *Exchanges) StepEstablished(ctx context.Context, key Key, newMech func()
 }
 
 // Drop removes the exchange under key, if there is one. A leg of it that is
-// running ends in ErrNoExchange, with no Context.
+// running ends in ErrNoExchange, with no Context, whatever its mechanism
+// answers.
 func (x *Exchanges) Drop(key Key) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -103,7 +105,8 @@ func (x *Exchanges) Drop(key Key) {
 }
 
 // Close removes every exchange, as Drop does, and has every later Step
-// refused with ErrNoExchange.
+// refused with ErrNoExchange. It changes nothing for an Exchanges that holds
+// none, NewExchanges's.
 func (x *Exchanges) Close() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -132,17 +135,18 @@ func (x *Exchanges) step(ctx context.Context, key Key, newMech func() Mechanism,
 		e.mech = newMech()
 	}
 	out, ok, err := e.mech.Step(ctx, in)
-	switch {
-	case err != nil:
-		return nil, nil, err
-	case !ok:
+	if err == nil && !ok {
 		if err := x.hold(e); err != nil {
 			return nil, nil, err
 		}
 		waits = true
 		return out, nil, nil
-	case !x.remove(e):
+	}
+	if !x.remove(e) {
 		return nil, nil, ErrNoExchange
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	return out, e.mech.Context(), nil
 }
@@ -188,7 +192,9 @@ func (x *Exchanges) begin(key Key, start, counted bool) (*exchange, error) {
 }
 
 // hold ends e's running leg and has it wait for the next, charged what its
-// mechanism keeps now.
+// mechanism keeps now. It reserves only what the leg added and never gives a
+// charge back while e lasts: the budget is every connection's, and one with no
+// room left would hand the bytes to another before this one took them again.
 //
 // ponytail: each waiting exchange has a timer of its own: at most max of
 // them, and one more for each session re-authenticating or binding. One timer
@@ -200,12 +206,13 @@ func (x *Exchanges) hold(e *exchange) error {
 	if x.held[e.key] != e {
 		return ErrNoExchange
 	}
-	e.charge.Release()
-	charge, err := x.budget.Reserve(keeps)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrTooManyExchanges, err)
+	if more := keeps - e.charged; more > 0 {
+		c, err := x.budget.Reserve(more)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrTooManyExchanges, err)
+		}
+		e.charges, e.charged = append(e.charges, c), keeps
 	}
-	e.charge = charge
 	x.waits++
 	e.waiting = x.waits
 	// The timer holds the key and the number, not e: the runtime may keep a
@@ -246,6 +253,8 @@ func (x *Exchanges) removeLocked(e *exchange) bool {
 	if e.timer != nil {
 		e.timer.Stop()
 	}
-	e.charge.Release()
+	for i := range e.charges {
+		e.charges[i].Release()
+	}
 	return true
 }

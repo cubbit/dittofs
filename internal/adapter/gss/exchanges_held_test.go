@@ -365,10 +365,11 @@ func TestOneOfManyLegsEndsTheExchange(t *testing.T) {
 }
 
 // Drop and Close remove an exchange a leg of which is running: its place and
-// its charge are free at once, and the leg, when it ends, answers no Context,
-// whether it was the last or not. Another exchange started under the same key
-// meanwhile is untouched. Catches a session set up after its connection
-// closed, an exchange held again once dropped, and a place freed twice.
+// its charge are free at once, and the leg, when it ends, finds no exchange,
+// whether it was the last, or not, or its mechanism fails. Another exchange
+// started under the same key meanwhile is untouched. Catches a session set up
+// after its connection closed, an exchange held again once dropped, a place
+// freed twice, and a mechanism's error answered for a session that is gone.
 func TestALegWhoseExchangeIsRemovedAnswersNoContext(t *testing.T) {
 	f := newFixture(t)
 	for _, tc := range []struct {
@@ -376,15 +377,20 @@ func TestALegWhoseExchangeIsRemovedAnswersNoContext(t *testing.T) {
 		mech   func(t *testing.T) gss.Mechanism
 		remove func(*gss.Exchanges)
 		closed bool
+		cut    bool // the leg's token is cut short, which its mechanism refuses
 	}{
 		{name: "Drop in the last leg", mech: func(t *testing.T) gss.Mechanism { return f.twoLegs(t) }, remove: func(x *gss.Exchanges) { x.Drop(handle) }},
 		{name: "Drop in a leg before it", mech: func(t *testing.T) gss.Mechanism { return &late{Mechanism: f.twoLegs(t)} }, remove: func(x *gss.Exchanges) { x.Drop(handle) }},
+		{name: "Drop in a leg that fails", mech: func(t *testing.T) gss.Mechanism { return f.twoLegs(t) }, remove: func(x *gss.Exchanges) { x.Drop(handle) }, cut: true},
 		{name: "Close in the last leg", mech: func(t *testing.T) gss.Mechanism { return f.twoLegs(t) }, remove: (*gss.Exchanges).Close, closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x, b := held(1)
 			p := pausing(tc.mech(t))
 			rep := f.first(t, x.Step, handle, p)
+			if tc.cut {
+				rep = rep[:len(rep)-1]
+			}
 			p.armed = true
 			var wg sync.WaitGroup
 			wg.Go(func() { refused(t, "the leg", x.Step, handle, nil, rep, gss.ErrNoExchange) })
@@ -477,6 +483,50 @@ func TestAnExchangeTheBudgetRefusesIsNotHeld(t *testing.T) {
 	empty(t, "after it", b)
 	refused(t, "its second leg", x.Step, handle, nil, nil, gss.ErrNoExchange)
 	last(t, x.Step, handle, makes(gss.Kerberos(f.svc, nfsStep)), firstToken(t, f.twoLegs(t)))
+}
+
+// A leg that leaves its exchange no larger gives up none of its charge: with
+// the budget full, someone who asks for one more byte all along never gets it,
+// and no leg is refused. Catches a charge given back and taken again, which
+// fails a sign-in already held whenever another connection comes between.
+func TestAWaitingExchangeKeepsItsCharge(t *testing.T) {
+	m := &stalls{newFixture(t).twoLegs(t)}
+	alone, size := held(1)
+	if _, _, err := alone.Step(t.Context(), handle, makes(m), nil); err != nil {
+		t.Fatal(err)
+	}
+	b := resources.NewBudget("connection state", size.Reserved())
+	x := gss.NewHeldExchanges(1, setupWait, b)
+	if _, _, err := x.Step(t.Context(), handle, makes(m), nil); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if r, err := b.Reserve(1); err == nil {
+				r.Release()
+				t.Error("a byte of the full budget came free while the exchange was held")
+				return
+			}
+		}
+	})
+	for range 10_000 {
+		if _, _, err := x.Step(t.Context(), handle, nil, nil); err != nil {
+			t.Errorf("a leg that keeps no more than the last = %v, want it held", err)
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
+	x.Close()
+	empty(t, "after Close", b)
+	alone.Close()
 }
 
 // NFS's sign-ins, all under the empty key, run at once: one that waits inside
