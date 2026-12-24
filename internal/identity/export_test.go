@@ -260,6 +260,19 @@ func (s *Server) OnDomainSIDRead(f func()) { s.sidRead = f }
 // the directory answered it, before the SID is stored.
 func (s *Server) OnDomainSIDAnswer(f func()) { s.sidAnswer = f }
 
+// OnDomainSIDStep has every domain SID read an Apply starts call f at each
+// step: "refreshed" once a read ended, before it waits or gives up, and
+// "freed" once the read freed the client's slot, before it looks for a wake.
+func (s *Server) OnDomainSIDStep(f func(at string)) { s.sidStep = f }
+
+// OnPastRaise has every mint call f between its commit and the apply of the
+// past-table RIDs it stored.
+func (s *Server) OnPastRaise(f func()) { s.pastRaise = f }
+
+// DomainSIDReading reports whether the applied directory client's domain
+// SID read holds its slot: a read running, or one waiting to be tried again.
+func (s *Server) DomainSIDReading() bool { return s.state.Load().dir.reading.Load() }
+
 // UseControlPlane has the server make its control-plane calls through cp,
 // as the node hands in its store's.
 func (s *Server) UseControlPlane(cp ControlPlane) { s.deps.ControlPlane = cp }

@@ -1,6 +1,7 @@
 package idmap
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -77,14 +78,22 @@ const (
 	MissCollision                 // the RID's key is in collision
 )
 
-// Collision is one of the directory domain's keys in collision.
-type Collision struct {
-	Key    string
-	Slice  uint64 // its formula slice: its pin or its hashed slice
-	Shared uint64 // the first slice of its cluster two or more keys share; Slice when none does
-	// Holders is the other domains with a key on Shared, sorted. The directory's
+// Shared is a slice two or more known keys share.
+type Shared struct {
+	Slice uint64
+	// Holders is the other domains with a key on Slice, sorted. The directory's
 	// own domain is never named, so an empty list means only its own keys share it.
 	Holders []string
+}
+
+// Collision is one of the directory domain's keys in collision.
+type Collision struct {
+	Key   string
+	Slice uint64 // its formula slice: its pin or its hashed slice
+	// Shared is the slices of its cluster two or more keys share, in the
+	// cluster's order from its first slice; none for a key in no cluster, a pin
+	// past the last slice, or one of an unlisted domain whose cluster shares none.
+	Shared []Shared
 }
 
 // dirKey is one of the directory domain's keys as placed.
@@ -102,6 +111,7 @@ type Plan struct {
 	dir      string
 	unlisted bool
 	keys     []dirKey
+	collided []int // the indexes in keys of the keys in collision, sorted by key
 }
 
 // domainKeys is domain's helpers + 1 slice keys under range_size size, by k:
@@ -168,27 +178,34 @@ func NewPlan(p Params, dir string) Plan {
 	known := knownDomains(append([]string{dir}, p.Domains...), p.DefaultDomain, p.Pins)
 	pinned := newLayout(p, known, p.Pins)
 	unmoved := newLayout(p, known, nil)
+	// Every key of a cluster shares one list of its shared slices, built once,
+	// so a ring full of the directory's keys costs one walk, not one per key.
+	lists := map[*layout]map[int][]Shared{}
 	pl.keys = make([]dirKey, p.Helpers+1)
 	for i := range pl.keys {
 		k := pinned.ps[i]
 		pl.keys[i] = dirKey{key: Key{Domain: dir, First: uint64(i) * p.Range.Size}, slice: k.slice}
-		l := pinned
+		l := &pinned
 		c, collides := l.judge(i)
 		if !collides && !k.pinned {
 			if c2, ok := unmoved.judge(i); ok {
-				l, c, collides = unmoved, c2, true
+				l, c, collides = &unmoved, c2, true
 			}
 		}
 		if !collides && !pl.unlisted {
 			continue
 		}
-		col := &Collision{Key: k.key, Slice: k.slice, Shared: k.slice}
-		if c.hasShared {
-			col.Shared = c.shared
+		var shared []Shared
+		if k.ok && c.hasShared {
+			if lists[l] == nil {
+				lists[l] = l.sharedByCluster(dir)
+			}
+			shared = lists[l][l.at[k.slice]]
 		}
-		col.Holders = l.holders(col.Shared, dir)
-		pl.keys[i].collision = col
+		pl.keys[i].collision = &Collision{Key: k.key, Slice: k.slice, Shared: shared}
+		pl.collided = append(pl.collided, i)
 	}
+	slices.SortFunc(pl.collided, func(a, b int) int { return strings.Compare(pl.keys[a].collision.Key, pl.keys[b].collision.Key) })
 	return pl
 }
 
@@ -196,6 +213,7 @@ func NewPlan(p Params, dir string) Plan {
 type layout struct {
 	n        uint64
 	ps       []placed
+	occ      map[uint64]uint64 // occupied slice -> the keys on it
 	cs       []cluster
 	at       map[uint64]int      // occupied slice -> its cluster in cs
 	bySlice  map[uint64][]string // occupied slice -> the domains with a key on it
@@ -210,8 +228,8 @@ func newLayout(p Params, known []string, pins map[string]uint64) layout {
 	if len(known) > 0 { // known[0] is the directory's domain
 		ps = append(ps, pastKeys(p, known[0])...)
 	}
-	l := layout{n: n, ps: ps, bySlice: map[uint64][]string{}, inOthers: pinsInOthers(n, ps)}
-	l.cs, l.at = clusters(n, occupancy(ps))
+	l := layout{n: n, ps: ps, occ: occupancy(ps), bySlice: map[uint64][]string{}, inOthers: pinsInOthers(n, ps)}
+	l.cs, l.at = clusters(n, l.occ)
 	for _, k := range ps {
 		if k.ok && !slices.Contains(l.bySlice[k.slice], k.domain) {
 			l.bySlice[k.slice] = append(l.bySlice[k.slice], k.domain)
@@ -259,11 +277,25 @@ func (l layout) judge(i int) (cluster, bool) {
 	return c, !exempt
 }
 
-// holders is the domains other than dir with a key on slice s, sorted.
-func (l layout) holders(s uint64, dir string) []string {
-	hs := slices.DeleteFunc(slices.Clone(l.bySlice[s]), func(d string) bool { return d == dir })
-	slices.Sort(hs)
-	return hs
+// sharedByCluster is, for each cluster index, the slices two or more keys
+// share in it, in the cluster's order from its first slice, each with the
+// domains other than dir on it, sorted; one walk of the occupied slices.
+func (l layout) sharedByCluster(dir string) map[int][]Shared {
+	by := map[int][]Shared{}
+	for s, keys := range l.occ {
+		if keys > 1 {
+			hs := slices.DeleteFunc(slices.Clone(l.bySlice[s]), func(d string) bool { return d == dir })
+			slices.Sort(hs)
+			by[l.at[s]] = append(by[l.at[s]], Shared{Slice: s, Holders: hs})
+		}
+	}
+	for at, ss := range by {
+		first := l.cs[at].first
+		slices.SortFunc(ss, func(a, b Shared) int {
+			return cmp.Compare((a.Slice+l.n-first)%l.n, (b.Slice+l.n-first)%l.n)
+		})
+	}
+	return by
 }
 
 // Domain is the directory's domain SID the plan maps; empty when it maps none.
@@ -314,18 +346,20 @@ func (pl Plan) Claim(n uint32) (rid uint32, ok bool) {
 	return 0, false
 }
 
-// Collisions is the directory domain's keys in collision, sorted by key.
-func (pl Plan) Collisions() []Collision {
-	var cs []Collision
-	for _, dk := range pl.keys {
-		if dk.collision != nil {
-			c := *dk.collision
-			c.Holders = slices.Clone(c.Holders)
-			cs = append(cs, c)
-		}
+// Collisions is the count of the directory domain's keys in collision and
+// the first n of them by key; all of them for a negative n. Each one's
+// Shared is the plan's own list, which every key of its cluster shares:
+// read only.
+func (pl Plan) Collisions(n int) (int, []Collision) {
+	idx := pl.collided
+	if n >= 0 && n < len(idx) {
+		idx = idx[:n]
 	}
-	slices.SortFunc(cs, func(a, b Collision) int { return strings.Compare(a.Key, b.Key) })
-	return cs
+	cs := make([]Collision, len(idx))
+	for j, i := range idx {
+		cs[j] = *pl.keys[i].collision
+	}
+	return len(pl.collided), cs
 }
 
 // PinConflict refuses a pin past the last slice, or whose slice lies in a cluster of the
@@ -487,11 +521,10 @@ func occupancy(ps []placed) map[uint64]uint64 {
 }
 
 // cluster is a run of slices linear probing fills: size slices from first, or
-// the whole ring when size is n. shared is its first slice, in its order, that
-// two or more keys share.
+// the whole ring when size is n. hasShared reports whether two or more keys
+// share one of its slices.
 type cluster struct {
 	first, size uint64
-	shared      uint64
 	hasShared   bool
 }
 
@@ -510,8 +543,8 @@ func clusters(n uint64, occ map[uint64]uint64) ([]cluster, map[uint64]int) {
 	at := make(map[uint64]int, len(occ))
 	for _, s := range slices.Sorted(maps.Keys(occ)) {
 		at[s] = 0
-		if occ[s] > 1 && !c.hasShared {
-			c.shared, c.hasShared = s, true
+		if occ[s] > 1 {
+			c.hasShared = true
 		}
 	}
 	return []cluster{c}, at
@@ -554,8 +587,8 @@ func spread(n uint64, occ map[uint64]uint64) ([]cluster, map[uint64]int) {
 		} else {
 			cs = append(cs, cluster{first: pos, size: keys})
 		}
-		if c := &cs[len(cs)-1]; keys > 1 && !c.hasShared {
-			c.shared, c.hasShared = s, true
+		if keys > 1 {
+			cs[len(cs)-1].hasShared = true
 		}
 		at[s] = len(cs) - 1
 	}

@@ -254,14 +254,16 @@ type Server struct {
 	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
 	sidRead   func()         // a test's view of each domain SID read's end; nil in production
 	sidAnswer func()         // a test's pause between a domain SID read's answer and its store; nil in production
+	sidStep   func(string)   // a test's pause at a domain SID read's step: "refreshed" after each read, "freed" once its slot is free; nil in production
+	pastRaise func()         // a test's pause between a mint's commit and its past-table raise; nil in production
 }
 
 // Conditions appends identity's conditions: the node's
-// machine_account_unhealthy and directory_unreachable, and the installation's
-// machine_password_rotation_failed (RFC 18 §9.2). Their subjects name no
-// node: the node's own conditions carry its ID.
+// machine_account_unhealthy, directory_unreachable and id_source_collision,
+// and the installation's machine_password_rotation_failed (RFC 18 §9.2).
+// Their subjects name no node: the node's own conditions carry its ID.
 func (s *Server) Conditions(dst []health.Condition) []health.Condition {
-	return s.rotationConditions(s.directoryConditions(s.machineAccountConditions(dst)))
+	return s.rotationConditions(s.idSourceConditions(s.directoryConditions(s.machineAccountConditions(dst))))
 }
 
 // refusalsSpec counts the calls resolution refuses, by the reason refused.

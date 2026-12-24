@@ -90,6 +90,9 @@ func (s *Server) startDomainSIDRead(st *State) {
 		for {
 			s.readDomainSID(dc)
 			dc.reading.Store(false)
+			if s.sidStep != nil {
+				s.sidStep("freed")
+			}
 			// An apply that found the slot held as the read gave up woke it;
 			// that wake would be lost, so the read starts again for it.
 			select {
@@ -97,7 +100,16 @@ func (s *Server) startDomainSIDRead(st *State) {
 			default:
 				return
 			}
-			if !s.readsFor(dc) || !dc.reading.CompareAndSwap(false, true) {
+			if !s.readsFor(dc) {
+				return
+			}
+			if !dc.reading.CompareAndSwap(false, true) {
+				// Another read took the slot since: the wake is its apply's,
+				// so it goes back for that read to find.
+				select {
+				case dc.wake <- struct{}{}:
+				default:
+				}
 				return
 			}
 		}
@@ -115,12 +127,17 @@ func (s *Server) readDomainSID(dc *dirCache) {
 	wait := domainSIDRetryFirst
 	for {
 		again := s.refreshDomainSID(dc)
-		select { // an apply made while the read ran was served by it
-		case <-dc.wake:
-		default:
+		if s.sidStep != nil {
+			s.sidStep("refreshed")
 		}
 		if !again {
+			// A wake stays for the caller's loop: a read that gave up as the
+			// source left sssd did not serve an apply that brought it back.
 			return
+		}
+		select { // an apply made while this failed read ran met its failure
+		case <-dc.wake:
+		default:
 		}
 		if s.sidRead != nil {
 			s.sidRead()
@@ -221,16 +238,17 @@ func (s *Server) storeDomainSID(ctx context.Context, dc *dirCache, b []byte) err
 	return nil
 }
 
-// raisePastTable applies the past-table RIDs a mint stored: each k raised to
-// its RID when that is higher.
-func (s *Server) raisePastTable(past map[uint32]uint32) {
+// raisePastTable applies the past-table RIDs a mint stored, judged under the
+// domain SID judged: each k raised to its RID when that is higher. A State
+// under another domain SID applies none, as those RIDs are the other domain's.
+func (s *Server) raisePastTable(judged string, past map[uint32]uint32) {
 	if len(past) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.state.Load()
-	if cur == nil || !cur.sssd() {
+	if cur == nil || !cur.sssd() || cur.idMap.DomainSID != judged {
 		return
 	}
 	m := entity.IDMap{DomainSID: cur.idMap.DomainSID, PastTable: maps.Clone(cur.idMap.PastTable)}
