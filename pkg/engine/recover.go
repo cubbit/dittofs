@@ -588,6 +588,8 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 	// lock: once published, Bind may write the map they read.
 	e.logRefused(&o)
 
+	held := map[entity.ShareID]error{}
+
 	e.mu.Lock()
 
 	closed := e.closed.Load()
@@ -601,8 +603,9 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 		e.publishOpened(&o)
 
 		// A share placed here at Start whose shards moved since is not
-		// attached: it forgets its old device, and one the match now
-		// refuses is held back as Start holds one back.
+		// attached: it forgets its old device and is held back as Start
+		// holds one the match refuses, since its records in this device's
+		// journal are not replayed anywhere else.
 		for id, d := range e.placed {
 			if d == dir && p.of[id] != dir {
 				delete(e.placed, id)
@@ -617,12 +620,19 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 
 		for _, s := range waited {
 			if err, ok := p.unplaced[s.ID]; ok {
-				e.unmatched[s.ID] = err
+				held[s.ID] = err
+			} else if p.of[s.ID] != dir {
+				held[s.ID] = fmt.Errorf("%w: device %s's at the start, %s's now", errSplit, dir, p.of[s.ID])
 			}
 		}
+		maps.Copy(e.unmatched, held)
 	}
 
 	e.mu.Unlock()
+
+	for id, err := range held {
+		e.d.Logger.Warn("share refused at a retried open", "share", id, "device", dir, "err", err)
+	}
 
 	if closed {
 		o.takeBack()

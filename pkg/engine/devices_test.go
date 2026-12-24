@@ -47,9 +47,7 @@ func deviceCtx(t *testing.T) context.Context {
 
 func bindNow(t *testing.T, f *enginetest.Fixture, s engine.Share) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
-	defer cancel()
-	if err := f.E.Bind(ctx, s); err != nil {
+	if err := f.E.Bind(deviceCtx(t), s); err != nil {
 		t.Fatalf("Bind share %v: %v", s.ID, err)
 	}
 }
@@ -149,8 +147,9 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	}
 	readBack(t, f, f.Second.ID, b, []byte("second device"))
 
-	if err := f.E.Bind(t.Context(), f.Share); !errors.Is(err, vfserr.ErrDelay) {
-		t.Errorf("Bind of the refused device's share = %v, want ErrDelay", err)
+	var delay *vfserr.Delay
+	if err := f.E.Bind(deviceCtx(t), f.Share); !errors.As(err, &delay) || delay.Cause != vfserr.DelayFrozen {
+		t.Errorf("Bind of the refused device's share = %v, want ErrDelay with DelayFrozen", err)
 	}
 	if got := f.E.Stats().Shares[f.Share.ID]; got.Device != f.Dir || !errors.Is(got.Refused, journal.ErrUnsuitableStorage) {
 		t.Errorf("the refused share's stats are %+v, want device %s refused as unsuitable", got, f.Dir)
@@ -198,6 +197,46 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	if !tags(t, f, second)[f.Second.Tag] {
 		t.Errorf("device %s's journal is no longer the one serving its share after the retry", second)
 	}
+}
+
+// RFC 8 §2.5: the refusal of the second device, not the first, is raised for
+// that device, and its retry opens that device's journal while the first
+// device's share stays served.
+func TestARefusedSecondDeviceRetriesItsOwnJournal(t *testing.T) {
+	f, second, a, b := twoDevices(t)
+	f.RestartAfter(func() { f.RefuseOpensOn(second, true) })
+	t.Cleanup(func() { f.RefuseOpensOn(second, false) })
+
+	readBack(t, f, f.Share.ID, a, []byte("first device"))
+	if got := f.E.Stats().Shares[f.Second.ID]; got.Device != second || !errors.Is(got.Refused, journal.ErrUnsuitableStorage) {
+		t.Errorf("the refused share's stats are %+v, want device %s refused as unsuitable", got, second)
+	}
+	st := f.E.Stats()
+	var raised bool
+	for dir, js := range st.Journals {
+		for _, c := range js.Conditions {
+			if c.Name == "journal_unsuitable" {
+				raised = raised || dir == second
+				if dir != second {
+					t.Errorf("journal_unsuitable raised on device %s, want only on %s", dir, second)
+				}
+			}
+		}
+	}
+	if !raised {
+		t.Errorf("journal_unsuitable not raised on device %s: %+v", second, st.Journals[second].Conditions)
+	}
+
+	f.RefuseOpensOn(second, false)
+	for deadline := time.Now().Add(deviceBound); f.E.Stats().Journals[second].TagShares[f.Second.Tag] != f.Second.ID; {
+		if time.Now().After(deadline) {
+			t.Fatalf("device %s's share did not attach on its retry", second)
+		}
+		f.Clock.Advance(retryEvery)
+		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
+	}
+	readBack(t, f, f.Second.ID, b, []byte("second device"))
+	readBack(t, f, f.Share.ID, a, []byte("first device"))
 }
 
 // unmatchedRaised reports whether Stats raises share_journal_unmatched for
@@ -336,23 +375,35 @@ func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 		}
 	})
 
-	t.Run("moved off the refused device", func(t *testing.T) {
-		f, _, _, _ := twoDevices(t)
-		f.RestartAfter(func() { f.RefuseOpens(true) })
-		t.Cleanup(func() { f.RefuseOpens(false) })
-		f.Place(f.Share, journal.JournalID{0xee})
-		f.RefuseOpens(false)
-		awaitOpen(t, f, f.Dir)
-		if !unmatchedRaised(f, f.Share.ID) {
-			t.Errorf("share_journal_unmatched not raised for a share the retry found placed nowhere")
-		}
-		if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
-			t.Errorf("Bind of a share the retry found placed nowhere = %v, want ErrUnavailable", err)
-		}
-		if got := f.E.Stats().Journals[f.Dir].TagShares[f.Share.Tag]; !got.IsZero() {
-			t.Errorf("the share placed nowhere is attached as %v on device %s, want it held back", got, f.Dir)
-		}
-	})
+	for _, c := range []struct {
+		name string
+		to   func(f *enginetest.Fixture, second string) journal.JournalID
+	}{
+		{"moved to no device", func(*enginetest.Fixture, string) journal.JournalID { return journal.JournalID{0xee} }},
+		{"moved to the other device", func(f *enginetest.Fixture, second string) journal.JournalID {
+			return journal.JournalID(f.E.Stats().Journals[second].ID)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, second, _, _ := twoDevices(t)
+			f.RestartAfter(func() { f.RefuseOpens(true) })
+			t.Cleanup(func() { f.RefuseOpens(false) })
+			f.Place(f.Share, c.to(f, second))
+			f.RefuseOpens(false)
+			awaitOpen(t, f, f.Dir)
+			if !unmatchedRaised(f, f.Share.ID) {
+				t.Errorf("share_journal_unmatched not raised for a share the retry found moved off its device")
+			}
+			if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind of a share the retry found moved off its device = %v, want ErrUnavailable", err)
+			}
+			for _, dir := range []string{f.Dir, second} {
+				if got := f.E.Stats().Journals[dir].TagShares[f.Share.Tag]; !got.IsZero() {
+					t.Errorf("the moved share is attached as %v on device %s, want it held back", got, dir)
+				}
+			}
+		})
+	}
 }
 
 // RFC 8 §9.1: a clone between shares on two devices' journals is refused as
@@ -380,6 +431,7 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
 	f.Place(foreign, journal.JournalID{0xee})
 	const want = "name no journal of this node's devices"
+	timers := f.Clock.Pending()
 	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), want) {
 		t.Errorf("Bind of a share naming a foreign journal = %v, want ErrUnavailable naming %q", err, want)
 	}
@@ -396,6 +448,9 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	f.Place(foreign, f.Journal)
 	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("a second Bind once the shard names the device's journal = %v, want ErrUnavailable until the next start", err)
+	}
+	if got := f.Clock.Pending(); got != timers {
+		t.Errorf("the refused Binds left %d timers on the clock, want %d: none armed to retry them", got, timers)
 	}
 	f.Clock.Advance(time.Minute)
 	if got := f.E.Stats().Journals[f.Dir].TagShares[foreign.Tag]; !got.IsZero() {

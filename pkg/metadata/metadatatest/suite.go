@@ -203,6 +203,7 @@ func Run(t *testing.T, open Opener) {
 		{"RecordJournalRefusesAChangedDevice", testRecordJournalRefusesAChangedDevice},
 		{"DefaultStoreWritesShardsAtV1", testDefaultStoreWritesShardsAtV1},
 		{"TagsNameEveryShardsJournal", testTagsNameEveryShardsJournal},
+		{"JournalReadsRefuseAShardPastTheLimit", testJournalReadsRefuseAShardPastTheLimit},
 		{"NextID", testNextID},
 		{"WriteAllOrNothing", testWriteAllOrNothing},
 		{"WriteMoreAllOrNothing", testWriteMoreAllOrNothing},

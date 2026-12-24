@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -145,6 +146,10 @@ func shardOf(t *testing.T, s *metadata.Store, id entity.ShareID) entity.ShardID 
 // the identity it replaces to name the new one, and leaves a shard naming
 // another journal, or none, as it was. The zero identity, which every shard
 // placed nowhere names, is refused.
+//
+// decision: a shard with replicas, which RFC 16 §3.2 leaves as it was, is not
+// covered, since no shard record carries replicas yet. Add that leg when the
+// shard record gains them.
 func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
 	s, db := newStore(t, kvo)
 	node := entity.NodeID{1}
@@ -321,6 +326,34 @@ func testDefaultStoreWritesShardsAtV1(t *testing.T, kvo Opener) {
 	must(t, s.RecordJournal(ctx, fresh, node, dir))
 	if got, err := s.Shard(ctx, shard); err != nil || got.Journal != old {
 		t.Errorf("RecordJournal rewrote shard %d to %x (%v), want it left naming %x", shard, got.Journal, err, old)
+	}
+}
+
+// A shard key at or past the shard limit, which no store call writes, is
+// refused as invalid by the reads that decode shard keys, not read past:
+// TagsWithJournals over the share's shard rows and RecordJournalMovingShards
+// over the shard records.
+func testJournalReadsRefuseAShardPastTheLimit(t *testing.T, kvo Opener) {
+	s, db := newStore(t, kvo)
+	node, dir := entity.NodeID{1}, entity.JournalDir("/a")
+	old, fresh := [16]byte{1}, [16]byte{2}
+	must(t, s.RecordJournal(ctx, old, node, dir))
+	sh := share("past", "/past")
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), sh)))
+	past := uint64(entity.ShardLimit)
+	record := codec.NewWriter(shardRecordV2).Uint64(0).Uint64(0).Fixed(old[:]).Encode()
+	row := keys.Uint64(append(keys.ID([]byte{keys.KindS}, sh.ID[:]), keys.SShs), past)
+	must(t, db.Update(ctx, func(tx kv.Txn) error {
+		if err := tx.Set(row, codec.NewWriter(emptyV1).Encode()); err != nil {
+			return err
+		}
+		return tx.Set(keys.Uint64([]byte{keys.KindSH}, past), record)
+	}))
+	if _, err := s.Lifecycle().TagsWithJournals(ctx); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("TagsWithJournals over shard row %d = %v, want ErrInvalidArgument", past, err)
+	}
+	if err := s.RecordJournalMovingShards(ctx, fresh, node, dir); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("RecordJournalMovingShards over shard record %d = %v, want ErrInvalidArgument", past, err)
 	}
 }
 

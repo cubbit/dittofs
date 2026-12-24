@@ -165,6 +165,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 
 		return errNotStarted
 	case e.unmatched[s.ID] != nil && e.table()[s.ID] == nil:
+		// Held back before deviceFor, whose match a corrected shard would
+		// pass, and before the retried open's ErrDelay.
 		cause := e.unmatched[s.ID]
 		e.mu.Unlock()
 

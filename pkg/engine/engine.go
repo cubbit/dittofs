@@ -282,7 +282,7 @@ var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 
 // errDevices refuses a Start over more than one journal device without
 // per-device journals.
-var errDevices = fmt.Errorf("engine: more than one journal device, and no shard record names its share's journal: %w", errUnbuilt)
+var errDevices = fmt.Errorf("engine: more than one journal device, and per-device journals are off: %w", errUnbuilt)
 
 // Start runs the start steps over shares, each complete before the next, and
 // serves the shares once they have all run (RFC 8 §2.5). A step that fails
@@ -406,8 +406,17 @@ func (e *Engine) publishOpened(o *opened) {
 	maps.Copy(t, o.table)
 	e.shares.Store(&t)
 
+	// The device's journal replaces any listed for it, so journalOn never
+	// answers a journal an earlier open of the device published. A new
+	// slice, as Stats and SparesReady range over the old one outside mu.
 	if o.journal != nil {
-		e.journals = append(e.journals, o.journal)
+		js := make([]*versionLimit, 0, len(e.journals)+1)
+		for _, vl := range e.journals {
+			if vl.open.dir != o.dir {
+				js = append(js, vl)
+			}
+		}
+		e.journals = append(js, o.journal)
 	}
 
 	for _, id := range o.raised {
