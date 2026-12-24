@@ -278,7 +278,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 - **Tests:**
   - Vectors (unit): catches a wrong additional-data range.
   - A related member after a `TREE_CONNECT`, to a plain share (accepted), to an encrypting share in an encrypted record (accepted) and to one in a plain record (refused) (unit): catches a rule that refuses every such chain, one that refuses every encrypting share, or one that accepts every such chain.
-  - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): catches a `Route` that does not compare them.
+  - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): each is refused, and its message ID, sent again, is refused as used. Catches a `Route` that does not compare them, or a refusal that gives the ID back.
   - A tree the state marks as made in the chain, used by the second related member after the one that made it (accepted) (unit): catches a `Route` that knows the new tree only from `prev`.
   - A related member whose state holds no tree passes `Route`'s comparison (unit): catches a missing tree refused as a mismatch.
   - A related member whose state holds no session, as after a `CANCEL` in its chain, leaves `Route` with the session, its `FileId` table and the tree `Unwrap` checked (unit): catches a missing session refused as a mismatch, or a tree left empty, which refuses a related `CREATE`.
