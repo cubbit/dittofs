@@ -292,7 +292,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   physical volume but in no thin pool are refused too, which is stricter than RFC 13 §2.2 asks, and
   safe. On macOS: its `stat` device and its APFS container, the whole disk `diskN` of the mount
   source `diskNsM` that `statfs` reports, since every volume of a container shares its free space.
-  On Windows: its volume serial and the disks `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` names; a path
+  On Windows: its volume serial and the disks `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` names, read
+  through a handle to the path, which follows a junction to another volume; a path
   or journal on a Storage Spaces disk (bus type Spaces) is refused as unknown, since two thin spaces
   of one pool name different disks, which is stricter and safe. Any shared element refuses the path
   for this run, the refusal naming the journal and what it shares. RFC 28 Appendix A's platforms
@@ -303,7 +304,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   one, and a file-backed virtual disk is refused with it, since its file may lie on a journal's
   volume. Refused as unknown too, each stricter than RFC 13 §2.2 and safe: on Linux, a mount on no
   block device and no known pool (overlay, tmpfs, a network or FUSE filesystem), so a container
-  must mount a real volume for `salvage.path`, and a leaf block device that is no disk (SCSI,
+  must mount a real volume for `salvage.path`; on macOS, a mount source that is no disk slice
+  (a network, FUSE or autofs mount); and a leaf block device that is no disk (SCSI,
   SATA, NVMe, virtio, Xen, IDE or MMC), such as a loop device, a ZFS volume, or a network, Ceph or
   userspace block device, whose space may lie in a file or pool its slaves do not show; a dangling
   link, or any lookup error but a name not yet made, whose nearest existing ancestor is checked
@@ -489,7 +491,8 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 - **Track:** B. **Depends on:** S2.
 - **Covers:** R24, R25, R32 (RFC 13's salvage leg).
-- **Deliverables:** `Deps.SalvagePath string`, the bootstrap's `salvage.path`, empty when unset. In
+- **Deliverables:** `Deps.SalvagePath string`, the bootstrap's `salvage.path`, which the integration
+  epic passes, empty until then. In
   `salvagepath.go`, `checkSalvagePath(path string, journals []string, id func(string) (pathID,
   error)) error`, a pure comparison of each journal's `pathID` (device, the pool or filesystem
   sharing its free space, the leaf block devices or disks) against the path's, naming the journal it shares with and what it shares, beside the
@@ -499,7 +502,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   thin calls into the OS feeding those parses. No `salvagepath_other.go`: like the journal, the engine
   does not build on any other platform, so a `decision:` in `salvagepath.go` says a platform
   joining RFC 28 Appendix A adds its reader. `Start` runs the check once,
-  after the journals are listed and before serving; a refused path is logged at `Warn` and an unset
+  over `Deps.Devices` before its start steps, so before serving; a refused path is logged at `Warn` and an unset
   one only at `Debug`, so a node with offload off starts as before, and either is kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**

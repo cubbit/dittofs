@@ -307,8 +307,9 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	salvage := checkSalvagePath(e.d.SalvagePath, e.d.Devices, salvagePathID)
 	// decision: an unset path reads nothing and logs only at Debug, so a node
 	// that sets no salvage.path, the default while offload is off, starts as
-	// it did before the check. Raise an unset path to Warn once offload is on
-	// and the bootstrap passes salvage.path; each export reports it anyway.
+	// it did before the check. A set path is checked whatever offload's state.
+	// Raise an unset path to Warn once offload is on and the bootstrap passes
+	// salvage.path; each export reports it anyway.
 	switch {
 	case errors.Is(salvage, errSalvageUnset):
 		e.d.Logger.Debug("salvage path unset")
