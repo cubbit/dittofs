@@ -7,7 +7,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 var (
@@ -137,6 +136,29 @@ func (p placement) refusals(devices []string, shares []Share) map[entity.ShareID
 	return out
 }
 
+// conditionShareJournalUnmatched is RFC 25 §3.9's condition for a share the
+// journal match refused (RFC 8 §2.5 step 1): unhealthy, until a start finds
+// the match passing or the share is removed.
+const conditionShareJournalUnmatched = "share_journal_unmatched"
+
+// unmatchedCondition is share_journal_unmatched for share id, which the
+// journal match refused with cause: the refusal it met and the identities
+// its shards name are in cause's text.
+func unmatchedCondition(id entity.ShareID, cause error) Condition {
+	return Condition{
+		Name:    conditionShareJournalUnmatched,
+		Subject: Subject{Scope: ScopeShare, ID: id.String()},
+		Cause:   cause,
+		Detail:  "the share is not attached until a start finds its shards naming one of this node's journals",
+	}
+}
+
+// unmatched reports whether err is a refusal of the journal match: a
+// share whose shards name no journal of this node's devices, or two.
+func unmatched(err error) bool {
+	return errors.Is(err, errUnplaced) || errors.Is(err, errSplit)
+}
+
 // deviceOf is the device of devices whose recorded journal, in ids, is the
 // one identity journals lists: the identities a share's shards name. The zero
 // identity, or none listed, places the share on a node's one device.
@@ -199,7 +221,7 @@ func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, erro
 	}
 
 	if dir, err = deviceOf(e.d.Devices, ids, journals); err != nil {
-		return "", fmt.Errorf("engine: share %v: %w: %w", id, err, vfserr.ErrInvalid)
+		return "", fmt.Errorf("engine: share %v: %w", id, err)
 	}
 
 	e.mu.Lock()

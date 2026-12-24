@@ -138,7 +138,8 @@ func (e *Engine) table() bindings {
 // yet; a share being removed answers ErrStale. A share whose journal waits for
 // a retried open (RFC 8 §2.5) answers ErrDelay too, and one whose journal's
 // metadata reconcile is still owed at start answers ErrUnavailable, every
-// time. The lifecycle mutex
+// time, and so does one the journal match refused, at start or at a Bind,
+// until the next start. The lifecycle mutex
 // is held to read and swap the table, and across the journal's Share that
 // replaces a served share's limit, which does no I/O; never across I/O.
 func (e *Engine) Bind(ctx context.Context, s Share) error {
@@ -181,6 +182,12 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
+	case b == nil && unmatched(placeErr):
+		e.health.Shares[s.ID] = ShareStats{Refused: placeErr}
+		e.mu.Unlock()
+		e.d.Logger.Warn("share refused at bind", "share", s.ID, "err", placeErr)
+
+		return fmt.Errorf("engine: share %v: %w: %w", s.ID, placeErr, vfserr.ErrUnavailable)
 	case b == nil && placeErr != nil:
 		e.mu.Unlock()
 
@@ -251,7 +258,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 
 // heldBack refuses a Bind of share id, which Start refused over an open
 // journal, for its settings or for an unfinished clone tying it to a share
-// so refused, or which a failed retried open left unattached;
+// so refused, or which a failed retried open left unattached, or which the
+// journal match refused at Start or at an earlier Bind;
 // cause is that refusal, named in the text so the caller's record keeps the
 // setting at fault, and not wrapped, so ErrUnavailable is the one sentinel.
 //
@@ -263,8 +271,15 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 // journal holds. It is served from the next start. Withdraw this once a Bind of such a
 // share runs those steps for it, or Start runs them and holds back only the
 // publish.
+//
+// decision: a share the journal match refused is held back the same way,
+// whether Start or a Bind met the refusal, so a Bind after its shards are
+// corrected still answers ErrUnavailable and the share attaches at the next
+// start (RFC 8 §2.5). Nothing in the engine changes the match, so the node
+// treats the refusal as final and binds again only when the share list
+// moves. Withdraw it if a Bind is to attach a share once its shards match.
 func heldBack(id entity.ShareID, cause error) error {
-	return fmt.Errorf("engine: share %v: refused at start (%v), and Bind does not attach a share start refused: served from the next start: %w",
+	return fmt.Errorf("engine: share %v: refused (%v), and Bind does not attach a refused share: served from the next start: %w",
 		id, cause, vfserr.ErrUnavailable)
 }
 

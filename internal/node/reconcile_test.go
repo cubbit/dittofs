@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -632,6 +633,60 @@ func TestReconcileRetriesABindTheEngineRefused(t *testing.T) {
 	}
 	if got := h.Node().Positions(); got != pos {
 		t.Errorf("positions while the bind was retried: got %+v, want %+v, no counter moved", got, pos)
+	}
+}
+
+// RFC 8 §2.5 step 1: with per-device journals on, a share whose shard names
+// a journal identity other than the node's one device's is refused at its
+// Bind as final: the engine records the refusal, reconcile counts no error
+// and records it not to retry, and no share pass runs for it again while no
+// counter moves.
+func TestReconcileTakesAJournalMatchRefusalAsFinal(t *testing.T) {
+	var f *kvtest.FaultKV
+	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+		f = kvtest.NewFaultKV(cfg.KV)
+		cfg.KV = f
+		return node.NewPerDevice(cfg)
+	}))
+	started(t, h)
+	configure(t, h, storeA)
+	caughtUp(t, h)
+	// The share pass that lists the new share is held at its namespaces'
+	// scan until the share's shard names the foreign journal, so the
+	// refusal is its Bind's, not a start's.
+	pass := sim.NewTestClock(time.Unix(0, 0))
+	setFault(t, f, pass, sim.Rule{Op: kvtest.OpScan, Key: nsScan, Count: 1, Action: sim.FaultAction{Delay: time.Hour}})
+	sh := createShare(t, h, "a", storeA)
+	foreign := [16]byte{0xee} // no device's journal
+	if err := metadatatest.PlaceShard(t.Context(), f, h.Store(), sh.ID, sh.Shard, foreign); err != nil {
+		t.Fatalf("place the share's shard on a foreign journal: %v", err)
+	}
+	heldUntil(t, h, pass, "share pass that lists the new share")
+	pass.Advance(time.Hour)
+	caughtUp(t, h)
+	if inEngine(h, sh.ID) {
+		t.Fatalf("share whose shard names a foreign journal: bound, want refused")
+	}
+	if got := h.Node().Engine().Stats().Shares[sh.ID].Refused; got == nil {
+		t.Errorf("the engine's Stats records no refusal for the share, want the journal match's")
+	}
+	if !refusedShare(h.Node().Refused(), sh.ID) {
+		t.Errorf("refused records: got %s, want share a", describe(h.Node().Refused()))
+	}
+	if got := series(t, h, "dittofs_node_reconcile_errors_total", "shares"); got != 0 {
+		t.Errorf("share reconcile errors after a final refusal: got %v, want 0", got)
+	}
+
+	// The refusal is not retried: with the namespaces' scan held, turns
+	// that move no counter run no share pass.
+	held := sim.NewTestClock(time.Unix(0, 0))
+	setFault(t, f, held, sim.Rule{Op: kvtest.OpScan, Key: nsScan, Count: 1, Action: sim.FaultAction{Delay: time.Hour}})
+	defer held.Advance(time.Hour) // a failed test's Stop finds no scan held
+	for range 5 {
+		turn(h)
+	}
+	if n := held.Pending(); n != 0 {
+		t.Errorf("a share pass ran with no counter moved since the refusal (%d scans held), want the refusal final", n)
 	}
 }
 

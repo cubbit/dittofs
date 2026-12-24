@@ -222,12 +222,15 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 // forget record. Revisit when placement can move a share's shards between
 // devices.
 func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) (err error) {
-	// The cached placement goes once the tag is forgotten; deviceFor below
-	// may have cached it again.
+	// The cached placement, and a journal match's refusal, go once the tag
+	// is forgotten; deviceFor below may have cached the placement again.
 	defer func() {
 		if err == nil {
 			e.mu.Lock()
 			delete(e.placed, id)
+			if unmatched(e.health.Shares[id].Refused) {
+				delete(e.health.Shares, id) // share_journal_unmatched goes with it
+			}
 			e.mu.Unlock()
 		}
 	}()

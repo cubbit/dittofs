@@ -600,6 +600,13 @@ func (e *Engine) Stats() Stats {
 		}
 	}
 
+	for id, sh := range s.Shares {
+		if unmatched(sh.Refused) {
+			sh.Conditions = append(sh.Conditions, unmatchedCondition(id, sh.Refused))
+			s.Shares[id] = sh
+		}
+	}
+
 	for _, c := range conds {
 		if c.Subject.Scope != ScopeShare {
 			continue
