@@ -65,8 +65,9 @@ func TestCheckSalvagePathUnset(t *testing.T) {
 }
 
 // TestLinuxPathID reads a recorded host's mount table and sys/block: two
-// btrfs subvolumes of one filesystem, mounted through one member or two, two
-// ZFS datasets of one pool, two thin volumes of one pool, two LVs on separate
+// btrfs subvolumes of one filesystem, mounted through one member, two or a
+// device-mapper member, beside two btrfs filesystems apart and a member no
+// filesystem lists, two ZFS datasets of one pool, two thin volumes of one pool, two LVs on separate
 // disks, a mount point with an escaped space, a mount hidden by a later one at
 // its parent, a loop device, a ZFS volume, and a device no mount line names.
 // Each path has a device of its own, so only the mount source or the block
@@ -82,6 +83,9 @@ func TestLinuxPathID(t *testing.T) {
 		name, salvage, majMin, journal, want string
 	}{
 		{name: "btrfs subvolumes", salvage: "/srv/btrfs/salvage/x", majMin: "0:47", journal: "/srv/btrfs/journal", want: "btrfs filesystem 4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b"},
+		{name: "btrfs on a device-mapper member", salvage: "/srv/btrfs3/salvage", majMin: "0:53", journal: "/srv/btrfs/journal", want: "btrfs filesystem 4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b"},
+		{name: "btrfs filesystems apart", salvage: "/srv/btrfs4/salvage", majMin: "0:55", journal: "/srv/btrfs/journal"},
+		{name: "a btrfs member no filesystem lists", salvage: "/srv/btrfs5/salvage", majMin: "0:57", journal: "/var/journal", want: "btrfs device sdj is in no filesystem"},
 		{name: "btrfs subvolumes mounted through two members", salvage: "/srv/btrfs2/salvage", majMin: "0:49", journal: "/srv/btrfs/journal", want: "btrfs filesystem 4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b"},
 		{name: "ZFS datasets", salvage: "/srv/zfs/salvage", majMin: "0:51", journal: "/srv/zfs/journal/j", want: "ZFS pool tank"},
 		{name: "thin volumes", salvage: "/srv/thin/salvage", majMin: "253:4", journal: "/srv/thin/journal", want: "shares block device sda2"},
@@ -111,15 +115,6 @@ func TestLinuxPathID(t *testing.T) {
 				t.Fatalf("salvage %s, journal %s: %v, want a refusal containing %q", tc.salvage, tc.journal, err, tc.want)
 			}
 		})
-	}
-}
-
-// TestBtrfsUUIDRefusesAnUnlistedDevice refuses a btrfs mount's device that
-// no filesystem under /sys/fs/btrfs lists, rather than naming it by itself.
-func TestBtrfsUUIDRefusesAnUnlistedDevice(t *testing.T) {
-	root := os.DirFS(filepath.Join("testdata", "salvagepath", "host"))
-	if uuid, err := btrfsUUID(root, "sdc"); err == nil || !strings.Contains(err.Error(), "btrfs device sdc is in no filesystem") {
-		t.Fatalf("btrfsUUID(sdc) = %q, %v, want a refusal naming sdc", uuid, err)
 	}
 }
 

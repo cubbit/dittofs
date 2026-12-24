@@ -45,8 +45,8 @@ type mount struct {
 // linuxPathID is the identity of the directory p, whose stat device is
 // device and devMajMin as mountinfo writes it, read from the mount table and
 // the block devices under root, the filesystem rooted at "/": the mount
-// source of the mount p lies in (a btrfs filesystem's device, a ZFS dataset's
-// pool) and the leaf block devices its device reaches through each
+// source of the mount p lies in (a ZFS dataset's pool; a btrfs filesystem,
+// named by its UUID) and the leaf block devices its device reaches through each
 // device-mapper layer's slaves. A thin volume reaches its pool's devices, so
 // it shares them with every volume of the pool; two plain LVs on one physical
 // volume share it too, and so do two partitions' volumes on one disk's
@@ -64,8 +64,7 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 		return pathID{}, err
 	}
 	id := pathID{device: device}
-	switch m.fsType {
-	case "zfs":
+	if m.fsType == "zfs" {
 		pool, _, _ := strings.Cut(m.source, "/")
 		id.pool = "ZFS pool " + pool
 		return id, nil
@@ -74,7 +73,14 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 	if err != nil {
 		return pathID{}, err
 	}
-	if m.fsType == "btrfs" && name != "" {
+	// decision: a mount on no block device (overlay, tmpfs, a network or FUSE
+	// filesystem) is refused, since the free space behind it cannot be traced;
+	// a container must mount a real volume at salvage.path. Withdraw it for a
+	// filesystem once a reader traces its backing store, as for overlay's.
+	if name == "" {
+		return pathID{}, fmt.Errorf("%s is a %s mount on no block device, whose free space cannot be checked", m.point, m.fsType)
+	}
+	if m.fsType == "btrfs" {
 		// A btrfs filesystem is named by its UUID, so two subvolumes mounted
 		// through different members of one filesystem share it.
 		uuid, err := btrfsUUID(root, name)
@@ -83,24 +89,16 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 		}
 		id.pool = "btrfs filesystem " + uuid
 	}
-	// decision: a mount on no block device (overlay, tmpfs, a network or FUSE
-	// filesystem) is refused, since the free space behind it cannot be traced;
-	// a container must mount a real volume at salvage.path. Withdraw it for a
-	// filesystem once a reader traces its backing store, as for overlay's.
-	if name == "" {
-		return pathID{}, fmt.Errorf("%s is a %s mount on no block device, whose free space cannot be checked", m.point, m.fsType)
-	}
 	id.leaves, err = leaves(root, name)
 	return id, err
 }
 
 // btrfsUUID is the UUID of the btrfs filesystem the block device name is a
-// member of, the /sys/fs/btrfs entry listing it among its devices. A member
-// no entry lists cannot be checked.
+// member of, the /sys/fs/btrfs entry listing it among its devices.
 func btrfsUUID(root fs.FS, name string) (string, error) {
 	fss, err := fs.ReadDir(root, sysBtrfs)
 	if err != nil {
-		return "", fmt.Errorf("btrfs filesystems: %w", err)
+		return "", fmt.Errorf("btrfs filesystems, whose free space cannot be checked without them: %w", err)
 	}
 	for _, f := range fss {
 		if _, err := fs.Stat(root, path.Join(sysBtrfs, f.Name(), "devices", name)); err == nil {

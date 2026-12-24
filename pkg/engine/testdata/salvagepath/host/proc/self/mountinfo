@@ -16,3 +16,6 @@
 44 40 259:1 / /srv/md/journal rw,relatime shared:24 - ext4 /dev/md0p1 rw
 45 40 259:2 / /srv/md/salvage rw,relatime shared:25 - ext4 /dev/md0p2 rw
 46 22 0:48 /@salvage2 /srv/btrfs2/salvage rw,relatime shared:26 - btrfs /dev/sdg rw,space_cache=v2,subvolid=258,subvol=/@salvage2
+47 22 0:52 /@s3 /srv/btrfs3/salvage rw,relatime shared:27 - btrfs /dev/mapper/crypt-data rw,space_cache=v2,subvolid=259,subvol=/@s3
+48 22 0:54 /@s4 /srv/btrfs4/salvage rw,relatime shared:28 - btrfs /dev/sdi rw,space_cache=v2,subvolid=256,subvol=/@s4
+49 22 0:56 /@s5 /srv/btrfs5/salvage rw,relatime shared:29 - btrfs /dev/sdj rw,space_cache=v2,subvolid=256,subvol=/@s5
