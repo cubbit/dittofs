@@ -1127,7 +1127,7 @@ func BenchmarkJ1_MixedDurability(b *testing.B) {
 				return sink.sync(0)
 			}
 			var err error
-			mine, err = jbMixedSmall(sink, int64(iter)<<40, &done)
+			mine, err = jbMixedSmall(sink, int64(iter)*jbMixedIterBase, &done)
 			return err
 		})
 		small = append(small, mine...)
@@ -1140,6 +1140,9 @@ func BenchmarkJ1_MixedDurability(b *testing.B) {
 const (
 	jbMixedStreamBlock = 1 << 20
 	jbMixedSmallBlock  = 4 << 10
+	// jbMixedIterBase moves each iteration's file offsets a tibibyte apart so
+	// iterations never share extents.
+	jbMixedIterBase = int64(1) << 40
 	// jbMixedRateHold is how long each paced mixed row holds its background
 	// rate: long enough for several hundred small commits at 192 MB/s, short
 	// enough for four rates in a few minutes.
@@ -1154,9 +1157,11 @@ const (
 // moves the next block to the write's end, so a slow write delays the blocks
 // after it rather than catching up in a burst, and a device slower than the
 // rate writes fewer bytes. The MB/s column is the background rate the row
-// reached. The metrics are the p50 and p99 of the small writer's write and
-// sync together. It has no raw twin and no target, and is judged on its own
-// against the same box's earlier runs.
+// reached. It reports the p50 and p99 of the small writer's write and sync
+// together, `small-commits/iter` for the commits those cover, and
+// `spare-refusals/iter` as the burst rows do; at 64 and 192 MB/s the stream
+// rolls inside the hold. It has no raw twin and no target, and is judged on
+// its own against the same box's earlier runs.
 func BenchmarkJ1_MixedDurabilityRates(b *testing.B) {
 	for _, mbps := range []int{0, 16, 64, 192} {
 		b.Run(fmt.Sprintf("rate=%dMBps", mbps), func(b *testing.B) {
@@ -1173,11 +1178,12 @@ func jbMixedRate(b *testing.B, mbps int) {
 
 	// The small writer syncs continuously, so warm the stream as the sync rows do.
 	sink := jbJournalJ1(b, jbSpec{syncEach: true})
+	refusedBefore := sink.spareRefusals()
 	var small []time.Duration
 	var streamed int64
 	b.ResetTimer()
 	for iter := range b.N {
-		base := int64(iter) << 40
+		base := int64(iter) * jbMixedIterBase
 		deadline := time.Now().Add(jbMixedRateHold)
 		var done atomic.Bool
 		var mine []time.Duration
@@ -1206,6 +1212,8 @@ func jbMixedRate(b *testing.B, mbps int) {
 		b.Fatalf("bench: the %d MB/s background stream wrote no bytes", mbps)
 	}
 	b.SetBytes(streamed / int64(b.N))
+	b.ReportMetric(float64(len(small))/float64(b.N), "small-commits/iter")
+	b.ReportMetric(float64(sink.spareRefusals()-refusedBefore)/float64(b.N), "spare-refusals/iter")
 	jbReportP50P99(b, [][]time.Duration{small}, "sync-write-µs")
 }
 

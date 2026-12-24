@@ -113,7 +113,7 @@ Notes on what a row measures:
   call. It drops attempts refused for want of a spare, so it can understate when a roll
   happens inside the burst. The J1 and J2 burst rows over the journal report
   `spare-refusals/iter` inside the timed window, the writes refused for want of a spare;
-  the mixed case reports none. The large-file row reports
+  the mixed case's unpaced row reports none and its paced rows report it. The large-file row reports
   the complement beside it: `p99-write-waited-µs`, the whole call from first attempt to
   success, so every spare refusal's wait is timed in. Its MB/s is the average over the whole
   stream, the cache-absorbed start included; `MB/s-after-cache` is the second half of each
@@ -184,14 +184,18 @@ Notes on what a row measures:
   rate of 0, which runs the small writer alone, reports none. The paced
   rows warm the stream before the timer, as the sync rows do. Each reports
   `p50-sync-write-µs` and `p99-sync-write-µs`, the small writer's write and sync together,
-  and has no raw twin and no target.
+  `small-commits/iter` (the commits timed) and `spare-refusals/iter` (writes refused for want
+  of a spare). At 64 and 192 MB/s the stream fills a 256 MiB segment inside the hold, so
+  those rows' Syncs include rolls. It has no raw twin and no target.
 - The J1 rows with a sync on a warmed stream — the `-sync` rows of `WriteSequential`,
-  `WriteRandom`, `OverwriteSequential` and `OverwriteRandom`, and the paced mixed rows — time
-  steady-state Syncs: before the timer, one
-  write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill and
-  conditioning behind that take are waited out, as the raw twin's own preparation runs untimed; their
-  `spare-refusals/iter` reads 0. RFC 1 §9.6's J1 target is judged on this warmed form for the
-  sync pattern. **Recorded runs before this change timed a cold stream** — the
+  `WriteRandom`, `OverwriteSequential` and `OverwriteRandom`, and the paced mixed rows — share
+  the warm-up before the timer: one write and `Sync` of a file no writer uses takes the
+  stream's first segment, and the pool's refill and conditioning behind that take are waited
+  out, as the raw twin's own preparation runs untimed. The `-sync` rows time steady-state
+  Syncs and their `spare-refusals/iter` reads 0; the paced mixed rows roll inside the hold at
+  64 and 192 MB/s, so their Syncs include a roll's seal rather than steady-state Syncs alone
+  and they report their `spare-refusals/iter`. RFC 1 §9.6's J1 target is judged on this
+  warmed form for the sync pattern. **Recorded runs before this change timed a cold stream** — the
   first writes refused for want of a spare (87 to 884 refusals per iteration) and, on Linux, the
   refill's 256 MiB zero-fill and flush inside the burst (the overwrite rows' untimed create pass
   already took the first segment, so only the refill could land in theirs) — so a sync row of the host tables below
