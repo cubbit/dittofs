@@ -77,6 +77,24 @@ func TestMutationsRecordsEachMutatingCallItPasses(t *testing.T) {
 	}
 }
 
+// A list of xattrs is one ChangeXattrs in the record, refused or not, so a
+// handler that sets them one by one is seen.
+func TestMutationsRecordsOneChangeXattrsPerList(t *testing.T) {
+	s := memory.New(t)
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
+	xs := []vfs.Xattr{{Name: []byte("a"), Value: []byte("1")}, {Name: []byte("b"), Value: []byte("2")}}
+	if _, err := s.ChangeXattrs(t.Context(), s.Admin(), vfs.Target{H: h}, xs); err != nil {
+		t.Fatalf("ChangeXattrs: %v", err)
+	}
+	refused := append(xs, vfs.Xattr{Value: []byte("no name")})
+	if _, err := s.ChangeXattrs(t.Context(), s.Admin(), vfs.Target{H: h}, refused); err == nil {
+		t.Fatal("ChangeXattrs of an empty name was not refused")
+	}
+	if got, want := s.Ops(), []vfs.Op{vfs.OpChangeXattrs, vfs.OpChangeXattrs}; !slices.Equal(got, want) {
+		t.Errorf("Ops = %v, want %v", got, want)
+	}
+}
+
 // smbCall is the administrator's call on SMB session id, with SMB's capabilities.
 func smbCall(s *memory.Service, id uint64) vfs.Call {
 	c := s.Admin()

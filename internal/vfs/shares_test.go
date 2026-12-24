@@ -1406,7 +1406,7 @@ func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
 	}
 	info, err := s.StatFS(ctx, admin, a)
 	want := vfs.FilesystemInfo{Capabilities: vfs.Capabilities{
-		CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+		CaseSensitive: true, CasePreserving: true, Fold: entity.FoldIdentity, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
 	}}
 	if err != nil || info != want {
 		t.Errorf("StatFS of /a: %+v, %v; want %+v", info, err, want)
@@ -1439,6 +1439,43 @@ func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
 		if stored := err == nil; stored == c.want {
 			t.Errorf("fold %v, names %v: a name that is not UTF-8 stored %v (%v), where UTF8Only is %v", c.fold, c.names, stored, err, c.want)
+		}
+	}
+}
+
+// StatFS answers the rule the share finds names by: two names fold alike under
+// Capabilities.Fold exactly when a lookup of one finds the other. The table
+// folds é, which an ASCII fold does not, and keeps the Kelvin sign and long s
+// apart from k and s, which Go's case folding does not.
+func TestStatFSAnswersTheFoldLookupUses(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	for i, fold := range entity.FoldRules {
+		name := "s" + strconv.Itoa(i)
+		_, root := s.mountShare(t, entity.Share{Name: name, Path: "/" + name, Fold: fold, Names: entity.NamesPOSIX}, entity.ExportPolicy{})
+		info, err := s.StatFS(ctx, admin, root)
+		s.must(t, err)
+		got := info.Capabilities.Fold
+		for _, c := range []struct {
+			made, asked string
+			upcase      bool // the same name under FoldUpcase
+		}{
+			{"a.txt", "A.TXT", true},
+			{"é", "É", true},
+			{"ß", "SS", false},
+			{"\u212A", "k", false}, // the Kelvin sign
+			{"\u017F", "s", false}, // long s
+		} {
+			_, err := s.Create(ctx, admin, root, []byte(c.made), vfs.CreateArgs{Kind: vfs.CreateRegular})
+			s.must(t, err)
+			want := c.upcase && fold == vfs.FoldUpcase
+			if same := bytes.Equal(got.Fold([]byte(c.made)), got.Fold([]byte(c.asked))); same != want {
+				t.Errorf("fold %v, answered as %v: %q and %q fold alike %v, want %v", fold, got, c.made, c.asked, same, want)
+			}
+			if _, _, err := s.Lookup(ctx, admin, root, []byte(c.asked)); (err == nil) != want {
+				t.Errorf("fold %v: lookup of %q where %q is: %v, want found %v", fold, c.asked, c.made, err, want)
+			}
 		}
 	}
 }

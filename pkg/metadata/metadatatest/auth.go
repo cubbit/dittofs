@@ -27,6 +27,7 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 		"write":  files.Authorize(ctx, alice, h, nil, nil, entity.WriteData),
 		"append": files.Authorize(ctx, alice, h, nil, nil, entity.AppendData),
 		"xattr":  files.SetXattr(ctx, alice, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
+		"xattrs": files.ChangeXattrs(ctx, alice, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("v")}}),
 		"link":   ns.Link(ctx, alice, pub, []byte("y"), h),
 	} {
 		if !isPerm(e) {

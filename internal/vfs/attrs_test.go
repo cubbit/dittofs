@@ -242,6 +242,9 @@ func TestEveryChangesWCCIsReadInOneHold(t *testing.T) {
 		},
 		"SetXattr":    func(t vfs.Target) (vfs.WCC, error) { return s.SetXattr(ctx, admin, t, x, vfs.XattrEither) },
 		"RemoveXattr": func(t vfs.Target) (vfs.WCC, error) { return s.RemoveXattr(ctx, admin, t, x.Name) },
+		"ChangeXattrs": func(t vfs.Target) (vfs.WCC, error) {
+			return s.ChangeXattrs(ctx, admin, t, []vfs.Xattr{x})
+		},
 	} {
 		h := s.file(t, name, s.alice.Principal, 0o644)
 		id := fileOf(h)
@@ -485,6 +488,7 @@ func TestXattrsOfAGoneFileAreStale(t *testing.T) {
 		"SetXattr, Replace": errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrReplace)),
 		"SetXattr, Either":  errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrEither)),
 		"RemoveXattr":       errOf(s.RemoveXattr(ctx, admin, vfs.Target{H: gone}, x.Name)),
+		"ChangeXattrs":      errOf(s.ChangeXattrs(ctx, admin, vfs.Target{H: gone}, []vfs.Xattr{x})),
 	} {
 		if !errors.Is(err, vfs.ErrStale) || errors.Is(err, vfs.ErrNotFound) {
 			t.Errorf("%s on a file the store does not hold: %v, want ErrStale, never ErrNotFound", name, err)
@@ -545,8 +549,12 @@ func TestEveryAttributesCallIsAdmitted(t *testing.T) {
 		"Xattrs":        func() error { _, err := s.Xattrs(ctx, c, h); return err },
 		"SetXattr":      func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
 		"RemoveXattr":   func() error { _, err := s.RemoveXattr(ctx, c, tg, []byte("a")); return err },
-		"Streams":       func() error { _, err := s.Streams(ctx, c, h); return err },
-		"Access":        func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
+		"ChangeXattrs": func() error {
+			_, err := s.ChangeXattrs(ctx, c, tg, []vfs.Xattr{{Name: []byte("a"), Value: []byte("v")}})
+			return err
+		},
+		"Streams": func() error { _, err := s.Streams(ctx, c, h); return err },
+		"Access":  func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, vfs.ErrAccess) {

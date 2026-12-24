@@ -797,6 +797,15 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 		})
 }
 
+// ChangeXattrs applies xs to t's file in one change of it, all or none, as the
+// store's Files.ChangeXattrs matches and bounds them.
+func (fs *Filesystem) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	return fs.change(ctx, c, t, vfs.OpChangeXattrs, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
+		func(a *admitted, _ vfs.File) error {
+			return storeErr(fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, t.H, xs))
+		})
+}
+
 // RemoveXattr removes one xattr of t's file. A name SetXattr refuses is
 // refused as SetXattr refuses it, ErrInvalid or ErrNameTooLong, since no
 // such name is stored; one not there is ErrNotFound.

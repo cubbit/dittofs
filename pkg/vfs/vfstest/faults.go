@@ -523,6 +523,13 @@ func (f *FaultService) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x
 	return f.inner.SetXattr(ctx, c, t, x, m)
 }
 
+func (f *FaultService) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	if err := f.at(ctx, vfs.OpChangeXattrs); err != nil {
+		return vfs.WCC{}, err
+	}
+	return f.inner.ChangeXattrs(ctx, c, t, xs)
+}
+
 func (f *FaultService) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
 	if err := f.at(ctx, vfs.OpRemoveXattr); err != nil {
 		return vfs.WCC{}, err
