@@ -7,6 +7,7 @@ rows of Appendix G, §9.1 (file ids), §9.3 (sparse files), §15 (the empty snap
 [§16.5](../docs/internals/rfcs/rfc-22-smb.md#16.5%20Errors);
 [RFC 17 §5.2](../docs/internals/rfcs/rfc-17-vfs.md#5.2%20Read) and
 [§5.9](../docs/internals/rfcs/rfc-17-vfs.md#5.9%20Copy%20and%20clone);
+RFC 13 Appendix B's `clone_max_len`;
 [RFC 20 §4.3, §4.6 and §6.5](../docs/internals/rfcs/rfc-20-adapters.md#4.6%20Held%20requests);
 [MS-SMB2 3.3.5.15](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/)
 and its subsections, MS-FSCC 2.3 and MS-FSA 2.1.5.10.
@@ -14,7 +15,7 @@ The epic is [E13 of the SMB plan](rfc-22-smb-plan.md#epic-13---control-codes-and
 
 **Track:** C.
 
-**Epic 13 estimate: 6 subtasks, 12 man-days.**
+**Epic 13 estimate: 6 subtasks, 12.5 man-days.**
 
 The SMB plan gives this epic 4 subtasks and 9 man-days, T13.4 apart. T13.2 is split into copychunk
 and duplicate-extents, and T13.3 into a store piece and its handlers. The difference is the store
@@ -23,10 +24,15 @@ empty snapshot listing.
 
 **Depends on:** synchronisation point S2. The rest is by subtask: E3's `ioctl` table and error table
 (T3.5, T3.8) for T13.1, and its `HoldCodec` (T3.7) for T13.5; E6's `TREE_CONNECT` (T6.1b) for T13.5;
-E7's open table and rows (T7.2, T7.2b, T7.5, T7.6, T7.7); E8's granted access and digest (T8.3d) and
-its volume object id (T8.3b). T13.3b also waits on the RFC change of O1.
+E7's open table and rows (T7.2a, T7.2b, T7.5b, T7.6b, T7.7); E8's granted access and digest (T8.3d)
+and its volume object id (T8.3b). Three open points of §9 are answered first as well: the RFC changes
+of O4 for T13.3a and O1 for T13.3b, and the rulings of O3 for T13.2a and T13.2b and O5 for T13.3b.
 
-**Blocks:** E16.
+The split ids are not in the SMB plan. T6.1b is epic 6's document's, in
+[#8939](https://github.com/cubbit/dittofs/pull/8939), and T7.2a, T7.2b, T7.5b and T7.6b are epic 7's,
+in [#8826](https://github.com/cubbit/dittofs/pull/8826), both open.
+
+**Blocks:** E16, and E8's T8.4b, which needs T13.3a (O4).
 
 ---
 
@@ -76,6 +82,7 @@ At the end of the epic:
 - **E9:** leases, oplocks and holds.
 - **E10:** durable handles and replay.
 - **E13:** this epic.
+- **E15:** the SMB suites turned on for v2, with their lists of known failures.
 - **E16:** the suites, the end-to-end rows and the benchmarks.
 - **S2:** the SMB test foundations run in CI.
 - **S24:** RFC 22 §17's invariant on copies and clones, not a synchronisation point.
@@ -92,7 +99,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 2, Fuzz tests where relevant | T13.1, T13.2a | The payload structs join `FuzzCodec`; the copychunk request, decoded by hand (D2), has its own target. |
 | rule 3, Observability follows RFC 25 and RFC 20 §10 | T13.1, T13.2a | The `IOCTL` command's series count these requests. An unknown control code is a debug field and never a label. No resume key is logged. |
 | rule 4, Leaks, allocations and profiles | T13.1, T13.2a, T13.2b, T13.3b, T13.5 | Each pipeline test ends with `adaptertest.CheckLeaks`. The fixed payload structs are registered at 0 allocations. |
-| rule 5, Known failures shrink | T13.2a, T13.2b, T13.3b, T13.5 | A suite test that turns green leaves its `known.yaml` in the same change. |
+| rule 5, Known failures shrink | T13.5 | The suites are off until E15, which rewrites their `known.yaml`; T13.5 hands it the tests of O2 that fail. |
 | rule 6, v2 ignores v1 | all | Behaviour comes from RFC 22, RFC 17, MS-SMB2, MS-FSCC and MS-FSA. |
 | rule 7, Real dependencies for properties of those dependencies | T13.1, T13.3a | Vectors from T2.2's Samba captures; the marker runs on every store the conformance suite runs on. |
 | rule 8, Translate, never decide | all | The service judges rights, locks, overlap and namespaces. The one right the adapter checks is D4's. |
@@ -113,13 +120,14 @@ Sources are RFC 22 sections unless they name another document.
 | R1 | A DFS referral, network interface, negotiate validation or pipe wait request whose `FileId` is not all ones is `STATUS_INVALID_PARAMETER`, and looks up no open. | MUST | MS-SMB2 3.3.5.15 | T13.1 |
 | R2 | Every other code resolves its open first, refused codes included: one that names no open of the request's tree is `STATUS_FILE_CLOSED`. | MUST | MS-SMB2 3.3.5.15, §16.5 | T13.1 |
 | R3 | An input, or a maximum input or output response, over the 8 MiB of `MaxTransactSize` is `STATUS_INVALID_PARAMETER`. | bound | §3.3, MS-SMB2 3.3.5.15 | T13.1 |
-| R4 | An input that starts inside the headers, off an 8-byte boundary or runs past the message is `STATUS_INVALID_PARAMETER`. The request's output offset and count are ignored. | MUST | MS-SMB2 3.3.5.15 | T13.1 |
+| R4 | An input of at least one byte that starts inside the headers, off an 8-byte boundary or runs past the message is `STATUS_INVALID_PARAMETER`. With no input its offset is not checked. Nothing is read at the request's output offset. | MUST | MS-SMB2 3.3.5.15 | T13.1 |
 | R5 | No response carries more output than the request's `MaxOutputResponse`. | MUST NOT | MS-SMB2 3.3.5.15 | T13.1, T13.2a, T13.3b |
 | R6 | ODX, resilient handles, compression, trim, integrity streams and shared virtual disks are `STATUS_NOT_SUPPORTED`, with no service call. | invariant | §10, App. F | T13.1 |
 | R7 | Both DFS referral codes are `STATUS_FS_DRIVER_REQUIRED`, with no open looked up. | invariant | App. F, MS-SMB2 3.3.5.15.2 | T13.1 |
 | R8 | A code in no row of Appendix F is `STATUS_NOT_SUPPORTED`, and the connection stays. | MUST | MS-SMB2 3.3.5.15.8 | T13.1 |
 | R9 | A file's control code on a named pipe makes no service call. | invariant | MS-SMB2 3.3.5.15.6, D7 | T13.1, T13.2a |
 | R10 | A request makes at most one mutating service call. | invariant | RFC 20 §4.3 | T13.2a, T13.2b, T13.3b |
+| R36 | A `CreditCharge` too small for the request is `STATUS_INVALID_PARAMETER`: one credit per 64 KiB of the larger of two sums, the input and output counts, and the maximum input and output responses. A charge of zero pays for 64 KiB. | MUST | MS-SMB2 3.3.5.15, 3.3.5.2.5 | T13.1 |
 
 ### 3.2 Resume key and copychunk
 
@@ -128,21 +136,22 @@ Sources are RFC 22 sections unless they name another document.
 | R11 | The resume key is 24 opaque bytes that name one open, in a reply of 32 bytes. A smaller output buffer is `STATUS_INVALID_PARAMETER`. | MUST | MS-SMB2 3.3.5.15.5, App. F | T13.2a |
 | R12 | A key names an open of the requesting session only. One of another session or node, of a closed open, or altered is `STATUS_OBJECT_NAME_NOT_FOUND`. A key never comes to name a later open. | MUST | App. F, §6.1, MS-SMB2 3.3.5.15.6 | T13.2a |
 | R13 | The source may be on another tree of the session. | invariant | §10, MS-SMB2 3.3.5.15.6 | T13.2a, T13.2b |
-| R14 | A request holds at most 256 chunks, each of 1 byte to 1 MiB, and 16 MiB in all. One over a limit, with a chunk of no byte, or whose input is too short for its chunks gets the limits response and copies nothing. | bound | App. F, MS-SMB2 3.3.5.15.6 | T13.2a |
+| R14 | A request holds at most 256 chunks, each of 1 byte to 1 MiB, and 16 MiB in all. One over a limit, with a chunk of no byte or a negative target offset other than -1, whose input is too short for its head or its chunks, or whose destination is a pipe gets the limits response and copies nothing. | bound | App. F, MS-SMB2 3.3.5.15.6 | T13.2a |
 | R15 | An output buffer under the 12 bytes of `SRV_COPYCHUNK_RESPONSE` is a plain `STATUS_INVALID_PARAMETER`. | MUST | §16.5, MS-SMB2 3.3.5.15.6 | T13.2a |
 | R16 | The limits response is a value of its own and no failure, so a related request after it runs. A plain failure with the same status stays a failure, so one after it does not. | MUST | §16.5 | T13.2a |
 | R17 | The request's chunks are one `Copy`, in the order sent. The reply counts the chunks and bytes written, which may be short, and a short copy is a success. | invariant | §10, App. F, RFC 17 §5.9 | T13.2a, T13.5 |
 | R18 | The source's open needs read data and the destination's write data. `FSCTL_SRV_COPYCHUNK` needs read data on the destination too, and `FSCTL_SRV_COPYCHUNK_WRITE` does not. Else `STATUS_ACCESS_DENIED`, nothing copied. | MUST | MS-SMB2 3.3.5.15.6, RFC 17 §5.9 | T13.2a |
 | R19 | A copy or clone whose source and destination ranges overlap in one file is `STATUS_INVALID_PARAMETER` (`ErrInvalid`) and changes nothing. | MUST | §10, S24 | T13.2a, T13.2b, T13.5 |
 | R20 | A copy or clone between namespaces is `STATUS_NOT_SUPPORTED` (`ErrCross`) and changes nothing. | MUST | §10, S24 | T13.2a, T13.2b, T13.5 |
-| R21 | A copy or clone from an incomplete source is `STATUS_UNEXPECTED_IO_ERROR` at once and changes nothing. | invariant | §16.5, RFC 17 §5.9 | T13.5 |
+| R21 | A copy or clone from an incomplete source is `STATUS_UNEXPECTED_IO_ERROR` at once and changes nothing. The service's refusal waits (O10). | invariant | §16.5, RFC 17 §5.9 | T13.5 |
+| R37 | A copy or clone with a range that ends past the source's size is `STATUS_INVALID_PARAMETER` (`ErrInvalid`) and changes nothing. | MUST | RFC 17 §5.9, V26 | T13.2a, T13.2b |
 
 ### 3.3 Duplicate-extents
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R22 | Both codes are one `Clone`, answered only when done, at any alignment. | invariant | §10, App. F | T13.2b |
-| R23 | A range over `clone_max_len` is `STATUS_INVALID_PARAMETER` and changes nothing. | bound | §10, App. F, S24 | T13.2b |
+| R23 | A range over `clone_max_len`, 1 GiB as RFC 13 proposes it, is `STATUS_INVALID_PARAMETER` and changes nothing. | bound | §10, App. F, S24 | T13.2b |
 | R24 | An input shorter than its struct is `STATUS_INVALID_PARAMETER`, and a source `FileId` that is not in the session `STATUS_INVALID_HANDLE`. | MUST | MS-SMB2 3.3.5.15.17, 3.3.5.15.18 | T13.2b |
 | R25 | An `_EX` request whose structure size is not 48 is `STATUS_NOT_SUPPORTED`, and its unknown flags are ignored. | MUST | MS-FSA 2.1.5.10, `FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX` | T13.2b |
 | R26 | A range of no byte succeeds with no service call. | SHOULD | MS-FSA 2.1.5.10, `FSCTL_DUPLICATE_EXTENTS_TO_FILE` | T13.2b |
@@ -169,18 +178,21 @@ Sources are RFC 22 sections unless they name another document.
   §6.1), so a key cannot name a later open and needs no generation. The key is no secret: its holder
   already has the `FileId`, and another session's table does not know it. Marker: `decision:` at the
   resolver. Prior art: Samba's key holds the two
-  halves of the open's id (`offload_token.c`).
+  halves of the open's id (`source3/modules/offload_token.c`).
 - **D2. The copychunk request is decoded in two steps.** The 32-byte head goes through the codec, and
-  the count is checked before a chunk is read or a slice made. A `max=` tag would turn 257 chunks
+  the count is checked before a chunk is read or a slice made. An input too short for the head gets
+  the limits response before the codec sees it. A `max=` tag would turn 257 chunks
   into a decode error, and the client would never learn the limits. Marker: `decision:`. Prior art:
   Samba checks the limits after the decode.
 - **D3. Only the adapter's own limit checks give the limits response.** The service's `ErrInvalid`
-  (an overlap, a range past the source's end, a negative offset) is a plain failure. The Linux client
+  (an overlap, a range past the source's end, a negative source offset, a target offset of -1, which
+  MS-SMB2 leaves out of the limits) is a plain failure. The Linux client
   lowers its limits for the whole mount to what the body says, so the body never carries anything
   else. Marker: `decision:`.
 - **D4. The adapter checks read data on the destination of `FSCTL_SRV_COPYCHUNK`.** The service sees
   one `Copy` for both codes and cannot tell them apart. The check reads the open's `Access`, as E8
-  checks a class's right. Marker: `decision:`. Prior art: Samba, `netfs.c`.
+  checks a class's right. Marker: `decision:`. Prior art: Samba,
+  `source3/modules/offload_token.c`.
 - **D5. An allocated range query stops at 4096 ranges, 64 KiB of reply.** Each range costs two
   admitted `Seek` calls, and 8 MiB of output would ask a million. A client
   continues from the last range, as it must after any overflow. The Linux client asks 1024 at most. At the deadline
@@ -192,9 +204,12 @@ Sources are RFC 22 sections unless they name another document.
   flags, as `ModeMask` is beside the mode, makes it one step. A guard on the change time was the
   alternative; under a steady writer it fails for ever. Marker: none.
 - **D7. A file's control code on a pipe is `STATUS_NOT_SUPPORTED`,** and a copychunk whose destination
-  is a pipe gets the limits response, as MS-SMB2 3.3.5.15.6 says. The codes E6 owns are not touched.
+  is a pipe gets the limits response, as MS-SMB2 3.3.5.15.6 says. It says so of a source on a pipe too,
+  but no key is given for a pipe and `GetAcrossTrees` finds none, so such a key is
+  `STATUS_OBJECT_NAME_NOT_FOUND`. The codes E6 owns are not touched.
   Marker: `decision:`.
-- **D8. A source on a tree that encrypts may be copied by a request on one that does not.** The bytes
+- **D8. A source on a tree that encrypts may be copied or cloned by a request on one that
+  does not.** The bytes
   do not cross the network, the caller holds an open on each, and MS-SMB2 has no such check (O3).
   Marker: `decision:`.
 - **D9. No control code of this epic takes longer than its call.** A copychunk is 16 MiB at most and
@@ -227,23 +242,25 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
 
 ### T13.1 General checks and refused codes
 
-**Subtask T13.1 estimate: 2 man-days.**
+**Subtask T13.1 estimate: 2.5 man-days.**
 
 - **Track:** C. **Depends on:** S2, E3's T3.5, E3's T3.8, E7's T7.2b.
-- **Covers:** R1 to R9, R34.
+- **Covers:** R1 to R9, R34, R36.
 - **Deliverables:** in the `IOCTL` handler, after T3.5's `Flags` check and before the table: the all-ones
-  check, the open's lookup and the size checks, which every later code gets; the refused codes as rows
+  check, the open's lookup, the size checks and the credit charge, which every later code gets, the charge
+  through one function that `READ`, `WRITE` and the queries can call (O7); the refused codes as rows
   of the table; `ErrIsDir` on an `IOCTL` as `STATUS_INVALID_PARAMETER` (O2). A check T3.5 already has
   when this starts stays there.
 - **Acceptance criteria:**
-  - The order is `Flags`, all ones or lookup, sizes, then the code.
+  - The order is `Flags`, all ones or lookup, sizes, credit charge, then the code.
   - Each code's row says whether it takes an open and whether it takes a pipe, so a new code cannot
     leave either out.
 - **Tests:**
-  - A table of every code of Appendix F, with an open, with no open, and with all ones. Catches a
-    refused code that skips the lookup, or a DFS code that makes one.
-  - Each refused code and an unknown one through a wrapper that records service calls: the status, no
-    call, and an `ECHO` answered after it. Catches a refusal that closes the connection.
+  - A table of every code of Appendix F, with an open, with an open of another tree, with no open, and
+    with all ones. Catches a refused code that skips the lookup, a lookup that ignores the tree, or a DFS
+    code that makes one.
+  - Each refused code, the object id set, extended set and delete, and an unknown one through a wrapper
+    that records service calls: the status, no call, and an `ECHO` answered after it. Catches a refusal that closes the connection.
   - The input count and each maximum at 8 MiB and one byte over. Catches a limit off by one, or
     checked on one field.
   - An input offset inside the header, at 4 past a boundary, and with a count past the message, on
@@ -251,25 +268,37 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
     a check on a field the server must ignore.
   - Every file code on a pipe, with a recording wrapper: no call. Catches a call made with the pipe's
     zero open.
-  - Object id set, extended set and delete: `STATUS_NOT_SUPPORTED`. Catches one of the three missed.
+  - No input, with an offset of 0 and with one past the message: served. Catches the offset checked when
+    there is nothing at it, which refuses a `SET_SPARSE` with no buffer.
+  - A charge of 0 and of 1 at 64 KiB and one byte over, and a charge of 2 at 128 KiB and one byte over,
+    each sum in turn the larger, and an output count of `0xFFFFFFFF` beside an input: R36. Catches one sum checked, a sum
+    that wraps, or a charge of zero always let through.
+  - `ErrIsDir` injected on an `IOCTL` and on a `READ`: `STATUS_INVALID_PARAMETER`, and E3's status.
+    Catches the row changed for every command.
 - **Rules:** 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12.
 
 ### T13.2a Resume key and copychunk
 
 **Subtask T13.2a estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T13.1, E7's T7.2, E7's T7.5, E8's T8.3d.
-- **Covers:** R5, R9 to R20.
+- **Track:** C. **Depends on:** T13.1, E7's T7.2a, E7's T7.5b, E8's T8.3d, and
+  the ruling of O3.
+- **Covers:** R5, R9 to R20, R37.
 - **Deliverables:** the key's encoder and resolver; `SRV_REQUEST_RESUME_KEY`; both copychunk codes over
   one `Copy`; the function from the chunk lengths and the bytes copied to the three counts; the typed
   value behind the limits response, with its `NotFailure` row if T3.8 left it out.
 - **Acceptance criteria:**
-  - The key is resolved before the output buffer and the limits are checked, as MS-SMB2 orders them.
+  - The key is resolved before the output buffer and the limits are checked, as MS-SMB2 orders them. An
+    input too short for the head has no key to resolve, and only its output buffer is checked first.
   - Lengths are summed in 64 bits.
   - The byte count within a cut chunk is reported apart from the whole chunks written.
 - **Tests:**
+  - A resume key request with 31 bytes of output and with 32: refused, then a reply of 32 bytes whose
+    context length is 0 and whose first 24 bytes work in a copychunk. Catches a reply of another
+    length, or a short buffer not refused.
   - 256 chunks and 257, a chunk of 1 MiB and one byte more, 16 MiB in all and one byte more, a chunk
-    of no byte, and a count above the chunks sent: success at each limit, the limits response past
+    of no byte, a count above the chunks sent, an input of 31 bytes and of none, a
+    target offset of -2, and a destination on a pipe: success at each limit, the limits response past
     it, on hand-written bytes, with no `Copy` recorded. Catches an off-by-one, or a decode error in
     place of the limits. 256 chunks of `0xFFFFFFFF` bytes catch a sum that wraps.
   - Fuzz the request: no panic, no slice longer than the input allows, and what is accepted is within
@@ -287,21 +316,21 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
   - The counts over a table: all copied, stopped between chunks, stopped inside one, first chunk
     refused. `vfstest.Faults` tears a `Copy` for the pipeline half. Catches a short copy reported whole,
     which a client takes as the file copied.
-  - Overlapping ranges, a range past the source's end, an injected `ErrCross` and an output buffer of 8
-    bytes: a plain error, `STATUS_NOT_SUPPORTED` for `ErrCross`, and a related `CLOSE` after it not run. A 257-chunk request and a related `CLOSE`: run. Catches the
-    two answers of one status mixed.
+  - Overlapping ranges, a range one byte past the source's end, a target offset of -1, a directory at
+    either end, an injected `ErrCross` and an output buffer of 8 bytes: a plain error, `STATUS_NOT_SUPPORTED` for `ErrCross`, and a related `CLOSE` after it not run.
+    A 257-chunk request and a related `CLOSE`: run. Catches the two answers of one status mixed.
   - A right shift within one file sent as chunks from the end backwards, as the Linux client sends it:
     the shifted bytes. Catches chunks sorted or joined.
   - No chunk: success and three zeros. The same with a source lacking read data: refused. Catches the
     service skipped.
-- **Rules:** 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12.
+- **Rules:** 1, 2, 3, 4, 6, 8, 9, 10, 11, 12.
 
 ### T13.2b Duplicate-extents
 
 **Subtask T13.2b estimate: 1.5 man-days.**
 
-- **Track:** C. **Depends on:** T13.1, E7's T7.2, E7's T7.5.
-- **Covers:** R10, R13, R19, R20, R22 to R26.
+- **Track:** C. **Depends on:** T13.1, E7's T7.2a, E7's T7.5b, and the ruling of O3.
+- **Covers:** R10, R13, R19, R20, R22 to R26, R37.
 - **Deliverables:** both structs and both codes over one `Clone`.
 - **Acceptance criteria:**
   - The status of a refused `Clone` is the error table's. The handler reads no length and no namespace.
@@ -314,10 +343,13 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
   - An input one byte short, an `_EX` size of 47 and 49, and an unknown flag: each status of R24 and
     R25. Catches the flag refused.
   - No byte: success and no recorded call, with a missing source still refused.
-  - Overlapping ranges of one file, and adjacent ones: refused and unchanged, then cloned.
+  - Overlapping ranges of one file, and adjacent ones: refused and unchanged, then cloned. A range one
+    byte past the source's end, and a directory at either end: refused and unchanged. Catches a clone
+    cut to the source's size.
   - `ErrInvalid` and `ErrCross` injected on `Clone`: their statuses, and never the limits response.
-    `memory.New` has no `clone_max_len`; the length itself is T16.1's to run on the engine.
-- **Rules:** 1, 2, 4, 5, 6, 8, 9, 10, 11, 12.
+    `memory.New` has no `clone_max_len`: `TestV26` in `internal/vfs/integration` already holds the
+    service to it on the engine, and T16.1 runs it through SMB.
+- **Rules:** 1, 2, 4, 6, 8, 9, 10, 11, 12.
 
 ### T13.3a The sparse marker
 
@@ -344,7 +376,8 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
 
 **Subtask T13.3b estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T13.1, T13.3a, E7's T7.5, E8's T8.3b, E8's T8.3d, and the RFC change of O1.
+- **Track:** C. **Depends on:** T13.1, T13.3a, E7's T7.5b, E8's T8.3b, E8's T8.3d, the RFC
+  change of O1, and the ruling of O5 ([#8591](https://github.com/cubbit/dittofs/issues/8591)).
 - **Covers:** R5, R10, R27 to R35.
 - **Deliverables:** `SET_ZERO_DATA`, `QUERY_ALLOCATED_RANGES`, `SET_SPARSE`, `GET_OBJECT_ID`,
   `CREATE_OR_GET_OBJECT_ID` and `SRV_ENUMERATE_SNAPSHOTS`; the typed value of an overflowing range
@@ -374,6 +407,8 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
   - Zero across the end of the file, past it, over nothing, and with the start after the end: the
     bytes read back, the size unchanged, one status refused. Catches a file grown, or a negative
     length sent to the service.
+  - Zero and an allocated range query on a directory: `STATUS_INVALID_PARAMETER`. The object id of one:
+    answered, as MS-FSA has it. Catches one rule for every code.
   - Zero a range another open has locked: `STATUS_FILE_LOCK_CONFLICT` and the bytes unchanged.
   - Sparse with no input, with 0, with 1 and with 0xFF, each followed by a query of the attributes; a
     directory; and a file with data and holes whose ranges stay the same. Catches an absent input read
@@ -382,18 +417,19 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
     its `FileID`. Catches the handle's id on the wire.
   - Output buffers of 63 and 15 bytes for the object id and the listing: refused. Of 64 and 16:
     answered whole.
-- **Rules:** 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13.
+- **Rules:** 1, 2, 4, 6, 8, 9, 10, 11, 12, 13.
 
 ### T13.5 The rows on memory.New
 
 **Subtask T13.5 estimate: 1.5 man-days.**
 
-- **Track:** C. **Depends on:** T13.2a, T13.2b, T13.3b, E3's T3.7, E6's T6.1b, E7's T7.6, E7's T7.7,
+- **Track:** C. **Depends on:** T13.2a, T13.2b, T13.3b, E3's T3.7, E6's T6.1b, E7's T7.6b, E7's T7.7,
   E8's T8.3b.
 - **Covers:** R17, R19 to R21, R31, R34.
 - **Deliverables:** the SMB rows of §18 for §10 and §9.1's file ids, the copychunk step of §16.5's delay
-  causes, and §16.6's two chain rows, through the whole pipeline; an entry in smbtorture's
-  `known.yaml` for each `smb2.ioctl` test of O2 that this epic leaves failing.
+  causes, and §16.6's two chain rows, through the whole pipeline; the list, on E15's
+  issue, of the `smb2.ioctl` tests of O2 that this epic leaves failing. E15 writes their `known.yaml`
+  entries when it turns the suite on, and T16.3 works through them.
 - **Acceptance criteria:**
   - Each step that needs the engine or a real client is named with its owner: the write held behind a
     512 MiB clone, `clone_max_len` and the 4 GiB copy are T16.1's, Explorer is T16.5's, and the NFSv3
@@ -404,7 +440,7 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
   - An overlapping copychunk and clone through two trees of one share: refused, the file unchanged.
     Catches the same file not known as such across trees.
   - Copychunk and clone with `ErrIncomplete` from `vfstest.Faults`: `STATUS_UNEXPECTED_IO_ERROR` at
-    once, with no interim. The service cannot refuse such a source yet, since nothing marks one.
+    once, with no interim. The service cannot refuse such a source yet (O10).
     Catches the error held.
   - A copy held in the service until its interim is seen, then released: the copy's own reply. A
     `CANCEL` sent between the two changes neither. Catches a copy reported cancelled and applied.
@@ -422,14 +458,14 @@ flowchart LR
   S2{{"S2 test foundations"}}:::sync --> T1["T13.1 checks, refusals"]
   S2 --> T3a["T13.3a sparse marker"]
   E3(["E3 T3.5, T3.8"]):::ext --> T1
-  n72(["E7 T7.2, T7.2b"]):::ext --> T1
+  n72(["E7 T7.2a, T7.2b"]):::ext --> T1
   T1 --> T2a["T13.2a copychunk"]
   T1 --> T2b["T13.2b duplicate-extents"]
   T1 --> T3b["T13.3b ranges, sparse, ids"]
   T3a --> T3b
   n72 --> T2a
   n72 --> T2b
-  n75(["E7 T7.5 CREATE"]):::ext --> T2a
+  n75(["E7 T7.5b CREATE"]):::ext --> T2a
   n75 --> T2b
   n75 --> T3b
   n8d(["E8 T8.3d access, digest"]):::ext --> T2a
@@ -441,7 +477,12 @@ flowchart LR
   T3b --> T5
   n37(["E3 T3.7 HoldCodec"]):::ext --> T5
   E6(["E6 T6.1b TREE_CONNECT"]):::ext --> T5
-  n76(["E7 T7.6, T7.7"]):::ext --> T5
+  n76(["E7 T7.6b, T7.7"]):::ext --> T5
+  T3a --> n84(["E8 T8.4b SET_INFO"]):::ext
+  nO3(["O3, a ruling"]):::ext --> T2a
+  nO3 --> T2b
+  nO1(["O1 and O5"]):::ext --> T3b
+  nO4(["O4, an RFC change"]):::ext --> T3a
   T5 --> E16(["E16"]):::ext
   classDef sync stroke:#b07d00
   classDef ext stroke:#888888
@@ -457,9 +498,9 @@ A suggestion only: one pull request per subtask works as well.
 | PR | Subtasks | Man-days | After | Why together |
 |----|----------|----------|-------|--------------|
 | 1 | T13.3a | 1 | S2, O4 | store and service, reviewed by other people |
-| 2 | T13.1 | 2 | T3.5, T3.8, T7.2b | every later code goes through it |
-| 3 | T13.2a, T13.2b | 4.5 | PR 2, T7.2, T7.5, T8.3d | one resolver for the source |
-| 4 | T13.3b, T13.5 | 4.5 | PR 1, 3, T3.7, T6.1b, T7.6, T7.7, T8.3b, O1 | the last codes and the epic's rows |
+| 2 | T13.1 | 2.5 | T3.5, T3.8, T7.2b | every later code goes through it |
+| 3 | T13.2a, T13.2b | 4.5 | PR 2, T7.2a, T7.5b, T8.3d, O3 | one resolver for the source |
+| 4 | T13.3b, T13.5 | 4.5 | PR 1, 2, 3, T3.7, T6.1b, T7.5b, T7.6b, T7.7, T8.3b, T8.3d, O1, O5 | the last codes and the epic's rows |
 
 ## 9. Open points
 
@@ -472,8 +513,9 @@ A suggestion only: one pull request per subtask works as well.
   error alone (MS-SMB2 note 380). R31 keeps the status a failure in a chain, as §16.6's row
   asserts, and adds the body. Owner: a change to RFC 22 §16.5, before T13.3b.
 - **O2. Statuses where RFC 22 and `smb2.ioctl` differ.** This document follows RFC 22, or the service
-  where it is silent, and T13.5 lists the tests as known failures. §18's list of expected failures
-  names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before T13.5.
+  where it is silent, and T13.5 hands the failing tests to E15. §18's list of expected failures
+  names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before E15 turns the suite on. It
+  blocks no subtask here, since each row follows the RFCs as they stand.
 
   | Case | Here | The suite, and where it is from |
   |------|------|------|
@@ -483,14 +525,20 @@ A suggestion only: one pull request per subtask works as well.
   | clone onto an overlapping range, or past the source's end | `STATUS_INVALID_PARAMETER` | `STATUS_NOT_SUPPORTED` (MS-FSCC 2.3.8, MS-FSA) |
   | clone past the destination's end | grows the file | `STATUS_NOT_SUPPORTED`; the suite notes that Windows Server 2016 passes it |
   | clone from a sparse file to one that is not | cloned | `STATUS_NOT_SUPPORTED` (MS-FSA) |
-  | a file code on a directory | `STATUS_INVALID_PARAMETER` | the same; §16.5's row for `ErrIsDir` says otherwise and needs the exception |
+  | ranges of a file that is not sparse, after a zero or a copy of a hole | the hole is no range: §9.3 lets every file have holes | one full range (MS-FSA); `sparse_punch`, `sparse_copy_chunk` |
+  | clearing sparse on a file with holes | the holes stay | fully allocated (MS-FSA); `sparse_punch`, `sparse_hole_dealloc` |
+  | copychunk to an open with append data and no write data | `STATUS_ACCESS_DENIED`: the service asks for write data | allowed by MS-SMB2 3.3.5.15.6 and Samba; no test |
+  | zero, allocated ranges, sparse, a copy or a clone on a directory | `STATUS_INVALID_PARAMETER` | the same for sparse; §16.5's row for `ErrIsDir` says otherwise and needs the exception |
 
 - **O3. A copy out of an encrypting share.** D8 lets a request that is signed and not encrypted copy
   from a share that encrypts into one that does not. Refusing it would cost such a client only a copy
-  through the network. Owner: a ruling on RFC 22 §4.1, before T13.2a closes.
+  through the network. Owner: a ruling on RFC 22 §4.1, before T13.2a and T13.2b close.
 - **O4. A mask of changed flags.** RFC 17's `AttrChange` and RFC 7 §11.1 have no field for D6. E8's
   `Basic` set needs it as much: it must keep the sparse marker and the immutable flag of a file whose
-  other attributes it sets. Owner: a change to RFC 17 and RFC 7, before T13.3a.
+  other attributes it sets, and today's `Apply` replaces every flag. Owner: a change to RFC 17 and RFC 7,
+  before T13.3a. E8's document does not say so yet. Its T8.4b must depend on T13.3a, name in the mask
+  only the attributes `Basic` carries, and test that a `Basic` set leaves a sparse and an immutable flag
+  as they were.
 - **O5. Who may set sparse.** MS-FSA lets an open with write data or write attributes do it. The store
   gives a flag to the owner alone, so a group member who may write cannot punch a hole from Linux,
   which sets sparse first. [#8591](https://github.com/cubbit/dittofs/issues/8591) asks the same of the
@@ -498,10 +546,17 @@ A suggestion only: one pull request per subtask works as well.
 - **O6. The status of a refused code.** Appendix F says `STATUS_NOT_SUPPORTED`. MS-SMB2 3.3.5.15 has
   `STATUS_INVALID_DEVICE_REQUEST` for the shared virtual disk codes, and for a code the server allows
   and the file system lacks. This document gives one status to all. Owner: RFC 22.
-- **O7. The checks of R1, R3 and R4** are general to `IOCTL`, and E3's document does not state them.
-  T13.1 builds what T3.5 left out. Owner: E3's document, if T3.5 has not merged when it next changes.
+- **O7. The checks of R1, R3, R4 and R36.** The first three are general to `IOCTL`, and E3's document does
+  not state them. T13.1 builds what T3.5 left out. MS-SMB2 3.3.5.2.5 asks R36's check of every command
+  with a payload, and no document states it: E3's R22 charges a request and never compares the charge
+  with its sizes. T13.1 writes the function for `IOCTL`. Owner: E3's document for the function, if T3.6
+  has not merged when it next changes, and E7's and E8's for calling it.
 - **O8.** A copy whose chunks lie apart is judged over the whole range between them, so a lock in a gap
   refuses it, by a `ponytail:` in `internal/vfs/copy.go`. Owner: the RFC 17 plan, if a client is seen
   refused.
 - **O9.** The SMB plan counts 4 subtasks and 9 man-days, and its gap 35 proposes generation bits in the
   resume key, which D1 makes needless. The next change to the SMB plan carries both.
+- **O10. The refusal of an incomplete source.** RFC 17 §5.9 has the service refuse one, and
+  `internal/vfs/copy.go` does not, by a `decision:`, since no file carries the mark. R21 is met here by
+  the adapter's status alone. Owner: RFC 12, whose snapshot view brings the mark, as
+  [the RFC 17 plan's ledger](rfc-17-vfs-plan.md) already records.
