@@ -1611,10 +1611,10 @@ settled keeps its number, with what settled it.
     `Open.WriteThrough`, which `SET_INFO` `Mode` changes by `AttrChange.WriteThrough` and
     `OpenUpdate.WriteThrough`, and which `vfs.OpenResult` answers. `Reconnect` answers
     `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; a replayed create by
-    another principal, naming another lease key or none for an open under one, or naming a key
-    for an open that holds an oplock, answers `ErrAccess` before the session is judged, where
+    another principal, naming another lease key for an open under one, or naming a key for an
+    open that holds an oplock, answers `ErrAccess` before the session is judged, where
     `sameCreate` in `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`,
-    and accepts a replay that names none, or that names a key for an open under none; the
+    and accepts a replay that names a key for an open that holds an oplock; the
     `decision:` comment in
     `pkg/openstate/durable.go` that matches the client on every reconnect goes, and so do the
     comments on `Opens.Reconnect` in `pkg/openstate/opens.go` and on `OpenRequest` in
