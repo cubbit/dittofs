@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -216,21 +215,13 @@ func (n *stateNode) user(name string, uid uint32) {
 	n.mem.Grant(n.t, n.mem.Store.Share.ID, n.mem.AddUser(n.t, name, uid))
 }
 
-// leaseRunOut runs out every lease mem holds: it waits for open state's sweep
-// to be armed, advances mem's clock past a lease, and waits for the sweep that
-// follows, the next one armed once it has run.
+// leaseRunOut runs out every lease mem holds: it advances mem's clock past a
+// lease, releasing the sweep memory.New left armed, and waits for that sweep,
+// the next one armed once it has run.
 func leaseRunOut(t *testing.T, mem *memory.Service) {
 	t.Helper()
 
-	clock, bound := mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-
-		runtime.Gosched()
-	}
-
+	clock := mem.Clock
 	swept := clock.Armed(memory.SweepEvery)
 	clock.Advance(leaseFor + time.Second)
 

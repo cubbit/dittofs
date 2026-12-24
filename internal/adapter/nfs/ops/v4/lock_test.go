@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -205,13 +204,7 @@ func introduced40(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID, h vfs.H
 // sweep, judging no lease still to end, arms its next at SweepEvery.
 func leaseRunOut(t *testing.T, rn *adaptertest.Runner) {
 	t.Helper()
-	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-		runtime.Gosched()
-	}
+	clock := rn.Mem.Clock
 	rn.Mem.FailClientDeletes(t)
 	armed := clock.Armed(memory.SweepEvery)
 	clock.Advance(vfs.DefaultLease + time.Second)
