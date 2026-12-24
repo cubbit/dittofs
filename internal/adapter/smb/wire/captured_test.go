@@ -15,6 +15,10 @@ import (
 // flagSigned is the header's SIGNED flag (MS-SMB2 2.2.1.1).
 const flagSigned = 0x00000008
 
+// commandSessionSetup is SESSION_SETUP (MS-SMB2 2.2.1.2), whose first request
+// names no session and whose reply names the new one.
+const commandSessionSetup = 0x0001
+
 // sambaAreas are the areas test/pcap-corpus/smb-record.sh records, one per
 // group of commands. An area with a reason is not recorded: it has no golden
 // file, and its reason says why.
@@ -93,10 +97,13 @@ func checkSambaCaptures(dir string, areas map[string]string) []string {
 			}
 			// A chain's members may be answered in messages of their own, so
 			// a reply answers one of its request's members. It names that
-			// member's session, or the new one where the member names none.
+			// member's session, or the new one where the member is a
+			// SESSION_SETUP that names none: two of those, each the first of
+			// its connection, differ in nothing a header holds, so their
+			// replies swapped are not told apart.
 			if !reply || !slices.ContainsFunc(asked, func(q *Header) bool {
 				return q.MessageID() == heads[0].MessageID() && q.Command() == heads[0].Command() &&
-					(q.SessionID() == heads[0].SessionID() || q.SessionID() == 0)
+					(q.SessionID() == heads[0].SessionID() || q.SessionID() == 0 && q.Command() == commandSessionSetup)
 			}) {
 				fail("%s: not a reply to the request beside it", name)
 			}
@@ -190,7 +197,10 @@ func TestSambaCaptureCheckReports(t *testing.T) {
 		{"no request", map[string]string{"samba-io-read-request": "", "samba-io-read-reply": ""}, "area io: a request false, a reply false"},
 		{"a reply to another message", map[string]string{"samba-io-read-reply": msg(8, 5, signed|FlagServerToRedir)}, "samba-io-read-reply: not a reply"},
 		{"a reply to another command", map[string]string{"samba-io-read-reply": msg(9, 4, signed|FlagServerToRedir)}, "samba-io-read-reply: not a reply"},
-		{"a reply that names its new session", map[string]string{"samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir))}, ""},
+		{"a reply that names its new session", map[string]string{
+			"samba-io-setup-request": msg(commandSessionSetup, 1, 0), "samba-io-setup-reply": of("02", msg(commandSessionSetup, 1, signed|FlagServerToRedir)),
+		}, ""},
+		{"a reply that names a session its request does not", map[string]string{"samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir))}, "samba-io-read-reply: not a reply"},
 		{"a reply to another session's request", map[string]string{
 			"samba-io-read-request": of("01", msg(8, 4, signed)), "samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir)),
 		}, "samba-io-read-reply: not a reply"},

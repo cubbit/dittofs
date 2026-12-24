@@ -185,6 +185,7 @@ rpc() { docker exec "$client" rpcclient "ncacn_np:$server" -U "$user" --client-p
 # traffic with the member's SMB port.
 start_dump() {
   mkdir -p "$out/$1"
+  rm -f "$out/$1/reference.pcap" "$out/$1/refused.pcap" # an earlier run's, whose keytab this one replaces
   capture_start "$bridge" "host $client_ip and host $ref_ip and tcp port 445" "$scratch/$1.pcap"
 }
 
@@ -194,8 +195,11 @@ frames() { tshark -r "$1" -Y "$2" 2>/dev/null | wc -l; }
 # stop_dump <area>: keep the frames with a payload, unless none is SMB2, one is
 # an encrypted message, which opens with 0xFD 'SMB' after its direct-TCP header,
 # or a request that should be signed is not: the session area's anonymous
-# session alone sends such, a TREE_CONNECT and a TREE_DISCONNECT. tshark works in
-# $scratch: Ubuntu's AppArmor profile gives it no other directory.
+# session alone sends such, a TREE_CONNECT and a TREE_DISCONNECT. No
+# SESSION_SETUP is checked: one of a session with no key yet is unsigned, and
+# nothing in its header tells it from a reauthentication or a bind. A capture
+# refused is kept as refused.pcap. tshark works in $scratch: Ubuntu's AppArmor
+# profile gives it no other directory.
 stop_dump() {
   sleep 1 # bounded: lets the last replies cross the bridge before the capture stops
   capture_stop
@@ -206,7 +210,10 @@ stop_dump() {
   unsigned="$(frames "$f" 'smb2.flags.response == 0 && smb2.flags.signature == 0 && !(smb2.cmd in {0, 1, 13})')"
   echo "$1: $smb2 SMB2 frames, $(stat -c %s "$f") bytes, $encrypted encrypted, $unsigned requests unsigned"
   [[ "$1" != session ]] || anonymous=2
-  ((smb2 > 0 && encrypted == 0 && unsigned == anonymous)) || return 1
+  if ((smb2 == 0 || encrypted != 0 || unsigned != anonymous)); then
+    cp "$f" "$out/$1/refused.pcap"
+    return 1
+  fi
   cp "$f" "$out/$1/reference.pcap"
 }
 

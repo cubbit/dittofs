@@ -289,7 +289,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				}
 				switch op.call {
 				case vfs.OpClose, vfs.OpConfirmOpen, vfs.OpDowngrade, vfs.OpLock, vfs.OpUnlock: // a revoked open or lock state then freed over NFSv4.0
-					due.FreesRevoked = true
+					due.FreesRevoked = minor == 0
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {
 					t.Errorf("minor %d: %s meeting %s answered %x, want %x", minor, name, l.err, got, wantResult)

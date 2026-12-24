@@ -101,9 +101,11 @@ server (or Windows) for SMB security descriptors. Capture with `tcpdump -i any
 | `RPCSEC_GSS` (`nfs-gss`, area `gss`) | Linux client ↔ `knfsd` over loopback with a throwaway KDC, on a throwaway host | `sudo NFS_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/nfs-record.sh <outdir> gss` | `rpc`, `nfs` |
 | SMB areas (`smb/<area>`) | Samba's client ↔ Samba member of an AD domain, in containers, on a throwaway host | `sudo SMB_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/smb-record.sh <outdir> [area...]` | `smb2` |
 
-The SMB captures are signed and never encrypted: the client requires signing, and an encrypted
-message could not be cut. `smb-record.sh` fails an area that breaks either rule, or that holds no
-SMB2 frame.
+The SMB captures are never encrypted, since an encrypted message could not be cut, and the client
+signs every request but a `NEGOTIATE`, an `ECHO`, a `SESSION_SETUP` of a session with no key yet and
+the two of the `session` area's anonymous session. `smb-record.sh` refuses an area that breaks either
+rule, which it does not check on a `SESSION_SETUP`, or that holds no SMB2 frame, and keeps its
+capture as `refused.pcap`.
 
 See each feature's `CAPTURE.md` for the exact commands used.
 
