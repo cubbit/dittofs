@@ -33,7 +33,7 @@ func TestContentSuiteOverTheJournal(t *testing.T) {
 				// Created, then its only name unlinked, so Delete may release it.
 				name := fmt.Sprintf("f%d", n.Add(1))
 				_, id := f.File(name)
-				if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name)); err != nil {
+				if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name), nil); err != nil {
 					t.Fatal(err)
 				}
 				return id

@@ -926,12 +926,15 @@ func (fs *Filesystem) refused(f entity.FileID, err error) {
 // directory's and f's locks taken afresh. An entry that no longer names f
 // removes nothing, answering nil.
 //
-// decision: the unlink is decided as the marking principal resolved afresh,
-// privileged only when the marking open was, not through the marking open's
-// grant, which the store's unlink cannot be handed. A principal that lost
-// delete-child on the directory, or its grant on the share, since its open is
-// refused, and the file keeps its name. Overturned once the store's Unlink
-// takes an open's grant.
+// The marking open's grant decides it, as recorded with the mark, not the
+// rights the principal has left on the file or the directory (RFC 7 §8.2). The
+// read-only marker does not refuse it: it was judged when the mark was set.
+//
+// decision: the marking principal is still resolved afresh, for its access to
+// the share alone: one that lost its grant on the share since, or whose share
+// has turned read-only, is refused, and the file keeps its name, since the
+// share grant is applied on every call and no open outlives it. Overturned by
+// a client found to rely on a delete outliving its access to the share.
 func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, f entity.FileID, d entity.DeleteRecord) (*vfs.UnlinkResult, error) {
 	// A delete on close takes the name rules of an open that keeps its name.
 	c := vfs.Call{Caps: vfs.OpenFilesKeepNames}
@@ -940,6 +943,9 @@ func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, 
 		return nil, err
 	}
 	dir := vfs.Target{H: entity.NewHandle(share, d.Parent)}
+	grant := func() (*entity.OpenGrant, bool, error) {
+		return &entity.OpenGrant{File: f, Granted: d.Access, Privileged: d.Privileged, Via: dir.H, IgnoreReadOnly: true}, false, nil
+	}
 	for {
 		seen, err := fs.entry(ctx, a, dir.H, d.Name)
 		switch {
@@ -950,7 +956,7 @@ func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, 
 		case seen.ID != f:
 			return nil, nil
 		}
-		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, seen, vfs.OpUnlink)
+		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, seen, vfs.OpUnlink, grant)
 		if !again {
 			return &r, err
 		}
@@ -984,10 +990,10 @@ func (fs *Filesystem) marker(ctx context.Context, c vfs.Call, share entity.Share
 		return nil, err
 	}
 	a.caller.Mapped = r.Mapped
-	// The unlink is privileged only when the marking open was: unless
-	// privilege counts on every call, an admin's open without backup intent
-	// was decided without privilege.
-	a.caller.Privileged = d.Privileged
+	// The entry is looked up whatever rights the principal has left on the
+	// directory: its name is the mark's. Privilege decides nothing else, as
+	// the marking open's grant decides the unlink.
+	a.caller.Privileged = true
 	return a, nil
 }
 

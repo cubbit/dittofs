@@ -35,7 +35,7 @@ func (u *unit) unlinked(t *testing.T, res *enginetest.Reservations) entity.FileI
 	o, answered := res.Opts()
 	_, err := u.e.Write(t.Context(), u.share.ID, f, 0, fill(8, 'a'), o)
 	answered(err)
-	if _, err := u.fs.Store.Namespace().Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte("a")); err != nil {
+	if _, err := u.fs.Store.Namespace().Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 	return f

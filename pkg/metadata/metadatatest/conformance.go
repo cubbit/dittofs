@@ -33,7 +33,7 @@ func testCookieSurvivesDeletes(t *testing.T, kvo Opener) {
 			break
 		}
 		// Remove the entry the cookie came from, before resuming from it.
-		_, err := ns.Unlink(ctx, f.admin, f.root, []byte(last))
+		_, err := ns.Unlink(ctx, f.admin, f.root, []byte(last), nil)
 		must(t, err)
 	}
 	for i := range 700 {

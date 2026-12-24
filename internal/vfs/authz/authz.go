@@ -1,11 +1,12 @@
 // Package authz is the filesystem's one caller of the metadata store's
 // authorisation chokepoint: every Authorize and Granted the filesystem makes
-// is made here, through Decide and Rights, and here the filesystem builds the
+// is made here, through Decide, DecideThrough and Rights, and here the filesystem builds the
 // access event the share's audit policy selects, since the chokepoint emits
 // nothing.
 package authz
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -62,6 +63,34 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 	} else {
 		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
 	}
+	return a.decided(ctx, c, op, h, name, want, err)
+}
+
+// Holds reports whether an open's grant g holds every right of want.
+func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == want }
+
+// DecideThrough is Decide for a call through an open whose grant is g: g
+// decides want, in place of the file's rights and via's, and only on the file
+// and the directory it names. What g does not outlive, the caller's access to
+// the share and the file's flags, is still decided, as for a privileged
+// caller, whose rights are not walked either.
+func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte, want vfs.Access) error {
+	_, file, err := h.Parse()
+	if err != nil {
+		return err
+	}
+	if g.File != file || !bytes.Equal(g.Via, via) || !Holds(g, want) {
+		err = merrs.NewAccessDeniedError("the open's grant does not hold the access asked")
+	} else {
+		c.Privileged = true
+		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	}
+	return a.decided(ctx, c, op, h, name, want, err)
+}
+
+// decided answers err, a decision's outcome, once the event the share's
+// policy selects for it is emitted.
+func (a Authz) decided(ctx context.Context, c Caller, op vfs.Op, h vfs.Handle, name []byte, want vfs.Access, err error) error {
 	allowed := err == nil
 	if !allowed && !Refused(err) {
 		return err

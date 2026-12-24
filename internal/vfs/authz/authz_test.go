@@ -99,3 +99,52 @@ func TestViaReachesTheChokepoint(t *testing.T) {
 		t.Errorf("Rights through the writable parent: %#x, %v", got, err)
 	}
 }
+
+// A call through an open is decided by the open's grant alone, whatever the
+// caller's own rights, and its refusal is audited as any other.
+func TestAnOpensGrantDecidesInPlaceOfTheCallersRights(t *testing.T) {
+	ctx := t.Context()
+	fs := metadatatest.NewFS(t, memKV)
+	dir, _, err := fs.Store.Namespace().Create(ctx, fs.Admin, fs.Root, []byte("d"), metadata.Dir(0o700))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, f, err := fs.Store.Namespace().Create(ctx, fs.Admin, dir, []byte("x"), metadata.Regular(0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := Caller{Identity: fs.Admin, Share: fs.Share.ID}
+	plain := admin
+	plain.Privileged, plain.Principal = false, entity.NewUser()
+	if _, err := fs.Store.ControlPlane().PutUser(ctx, entity.User{Principal: plain.Principal, Name: "bob"}, 0, entity.Alloc{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Store.ControlPlane().SetGrant(ctx, entity.ShareGrant{Share: fs.Share.ID, Principal: plain.Principal, Access: entity.AccessReadWrite}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		caller  Caller
+		grant   entity.OpenGrant
+		allowed bool
+	}{
+		{"a caller with no right, delete granted", plain, entity.OpenGrant{File: f.ID, Granted: entity.Delete, Via: dir}, true},
+		{"a privileged caller, delete not granted", admin, entity.OpenGrant{File: f.ID, Granted: entity.ReadData, Via: dir}, false},
+		{"a grant on another file", admin, entity.OpenGrant{File: entity.NewFileID(), Granted: entity.Delete, Via: dir}, false},
+		{"a grant through another directory", admin, entity.OpenGrant{File: f.ID, Granted: entity.Delete, Via: fs.Root}, false},
+	} {
+		var got []vfs.AccessEvent
+		a := Authz{
+			Files:  fs.Store.Files(),
+			Policy: func(vfs.ShareID) Policy { return AuditDenials },
+			Emit:   func(_ context.Context, e vfs.AccessEvent) { got = append(got, e) },
+		}
+		err := a.DecideThrough(ctx, c.caller, vfs.OpUnlink, c.grant, h, dir, []byte("x"), entity.Delete)
+		if c.allowed && err != nil || !c.allowed && !Refused(err) {
+			t.Errorf("%s: %v, want allowed %v", c.name, err, c.allowed)
+		}
+		if (len(got) == 1) == c.allowed {
+			t.Errorf("%s: %d refusals audited, want refused %v", c.name, len(got), !c.allowed)
+		}
+	}
+}

@@ -571,7 +571,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
 		}()
 		f.WaitHeldBatch()
-		if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("src")); err != nil {
+		if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("src"), nil); err != nil {
 			t.Fatalf("unlink the source: %v", err)
 		}
 		retry, err := f.E.Delete(bounded(t), f.Share.ID, src) // its last handle closed

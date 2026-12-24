@@ -3,6 +3,7 @@ package openstate
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -140,5 +141,32 @@ func TestPrivilegedReportsTheOpensGrant(t *testing.T) {
 	}
 	if got, err := f.Opens().Privileged(ctx, a, file, OpenRef{Kind: RefAnonymous}); err != nil || got {
 		t.Errorf("Privileged of an anonymous reference: %v, %v; want false", got, err)
+	}
+}
+
+// OpenGrant is the open's access as granted and its entry as a rename moved
+// it, to a caller that may use the open alone.
+func TestOpenGrantIsTheOpensOwn(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smb("pc-a"))
+	file, from, to := anyFile(), entity.NewFileID(), entity.NewFileID()
+	file.Share = entity.NewShareID()
+	o := f.mustOpen(t, a, file, OpenRequest{Via: from, Name: []byte("x"), Access: rd | del, Privileged: true})
+	if err := f.Opens().Renamed(ctx, file, from, []byte("x"), to, []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	g, name, err := f.Opens().OpenGrant(ctx, a, refOf(o))
+	want := entity.OpenGrant{File: file.ID, Granted: rd | del, Privileged: true, Via: entity.NewHandle(file.Share, to)}
+	if err != nil || !reflect.DeepEqual(g, want) || string(name) != "y" {
+		t.Errorf("OpenGrant after a rename: %+v named %q, %v; want %+v named y", g, name, err, want)
+	}
+	other := a
+	other.Principal = entity.NewUser()
+	if g, _, err := f.Opens().OpenGrant(ctx, other, refOf(o)); !errors.Is(err, ErrNotYours) {
+		t.Errorf("OpenGrant to another principal of the client: %+v, %v; want ErrNotYours", g, err)
+	}
+	byHandle := f.mustOpen(t, a, anyFile(), OpenRequest{Access: rd})
+	if g, name, err := f.Opens().OpenGrant(ctx, a, refOf(byHandle)); err != nil || g.Via != nil || name != nil {
+		t.Errorf("OpenGrant of an open made by handle: via %v named %q, %v; want none", g.Via, name, err)
 	}
 }

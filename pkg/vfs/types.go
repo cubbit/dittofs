@@ -368,11 +368,20 @@ type Page struct {
 // mask changes none. ACL, when set, is an ACL set by its parts, applied with
 // the attributes in one transaction: a set naming the access list is stored
 // as sent, and only setuid, setgid and sticky are then taken from the mode.
+//
+// IgnoreReadOnly and DeleteNow are ErrInvalid unless DeleteOnClose is set and
+// true. With IgnoreReadOnly the read-only marker does not refuse the delete
+// through an open granted write attributes. DeleteNow unlinks the open's
+// entry in the call, where renames have moved it, and marks nothing: the
+// other opens keep the file alive. A change naming it names nothing else but
+// IgnoreReadOnly.
 type AttrChange struct {
 	Attrs
 	Owners          Owners
 	Guard           *time.Time
 	DeleteOnClose   *bool
+	IgnoreReadOnly  bool
+	DeleteNow       bool
 	Suspend, Resume TimeMask
 	ModeMask        *uint32
 	ACL             *ACLSet

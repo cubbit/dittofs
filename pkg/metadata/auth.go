@@ -566,22 +566,8 @@ func modeAllows(id entity.Identity, f entity.File) entity.AccessMask {
 // costs nothing there; revisit if an SMB client is refused a change it
 // could make on Windows.
 func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
-	access, err := grantFor(r, d.Share, id)
-	if err != nil {
+	if err := removable(r, id, d, child); err != nil {
 		return err
-	}
-	switch {
-	case access == entity.AccessNone:
-		return merrs.NewAccessDeniedError("no grant on the share")
-	case id.ReadOnly != entity.NotNarrowed:
-		return narrowed(id)
-	case access < entity.AccessReadWrite:
-		return merrs.NewAccessDeniedError("the share grant does not allow removal")
-	}
-	for _, f := range []entity.File{d, child} {
-		if f.IsImmutable() || f.IsAppendOnly() {
-			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
-		}
 	}
 	if ok, err := allows(r, id, d, entity.Execute, false); err != nil {
 		return err
@@ -603,6 +589,50 @@ func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
 	}
 	if d.Mode&entity.ModeSticky != 0 && !id.Privileged && id.Principal != child.Owner && id.Principal != d.Owner {
 		return merrs.NewAccessDeniedError("sticky directory: only an owner removes")
+	}
+	return nil
+}
+
+// mayUnlink is mayRemove for an unlink that may come through an open: the
+// open's grant then stands for every right mayRemove walks, decided when the
+// open was made, so neither the file nor the directory is asked again (RFC 7
+// §7.2, §7.7). It stands only for the file it was granted on, in the
+// directory the open is resolved through, and only when it holds delete,
+// privileged or not. What no grant outlives still refuses (removable).
+func mayUnlink(r kv.Reader, id entity.Identity, d, child entity.File, through *entity.OpenGrant) error {
+	if through == nil {
+		return mayRemove(r, id, d, child)
+	}
+	share, via, err := through.Via.Parse()
+	if err != nil || share != d.Share || via != d.ID || through.File != child.ID {
+		return merrs.NewAccessDeniedError("the open's grant is on another entry")
+	}
+	if through.Granted&entity.Delete == 0 {
+		return merrs.NewAccessDeniedError("the open was not granted delete")
+	}
+	return removable(r, id, d, child)
+}
+
+// removable is the part of mayRemove that an open's grant does not outlive:
+// the caller's access to the share, and the flags of the file and of its
+// directory.
+func removable(r kv.Reader, id entity.Identity, d, child entity.File) error {
+	access, err := grantFor(r, d.Share, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case access == entity.AccessNone:
+		return merrs.NewAccessDeniedError("no grant on the share")
+	case id.ReadOnly != entity.NotNarrowed:
+		return narrowed(id)
+	case access < entity.AccessReadWrite:
+		return merrs.NewAccessDeniedError("the share grant does not allow removal")
+	}
+	for _, f := range []entity.File{d, child} {
+		if f.IsImmutable() || f.IsAppendOnly() {
+			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
+		}
 	}
 	return nil
 }

@@ -539,7 +539,7 @@ func testXattrsOfAGoneFile(t *testing.T, kvo Opener) {
 	files := f.s.Files()
 	h, file := f.create(f.admin, f.root, "x", regular(0o644))
 	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}))
-	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"))))
+	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"), nil)))
 	must(t, f.release(file.ID, 1))
 	for name, err := range map[string]error{
 		"SetXattr":    files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),

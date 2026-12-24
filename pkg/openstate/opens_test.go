@@ -103,7 +103,7 @@ func (f *fixture) unlink(t *testing.T, file FileKey, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte(name), recs...)
+	o, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte(name), nil, recs...)
 	commit(err == nil && o.File == file.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +443,7 @@ func TestExpiryDuringUnlinkLeavesNoRecord(t *testing.T) {
 	if err := f.Expire(ctx, a.Client); err != nil {
 		t.Fatal(err)
 	}
-	u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("a"), recs...)
+	u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("a"), nil, recs...)
 	commit(err == nil && u.File == file.ID)
 	if got := f.stored(t, file); len(got) != 0 {
 		t.Errorf("records after the only open's client expired: %v", ids(got))
@@ -813,9 +813,9 @@ func TestIOThroughAnotherFilesRef(t *testing.T) {
 	}
 }
 
-// A named stream's open neither deletes on close, sets a disposition nor
-// renames: the first two would make the base file delete pending and unlink
-// the base's name, and the last move it. One without delete access is refused
+// A named stream's open neither deletes on close, sets a disposition, removes
+// nor renames: the first two would make the base file delete pending and
+// unlink the base's name, and the others remove or move it. One without delete access is refused
 // a disposition as on any file. The base stays open to others, and the
 // stream's close unlinks nothing.
 func TestStreamOpenDeletesNothing(t *testing.T) {
@@ -836,8 +836,13 @@ func TestStreamOpenDeletesNothing(t *testing.T) {
 		t.Errorf("a disposition cleared through a named stream's open: %v, want ErrInvalid", err)
 	}
 	via := refOf(o)
-	if err := f.Checks().CheckChange(ctx, s, base, &via, ChangeRename); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a rename through a named stream's open: %v, want ErrInvalid", err)
+	for what, change := range map[string]ChangeMask{"a rename": ChangeRename, "a remove": ChangeRemove} {
+		if err := f.Checks().CheckChange(ctx, s, base, &via, change); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s through a named stream's open: %v, want ErrInvalid", what, err)
+		}
+	}
+	if g, _, err := f.Opens().OpenGrant(ctx, s, via); err != nil || g.File != stream {
+		t.Errorf("OpenGrant of a named stream's open: file %v, %v; want the stream's %v", g.File, err, stream)
 	}
 	ro := f.mustOpen(t, s, base, OpenRequest{Stream: stream, Access: rd})
 	if err := f.Opens().Update(ctx, s, ro.ID, OpenUpdate{Delete: &yes}); !errors.Is(err, ErrAccess) {
@@ -901,7 +906,7 @@ func TestExpiryDuringUnlinkRaisesOneClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		if committed {
-			u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("a"), recs...)
+			u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("a"), nil, recs...)
 			if err != nil || u.File != file.ID {
 				t.Fatalf("Unlink: %v", err)
 			}

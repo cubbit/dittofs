@@ -203,6 +203,12 @@ type Opens interface {
 	// open's; zero and nil for one made by handle, or for an anonymous
 	// reference; ErrBadState for a delegated one. It changes nothing.
 	Entry(ctx context.Context, who Caller, f FileKey, o OpenRef) (dir entity.FileID, name []byte, err error)
+	// OpenGrant is what the open o names carries into a change made through
+	// it, a named stream's its stream's File, and the name of its entry in
+	// Via as renames have moved it; a nil Via and name for one made by handle
+	// or whose entry is gone. Only a caller that may use the open is answered.
+	// It changes nothing.
+	OpenGrant(ctx context.Context, who Caller, o OpenRef) (g entity.OpenGrant, name []byte, err error)
 	// Suspended is the times the open o of f names leaves alone, or a lock
 	// state's open's, which a write through it passes on (§2.2); zero for an
 	// anonymous reference; ErrBadState for a delegated one. It changes
@@ -860,6 +866,24 @@ func (v opens) Entry(ctx context.Context, who Caller, f FileKey, o OpenRef) (ent
 		return err
 	})
 	return dir, name, err
+}
+
+func (v opens) OpenGrant(_ context.Context, who Caller, ref OpenRef) (g entity.OpenGrant, name []byte, err error) {
+	t := v.t
+	if _, err := t.running(); err != nil {
+		return g, nil, err
+	}
+	if who, err = t.judge(who, ref); err != nil {
+		return g, nil, err
+	}
+	err = t.withOpen(who, ref, nil, seqOther, func(_ *entry, o *open) error {
+		g = entity.OpenGrant{File: o.opened(), Granted: o.Mode.Access, Privileged: o.Mode.Privileged}
+		if !o.Via.IsZero() {
+			g.Via, name = entity.NewHandle(o.share, o.Via), slices.Clone(o.Name)
+		}
+		return nil
+	})
+	return g, name, err
 }
 
 func (v opens) Suspended(ctx context.Context, who Caller, f FileKey, o OpenRef) (entity.TimeMask, error) {

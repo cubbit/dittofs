@@ -70,7 +70,7 @@ func TestCheckNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ns.Unlink(ctx, id, dh, []byte("o"), entity.OpenRecord{ID: 1, File: gone.ID, Client: 1, Principal: admin.Principal}); err != nil {
+		if _, err := ns.Unlink(ctx, id, dh, []byte("o"), nil, entity.OpenRecord{ID: 1, File: gone.ID, Client: 1, Principal: admin.Principal}); err != nil {
 			t.Fatal(err)
 		}
 		// Streams have no public create yet, so the stream is written as raw rows.

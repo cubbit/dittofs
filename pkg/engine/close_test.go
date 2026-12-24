@@ -1080,7 +1080,7 @@ func TestACloseCutsAReleasesRetryWithUnavailableAndLeavesTheMarker(t *testing.T)
 
 	names := r.fs.Store.Namespace()
 
-	if _, err := names.Unlink(ctx, r.fs.Admin, r.fs.Root, []byte("a")); err != nil {
+	if _, err := names.Unlink(ctx, r.fs.Admin, r.fs.Root, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 

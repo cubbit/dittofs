@@ -93,12 +93,12 @@ func testNamespaceCosts(t *testing.T, kvo Opener) {
 		// The replaced file loses its entry: its record, index entry and pending release too.
 		{"rename over", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("f0"), d1, []byte("f1")); return err },
 			kv.Counts{Gets: 10, Sets: 9, Deletes: 4}},
-		{"unlink, a name left", func() error { _, err := ns.Unlink(ctx, f.admin, d2, []byte("b")); return err },
+		{"unlink, a name left", func() error { _, err := ns.Unlink(ctx, f.admin, d2, []byte("b"), nil); return err },
 			kv.Counts{Gets: 5, Sets: 4, Deletes: 2}},
 		// The last name: the pending release and its index entry as well.
-		{"unlink, the last name", func() error { _, err := ns.Unlink(ctx, f.admin, d2, []byte("e")); return err },
+		{"unlink, the last name", func() error { _, err := ns.Unlink(ctx, f.admin, d2, []byte("e"), nil); return err },
 			kv.Counts{Gets: 5, Sets: 6, Deletes: 2}},
-		{"rmdir", func() error { _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d2")); return err },
+		{"rmdir", func() error { _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d2"), nil); return err },
 			kv.Counts{Gets: 5, RangeGuards: 1, Sets: 6, Deletes: 2}},
 	} {
 		f.c.Take()

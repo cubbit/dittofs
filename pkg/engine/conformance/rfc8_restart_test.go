@@ -399,7 +399,7 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 		ctx := bounded(t)
 		_, gone := f.File("gone")
 		offWrite(t, f, gone, 0, pattern(mebi, 100))
-		if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("gone")); err != nil {
+		if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("gone"), nil); err != nil {
 			t.Fatalf("Unlink: %v", err)
 		}
 		retry, err := f.E.Delete(ctx, f.Share.ID, gone)
