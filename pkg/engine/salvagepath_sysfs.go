@@ -17,6 +17,7 @@ const (
 	mountFixed     = 6
 	mountAfterSep  = 2 // the type and the source follow the separator
 	sysBlock       = "sys/block"
+	sysBtrfs       = "sys/fs/btrfs"
 	procMountinfo  = "proc/self/mountinfo"
 	mapperPrefix   = "/dev/mapper/"
 	octalEscapeLen = 4 // a backslash and three octal digits
@@ -68,16 +69,19 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 		pool, _, _ := strings.Cut(m.source, "/")
 		id.pool = "ZFS pool " + pool
 		return id, nil
-	case "btrfs":
-		// ponytail: a btrfs filesystem is named by the member device its
-		// mount names, so two subvolumes of a multi-device filesystem mounted
-		// through different members read as two filesystems. Name it by its
-		// UUID under /sys/fs/btrfs once a node salvages onto one.
-		id.pool = "btrfs filesystem " + m.source
 	}
 	name, err := blockDevice(root, m)
 	if err != nil {
 		return pathID{}, err
+	}
+	if m.fsType == "btrfs" && name != "" {
+		// A btrfs filesystem is named by its UUID, so two subvolumes mounted
+		// through different members of one filesystem share it.
+		uuid, err := btrfsUUID(root, name)
+		if err != nil {
+			return pathID{}, err
+		}
+		id.pool = "btrfs filesystem " + uuid
 	}
 	// decision: a mount on no block device (overlay, tmpfs, a network or FUSE
 	// filesystem) is refused, since the free space behind it cannot be traced;
@@ -90,9 +94,25 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 	return id, err
 }
 
+// btrfsUUID is the UUID of the btrfs filesystem the block device name is a
+// member of, the /sys/fs/btrfs entry listing it among its devices. A member
+// no entry lists cannot be checked.
+func btrfsUUID(root fs.FS, name string) (string, error) {
+	fss, err := fs.ReadDir(root, sysBtrfs)
+	if err != nil {
+		return "", fmt.Errorf("btrfs filesystems: %w", err)
+	}
+	for _, f := range fss {
+		if _, err := fs.Stat(root, path.Join(sysBtrfs, f.Name(), "devices", name)); err == nil {
+			return f.Name(), nil
+		}
+	}
+	return "", fmt.Errorf("btrfs device %s is in no filesystem under /%s, whose free space cannot be checked", name, sysBtrfs)
+}
+
 // mountOf returns the mount p lies in: of the mounts whose point is a prefix
 // of p, the longest whose device is devMajMin, which skips a mount a later
-// one at a parent hides; failing that, the longest if it is btrfs, whose
+// one at a parent hides; failing that, the longest mount if it is btrfs, whose
 // subvolume's device is not its mount's; the later line where two share a
 // point. Any other mount not on devMajMin is not p's, so none is returned.
 //
@@ -138,7 +158,7 @@ func mountOf(table, p, devMajMin string) (mount, error) {
 	case best.fsType == "btrfs":
 		return best, nil
 	}
-	return mount{}, fmt.Errorf("mountinfo: no mount holds %s", p)
+	return mount{}, fmt.Errorf("mountinfo: no mount holds %s, whose free space cannot be checked", p)
 }
 
 // under reports whether p is point or lies beneath it.

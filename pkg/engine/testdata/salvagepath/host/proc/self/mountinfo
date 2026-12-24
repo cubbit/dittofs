@@ -15,3 +15,4 @@
 43 22 259:0 / /srv/looppart rw,relatime shared:23 - ext4 /dev/loop0p1 rw
 44 40 259:1 / /srv/md/journal rw,relatime shared:24 - ext4 /dev/md0p1 rw
 45 40 259:2 / /srv/md/salvage rw,relatime shared:25 - ext4 /dev/md0p2 rw
+46 22 0:48 /@salvage2 /srv/btrfs2/salvage rw,relatime shared:26 - btrfs /dev/sdg rw,space_cache=v2,subvolid=258,subvol=/@salvage2

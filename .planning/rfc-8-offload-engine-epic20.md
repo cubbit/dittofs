@@ -286,7 +286,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   platform the journal supports.** At `Start`, before any export, the engine compares
   `salvage.path` with every `Deps.Devices` entry, through a pure function over each path's
   identity. On Linux: its `stat` device, its mount source in `/proc/self/mountinfo` (one btrfs
-  device, or one ZFS pool as the dataset's prefix), and the set of leaf block devices its
+  filesystem, named by its UUID in `/sys/fs/btrfs` so every member device names it, or one ZFS
+  pool as the dataset's prefix), and the set of leaf block devices its
   device-mapper device reaches through `/sys/block/*/slaves`, which a thin volume shares with every
   other volume of its thin pool, and an LV with every LV on its physical volumes. Two LVs on one
   physical volume but in no thin pool are refused too, which is stricter than RFC 13 §2.2 asks, and
@@ -311,8 +312,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   link, or any lookup error but a name not yet made, whose nearest existing ancestor is checked
   instead. `ponytail:` markers record the rest: the check is not yet shared with
   `backups.spill_path` and `events.path`; a macOS disk image reads as its own disk; a btrfs path
-  under a hidden mount is matched by prefix, and a multi-device btrfs filesystem is named by the
-  member its mount names; the check takes no context, so a hung network
+  under a hidden mount is matched by prefix; the check takes no context, so a hung network
   mount holds `Start`; and a disk name (an iSCSI LUN, an NVMe-oF namespace, a virtual machine's
   disk) is taken as its own disk, and a ZFS pool compared by name alone, though either may be thin
   on space a journal shares. A `salvage.path` holding a `..` element is refused, so a link
