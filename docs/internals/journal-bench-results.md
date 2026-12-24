@@ -113,7 +113,7 @@ Notes on what a row measures:
   call. It drops attempts refused for want of a spare, so it can understate when a roll
   happens inside the burst. The J1 and J2 burst rows over the journal report
   `spare-refusals/iter` inside the timed window, the writes refused for want of a spare;
-  the mixed case reports none. The large-file row reports
+  the mixed case's unpaced row reports none and its paced rows report it. The large-file row reports
   the complement beside it: `p99-write-waited-µs`, the whole call from first attempt to
   success, so every spare refusal's wait is timed in. Its MB/s is the average over the whole
   stream, the cache-absorbed start included; `MB/s-after-cache` is the second half of each
@@ -175,12 +175,27 @@ Notes on what a row measures:
   iteration costs the 30 s idle-seal age. It reports `idle-seal-ms` (the last write's return to
   the seal) and `sealed-segments/iter`, fails if no seal lands within three idle ages, and has
   no raw twin.
-- The J1 rows with a sync after each write (`WriteSequential`, `WriteRandom`, `OverwriteSequential`
-  and `OverwriteRandom`, `-sync`) time steady-state Syncs on a warmed stream: before the timer, one
-  write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill and
-  conditioning behind that take are waited out, as the raw twin's own preparation runs untimed; their
-  `spare-refusals/iter` reads 0. RFC 1 §9.6's J1 target is judged on this warmed form for the
-  sync pattern. **Recorded runs before this change timed a cold stream** — the
+- `BenchmarkJ1_MixedDurabilityRates` runs the mixed case at set background rates, one
+  sub-benchmark for each of 0, 16, 64 and 192 MB/s (`rate=0MBps` to `rate=192MBps`): one small
+  writer writing 4 KiB and syncing beside one stream writing 1 MiB blocks, on one stream, for
+  6 s at each rate. Each block starts one rate interval after the previous block's slot; a
+  write that overruns moves the next block to its end, so a slow device writes fewer bytes
+  rather than bursting to catch up. The row's MB/s is the background rate it reached, and a
+  rate of 0, which runs the small writer alone, reports none. The paced
+  rows warm the stream before the timer, as the sync rows do. Each reports
+  `p50-sync-write-µs` and `p99-sync-write-µs`, the small writer's write and sync together,
+  `small-commits/iter` (the commits timed) and `spare-refusals/iter` (writes refused for want
+  of a spare). At 64 and 192 MB/s the stream fills a 256 MiB segment inside the hold, so
+  those rows' Syncs include rolls. It has no raw twin and no target.
+- The J1 rows with a sync on a warmed stream — the `-sync` rows of `WriteSequential`,
+  `WriteRandom`, `OverwriteSequential` and `OverwriteRandom`, and the paced mixed rows — share
+  the warm-up before the timer: one write and `Sync` of a file no writer uses takes the
+  stream's first segment, and the pool's refill and conditioning behind that take are waited
+  out, as the raw twin's own preparation runs untimed. The `-sync` rows time steady-state
+  Syncs and their `spare-refusals/iter` reads 0; the paced mixed rows roll inside the hold at
+  64 and 192 MB/s, so their Syncs include a roll's seal rather than steady-state Syncs alone
+  and they report their `spare-refusals/iter`. RFC 1 §9.6's J1 target is judged on this
+  warmed form for the sync pattern. **Recorded runs before this change timed a cold stream** — the
   first writes refused for want of a spare (87 to 884 refusals per iteration) and, on Linux, the
   refill's 256 MiB zero-fill and flush inside the burst (the overwrite rows' untimed create pass
   already took the first segment, so only the refill could land in theirs) — so a sync row of the host tables below
@@ -228,7 +243,8 @@ Notes on what a row measures:
   one segment (the Notes' overwrite bullet). The mixed case streams one 256 MiB file, as RFC 1
   §9.6's J1 sets it: the stream's payload alone fills one segment, so at the full sizes it rolls
   beside the small writer mid-run and the roll's seal sync lands inside the small writer's
-  window. The large-file row rolls throughout.
+  window. Its paced rows stream at their set background rate for a fixed 6 s hold instead. The
+  large-file row rolls throughout.
 - `BenchmarkJ1_WriteSequential` runs its 16 writers on one stream, so on one segment file, while
   its twin `RawSequential` gives each writer a file of its own.
   `BenchmarkJ1_WriteSequentialStreams1`, `Streams4` and `Streams16` run the same bursts at 1, 4
@@ -250,9 +266,10 @@ Notes on what a row measures:
   rows and the one-stream overwrite history are reported for comparison.
   `BenchmarkJ1_WriteSequential` keeps its one stream and its name so the recorded history stays
   comparable.
-- The mixed-durability row has no raw twin and no target: it is judged on its own, by its
-  `p99-sync-write-µs` against the same box's earlier runs. The over-capacity, sync-bound and
-  idle-seal rows likewise have no raw twin and are judged on their own metrics.
+- The mixed-durability rows have no raw twin and no target: they are judged on their own, by
+  their `p50-sync-write-µs` and `p99-sync-write-µs`, against the same box's earlier runs. The
+  over-capacity, sync-bound and idle-seal rows likewise have no raw twin and are judged on
+  their own metrics.
 - A journal is opened with its content spares, headroom and repack reserve at full size, and rows
   wait the spare pool out after untimed setup writes and reopens before starting the timer.
   Rows recorded before this change, apart from the warmed J1 sync rows the bullet above names, may
@@ -282,10 +299,10 @@ one-writer-per-stream rows time each writer's own record, while the shared-strea
 include the segment's group commit (the Notes above); the rate after the device's write
 cache by `MB/s-after-cache` on the large-file row and its raw twin — J5's short
 reclaim-under-load burst is not a sustained stream and reports none; and more data than
-the journal holds by `BenchmarkJ1_OverCapacity`. The cold-page write rows, the clean-Sync
-row, the multi-stream random and overwrite rows, the copy-excluded `WriteAt` p99 rows, the
-`Stats` rows, the sync-bound row and the idle-seal row are built in the same bench set and
-selected by the scheduled runs.
+the journal holds by `BenchmarkJ1_OverCapacity`. The paced mixed-durability rows, the
+cold-page write rows, the clean-Sync row, the multi-stream random and overwrite rows, the
+copy-excluded `WriteAt` p99 rows, the `Stats` rows, the sync-bound row and the idle-seal row
+are built in the same bench set and selected by the scheduled runs.
 
 Of the keep-or-change decisions, all three constants now have rows that exercise them: the
 segment cap by the large-file row's sustained rolls, the sync bound by

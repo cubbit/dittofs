@@ -25,12 +25,12 @@ import (
 )
 
 // The benchmarks of the journal's write and read paths, run on a real
-// filesystem in real time. Every J1 row but the mixed-durability one has a
-// raw twin that writes the same bytes through os with the same block size,
-// writers and sync pattern, since a row means something only as a fraction of
-// its twin; the mixed row is judged on its own, with no twin and no target. Each
-// iteration is one burst, so -benchtime=1x -count=10 hands benchstat its
-// samples.
+// filesystem in real time. Most J1 rows have a raw twin that writes the same
+// bytes through os with the same block size, writers and sync pattern, since
+// a row means something only as a fraction of its twin; the mixed-durability,
+// over-capacity, sync-bound and idle-seal rows are judged on their own, with
+// no twin and no target. Each iteration is one burst or one fixed hold, so
+// -benchtime=1x -count=10 hands benchstat its samples.
 
 // benchDirEnv names a directory on the device under test. Without it the
 // benchmarks skip, and the suite's own guard fails the cell.
@@ -883,8 +883,28 @@ func jbReportP99(b *testing.B, all [][]time.Duration, unit string) {
 		return
 	}
 	slices.Sort(flat)
-	rank := (99*len(flat) + 99) / 100
-	b.ReportMetric(float64(flat[max(rank, 1)-1])/float64(time.Microsecond), unit)
+	b.ReportMetric(float64(jbPercentile(flat, 99))/float64(time.Microsecond), unit)
+}
+
+// jbReportP50P99 reports the 50th and 99th percentiles of every duration of
+// all as p50-<unit> and p99-<unit>.
+func jbReportP50P99(b *testing.B, all [][]time.Duration, unit string) {
+	b.Helper()
+
+	flat := slices.Concat(all...)
+	if len(flat) == 0 {
+		return
+	}
+	slices.Sort(flat)
+	b.ReportMetric(float64(jbPercentile(flat, 50))/float64(time.Microsecond), "p50-"+unit)
+	b.ReportMetric(float64(jbPercentile(flat, 99))/float64(time.Microsecond), "p99-"+unit)
+}
+
+// jbPercentile returns the p-th percentile of sorted, its rank rounded up so a
+// percentile of few samples never underflows below the first.
+func jbPercentile(sorted []time.Duration, p int) time.Duration {
+	rank := (p*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
 }
 
 var jbBlocks = []struct {
@@ -1080,7 +1100,9 @@ func BenchmarkRawOverwriteRandom(b *testing.B) {
 // one segment, so at the full sizes the stream rolls mid-run beside the small
 // writer and the roll's seal sync lands inside the small writer's window —
 // the RFC's own sizing, reported as it happens. The
-// metric is the p99 of the small writer's write and sync together.
+// metric is the p50 and p99 of the small writer's write and sync together.
+// BenchmarkJ1_MixedDurabilityRates is the same mix with the stream paced at set
+// rates.
 func BenchmarkJ1_MixedDurability(b *testing.B) {
 	b.ReportAllocs()
 
@@ -1096,7 +1118,7 @@ func BenchmarkJ1_MixedDurability(b *testing.B) {
 		jbParallel(b, 2, func(w int) error {
 			if w == 0 {
 				defer done.Store(true)
-				p := make([]byte, 1<<20)
+				p := make([]byte, jbMixedStreamBlock)
 				for off := int64(0); off < stream; off += int64(len(p)) {
 					if _, err := sink.write(0, int64(iter)*stream+off, p); err != nil {
 						return err
@@ -1104,24 +1126,155 @@ func BenchmarkJ1_MixedDurability(b *testing.B) {
 				}
 				return sink.sync(0)
 			}
-			p := make([]byte, 4<<10)
-			for off := int64(0); !done.Load(); off += int64(len(p)) {
-				start := time.Now()
-				if _, err := sink.write(1, int64(iter)<<40+off, p); err != nil {
-					return err
-				}
-				if err := sink.sync(1); err != nil {
-					return err
-				}
-				mine = append(mine, time.Since(start))
-			}
-			return nil
+			var err error
+			mine, err = jbMixedSmall(sink, int64(iter)*jbMixedIterBase, &done)
+			return err
 		})
 		small = append(small, mine...)
 	}
 	b.StopTimer()
 
-	jbReportP99(b, [][]time.Duration{small}, "p99-sync-write-µs")
+	jbReportP50P99(b, [][]time.Duration{small}, "sync-write-µs")
+}
+
+const (
+	jbMixedStreamBlock = 1 << 20
+	jbMixedSmallBlock  = 4 << 10
+	// jbMixedIterBase moves each iteration's file offsets a tibibyte apart so
+	// iterations never share extents.
+	jbMixedIterBase = int64(1) << 40
+	// jbMixedRateHold is how long each paced mixed row holds its background
+	// rate: long enough for several hundred small commits at 192 MB/s, short
+	// enough for four rates in a few minutes.
+	jbMixedRateHold = 6 * time.Second
+)
+
+// BenchmarkJ1_MixedDurabilityRates is J1's mixed case at set background rates:
+// one small writer syncing every 4 KiB write beside one stream writing a file
+// in 1 MiB blocks, on one stream, the stream paced at 0, 16, 64 and 192 MB/s.
+// Each sub-benchmark holds jbMixedRateHold; a rate of 0 runs the small writer
+// alone. Blocks start one rate interval apart; a write that overruns its slot
+// moves the next block to the write's end, so a slow write delays the blocks
+// after it rather than catching up in a burst, and a device slower than the
+// rate writes fewer bytes. The MB/s column is the background rate the row
+// reached. It reports the p50 and p99 of the small writer's write and sync
+// together, `small-commits/iter` for the commits those cover, and
+// `spare-refusals/iter` as the burst rows do; at 64 and 192 MB/s the stream
+// rolls inside the hold. It has no raw twin and no target, and is judged on
+// its own against the same box's earlier runs.
+func BenchmarkJ1_MixedDurabilityRates(b *testing.B) {
+	for _, mbps := range []int{0, 16, 64, 192} {
+		b.Run(fmt.Sprintf("rate=%dMBps", mbps), func(b *testing.B) {
+			jbMixedRate(b, mbps)
+		})
+	}
+}
+
+// jbMixedRate runs one paced mixed row on the warmed stream for jbMixedRateHold
+// per iteration.
+func jbMixedRate(b *testing.B, mbps int) {
+	b.Helper()
+	b.ReportAllocs()
+
+	// The small writer syncs continuously, so warm the stream as the sync rows do.
+	sink := jbJournalJ1(b, jbSpec{syncEach: true})
+	refusedBefore := sink.spareRefusals()
+	var small []time.Duration
+	var streamed int64
+	b.ResetTimer()
+	for iter := range b.N {
+		base := int64(iter) * jbMixedIterBase
+		deadline := time.Now().Add(jbMixedRateHold)
+		var done atomic.Bool
+		var mine []time.Duration
+		jbParallel(b, 2, func(w int) error {
+			if w == 0 {
+				written, err := jbPacedStream(sink, base, mbps, deadline)
+				streamed += written
+				done.Store(true)
+				if err != nil {
+					return err
+				}
+				return sink.sync(0)
+			}
+			var err error
+			mine, err = jbMixedSmall(sink, base, &done)
+			return err
+		})
+		small = append(small, mine...)
+	}
+	b.StopTimer()
+
+	if len(small) == 0 {
+		b.Fatal("bench: the small writer committed no write")
+	}
+	if mbps > 0 && streamed == 0 {
+		b.Fatalf("bench: the %d MB/s background stream wrote no bytes", mbps)
+	}
+	b.SetBytes(streamed / int64(b.N))
+	b.ReportMetric(float64(len(small))/float64(b.N), "small-commits/iter")
+	b.ReportMetric(float64(sink.spareRefusals()-refusedBefore)/float64(b.N), "spare-refusals/iter")
+	jbReportP50P99(b, [][]time.Duration{small}, "sync-write-µs")
+}
+
+// jbMixedSmall runs the small writer of J1's mixed rows: a 4 KiB write and a
+// Sync, timed together, at increasing offsets from base until done is set.
+func jbMixedSmall(sink jbJournal, base int64, done *atomic.Bool) ([]time.Duration, error) {
+	p := make([]byte, jbMixedSmallBlock)
+	var mine []time.Duration
+	for off := int64(0); !done.Load(); off += int64(len(p)) {
+		start := time.Now()
+		if _, err := sink.write(1, base+off, p); err != nil {
+			return mine, err
+		}
+		if err := sink.sync(1); err != nil {
+			return mine, err
+		}
+		mine = append(mine, time.Since(start))
+	}
+	return mine, nil
+}
+
+// jbPacedStream writes 1 MiB blocks to writer 0 at mbps MB/s until deadline
+// and returns the bytes it wrote. A rate of 0 writes nothing and waits out the
+// deadline. Each block starts one rate interval after the previous block's
+// slot; a write that overruns its slot moves the next block to the write's
+// end, so a slow write delays the blocks after it rather than catching up in a
+// burst.
+func jbPacedStream(sink jbJournal, base int64, mbps int, deadline time.Time) (int64, error) {
+	if mbps == 0 {
+		jbWaitUntil(deadline)
+		return 0, nil
+	}
+	p := make([]byte, jbMixedStreamBlock)
+	interval := time.Duration(float64(len(p)) / (float64(mbps) * 1e6) * float64(time.Second))
+	next := time.Now()
+	var written int64
+	for {
+		if !next.Before(deadline) {
+			jbWaitUntil(deadline)
+			break
+		}
+		jbWaitUntil(next)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		if _, err := sink.write(0, base+written, p); err != nil {
+			return written, err
+		}
+		written += int64(len(p))
+		next = next.Add(interval)
+		if now := time.Now(); now.After(next) {
+			next = now
+		}
+	}
+	return written, nil
+}
+
+func jbWaitUntil(t time.Time) {
+	if d := time.Until(t); d > 0 {
+		time.Sleep(d) // bounded wait is the assertion: wall-clock pacing is the measurement
+	}
 }
 
 // J1's large-file row: one writer streams jbLargeStream's bytes in the scale's
