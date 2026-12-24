@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -125,5 +128,49 @@ func TestAnEngineCallPastItsDeadlineIsADelay(t *testing.T) {
 		if err := call.run(gone); !errors.Is(err, context.Canceled) {
 			t.Errorf("%s once cancelled: %v, want the context's own error", call.name, err)
 		}
+	}
+}
+
+// A write and an allocation read wait on no metadata commit, so past their
+// deadline they answer ErrDelay on a full metadata store too, where a commit of
+// the same file answers no space.
+func TestALateWriteOnAFullStoreIsADelay(t *testing.T) {
+	c := compose(t)
+	_, f := c.File("f")
+	write := func(ctx context.Context) error {
+		_, err := c.E.Write(ctx, c.Share.ID, f, 0, []byte("four"), engine.WriteOpts{})
+		return err
+	}
+	if err := errors.Join(write(t.Context()), c.E.CommitExistence(t.Context(), c.Share.ID, f)); err != nil {
+		t.Fatal(err)
+	}
+	full, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpSet, Key: "*", Action: sim.FaultAction{Err: syscall.ENOSPC}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.FaultStore(full)
+	if err := write(t.Context()); err != nil {
+		t.Fatalf("a write in time on a full store: %v", err)
+	}
+	// A commit answers no space only once the store has refused one, so ask
+	// until it does.
+	for backstop := time.Now().Add(time.Minute); ; {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) // one ask's length, not a wait for the refusal
+		_, _, err := c.E.Commit(ctx, c.Share.ID, f, 0, 4)
+		cancel()
+		if errors.Is(err, vfs.ErrNoSpace) {
+			break
+		}
+		if !errors.Is(err, vfs.ErrDelay) || time.Now().After(backstop) {
+			t.Fatalf("the overwrite's commit on a full store: %v, want ErrNoSpace", err)
+		}
+	}
+	ctx := endable{Context: t.Context(), done: make(chan struct{})}
+	close(ctx.done)
+	if err := write(ctx); !errors.Is(err, vfs.ErrDelay) {
+		t.Errorf("a write past its deadline: %v, want ErrDelay", err)
+	}
+	if _, err := c.E.Allocation(ctx, c.Share.ID, f, 0, 4); !errors.Is(err, vfs.ErrDelay) {
+		t.Errorf("an allocation read past its deadline: %v, want ErrDelay", err)
 	}
 }

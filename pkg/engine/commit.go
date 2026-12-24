@@ -218,8 +218,18 @@ func (e *Engine) waitErr(b *binding, f entity.FileID, err error) error {
 	return err
 }
 
-// journalWaitErr is the answer for a write of f, or a sync of it, that the
-// journal did not complete: the caller's deadline is waitErr's, as in the
+// lateErr is the answer for a call that waits on none of its file's commits, so
+// a commit that failed says nothing of it: its deadline is ErrDelay with
+// DelayCommit; any other error is itself.
+func lateErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &vfserr.Delay{Cause: vfserr.DelayCommit}
+	}
+	return err
+}
+
+// journalWaitErr is the answer for a sync of f that the journal did not
+// complete: the caller's deadline is waitErr's, as in the
 // waits that follow the sync, never the context's error; any other is
 // journalErr's.
 func (e *Engine) journalWaitErr(b *binding, f entity.FileID, err error) error {

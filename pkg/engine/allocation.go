@@ -56,7 +56,7 @@ func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 		}
 	}
 	sp, err := e.spanFrom(ctx, s, f, off, stop)
-	return sp, e.waitErr(b, f, err)
+	return sp, lateErr(err)
 }
 
 // spanFrom is Allocation's span from off, ending at stop at the latest, f's
