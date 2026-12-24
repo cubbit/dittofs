@@ -2,6 +2,7 @@ package durability
 
 import (
 	"cmp"
+	"container/list"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -108,6 +109,12 @@ type dirState struct {
 	// once a later Lose of it takes it back to append.
 	unsynced map[piece]struct{}
 
+	// seqPieces indexes each taken piece's extents by its dropped sequence
+	// number, so a Place can see whether an earlier reported loss of the
+	// same record already covers a split settlement's remainder. Guarded by
+	// mu, like pieces.
+	seqPieces map[core.Seq]map[core.Extent]struct{}
+
 	// deferred holds, per segment, the losses a Lose deferred against it —
 	// one entry per deferred piece taken, the entry the copy that retires
 	// the segment builds its loss record from. It lives here and not on a
@@ -117,10 +124,14 @@ type dirState struct {
 	// segment reaches the entry through whichever instance — or through the
 	// registry reader below, before any instance is built. An entry leaves
 	// on EndDeferral alone.
-	deferred map[core.SegmentID][]Loss
-	// deferredIdx indexes each segment's deferred list by piece, so a
-	// single-entry lookup or end does not scan the list. Guarded by mu.
-	deferredIdx map[core.SegmentID]map[piece]int
+	deferred map[core.SegmentID]*deferredLosses
+}
+
+// deferredLosses holds one segment's deferred losses in the order they
+// deferred, with O(1) lookup, replacement and removal by piece.
+type deferredLosses struct {
+	order   *list.List
+	byPiece map[piece]*list.Element
 }
 
 // ForgetProcess drops the registry's state for dir and id, as a process
@@ -403,6 +414,14 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 	}
 	if old, ok := s.pieces[k]; ok {
 		finishInFlightLocked(&old)
+	} else {
+		if s.seqPieces == nil {
+			s.seqPieces = map[core.Seq]map[core.Extent]struct{}{}
+		}
+		if s.seqPieces[k.seq] == nil {
+			s.seqPieces[k.seq] = map[core.Extent]struct{}{}
+		}
+		s.seqPieces[k.seq][k.ext] = struct{}{}
 	}
 	s.pieces[k] = c
 }
@@ -471,6 +490,16 @@ func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent, o
 	if s.heldLocked(k, d) {
 		return false
 	}
+	for oldExt := range s.seqPieces[dropped] {
+		if oldExt.Len < ext.Len || oldExt.Off > ext.Off || oldExt.Off+oldExt.Len < ext.Off+ext.Len {
+			continue
+		}
+		oldKey := piece{dropped, oldExt}
+		c, ok := s.pieces[oldKey]
+		if ok && c.placed && c.offloaded == offloaded && s.heldLocked(oldKey, d) {
+			return false
+		}
+	}
 	old := s.pieces[k]
 	s.takeoverLocked(k, claim{r: d.reach, placed: true, reported: true,
 		placement: old.placement, offloaded: offloaded})
@@ -518,6 +547,12 @@ func (s *dirState) release(k piece, d *Durability) {
 	if c, ok := s.pieces[k]; ok && c.r == d.reach {
 		finishInFlightLocked(&c)
 		delete(s.pieces, k)
+		if set := s.seqPieces[k.seq]; set != nil {
+			delete(set, k.ext)
+			if len(set) == 0 {
+				delete(s.seqPieces, k.seq)
+			}
+		}
 	}
 }
 
@@ -705,21 +740,19 @@ func (s *dirState) deferAgainst(seg core.SegmentID, l Loss) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := piece{l.Seq, l.Extent}
-	if i, ok := s.deferredIdx[seg][p]; ok {
-		s.deferred[seg][i] = l
+	dl := s.deferred[seg]
+	if dl == nil {
+		if s.deferred == nil {
+			s.deferred = map[core.SegmentID]*deferredLosses{}
+		}
+		dl = &deferredLosses{order: list.New(), byPiece: map[piece]*list.Element{}}
+		s.deferred[seg] = dl
+	}
+	if el, ok := dl.byPiece[p]; ok {
+		el.Value = l
 		return
 	}
-	if s.deferred == nil {
-		s.deferred = map[core.SegmentID][]Loss{}
-	}
-	if s.deferredIdx == nil {
-		s.deferredIdx = map[core.SegmentID]map[piece]int{}
-	}
-	if s.deferredIdx[seg] == nil {
-		s.deferredIdx[seg] = map[piece]int{}
-	}
-	s.deferredIdx[seg][p] = len(s.deferred[seg])
-	s.deferred[seg] = append(s.deferred[seg], l)
+	dl.byPiece[p] = dl.order.PushBack(l)
 }
 
 // deferredOfTag answers the losses stored against any segment whose dropped
@@ -734,8 +767,9 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[core.SegmentID][]Loss)
-	for seg, es := range s.deferred {
-		for _, l := range es {
+	for seg, dl := range s.deferred {
+		for el := dl.order.Front(); el != nil; el = el.Next() {
+			l := el.Value.(Loss)
 			if l.Share != tag {
 				continue
 			}
@@ -750,11 +784,15 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 func (s *dirState) deferredOne(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i, ok := s.deferredIdx[seg][piece{seq, ext}]
+	dl := s.deferred[seg]
+	if dl == nil {
+		return Loss{}, false
+	}
+	el, ok := dl.byPiece[piece{seq, ext}]
 	if !ok {
 		return Loss{}, false
 	}
-	return s.deferred[seg][i], true
+	return el.Value.(Loss), true
 }
 
 // deferredAgainst returns a copy of the losses stored against seg, in the
@@ -762,7 +800,15 @@ func (s *dirState) deferredOne(seg core.SegmentID, seq core.Seq, ext core.Extent
 func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Loss(nil), s.deferred[seg]...)
+	dl := s.deferred[seg]
+	if dl == nil {
+		return nil
+	}
+	out := make([]Loss, 0, dl.order.Len())
+	for el := dl.order.Front(); el != nil; el = el.Next() {
+		out = append(out, el.Value.(Loss))
+	}
+	return out
 }
 
 // endDeferral ends one deferred loss of seg: the copy that retires it has the
@@ -773,26 +819,19 @@ func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 func (s *dirState) endDeferral(seg core.SegmentID, l Loss) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	dl := s.deferred[seg]
+	if dl == nil {
+		return false
+	}
 	p := piece{l.Seq, l.Extent}
-	idx := s.deferredIdx[seg]
-	i, ok := idx[p]
-	if !ok {
+	el, ok := dl.byPiece[p]
+	if !ok || el.Value.(Loss) != l {
 		return false
 	}
-	es := s.deferred[seg]
-	if es[i] != l {
-		return false
-	}
-	es = slices.Delete(es, i, i+1)
-	delete(idx, p)
-	for q := i; q < len(es); q++ {
-		idx[piece{es[q].Seq, es[q].Extent}] = q
-	}
-	if len(es) == 0 {
+	dl.order.Remove(el)
+	delete(dl.byPiece, p)
+	if len(dl.byPiece) == 0 {
 		delete(s.deferred, seg)
-		delete(s.deferredIdx, seg)
-	} else {
-		s.deferred[seg] = es
 	}
 	return true
 }
@@ -819,8 +858,12 @@ func DeferredFor(dir string, id core.JournalID) (map[core.SegmentID][]Loss, erro
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	out := make(map[core.SegmentID][]Loss, len(st.deferred))
-	for seg, ls := range st.deferred {
-		out[seg] = append([]Loss(nil), ls...)
+	for seg, dl := range st.deferred {
+		ls := make([]Loss, 0, dl.order.Len())
+		for el := dl.order.Front(); el != nil; el = el.Next() {
+			ls = append(ls, el.Value.(Loss))
+		}
+		out[seg] = ls
 	}
 	return out, nil
 }

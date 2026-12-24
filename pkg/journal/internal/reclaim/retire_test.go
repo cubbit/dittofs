@@ -1065,10 +1065,11 @@ func TestFailedClassMarksStayAcrossAnUnmovedRetry(t *testing.T) {
 	}
 }
 
-// TestGateQueuedHandoverReusesTheWorkerToken pins that the queued
-// retirement's gate skips its registry walk while the worker's queued token
-// already holds the segment's class marks.
-func TestGateQueuedHandoverReusesTheWorkerToken(t *testing.T) {
+// TestGateQueuedHandoverMarksAClassRegisteredAfterTheWorkerToken pins that
+// the queued retirement's gate walks the segment's current classes: a repack
+// may have re-registered a class in the segment after the worker took its
+// marks, and that class must hold the segment through a class-mate's flight.
+func TestGateQueuedHandoverMarksAClassRegisteredAfterTheWorkerToken(t *testing.T) {
 	f := newFixture(t)
 	tr := New(f.ix, nil)
 	seg, mate := f.seg, f.takeIn(t)
@@ -1077,21 +1078,20 @@ func TestGateQueuedHandoverReusesTheWorkerToken(t *testing.T) {
 	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
 		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
 	}
-	tr.rm.Lock()
-	before := len(tr.inflightOwners[seg])
-	tr.rm.Unlock()
+	late := func(s core.SegmentID) Rec {
+		r := oneRec(s)
+		r.File = fid(4)
+		r.Pair = index.Numbers{Version: ver(3), Seq: 2}
+		r.Seq = 2
+		return r
+	}
+	tr.Register(late(seg))
+	tr.Register(late(mate))
 	if err := tr.GateQueuedHandover(seg); err != nil {
 		t.Fatalf("GateQueuedHandover(seg) = %v, want nil", err)
 	}
-	tr.rm.Lock()
-	after := len(tr.inflightOwners[seg])
-	tr.rm.Unlock()
-	if after != before {
-		t.Errorf("inflightOwners[seg] has %d tokens after GateQueuedHandover, want the worker's %d alone", after, before)
-	}
-	tr.ReleaseQueuedClassesInFlight(seg)
-	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
-		t.Fatalf("MarkClassesInFlight(mate) = %v after the queued token released, want the marks cleared", busy)
+	if busy, release := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v, want segment %d busy through the class registered after the worker token", busy, seg)
 	} else {
 		release()
 	}

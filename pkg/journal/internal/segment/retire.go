@@ -124,10 +124,10 @@ type RetirerConfig struct {
 	// direct attempt that lost storage, that took its claim and then
 	// answered an error without completing, before its claim is released,
 	// with whether any storage was removed or renamed before the failure:
-	// a hand-over that marked its identity classes in flight releases them
-	// only when nothing moved, and a caller waiting on the segment learns an
-	// attempt that lost storage failed. Nil means no call; the same
-	// concurrency rule as Durable's holds.
+	// the tracker marks the segment failed so its class marks stay for a
+	// retry, and a caller waiting on the segment learns an attempt that lost
+	// storage failed. Nil means no call; the same concurrency rule as
+	// Durable's holds.
 	Failed func(id core.SegmentID, moved bool)
 	// Log is the executor's logger; nil keeps it silent.
 	Log *slog.Logger
@@ -257,17 +257,11 @@ func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
 
 // RetireOwned is Retire for a caller that holds marks in flight for the
 // segment: onFailed is run on every failure with whether any storage was
-// removed or renamed before it, before the claim is released, so the marks
-// are released only when nothing moved.
+// removed or renamed before it, before the claim is released, to give the
+// caller's hand-over token back; the failed hook has already marked the
+// segment when storage moved, so the marks stay for a retry.
 func (r *Retirer) RetireOwned(id core.SegmentID, reason Reason, onFailed func(moved bool)) (Retirement, error) {
 	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, onFailed, false)
-}
-
-// RetireIfPresent is Retire for a caller that knows another path may retire
-// the segment first: an id out of the set answers ErrNotInSet uncounted and
-// unlogged, for that absence is the other retirement's success.
-func (r *Retirer) RetireIfPresent(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, nil, false)
 }
 
 // RetireIfPresentOwned is RetireIfPresent for a caller that holds marks in
@@ -291,13 +285,15 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 		if err == nil {
 			return
 		}
-		if onFailed != nil {
-			onFailed(moved)
-		}
 		if claimed {
 			if r.cfg.Failed != nil && (queued || (onFailed != nil && moved)) {
 				r.cfg.Failed(id, moved)
 			}
+		}
+		if onFailed != nil {
+			onFailed(moved)
+		}
+		if claimed {
 			// The claim is released rather than kept: the segment was not
 			// retired, so R57 does not reach it, and the right reason's
 			// retirement may claim again.
@@ -933,7 +929,7 @@ func (r *Retirer) pass() {
 			// pass, which is the retry.
 			requeued = append(requeued, id)
 			requeuedReasons = append(requeuedReasons, reasons[i])
-			if errors.Is(err, ErrClaimed) {
+			if errors.Is(err, ErrClaimed) || errors.Is(err, ErrClassInFlight) {
 				r.markClaimBlocked(id)
 			}
 		}

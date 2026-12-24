@@ -322,6 +322,7 @@ type Core struct {
 	dirtyFiles    dirtyList
 	shares        shareLedger
 	clock         core.Clock     // the injected clock, read for the write time a dirty write carries
+	log           *slog.Logger   // the core's logger, discarding when none was wired
 	identity      core.JournalID // the journal identity the records' headers verify against
 	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
@@ -692,7 +693,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	log := deps.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	c := &Core{clock: deps.Clock, log: log, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.dirtyFiles.openedAt = deps.Clock.Now()
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
@@ -1105,10 +1110,12 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Failed: func(id core.SegmentID, moved bool) {
 			if moved {
 				// The segment's files moved: keep its class marks until a
-				// retry completes, and answer waiting acknowledgements with
-				// an error instead of parking on them.
+				// retry completes, give the worker's token back, wake a
+				// retirement waiter to look again, and answer class-mate
+				// waiters with an error instead of parking on the marks.
 				tr.MarkRetirementFailed(id)
-				c.ackWaits.done(id, retiredFailed)
+				tr.ReleaseQueuedClassesInFlight(id)
+				c.ackWaits.done(id, retiredReleased)
 				c.classWaits.done(id, retiredFailed)
 				return
 			}

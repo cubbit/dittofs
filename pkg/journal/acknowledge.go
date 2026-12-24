@@ -45,11 +45,15 @@ import (
 // a share has attached they draw the headroom any loss draws. A range holding
 // no unread record changes nothing. A segment the retirement cannot take
 // answers an error naming it; the records already turned into losses stay
-// losses, and a second call retires what is left. A journal that turns
-// read-only while the call waits on another path's retirement answers an
-// error wrapping ErrJournalReadOnly; the operation stays running and resumes
-// after the next open, where a repeat call finds the segment gone and
-// answers nil.
+// losses, and a second call retires what is left. A retirement that fails
+// after removing or renaming storage keeps its class marks until a retry
+// completes, and an acknowledgement waiting on that segment's retirement or
+// on a class-mate's flight answers an error naming the failed retirement; a
+// later call may find the retry completed or retry the retirement itself. A
+// journal that turns read-only while the call waits on another path's
+// retirement answers an error wrapping ErrJournalReadOnly; the operation
+// stays running and resumes after the next open, where a repeat call finds
+// the segment gone and answers nil.
 //
 // A part of a range nothing names reaches only the journal
 // AcknowledgeUnreadable opens, whose open passed over it: that range's

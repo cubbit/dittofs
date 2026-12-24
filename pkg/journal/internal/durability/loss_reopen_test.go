@@ -585,3 +585,34 @@ func TestAGapRestartsTheServedWindow(t *testing.T) {
 		t.Fatalf("the re-placed events carry the write counters %v, want exactly %v: the four events no read carried and event 100's, which the gap restart re-reports — a counter the window did not want names a loss the second read served and the restart hid", counters, want)
 	}
 }
+
+// TestPlaceSuppressesASplitRemainderCoveredByAnEarlierReadLoss pins the
+// reopen dedup across a split settlement: a remainder extent already covered
+// by an earlier read loss of the same dropped record and offloaded bit is not
+// republished, while a corrected part at a different bit is.
+func TestPlaceSuppressesASplitRemainderCoveredByAnEarlierReadLoss(t *testing.T) {
+	e := newEnv(t)
+	v := core.Version{Counter: 3}
+	full := core.LossEvent{File: file(2), Extent: core.Extent{Off: 0, Len: 16}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: true, Synced: true}
+	e.d.Place(full, 9)
+	if got := e.d.Losses(); len(got) != 1 {
+		t.Fatalf("the first instance's ring = %+v, want the placed loss read once", got)
+	}
+
+	reopen := e.newDurability()
+	remainder := core.LossEvent{File: file(2), Extent: core.Extent{Off: 8, Len: 8}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: true, Synced: true}
+	reopen.Place(remainder, 9)
+	if got := reopen.Stats().Losses; len(got) != 0 {
+		t.Fatalf("the reopen's ring = %+v, want the covered remainder suppressed", got)
+	}
+
+	corrected := core.LossEvent{File: file(2), Extent: core.Extent{Off: 0, Len: 8}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: false, Synced: true}
+	reopen.Place(corrected, 9)
+	got := reopen.Stats().Losses
+	if len(got) != 1 || got[0].Extent != corrected.Extent || got[0].Offloaded {
+		t.Fatalf("the reopen's ring = %+v, want the corrected bit part reported", got)
+	}
+}

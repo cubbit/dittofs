@@ -62,14 +62,24 @@ func TestReconcileAckedLossesLatestRecordWinsPerByte(t *testing.T) {
 			want{dropped: 3, ext: core.Extent{Off: 8, Len: 8}, offloads: false})
 	})
 
-	t.Run("a partial overlap splits the earlier record", func(t *testing.T) {
+	t.Run("a partial overlap of the same record splits the earlier extent", func(t *testing.T) {
 		got := reconcileAckedLosses([]decoded{
 			acked(10, 3, 0, 16, false, v),
-			acked(11, 5, 8, 16, true, v),
+			acked(11, 3, 8, 16, true, v),
 		})
 		check(t, got,
 			want{dropped: 3, ext: core.Extent{Off: 0, Len: 8}, offloads: false},
-			want{dropped: 5, ext: core.Extent{Off: 8, Len: 16}, offloads: true})
+			want{dropped: 3, ext: core.Extent{Off: 8, Len: 16}, offloads: true})
+	})
+
+	t.Run("different dropped records keep their own pieces", func(t *testing.T) {
+		got := reconcileAckedLosses([]decoded{
+			acked(10, 3, 0, 16, false, v),
+			acked(11, 5, 0, 16, true, v),
+		})
+		check(t, got,
+			want{dropped: 3, ext: core.Extent{Off: 0, Len: 16}, offloads: false},
+			want{dropped: 5, ext: core.Extent{Off: 0, Len: 16}, offloads: true})
 	})
 
 	t.Run("a carried copy reports once and disjoint versions stay apart", func(t *testing.T) {

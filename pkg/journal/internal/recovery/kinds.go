@@ -3,6 +3,7 @@ package recovery
 import (
 	"bytes"
 	"cmp"
+	"container/heap"
 	"errors"
 	"fmt"
 	"io"
@@ -379,55 +380,125 @@ func openLossEvent(d decoded) core.LossEvent {
 }
 
 // reconcileAckedLosses collects the events of the synced acknowledged loss
-// records in header sequence order: a later record supersedes earlier ones
-// over its extent, splitting what remains of them, so a settlement's
-// corrected or split report wins over the placement record written before
-// the cut waited.
+// records in header sequence order: within one dropped record a later record
+// supersedes earlier ones over its extent, splitting what remains of them, so
+// a settlement's corrected or split report wins over the placement record
+// written before the cut waited. Different dropped records of the same file
+// and version stay separate, each keeping its own piece.
 func reconcileAckedLosses(acked []decoded) []OpenLoss {
 	slices.SortStableFunc(acked, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
 	type lossKey struct {
 		file    core.FileID
 		version core.Version
+		dropped core.Seq
 	}
 	var order []lossKey
-	groups := map[lossKey][]OpenLoss{}
+	groups := map[lossKey][]decoded{}
 	for _, d := range acked {
-		key := lossKey{d.h.File, d.h.Version}
-		cur, ok := groups[key]
-		if !ok {
+		key := lossKey{d.h.File, d.h.Version, d.l.Dropped}
+		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
-		var kept []OpenLoss
-		for _, lo := range cur {
-			for _, rest := range subtractExtent(lo.Ev.Extent, d.h.Extent) {
-				e := lo
-				e.Ev.Extent = rest
-				kept = append(kept, e)
-			}
-		}
-		kept = append(kept, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
-		groups[key] = kept
+		groups[key] = append(groups[key], d)
 	}
 	var out []OpenLoss
 	for _, key := range order {
-		out = append(out, groups[key]...)
+		out = append(out, reconcileAckedGroup(groups[key])...)
 	}
 	return out
 }
 
-// subtractExtent returns the sub-extents of e outside cut, in offset order.
-func subtractExtent(e, cut core.Extent) []core.Extent {
-	if e.Off+e.Len <= cut.Off || cut.Off+cut.Len <= e.Off || cut.Len == 0 {
-		return []core.Extent{e}
+// reconcileAckedGroup resolves one dropped record's acknowledged loss
+// records latest-wins per byte, sweeping the extents' endpoints with an
+// active max-index heap so the cost is O(n log n) rather than quadratic in
+// the records.
+func reconcileAckedGroup(recs []decoded) []OpenLoss {
+	if len(recs) == 0 {
+		return nil
 	}
-	var out []core.Extent
-	if cut.Off > e.Off {
-		out = append(out, core.Extent{Off: e.Off, Len: cut.Off - e.Off})
+	coords := make([]int64, 0, len(recs)*2)
+	type span struct {
+		idx    int
+		lo, hi int64
 	}
-	if cut.Off+cut.Len < e.Off+e.Len {
-		out = append(out, core.Extent{Off: cut.Off + cut.Len, Len: e.Off + e.Len - (cut.Off + cut.Len)})
+	spans := make([]span, 0, len(recs))
+	var zero []OpenLoss
+	for i, d := range recs {
+		if d.h.Extent.Len <= 0 {
+			zero = append(zero, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
+			continue
+		}
+		lo, hi := d.h.Extent.Off, d.h.Extent.Off+d.h.Extent.Len
+		spans = append(spans, span{idx: i, lo: lo, hi: hi})
+		coords = append(coords, lo, hi)
 	}
-	return out
+	if len(spans) == 0 {
+		return zero
+	}
+	slices.Sort(coords)
+	coords = slices.Compact(coords)
+	starts := make([][]int, len(coords))
+	ends := make([][]int, len(coords))
+	for _, sp := range spans {
+		si, _ := slices.BinarySearch(coords, sp.lo)
+		ei, _ := slices.BinarySearch(coords, sp.hi)
+		starts[si] = append(starts[si], sp.idx)
+		ends[ei] = append(ends[ei], sp.idx)
+	}
+	active := make([]bool, len(recs))
+	var h maxIndexHeap
+	var out []OpenLoss
+	last := -1
+	for at := 0; at+1 < len(coords); at++ {
+		for _, idx := range ends[at] {
+			active[idx] = false
+		}
+		for _, idx := range starts[at] {
+			active[idx] = true
+			heap.Push(&h, idx)
+		}
+		for h.Len() > 0 && !active[h[0]] {
+			heap.Pop(&h)
+		}
+		if h.Len() == 0 {
+			continue
+		}
+		idx := h[0]
+		lo, hi := coords[at], coords[at+1]
+		if lo >= hi {
+			continue
+		}
+		if last == idx && len(out) > 0 &&
+			out[len(out)-1].Ev.Extent.Off+out[len(out)-1].Ev.Extent.Len == lo {
+			out[len(out)-1].Ev.Extent.Len += hi - lo
+			continue
+		}
+		d := recs[idx]
+		out = append(out, OpenLoss{
+			Ev: core.LossEvent{Share: d.h.Tag, File: d.h.File, Extent: core.Extent{Off: lo, Len: hi - lo},
+				Version: d.h.Version, Reason: fromFormat(d.l.Reason), Offloaded: d.l.Offloaded,
+				Synced: d.l.Synced, AtOpen: true},
+			Dropped: d.l.Dropped,
+		})
+		last = idx
+	}
+	return append(out, zero...)
+}
+
+// maxIndexHeap is a max-heap of record indexes, so the active record with
+// the greatest index is the latest writer over the current byte interval.
+type maxIndexHeap []int
+
+func (h maxIndexHeap) Len() int           { return len(h) }
+func (h maxIndexHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h maxIndexHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *maxIndexHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *maxIndexHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
 }
 
 // decodeAsides decides the aside records the rebuild set aside against the

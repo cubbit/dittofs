@@ -244,8 +244,10 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			if l.Deferred {
 				// A deferred loss re-planned at open: its record is the
 				// retiring copy's to write, and this instance's index still
-				// lacks the cut the deferring instance applied. Re-apply it,
-				// appending nothing and publishing nothing.
+				// lacks the cut the deferring instance applied. Re-register
+				// the entry so the caller's deferred count has one to end,
+				// then re-apply the cut, appending and publishing nothing.
+				d.dir.deferAgainst(l.Seg, l)
 				if l.Synced && !l.Marked && l.Reason != core.LossSuperseded && d.markLoss != nil {
 					delta, _, merr := d.markLoss(l.File, l.Extent, l.Version)
 					if merr != nil {
@@ -345,11 +347,18 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		}
 	}
 
+	dropWithhold := func() {
+		if retaken {
+			d.dir.holdUnsynced(k)
+		} else {
+			d.dir.release(k, d)
+		}
+	}
 	var ev core.LossEvent
 	if withhold {
 		if recErr == nil {
 			if firstErr != nil {
-				d.dir.release(k, d)
+				dropWithhold()
 				return core.LossEvent{}, false, firstErr
 			}
 			d.dir.markPlacement(k, d, l.Offloaded)
@@ -381,9 +390,10 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	if recErr != nil {
 		if withhold {
 			// A withheld placement that never placed leaves no failed-list
-			// word: the piece is handed back, nothing dropped, and a retry
-			// places and settles the loss itself.
-			d.dir.release(k, d)
+			// word: the piece is handed back (or keeps the unsynced debt it
+			// retook), nothing dropped, and a retry places and settles the
+			// loss itself.
+			dropWithhold()
 		} else if l.Reason != core.LossSuperseded {
 			// A failure the read-only refusal turned back — like a
 			// reported loss re-appending a record its window failed —

@@ -549,8 +549,10 @@ func (p *Pass) unit(
 	// held answer is a swept survivor the marks this consult took come
 	// back off, as the worker's own re-read takes them. The hand-over's
 	// token is released once the retire answers: a claimant that was not a
-	// retirement leaves no mark standing, while another retirement of the
-	// same segment keeps its own token's marks until its sweep ends.
+	// retirement leaves no mark standing, a failure that moved storage marks
+	// the segment failed so its marks stay for a retry, and another
+	// retirement of the same segment keeps its own token's marks until its
+	// sweep ends.
 	//
 	// decision: the open's emptying of a recovery-ended segment, the other
 	// gate-free hand-over the worker's section names, goes ungated here:
@@ -569,11 +571,7 @@ func (p *Pass) unit(
 	// ledger's own claim itself, and a segment handed over still claimed
 	// would come back refused for ever (Done's own decision).
 	p.sel.Done(seg)
-	ret, terr := p.ret.RetireOwned(seg, reason, func(moved bool) {
-		if !moved {
-			release()
-		}
-	})
+	ret, terr := p.ret.RetireOwned(seg, reason, func(bool) { release() })
 	if terr != nil {
 		// decision: a claim on the segment that another holder took in the
 		// gap between the claim's release above and Retire's own claim — the

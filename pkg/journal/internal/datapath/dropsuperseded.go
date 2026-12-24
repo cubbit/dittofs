@@ -109,12 +109,34 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		if done {
 			return
 		}
+		bySegNow := c.superseded(id, extents, through)
 		for k := range wanted {
-			c.cutGuard.KeepWant(id, k.e, k.v)
+			keep := false
+			for _, ps := range bySegNow {
+				for _, q := range ps {
+					if q.Version == k.v && extentOverlaps(q.Extent, k.e) {
+						keep = true
+						break
+					}
+				}
+				if keep {
+					break
+				}
+			}
+			if keep {
+				c.cutGuard.KeepWant(id, k.e, k.v)
+			}
 		}
 	}()
 	limit := 0
 	var withheldAll []index.Piece
+	addWithheld := func(ps []index.Piece) {
+		for _, p := range ps {
+			if !slices.Contains(withheldAll, p) {
+				withheldAll = append(withheldAll, p)
+			}
+		}
+	}
 	for round := 0; ; round++ {
 		bySeg := c.superseded(id, extents, through)
 		for _, ps := range bySeg {
@@ -159,7 +181,7 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		var withheld []index.Piece
 		if len(bySeg[next]) > 0 {
 			withheld, err = c.dropSegment(ctx, id, next, extents, through)
-			withheldAll = append(withheldAll, withheld...)
+			addWithheld(withheld)
 		} else {
 			// A loss an earlier call registered and no repack carried yet:
 			// its segment retires now, the repack writing the record.
@@ -173,7 +195,7 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			bySegNow := c.superseded(id, extents, through)
 			pending := pendingOf(bySegNow, c.owed(s.Tag, id, extents))
 			if len(pending) > 0 {
-				if rerr := c.reportWithheld(ctx, id, withheldAll, pendingOf(bySegNow, nil)); rerr != nil {
+				if rerr := c.reportWithheld(context.WithoutCancel(ctx), id, withheldAll, pendingOf(bySegNow, nil)); rerr != nil {
 					return pending, errors.Join(err, rerr)
 				}
 			}
@@ -420,9 +442,13 @@ func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []in
 			if tag == 0 {
 				tag = owner
 			}
+			reported := c.cutGuard.MovedReported(id, index.Piece{
+				Extent: part.Extent, Version: q.Version, Offloaded: part.Offloaded,
+			})
 			if _, err := c.dur.Lose(ctx, durability.Loss{
 				Share: tag, File: id, Extent: part.Extent, Version: q.Version, Seq: q.Seq,
 				Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
+				Reported: reported, Raised: reported, Marked: reported,
 			}); err != nil {
 				return err
 			}

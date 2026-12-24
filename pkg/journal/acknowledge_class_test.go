@@ -343,6 +343,8 @@ func TestFailedClassMateRetirementDoesNotUnlinkOnStaleRetry(t *testing.T) {
 		t.Fatal("the acknowledgement never retired segment 2 past the released class marks")
 	}
 	release()
+	// bounded wait is the assertion: a queued unlink of segment 1 within it
+	// would remove it from the set.
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
 		if _, err := j.core.Set().State(1); errors.Is(err, segment.ErrNotInSet) {
@@ -434,15 +436,16 @@ func TestAcknowledgeWakesWhenClassMarksAreReleased(t *testing.T) {
 // an unlink whose file is gone but whose answer failed.
 type goneRemoveFault struct {
 	storage.FS
-	name   string
-	failed chan struct{}
-	done   bool
-	mate   chan struct{}
+	name     string
+	failed   chan struct{}
+	done     bool
+	mate     chan struct{}
+	mateOnce sync.Once
 }
 
 func (f *goneRemoveFault) Remove(name string) error {
 	if name == format.SegmentName(2) {
-		close(f.mate)
+		f.mateOnce.Do(func() { close(f.mate) })
 	}
 	if name != f.name {
 		return f.FS.Remove(name)
@@ -493,6 +496,8 @@ func TestFailedUnlinkThatRemovedTheFileKeepsTheClassMarks(t *testing.T) {
 		t.Fatal("segment 1's unlink never failed")
 	}
 	drop(fileOf(2), Version{Counter: 3})
+	// bounded wait is the assertion: the class-mate's unlink would close mate
+	// within it.
 	gone := false
 	deadline := time.Now().Add(3 * time.Second)
 	for !gone && time.Now().Before(deadline) {

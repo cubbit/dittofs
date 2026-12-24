@@ -434,3 +434,31 @@ func TestLoseWaitsForAnInFlightWithholdBeforeSettling(t *testing.T) {
 		t.Errorf("%d loss records after the withhold and its settle, want one", len(lh))
 	}
 }
+
+// A deferred Lose of a placement claim that already reported its loss still
+// registers the deferral its caller pins the segment for, so the retiring
+// copy can end it rather than leaving the pin until reopen.
+func TestDeferredLoseOfAReportedPlacementRegistersTheDeferral(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason, l.Synced, l.Offloaded = core.LossAcknowledged, true, false
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	if ev, err := e.d.Lose(context.Background(), l); err != nil || ev.SeqNum == 0 {
+		t.Fatalf("settling Lose = %+v, %v, want the loss reported", ev, err)
+	}
+	deferred := l
+	deferred.Deferred = true
+	deferred.Seg = 7
+	if _, err := e.d.Lose(context.Background(), deferred); err != nil {
+		t.Fatalf("deferred Lose of the reported placement: %v", err)
+	}
+	got := e.d.DeferredAgainst(7)
+	if len(got) != 1 {
+		t.Fatalf("DeferredAgainst(7) = %+v, want the deferred entry registered", got)
+	}
+	if !e.d.EndDeferral(7, got[0]) {
+		t.Fatal("EndDeferral = false, want the registered entry ended")
+	}
+}

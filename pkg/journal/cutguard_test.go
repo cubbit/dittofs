@@ -766,6 +766,37 @@ func TestAcknowledgeRefusedPlacementRecordListsNothing(t *testing.T) {
 	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 }
 
+// waitCutWaitingAndAnswer waits for a cut's waiting hook and its answer,
+// tolerating both being ready together: a hook that cancels the call can let
+// the answer land before the test observes the hook.
+func waitCutWaitingAndAnswer(t *testing.T, waiting <-chan struct{}, acked <-chan error) error {
+	t.Helper()
+	var (
+		err        error
+		gotWaiting bool
+		gotAck     bool
+	)
+	for !(gotWaiting && gotAck) {
+		select {
+		case <-waiting:
+			gotWaiting = true
+		case err = <-acked:
+			gotAck = true
+			if !gotWaiting {
+				select {
+				case <-waiting:
+					gotWaiting = true
+				default:
+					t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+				}
+			}
+		case <-time.After(time.Minute): // backstop only
+			t.Fatal("the acknowledgement never waited on the repack's copy")
+		}
+	}
+	return err
+}
+
 // newAcknowledgedEvents returns the acknowledged loss events of file id that
 // after's snapshot carries past before's.
 func newAcknowledgedEvents(before, after Stats, id FileID) []LossEvent {
@@ -973,15 +1004,9 @@ func TestAcknowledgeCancelledWaitRetryReportsTheHeldBit(t *testing.T) {
 		first, err = j.Acknowledge(ctx, segmentTwo)
 		acked <- err
 	}()
-	select {
-	case <-waiting:
-	case err := <-acked:
-		t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
-	case <-time.After(time.Minute): // backstop only
-		t.Fatal("the acknowledgement never waited on the repack's copy")
-	}
-	if err := <-acked; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", err)
+	ackErr := waitCutWaitingAndAnswer(t, waiting, acked)
+	if !errors.Is(ackErr, context.Canceled) {
+		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", ackErr)
 	}
 	if duringErr != nil {
 		t.Fatalf("Unmark of W0's [0,16) during the cut's wait: %v", duringErr)
@@ -1212,15 +1237,9 @@ func TestAcknowledgeCancelledWaitReportsTheHeldBitAcrossAReopen(t *testing.T) {
 		_, err := j.Acknowledge(ctx, segmentTwo)
 		acked <- err
 	}()
-	select {
-	case <-waiting:
-	case err := <-acked:
-		t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
-	case <-time.After(time.Minute): // backstop only
-		t.Fatal("the acknowledgement never waited on the repack's copy")
-	}
-	if err := <-acked; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", err)
+	ackErr := waitCutWaitingAndAnswer(t, waiting, acked)
+	if !errors.Is(ackErr, context.Canceled) {
+		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", ackErr)
 	}
 	rcancel()
 	release()

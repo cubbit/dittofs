@@ -498,16 +498,24 @@ func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piec
 	owner, _ := a.c.index.Owner(id)
 	for _, q := range took {
 		for _, e := range subtract(cut, q.Extent) {
-			for _, part := range a.c.heldBits(id, e, q.Version) {
+			held := a.c.heldBits(id, e, q.Version)
+			if len(held) == 0 {
+				a.c.log.Warn("journal: a withheld placement covers no held bytes left to report",
+					"file", id, "seq", q.Seq, "extent", e)
+			}
+			for _, part := range held {
 				for _, rest := range subtract(cut, part.Extent) {
 					tag := q.Tag
 					if tag == 0 {
 						tag = owner
 					}
+					reported := a.c.cutGuard.MovedReported(id, index.Piece{
+						Extent: rest, Version: q.Version, Offloaded: part.Offloaded,
+					})
 					if _, err := a.c.dur.Lose(ctx, durability.Loss{
 						Share: tag, File: id, Extent: rest, Version: q.Version, Seq: q.Seq,
 						Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
-						AtOpen: a.atOpen, Marked: true,
+						AtOpen: a.atOpen, Marked: true, Reported: reported, Raised: reported,
 					}); err != nil {
 						if firstErr == nil {
 							firstErr = err
@@ -853,11 +861,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// promise. Overturned by a hook settable on a running journal, which
 		// would let a row retire the segment from the other path at exactly
 		// that point.
-		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, func(moved bool) {
-			if !moved {
-				release()
-			}
-		})
+		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, func(bool) { release() })
 		switch {
 		case rerr == nil:
 			// The call's own retirement: its answer reaches gone too, and
@@ -891,8 +895,9 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return werr
 		default:
-			// A retirement that claimed and failed has already cleared its
-			// marks; a refusal before the claim releases this call's share.
+			// A retirement that claimed and failed released this call's
+			// hand-over token before its claim release: the marks stand when
+			// the failure moved storage, or are cleared when nothing moved.
 			return rerr
 		}
 	}
@@ -1076,9 +1081,9 @@ const (
 	retiredNotDurable
 	// retiredReleased is a claim released without a retirement: look again.
 	retiredReleased
-	// retiredFailed is a retirement that failed after removing or renaming
-	// storage: its class marks stay for the retry, and a waiter answers an
-	// error rather than waiting on them.
+	// retiredFailed is a class-mate's retirement that failed after removing
+	// or renaming storage: its class marks stay for the retry, and a
+	// class-mate waiter answers an error rather than waiting on them.
 	retiredFailed
 )
 
