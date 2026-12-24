@@ -3003,8 +3003,9 @@ and no SMB rule applies; `NFSv4Caps`, the same plus `SeesPseudoFS`, so `LOOKUPP`
 share's root walks up into the pseudo-filesystem; and each request's context
 carries its protocol label, which no rule reads; `NLMCaps` for NLM and NSM,
 `PrivilegeOnEveryCall`, `HostCall` (§6.1) and `ClientIsMachine` for the host's
-record; `MountCaps` for `MNT` and `EXPORT`, `PrivilegeOnEveryCall` and `HostCall`
-(§6.3).
+record; `MountCaps` for `MNT` and `EXPORT`, `PrivilegeOnEveryCall`, `HostCall`
+(§6.3) and `SpellsReservedNames`, so a directory mounts by the name its client
+created it with.
 
 **Clients.** Every node answers `EXCHANGE_ID`, `SETCLIENTID` and
 `DESTROY_CLIENTID` for any client (§3.3), so each field those calls decide is

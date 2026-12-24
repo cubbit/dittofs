@@ -31,7 +31,7 @@ const (
 //	profile    privilege  keep-names  open-id  oplock  machine  host  pseudo-fs  spell-names  list-all  write-reads
 //	NFSv3      x                                                                  x            x
 //	NFSv4      x                                                       x          x            x         x
-//	Mount      x                                                 x
+//	Mount      x                                                 x                x
 //	NLM        x                                         x       x
 //	SMB                   x           x        x         x
 //
@@ -40,7 +40,7 @@ const (
 const (
 	NFSv3Caps = PrivilegeOnEveryCall | SpellsReservedNames | ListsEveryEntry
 	NFSv4Caps = PrivilegeOnEveryCall | SeesPseudoFS | SpellsReservedNames | ListsEveryEntry | WriteOpensRead
-	MountCaps = PrivilegeOnEveryCall | HostCall
+	MountCaps = PrivilegeOnEveryCall | HostCall | SpellsReservedNames
 	NLMCaps   = PrivilegeOnEveryCall | ClientIsMachine | HostCall
 	SMBCaps   = OpenFilesKeepNames | WantOpenID | GrantBelongsToOpen | ClientIsMachine
 )
