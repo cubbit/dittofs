@@ -1667,3 +1667,39 @@ func TestAFailingShareFailsNoPseudoDirectory(t *testing.T) {
 		}
 	}
 }
+
+// StatFS answers one file ID digest from any handle of a share, the same
+// after a restart, and another for a share holding the same digest key; a
+// pseudo directory's is zero (RFC 17 §3.0, RFC 7 §6.5).
+func TestStatFSReportsTheFileIDDigest(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	key := [entity.DigestKeyLen]byte{1}
+	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b", DigestKey: key}, entity.ExportPolicy{})
+	_, croot := s.mountShare(t, entity.Share{Name: "c", Path: "/a/c", DigestKey: key}, entity.ExportPolicy{})
+	inB, err := s.Create(ctx, admin, broot, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	s.must(t, err)
+	pseudo, _ := s.walk(t, admin, "a")
+	digest := func(f *fixture, h vfs.Handle) uint64 {
+		t.Helper()
+		info, err := f.StatFS(ctx, admin, h)
+		s.must(t, err)
+		return info.FileIDHigh
+	}
+	b, c := digest(s.fixture, broot), digest(s.fixture, croot)
+	if b == 0 || b == c {
+		t.Errorf("FileIDHigh of two shares under one key: %#x and %#x, want two values, none zero", b, c)
+	}
+	if got := digest(s.fixture, inB.Handle); got != b {
+		t.Errorf("FileIDHigh from a file in the share: %#x, want its root's %#x", got, b)
+	}
+	if got := digest(s.fixture, pseudo); got != 0 {
+		t.Errorf("FileIDHigh of a pseudo directory: %#x, want 0", got)
+	}
+	again := s.restart(t)
+	s.must(t, again.Start(ctx))
+	if got := digest(again, broot); got != b {
+		t.Errorf("FileIDHigh after a restart: %#x, want %#x", got, b)
+	}
+}

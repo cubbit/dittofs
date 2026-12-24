@@ -255,7 +255,8 @@ var pseudoCapabilities = vfs.Capabilities{
 }
 
 // StatFS is the share's usage and share-wide quota, what its files can
-// carry, and the number of the pseudo-filesystem node it is mounted on;
+// carry, the number of the pseudo-filesystem node it is mounted on, and the
+// high half of its files' 128-bit IDs;
 // inside a project, for bytes and for files each, the project's usage and
 // quota where they leave less room under the hard limit than the share's.
 // A quota with no hard limit leaves unbounded room and is never the tighter.
@@ -321,7 +322,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 		},
 		Usage:     u,
 		Quota:     q,
-		MountedOn: mount.Number(),
+		MountedOn: mount.Number(), FileIDHigh: a.share.FileIDHigh(),
 	}, nil
 }
 

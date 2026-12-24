@@ -48,6 +48,9 @@ func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 	if want := first.Ref.State.Seq + 1; up.Ref.State.Seq != want {
 		t.Errorf("the retried upgrade's sequence: %d, want %d", up.Ref.State.Seq, want)
 	}
+	if want := entity.ReadData | entity.WriteData; up.Granted != want {
+		t.Errorf("the upgraded open answers access %#x, want %#x, all it holds", up.Granted, want)
+	}
 	if _, err := n.Close(ctx, c, up.Ref, vfs.Seqs{}); err != nil {
 		t.Errorf("the owner's close of its upgraded open: %v, want closed", err)
 	}
