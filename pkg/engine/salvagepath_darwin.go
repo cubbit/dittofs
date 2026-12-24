@@ -21,5 +21,5 @@ func salvagePathID(p string) (pathID, error) {
 	if err := unix.Statfs(real, &fs); err != nil {
 		return pathID{}, &os.PathError{Op: "statfs", Path: real, Err: err}
 	}
-	return darwinPathID(uint64(uint32(st.Dev)), unix.ByteSliceToString(fs.Mntfromname[:])), nil
+	return darwinPathID(uint64(uint32(st.Dev)), unix.ByteSliceToString(fs.Mntfromname[:]))
 }

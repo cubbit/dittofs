@@ -36,7 +36,7 @@ func TestCheckSalvagePath(t *testing.T) {
 		{name: "device", path: "/s", journals: map[string]pathID{"/j": {device: 1}}, order: []string{"/j"}, want: "shares device 0x1 with journal /j"},
 		{name: "pool", path: "/s", journals: map[string]pathID{"/j": {device: 2, pool: "ZFS pool scratch"}}, order: []string{"/j"}, want: "shares ZFS pool scratch with journal /j"},
 		{name: "leaf", path: "/s", journals: map[string]pathID{"/j": {device: 2, leaves: []string{"sdy", "sdz"}}}, order: []string{"/j"}, want: "shares block device sdz with journal /j"},
-		{name: "a journal added on the path's device", path: "/s", journals: map[string]pathID{"/j": {device: 2}, "/k": {device: 1}}, order: []string{"/j", "/k"}, want: "with journal /k"},
+		{name: "a journal added on the path's device", path: "/s", journals: map[string]pathID{"/j": {device: 2}, "/k": {device: 1}}, order: []string{"/j", "/k"}, want: "shares device 0x1 with journal /k"},
 		{name: "a journal that cannot be identified", path: "/s", journals: map[string]pathID{}, order: []string{"/j"}, want: "journal /j: no identity for /j"},
 		{name: "a path through ..", path: "/s/../s", journals: map[string]pathID{"/j": {device: 2}}, order: []string{"/j"}, want: `holds a ".." element`},
 		{name: "a path that cannot be identified", path: "/u", journals: map[string]pathID{"/j": {device: 2}}, order: []string{"/j"}, want: "salvage.path /u refused: no identity for /u"},
@@ -147,34 +147,39 @@ func TestSalvagePathIDHost(t *testing.T) {
 }
 
 // TestDarwinPathID compares mount sources statfs reports: two volumes of one
-// APFS container share its free space, volumes of two do not.
+// APFS container share its free space, volumes of two do not, and a source
+// that is no disk is refused on either side.
 func TestDarwinPathID(t *testing.T) {
 	for _, tc := range []struct {
 		name, salvage, journal, want string
 	}{
 		{name: "one container", salvage: "/dev/disk3s5", journal: "/dev/disk3s1s1", want: "container disk3"},
 		{name: "two containers", salvage: "/dev/disk5s1", journal: "/dev/disk3s5"},
-		{name: "not a disk", salvage: "map auto_home", journal: "/dev/disk3s5"},
+		{name: "not a disk", salvage: "map auto_home", journal: "/dev/disk3s5", want: "mount source map auto_home is no disk"},
+		{name: "a journal on no disk", salvage: "/dev/disk3s5", journal: "//user@server/share", want: "journal /j: mount source //user@server/share is no disk"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ids := map[string]pathID{"/s": darwinPathID(1, tc.salvage), "/j": darwinPathID(2, tc.journal)}
-			err := checkSalvagePath("/s", []string{"/j"}, idsOf(ids))
+			sources := map[string]string{"/s": tc.salvage, "/j": tc.journal}
+			devices := map[string]uint64{"/s": 1, "/j": 2}
+			err := checkSalvagePath("/s", []string{"/j"}, func(p string) (pathID, error) { return darwinPathID(devices[p], sources[p]) })
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("salvage on %s, journal on %s: %v, want taken", tc.salvage, tc.journal, err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Fatalf("salvage on %s, journal on %s: %v, want a refusal sharing %q", tc.salvage, tc.journal, err, tc.want)
+				t.Fatalf("salvage on %s, journal on %s: %v, want a refusal containing %q", tc.salvage, tc.journal, err, tc.want)
 			}
 		})
 	}
 }
 
-// Recorded Windows answers: VOLUME_DISK_EXTENTS with one extent, and a
+// Hand-built Windows answers: VOLUME_DISK_EXTENTS with one extent or two, and a
 // STORAGE_DEVICE_DESCRIPTOR whose BusType is NVMe (0x11), Spaces (0x10) or
 // FileBackedVirtual (0x0f).
 const (
 	extentsDisk0  = "01000000" + "00000000" + "00000000" + "00000000" + "0000100000000000" + "00000000e8000000"
 	extentsDisk1  = "01000000" + "00000000" + "01000000" + "00000000" + "0000100000000000" + "00000000e8000000"
+	extentsDisk2  = "01000000" + "00000000" + "02000000" + "00000000" + "0000100000000000" + "00000000e8000000"
+	extentsDisks2 = "02000000" + "00000000" + "01000000" + "00000000" + "0000100000000000" + "00000000e8000000" + "02000000" + "00000000" + "0000100000000000" + "00000000e8000000"
 	descHead      = "01000000" + "40000000" + "00000000" + "28000000" + "30000000" + "38000000" + "00000000"
 	descTail      = "0000000000000000"
 	descNVMe      = descHead + "11000000" + descTail
@@ -195,6 +200,7 @@ func TestWindowsPathID(t *testing.T) {
 		{name: "own volume and disk", salvage: vol{1, extentsDisk1}, journal: vol{2, extentsDisk0}},
 		{name: "one volume", salvage: vol{2, extentsDisk1}, journal: vol{2, extentsDisk0}, want: "device 0x2"},
 		{name: "one disk", salvage: vol{1, extentsDisk0}, journal: vol{2, extentsDisk0}, want: "block device PhysicalDrive0"},
+		{name: "the second disk of a spanned volume", salvage: vol{1, extentsDisks2}, journal: vol{3, extentsDisk2}, want: "block device PhysicalDrive2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			desc := mustHex(t, descNVMe)

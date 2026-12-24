@@ -120,12 +120,15 @@ var apfsDisk = regexp.MustCompile(`^/dev/(disk[0-9]+)s[0-9]+`)
 // ponytail: a volume of a disk image reads as its own disk, though the
 // image's file may lie on a journal's volume. Refuse an image-backed disk
 // once a macOS node is found salvaging onto one.
-func darwinPathID(device uint64, source string) pathID {
-	id := pathID{device: device}
-	if m := apfsDisk.FindStringSubmatch(source); m != nil {
-		id.pool = "container " + m[1]
+//
+// A source that is no disk slice (a network, FUSE or autofs mount) is refused
+// as unknown, as on Linux, since its free space may be a journal's.
+func darwinPathID(device uint64, source string) (pathID, error) {
+	m := apfsDisk.FindStringSubmatch(source)
+	if m == nil {
+		return pathID{}, fmt.Errorf("mount source %s is no disk, whose free space cannot be checked", source)
 	}
-	return id
+	return pathID{device: device, pool: "container " + m[1]}, nil
 }
 
 // The Windows structures the volume's disks are read from (winioctl.h).

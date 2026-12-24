@@ -17,10 +17,10 @@ import (
 // TestStartKeepsSalvagePathRefusal starts the engine with its journal in a
 // temporary directory and salvage.path beneath the test's working directory:
 // Start succeeds, the share binds and its shard serves (NewUnit fails the
-// test otherwise), and the refusal kept for the exports names the journal,
-// whether the two share a device or the journal's cannot be checked. On
-// Windows, where the working directory may lie on another volume, the path
-// lies in the journal's directory instead.
+// test otherwise), the refusal is logged at Warn, and the refusal kept for
+// the exports names the journal, whether the two share a device or the
+// journal's cannot be checked. On Windows, where the working directory may
+// lie on another volume, the path lies in the journal's directory instead.
 //
 // Where the temporary directory is a loop device, the refusal names the
 // journal as unidentifiable; the shared-device route is
@@ -35,9 +35,11 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		salvage = filepath.Join(dir, "salvage")
 	}
+	var logged bytes.Buffer
 	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) {
 		d.Devices = []string{dir}
 		d.SalvagePath = salvage
+		d.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	}}})
 	err = u.E.SalvageRefused()
 	// Without CI set, a host whose working and temporary directories lie on
@@ -47,6 +49,9 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "journal "+dir) {
 		t.Fatalf("salvage.path %s, journal %s: kept refusal %v, want one naming the journal", salvage, dir, err)
+	}
+	if !strings.Contains(logged.String(), `level=WARN msg="salvage path refused"`) {
+		t.Fatalf("salvage.path %s refused: Start logged %q at Warn, want the refusal", salvage, logged.String())
 	}
 }
 

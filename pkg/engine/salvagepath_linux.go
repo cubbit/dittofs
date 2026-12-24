@@ -18,6 +18,5 @@ func salvagePathID(p string) (pathID, error) {
 	if err := unix.Stat(real, &st); err != nil {
 		return pathID{}, &os.PathError{Op: "stat", Path: real, Err: err}
 	}
-	dev := st.Dev
-	return linuxPathID(os.DirFS("/"), real, dev, fmt.Sprintf("%d:%d", unix.Major(dev), unix.Minor(dev)))
+	return linuxPathID(os.DirFS("/"), real, st.Dev, fmt.Sprintf("%d:%d", unix.Major(st.Dev), unix.Minor(st.Dev)))
 }

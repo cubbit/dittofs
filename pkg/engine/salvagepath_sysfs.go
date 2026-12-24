@@ -75,6 +75,10 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 	if err != nil {
 		return pathID{}, err
 	}
+	// decision: a mount on no block device (overlay, tmpfs, a network or FUSE
+	// filesystem) is refused, since the free space behind it cannot be traced;
+	// a container must mount a real volume at salvage.path. Withdraw it for a
+	// filesystem once a reader traces its backing store, as for overlay's.
 	if name == "" {
 		return pathID{}, fmt.Errorf("%s is a %s mount on no block device, whose free space cannot be checked", m.point, m.fsType)
 	}
