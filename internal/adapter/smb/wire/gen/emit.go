@@ -28,8 +28,14 @@ func (g *gen) emit(pkg string, files []string) ([]byte, error) {
 			std = "\t\"slices\"\n\n"
 		}
 	}
-	fmt.Fprintf(&b, "%s%s; DO NOT EDIT.\n\npackage %s\n\nimport (\n%s\t%q\n\t%q\n)\n",
-		header, strings.Join(files, " "), pkg, std, wirePath, resourcesPath)
+	// Package wire's own types, those several commands share, call the runtime
+	// beside them: an import of it would be the package importing itself.
+	runtime, q := fmt.Sprintf("\t%q\n", wirePath), "wire."
+	if pkg == "wire" {
+		runtime, q = "", ""
+	}
+	fmt.Fprintf(&b, "%s%s; DO NOT EDIT.\n\npackage %s\n\nimport (\n%s%s\t%q\n)\n",
+		header, strings.Join(files, " "), pkg, std, runtime, resourcesPath)
 	// A struct another holds, as an arm or a chain's member, is read and
 	// written through its holder alone: its offsets count from its own first
 	// byte, not from a header, so it has no DecodeWire or EncodeWire.
@@ -77,7 +83,7 @@ func (x *%[1]s) EncodeWire(v uint32, out *resources.Buf) error {
 		g.maxWire(&b, s)
 		isZero(&b, s)
 	}
-	return format.Source(b.Bytes())
+	return format.Source(bytes.ReplaceAll(b.Bytes(), []byte("wire."), []byte(q)))
 }
 
 // used returns the labels s's variable fields are located and sized by.
@@ -129,6 +135,9 @@ func gate(b *bytes.Buffer, f *field, x bool) string {
 
 // region is where a variable field's bytes lie, decoded, refused past limit.
 func region(f *field, limit string) string {
+	if f.rest() {
+		return fmt.Sprintf("d.Rest(%s)", limit)
+	}
 	if f.offset != "" {
 		return fmt.Sprintf("d.At(l%s, l%s, %s, %d)", f.offset, f.length, limit, f.align)
 	}
@@ -191,6 +200,9 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 			fmt.Fprintf(b, "d.Bytes(x.%s[:])\n", f.name)
 		case f.kind == kBytes && !f.def:
 			fmt.Fprintf(b, "x.%s = %s\n", f.name, region(f, strconv.Itoa(f.max)))
+			if f.nul {
+				b.WriteString("d.Nul()\n")
+			}
 		case f.kind == kString:
 			fmt.Fprintf(b, "x.%s = d.UTF16(%s)\n", f.name, region(f, strconv.Itoa(f.max)))
 		case f.kind == kUint16s:
@@ -200,12 +212,12 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 			// slice is made once.
 			fmt.Fprintf(b, `{
 	region := %s
-	if n := wire.Links(region); n > 0 {
+	if n := wire.Links(region, %d, %d); n > 0 {
 		x.%s = make([]%s, 0, n)
 	}
 	for at := 0; at < len(region) && d.Err == nil; {
 		var m []byte
-		m, at = d.Link(region, at)
+		m, at = d.Link(region, at, %d)
 		var el %s
 		sub := d.Sub(m)
 		el.decodeSMB2(&sub, v)
@@ -213,7 +225,7 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 		x.%s = append(x.%s, el)
 	}
 }
-`, region(f, strconv.Itoa(f.max)), f.name, f.typ, f.typ, f.name, f.name)
+`, region(f, strconv.Itoa(f.max)), f.align, least(g.byName[f.typ]), f.name, f.typ, f.align, f.typ, f.name, f.name)
 		case f.kind == kChain:
 			fmt.Fprintf(b, `if at := d.Chain(l%s, l%s, %d, %d); at >= 0 {
 	x.%s = make([]%s, l%s)
@@ -331,7 +343,7 @@ func (g *gen) encode(b *bytes.Buffer, s *strct) {
 		switch {
 		case loc.offset != "":
 			fmt.Fprintf(b, "begin, at := e.Begin(%d)\n", loc.align)
-		case loc.length != "":
+		case loc.length != "" || f.rest():
 			b.WriteString("at := e.Pos()\n")
 		}
 		switch {
@@ -342,7 +354,7 @@ func (g *gen) encode(b *bytes.Buffer, s *strct) {
 		case f.kind == kUint16s:
 			fmt.Fprintf(b, "for _, u := range x.%s {\ne.Uint16(u)\n}\n", f.name)
 		case f.kind == kChain && f.link != "":
-			fmt.Fprintf(b, "link := -1\nfor i := range x.%s {\nlink = e.Link(link)\nsub := e.Sub()\nx.%s[i].encodeSMB2(&sub, v)\ne.Join(&sub)\n}\n", f.name, f.name)
+			fmt.Fprintf(b, "link := -1\nfor i := range x.%s {\nlink = e.Link(link, %d)\nsub := e.Sub()\nx.%s[i].encodeSMB2(&sub, v)\ne.Join(&sub)\n}\n", f.name, f.align, f.name)
 		case f.kind == kChain:
 			fmt.Fprintf(b, "for i := range x.%s {\ne.Begin(8)\nsub := e.Sub()\nx.%s[i].encodeSMB2(&sub, v)\ne.Join(&sub)\n}\n", f.name, f.name)
 		default: // a union's arms, at its first
@@ -355,6 +367,12 @@ func (g *gen) encode(b *bytes.Buffer, s *strct) {
 		}
 		if loc.length != "" {
 			fmt.Fprintf(b, "e.Len(p%s, %d, e.Pos()-at, %d)\n", loc.length, width(s, loc.length), loc.max)
+		}
+		if f.nul {
+			b.WriteString("e.Zero(1)\n")
+		}
+		if f.rest() {
+			fmt.Fprintf(b, "e.Rest(at, %d)\n", f.max)
 		}
 		if loc.count != "" {
 			fmt.Fprintf(b, "e.Len(p%s, %d, len(x.%s), %d)\n", loc.count, width(s, loc.count), f.name, loc.max)
@@ -399,7 +417,7 @@ func (g *gen) maxWire(b *bytes.Buffer, s *strct) {
 			}
 			n += ")"
 		default:
-			n = fmt.Sprintf("%d", f.align-1+f.max)
+			n = fmt.Sprintf("%d", f.align-1+f.max+f.null())
 		}
 		end := gate(&rest, f, false)
 		fmt.Fprintf(&rest, "n += %s\n%s", n, end)

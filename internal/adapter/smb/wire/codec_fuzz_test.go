@@ -348,6 +348,106 @@ func readNegotiateResponse(r *sr, v uint32) NegotiateResponse {
 	return n
 }
 
+// The second decoder of each information a client sends: what a SET_INFO
+// request's buffer holds, and a FileFullEaInformation query's names.
+
+func readBasic(r *sr, _ uint32) wire.FileBasicInformation { // MS-FSCC 2.4.7
+	i := wire.FileBasicInformation{CreationTime: r.u64(), LastAccessTime: r.u64(), LastWriteTime: r.u64(), ChangeTime: r.u64(), FileAttributes: r.u32()}
+	r.next(4)
+	return i
+}
+
+func readRename(r *sr, _ uint32) wire.FileRenameInformation { // MS-FSCC 2.4.42.2
+	i := wire.FileRenameInformation{ReplaceIfExists: r.u8()}
+	r.next(7)
+	i.RootDirectory = r.u64()
+	n := int(r.u32())
+	r.bad = r.bad || n > pathMax
+	i.FileName = r.text(r.next(n))
+	return i
+}
+
+func readLink(r *sr, v uint32) wire.FileLinkInformation { // MS-FSCC 2.4.28.2, the same layout
+	return wire.FileLinkInformation(readRename(r, v))
+}
+
+func readDisposition(r *sr, _ uint32) wire.FileDispositionInformation { // MS-FSCC 2.4.11
+	return wire.FileDispositionInformation{DeletePending: r.u8()}
+}
+
+func readDispositionEx(r *sr, _ uint32) wire.FileDispositionInformationEx { // MS-FSCC 2.4.12
+	return wire.FileDispositionInformationEx{Flags: r.u32()}
+}
+
+func readPosition(r *sr, _ uint32) wire.FilePositionInformation { // MS-FSCC 2.4.40
+	return wire.FilePositionInformation{CurrentByteOffset: r.u64()}
+}
+
+func readMode(r *sr, _ uint32) wire.FileModeInformation { // MS-FSCC 2.4.31
+	return wire.FileModeInformation{Mode: r.u32()}
+}
+
+func readAllocation(r *sr, _ uint32) wire.FileAllocationInformation { // MS-FSCC 2.4.4
+	return wire.FileAllocationInformation{AllocationSize: r.u64()}
+}
+
+func readEndOfFile(r *sr, _ uint32) wire.FileEndOfFileInformation { // MS-FSCC 2.4.14
+	return wire.FileEndOfFileInformation{EndOfFile: r.u64()}
+}
+
+// eaEntries reads a list of extended attributes' entries that fills r's bytes
+// (MS-FSCC 2.4.16): each one's NextEntryOffset steps from its first byte to the
+// next one's, a multiple of 4 inside the list, and is 0 on the last, which
+// takes the list's rest.
+func eaEntries[T any](r *sr, read func(*sr) T) []T {
+	var es []T
+	list := r.next(len(r.b) - r.at)
+	for len(list) > 0 && !r.bad {
+		if len(list) < 4 {
+			r.bad = true
+			break
+		}
+		e := list
+		if step := uint32(list[0]) | uint32(list[1])<<8 | uint32(list[2])<<16 | uint32(list[3])<<24; step != 0 {
+			if step%4 != 0 || step >= uint32(len(list)) {
+				r.bad = true
+				break
+			}
+			e = list[:step:step]
+		}
+		es = append(es, inner(r, e, read))
+		list = list[len(e):]
+	}
+	return es
+}
+
+// eaName reads n bytes and the null after them.
+func eaName(r *sr, n int) []byte {
+	name := r.next(n)
+	if r.u8() != 0 {
+		r.bad = true
+	}
+	return name
+}
+
+func readFullEa(r *sr, _ uint32) wire.FileFullEaInformation { // MS-FSCC 2.4.16
+	return wire.FileFullEaInformation{EAs: eaEntries(r, func(r *sr) wire.FullEa {
+		r.next(4)
+		e := wire.FullEa{Flags: r.u8()}
+		name, value := int(r.u8()), int(r.u16())
+		e.Name = eaName(r, name)
+		e.Value = r.next(value)
+		return e
+	})}
+}
+
+func readGetEa(r *sr, _ uint32) wire.FileGetEaInformation { // MS-FSCC 2.4.16.1
+	return wire.FileGetEaInformation{Names: eaEntries(r, func(r *sr) wire.GetEa {
+		r.next(4)
+		return wire.GetEa{Name: eaName(r, int(r.u8()))}
+	})}
+}
+
 // generated is what the generator writes for T.
 type generated[T any] interface {
 	*T
@@ -416,6 +516,17 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[NegotiateResponse](readNegotiateResponse),
 	against[WriteRequest](readWrite),
 	against[EchoRequest](readEcho),
+	against[wire.FileBasicInformation](readBasic),
+	against[wire.FileRenameInformation](readRename),
+	against[wire.FileLinkInformation](readLink),
+	against[wire.FileDispositionInformation](readDisposition),
+	against[wire.FileDispositionInformationEx](readDispositionEx),
+	against[wire.FilePositionInformation](readPosition),
+	against[wire.FileModeInformation](readMode),
+	against[wire.FileAllocationInformation](readAllocation),
+	against[wire.FileEndOfFileInformation](readEndOfFile),
+	against[wire.FileFullEaInformation](readFullEa),
+	against[wire.FileGetEaInformation](readGetEa),
 }
 
 // dialects are the ones an input's second byte names.
@@ -425,12 +536,21 @@ var dialects = []uint32{0x202, 0x210, 0x300, 0x302, 0x311}
 // first names, at the dialect its second names, with the generated decoder
 // and the second decoder, and fails on any disagreement, a panic, an
 // allocation out of proportion to the input, or a decoded value that does not
-// encode back (RFC 20 section 5.4). Seeded with every golden vector, an empty
-// CREATE and the capture's frames.
+// encode back (RFC 20 section 5.4). Seeded with every golden vector, those of
+// the information a client sends among them, an empty CREATE and the capture's
+// frames.
 func FuzzCodec(f *testing.F) {
 	kinds := map[reflect.Type]byte{}
-	for i, c := range []any{CloseRequest{}, CreateRequest{}, NegotiateRequest{}, NegotiateResponse{}, WriteRequest{}, EchoRequest{}} {
+	for i, c := range []any{CloseRequest{}, CreateRequest{}, NegotiateRequest{}, NegotiateResponse{}, WriteRequest{}, EchoRequest{},
+		wire.FileBasicInformation{}, wire.FileRenameInformation{}, wire.FileLinkInformation{}, wire.FileDispositionInformation{},
+		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
+		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
+	}
+	for _, c := range append(infoLayouts(), infoCaptures(f)...) {
+		if kind, sent := kinds[reflect.TypeOf(c.want).Elem()]; sent {
+			f.Add(append([]byte{kind, 4}, c.b...))
+		}
 	}
 	dialect := map[uint32]byte{0x210: 1, 0x311: 4}
 	for _, c := range vectors(f) {

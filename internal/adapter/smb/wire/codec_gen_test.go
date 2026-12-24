@@ -91,12 +91,12 @@ func (x *CreateRequest) decodeSMB2(d *wire.Decoder, v uint32) {
 	x.Name = d.UTF16(d.At(lNameOffset, lNameLength, 1024, 1))
 	{
 		region := d.At(lCreateContextsOffset, lCreateContextsLength, 4096, 8)
-		if n := wire.Links(region); n > 0 {
+		if n := wire.Links(region, 8, 16); n > 0 {
 			x.Contexts = make([]CreateContext, 0, n)
 		}
 		for at := 0; at < len(region) && d.Err == nil; {
 			var m []byte
-			m, at = d.Link(region, at)
+			m, at = d.Link(region, at, 8)
 			var el CreateContext
 			sub := d.Sub(m)
 			el.decodeSMB2(&sub, v)
@@ -134,7 +134,7 @@ func (x *CreateRequest) encodeSMB2(e *wire.Encoder, v uint32) {
 		begin, at := e.Begin(8)
 		link := -1
 		for i := range x.Contexts {
-			link = e.Link(link)
+			link = e.Link(link, 8)
 			sub := e.Sub()
 			x.Contexts[i].encodeSMB2(&sub, v)
 			e.Join(&sub)

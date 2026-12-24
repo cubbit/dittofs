@@ -462,7 +462,7 @@ func TestCodecNegativeBoundsAreRefused(t *testing.T) {
 	if at := d().Chain(0, -2, 4, 8); at >= 0 {
 		t.Error("Chain took a negative count")
 	}
-	if r, _ := d().Link([]byte{0xf8, 0xff, 0xff, 0xff, 0, 0, 0, 0}, 0); r != nil {
+	if r, _ := d().Link([]byte{0xf8, 0xff, 0xff, 0xff, 0, 0, 0, 0}, 0, 8); r != nil {
 		t.Error("Link took a step a platform reads negative")
 	}
 }
@@ -740,11 +740,15 @@ func TestCodecIsZero(t *testing.T) {
 			t.Fatalf("no value set for a %s", v.Type())
 		}
 	}
-	for _, c := range []shape{
+	shapes := []shape{
 		&CloseRequest{}, &CreateRequest{}, &CreateContext{}, &DurableHandleRequestV2{}, &AllocationSize{},
 		&NegotiateRequest{}, &NegotiateResponse{}, &NegotiateContext{}, &PreauthIntegrityCapabilities{},
 		&EncryptionCapabilities{}, &WriteRequest{}, &EchoRequest{},
-	} {
+	}
+	for _, c := range infoSizes() {
+		shapes = append(shapes, c.of)
+	}
+	for _, c := range shapes {
 		if !fresh(c).IsZero() {
 			t.Errorf("a zero %T is not zero", c)
 		}

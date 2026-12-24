@@ -55,3 +55,4 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/durable/reference.pcap <fram
 | `samba-durable-reconnect2-{request,reply}.hex` | 109 | 110 |
 | `samba-durable-replay-{request,reply}.hex` | 410 | 411 |
 | `samba-durable-appinstance-{request,reply}.hex` | 383 | 384 |
+| `samba-durable-setinfo-position-{request,reply}.hex` | 131 | 132 |

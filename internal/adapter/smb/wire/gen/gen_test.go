@@ -56,7 +56,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { A uint16 `smb2:\"size=4\"` }", "S.A: size and name go on a blank field"},
 		{"type S struct { _ uint32 `smb2:\"size=4\"` }", "S._: a StructureSize is a uint16"},
 		{"type S struct { _ uint16 `smb2:\"size=4,empty\"` }", "S._: empty on no odd StructureSize"},
-		{"type S struct { _ uint8 `smb2:\"name=L\"` }", "S._: a layout field is a uint16 or a uint32"},
+		{"type S struct { _ uint64 `smb2:\"name=L\"` }", "S._: a layout field is a uint8, a uint16 or a uint32"},
 		{"type S struct {\n" + layout + layout + "}", "S._: a second layout field named L"},
 		{"type S struct {\n" + layout + "_ []byte `smb2:\"len=L,max=4\"`\n}", "S._: a variable field that is blank"},
 		{"type S struct {\n_ uint16 `smb2:\"name=L,since=0x311\"`\nB []byte `smb2:\"len=L,max=4\"`\n}", "S.B: its layout field L on the wire in fewer dialects than it"},
@@ -68,7 +68,11 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct {\n" + layout + "C []T `smb2:\"count=L,max=4,chain\"`\n}\n" + arm, "S.C: a chain with no offset"},
 		{"type S struct {\n" + layout + "C []T `smb2:\"offset=L,len=L,max=4,chain\"`\n}\n" + arm, "S.C: a counted chain takes count, not len"},
 		{"type S struct {\n" + layout + "C []T `smb2:\"offset=L,count=L,max=4,chain=N\"`\n}\n" + arm, "S.C: a linked chain takes len, not count"},
-		{"type S struct {\n" + layout + "C []T `smb2:\"offset=L,len=L,max=4,chain=N\"`\n}\n" + arm, "S.C: a linked chain's member T does not begin with a blank uint32 named N"},
+		{"type S struct {\n" + layout + "C []T `smb2:\"offset=L,len=L,max=4,align=8,chain=N\"`\n}\n" + arm, "S.C: a linked chain's member T does not begin with a blank uint32 named N"},
+		{"type S struct {\nC []T `smb2:\"max=4,align=2,chain=N\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.C: a linked chain aligned to 2, not 4 or 8"},
+		{"type S struct {\nC []T `smb2:\"max=4,chain=N\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.C: a linked chain aligned to 1, not 4 or 8"},
+		{"type S struct {\n" + layout + "C []T `smb2:\"max=4,align=4,chain=N\"`\nB []byte `smb2:\"len=L,max=4\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.B: a field after a chain that fills the rest of its structure"},
+		{"type S struct {\n_ uint16 `smb2:\"name=O\"`\n" + layout + "B []byte `smb2:\"offset=O,len=L,max=4,nul\"`\n}", "S.B: nul on a located field or a union's"},
 		{"type S struct {\n" + counted + "M []T `smb2:\"offset=O,count=C,max=2,align=2,chain\"`\n}\n" + arm, "S.M: a counted chain aligned to 2, not a multiple of 8"},
 		{"type S struct {\n" + counted + "M []T `smb2:\"offset=O,count=C,max=2,chain\"`\n}\n" + arm, "S.M: a counted chain aligned to 1, not a multiple of 8"},
 		{"type S struct {\n" + layout + "A T `smb2:\"len=L\"`\n}\n" + arm, "S.A: a struct field that is no union's arm: it has no case"},
@@ -97,14 +101,14 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct {\n" + chain + "B []byte `smb2:\"len=N,max=4\"`\nM []T `smb2:\"offset=O,count=C,max=2,align=8,chain,if=B:0x311\"`\n}\n" + arm, "S.M: if=B names no []uint16 field before it"},
 		{"type S struct {\n" + chain + "M []T `smb2:\"offset=O,count=C,max=2,align=8,chain,if=D:0x311\"`\nD []uint16 `smb2:\"count=N,max=4\"`\n}\n" + arm, "S.M: if=D names no []uint16 field before it"},
 		// A largest encoding past 2^31-1 bytes: 8 + 7 + 2147483633 with the
-		// padding its align may need; 2 + 2*1073741823; 8 + 2147483640 for a
-		// linked chain, its maximum alone; 13 + 65536*(7 + 65540) for a
+		// padding its align may need; 2 + 2*1073741823; 8 + 7 + 2147483640 for a
+		// linked chain, its members' own maxima apart; 13 + 65536*(7 + 65540) for a
 		// counted one, each member padded to 8; 13 + 134217728*(7 + 9), a
 		// member's 4 bytes filled to its StructureSize of 9; and 4 +
 		// 2147483644 for a union, named at the default whose tags bound it.
 		{"type S struct {\n_ uint32 `smb2:\"name=O\"`\n_ uint32 `smb2:\"name=L\"`\nB []byte `smb2:\"offset=O,len=L,max=2147483633,align=8\"`\n}", "S.B" + past},
 		{"type S struct {\n_ uint16 `smb2:\"name=N\"`\nA []uint16 `smb2:\"count=N,max=1073741823\"`\n}", "S.A" + past},
-		{"type S struct {\n_ uint32 `smb2:\"name=O\"`\n_ uint32 `smb2:\"name=L\"`\nC []T `smb2:\"offset=O,len=L,max=2147483640,chain=N\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.C" + past},
+		{"type S struct {\n_ uint32 `smb2:\"name=O\"`\n_ uint32 `smb2:\"name=L\"`\nC []T `smb2:\"offset=O,len=L,max=2147483640,align=8,chain=N\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.C" + past},
 		{"type S struct {\n" + counted + "A []T `smb2:\"offset=O,count=C,max=65536,align=8,chain\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=L\"`\nB []byte `smb2:\"len=L,max=65536\"`\n}", "S.A" + past},
 		{"type S struct {\n" + counted + "A []T `smb2:\"offset=O,count=C,max=134217728,align=8,chain\"`\n}\ntype T struct {\n_ uint16 `smb2:\"size=9\"`\n_ uint16 `smb2:\"name=L\"`\nB []byte `smb2:\"len=L,max=0\"`\n}", "S.A" + past},
 		{"type S struct {\n" + union + "A T `smb2:\"len=L,case=1\"`\nX []byte `smb2:\"len=L,max=2147483644,default\"`\n}\n" + arm, "S.X" + past},
@@ -252,6 +256,27 @@ func TestAnUntaggedStructGetsNoCodec(t *testing.T) {
 	}
 	if bytes.Contains(out, []byte("func (x *h) ")) {
 		t.Errorf("the untagged struct gained a codec:\n%s", out)
+	}
+}
+
+// A codec for package wire's own structs calls the runtime beside it, which it
+// cannot import; any other package's names it.
+func TestPackageWireCallsItsOwnRuntime(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct{ pkg, want, not string }{
+		{"wire", "d := Decoder{B: b, Base: HeaderLen}", "wire."},
+		{"p", "d := wire.Decoder{B: b, Base: wire.HeaderLen}", " Decoder{"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte("package "+c.pkg+"\n\ntype S struct { A uint32 `smb2:\"\"` }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := generate(dir, []string{"in.go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(out, []byte(c.want)) || bytes.Contains(out, []byte(c.not)) || bytes.Contains(out, []byte(wirePath)) != (c.pkg != "wire") {
+			t.Errorf("package %s: want %q, no %q and an import of wire only outside it, in:\n%s", c.pkg, c.want, c.not, out)
+		}
 	}
 }
 
