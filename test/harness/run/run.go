@@ -1117,6 +1117,21 @@ func (t tester) run(test string, limit time.Duration) testRun {
 		// keeps, since its exit status is the same for every failure.
 		stop := stopWriter{scenario: path.Base(t.vals["test"])}
 		w := io.MultiWriter(t.out, &stop)
+		// go test exits 0 for a -fuzz that fuzzed nothing, so a line whose
+		// target is gone would pass every night; a fuzzing command that
+		// exits 0 passes only once its output shows the fuzzer ran.
+		// decision: only a command whose own text names -fuzz is watched,
+		// since every other command, a test run included, prints no fuzz
+		// progress. A script that fuzzes without spelling the flag isn't
+		// watched, and neither is a suite whose format a reader grades, as
+		// its result comes from the reader, not from the steps; no suite
+		// fuzzes either way.
+		// Watch such a command's output too if one is added.
+		var watch *fuzzWatch
+		if fuzzes(shown) {
+			watch = &fuzzWatch{}
+			w = io.MultiWriter(w, watch)
+		}
 		if t.capture != nil {
 			w = io.MultiWriter(w, t.capture)
 		}
@@ -1174,6 +1189,9 @@ func (t tester) run(test string, limit time.Duration) testRun {
 				}
 				step.Message += ": " + where
 			}
+			failed = append(failed, step.Message)
+		case watch != nil && !watch.fuzzed:
+			step.Message = fmt.Sprintf("`%s` fuzzed nothing: go test printed no %q line", firstLine(shown), strings.TrimSpace(string(fuzzProgress)))
 			failed = append(failed, step.Message)
 		default:
 			step.Status = report.Passed
