@@ -229,6 +229,30 @@ func waitCond(t *testing.T, d time.Duration, what string, cond func() bool) {
 	}
 }
 
+// tick runs what one tick of the worker runs, the scan and then the pass, on
+// the caller's goroutine. A test that never starts the worker drives it with
+// tick and pass, so no scan it did not ask for can offer a segment beside its
+// own offers: the scan rightly offers any sealed segment nothing holds,
+// one still being set up or one handed over and not yet retired included.
+func tick(w *Worker) {
+	w.scan()
+	w.pass()
+}
+
+// waitRetired waits for the retirer to report its next completed retirement
+// and fails the test unless it is want's.
+func (f *retireFixture) waitRetired(t *testing.T, want core.SegmentID) {
+	t.Helper()
+	select {
+	case id := <-f.retired:
+		if id != want {
+			t.Fatalf("the retirer retired segment %v, want %v", id, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the handed-over segment %v never retired", want)
+	}
+}
+
 // recordedExec hands each call to the executor it wraps and counts them: the
 // requirement these tests assert on is which hand-overs reach the executor,
 // and a wrapper that records the call and passes it through, never answering
@@ -887,12 +911,8 @@ func TestPromptFiredFromTheSealObserverWhileARetirementCompletes(t *testing.T) {
 func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	f := newRetireFixture(t)
 	exec := &recordedExec{next: f.retirer}
+	// Never started: the test runs each of the worker's passes itself.
 	w := NewWorker(f.set, f.tr, nil, exec)
-	w.tickEvery = 10 * time.Millisecond
-	t.Cleanup(w.Stop)
-	var claims atomic.Int32
-	w.afterClaim = func(core.SegmentID) { claims.Add(1) }
-	w.Start()
 
 	// Two sealed segments, one identity registered once in each: two
 	// placements, so the class holds neither segment.
@@ -910,16 +930,7 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	// refuse the mate, whose identity class is in flight.
 	w.Emptied(src, at64(src))
 	w.Emptied(mate, at64(mate))
-	waitCond(t, 2*time.Second, "the worker's first pass over the two candidates", func() bool {
-		return claims.Load() >= 2
-	})
-	// The claim hook also fires on a claim the worker's own pass then
-	// refuses and requeues — a prompt-only candidate inside its grace
-	// window — so two claims promise no hand-over: this wait covers the
-	// call the assertion counts.
-	waitCond(t, 2*time.Second, "the handed-over source's Enqueue to be recorded", func() bool {
-		return exec.count() >= 1
-	})
+	w.pass()
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times over one class's two placements, want 1: one hand-over per class while the first is in flight", got)
 	}
@@ -930,36 +941,37 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 		t.Fatalf("the handed-over source is still queued, want its entry dropped by the hand-over")
 	}
 
-	// The source's retirement, reported by the retirer as production would,
-	// then its sweep — the durable signal's own step, driven here directly.
-	select {
-	case id := <-f.retired:
-		if id != src {
-			t.Fatalf("the retirer retired segment %v, want the source %v", id, src)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("the handed-over source %v never retired", src)
+	// The source's retirement, reported by the retirer as production would.
+	// Until its sweep runs the class is still in flight, so a tick in between
+	// refuses the mate again.
+	f.waitRetired(t, src)
+	tick(w)
+	if got := exec.count(); got != 1 {
+		t.Fatalf("Enqueue called %d times after a tick between the source's retirement and its sweep, want 1: the class is in flight until the sweep", got)
 	}
+	if queued, located := queuedEntry(w, mate); !queued || !located {
+		t.Fatalf("the mate's worker entry before the source's sweep = queued %v located %v, want both true: a refusal requeues the entry, locations kept", queued, located)
+	}
+
+	// The sweep — the durable signal's own step, driven here directly.
 	f.tr.SegmentRetired(src, nil)
 	if got := f.tr.Held(mate); !got {
 		t.Fatalf("Held of the mate after the source's sweep = %v, want true: the class's last placement re-held it", got)
 	}
 
-	// The requeued mate's next pass finds it held and drops it, so it is
-	// never handed over — no second Enqueue, no second retirement.
-	waitCond(t, 2*time.Second, "the requeued mate's next pass", func() bool {
-		queued, _ := queuedEntry(w, mate)
-		return !queued
-	})
+	// The requeued mate's next pass finds it held and drops it, and the scan
+	// after that does not offer it again.
+	w.pass()
+	if queued, _ := queuedEntry(w, mate); queued {
+		t.Fatalf("the re-held mate is still queued after its next pass, want its entry dropped")
+	}
+	w.scan()
+	if queued, _ := queuedEntry(w, mate); queued {
+		t.Fatalf("the re-held mate is queued again after a scan, want the scan to skip a held segment")
+	}
+	w.pass()
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times after the sweep re-held the survivor, want 1: a held segment is never handed over", got)
-	}
-	// Bounding window, not a truth: several worker passes fit inside it,
-	// and each must leave the survivor retired never.
-	select {
-	case id := <-f.retired:
-		t.Fatalf("retired segment %v after the sweep re-held the survivor, want no second retirement", id)
-	case <-time.After(300 * time.Millisecond):
 	}
 }
 
@@ -1037,9 +1049,8 @@ func TestPruneClassesInFlightNeedsBothVanishedAndSwept(t *testing.T) {
 func TestClassFlightSweepBetweenHeldReadAndGateNeverHandsOver(t *testing.T) {
 	f := newRetireFixture(t)
 	exec := &recordedExec{next: f.retirer}
+	// Never started: the test runs each of the worker's passes itself.
 	w := NewWorker(f.set, f.tr, nil, exec)
-	w.tickEvery = 10 * time.Millisecond
-	t.Cleanup(w.Stop)
 	tr := f.tr
 
 	// One identity over two placements: the source and its mate, neither
@@ -1048,75 +1059,53 @@ func TestClassFlightSweepBetweenHeldReadAndGateNeverHandsOver(t *testing.T) {
 	tr.Register(oneRec(src))
 	tr.Register(oneRec(mate))
 
-	// The mate's pass, with the source's sweep driven inside the window:
-	// the hook runs on the worker's goroutine, between the mate's Held read
-	// (still false — the sweep has not run) and the class gate's consult.
-	// It is armed before Start — the worker reads it from its own goroutine,
-	// and a later write is a data race — and it early-returns while
-	// disarmed, leaving the source's own hand-over pass untouched; the
-	// sweep itself runs once, through a sync.Once, whatever passes reach
-	// the gate after the arming.
-	var armed atomic.Bool
-	var sweepOnce sync.Once
-	swept := make(chan struct{})
-	w.beforeGate = func(id core.SegmentID) {
-		if id != mate || !armed.Load() {
-			return
-		}
-		sweepOnce.Do(func() {
-			tr.SegmentRetired(src, nil)
-			close(swept)
-		})
-	}
-	w.Start()
-
 	// The flight: the source is handed over and the real retirer retires
 	// it, its sweep not yet relayed, exactly the production window a mate's
 	// pass can land inside.
 	w.Emptied(src, at64(src))
-	waitCond(t, 2*time.Second, "the source's retirement to complete", func() bool {
-		select {
-		case id := <-f.retired:
-			return id == src
-		default:
-			return false
-		}
-	})
+	w.pass()
+	f.waitRetired(t, src)
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times for the source's hand-over, want 1", got)
 	}
 
-	armed.Store(true)
+	// The mate's pass, with the source's sweep driven inside the window: the
+	// hook runs between the mate's Held read (still false — the sweep has not
+	// run) and the class gate's consult.
+	swept := false
+	w.beforeGate = func(id core.SegmentID) {
+		if id != mate || swept {
+			return
+		}
+		swept = true
+		tr.SegmentRetired(src, nil)
+	}
 	w.Emptied(mate, at64(mate))
-	select {
-	case <-swept:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the mate's pass never reached the class gate inside its window")
+	w.pass()
+	if !swept {
+		t.Fatal("the mate's pass never reached the class gate, so the sweep did not land inside its window")
 	}
 	// The sweep re-holded the mate as its class's last placement.
 	if got := tr.Held(mate); !got {
 		t.Fatalf("Held of the mate after the source's sweep = %v, want true: the class's last placement re-held it", got)
 	}
 
-	// The pass itself: the fixed path drops the entry at the re-read; the
-	// bug handed the mate over. Whichever branch ran, the entry is gone -
-	// the hand-over count is the verdict.
-	waitCond(t, 2*time.Second, "the mate's pass to finish", func() bool {
-		queued, _ := queuedEntry(w, mate)
-		return !queued
-	})
+	// The fixed path drops the entry at the re-read; the bug handed the mate
+	// over. Whichever branch ran, the entry is gone - the hand-over count is
+	// the verdict.
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times with the mate's survivor re-hold committed before its gate consult, want 1: a swept class's mate must never be handed over", got)
 	}
-	// Bounding window, not a truth: several worker passes fit inside it,
-	// and each must skip the held survivor — never a second retirement.
-	select {
-	case id := <-f.retired:
-		t.Fatalf("retired segment %v while the mate holds its class's re-held last placement, want no second retirement", id)
-	case <-time.After(300 * time.Millisecond):
-	}
 	if queued, _ := queuedEntry(w, mate); queued {
-		t.Fatalf("the mate's worker entry is back, want it dropped: a held segment is not a candidate")
+		t.Fatalf("the mate is still queued after the pass that found it re-held, want its entry dropped")
+	}
+	w.scan()
+	if queued, _ := queuedEntry(w, mate); queued {
+		t.Fatalf("the mate's worker entry is back after a scan, want it dropped: a held segment is not a candidate")
+	}
+	w.pass()
+	if got := exec.count(); got != 1 {
+		t.Fatalf("Enqueue called %d times after a tick over the re-held mate, want 1: a held segment is never handed over", got)
 	}
 }
 
@@ -1148,9 +1137,11 @@ func TestClassFlightItsOwnMarkDoesNotRefuseItsSegment(t *testing.T) {
 	ro.Start()
 	t.Cleanup(ro.Stop)
 	exec := &recordedExec{next: ro}
+	// Never started: the test runs each of the worker's passes itself. With no
+	// tick to wait out, a segment the scan finds is handed over by the pass
+	// right after it.
 	w := NewWorker(f.set, f.tr, nil, exec)
-	w.tickEvery = 10 * time.Millisecond
-	t.Cleanup(w.Stop)
+	w.tickEvery = 0
 	tr := f.tr
 
 	// One identity in two placements: the source holds one, the mate the
@@ -1158,12 +1149,9 @@ func TestClassFlightItsOwnMarkDoesNotRefuseItsSegment(t *testing.T) {
 	src, mate := f.sealed(t), f.sealed(t)
 	tr.Register(oneRec(src))
 	tr.Register(oneRec(mate))
-	w.Start()
 
 	w.Emptied(src, at64(src))
-	waitCond(t, 2*time.Second, "the source's first hand-over", func() bool {
-		return exec.count() >= 1
-	})
+	w.pass()
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times for the source's first hand-over, want 1", got)
 	}
@@ -1191,10 +1179,16 @@ func TestClassFlightItsOwnMarkDoesNotRefuseItsSegment(t *testing.T) {
 	if got := tr.Held(src); !got {
 		t.Fatalf("Held of the source with a fresh sole placement = %v, want true: the scans must skip it", got)
 	}
+	w.scan()
+	if queued, _ := queuedEntry(w, src); queued {
+		t.Fatalf("the held source is queued after a scan, want the scan to skip a held segment")
+	}
+	w.pass()
+	if got := exec.count(); got != 1 {
+		t.Fatalf("Enqueue called %d times after a tick over the held source and its mate, want 1: the scan skips the one and the mark refuses the other", got)
+	}
 	tr.Unregister(fresh)
-	waitCond(t, 2*time.Second, "the source's second hand-over past its own mark", func() bool {
-		return exec.count() >= 2
-	})
+	tick(w)
 	if got := exec.count(); got != 2 {
 		t.Fatalf("Enqueue called %d times over the source's two hand-overs, want 2: a mark naming the candidate itself is not busy for it", got)
 	}
