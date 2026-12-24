@@ -265,6 +265,17 @@ func TestWritesGoInOrderOrAtRandomOffsets(t *testing.T) {
 	}
 }
 
+// The random offsets are drawn alike on every run, so each server compared is
+// sent the same writes.
+func TestEveryRunDrawsTheSameRandomOffsets(t *testing.T) {
+	first, second := writes([]byte("fh"), true), writes([]byte("fh"), true)
+	for i := range 100 {
+		if a, b := first().Args, second().Args; !bytes.Equal(a, b) {
+			t.Fatalf("WRITE %d differs between two runs: %x and %x", i, a[:24], b[:24])
+		}
+	}
+}
+
 // A refusal fails the run, naming its call and status: MNT of a path
 // nothing exports, and a GETATTR of a handle no file has, among calls in
 // flight.
