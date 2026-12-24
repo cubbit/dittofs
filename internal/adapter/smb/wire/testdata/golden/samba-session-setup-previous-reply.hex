@@ -1,0 +1,9 @@
+# test/pcap-corpus/smb/session/reference.pcap, frame 158, cut by test/pcap-corpus/cut-golden.sh with framing smb2:
+# tshark -r test/pcap-corpus/smb/session/reference.pcap -Y frame.number==158 -T fields -e tcp.reassembled.data -e tcp.payload -e udp.payload
+fe534d42 40000100 00000000 01001f00
+19000000 00000000 02000000 00000000
+00000000 00000000 a87da34b 00000000
+a615ae33 90caa4e8 eac59b98 16aceeab
+09000000 48001d00 a11b3019 a0030a01
+00a31204 10010000 0063cf32 caf5ee4a
+84000000 00

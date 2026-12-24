@@ -26,6 +26,7 @@ pcap-corpus/
   normalize.py        # tshark PDML -> canonical structural skeleton
   cut-golden.sh       # one frame's message -> a golden .hex file (tshark)
   nfs-record.sh       # records the NFS areas below against knfsd (root)
+  smb-record.sh       # records the SMB areas below against a Samba member (root, docker)
   nfs-wire.sh         # records a wire script against knfsd or the node, or diffs a candidate's run against the divergence list (root to record)
   kerberos/           # AS-REQ/AP-REQ / SPNEGO / PAC reference
   ldap/               # RFC2307 query reference
@@ -36,6 +37,7 @@ pcap-corpus/
   nfs-gss/            # knfsd: RPCSEC_GSS at krb5, krb5i, krb5p, with its test keytab
   nfs-wire/           # knfsd: each wire script's run, <script>.reference.{pcap,skel}; divergences.yaml, the NFS divergence list
   smb-sd/             # SMB2 SECURITY_DESCRIPTOR query/set reference
+  smb/                # Samba member: session, with its test keytab, tree, io, info, lease, durable, lock, sd, ioctl; signed and never encrypted
 ```
 
 Each feature dir holds `reference.pcap` (from the official server), a
@@ -97,6 +99,10 @@ server (or Windows) for SMB security descriptors. Capture with `tcpdump -i any
 | SMB SECURITY_DESCRIPTOR | `smbcacls` / Windows `icacls` ↔ Samba member / Windows share | `tcpdump port 445` while `smbcacls //srv/share file` | `smb2` |
 | NFS program areas (`nfs3`, `nlm`, `nfs40`, `nfs41`, `nfs42`) | Linux client ↔ `knfsd` over loopback, on a throwaway host | `sudo NFS_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/nfs-record.sh <outdir> [area...]` | `nfs`, `mount`, `nlm`, `stat` |
 | `RPCSEC_GSS` (`nfs-gss`, area `gss`) | Linux client ↔ `knfsd` over loopback with a throwaway KDC, on a throwaway host | `sudo NFS_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/nfs-record.sh <outdir> gss` | `rpc`, `nfs` |
+| SMB areas (`smb/<area>`) | Samba's client ↔ Samba member of an AD domain, in containers, on a throwaway host | `sudo SMB_RECORD_THROWAWAY_HOST=1 test/pcap-corpus/smb-record.sh <outdir> [area...]` | `smb2` |
+
+The SMB captures are signed and never encrypted: the client requires signing, and an encrypted
+message could not be cut. `smb-record.sh` fails an area that breaks either rule.
 
 See each feature's `CAPTURE.md` for the exact commands used.
 
@@ -109,9 +115,10 @@ See each feature's `CAPTURE.md` for the exact commands used.
 | LDAP RFC2307 | ✅ reference captured | `ldap/reference.pcap` — real Samba AD-DC LDAPS search (`sAMAccountName=alice` → `uidNumber`/`gidNumber`/`objectSid`), TLS-decrypted via key log; see `ldap/CAPTURE.md` |
 | NFS program areas | ✅ references + golden files | `nfs3/`, `nlm/`, `nfs40/`, `nfs41/`, `nfs42/` — Linux `knfsd` over loopback, recorded by `nfs-record.sh`; their messages are cut into `internal/adapter/nfs/wire/testdata/golden/knfsd-*.hex`, which `TestParseCaptured` checks; each `CAPTURE.md` names its cuts and gaps |
 | SMB SECURITY_DESCRIPTOR | ✅ reference + validated | `smb-sd/reference.pcap` (Samba 4.19) vs `dittofs-sample.pcap` — SD field structure **78/78 match**; two value divergences found (`SE_DACL_PROTECTED` omitted; no LSARPC SID→name) — see `smb-sd/CAPTURE.md` |
+| SMB areas | ✅ references + golden files | `smb/`: Samba 4.17.12 answering Samba's client, recorded by `smb-record.sh`; their messages are cut into `internal/adapter/smb/wire/testdata/golden/samba-*.hex`, which `TestSambaCaptures` checks; each `CAPTURE.md` names its cuts and gaps |
 
 Every reference was captured live against a real server: Samba AD-DC for
 Kerberos/PAC and LDAP RFC2307, a Linux `knfsd` export for the NFSv4 `fattr4_acl`
-exchange and for the five NFS program areas, and Samba 4.19 for the SMB
-security descriptor. The NFSv4 candidate
+exchange and for the five NFS program areas, Samba 4.19 for the SMB
+security descriptor, and Samba 4.17 for the nine SMB areas. The NFSv4 candidate
 sample was captured from DittoFS during the AD domain-user `sec=krb5` validation.
