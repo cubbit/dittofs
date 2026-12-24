@@ -910,7 +910,8 @@ with `-p 1`, one package at a time.
 
 **E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`
 and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up. Its `tls` option needs
-`tlshd` too (below), which dtc lacks.
+`tlshd` too (below), which dtc lacks. The tests build on Linux and macOS only: each file's build
+constraint is `e2e && unix`, so a Windows build leaves them out.
 
 ```bash
 test/harness/bin/dt services up localstack

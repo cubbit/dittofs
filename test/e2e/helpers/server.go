@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && unix
 
 // Package helpers drives the e2e tests' server: one DittoFS per package run,
 // started through the harness's fixture on dfs init and dfs start, reached
