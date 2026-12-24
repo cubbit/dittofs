@@ -587,7 +587,13 @@ func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
 	if !onDir && !onFile {
 		return merrs.NewAccessDeniedError("neither delete on the file nor delete-a-child on the directory")
 	}
-	if d.Mode&entity.ModeSticky != 0 && !id.Privileged && id.Principal != child.Owner && id.Principal != d.Owner {
+	return sticky(id.Principal, id.Privileged, d, child)
+}
+
+// sticky refuses who the removal of child from d, a sticky directory, unless
+// who owns either or is privileged.
+func sticky(who entity.Principal, privileged bool, d, child entity.File) error {
+	if d.Mode&entity.ModeSticky != 0 && !privileged && who != child.Owner && who != d.Owner {
 		return merrs.NewAccessDeniedError("sticky directory: only an owner removes")
 	}
 	return nil
@@ -598,7 +604,10 @@ func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
 // open was made, so neither the file nor the directory is asked again (RFC 7
 // §7.2, §7.7). It stands only for the file it was granted on, in the
 // directory the open is resolved through, and only when it holds delete,
-// privileged or not. What no grant outlives still refuses (removable).
+// privileged or not. What no grant outlives still refuses (removable), and so
+// does the sticky rule: a file's own ACL grants an open delete whatever the
+// directory's mode, and only an owner removes from a sticky one. Privilege is
+// the open's, not id's, which a caller may hold for its lookups alone.
 func mayUnlink(r kv.Reader, id entity.Identity, d, child entity.File, through *entity.OpenGrant) error {
 	if through == nil {
 		return mayRemove(r, id, d, child)
@@ -610,7 +619,30 @@ func mayUnlink(r kv.Reader, id entity.Identity, d, child entity.File, through *e
 	if through.Granted&entity.Delete == 0 {
 		return merrs.NewAccessDeniedError("the open was not granted delete")
 	}
-	return removable(r, id, d, child)
+	if err := removable(r, id, d, child); err != nil {
+		return err
+	}
+	return sticky(id.Principal, through.Privileged, d, child)
+}
+
+// AuthorizeUnlink decides the removal of the file h from the directory via,
+// through an open whose grant is g, as Unlink decides it.
+func (f Files) AuthorizeUnlink(ctx context.Context, id entity.Identity, h, via entity.Handle, g entity.OpenGrant) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, child, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		_, d, err := resolveIn(r, share, via)
+		if err != nil {
+			return err
+		}
+		return mayUnlink(r, id, d, child, &g)
+	})
 }
 
 // removable is the part of mayRemove that an open's grant does not outlive:

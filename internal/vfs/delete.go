@@ -86,7 +86,7 @@ func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, 
 	}
 	switch {
 	case !authz.Holds(g, entity.Delete):
-		return g, nil, nil, vfs.ErrAccess
+		return g, nil, nil, storeErr(fs.authz.DecideThrough(ctx, a.caller, vfs.OpSetAttr, g, h, g.Via, name))
 	case g.File != fileOf(h):
 		return g, nil, nil, vfs.ErrInvalid // a named stream's open: a stream has no entry
 	case g.Via == nil:

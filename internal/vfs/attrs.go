@@ -483,12 +483,20 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}()
 	}
 	if viaOpen {
+		// The open must be one of f, the file judged here, since open state
+		// changes the file of the open its ID names.
+		g, name, err := fs.opens.OpenGrant(ctx, who, openstate.OpenRef{Kind: openstate.RefOpened, Open: t.Open.Open, Handle: t.H})
+		if err != nil {
+			return vfs.WCC{}, openErr(err)
+		}
 		if ch.DeleteOnClose != nil && *ch.DeleteOnClose {
-			// The open must be one of f, the file judged here, since open
-			// state marks the file of the open its ID names.
-			g, _, err := fs.opens.OpenGrant(ctx, who, openstate.OpenRef{Kind: openstate.RefOpened, Open: t.Open.Open, Handle: t.H})
-			if err != nil {
-				return vfs.WCC{}, openErr(err)
+			// Decided as the unlink it defers will be, so a mark that unlink
+			// would refuse is refused here. A stream's open and one whose
+			// entry is gone are left to open state.
+			if g.File == f.ID && g.Via != nil {
+				if err := fs.authz.DecideThrough(ctx, a.caller, vfs.OpSetAttr, g, t.H, g.Via, name); err != nil {
+					return vfs.WCC{}, storeErr(err)
+				}
 			}
 			// The read-only marker refuses a delete-on-close mark where it
 			// is set, not at the unlink the mark defers (RFC 7 §7.9).

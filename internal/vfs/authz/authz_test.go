@@ -139,7 +139,7 @@ func TestAnOpensGrantDecidesInPlaceOfTheCallersRights(t *testing.T) {
 			Policy: func(vfs.ShareID) Policy { return AuditDenials },
 			Emit:   func(_ context.Context, e vfs.AccessEvent) { got = append(got, e) },
 		}
-		err := a.DecideThrough(ctx, c.caller, vfs.OpUnlink, c.grant, h, dir, []byte("x"), entity.Delete)
+		err := a.DecideThrough(ctx, c.caller, vfs.OpUnlink, c.grant, h, dir, []byte("x"))
 		if c.allowed && err != nil || !c.allowed && !Refused(err) {
 			t.Errorf("%s: %v, want allowed %v", c.name, err, c.allowed)
 		}

@@ -272,6 +272,8 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 	bob, stranger := f.member("bob", entity.Principal{}), entity.Identity{Principal: entity.NewUser()}
 	narrowed := bob
 	narrowed.ReadOnly = entity.NarrowedByShare
+	raised := bob
+	raised.Privileged = true
 	dir, _ := f.create(f.admin, f.root, "d", directory(0o700))
 	other, _ := f.create(f.admin, f.root, "other", directory(0o700))
 	_, elsewhere := f.create(f.admin, dir, "elsewhere", regular(0o600))
@@ -279,6 +281,7 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 		name    string
 		who     entity.Identity
 		flags   entity.FileFlags
+		sticky  bool // the directory is
 		grant   func(g *entity.OpenGrant)
 		refused func(error) bool // nil: the name goes
 	}{
@@ -292,11 +295,20 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "no access to the share", who: stranger, refused: isDenied},
 		{name: "a read-only share", who: narrowed, refused: func(err error) bool { return isCode(err, merrs.ErrReadOnly) }},
 		{name: "an immutable file", who: bob, flags: entity.FlagImmutable, refused: isPerm},
+		{name: "another's file in another's sticky directory", who: bob, sticky: true, refused: isDenied},
+		{name: "a sticky directory, the caller privileged and its open not", who: raised, sticky: true, refused: isDenied},
+		{name: "a sticky directory, through a privileged open", who: bob, sticky: true, grant: func(g *entity.OpenGrant) { g.Privileged = true }},
 		{name: "a marked file", who: bob, flags: entity.FlagReadOnly, refused: markerRefused},
 		{name: "a marked file, the marker ignored", who: bob, flags: entity.FlagReadOnly, grant: func(g *entity.OpenGrant) { g.IgnoreReadOnly = true }},
 	} {
 		h, file := f.create(f.admin, dir, "x", regular(0o600))
 		_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
+		must(t, err)
+		mode := uint32(0o700)
+		if c.sticky {
+			mode |= entity.ModeSticky
+		}
+		_, err = files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(mode), nil, nil)
 		must(t, err)
 		g := entity.OpenGrant{File: file.ID, Granted: entity.Delete, Via: dir}
 		if c.grant != nil {

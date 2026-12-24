@@ -7,6 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -252,6 +253,88 @@ func TestADeleteAtOnceIsRefusedAsADispositionIs(t *testing.T) {
 	}
 }
 
+// A file's own ACL grants an open delete in another's sticky directory, and
+// nothing asked through that open removes the name: not a disposition, a delete
+// at once, an unlink, nor a delete on close set at the open. The file's owner
+// removes it.
+func TestAStickyDirectoryKeepsAnothersFile(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		for _, tc := range []struct {
+			name string
+			ask  func(d *deleter, ref vfs.OpenRef) error // nil: a delete on close set at the open
+		}{
+			{"a disposition", func(d *deleter, ref vfs.OpenRef) error {
+				return errOf(d.SetAttr(t.Context(), d.pc, vfs.Target{H: ref.Handle, Open: &ref}, deletion(false, false)))
+			}},
+			{"a delete at once", func(d *deleter, ref vfs.OpenRef) error {
+				return errOf(d.SetAttr(t.Context(), d.pc, vfs.Target{H: ref.Handle, Open: &ref}, deletion(false, true)))
+			}},
+			{"an unlink", func(d *deleter, ref vfs.OpenRef) error {
+				return errOf(d.Unlink(t.Context(), d.pc, vfs.Target{H: d.dir, Open: &ref}, []byte("f")))
+			}},
+			{"a delete on close", nil},
+		} {
+			d := newDeleter(t)
+			ctx := t.Context()
+			h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+			_, err := d.fs.Store.Files().SetACL(ctx, d.fs.Admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.Delete, Who: entity.Everyone}}})
+			d.must(t, err)
+			d.set(t, d.dir, entity.Attrs{}.WithMode(entity.ModeSticky|0o777))
+			if own {
+				d.set(t, h, entity.Attrs{}.WithOwner(d.alice.Principal))
+			}
+			req := byName(d.dir, "f", vfs.OpenExisting, entity.Delete)
+			req.DeleteOnClose = tc.ask == nil
+			r, err := d.Open(ctx, d.pc, req)
+			d.must(t, err)
+			if tc.ask != nil {
+				if err := tc.ask(d, r.Ref); own && err != nil || !own && !errors.Is(err, vfs.ErrAccess) {
+					t.Errorf("%s, the file's owner %v: %v", tc.name, own, err)
+				}
+			}
+			if _, err := d.Close(ctx, d.pc, r.Ref, vfs.Seqs{}); err != nil {
+				t.Fatal(err)
+			}
+			if d.named(t, "f") == own {
+				t.Errorf("%s, the file's owner %v: f there %v after the close", tc.name, own, own)
+			}
+		}
+	}
+}
+
+// A disposition through an open is decided on every call: once the share
+// grants its caller no writes it is refused, not accepted for a close that
+// would then keep the name.
+func TestAMarkIsRefusedOnceTheShareGrantsNoWrites(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	ref := d.opened(t, "f", entity.Delete)
+	d.must(t, errOf(d.cp.SetGrant(ctx, entity.ShareGrant{Share: d.share, Principal: d.alice.Principal, Access: entity.AccessRead}, grantVersion(t, d.cp, d.share, d.alice.Principal))))
+	if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, deletion(false, false)); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a disposition by a caller the share lets only read: %v, want %v", err, vfs.ErrAccess)
+	}
+	d.pendingIs(t, d.admin, h, false)
+}
+
+// Each delete refused for an open without delete is audited once.
+func TestARefusedDeleteThroughAnOpenIsAudited(t *testing.T) {
+	d := newDeleter(t)
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	ref := d.opened(t, "f", entity.ReadData)
+	rec := &recorder{}
+	d.authz.Policy = func(vfs.ShareID) authz.Policy { return authz.AuditDenials }
+	d.authz.Emit = rec.Access
+	for i, now := range []bool{false, true} {
+		if _, err := d.SetAttr(t.Context(), d.pc, vfs.Target{H: h, Open: &ref}, deletion(false, now)); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a delete, now %v, through an open without delete: %v, want %v", now, err, vfs.ErrAccess)
+		}
+		if got := len(refusals(rec, vfs.OpSetAttr)); got != i+1 {
+			t.Errorf("a delete, now %v: %d refusals audited in all, want %d", now, got, i+1)
+		}
+	}
+}
+
 // The two options are invalid without delete set, and a delete at once beside
 // any other change or on no open; a delete through an open of another file
 // marks neither. Nothing changes.
@@ -281,6 +364,8 @@ func TestADeletesOptionsStandWithDeleteAlone(t *testing.T) {
 		{"delete now with a guard", &ref, guarded, vfs.ErrInvalid},
 		{"delete now on no open", nil, deletion(false, true), vfs.ErrInvalid},
 		{"delete now through another file's open", &vfs.OpenRef{Kind: openstate.RefOpened, Open: other.Open}, deletion(false, true), vfs.ErrState},
+		{"a mark cleared through another file's open", &vfs.OpenRef{Kind: openstate.RefOpened, Open: other.Open}, vfs.AttrChange{DeleteOnClose: &no}, vfs.ErrState},
+		{"a time suspended through another file's open", &vfs.OpenRef{Kind: openstate.RefOpened, Open: other.Open}, vfs.AttrChange{Suspend: entity.TimeModify}, vfs.ErrState},
 		{"a mark through another file's open", &vfs.OpenRef{Kind: openstate.RefOpened, Open: other.Open}, deletion(false, false), vfs.ErrState},
 	} {
 		if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: tc.open}, tc.ch); !errors.Is(err, tc.want) {

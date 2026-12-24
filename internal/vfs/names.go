@@ -419,7 +419,7 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.UnlinkResult{}, again, err
 	}
 	if g != nil {
-		err = fs.authz.DecideThrough(ctx, a.caller, op, *g, h, dir.H, name, entity.Delete)
+		err = fs.authz.DecideThrough(ctx, a.caller, op, *g, h, dir.H, name)
 	} else {
 		err = fs.authz.Decide(ctx, a.caller, op, h, dir.H, name, entity.Delete)
 	}

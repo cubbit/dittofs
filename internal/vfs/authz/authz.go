@@ -69,23 +69,19 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 // Holds reports whether an open's grant g holds every right of want.
 func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == want }
 
-// DecideThrough is Decide for a call through an open whose grant is g: g
-// decides want, in place of the file's rights and via's, and only on the file
-// and the directory it names. What g does not outlive, the caller's access to
-// the share and the file's flags, is still decided, as for a privileged
-// caller, whose rights are not walked either.
-func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte, want vfs.Access) error {
-	_, file, err := h.Parse()
-	if err != nil {
-		return err
-	}
-	if g.File != file || !bytes.Equal(g.Via, via) || !Holds(g, want) {
-		err = merrs.NewAccessDeniedError("the open's grant does not hold the access asked")
+// DecideThrough decides the removal of the file h from the directory via, as
+// the entry name, through an open whose grant is g: g stands for the rights
+// Decide would walk, only on the file and the directory it names. What g does
+// not outlive, and the sticky rule, are still decided, as the store's unlink
+// decides them.
+func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte) error {
+	var err error
+	if !Holds(g, entity.Delete) || !bytes.Equal(g.Via, via) {
+		err = merrs.NewAccessDeniedError("the open's grant does not hold the removal asked")
 	} else {
-		c.Privileged = true
-		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
 	}
-	return a.decided(ctx, c, op, h, name, want, err)
+	return a.decided(ctx, c, op, h, name, entity.Delete, err)
 }
 
 // decided answers err, a decision's outcome, once the event the share's
