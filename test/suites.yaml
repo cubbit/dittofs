@@ -302,10 +302,10 @@ suites:
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, SMB1's NEGOTIATE and the codec of SMB's commands fuzz two minutes each: each reads a few
-  # fixed-width fields or short lists, and fuzz-weekly gives them their hour. That brings the cell
-  # to about 111 of the 115 minutes.
-  # ponytail: no five-minute target more fits the test limit, and past it the cell outlasts
+  # ref, SMB1's NEGOTIATE, the codec of SMB's commands and SMB's names fuzz two minutes each: each
+  # reads a few fixed-width fields, short lists or one name, and fuzz-weekly gives them their hour.
+  # That brings the cell to about 113 of the 115 minutes.
+  # ponytail: one more two-minute target fills the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
   fuzz:
@@ -352,6 +352,8 @@ suites:
       - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/
       - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
+      # The mapping between stored names and the names SMB shows.
+      - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 115m, cell: 120m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
