@@ -69,6 +69,7 @@ chmod 644 "$KEYTAB_DIR/krb5.conf"
 # kdc.conf — server-side KDC database configuration. Without a [logging]
 # section krb5kdc writes its errors to syslog, which this container has none of,
 # and exits on one, such as a port already in use, with nothing in its output.
+# Every start logs one (Error) that is harmless: SPAKE has no groups configured.
 mkdir -p /etc/krb5kdc
 cat > /etc/krb5kdc/kdc.conf <<EOF
 [kdcdefaults]
