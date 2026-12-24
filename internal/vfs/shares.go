@@ -432,6 +432,19 @@ func (fs *Filesystem) SignIn(ctx context.Context, step vfs.SignInStep) (vfs.Sign
 	return fs.auth.SignIn(ctx, step)
 }
 
+// ServerNames passes through to Deps.Auth, its answer unchanged.
+func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return vfs.ServerNames{}, err
+	}
+	defer done()
+	if fs.auth == nil {
+		return vfs.ServerNames{}, errNoIdentity
+	}
+	return fs.auth.ServerNames(ctx)
+}
+
 // Spell passes through to Deps.Names.
 func (fs *Filesystem) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spelling, error) {
 	ctx, done, err := fs.enter(ctx)

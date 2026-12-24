@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -283,12 +284,15 @@ func TestDrainJoinsEveryAdmittedCall(t *testing.T) {
 
 // Before Start, from the moment Drain begins and after Stop, every call is
 // refused ErrUnavailable before its body runs; while serving, none is. The
-// filesystem holds an identity server, since without one the Principals
-// area's bodies answer ErrUnavailable too.
+// filesystem holds an identity server with a State applied, since without
+// either the Principals area's bodies answer ErrUnavailable too.
 func TestACallOutsideServingIsUnavailable(t *testing.T) {
 	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Apply(identitysrv.State{Settings: identitysrv.Settings{NetBIOSName: "NAS", IDSource: identity.DefaultIDSource()}}); err != nil {
 		t.Fatal(err)
 	}
 	f := newFixtureOver(t, Deps{Auth: srv, Names: srv}, store)

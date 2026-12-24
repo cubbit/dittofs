@@ -229,17 +229,17 @@ func (n *joinNode) ticket(t *testing.T, krb5Conf, spn string) {
 // wants it answered.
 func (n *joinNode) passThrough(t *testing.T) {
 	t.Helper()
-	computer, err := n.s.ComputerName()
+	names, err := n.s.ServerNames(context.Background())
 	if err != nil {
-		t.Fatalf("ComputerName: %v", err)
+		t.Fatalf("ServerNames: %v", err)
 	}
 	var challenge [8]byte
 	_, _ = rand.Read(challenge[:])
-	nt, _ := ntlmResponseFor(context.Background(), t, computer, adUserAlice, adUserPass, challenge)
+	nt, _ := ntlmResponseFor(context.Background(), t, names.Computer, adUserAlice, adUserPass, challenge)
 	_, err = n.s.SignIn(context.Background(), pid.SignInStep{Challenge: challenge, Client: netip.MustParseAddr("192.0.2.52"),
 		NTLM: &pid.NTLMAuthenticate{User: adUserAlice, Domain: adDomain, Workstation: "DCTWS", NTResponse: nt}})
 	if err != nil || n.logons.last() != "ok" {
-		t.Errorf("alice's pass-through naming %s: %v, outcome %q; want ok", computer, err, n.logons.last())
+		t.Errorf("alice's pass-through naming %s: %v, outcome %q; want ok", names.Computer, err, n.logons.last())
 	}
 }
 

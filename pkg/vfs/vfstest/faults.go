@@ -742,6 +742,13 @@ func (f *FaultService) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme
 	return f.inner.Spell(ctx, p, as)
 }
 
+func (f *FaultService) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	if err := f.at(ctx, vfs.OpServerNames); err != nil {
+		return vfs.ServerNames{}, err
+	}
+	return f.inner.ServerNames(ctx)
+}
+
 func (f *FaultService) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {
 	if err := f.at(ctx, vfs.OpFind); err != nil {
 		return vfs.Principal{}, err

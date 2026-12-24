@@ -110,7 +110,10 @@ func (n *Node) Service() pvfs.Service { return n.fs }
 func (n *Node) Accounts() identity.APISignIn { return n.identity }
 
 // ComputerName is the NetBIOS name in identity's applied State.
-func (n *Node) ComputerName() (string, error) { return n.identity.ComputerName() }
+func (n *Node) ComputerName() (string, error) {
+	names, err := n.identity.ServerNames(context.Background())
+	return names.Computer, err
+}
 
 // StopIdentity stops identity, dropping its applied State.
 func (n *Node) StopIdentity(ctx context.Context) error { return n.identity.Stop(ctx) }

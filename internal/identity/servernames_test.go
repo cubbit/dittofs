@@ -1,0 +1,78 @@
+package identity_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
+	pid "github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+)
+
+// ServerNames answers RFC 22 §4.1's table from the State in force and the
+// host's name as it is now: the directory's names only when joined to it, and
+// the computer's own where the host has none to give. Each case is applied over
+// the one before, so a name kept from an earlier call fails the next. Before any
+// State, and after Stop, it answers ErrUnavailable and no name.
+func TestServerNames(t *testing.T) {
+	var host string
+	var hostErr error
+	s, err := identity.New(identity.Deps{Store: newStore(t), Clock: sim.NewTestClock(mt0),
+		Hostname: func() (string, error) { return host, hostErr }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		if got, err := s.ServerNames(t.Context()); !errors.Is(err, vfserr.ErrUnavailable) || got != (pid.ServerNames{}) {
+			t.Errorf("ServerNames %s = %+v, %v; want ErrUnavailable and no name", when, got, err)
+		}
+	}
+	refused("before Apply")
+	corp := &directory.Record{Schema: directory.SchemaAD, Address: "ldaps://dc1.corp.example", Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}
+	for _, tc := range []struct {
+		name    string
+		netbios string
+		host    string
+		hostErr error
+		dir     *directory.Record
+		joined  bool
+		want    pid.ServerNames
+	}{
+		{name: "no directory", netbios: "NAS", host: "nas01.lab.example",
+			want: pid.ServerNames{Computer: "NAS", Domain: "NAS", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{name: "joined", netbios: "NAS", host: "nas01.lab.example", dir: corp, joined: true,
+			want: pid.ServerNames{Computer: "NAS", Domain: "CORP", DNSComputer: "nas01.lab.example", DNSDomain: "corp.example", Joined: true}},
+		{name: "another NetBIOS name", netbios: "FILER-2", host: "nas01.lab.example", dir: corp, joined: true,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "CORP", DNSComputer: "nas01.lab.example", DNSDomain: "corp.example", Joined: true}},
+		{name: "a directory it left", netbios: "FILER-2", host: "nas01.lab.example", dir: corp,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{name: "a host renamed to a name with no domain", netbios: "FILER-2", host: "filer", dir: corp,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "filer"}},
+		{name: "a host with no name", netbios: "FILER-2",
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "filer-2"}},
+		{name: "a host whose name cannot be read, joined", netbios: "FILER-2", host: "stale.lab.example", hostErr: errors.New("no name"), dir: corp, joined: true,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "CORP", DNSComputer: "filer-2", DNSDomain: "corp.example", Joined: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, hostErr = tc.host, tc.hostErr
+			st := state(1)
+			st.Settings.NetBIOSName, st.Directory = tc.netbios, tc.dir
+			st.Join = entity.MachineJoin{Joined: tc.joined}
+			if err := s.Apply(st); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ServerNames(t.Context()); err != nil || got != tc.want {
+				t.Errorf("ServerNames = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+	if err := s.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	refused("after Stop")
+}

@@ -417,6 +417,11 @@ func (rec *Mutations) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme)
 	return rec.s.Spell(ctx, p, as)
 }
 
+func (rec *Mutations) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) {
+	defer rec.start(Mutation{Op: vfs.OpServerNames})(&err)
+	return rec.s.ServerNames(ctx)
+}
+
 func (rec *Mutations) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {
 	defer rec.start(Mutation{Op: vfs.OpFind})(&err)
 	return rec.s.Find(ctx, c, s)

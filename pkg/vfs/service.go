@@ -294,6 +294,8 @@ type Shares interface {
 type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)
+	// ServerNames is the names an NTLM CHALLENGE carries, read for each one.
+	ServerNames(ctx context.Context) (ServerNames, error)
 	// Find is the principal holding s; it mints a directory principal only
 	// for a proven id.
 	Find(ctx context.Context, c Call, s Spelling) (Principal, error)
@@ -369,6 +371,7 @@ const (
 
 	OpSignIn
 	OpSpell
+	OpServerNames
 	OpFind
 
 	OpLease
@@ -393,7 +396,7 @@ var opNames = [...]string{
 	OpAckRecall: "AckRecall", OpWatch: "Watch", OpUnwatch: "Unwatch",
 	OpRoot: "Root", OpSecInfo: "SecInfo", OpListShares: "ListShares", OpStatFS: "StatFS", OpQuota: "Quota",
 	OpSnapshots: "Snapshots", OpMoveTarget: "MoveTarget",
-	OpSignIn: "SignIn", OpSpell: "Spell", OpFind: "Find",
+	OpSignIn: "SignIn", OpSpell: "Spell", OpServerNames: "ServerNames", OpFind: "Find",
 	OpLease: "Lease",
 }
 
@@ -443,8 +446,8 @@ func snake(name string) string {
 // a SignIn or Find a request needs) are true for it too: the handler
 // check exempts them by the request they came in, never by their operation.
 //
-// decision: the calls that change nothing are exactly the twenty-three in the
-// switch below, the service contract's list of calls a handler may repeat.
+// decision: the calls that change nothing are exactly those in the switch
+// below, the service contract's list of calls a handler may repeat.
 // Record, ClientByName, Owns and Spell are on it: an NFSv4 GETATTR asking for owner and
 // owner_group spells twice, and a READDIR asking for them once per entry.
 // A call added here must change nothing, as the one-call
@@ -453,7 +456,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpServerNames, OpNoticeCallbacks, OpLease:
 		return false
 	}
 	return true
