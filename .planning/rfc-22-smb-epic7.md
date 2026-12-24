@@ -135,7 +135,7 @@ cited by number and title and not copied.
 | R19 | An ID encoding held in a table is reversible from that table, or refused. | MUST | RFC 20 §2.2 | T7.2 |
 | R20 | A volatile half is never reissued while a held request names it. | invariant | RFC 20 §2.2 | T7.2 |
 | R21 | A request acts only on an open of its own tree; another tree's `FileId` is `STATUS_FILE_CLOSED`. The source of a copy or clone is the one exception. | invariant | SMB plan T7.2 | T7.2, T7.2b |
-| R22 | A `FileId` whose open is gone, `ErrState` (`BadState`, `StaleState` or `StaleClient`), is answered `STATUS_FILE_CLOSED` and its entry is removed. | invariant | RFC 22 §16.5 | T7.2b |
+| R22 | A `FileId` whose open is gone, `ErrState` (`BadState`, `StaleState` or `StaleClient`), is answered `STATUS_FILE_CLOSED` and its entry is removed. `ErrState` (`NotYours`) on a `FileId` is answered the same, but its entry stays: the open is live and another client's or principal's. | invariant | RFC 22 §16.5 | T7.2b |
 
 ### 3.3 The data path
 
@@ -159,9 +159,10 @@ cited by number and title and not copied.
 - **D1, one table per session, keyed by the volatile half.** The entry holds the persistent half,
   the tree, the `OpenRef` and write-through. Lookup compares both halves and the tree.
   `SET_INFO` `Mode` can change an open's write-through (RFC 22 §9.4). `Get` answers a copy of the
-  entry, so E8's `Mode` row (T8.4b) adds the method that updates it under the table's lock. E8 also
-  adds to the entry an `Access` field (T8.3d) and `Position` and `Mode` fields (T8.4b), which this
-  document allows. Marker: `decision:` at the table. Prior art: MS-SMB2's `Session.OpenTable`.
+  entry, so E8's `Mode` row (T8.4b) has to add the method that updates it under the table's lock,
+  which E8's document does not list yet. E8 also adds to the entry an `Access` field (T8.3d) and
+  `Position` and `Mode` fields (T8.4b), which this document allows. Marker: `decision:` at
+  the table. Prior art: MS-SMB2's `Session.OpenTable`.
 - **D2, a volatile half is not reused in a session.** It comes from a counter of the session, never
   0 and never all ones, so a stale `FileId` names nothing. Marker: `decision:` at `Add`. Prior
   art: RFC 22 §6.1.
@@ -176,13 +177,26 @@ cited by number and title and not copied.
   second call: the open ends with its session, or at its timeout if it is kept.
   Marker: `decision:` at the `CREATE` handler. Prior art: the SMB plan's handler.
 - **D4, one path parser.** `CREATE` and rename targets share one function that splits components,
-  stream and type, then each component is looked up from the tree's root. An empty name is the
-  root. Any other empty component, as in `\dir`, `dir\` and `dir\\f`, and a stream with no name
-  before its colon, as in `:s`, is `STATUS_OBJECT_NAME_INVALID`, as a name
+  stream and type, then each component is looked up from the tree's root. It tells its caller which
+  form it met, and the caller picks the status where the two differ:
+
+  | Form | `CREATE` | Rename target |
+  |------|----------|---------------|
+  | starts with `\`, as in `\dir` | `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9), before any other refusal | `STATUS_OBJECT_NAME_INVALID` |
+  | starts with `:`, as in `:s` | `STATUS_OBJECT_NAME_INVALID` | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
+  | names a stream, as in `b:s` | the stream | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
+  | `b::$DATA` | the file `b` | the name `b` |
+  | any other type, as in `b:s:$X` | `STATUS_OBJECT_NAME_INVALID` | `STATUS_OBJECT_NAME_INVALID` |
+  | any other empty component, as in `dir\` and `dir\\f` | `STATUS_OBJECT_NAME_INVALID` | `STATUS_OBJECT_NAME_INVALID` |
+  | a `.` or `..` component | `STATUS_OBJECT_NAME_INVALID` | `STATUS_OBJECT_NAME_INVALID` |
+
+  A name that starts with `:` takes that row whatever follows. An empty `CREATE` name is the root,
+  and an empty rename target is `STATUS_OBJECT_NAME_INVALID`. `.` and `..` are refused by the parser
+  because `Lookup` would resolve them. An empty component, `.` and `..` are names
   [RFC 7 §3.2](../docs/internals/rfcs/rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)
-  refuses (RFC 22 §16.5). This is stricter than MS-FSA 2.1.5.1, which strips a trailing `\` from a
-  directory's name, and is revisited if a client is found to send one. Marker: `decision:` at the
-  parser. Prior art: RFC 22 §12.1.
+  refuses (RFC 22 §16.5). Refusing `dir\` is stricter than MS-FSA 2.1.5.1, which strips a trailing
+  `\` from a directory's name, and is revisited if a client is found to send one.
+  Marker: `decision:` at the parser. Prior art: RFC 22 §12.1.
 - **D5, dispatch by the open, not by the tree's kind.** A `READ`, `WRITE`, `CLOSE` or `FLUSH`
   resolves its `FileId` first; an entry holding a pipe endpoint goes to E6's endpoint, the others
   to the service. A pipe has no service open
@@ -204,8 +218,9 @@ internal/adapter/smb/
     codec.go         the offsets before it, filled first       [T7.6]
     adapter.go       the versioned, empty Adapter bytes        [T7.8]
   protocol/
-    files.go         FileIDs: Add, Get, GetAcrossTrees, Remove,
+    state.go         FileIDs: Add, Get, GetAcrossTrees, Remove,
                      AddTree, a tree's opens                  [T7.2]
+    readbuf.go       READ's buffer pool                        [T7.6]
   ops/
     fileid.go        current open, the answer for a gone open  [T7.2b]
     path.go          components and the stream suffix          [T7.3]
@@ -216,8 +231,11 @@ internal/adapter/smb/
     flush.go         FLUSH: structs, handler                   [T7.6, T7.7]
     codec_gen.go     generated from those structs              [T7.1, T7.6]
     table.go         the rows added to the command table       [T7.5 to T7.7]
+    handlers.go      the read pool's field                     [T7.6]
+  smb.go             the read pool made and handed over        [T7.6]
 internal/adapter/core/
-  chain.go           every part of a held reply joined         [T7.6]
+  chain.go           every part of a held reply joined, counted [T7.6]
+  pipeline.go        every part of a lone reply counted        [T7.6]
 internal/adapter/translate/
   access.go          generic rights, share access, options     [T7.4]
 pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
@@ -295,12 +313,16 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
   - One function that turns a request's `FileId` into an open: the all-ones `FileId` of a related
     member takes the chain's current open, which is checked against the member's tree and
     refused `STATUS_FILE_CLOSED` when it is of another.
-  - A removal inside the chain clears the chain's current open.
+  - A removal by a member of the chain clears the chain's current open when that open is the one
+    removed, and leaves it otherwise.
   - A related member whose current open is a pipe looks it up again with `Get`, since another
     request can close it in the middle of the chain ([epic 1](rfc-22-smb-epic1.md)). It lands with
     E6's endpoint field (D5).
   - For a service call on an open answered `ErrState` (`BadState`, `StaleState` or `StaleClient`):
-    the reply `STATUS_FILE_CLOSED`, the entry removed and the chain's current open cleared.
+    the reply `STATUS_FILE_CLOSED`, the entry removed and, when that open is the chain's current
+    one, the current open cleared.
+  - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry and the current open left
+    (R22).
 - **Acceptance criteria:**
   - A related member after a failed `CREATE`, or after its own chain's `CLOSE`, is refused.
   - An open the service answers gone is `STATUS_FILE_CLOSED` and leaves the table; a later request
@@ -310,7 +332,10 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     and of another tree: catches a current open that outlives its close.
   - A `vfstest.Faults` wrapper answering a service call on an open with `ErrState` `BadState`,
     `StaleState` and `StaleClient`, each in turn, then the same `FileId` sent again: catches an
-    error answered with another status and an entry left behind.
+    error answered with another status and an entry left behind. The same with `NotYours`, whose
+    entry is still in the table: catches a live open dropped.
+  - A member whose own `FileId` names a gone open that is not the chain's current one, then a related
+    member: it is served on the current open. Catches a current open cleared by another's removal.
   - A pipe removed between two members of a related chain, once E6's field exists: catches a
     member served from a closed pipe.
 - **Rules:** rule 1; rule 10.
@@ -322,7 +347,8 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
 - **Track:** C. **Depends on:** S2.
 - **Covers:** R11, R13, R15.
 - **Deliverables:**
-  - One parser of a `CREATE` or rename target: components, stream name and type.
+  - One parser of a `CREATE` or rename target: components, stream name and type, and the form it
+    refuses, with D4's status for each of the two callers.
   - Resolution by `Lookup` from the tree's root, returning the last directory and name, and which
     component was missing. An empty name has neither: it returns the tree's root handle.
 - **Acceptance criteria:**
@@ -330,15 +356,17 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     the share's root, is opened by handle: `OpenRequest.H` is the root, `Dir` and `Name` empty.
   - A missing earlier component and a missing last one are told apart.
   - `name:`, `name:stream:` and a colon before a `\` are refused `STATUS_OBJECT_NAME_INVALID`.
-  - `\dir`, `dir\`, `dir\\f` and `:s` are refused `STATUS_OBJECT_NAME_INVALID` (D4).
+  - Each form of D4's table has its status for a `CREATE` and for a rename target.
 - **Tests:**
-  - A table of §12.1's forms and of D4's refused ones: catches a type accepted, a case-sensitive
-    `$DATA` and an empty component skipped.
+  - A table of §12.1's forms and of D4's, `.` and `..` as the first, a middle and the last
+    component included, run once as a `CREATE` and once as a rename target: catches a type accepted,
+    a case-sensitive `$DATA`, an empty component skipped, a `..` resolved and one caller given the
+    other's status.
   - A missing middle component and a missing last one: catches the two statuses swapped.
   - An empty name, opened on `memory.New`: catches the root asked for as a directory and an empty
     name, which the service refuses.
-  - Fuzz of the parser, asserting that no component holds `\` or `:`: catches a split that leaks
-    a separator into a name.
+  - Fuzz of the parser, asserting that no component holds `\` or `:` or is `.` or `..`: catches a
+    split that leaks a separator into a name, and a component `Lookup` would resolve.
 - **Rules:** rule 2; rule 8.
 
 ### T7.4 Access, share access and option translation
@@ -388,17 +416,26 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     transaction, and `ExtA` passed as them. The rule that matches names without case is one function
     of the service, shared with `ChangeXattrs` (E8's T8.4a): the subtask that merges first
     builds it.
-  - The refusals of R34's context pairs and repeats.
+  - The refusals of R34's context pairs and repeats, before the answer to a reconnect context.
   - `TWrp` decoded into `OpenRequest.Snapshot`, so such an open fails closed while T13.4 is
     parked.
   - A stream name passed through T2.5's field. The store neither lists nor creates named streams
     yet, so the stream rows are deferred (the SMB plan's §6.5).
   - A `CREATE` on `IPC$` handed to E6's endpoint (T6.3). Until T6.3 merges it is answered
     `STATUS_NOT_SUPPORTED`.
-  - Until the RFC change of O8, a `CREATE` carrying `FILE_DIRECTORY_FILE` is answered before `Open`:
-    `STATUS_INVALID_PARAMETER` with `FILE_SUPERSEDE`, `FILE_OVERWRITE`, `FILE_OVERWRITE_IF` or
-    `FILE_NON_DIRECTORY_FILE` (MS-SMB2 2.2.13), and otherwise `STATUS_NOT_SUPPORTED` with
-    `FILE_CREATE` or `FILE_OPEN_IF`, so a directory create neither makes nor truncates a regular file.
+  - Until the RFC change of O8, these are answered before `Open`, after the check of a name that
+    starts with `\` (D4):
+    - `FILE_DIRECTORY_FILE` with `FILE_SUPERSEDE`, `FILE_OVERWRITE`, `FILE_OVERWRITE_IF` or
+      `FILE_NON_DIRECTORY_FILE`: `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9, MS-FSA 2.1.5.1).
+    - `FILE_DIRECTORY_FILE` otherwise, with `FILE_CREATE`, `FILE_OPEN_IF` or `FILE_DELETE_ON_CLOSE`:
+      `STATUS_NOT_SUPPORTED`, so a directory create neither makes nor truncates a regular file, and
+      a directory delete does not delete one.
+    - `FILE_NON_DIRECTORY_FILE` with `FILE_DELETE_ON_CLOSE`, under `FILE_OPEN` or `FILE_OPEN_IF`:
+      `STATUS_NOT_SUPPORTED`, so a file delete does not delete a directory. The other dispositions
+      never open an existing directory: `FILE_CREATE` opens nothing that exists, and the service
+      refuses to overwrite a directory.
+  - The request's `FileAttributes` not applied until the RFC change of O10, with a `decision:` marker
+    at the handler.
   - After `Add`, the entry copied into `State.Slot` and `State.Current` pointed at it, the chain's
     current open that [epic 1](rfc-22-smb-epic1.md) gives this epic to set.
   - If this subtask merges after E8's T8.3d, the granted access kept on the open's entry.
@@ -425,8 +462,19 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
   - A `CREATE` with `FILE_DIRECTORY_FILE` under each disposition but `FILE_OPEN`, and one with
     `FILE_NON_DIRECTORY_FILE` too, with a wrapper recording `Open`: catches a directory create that
     makes or truncates a regular file.
+  - `FILE_DIRECTORY_FILE` with `FILE_DELETE_ON_CLOSE` on a regular file under `FILE_OPEN`, and
+    `FILE_NON_DIRECTORY_FILE` with `FILE_DELETE_ON_CLOSE` on an empty directory under `FILE_OPEN` and
+    `FILE_OPEN_IF`, on `memory.New`: each `STATUS_NOT_SUPPORTED`, and the object is still there once
+    the session has ended. Catches a delete of the wrong type.
+  - `FILE_NON_DIRECTORY_FILE` with `FILE_DELETE_ON_CLOSE` under `FILE_CREATE`, with a wrapper recording
+    `Open`: catches a temporary file's create refused.
+  - `\dir` with `FILE_DIRECTORY_FILE` and `FILE_OPEN_IF`, as smbtorture's `smb2.create.leading-slash`
+    sends: `STATUS_INVALID_PARAMETER`. Catches the option refused before the name.
+  - A `CREATE` with `FILE_ATTRIBUTE_HIDDEN` and `FILE_ATTRIBUTE_READONLY`, the file read back with the
+    service: it has neither marker. Pins O10's gap until its RFC change.
   - A `CREATE` with `DHnC` and one with `DH2C`, with a wrapper recording `Open`: catches a reconnect
-    answered by opening the path.
+    answered by opening the path. One with `DH2C` beside `DHnQ` is `STATUS_INVALID_PARAMETER`: catches
+    the reconnect answered before the pair is checked.
   - A `CREATE` in the harness, then `State.Current` compared with the table's entry: catches a
     related member with no current open.
   - A `CREATE` of a new file in a plain directory and in a setgid one, the file read back with the
@@ -472,14 +520,24 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     and the `READ` and `WRITE` rows, with dispatch to a pipe or a file.
   - The SMB2 generator encoding a reply field that holds a `resources.Buf` through
     `(*Buf).Attach`, which it does not do yet (the SMB plan's §6.4). `gen/gen.go` refuses the field
-    type today, `gen/emit.go` attaches it, and the length and offset before the data are filled
-    without indexing the encoder's buffer after `Attach` has emptied it (`wire/codec.go`).
+    type today and `gen/emit.go` attaches it. `Attach` empties the buffer the encoder indexes, so in
+    `wire/codec.go` `Encoder.Len` and `Encoder.Off` fill the length and offset before it, with
+    `Off` told the attached length, since it writes offset 0 for a field that added nothing to
+    `e.B`, and `Encoder.Fill`, which pads by `len(e.B)`, does not count from it after it. The generated
+    `EncodeWire` ends with `out.B = e.B`, which would put the bytes from before `Attach` back, so it
+    does not do so after an `Attach`.
   - `core`'s chain `join` and `hold` taking every part of a member's reply through
-    `AppendBuffers`. They take `reply.B` alone today, which after `Attach` is the empty tail. This
-    subtask owns the change.
+    `AppendBuffers`. They take `reply.B` alone today, which after `Attach` is the empty tail. `hold`
+    also counts the reply by `len(reply.B)`, which `room` holds against the record cap, and
+    `alone.answered` in `core/pipeline.go` counts a lone reply so for the span's `reply_bytes`: both
+    count every part. This subtask owns the change.
   - A `Bound` hook on `READ`'s row that sizes the reply by the request's count, so `core` does not
-    reserve the 8 MiB maximum for every `READ`. It caps the reservation at 8 MiB and leaves the
-    count as sent, so the handler still refuses one over it (R31).
+    reserve the 8 MiB maximum for every `READ`. A count up to 8 MiB is lowered to what fits the room
+    `core` hands the hook, never below one byte, as `Invocation.Bound` asks. One lowered
+    below the request's `MinimumCount` is refused `ErrReplyTooBig`, since the short read would be
+    answered `STATUS_END_OF_FILE` in the middle of the file. For a count over 8 MiB it returns the
+    bound of a reply with no data and leaves the count as sent, and the handler refuses it before it
+    draws a buffer (R31).
   - `READ`'s buffer drawn from a read pool of the SMB handlers, as NFSv3 draws from
     `protocol.NewReadPool`: the reservation `core` takes at the `Bound` already charges its bytes.
     The buffer is cut to the bytes read, since past them a pooled buffer holds an earlier read's
@@ -506,6 +564,11 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     the way out.
   - Three replies, the middle one with bytes attached, joined by `core` and compared byte for byte:
     catches a payload dropped by the join.
+  - Two `READ`s of one compound with attached data, each under the record cap and together past it,
+    with a reply pool large enough that its quarter does not split them first: they leave in two
+    records. Catches a `hold` that counts the empty tail.
+  - A lone `READ` with attached data, its span's `reply_bytes` compared with the bytes sent: catches
+    `alone.answered` counting the empty tail.
   - A short `READ` that succeeds, the payload's length compared with the bytes read: catches a
     buffer sent uncut.
   - The bytes allocated by a `READ` handled repeatedly, far below the count asked: catches a fresh
@@ -525,7 +588,13 @@ pkg/vfs, internal/vfs  CreateArgs.Xattrs and its apply          [T7.5]
     catches a buffer reused before the final answer.
   - A `WRITE` with the write-through flag, one on a `FILE_WRITE_THROUGH` open and a plain one,
     with a wrapper recording the service's `Write`: catches a stability flag dropped.
-  - A `READ` and a `WRITE` one byte over 8 MiB: catches a size limit not enforced.
+  - A `READ` past the room of a small reply pool, with a `MinimumCount` of 1 and one equal to its
+    count: the first is served short, the second refused and not `STATUS_END_OF_FILE`. Catches a
+    count not lowered and a false end of file.
+  - A `READ` and a `WRITE` one byte over 8 MiB, and a `READ` of `0xFFFFFFFF` bytes, each
+    `STATUS_INVALID_PARAMETER`; for the two `READ`s, no buffer drawn from the read pool and a
+    reservation with no data in it: catches a size limit not enforced, or enforced after the memory
+    is taken.
 - **Rules:** rule 2; rule 4; rule 5; rule 7.
 
 ### T7.7 `FLUSH` and `CLOSE`
@@ -639,9 +708,10 @@ A suggestion only: one pull request per subtask works as well.
 - **O8, the directory create options.** `FILE_DIRECTORY_FILE` and `FILE_NON_DIRECTORY_FILE` are
   mapped by no row of Appendix D, the SMB plan or this document, and `OpenRequest` has `RegularOnly`
   but no directory-only field. It needs an RFC change before T7.4 and T7.5 can serve them. Until
-  then T7.5 refuses `FILE_DIRECTORY_FILE` under every disposition but `FILE_OPEN`, and whenever
-  `FILE_NON_DIRECTORY_FILE` is set too. With `FILE_OPEN` alone, and for `FILE_NON_DIRECTORY_FILE`
-  without `FILE_DIRECTORY_FILE`, the option is ignored.
+  then T7.5 refuses the pairs its deliverables list, those with `FILE_DELETE_ON_CLOSE` that would
+  delete an object of the wrong type included, and ignores the two options otherwise. An open of the
+  wrong type is therefore still served, and a disposition set through it would delete the object, so
+  the RFC change has to land before E8's T8.4b.
 - **O9, a `READ` with no byte to answer.** RFC 22 §16.5 answers a `READ` whose verified bytes reach
   its `MinimumCount` at once, which with a `MinimumCount` of 0 covers no byte read, and it has no
   row for `STATUS_END_OF_FILE`. This document follows RFC 17 §5.2 (R26) and MS-SMB2 3.3.5.12 (R36).
@@ -650,4 +720,4 @@ A suggestion only: one pull request per subtask works as well.
   request's field, so a file created hidden or read-only would lose the attribute.
   [RFC 22 §16.3](../docs/internals/rfcs/rfc-22-smb.md#16.3%20Namespace) maps the bits to stored
   markers, but not for a create. It needs an RFC change before T7.5 can serve it, and until then
-  T7.5 does not read the field.
+  T7.5 does not apply the field, with a `decision:` marker and a test that pins it.
