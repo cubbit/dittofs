@@ -66,7 +66,9 @@ write_krb5_conf /etc/krb5.conf
 write_krb5_conf "$KEYTAB_DIR/krb5.conf"
 chmod 644 "$KEYTAB_DIR/krb5.conf"
 
-# kdc.conf — server-side KDC database configuration.
+# kdc.conf — server-side KDC database configuration. Without a [logging]
+# section krb5kdc writes its errors to syslog, which this container has none of,
+# and exits on one, such as a port already in use, with nothing in its output.
 mkdir -p /etc/krb5kdc
 cat > /etc/krb5kdc/kdc.conf <<EOF
 [kdcdefaults]
@@ -83,6 +85,9 @@ cat > /etc/krb5kdc/kdc.conf <<EOF
         max_renewable_life = 7d 0h 0m 0s
         supported_enctypes = aes256-cts-hmac-sha1-96:normal aes128-cts-hmac-sha1-96:normal
     }
+
+[logging]
+    kdc = STDERR
 EOF
 
 # Allow the default admin user to modify principals.
