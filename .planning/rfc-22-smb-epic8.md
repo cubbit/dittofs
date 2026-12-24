@@ -437,8 +437,8 @@ internal/adapter/smb/
     nothing changes. Catches a bound checked value by value.
   - A non-UTF-8 stored name is matched only by its own bytes: `a` 0xFF is not `A` 0xFF. Catches a fold
     of the valid letters around invalid bytes, which the fold's test expects today.
-  - Comparison rows under both rules, one with a letter only the upcase table folds. Catches Go's
-    case folding used in its place.
+  - Comparison rows under both rules, one with a letter Go upcases and the table leaves alone, such as
+    the long s. Catches Go's case folding used in its place.
   - One `ChangeXattrs` is one entry of the mutation record. Catches a loop of `SetXattr`.
   - Where create attributes exist, a create with two differing in case stores one, the first spelling
     with the last value.
