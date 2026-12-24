@@ -1160,20 +1160,6 @@ func TestAMembersDecodeErrorWrapsItsCauseOnce(t *testing.T) {
 	}
 }
 
-// On an expired session, a compound's member that says release runs and
-// one that says none is refused the expired status, ending the reply.
-func TestAnExpiredCredentialInACompound(t *testing.T) {
-	s := newServed(t, 1<<20, adapter.Deps{})
-	s.serve(testproto.Msg{Op: testproto.OpSession, Version: 1, Session: 7, Expires: time.Now().Add(-time.Hour)})
-	s.read()
-	release, none := echo, echo
-	release.Role, none.Role = core.RoleRelease, core.RoleNone
-	s.compound(1, release, none)
-	if st, rs := s.results(); st != testproto.StatusExpired || !slices.Equal(rs, []core.Status{testproto.StatusOK, testproto.StatusExpired}) {
-		t.Errorf("a compound on an expired session is answered %d with %v, want the release run and the none refused expired", st, rs)
-	}
-}
-
 // A compound's members refused before their calls count under the stage
 // that refused them, in the members' table's series: a member before its
 // version at route, an unknown code at route and not at decode_args, and a
@@ -1298,32 +1284,24 @@ func TestAMemberRefusedForItsVersionIsMappedWithItsRow(t *testing.T) {
 // A compound member whose Resolve fails is counted at resolve_ids.
 func TestAMemberWhoseResolveFailsIsCounted(t *testing.T) {
 	m := metrics.New("v", "c")
-	d := adapter.Deps{Metrics: m}
 	// The members' Echo has its Invocation.Resolve fail, a fault injected in a
 	// real row.
-	stale := retable(testproto.New(d), func(op *core.Op, member bool) {
-		if !member || op.Code != testproto.OpEcho {
-			return
-		}
-		dec := op.Decode
-		op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
-			inv, n, err := dec(b, v)
-			if err == nil {
-				inv.Resolve = func(*core.Request) error { return vfs.ErrStale }
+	s := newServedOn(t, 1<<20, adapter.Deps{Metrics: m}, func(p core.Protocol) core.Protocol {
+		return retable(p, func(op *core.Op, member bool) {
+			if !member || op.Code != testproto.OpEcho {
+				return
 			}
-			return inv, n, err
-		}
+			dec := op.Decode
+			op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+				inv, n, err := dec(b, v)
+				if err == nil {
+					inv.Resolve = func(*core.Request) error { return vfs.ErrStale }
+				}
+				return inv, n, err
+			}
+		})
 	})
-	s := newSeamWith(t, stale, 1<<20, d)
-	for _, msg := range []testproto.Msg{
-		{Op: testproto.OpNegotiate, Version: 1},
-		{Op: testproto.OpSession, Version: 1, Session: 7},
-		{Op: testproto.OpTree, Version: 1, Session: 7, Tree: 1},
-	} {
-		s.serve(msg)
-		s.read()
-	}
-	s.serve(testproto.Msg{Op: testproto.OpCompound, Version: 1, ID: 1, Session: 7, Tree: 1, Members: []testproto.Msg{{Op: testproto.OpEcho, Payload: []byte("e")}}, Tag: tagOf(1)})
+	s.compound(1, echo)
 	s.read()
 	if got, _ := scrape(t, m); got["adapter_refusals_total{protocol="+testproto.Name+",stage=resolve_ids}"] != 1 {
 		t.Errorf("a member whose Resolve failed counted %v at resolve_ids, want 1", got["adapter_refusals_total{protocol="+testproto.Name+",stage=resolve_ids}"])

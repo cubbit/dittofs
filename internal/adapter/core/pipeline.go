@@ -640,6 +640,17 @@ func (p *pipeline) drop(tr *track, rec *resources.Buf, err error) {
 	p.l.close(err)
 }
 
+// abort ends a request whose reply did not encode: its reply, its admission
+// and its own replay mark are let go, and the connection closes with err.
+func (p *pipeline) abort(tr *track, h Header, reply *resources.Buf, release func(), err error) {
+	reply.Release()
+	release()
+	if tr.marked {
+		p.st.Replay.Drop(h)
+	}
+	p.drop(tr, nil, err)
+}
+
 // errRefusal wraps what a connection closed after a refusal's status carries,
 // so the close counts under refusal whatever the protocol's own refusal is
 // (§10.1).
@@ -1196,14 +1207,7 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	// that handed in a written buffer would send its bytes first.
 	reply.B = reply.B[:0]
 	if encErr := p.encode(eh, s, reply, inv); encErr != nil {
-		reply.Release()
-		release()
-
-		if tr.marked {
-			p.st.Replay.Drop(h)
-		}
-
-		p.drop(tr, nil, stageFault(encErr))
+		p.abort(tr, h, reply, release, stageFault(encErr))
 		return
 	}
 	p.lap(tr, stageEncode)

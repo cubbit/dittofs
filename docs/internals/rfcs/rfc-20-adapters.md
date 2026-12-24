@@ -3252,10 +3252,12 @@ retransmission on the same slot and sequence ID runs again, is never answered
 applied. Any other compound runs as usual and is answered, an error included:
 one whose refusal has a reply (`NFS4ERR_MOVED`) runs to it and is answered
 there. The runner reads whether it is draining once per single-reply
-compound, before its first operation, and its operations are not judged again
-as they run: a compound that began while serving runs whole. Judged per
-operation, a drain starting between its `CLOSE` and its `READ` would apply the
-`CLOSE` and leave the reply unsent, with the slot unchanged, so the
+compound, once its reply is reserved and before its first operation, and its
+operations are not judged again as they run: a compound that began while
+serving runs whole, and one still waiting for its reply when the drain starts
+has not begun. Judged per operation, a drain starting between its `CLOSE` and
+its `READ` would apply the `CLOSE` and leave the reply unsent, with the slot
+unchanged, so the
 retransmission would meet `NFS4ERR_BAD_STATEID`. An operation that does not
 decode counts as refused with a `NoReply` row; this is the only place a
 member that does not decode is judged rather than answered. A member refused

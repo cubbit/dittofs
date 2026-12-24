@@ -297,18 +297,12 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	reply.B = reply.B[:0]
 	mt := row.Members
 	if encErr := p.st.Header.Encode(h, 0, reply); encErr != nil {
-		reply.Release()
-		release()
-		p.st.Replay.Drop(h)
-		p.drop(tr, nil, stageFault(encErr))
+		p.abort(tr, h, reply, release, stageFault(encErr))
 		return
 	}
 	head := len(reply.B)
 	if encErr := inv.EncodeHead(reply, 0, 0, v); encErr != nil {
-		reply.Release()
-		release()
-		p.st.Replay.Drop(h)
-		p.drop(tr, nil, stageFault(encErr))
+		p.abort(tr, h, reply, release, stageFault(encErr))
 		return
 	}
 	headLen := len(reply.B) - head
@@ -356,10 +350,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 			return
 		}
 		if encErr := p.result(mt, reply, m.op.Code, s, m.inv.Encode, v); encErr != nil {
-			reply.Release()
-			release()
-			p.st.Replay.Drop(h)
-			p.drop(tr, nil, stageFault(encErr))
+			p.abort(tr, h, reply, release, stageFault(encErr))
 			return
 		}
 		sum.add(stageEncode, p.since(tr))
@@ -404,10 +395,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 					fail = failBody(mt, code)
 				}
 				if encErr := p.result(mt, reply, code, status, fail, v); encErr != nil {
-					reply.Release()
-					p.st.Replay.Drop(h)
-					release()
-					p.drop(tr, nil, stageFault(encErr))
+					p.abort(tr, h, reply, release, stageFault(encErr))
 
 					return
 				}
@@ -454,10 +442,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 			fail = failBody(mt, code)
 		}
 		if encErr := p.result(mt, reply, code, status, fail, v); encErr != nil {
-			reply.Release()
-			release()
-			p.st.Replay.Drop(h)
-			p.drop(tr, nil, stageFault(encErr))
+			p.abort(tr, h, reply, release, stageFault(encErr))
 			return
 		}
 		sum.add(stageEncode, p.since(tr))
@@ -489,10 +474,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// segment, lent after it, ends.
 	again := &resources.Buf{B: reply.Head()[head : head : head+headLen]}
 	if encErr := inv.EncodeHead(again, status, count, v); encErr != nil || len(again.B) != headLen {
-		reply.Release()
-		release()
-		p.st.Replay.Drop(h)
-		p.drop(tr, nil, fmt.Errorf("%w: a compound's head of %d bytes rewritten as %d (%v)", errWiring, headLen, len(again.B), encErr))
+		p.abort(tr, h, reply, release, fmt.Errorf("%w: a compound's head of %d bytes rewritten as %d (%v)", errWiring, headLen, len(again.B), encErr))
 		return
 	}
 	// The compound row's own Cacheable column is not read: the reply is kept
