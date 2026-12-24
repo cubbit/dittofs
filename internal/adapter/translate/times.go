@@ -36,3 +36,14 @@ func FromTime32(sec, nsec uint32) (time.Time, bool) {
 	}
 	return time.Unix(int64(sec), int64(nsec)), true
 }
+
+// Filetime is t as SMB's FILETIME: the 100-nanosecond intervals since 1601
+// began, UTC (MS-DTYP 2.3.3). A time before 1601 is 0.
+func Filetime(t time.Time) uint64 {
+	const unixEpoch = 11_644_473_600 // seconds from 1601 to 1970
+	ticks := (t.Unix()+unixEpoch)*1e7 + int64(t.Nanosecond())/100
+	if ticks < 0 {
+		return 0
+	}
+	return uint64(ticks)
+}

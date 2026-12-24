@@ -12,7 +12,7 @@ import (
 // carries.
 func route(t *testing.T, r core.Router, cmd uint16, flags uint32, prev *core.Request) (*core.Request, *State) {
 	t.Helper()
-	h, err := headerStage{}.Decode(&resources.Buf{B: request(cmd, flags, 0, 1, 8, 0)}, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: request(cmd, flags, 0, 1, 8, 0)}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRouteAllocatesOnce(t *testing.T) {
 		t.Skip("the race detector changes allocation counts")
 	}
 	r := newRouter()
-	h, err := headerStage{}.Decode(&resources.Buf{B: request(cmdRead, 0, 0, 1, 8, 0)}, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: request(cmdRead, 0, 0, 1, 8, 0)}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

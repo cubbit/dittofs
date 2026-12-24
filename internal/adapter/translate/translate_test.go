@@ -39,6 +39,26 @@ func TestFromTime32(t *testing.T) {
 	}
 }
 
+// FILETIME counts 100 ns from 1601, the Unix epoch being 116444736000000000,
+// and drops what is less.
+func TestFiletime(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		t    time.Time
+		want uint64
+	}{
+		{"1970", time.Unix(0, 0), 116_444_736_000_000_000},
+		{"100 ns and a rest", time.Unix(1, 199), 116_444_736_010_000_001},
+		{"1601", time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC), 0},
+		{"before 1601", time.Date(1600, 12, 31, 23, 59, 59, 0, time.UTC), 0},
+		{"2026", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 134_116_992_000_000_000},
+	} {
+		if got := Filetime(c.t); got != c.want {
+			t.Errorf("%s: Filetime is %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 // Each type has its ftype3 number from RFC 1813 section 2.6.
 func TestFileType(t *testing.T) {
 	for typ, want := range map[vfs.FileType]uint32{

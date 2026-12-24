@@ -1,0 +1,278 @@
+package ops
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+// Statuses NEGOTIATE is refused with, written from MS-ERREF 2.3 and MS-SMB2
+// 3.3.5.4, not from wire.
+const statusNoPreauthOverlap core.Status = 0xC05D0000
+
+var allDialects = settings.VersionRange{Min: "2.1", Max: "3.1.1"}
+
+// node is the handlers of a node of installation 1, 2, …, 16, whose clock
+// stands at 100 ns past 1970.
+func node() *Handlers {
+	h := &Handlers{Now: func() time.Time { return time.Unix(0, 100) }}
+	for i := range h.Installation {
+		h.Installation[i] = byte(i + 1)
+	}
+	return h
+}
+
+// negotiate runs a on a connection that serves r, and returns its status, its
+// reply where it was answered one, read back by the codec, and the
+// connection. The runner is told the dialect a reply is encoded at, which a
+// served connection has from its handler.
+func negotiate(t *testing.T, rn *adaptertest.Runner, r settings.VersionRange, a negotiateRequest) (core.Status, *negotiateResponse, *protocol.Conn) {
+	t.Helper()
+	msg := &resources.Buf{B: append([]byte{0xFE, 'S', 'M', 'B', 64}, make([]byte, 59)...)}
+	if err := a.EncodeWire(0, msg); err != nil {
+		t.Fatal(err)
+	}
+	c := protocol.NewConn(r)
+	rep := smbharness.Row(t, rn, Table(node()), smbharness.Request{
+		Msg: msg.B, Version: core.Version(c.Highest(a.Dialects)), State: &protocol.State{Conn: c},
+	})
+	if rep.Status != 0 {
+		if c.Negotiated.Load() != nil {
+			t.Errorf("a NEGOTIATE refused %#x left its connection negotiated", uint32(rep.Status))
+		}
+		return rep.Status, nil, c
+	}
+	return 0, readReply(t, rep.Msg[64:]), c
+}
+
+// readReply is body as a client reads it: at the dialect it states.
+func readReply(t *testing.T, body []byte) *negotiateResponse {
+	t.Helper()
+	res := new(negotiateResponse)
+	if n, err := res.DecodeWire(body, uint32(body[4])|uint32(body[5])<<8); err != nil || n != len(body) {
+		t.Fatalf("the reply % x decodes %d of %d bytes: %v", body, n, len(body), err)
+	}
+	return res
+}
+
+// preauth and the contexts after it are what a 3.1.1 client sends.
+func preauth(hashes ...uint16) negotiateContext {
+	return negotiateContext{ContextType: 1, Preauth: preauthCapabilities{HashAlgorithms: hashes, Salt: []byte("salt")}}
+}
+
+func encryption(ciphers ...uint16) negotiateContext {
+	return negotiateContext{ContextType: 2, Encryption: encryptionCapabilities{Ciphers: ciphers}}
+}
+
+func signing(algorithms ...uint16) negotiateContext {
+	return negotiateContext{ContextType: 8, Signing: signingCapabilities{Algorithms: algorithms}}
+}
+
+func other(typ uint16, data string) negotiateContext {
+	return negotiateContext{ContextType: typ, Data: []byte(data)}
+}
+
+// Each dialect's response to a client that asks every capability holds RFC
+// 22's fixed values, whatever the dialect: signing enabled and required, the
+// three sizes of 8 MiB, the installation's ID as the server's GUID, the
+// node's time and no start time. The connection keeps the client's GUID.
+func TestNegotiateAnswersEachDialect(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	guid := [16]byte{0xA0, 15: 0xAF}
+	for _, c := range []struct {
+		offered []uint16
+		dialect uint16
+		caps    uint32
+	}{
+		{[]uint16{0x0210, 0x0202}, 0x0210, 0x06},
+		{[]uint16{0x0202, 0x0210, 0x0300}, 0x0300, 0x5E},
+		{[]uint16{0x0302, 0x0300}, 0x0302, 0x5E},
+		{[]uint16{0x0311, 0x0302, 0x0210}, 0x0311, 0x1E},
+	} {
+		req := negotiateRequest{SecurityMode: 1, Capabilities: 0xFFFFFFFF, ClientGUID: guid, Dialects: c.offered}
+		if c.dialect == 0x0311 {
+			req.Contexts = []negotiateContext{preauth(1)}
+		}
+		status, got, conn := negotiate(t, rn, allDialects, req)
+		if status != 0 {
+			t.Errorf("offered %#x: status %#x", c.offered, uint32(status))
+			continue
+		}
+		got.Contexts = nil
+		want := negotiateResponse{
+			SecurityMode: 3, DialectRevision: c.dialect, Capabilities: c.caps, ServerGUID: node().Installation,
+			MaxTransactSize: 8388608, MaxReadSize: 8388608, MaxWriteSize: 8388608, SystemTime: 116444736000000001,
+		}
+		if g, w := encoded(t, got), encoded(t, &want); !bytes.Equal(g, w) {
+			t.Errorf("offered %#x: answered\n%+v\nwant\n%+v", c.offered, *got, want)
+		}
+		if n := conn.Negotiated.Load(); n == nil || n.ClientGuid != guid || n.Capabilities() != c.caps {
+			t.Errorf("offered %#x: the connection keeps %+v, want the client's GUID % x and capabilities %#x", c.offered, n, guid, c.caps)
+		}
+	}
+}
+
+func encoded(t *testing.T, r *negotiateResponse) []byte {
+	t.Helper()
+	var out resources.Buf
+	if err := r.EncodeWire(0, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.B
+}
+
+// A NEGOTIATE is refused by MS-SMB2 3.3.5.4's rules, and leaves the
+// connection with nothing negotiated.
+func TestNegotiateRefuses(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	v311 := func(cs ...negotiateContext) negotiateRequest {
+		return negotiateRequest{Dialects: []uint16{0x0311}, Contexts: cs}
+	}
+	for _, c := range []struct {
+		name string
+		r    settings.VersionRange
+		req  negotiateRequest
+		want core.Status
+	}{
+		{"no dialect", allDialects, negotiateRequest{}, statusInvalidParameter},
+		{"2.0.2 alone", allDialects, negotiateRequest{Dialects: []uint16{0x0202}}, statusNotSupported},
+		{"the wildcard, which is no dialect to offer", allDialects, negotiateRequest{Dialects: []uint16{0x02FF}}, statusNotSupported},
+		{"dialects below the operator's range", settings.VersionRange{Min: "3.0", Max: "3.1.1"}, negotiateRequest{Dialects: []uint16{0x0210}}, statusNotSupported},
+		{"no context", allDialects, v311(), statusInvalidParameter},
+		{"no preauthentication context", allDialects, v311(encryption(1), signing(1)), statusInvalidParameter},
+		{"two preauthentication contexts", allDialects, v311(preauth(1), preauth(1)), statusInvalidParameter},
+		{"two encryption contexts", allDialects, v311(preauth(1), encryption(1), encryption(1)), statusInvalidParameter},
+		{"two signing contexts", allDialects, v311(preauth(1), signing(1), signing(1)), statusInvalidParameter},
+		{"two compression contexts", allDialects, v311(preauth(1), other(3, "a"), other(3, "a")), statusInvalidParameter},
+		{"two RDMA transform contexts", allDialects, v311(other(7, "a"), preauth(1), other(7, "a")), statusInvalidParameter},
+		{"a signing context of no algorithm", allDialects, v311(preauth(1), signing()), statusInvalidParameter},
+		{"no SHA-512", allDialects, v311(preauth(2, 3)), statusNoPreauthOverlap},
+		{"no hash", allDialects, v311(preauth()), statusNoPreauthOverlap},
+	} {
+		if status, _, _ := negotiate(t, rn, c.r, c.req); status != c.want {
+			t.Errorf("%s: status %#x, want %#x", c.name, uint32(status), uint32(c.want))
+		}
+	}
+}
+
+// On 3.1.1 the response answers the preauthentication context, and the
+// encryption and signing contexts where the client sent them, by the server's
+// own order; a netname naming another server, two contexts of a type it does
+// not know, and what it does not offer are answered nothing. Contexts sent to
+// a server whose range ends below 3.1.1 are not read.
+func TestNegotiateAnswersContexts(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	for _, c := range []struct {
+		name string
+		cs   []negotiateContext
+		want []negotiateContext // the salt apart
+	}{
+		{"the hash alone", []negotiateContext{preauth(9, 1)}, []negotiateContext{preauth(1)}},
+		{"every context a client sends", []negotiateContext{
+			signing(0, 1, 2), other(5, "o\x00t\x00h\x00e\x00r\x00"), encryption(1, 2, 3, 4), other(3, "compression"),
+			other(6, "tls"), other(7, "rdma"), preauth(1), other(0x0100, "posix"), other(0x0100, "posix"),
+		}, []negotiateContext{preauth(1), encryption(4), signing(2)}},
+		{"a cipher and an algorithm the server prefers less", []negotiateContext{preauth(1), encryption(1, 3), signing(0, 1)}, []negotiateContext{preauth(1), encryption(3), signing(1)}},
+		{"nothing in common but the hash", []negotiateContext{preauth(1), encryption(0x0104, 9), signing(0, 0x0102)}, []negotiateContext{preauth(1), encryption(0), signing(1)}},
+		{"no cipher named", []negotiateContext{preauth(1), encryption()}, []negotiateContext{preauth(1), encryption(0)}},
+		{"a netname past 1024 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1024)))}, []negotiateContext{preauth(1)}},
+	} {
+		status, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: c.cs})
+		if status != 0 {
+			t.Errorf("%s: status %#x", c.name, uint32(status))
+			continue
+		}
+		if len(got.Contexts) == 0 || len(got.Contexts[0].Preauth.Salt) != 32 {
+			t.Errorf("%s: answered %+v, want a preauthentication context first with a salt of 32 bytes", c.name, got.Contexts)
+			continue
+		}
+		got.Contexts[0].Preauth.Salt = []byte("salt")
+		g, w := &negotiateResponse{Contexts: got.Contexts}, &negotiateResponse{Contexts: c.want}
+		var gb, wb resources.Buf
+		if err := g.EncodeWire(0x0311, &gb); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.EncodeWire(0x0311, &wb); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(gb.B, wb.B) {
+			t.Errorf("%s: answered\n%+v\nwant\n%+v", c.name, got.Contexts, c.want)
+		}
+	}
+
+	status, got, _ := negotiate(t, rn, settings.VersionRange{Min: "2.1", Max: "3.0.2"}, negotiateRequest{
+		Dialects: []uint16{0x0302, 0x0311}, Contexts: []negotiateContext{encryption(1), encryption(1)},
+	})
+	if status != 0 || got.DialectRevision != 0x0302 {
+		t.Errorf("3.1.1 offered to a server that ends at 3.0.2: status %#x, %+v; want 3.0.2, its contexts unread", uint32(status), got)
+	}
+}
+
+// The room a NEGOTIATE's reply is given holds the largest one coded: its
+// buffer and each of its contexts at their limits, on 3.1.1, though the request is
+// routed before its connection has a dialect.
+func TestNegotiatesBoundHoldsItsLargestReply(t *testing.T) {
+	full := other(5, string(make([]byte, 1024)))
+	res := negotiateResponse{SecurityBuffer: make([]byte, 1024), Contexts: []negotiateContext{full, full, full, full}}
+	var out resources.Buf
+	if err := res.EncodeWire(0x0311, &out); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := negotiateBound(&core.Request{}, &negotiateRequest{}, 0); !ok || n < len(out.B) {
+		t.Errorf("a NEGOTIATE's reply is given %d bytes, %v; its largest takes %d", n, ok, len(out.B))
+	}
+}
+
+// Each response carries a salt of its own (MS-SMB2 3.3.5.4).
+func TestEachResponsesSaltIsItsOwn(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	seen := map[string]bool{}
+	for range 4 {
+		_, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: []negotiateContext{preauth(1)}})
+		salt := string(got.Contexts[0].Preauth.Salt)
+		if seen[salt] || salt == string(make([]byte, 32)) {
+			t.Fatalf("the salt % x is all zero or was sent before", salt)
+		}
+		seen[salt] = true
+	}
+}
+
+// The reference server's client gets from this server what it got from that
+// one, but for what the two decide apart: the security mode, the GUID, the
+// capabilities, the time, the security buffer, and on 3.1.1 the salt and the
+// cipher.
+func TestNegotiateAgainstTheReferenceServer(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	for d, version := range map[string]core.Version{"210": 0x0210, "300": 0x0300, "302": 0x0302, "311": 0x0311} {
+		c := protocol.NewConn(allDialects)
+		rep := smbharness.Row(t, rn, Table(node()), smbharness.Request{
+			Msg: golden(t, "samba-session-negotiate"+d+"-request"), Version: version, State: &protocol.State{Conn: c},
+		})
+		want := golden(t, "samba-session-negotiate"+d+"-reply")
+		if rep.Status != 0 {
+			t.Errorf("%s: status %#x", d, uint32(rep.Status))
+			continue
+		}
+		if !bytes.Equal(rep.Msg[:64], want[:64]) {
+			t.Errorf("%s: the header is\n% x\nwant\n% x", d, rep.Msg[:64], want[:64])
+		}
+		got, ref := readReply(t, rep.Msg[64:]), readReply(t, want[64:])
+		if got.DialectRevision != ref.DialectRevision || got.MaxReadSize != ref.MaxReadSize || got.MaxWriteSize != ref.MaxWriteSize ||
+			got.MaxTransactSize != ref.MaxTransactSize || got.ServerStartTime != ref.ServerStartTime || len(got.Contexts) != len(ref.Contexts) {
+			t.Errorf("%s: answered\n%+v\nthe reference server\n%+v", d, *got, *ref)
+			continue
+		}
+		for i := range got.Contexts {
+			if got.Contexts[i].ContextType != ref.Contexts[i].ContextType {
+				t.Errorf("%s: context %d is of type %d, the reference server's %d", d, i, got.Contexts[i].ContextType, ref.Contexts[i].ContextType)
+			}
+		}
+	}
+}

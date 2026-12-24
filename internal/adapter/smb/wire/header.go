@@ -91,12 +91,10 @@ func (h *Header) TreeID() uint32 { return binary.LittleEndian.Uint32(h[offTreeID
 func (h *Header) SessionID() uint64 { return binary.LittleEndian.Uint64(h[offSessionID:]) }
 
 // DecodeHeader returns the SMB2 header at off in msg, as a view of msg's
-// bytes. It runs after the message is sorted by what opens it: the caller
-// tells a server's own header, a transform header the reader unwraps (RFC 22
-// section 4.1) and an SMB1 NEGOTIATE it answers (RFC 22 section 3.1) apart
-// with the Protocol constants, and SMB2's header alone reaches this reader;
-// the RFC names no stage for that sort, so it belongs to the reader it
-// precedes, which the RFC 22 plan's sorting follows. A header is a view into
+// bytes. SMB2's header alone is read here: a transform header is unwrapped
+// before it (RFC 22 section 4.1), and a message another protocol ID opens has
+// no header, an SMB1 NEGOTIATE the server answers included, which
+// IsMultiProtocolNegotiate tells (RFC 22 section 3.1). A header is a view into
 // msg: it stays valid while msg does, and nothing in this package writes
 // into it. A related member runs under the session and tree the caller
 // carried from the member before it, whatever its own header holds
