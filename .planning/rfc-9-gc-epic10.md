@@ -126,5 +126,5 @@ A suggestion only: one pull request per subtask works as well.
 - RFC 27 §2.1 runs ahead of its plan; T10.3–T10.5 follow shape changes (plan §4.2 D4).
 - T10.6 and T10.7 must merge together in suggested PR 2: T10.6 switches the gate and writes the mark, T10.7 makes the node drain call; shipping T10.6 alone leaves deleted namespaces undrained.
 - v1.1 leaves copy shares unattached and detaches serving shares when Claim stops answering held instead of binding them `Fenced` (plan §6.1); RFC 27 §2.1, RFC 25 §3.9 and RFC 23 §2.2 (whose develop text already has unread detach) need a separate follow-up amendment.
-- Refusing `:accept-copy` while a namespace's drain mark exists is a follow-up (plan §6.1 ledger row "Refusing `:accept-copy` while a namespace's drain mark exists"): a copy accepted after `Forget` deleted its block records leaves its remote objects behind with no record.
+- Refusing `:accept-copy` while a namespace's drain mark exists after `Forget` has deleted the namespace's block records is a follow-up (plan §6.1 ledger row "Refusing `:accept-copy` while a namespace's drain mark exists after `Forget` has deleted the namespace's block records"): a copy accepted after `Forget` deleted its block records leaves its remote objects behind with no record.
 - Subtask estimates keep the plan's totals; sizing is settled at issue creation (plan §1.5).

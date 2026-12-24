@@ -220,7 +220,7 @@ internal/node/                     E10: node builds/drives GC, Claim gate, first
   api/res_namespaces.go, res_shares.go  E10: accept-copy and the two rebuild actions
 pkg/node/apiv1/opkind.go           E10: four operation kinds (first-claim, accept-copy, two rebuilds)
 cmd/dfsctl/                        E10: namespace accept-copy, namespace rebuild-index, share rebuild-reverse-index; clisuite's removeAtEnd accepts namespace_in_use and its namespace delete row no longer expects a 404 right after the call
-test/suites.yaml                    E11: gc benchmark/soak suite, tag, tier, host:dedicated need
+test/suites.yaml                    E11: gc-bench suite and manual soak option, tag, tiers, needs
 ```
 
 ### 4.2 Decisions
@@ -371,7 +371,7 @@ Epic 10 composes GC into the node and adds its settings, operations, routes, CLI
 Epic 11 runs the benchmarks, scale, soak and composed-node checks and closes the RFC's measurement items. **Owns:** RFC 9 §11.6, §11.4's remaining rows, §11's suites paragraph (amended), §12's measurements. **Done when:** §11.6's benchmark, scale and soak rows run and meet their targets (the deferred rows §6.1); the suite/option is registered and RFC 9's suites paragraph amended; §11.4's no-scan, born-dead, deletion-storm and I7 rows pass through the composed node and real carver; §12 items 1–3, 5 and 6's measurements or confirmations are recorded with the RFC index's benchmark fields; no known failure remains (none exists).
 
 **Expected content:**
-- A `gc-bench`/`gc-soak` manual/nightly suite or options in `test/suites.yaml` (RFC 29 §4.9's group, tag, tier, `needs: [linux, host:dedicated]` for the reference box, so it runs in the dedicated host's nightly `dt run --tier nightly --place dedicated` and not the hosted plan select), the tag in `lint-go`'s `go vet -tags=` list, and RFC 9's suites paragraph amended with a `dt docs` run.
+- A `gc-bench` suite and its `soak` option in `test/suites.yaml` (RFC 29 §4.9's group, tag, tier): `gc-bench` tier `nightly` and `needs: [linux, host:dedicated]` for the reference box, so it runs in the dedicated host's nightly `dt run --tier nightly --place dedicated` and not the hosted plan select; `soak` tier `manual`, `needs: [linux]` so it can run on its own, with a `timeout` above its 72 h run; the tag in `lint-go`'s `go vet -tags=` list, and RFC 9's suites paragraph amended with a `dt docs` run.
 - RFC 9 §11.6's rows (deleter throughput, verification cost, cost flat in store size, backlog drain, pass memory, deletion storm, compaction under load, space amplification, audit coverage at scale for merge and block walk, index rebuild, 72-hour soak); the `resurrection` and partition-scaling rows §6.1's.
 - RFC 9 §11.4's no-scan, born-dead, deletion-storm and I7 rows over the composed node and real carver; the composed-node halves of #8611's rows; the measurements of §12 items 1–3, 5 and 6 and of the constants RFC 9 marks unmeasured.
 
@@ -408,7 +408,7 @@ Epic 11 runs the benchmarks, scale, soak and composed-node checks and closes the
 | The per-node deferred-work metadata-time budget's removal-phase-2 half (RFC 9 §7.1), run by the engine (RFC 8 offload epic 14, T14.5/R29) | no epic in this plan owns engine removal phase 2 | RFC 8 offload plan | that plan extends its per-node budget to removal phase 2 |
 | Stopping a namespace's `Recheck` before held drain step 3 deletes the remote claim (RFC 9 §7.6): a `Recheck` already past its claim read can put the claim back after the drain deleted it | RFC 9 §7.6 does not order the drain and `Recheck`; the window is one in-flight `Recheck` across step 3 | unowned | T5.11's drain ordering is revisited, or an overlapping `Recheck` and drain step 3 is seen |
 | Clearing a removed share's `reverse` hold reason when its rebuild failed before removal (RFC 9 §7.4; RFC 16 §2.3.2) | share removal neither refuses nor clears the reason, so the namespace's deletes stay held | unowned | a share is removed while its failed rebuild's `reverse` reason is set |
-| Refusing `:accept-copy` while a namespace's drain mark exists (RFC 9 §7.6; RFC 23 §3.3) | a copy accepted after `Forget` deleted the block records drains as held with nothing left to retire, leaving its remote objects behind with no record | unowned | a copy is accepted during a drain, or an operator needs those objects collected |
+| Refusing `:accept-copy` while a namespace's drain mark exists after `Forget` has deleted the namespace's block records (RFC 9 §7.6; RFC 23 §3.3) | a copy accepted after `Forget` deleted the block records drains as held with nothing left to retire, leaving its remote objects behind with no record | unowned | a copy is accepted during a drain, or an operator needs those objects collected |
 
 ## 7. RFC coverage
 

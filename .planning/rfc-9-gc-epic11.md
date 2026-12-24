@@ -7,7 +7,7 @@
 ## 1. Goal
 Epic 11 runs the benchmarks, scale, soak and composed-node checks and closes the measurement items.
 **At the end of the epic:**
-- `gc-bench`/`gc-soak` is registered with its CI tag, tier and dedicated-host need and RFC 9's suites paragraph amended (T11.1); §11.6 gating rows meet targets and `report` rows are recorded (T11.2–T11.4);
+- `gc-bench` is registered with its CI tag, nightly tier and dedicated-host need, its `soak` option manual with `[linux]`, and RFC 9's suites paragraph amended (T11.1); §11.6 gating rows meet targets and `report` rows are recorded (T11.2–T11.4);
 - §11.4's no-scan, born-dead, deletion-storm and I7 rows, #8611's composed-node halves and RFC 8 §15.2's drift row pass through the composed node and real carver (T11.3);
 - §12 items 1–3, 5, 6 and the unmeasured constants are measured or confirmed and recorded with the RFC index's benchmark fields; no known failure remains (T11.5).
 ### 1.1 In scope
@@ -59,7 +59,7 @@ Every obligation RFC 9 §11–§12 and the named sources place on these runs and
 | R13 | RFC 24 §9 R13's reference-box `GETATTR` p99 stays within twice idle: offload compressible data with 128 workers on four cores while a client sends `GETATTR` | test row | RFC 24 §6.2, §9 R13 | T11.3 |
 R2 is enforced by the suite registry; R3's report-row gate by the benchmark reader; a row not run fails.
 ## 4. Decisions this epic takes
-- **D1, one `gc-bench` suite with a `soak` option**: `gc-bench` in `perf` group, tier `nightly`, `needs: [linux, host:dedicated]` so the reference box's nightly run executes it and the hosted plan select does not; `soak` at tier `manual`, `needs: [linux]` so it can run on its own. Prior art: `integration` options, in repo. `decision:` at the `test/suites.yaml` entry.
+- **D1, one `gc-bench` suite with a `soak` option**: `gc-bench` in `perf` group, tier `nightly`, `needs: [linux, host:dedicated]` so the reference box's nightly run executes it and the hosted plan select does not; `soak` at tier `manual`, `needs: [linux]` so it can run on its own, with a `timeout` above its 72 h run (as `journal-soak` sets one above its 2 h run). Prior art: `integration` options, in repo. `decision:` at the `test/suites.yaml` entry.
 - **D2, results in `docs/internals/gc-bench-results.md`** with RFC index recording fields on the named reference box. Prior art: `docs/internals/journal-bench-results.md`, `vfs-bench-results.md`, in repo. `decision:` at the results doc.
 - **D3, measured findings follow RFC index settling** (RFC index "Recording results"): targets replaced once by measured value + headroom; setting defaults from RFC 13's settling measurement; site `decision:` notes updated. Prior art: the RFC index rule, in repo. `decision:` at each settled site.
 ## 5. Target tree
@@ -70,9 +70,9 @@ internal/gc/                             T11.2-T11.5  benchmark, scale, composed
 docs/internals/gc-bench-results.md       T11.5  recorded reference-box results and settling records
 ```
 ## 6. Subtasks
-### T11.1 `gc-bench`/`gc-soak` suite registration
+### T11.1 `gc-bench` suite and `soak` option registration
 **Subtask T11.1 estimate: 1.5 man-days.**
-- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, tier, `gc-bench`'s `host:dedicated` need and `soak`'s `[linux]` need, RFC 9 suites paragraph (D1), and a check that every GC fuzz target (registered by its epic) is in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC target listed in both files. **Tests:** registry/plan asserts suite, option, tag, tier and needs; the dedicated-host plan includes `gc-bench` and the hosted select does not; `soak` runs without the dedicated place; planted missing target fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
+- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, tier, `gc-bench`'s `host:dedicated` need, `soak`'s `[linux]` need and a `timeout` above its 72 h run, RFC 9 suites paragraph (D1), and a check that every GC fuzz target (registered by its epic) is in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC target listed in both files; `soak`'s timeout exceeds 72 h. **Tests:** registry/plan asserts suite, option, tag, tier, needs and `soak` timeout; the dedicated-host plan includes `gc-bench` and the hosted select does not; `soak` runs without the dedicated place; planted missing target fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
 ### T11.2 §11.6 core benchmark rows
 **Subtask T11.2 estimate: 3.5 man-days.**
 - **Track:** the team. **Depends on:** T11.1. **Covers:** R3–R6. **Deliverables:** harness and §11.6 core/report rows with RFC index fields; consumed by T11.3, T11.5. **Acceptance criteria:** rows run on reference box/emulator/backend; gating rows fail below target, report row does not; every field recorded. **Tests:** planted missed target fails, report row passes; `internal/prof`; missing row fails. **Rules:** rules 1, 3, 4, 5, 8, 9, 10, 12.
