@@ -1,4 +1,4 @@
-//go:build e2e && stress
+//go:build e2e && unix && stress
 
 package e2e
 

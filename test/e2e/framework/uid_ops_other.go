@@ -1,4 +1,4 @@
-//go:build e2e && !linux
+//go:build e2e && unix && !linux
 
 package framework
 
@@ -12,7 +12,7 @@ import (
 // Dropping privileges via SysProcAttr.Credential and the coreutils semantics
 // these helpers rely on are Linux-specific, and the e2e permission suites that
 // use them are gated to Linux. These stubs exist so `go build -tags e2e`
-// succeeds on other platforms (e.g. developer macOS machines).
+// succeeds on a developer's macOS machine; no e2e test builds on Windows.
 
 var errUIDOpsUnsupported = errors.New("uid-scoped filesystem ops are only supported on linux")
 
