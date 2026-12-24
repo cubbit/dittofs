@@ -350,9 +350,10 @@ func awaitOpen(t *testing.T, f *enginetest.Fixture, dir string) {
 // RFC 8 §2.5: a share the journal match refused stays held back across a
 // refused device's retried open. One refused at the start whose shard is then
 // corrected onto the refused device answers its Bind ErrUnavailable, not
-// ErrDelay, and the retry does not attach it; one placed on the refused
-// device whose shard then names a foreign journal is held back by the retry
-// under share_journal_unmatched, and its Bind answers ErrUnavailable.
+// ErrDelay, so the retry has nothing to attach; one placed on the refused
+// device whose shard then names a foreign journal, or the other device's, is
+// held back by the retry under share_journal_unmatched, and its Bind answers
+// ErrUnavailable.
 func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 	t.Run("corrected onto the refused device", func(t *testing.T) {
 		f, _, _, _ := twoDevices(t)
@@ -364,6 +365,9 @@ func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 		f.Place(f.Share, f.Journal)
 		if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
 			t.Errorf("Bind of a refused share corrected onto the refused device = %v, want ErrUnavailable", err)
+		}
+		if f.E.RetryWaitsForTest(f.Share.ID) {
+			t.Errorf("the refused device's retry waits to attach the held share, want it held until the next start")
 		}
 		f.RefuseOpens(false)
 		awaitOpen(t, f, f.Dir)
@@ -431,7 +435,6 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
 	f.Place(foreign, journal.JournalID{0xee})
 	const want = "name no journal of this node's devices"
-	timers := f.Clock.Pending()
 	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), want) {
 		t.Errorf("Bind of a share naming a foreign journal = %v, want ErrUnavailable naming %q", err, want)
 	}
@@ -449,8 +452,8 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 	if err := f.E.Bind(deviceCtx(t), foreign); !errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("a second Bind once the shard names the device's journal = %v, want ErrUnavailable until the next start", err)
 	}
-	if got := f.Clock.Pending(); got != timers {
-		t.Errorf("the refused Binds left %d timers on the clock, want %d: none armed to retry them", got, timers)
+	if f.E.RetryWaitsForTest(foreign.ID) {
+		t.Errorf("a retried open waits to attach the refused share, want no retry for a match refusal")
 	}
 	f.Clock.Advance(time.Minute)
 	if got := f.E.Stats().Journals[f.Dir].TagShares[foreign.Tag]; !got.IsZero() {

@@ -25,6 +25,15 @@ func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
 
+// RetryWaitsForTest reports whether a retried open waits to attach share s:
+// a Bind answered ErrDelay while its device's open is retried.
+func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.retrying.latest[s]
+	return ok
+}
+
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0

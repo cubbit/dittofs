@@ -60,7 +60,7 @@ type Engine struct {
 	raised   map[entity.ShardID]struct{} // the shards whose incarnation this process raised
 	starting bool                        // a Start runs: a lifecycle call answers ErrDelay
 	started  bool                        // a Start succeeded
-	health   Stats                       // the shares refused at start and the conditions raised
+	health   Stats                       // the shares refused at start, but the match's, and the conditions raised
 	// salvageRefused is why the last Start refused Deps.SalvagePath, nil when
 	// it took it: every stranded tag's export fails with it (RFC 1 §3).
 	salvageRefused error
@@ -550,6 +550,8 @@ func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
 	js := e.journals
+	// A match refusal replaces a device's for the same share, as Bind answers
+	// it first.
 	for id, err := range e.unmatched {
 		sh := s.Shares[id]
 		sh.Refused = err
