@@ -51,12 +51,14 @@ var allowed = map[string][]string{
 	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
-	module + "pkg/metadata/kv":             {"enginetest", unitTests},
-	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
-	module + "pkg/metadata/kv/keys":        {"enginetest", "conformance", unitTests},
-	module + "pkg/metadata/kv/kvtest":      {"enginetest", unitTests},
-	module + "pkg/metadata/metadatatest":   {"enginetest", unitTests},
-	module + "pkg/sim":                     {"enginetest", "conformance", unitTests, internalTests},
+	// A salvage export syncs its directory the way each platform can.
+	module + "pkg/internal/dirsync":      {"."},
+	module + "pkg/metadata/kv":           {"enginetest", unitTests},
+	module + "pkg/metadata/kv/badgerkv":  {"enginetest", unitTests},
+	module + "pkg/metadata/kv/keys":      {"enginetest", "conformance", unitTests},
+	module + "pkg/metadata/kv/kvtest":    {"enginetest", unitTests},
+	module + "pkg/metadata/metadatatest": {"enginetest", unitTests},
+	module + "pkg/sim":                   {"enginetest", "conformance", unitTests, internalTests},
 	// The remote tier's contract and RFC 4's in-memory store under its fault
 	// wrapper, which the fixture composes for the offload rows and the rows
 	// inject faults into. "conformance" is the whole conformance package,

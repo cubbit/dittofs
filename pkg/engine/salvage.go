@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/cubbit/dittofs/pkg/internal/dirsync"
 	"github.com/cubbit/dittofs/pkg/journal"
 )
 
@@ -102,21 +103,7 @@ func (osFS) Create(name string) (salvageFile, error) {
 	return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, salvageFileMode)
 }
 
-// SyncDir syncs directory name.
-//
-// decision: on Windows it does nothing, since Windows refuses to sync a
-// directory handle and NTFS journals its directory entries. Withdrawn if a
-// Windows crash test loses a renamed export.
-func (osFS) SyncDir(name string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(name)
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
-}
+func (osFS) SyncDir(name string) error { return dirsync.Sync(name) }
 
 // salvager writes salvage exports: sealed by seal, through fsys.
 type salvager struct {

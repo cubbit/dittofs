@@ -10,7 +10,7 @@ import (
 // archTable is what the engine's production code may reach in this module,
 // transitively (RFC 0 §1.2): the contracts of the metadata store, health, the
 // syncer, the remote tier, the key provider and the filesystem's errors, and
-// the work scheduler, a library. The journal still holds contract and
+// the work scheduler and the directory sync, which are libraries. The journal still holds contract and
 // implementation together, so the engine reaches its implementation until its
 // contract is split out; nothing else.
 var archTable = []archtest.Row{
@@ -28,6 +28,7 @@ var archTable = []archtest.Row{
 			"pkg/vfs/vfserr",
 			"pkg/workqueue",
 			"internal/statfs",
+			"pkg/internal/dirsync",
 			"pkg/engine/offload",
 			// Admitted ahead for the offload pipeline's carver port, which
 			// nothing imports yet; the direct-import rule keeps the engine's

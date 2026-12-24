@@ -210,3 +210,28 @@ func TestSalvageWrapperChoosesTheSharesStoreFirst(t *testing.T) {
 		t.Error("the provider NewSeal took still wraps after it returned, want it closed")
 	}
 }
+
+// A store whose master key lives in a key service, which no salvage key is
+// wrapped under yet, is passed over for the next store that holds a key file,
+// though it is a share's store with a lower ID; with no other, the export is
+// refused naming the key service. A wrapper that stops at the key-service
+// store fails here.
+func TestSalvageWrapperPassesOverAKeyServiceStore(t *testing.T) {
+	k, _, _ := keysOver(t)
+	service, file := [16]byte{0x01}, [16]byte{0x02}
+	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: service}, Key: keyMaterials,
+		Value: []byte(`{"kmip":{"endpoint":"kms:5696","key":"master"}}`)}
+	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
+		t.Fatal(err)
+	}
+	namespaceOn(t, k, service, true)
+	if _, err := wrappedUnder(t, k); !errors.Is(err, errKeyServiceOnly) {
+		t.Fatalf("with only a key-service store: %v, want errKeyServiceOnly", err)
+	}
+
+	want := keyedStore(t, k, file)
+	namespaceOn(t, k, file, false)
+	if got, err := wrappedUnder(t, k); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("past a share's key-service store: wrapped under %x, %v; want the key-file store's %x", got, err, want)
+	}
+}

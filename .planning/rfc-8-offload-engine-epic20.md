@@ -271,15 +271,21 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   choice here. The wiring wraps under the store configuration of the shares the journal serves that
   has a master key, the lowest configuration ID among them when several do. A journal that serves
   no share any more (its last share deleted, or every share re-imported under a new identity), or
-  none of whose shares' configurations has a master key, takes the lowest-ID store configuration of
-  the installation that has one, so its stranded bytes can still be exported and forgotten; the
-  wiring refuses only when no configuration of the installation has a master key (D8). RFC 5 epic
+  none of whose shares' configurations has a master key, takes the lowest-ID store configuration
+  some namespace names that has one, so its stranded bytes can still be exported and forgotten; the
+  wiring refuses only when no such configuration has a master key (D8). A store configuration no
+  namespace names is not a candidate, since nothing lists the stores without a scan of every
+  setting; and nothing records which journal serves a share, so every share counts as served by
+  the journal. Until the node unseals `remote.kmip_client_key` (T20.3), a configuration whose
+  master key lives in a key service counts as holding none and is passed over, the export refused
+  as key-service-only when no other has one; any other configuration's failure fails the export,
+  so a failed read never moves it under another configuration's key. RFC 5 epic
   6's D13 then reads "the configuration the content wiring names for the stranded tag's journal".
   This needs no new setting and keeps the export readable by whoever holds that journal's shares'
   key, or the installation's. Rejected: an installation-level salvage configuration named once in the bootstrap,
   explicit but a setting an operator must get right before any loss, which RFC 13 Appendix C would
   gain. Taking `journal` and `tag` keeps the choice in the wiring, so a later change rewrites one
-  adapter, not the engine. A `decision:` at the wiring's choice.
+  adapter, not the engine. `decision:` markers at the wiring's choice and at the key-service skip.
   Prior art: a KMS envelope encryption client, which hands the caller an encryptor and never the
   data key (from memory).
 - **D6, the salvage path check compares device, mount source and what shares free space, on each
@@ -324,11 +330,12 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   `<salvage.path>/<journal ID hex>/tag-<tag>-<export ID hex>.salvage`, its directory mode 0700,
   written as `.tmp-<export ID hex>` and renamed once complete. It holds a header (a format version,
   the journal ID, the tag, the 16-byte export ID: the bytes the salvage key is bound to, then the
-  wrap, length-prefixed), a sequence of records, and one end record. Each record is a kind byte
-  (1), the `FileID` (16 bytes), the offset and length (8 bytes each, big-endian), the content
-  version as the journal's opaque bytes, and the body sealed with associated data
+  wrap, after a 4-byte length), a sequence of records, and one end record. Each record is a kind
+  byte (1), the `FileID` (16 bytes), the offset and length (8 bytes each, big-endian), the content
+  version as the journal's opaque bytes after a 4-byte length, and the body after a 4-byte length,
+  sealed with associated data
   `header ‖ FileID ‖ offset ‖ version ‖ index`, the index the record's place in the export from 0
-  (8 bytes), so a record copied over or moved past another fails to open. The end record is a kind byte (2) and a body sealing the
+  (8 bytes), so a record copied over or moved past another fails to open. The end record is a kind byte (2) and, after a 4-byte length, a body sealing the
   count of records before it (8 bytes) with associated data `header ‖ 2`, so a reader refuses a
   file with no end record, a count other than the records it read, or bytes after the end: a copy
   cut between records is never read as a whole export. The kind bytes are not sealed: a reader
@@ -342,8 +349,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   reads keeps the tag stranded and the condition raised. Each held extent has one version until RFC 12's holds retain older ones, which
   RFC 8 §2.5's "older versions included" then needs; a `decision:` at the format names both, and is
   withdrawn when RFC 26's recovery import defines the reader, which then owns the format. The file
-  is synced, renamed, and its directory synced, and a directory the export created is synced into
-  its parent, before `Forget` runs. A failed attempt removes its `.tmp-` file, and the loop's first
+  is synced, renamed, and its directory synced, and the directory is synced into its parent on
+  every export, not only the one that made it, before `Forget` runs; a failed sync after the rename
+  removes the renamed file. A failed attempt removes its `.tmp-` file, and the loop's first
   round at each start removes any `.tmp-` file under `salvage.path` a crash left. The file calls go
   through a small interface over `os`, so a pass-through recorder asserts the syncs reach the
   filesystem before `Forget` (CLAUDE.md "Outputs are not interactions"). Prior art: the

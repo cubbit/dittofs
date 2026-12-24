@@ -497,8 +497,9 @@ func TestReconciledSettlesWhateverIsOwed(t *testing.T) {
 // The fake's Extents answers as the journal's: one extent per held piece in
 // offset order, an overwrite splitting the piece it lands in and a truncate
 // narrowing the last, nothing for a file the tag holds nothing of, a file of
-// another tag refused as the journal refuses it, and a closed handle
-// refused with ErrClosed.
+// another tag refused as the journal refuses it, a write split by offload
+// marks still one extent beside a later write's, and a closed handle refused
+// with ErrClosed, as is its second Close.
 func TestExtentsAgreesWithTheJournal(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -556,11 +557,42 @@ func extentsOf(t *testing.T, j engine.Journal) {
 		t.Errorf("Extents of another tag's file = %v, want an OtherShareError", err)
 	}
 
+	marked := journal.NewFileID([16]byte{'m'})
+	v, err := h.WriteAt(ctx, marked, 0, make([]byte, 8), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt(ctx, marked, 8, make([]byte, 4), 7); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(x journal.Extent) {
+		t.Helper()
+		err := h.OffloadMany(ctx, []journal.Capture{{ID: marked, Through: v}}, 0, 0, func(_ context.Context, _ []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
+			return report(marked, []journal.Extent{x})
+		})
+		if err != nil {
+			t.Fatalf("offload %+v of the first write: %v", x, err)
+		}
+	}
+	split := []journal.Extent{{Off: 0, Len: 8}, {Off: 8, Len: 4}}
+	mark(journal.Extent{Off: 2, Len: 2})
+	if got, err := h.Extents(marked); err != nil || !slices.Equal(got, split) {
+		t.Errorf("Extents of a write marked offloaded in its middle, beside a later write = %v, %v; want %v", got, err, split)
+	}
+	mark(journal.Extent{Off: 0, Len: 2})
+	mark(journal.Extent{Off: 4, Len: 4})
+	if got, err := h.Extents(marked); err != nil || !slices.Equal(got, split) {
+		t.Errorf("Extents of a write marked offloaded piece by piece, beside a later write = %v, %v; want %v", got, err, split)
+	}
+
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.Extents(id); !errors.Is(err, journal.ErrClosed) {
 		t.Errorf("Extents through a closed handle = %v, want ErrClosed", err)
+	}
+	if err := h.Close(); !errors.Is(err, journal.ErrClosed) {
+		t.Errorf("a second Close of the handle = %v, want ErrClosed", err)
 	}
 	if err := h2.Close(); err != nil {
 		t.Fatal(err)

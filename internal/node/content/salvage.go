@@ -43,6 +43,11 @@ var _ engine.Salvage = Salvage{}
 // configurations holds a master key: a salvage export is never plaintext.
 var errNoMasterKey = fmt.Errorf("content: no store configuration holds a master key to wrap a salvage key under: %w", keys.ErrMaterialUnavailable)
 
+// errKeyServiceOnly fails an export on an installation whose only store
+// configurations holding a master key hold it in a key service, which a
+// salvage key is not wrapped under yet.
+var errKeyServiceOnly = fmt.Errorf("content: only key-service store configurations hold a master key, and a salvage key is not wrapped under one: %w", keys.ErrMaterialUnavailable)
+
 const (
 	salvageKeyLen = 32 // AES-256
 	gcmNonceLen   = 12
@@ -109,7 +114,7 @@ func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 // with none, the installation's lowest store ID that holds one; and none at
 // all fails the export, never sealing it under nothing. So the export opens
 // with the key of whoever holds the journal's shares, else the
-// installation's. Nothing records which journal serves a share, and the engine
+// installation's, a key held in a key service aside (below). Nothing records which journal serves a share, and the engine
 // attaches every share to its one journal, so every share counts as served by
 // j; and the installation's configurations are the ones some namespace names,
 // since a store no namespace names is never listed without a scan of every
@@ -119,6 +124,13 @@ func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 // ponytail: builds a provider for each export, as VerifyEscrow does: one KDF
 // per key file of the store, in the escrow checks' slot. Ask the store's
 // running provider once the node holds one.
+//
+// decision: a store whose master key lives in a key service counts as holding
+// none, so the choice passes over it to the next store: nothing here unseals
+// remote.kmip_client_key, and its provider would refuse the configuration
+// before dialing. Any other store's failure fails the export, so a failed read
+// never moves an export under another store's key. Withdrawn once the client
+// key is unsealed here, or the store's running provider is asked.
 func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journal.ShareTag) (keys.SalvageWrapper, func(), error) {
 	if k.Records == nil || k.Settings == nil {
 		return nil, nil, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
@@ -127,12 +139,17 @@ func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journa
 	if err != nil {
 		return nil, nil, err
 	}
+	kmip := false
 	for _, store := range append(served, all...) {
 		cfg, _, err := k.ProviderConfig(ctx, store)
 		if err != nil {
 			return nil, nil, err
 		}
-		if cfg.KeyFile == "" && cfg.KMIP.Endpoint == "" {
+		if cfg.KMIP.Endpoint != "" {
+			kmip = true
+			continue
+		}
+		if cfg.KeyFile == "" {
 			continue
 		}
 		if err := k.noPassphrase(cfg); err != nil {
@@ -150,6 +167,9 @@ func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journa
 			return nil, nil, openFailed("", "", err)
 		}
 		return p, p.Close, nil
+	}
+	if kmip {
+		return nil, nil, errKeyServiceOnly
 	}
 	return nil, nil, errNoMasterKey
 }

@@ -317,7 +317,7 @@ func exportsIn(t *testing.T, dir string) (exports, tmps []string) {
 // An export holds every held extent of the stranded tag, byte for byte after
 // unsealing, each record with its file, offset and version, cut at 1 MiB and
 // at each held range, and nothing of the served tag; no plaintext of the tag
-// shows in the file; its directory is 0700; and the file is synced, closed,
+// shows in the file; its directory is 0700 and the file 0600; and the file is synced, closed,
 // renamed and its directory synced, the new directory synced into its parent
 // first. A dropped or truncated extent, a split losing bytes, a version from
 // the wrong range, an unsealed record, or a sync missing or before the last
@@ -340,8 +340,18 @@ func TestSalvageExportHoldsEveryHeldExtentSealed(t *testing.T) {
 		t.Errorf("export named %q, want tag-%d-<export ID>.salvage", name, strandedTag)
 	}
 	jdir := filepath.Join(dir, hex.EncodeToString(salvageJournal[:]))
-	if fi, err := os.Stat(jdir); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Errorf("the export's directory: %v, %v; want mode 0700", fi.Mode().Perm(), err)
+	for _, c := range []struct {
+		path string
+		want os.FileMode
+	}{{jdir, 0o700}, {filepath.Join(jdir, name), 0o600}} {
+		fi, err := os.Stat(c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Windows reports no Unix mode.
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != c.want {
+			t.Errorf("%s has mode %v, want %v", c.path, fi.Mode().Perm(), c.want)
+		}
 	}
 
 	b, err := os.ReadFile(filepath.Join(jdir, name))
@@ -830,36 +840,56 @@ func TestSalvageExportCutsAReadAtEachHeldRange(t *testing.T) {
 	}
 }
 
-// Each filesystem step of an export that fails fails the export and leaves no
-// file under the salvage path, the export removed when the directory sync
-// after its rename fails: a step whose error is dropped, or a failed export
-// that leaves its .tmp- file or an export a crash may undo, fails here.
+// Each filesystem step of an export that fails, every write among them, fails
+// the export, closes the journal handle it attached and leaves no file under
+// the salvage path, the export removed when the directory sync after its
+// rename fails: a step whose error is dropped, a handle left open, or a failed
+// export that leaves its .tmp- file or an export a crash may undo, fails here.
 func TestSalvageExportFailingAStepLeavesNoFile(t *testing.T) {
-	j, _, _ := stranded(t)
+	fj, _, _ := stranded(t)
 	s, _ := salvageKey(t)
 	jdir := func(dir string) string { return filepath.Join(dir, hex.EncodeToString(salvageJournal[:])) }
-	for _, c := range []struct {
+	type step struct {
 		name string
 		fail func(dir string, call []string) bool
-	}{
+	}
+	steps := []step{
 		{"the parent's sync", func(dir string, c []string) bool { return c[0] == "syncdir" && c[1] == dir }},
 		{"the create", func(_ string, c []string) bool { return c[0] == "create" }},
-		{"the header's write", func(_ string, c []string) bool { return c[0] == "write" }},
-		{"a record's write", func() func(string, []string) bool {
-			n := 0
-			return func(_ string, c []string) bool {
-				if c[0] != "write" {
-					return false
-				}
-				n++
-				return n == 2
-			}
-		}()},
 		{"the file's sync", func(_ string, c []string) bool { return c[0] == "sync" }},
 		{"the close", func(_ string, c []string) bool { return c[0] == "close" }},
 		{"the rename", func(_ string, c []string) bool { return c[0] == "rename" }},
 		{"the directory's sync after the rename", func(dir string, c []string) bool { return c[0] == "syncdir" && c[1] == jdir(dir) }},
-	} {
+	}
+	// nthWrite fails the export's nth write: the header's, each record's head
+	// and body, and the end record's head and body.
+	nthWrite := func(nth int) func(string, []string) bool {
+		n := 0
+		return func(_ string, c []string) bool {
+			if c[0] == "write" {
+				n++
+			}
+			return c[0] == "write" && n == nth
+		}
+	}
+	writes := 0
+	count := &engine.FSRecord{Fail: func(call ...string) error {
+		if call[0] == "write" {
+			writes++
+		}
+		return nil
+	}}
+	if err := engine.ExportTag(t.Context(), s, count, fj, salvageJournal, journal.Version{}, strandedTag, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	// The header, a record's head and body, and the end's head and body.
+	if writes < 5 {
+		t.Fatalf("an export made %d writes, want at least 5", writes)
+	}
+	for nth := 1; nth <= writes; nth++ {
+		steps = append(steps, step{fmt.Sprintf("write %d of %d", nth, writes), nthWrite(nth)})
+	}
+	for _, c := range steps {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			rec := &engine.FSRecord{Fail: func(call ...string) error {
@@ -868,14 +898,38 @@ func TestSalvageExportFailingAStepLeavesNoFile(t *testing.T) {
 				}
 				return nil
 			}}
+			j := &keptJournal{Journal: fj}
 			if err := engine.ExportTag(t.Context(), s, rec, j, salvageJournal, journal.Version{}, strandedTag, dir); !errors.Is(err, syscall.EIO) {
 				t.Errorf("export failing %s: %v, want its EIO", c.name, err)
 			}
 			if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
 				t.Errorf("export failing %s left %v and %v, want nothing", c.name, exports, tmps)
 			}
+			if len(j.handles) != 1 {
+				t.Fatalf("export failing %s attached %d handles, want 1", c.name, len(j.handles))
+			}
+			for _, h := range j.handles {
+				if err := h.Close(); !errors.Is(err, journal.ErrClosed) {
+					t.Errorf("export failing %s: closing its handle again = %v, want ErrClosed, the export having closed it", c.name, err)
+				}
+			}
 		})
 	}
+}
+
+// keptJournal passes every call to the journal and keeps each handle Share
+// gives out, so a test reads the state the export left it in.
+type keptJournal struct {
+	engine.Journal
+	handles []engine.Handle
+}
+
+func (j *keptJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {
+	h, err := j.Journal.Share(tag, limit, floor)
+	if err == nil {
+		j.handles = append(j.handles, h)
+	}
+	return h, err
 }
 
 // A journal directory found under the salvage path is used only when it is a

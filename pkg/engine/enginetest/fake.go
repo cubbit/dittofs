@@ -1200,7 +1200,8 @@ func (h *FakeHandle) Unsynced(id journal.FileID) journal.Unsynced {
 
 // Extents returns the extents of file id the handle's tag holds, one per
 // held piece, in offset order, as the journal returns one per piece of a
-// record.
+// record; neighbouring pieces of one write, which an offload mark splits,
+// come back as one whatever their offloaded bits, as the journal's do.
 func (h *FakeHandle) Extents(id journal.FileID) ([]journal.Extent, error) {
 	h.j.mu.Lock()
 	defer h.j.mu.Unlock()
@@ -1209,7 +1210,13 @@ func (h *FakeHandle) Extents(id journal.FileID) ([]journal.Extent, error) {
 		return nil, err
 	}
 	var out []journal.Extent
-	for _, p := range f.pieces {
+	for i, p := range f.pieces {
+		if n := len(out); n > 0 {
+			if q := f.pieces[i-1]; q.end() == p.off && q.v == p.v {
+				out[n-1].Len += int64(len(p.b))
+				continue
+			}
+		}
 		out = append(out, journal.Extent{Off: p.off, Len: int64(len(p.b))})
 	}
 	return out, nil
