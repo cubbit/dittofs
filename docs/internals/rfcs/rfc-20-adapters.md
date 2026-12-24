@@ -2792,7 +2792,8 @@ func Bind[Req, Rep any](
 // returns its reply beside STATUS_STOPPED_ON_SYMLINK, as an NFSv3 failure
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
 // ERROR body with the symlink data, or the generic one from a nil reply. A
-// handler returns its reply by value (§4.3). The columns Row does not
+// security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
+// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The columns Row does not
 // take — Versions, Cacheable, Role, Expired — are set on the Op it returns
 // where a row needs other than their zero value.
 func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
