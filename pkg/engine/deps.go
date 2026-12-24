@@ -122,7 +122,30 @@ type Handle interface {
 	Since(ctx context.Context, id journal.FileID, from journal.Version) iter.Seq2[journal.Change, error]
 	Settle(id journal.FileID, v journal.Version)
 	Files() iter.Seq[journal.FileID]
+	// Extents returns the extents of file id the journal holds, in offset
+	// order.
+	Extents(id journal.FileID) ([]journal.Extent, error)
 	Close() error
+}
+
+// Salvage seals one salvage export (RFC 1 §3): a fresh salvage key per export,
+// wrapped under the installation's current master key and bound to export
+// (RFC 5 Appendix B.2). The engine never holds the key: the composition root
+// draws and wraps it, and hands back only what seals.
+//
+// decision: no engine path takes one yet, so a node runs no salvage.
+type Salvage interface {
+	NewSeal(ctx context.Context, journal journal.JournalID, tag journal.ShareTag, export []byte) (Seal, error)
+}
+
+// Seal is one export's: Wrap is the wrapped key written beside it, and Seal
+// appends to dst one record's plain bytes sealed under aad, as AES-256-GCM's
+// ciphertext ‖ tag ‖ the record's 12-byte nonce, at most 64 bytes past plain,
+// so dst may be plain[:0] with that room. A Seal is used by one export at a
+// time.
+type Seal interface {
+	Wrap() []byte
+	Seal(dst, aad, plain []byte) []byte
 }
 
 // Reservation is what Reserve took for a clone's copies.

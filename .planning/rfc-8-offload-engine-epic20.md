@@ -140,7 +140,7 @@ cited by number and title and not copied.
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T20.1, T20.3 | the export on a real directory, its syncs and renames asserted through a pass-through recorder around the real filesystem calls (D7); `Forget` over the first part's real journal on a real directory for the restart leg; the path check's Linux readers over recorded `mountinfo` and `sysfs` trees |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T20.1 to T20.8 | RFC 1 §3's salvage `ponytail:` (every held extent) and `decision:` (after serving) at the export; this epic's markers, each named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every test names the planted break it catches; R1's "never folded" is a review rule, which the rule leaves as one |
-| rule 11, **A symbol is exported only if the RFC's interface uses it** | T20.1, T20.2, T20.7, T20.8 | exported: `Deps.SalvagePath`; `Deps.Salvage` with `Salvage` and `Seal` (RFC 1 §3's export, D5); `ShareSettings.OffloadAgeAlert` (RFC 13 Appendix B, D9); `Deps.MaterialInUse` (D10); `offload.Stats.OffloadedBytes`, read by the engine across its own package boundary (D11); the content wiring's two constructors. `offloadHealth`, the drain ring and the export writer are unexported |
+| rule 11, **A symbol is exported only if the RFC's interface uses it** | T20.1, T20.2, T20.3, T20.7, T20.8 | exported: `Deps.SalvagePath`; `Deps.Salvage` (T20.3) with `Salvage` and `Seal` (RFC 1 §3's export, D5); `ShareSettings.OffloadAgeAlert` (RFC 13 Appendix B, D9); `Deps.MaterialInUse` (D10); `offload.Stats.OffloadedBytes`, read by the engine across its own package boundary (D11); the content wiring's two constructors. `offloadHealth`, the drain ring and the export writer are unexported |
 | rule 12, **Each subtask creates only what it declares** | all | `Handle.Extents` joins `Handle` with the export that first calls it (T20.2); each `Deps` member with its first caller; `ScopeNamespace` joins the first part's scope aliases with `material_destroyed` (T20.8) |
 
 ## 3. Requirements and invariants
@@ -324,9 +324,15 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   `<salvage.path>/<journal ID hex>/tag-<tag>-<export ID hex>.salvage`, its directory mode 0700,
   written as `.tmp-<export ID hex>` and renamed once complete. It holds a header (a format version,
   the journal ID, the tag, the 16-byte export ID: the bytes the salvage key is bound to, then the
-  wrap, length-prefixed) and a sequence of records, each the `FileID` (16 bytes), the offset and
-  length (8 bytes each, big-endian), the content version as the journal's opaque bytes, and the body
-  sealed with associated data `header ‖ FileID ‖ offset ‖ version`. A record covers at most 1 MiB
+  wrap, length-prefixed), a sequence of records, and one end record. Each record is a kind byte
+  (1), the `FileID` (16 bytes), the offset and length (8 bytes each, big-endian), the content
+  version as the journal's opaque bytes, and the body sealed with associated data
+  `header ‖ FileID ‖ offset ‖ version ‖ index`, the index the record's place in the export from 0
+  (8 bytes), so a record copied over or moved past another fails to open. The end record is a kind byte (2) and a body sealing the
+  count of records before it (8 bytes) with associated data `header ‖ 2`, so a reader refuses a
+  file with no end record, a count other than the records it read, or bytes after the end: a copy
+  cut between records is never read as a whole export. The kind bytes are not sealed: a reader
+  refuses any other kind, and an end record that does not open. A record covers at most 1 MiB
   and one `Held` range of `ReadAt`, which is where the version comes from. A range of a listed
   extent that `ReadAt` reports `missing`, or a read error, fails the export, naming the file and the
   range: an export with a gap is not one of "every held extent" (RFC 1 §3), and the `Forget` after
@@ -449,7 +455,7 @@ On `feat/storage-v2`.
 
 ```text
 pkg/engine/
-  deps.go                 T20.1 Deps.SalvagePath; T20.2 Deps.Salvage, Salvage, Seal, Handle.Extents; T20.8 Deps.MaterialInUse
+  deps.go                 T20.1 Deps.SalvagePath; T20.2 Salvage, Seal, Handle.Extents; T20.3 Deps.Salvage; T20.8 Deps.MaterialInUse
   types.go                T20.7 ShareSettings.OffloadAgeAlert
   share.go                T20.7 validShare refuses a non-positive OffloadAgeAlert (the first part's file)
   policy.go               T20.4 offloadHealth, RFC 8 §3.1's health (D2)
@@ -543,12 +549,14 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 - **Track:** B. **Depends on:** S2. S5's salvage-key wrap.
 - **Covers:** R26, R27, R28, R29.
-- **Deliverables:** `Deps.Salvage Salvage` with `Salvage` and `Seal` (D5), refused nil by `New`;
+- **Deliverables:** `Salvage` and `Seal` (D5), with no `Deps.Salvage` yet: it joins `Deps` with the
+  writer's first caller, T20.3 (rule 12), so a node runs no salvage after this subtask;
   in `internal/node/content/salvage.go`, its implementation over `keys.SalvageWrapper` and the
-  block AEAD, with D5's `decision:` on the configuration. `Handle.Extents(id journal.FileID)
+  block AEAD, built by `NewSalvage` over any wrapper and by `(*Keys).Salvage` over D5's choice, with
+  D5's `decision:` on the configuration. `Handle.Extents(id journal.FileID)
   ([]journal.Extent, error)`, as `*journal.Handle` has it, and `FakeHandle.Extents` with an "agrees
-  with the journal" test. In `salvage.go`, `exportTag(ctx, j Journal, tag journal.ShareTag, dir
-  string) error`: attaches a handle of the tag through `Journal.Share(tag, 0, floor)`, with no
+  with the journal" test. In `salvage.go`, `salvager.export(ctx, j Journal, id journal.JournalID,
+  floor journal.Version, tag journal.ShareTag, dir string) error`: attaches a handle of the tag through `Journal.Share(tag, 0, floor)`, with no
   limit (the handle writes nothing) and the journal's floor, walks `Files` and `Extents`, reads each
   extent through `ReadAt` into one reused 1 MiB buffer, cuts records at `Held` boundaries, seals each
   through a `Seal` from `NewSeal`, and writes D7's file through the small filesystem interface,
@@ -559,6 +567,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 - **Acceptance criteria:**
   - An exported tag holds every held extent of the tag, byte for byte after unsealing, each record
     with its `FileID`, offset and version; nothing of another tag.
+  - The file ends in its sealed record count, and each record is sealed to its place (D7): a copy
+    cut between records, missing a record, with a record copied over or moved past another, with
+    its end record altered or with bytes after it fails the reader.
   - No plaintext byte of the tag appears in the file; the wrap unwraps with the master key; two
     exports of one tag use different keys.
   - A `NewSeal` refused for a missing master key writes nothing and leaves no `.tmp-` file.
@@ -587,9 +598,10 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 - **Track:** B. **Depends on:** T20.1, T20.2.
 - **Covers:** R7, R8, R22, R23, R25, R29, R30, R31, R32.
-- **Deliverables:** in `background.go`, the loop (D14), started after start step 8; in
+- **Deliverables:** `Deps.Salvage Salvage`. In `background.go`, the loop (D14), started after start
+  step 8; in
   `salvage.go`, its export round, fed by `strandUnclaimed`'s tags at start, at a late attach and at
-  a reopen: the stale `.tmp-` sweep, `exportTag`, the syncs and renames, then `Forget`; on failure
+  a reopen: the stale `.tmp-` sweep, `salvager.export`, the syncs and renames, then `Forget`; on failure
   the tag's `stranded_export_failed` (node scope, naming the journal and the tag, its cause the
   failure, or T20.1's kept refusal), derived only while the tag holds a record. RFC 1 §3's "salvage
   runs after serving" `decision:` at the round, and D14's `ponytail:`. `Stop` cancels and joins the

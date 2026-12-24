@@ -26,8 +26,9 @@ var _ keys.SalvageWrapper = (*Provider)(nil)
 // current one, where RFC 5 Appendix B.2 says "the installation's current
 // master key": master keys belong to a store configuration, and the content
 // wiring picks the configuration whose provider wraps a stranded tag's
-// salvage key: that of the shares the tag's journal serves, the lowest
-// configuration ID when they span several, none when none has a master key.
+// salvage key: the lowest-ID configuration with a master key among the
+// shares' namespaces, else among every namespace's, none when no
+// configuration has one.
 // Revisit when RFC 5 states which master key it means.
 func (p *Provider) WrapSalvageKey(ctx context.Context, export []byte) (key, wrap []byte, err error) {
 	if err := p.refuseClosed(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,6 +231,8 @@ type failingPrefix struct {
 type settingsReads interface {
 	Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
 	Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
+	Shares(ctx context.Context) iter.Seq2[entity.Share, error]
+	Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error]
 }
 
 // failingNamespace is a node's settings reads, a fault failing every read of

@@ -493,3 +493,79 @@ func TestReconciledSettlesWhateverIsOwed(t *testing.T) {
 		})
 	}
 }
+
+// The fake's Extents answers as the journal's: one extent per held piece in
+// offset order, an overwrite splitting the piece it lands in and a truncate
+// narrowing the last, nothing for a file the tag holds nothing of, a file of
+// another tag refused as the journal refuses it, and a closed handle
+// refused with ErrClosed.
+func TestExtentsAgreesWithTheJournal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T) engine.Journal
+	}{
+		{"fake", func(t *testing.T) engine.Journal {
+			j := NewFakeJournal()
+			if err := j.SetVersionLimit(journal.Version{Counter: 1 << 40}); err != nil {
+				t.Fatal(err)
+			}
+			return j
+		}},
+		{"journal", func(t *testing.T) engine.Journal { return engine.JournalOf(journaltest.New(t).J) }},
+	} {
+		t.Run(c.name, func(t *testing.T) { extentsOf(t, c.open(t)) })
+	}
+}
+
+func extentsOf(t *testing.T, j engine.Journal) {
+	ctx := t.Context()
+	id, other := journal.NewFileID([16]byte{'e'}), journal.NewFileID([16]byte{'o'})
+	h, err := j.Share(1, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := j.Share(2, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []struct {
+		off int64
+		n   int
+	}{{0, 10}, {3, 3}, {20, 8}} {
+		if _, err := h.WriteAt(ctx, id, w.off, make([]byte, w.n), 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.Truncate(ctx, id, 25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.WriteAt(ctx, other, 0, make([]byte, 4), 7); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := h.Extents(id)
+	want := []journal.Extent{{Off: 0, Len: 3}, {Off: 3, Len: 3}, {Off: 6, Len: 4}, {Off: 20, Len: 5}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("Extents after two writes, an overwrite and a truncate = %v, %v; want %v", got, err, want)
+	}
+	if got, err := h.Extents(journal.NewFileID([16]byte{'n'})); err != nil || len(got) != 0 {
+		t.Errorf("Extents of a file the tag holds nothing of = %v, %v; want none", got, err)
+	}
+	var owner *journal.OtherShareError
+	if _, err := h.Extents(other); !errors.As(err, &owner) {
+		t.Errorf("Extents of another tag's file = %v, want an OtherShareError", err)
+	}
+
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Extents(id); !errors.Is(err, journal.ErrClosed) {
+		t.Errorf("Extents through a closed handle = %v, want ErrClosed", err)
+	}
+	if err := h2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Error(err)
+	}
+}
