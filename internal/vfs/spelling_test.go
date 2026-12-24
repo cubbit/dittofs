@@ -170,7 +170,7 @@ func TestEveryOperationReachesASpelledName(t *testing.T) {
 	mnt := nfs
 	mnt.Caps = vfs.MountCaps
 	if h, _, err := n.Lookup(ctx, mnt, d, []byte("e ")); err != nil || !bytes.Equal(h, e.Handle) {
-		t.Errorf("MNT's lookup of e and a space: %v, want the directory created", err)
+		t.Errorf("MNT's lookup of e and a space: %x, %v; want the directory created, %x", h, err, e.Handle)
 	}
 	_, err = n.Rmdir(ctx, nfs, at, []byte("e "))
 	n.must(t, err)

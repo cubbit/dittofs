@@ -1226,7 +1226,7 @@ enforces it for every protocol, at the boundary of [§3.2](#3.2%20A%20name%20is%
   **reserved character** (`"`, `*`, `:`, `<`, `>`, `?`, `\`, `|` and the
   controls 0x01 to 0x1F) and a trailing space or dot. In a name given by a call
   that states `SpellsReservedNames` ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)),
-  as both NFS profiles do, each such character is stored as its
+  as both NFS profiles and `MOUNT`'s do, each such character is stored as its
   private-use code point ([RFC 22 Appendix B](rfc-22-smb.md#Appendix%20B%20%E2%80%94%20private-use%20mapping)):
   `:` as U+F022, a trailing space as U+F028, a trailing dot as U+F029, each
   character of a trailing run spelled, so `a..` is stored as `a` U+F029 U+F029;
