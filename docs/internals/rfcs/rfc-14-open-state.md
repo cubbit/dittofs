@@ -2986,7 +2986,8 @@ delete pending: it unlinks the name at once, and the opens keep the file alive
 unlink of the entry `Opens.Entry` answers, through the asking open
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)): open state is asked `CheckChange` and told
 `Renamed`, as for any unlink, and `Opens.Update` is not called, so no mark is
-set. Delete pending is not a holder
+set. `CheckChange` for a remove refuses a stream's open `ErrInvalid`, as
+`Opens.Update` refuses its disposition: the entry is the base file's. Delete pending is not a holder
 ([RFC 7 §4.4](rfc-7-namespace-metadata.md#4.4%20There%20is%20no%20third%20holder)):
 it keeps nothing alive; it is an unlink waiting for the opens to end.
 

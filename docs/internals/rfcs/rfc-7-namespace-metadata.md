@@ -1727,7 +1727,7 @@ two files report one id.
   followed by the `ShareID`. The key is the one that orders the share's entries
   ([§3.5](#3.5%20A%20cookie%20survives%20concurrent%20mutation)): 32 random bytes drawn in the
   transaction that creates the share, kept in its record and never changed
-  ([§3.3](#3.3%20Case)). So every node and every restart computes one digest. No
+  ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)). So every node and every restart computes one digest. No
   entry's digest is taken over the same input, since no name holds a `/`
   ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)). The key never leaves the
   service: an adapter is given the digest
@@ -2083,9 +2083,10 @@ for every caller, privileged included, and every protocol:
   [RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)), is not refused, nor is that
   request when it asks the delete at once; no other operation has the option.
   `Unlink` is told by `OpenGrant.IgnoreReadOnly`
-  ([§11.1](#11.1%20Interface)), which the service sets for the deferred unlink of a
-  mark it accepted and for a delete at once with the option, and never else, so an unlink
-  through an open that asked nothing still meets the marker.
+  ([§11.1](#11.1%20Interface)). The service sets it for every deferred unlink,
+  since the marker was judged when the mark was accepted, and for a delete at
+  once that asks the option through an open holding write attributes. It never
+  sets it otherwise: any other unlink meets the marker.
 - **The marker is read when the access is decided.** A write through an open
   is decided by the open's grant (§7.2), so an open granted write before the
   marker was set keeps writing, unlike §7.8's flags; a write or truncate

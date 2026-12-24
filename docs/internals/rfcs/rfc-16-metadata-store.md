@@ -466,6 +466,11 @@ type Share struct {
 	Path   string // absolute, normalised: "/photos", "/home/alice"
 	Root   FileID
 	Config SettingsRef
+	// Fold, Names and DigestKey are bound when the share is created and never
+	// change (RFC 7 §3.3, §3.5, §3.8).
+	Fold       FoldRule
+	Names      NameRule
+	DigestKey  [32]byte // orders the share's entries and keys its file ids (RFC 7 §6.5)
 	Generation uint64 // raised by every PutShare: S‖id‖info's, not the state's or the namespaces' (RFC 23 §4.4)
 	Managed    Managed // the provisioning source that declares it, written by PutShare in S‖id‖info; zero for none
 	// Tag is the share's journal tag (RFC 1 §3), minted from the TG counter
@@ -2162,7 +2167,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `F‖id‖op‖openID` | durable Open, written and deleted with its index entry `S‖id‖do‖…` (below) (only the cases RFC 14 makes durable: keeps an unlinked file alive, a persistent open, a clone's source open, of its own kind, naming the destination and the clone's version, which grace end never closes and only the clone's last batch deletes, [RFC 14 §9.2](rfc-14-open-state.md#9.2%20A%20new%20primary%20releases%20nothing%20before%20grace%20ends)); a persistent open's value holds every field of RFC 14's `Open` (`Mode`, `Token`, `Seq`, `Delete`, `Session`, `Channel.Seq`, `Reconnect` (`Timeout`, `Create`, `Instance`, `LockSeq`), `Clone` and its principal, but neither `LossSeen` nor `Channel.Outstanding`, which are volatile) and the grant covering it with its key, kind, epoch and `Adapter` bytes ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | | `F‖id‖op‖openID‖l‖start‖lockID` | durable Lock, only under a persistent open, so closing the open drops one prefix; `lockID` is minted per lock from `IDS` (below), so two locks of one open at one offset — two lock owners, or stacked shared locks — are two keys, and a scan still returns them in offset order ([RFC 14](rfc-14-open-state.md)) |
 | | `F‖id‖dp` | delete pending, with the entry it will remove, the principal that marked it, as which the unlink runs, and the marking open's grant and privilege, which authorise it; written only while the file has a persistent open, deleted by that entry's unlink, by a clear, or by the close that leaves the file no persistent open ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) |
-| **Per share** — under `S‖ShareID` | `S‖id‖info` | Share: name, path, root and configuration, the fields `PutShare` writes (§3), and the journal tag, written once when the share arrives |
+| **Per share** — under `S‖ShareID` | `S‖id‖info` | Share: name, path, root and configuration, the fields `PutShare` writes (§3); the fold rule, name rule and digest key, bound at its creation; and the journal tag, written once when the share arrives |
 | | `S‖id‖st` | the share's `State`; changed only by a conflict-tracked read-modify-write naming the state it expects (§3) |
 | | `S‖id‖nsg` | the share's `Namespaces` and `Write` generation; written only by a re-home and an import, by a conflict-tracked read-modify-write (§3, [RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)) |
 | | `S‖id‖g‖principal` | ShareGrant; its reverse key `GR‖principal‖ShareID` is written and deleted with it |

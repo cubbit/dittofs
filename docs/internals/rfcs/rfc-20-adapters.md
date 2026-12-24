@@ -1754,7 +1754,7 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
   answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
   nothing and makes a second read that fills no reply field: `StatFS`, for the
-  share's ID, file id digest and fold rule its tree keeps (§4.10).
+  share's ID, file id digest, fold rule and name rule its tree keeps (§4.10).
 - SMB's `Close` calls in two cases are outside the single changing call.
   `TREE_DISCONNECT` calls `Close` once for each open of the tree, since closing
   a tree's opens is the protocol's own rule and no service operation names a
@@ -3820,7 +3820,7 @@ adapter each entry point is one handler, making the calls its row lists:
 | NFSv4 public filehandle | `PUTPUBFH`: `nfs/ops/v4/putpubfh.go` | `Root` with the zero `ShareRef`, as `PUTROOTFH` | the compound's current filehandle |
 | NFSv4 crossing into a share | `LOOKUP` from a pseudo directory: `nfs/ops/v4/lookup.go` | `Lookup`, as any other | the handle it returns |
 | NFSv4 `SECINFO`, `SECINFO_NO_NAME` | `nfs/ops/v4/secinfo.go` | `SecInfo` | nothing |
-| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID, file id digest and fold rule | tree ID → root handle, share ID, digest and fold rule, in the session (§4.7) |
+| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID, file id digest, fold rule and name rule | tree ID → root handle, share ID, digest, fold rule and name rule, in the session (§4.7) |
 | SMB tree connect to `IPC$` | `TREE_CONNECT`: the same file | none: `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file | tree ID marked as the pipe endpoint |
 | SMB share list | srvsvc `NetShareEnumAll` over `IPC$` (§3.1): `smb/dcerpc/srvsvc/netshareenum.go`; `NetShareGetInfo`: `netsharegetinfo.go` | `ListShares`; for `NetShareGetInfo`, filtered by name | nothing |
 

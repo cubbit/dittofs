@@ -372,7 +372,8 @@ internal/adapter/smb/
   - A mark set before the read-only marker is not refused at the close.
   - A `DELETE` granted through the parent still removes the name after that grant is withdrawn.
   - A POSIX delete removes the name while other opens stay open, and sets no delete pending.
-  - Either field without `DeleteOnClose` true, and `DeleteNow` beside another change, is `ErrInvalid`.
+  - Either field without `DeleteOnClose` true, `DeleteNow` beside a change other than these, and
+    `DeleteNow` through a named stream's open, are each `ErrInvalid`.
 - **Tests:**
   - Open with `DELETE` granted only by the parent's delete child, set disposition, withdraw it,
     close: the name is gone. Catches the principal resolved afresh. No privilege is involved.
@@ -384,6 +385,7 @@ internal/adapter/smb/
   - A POSIX delete on a directory with an entry, on a read-only file without the option, and through
     an open without `DELETE`: each refused.
     Catches a second path without the checks.
+  - A remove through a stream's open, at open state: refused. Catches the base file's name unlinked.
 - **Rules:** 1, 3, 6, 7, 8, 9, 10, 11, 12.
 
 ### T8.3d Granted access and the 128-bit file id
@@ -405,8 +407,9 @@ internal/adapter/smb/
 - **Tests:**
   - `MAXIMUM_ALLOWED` and a narrower request on one file: the two entries' masks. Catches the
     requested mask or `MaximalAccess` kept as the grant.
-  - The digest before and after a restart, and on two shares. Catches a key minted per process,
-    or a digest that leaves out the `ShareID`.
+  - The digest before and after a restart. Catches a key minted per process.
+  - Two `ShareID`s under one key, and one fixed vector. Catches a digest that leaves out the `ShareID`,
+    which two shares, each with its own key, would not show.
 - **Rules:** 1, 3, 6, 7, 8, 9, 10, 11, 12.
 
 ### T8.4a ChangeXattrs and name comparison in the service
@@ -433,7 +436,7 @@ internal/adapter/smb/
   - A list whose values pass the bound only together, one name repeated among them: `TooBig`,
     nothing changes. Catches a bound checked value by value.
   - A non-UTF-8 stored name is matched only by its own bytes: `a` 0xFF is not `A` 0xFF. Catches a fold
-    of the valid letters around invalid bytes.
+    of the valid letters around invalid bytes, which the fold's test expects today.
   - Comparison rows under both rules, one with a letter only the upcase table folds. Catches Go's
     case folding used in its place.
   - One `ChangeXattrs` is one entry of the mutation record. Catches a loop of `SetXattr`.
