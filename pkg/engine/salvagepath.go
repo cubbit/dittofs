@@ -165,6 +165,9 @@ func windowsPathID(serial uint32, extents []byte, descriptor func(disk uint32) (
 		return pathID{}, fmt.Errorf("volume disk extents: %d bytes", len(extents))
 	}
 	n := binary.LittleEndian.Uint32(extents)
+	if n == 0 {
+		return pathID{}, errors.New("volume reports no disk extents, so its free space cannot be checked")
+	}
 	if uint64(len(extents)) < diskExtentsHeader+uint64(n)*diskExtentSize {
 		return pathID{}, fmt.Errorf("volume disk extents: %d bytes for %d extents", len(extents), n)
 	}

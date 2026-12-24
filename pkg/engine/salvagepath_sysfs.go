@@ -69,6 +69,10 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 		id.pool = "ZFS pool " + pool
 		return id, nil
 	case "btrfs":
+		// ponytail: a btrfs filesystem is named by the member device its
+		// mount names, so two subvolumes of a multi-device filesystem mounted
+		// through different members read as two filesystems. Name it by its
+		// UUID under /sys/fs/btrfs once a node salvages onto one.
 		id.pool = "btrfs filesystem " + m.source
 	}
 	name, err := blockDevice(root, m)
@@ -88,8 +92,9 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 
 // mountOf returns the mount p lies in: of the mounts whose point is a prefix
 // of p, the longest whose device is devMajMin, which skips a mount a later
-// one at a parent hides; failing that (a btrfs subvolume's device is not its
-// mount's), the longest; the later line where two share a point.
+// one at a parent hides; failing that, the longest if it is btrfs, whose
+// subvolume's device is not its mount's; the later line where two share a
+// point. Any other mount not on devMajMin is not p's, so none is returned.
 //
 // ponytail: a btrfs path under a hidden mount is matched by prefix alone.
 // Walk the parent IDs, as the journal's own platform check does, if one is
@@ -130,7 +135,7 @@ func mountOf(table, p, devMajMin string) (mount, error) {
 	switch {
 	case onDev.point != "":
 		return onDev, nil
-	case best.point != "":
+	case best.fsType == "btrfs":
 		return best, nil
 	}
 	return mount{}, fmt.Errorf("mountinfo: no mount holds %s", p)

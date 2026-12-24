@@ -72,7 +72,11 @@ func TestCheckSalvagePathUnset(t *testing.T) {
 // source or the block devices can refuse it.
 func TestLinuxPathID(t *testing.T) {
 	root := os.DirFS(filepath.Join("testdata", "salvagepath", "host"))
-	journals := map[string]string{"/var/journal": "8:1", "/srv/lv/salvage": "253:6", "/srv/md/journal": "259:1"}
+	// A btrfs subvolume's device is anonymous, none of its mount's.
+	journals := map[string]string{
+		"/var/journal": "8:1", "/srv/btrfs/journal": "0:44", "/srv/zfs/journal/j": "0:50", "/srv/thin/journal": "253:3",
+		"/srv/lv/journal": "253:5", "/srv/lv/salvage": "253:6", "/srv/md/journal": "259:1",
+	}
 	for _, tc := range []struct {
 		name, salvage, majMin, journal, want string
 	}{
@@ -87,10 +91,10 @@ func TestLinuxPathID(t *testing.T) {
 		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "shares block device sde1 with"},
 		{name: "a loop device's partition", salvage: "/srv/looppart", majMin: "259:0", journal: "/var/journal", want: "block device loop0p1 is no disk"},
 		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 is no disk"},
+		{name: "a device no mount line names", salvage: "/srv/thin/salvage", majMin: "253:9", journal: "/var/journal", want: "no mount holds /srv/thin/salvage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The salvage path's device is 1 and each journal's its own, and
-			// a journal not in the table matches its mount by prefix.
+			// The salvage path's device is 1 and each journal's its own.
 			id := func(p string) (pathID, error) {
 				if p == tc.salvage {
 					return linuxPathID(root, p, 1, tc.majMin)
@@ -231,6 +235,7 @@ func TestWindowsPathIDRefuses(t *testing.T) {
 		{name: "a Storage Spaces disk", ext: ext, desc: mustHex(t, descSpaces), want: "disk 0 is a Storage Spaces disk"},
 		{name: "a file-backed virtual disk", ext: ext, desc: mustHex(t, descFileBased), want: "disk 0 is a file-backed virtual disk"},
 		{name: "no header", ext: ext[:3], desc: desc, want: "volume disk extents: 3 bytes"},
+		{name: "no disk extents", ext: make([]byte, diskExtentsHeader), desc: desc, want: "volume reports no disk extents"},
 		{name: "a disk that does not answer", ext: ext, desc: nil, want: "disk 0: no answer"},
 		{name: "an extent cut short", ext: ext[:len(ext)-1], desc: desc, want: "for 1 extents"},
 		{name: "a descriptor without its bus type", ext: ext, desc: desc[:30], want: "storage device descriptor: 30 bytes"},

@@ -311,7 +311,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   link, or any lookup error but a name not yet made, whose nearest existing ancestor is checked
   instead. `ponytail:` markers record the rest: the check is not yet shared with
   `backups.spill_path` and `events.path`; a macOS disk image reads as its own disk; a btrfs path
-  under a hidden mount is matched by prefix; the check takes no context, so a hung network
+  under a hidden mount is matched by prefix, and a multi-device btrfs filesystem is named by the
+  member its mount names; the check takes no context, so a hung network
   mount holds `Start`; and a disk name (an iSCSI LUN, an NVMe-oF namespace, a virtual machine's
   disk) is taken as its own disk, and a ZFS pool compared by name alone, though either may be thin
   on space a journal shares. A `salvage.path` holding a `..` element is refused, so a link
