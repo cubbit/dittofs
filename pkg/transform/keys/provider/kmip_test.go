@@ -383,6 +383,9 @@ func TestKeyServiceErrorMapping(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
+	// Opened before closedEndpoint frees its port, which this listener could
+	// otherwise be given: the refused dial would then hang.
+	silent := silentEndpoint(t)
 
 	for _, tc := range []struct {
 		name     string
@@ -394,7 +397,7 @@ func TestKeyServiceErrorMapping(t *testing.T) {
 		// and the timeout is an hour, so only the cancelled context ends the
 		// calls: a custody that ignored it would hang the test, a bounded
 		// wait being the assertion here.
-		{"a cancelled context", cancelled, silentEndpoint(t)},
+		{"a cancelled context", cancelled, silent},
 	} {
 		cfg := kmipConfig(t, tc.endpoint)
 		cfg.Timeout = time.Hour
