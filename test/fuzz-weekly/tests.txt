@@ -35,5 +35,6 @@ internal/adapter/nfs/ops/nlm/FuzzCodec owner=rif
 internal/adapter/nfs/ops/nsm/FuzzCodec owner=rif
 internal/adapter/nfs/ops/cb/FuzzCodec owner=rif
 internal/adapter/smb/wire/FuzzCodec owner=llucian-iws
+internal/adapter/translate/FuzzDescriptor owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
 # until its known divergence is fixed; then it joins here.

@@ -235,7 +235,7 @@ suites:
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.
@@ -302,8 +302,9 @@ suites:
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
   # ref, fuzz two minutes each: each reads a few fixed-width fields, and fuzz-weekly gives them
-  # their hour. That brings the cell to about 102 of the 115 minutes.
-  # ponytail: about two five-minute targets more fill the test limit, and past it the cell
+  # their hour. That brings the cell to about 102 of the 115 minutes, and the security
+  # descriptor's five to about 107.
+  # ponytail: about one five-minute target more fills the test limit, and past it the cell
   # outlasts journal-soak. Split it then into options, one cell per owner, rather than cut each
   # target's time again.
   fuzz:
@@ -346,6 +347,8 @@ suites:
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/nfs/ops/nsm/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/nfs/ops/cb/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/smb/wire/
+      # The security descriptor both ways: decode, encode and decode again to the same value.
+      - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 115m, cell: 120m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own

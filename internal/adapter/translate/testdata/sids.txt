@@ -1,0 +1,27 @@
+# SIDs and their bytes (MS-DTYP 2.4.2.2), which both codecs of this repository, translate's
+# and pkg/auth/sid's, are tested against, so neither drifts from the other: translate may not
+# import that package. A line is a SID's string and its bytes in hex.
+#
+# Laid out by hand from MS-DTYP 2.4.2.2.
+# the null SID, MS-DTYP 2.4.2.4
+S-1-0-0 010100000000000000000000
+# EVERYONE, MS-DTYP 2.4.2.4
+S-1-1-0 010100000000000100000000
+# CREATOR_OWNER, MS-DTYP 2.4.2.4
+S-1-3-0 010100000000000300000000
+# BUILTIN_ADMINISTRATORS, MS-DTYP 2.4.2.4
+S-1-5-32-544 01020000000000052000000020020000
+# root, as Samba spells a UID with no account
+S-1-22-1-0 01020000000000160100000000000000
+#
+# Captured from Samba.
+# the owner in samba-sd-querysecurity-reply.hex, from frame 34 of test/pcap-corpus/smb/sd/reference.pcap
+S-1-5-21-2162306365-4241046161-22344159-1105 0105000000000005150000003d2de280913ac9fcdff1540151040000
+#
+# Laid out by hand from MS-DTYP 2.4.2.2, at the layout's limits.
+# no sub-authority
+S-1-5 0100000000000005
+# an authority whose six bytes all differ
+S-1-1108152157446-1 010101020304050601000000
+# the most sub-authorities, each the largest
+S-1-5-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295-4294967295 010f000000000005ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
