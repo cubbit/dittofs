@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
 	"github.com/cubbit/dittofs/internal/adapter/nfs"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -178,6 +179,89 @@ func TestWriteTimesTheProbeUnderTheLoad(t *testing.T) {
 	}
 	if res.Calls <= o.depth {
 		t.Errorf("load calls = %d, want more than its depth of %d: the load's window is not refilled", res.Calls, o.depth)
+	}
+}
+
+// writeLog dials connections that note the WRITEs sent on them.
+type writeLog struct {
+	mu    sync.Mutex
+	conns []*loggedWrites
+}
+
+func (l *writeLog) dial(ctx context.Context, addr netip.AddrPort) (*nfsclient.Client, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", addr.String())
+	if err != nil {
+		return nil, err
+	}
+	c := &loggedWrites{Conn: conn}
+	l.mu.Lock()
+	l.conns = append(l.conns, c)
+	l.mu.Unlock()
+	return nfsclient.Over(c), nil
+}
+
+// loggedWrites notes the file handle and the offset of each WRITE sent on it.
+type loggedWrites struct {
+	net.Conn
+	files   []string
+	offsets []uint64
+}
+
+func (c *loggedWrites) Write(b []byte) (int, error) {
+	if len(b) > recordMark {
+		if call, err := wire.ParseCall(b[recordMark:]); err == nil && call.Program() == progNFS && call.Procedure() == procWrite {
+			args := nfswire.NewReader(call.Args())
+			fh, err := args.Opaque()
+			if err != nil {
+				return 0, err
+			}
+			off, err := args.Uint64()
+			if err != nil {
+				return 0, err
+			}
+			c.files, c.offsets = append(c.files, string(fh)), append(c.offsets, off)
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+// The load's and the probe's writes step through the span in order or, with
+// random, do not, each a whole 4 KiB block inside it either way; and the
+// random ones go to files the run in order did not write.
+func TestWritesGoInOrderOrAtRandomOffsets(t *testing.T) {
+	addr := serve(t)
+	files := map[string]bool{}
+	for _, random := range []bool{false, true} {
+		o := optionsFor(addr, "write", 1, 4)
+		o.random = random
+		var l writeLog
+		o.dial = l.dial
+		runOK(t, o)
+		wrote := 0
+		for _, c := range l.conns {
+			if len(c.offsets) == 0 {
+				continue
+			}
+			wrote++
+			inOrder := true
+			for i, off := range c.offsets {
+				if off%writeSize != 0 || off >= writeSpan {
+					t.Fatalf("random %v: a WRITE at %d, want a %d-byte block below %d", random, off, writeSize, writeSpan)
+				}
+				inOrder = inOrder && off == uint64(i)*writeSize%writeSpan
+				files[c.files[i]] = true
+			}
+			if inOrder == random {
+				t.Errorf("random %v: %d WRITEs in order is %v", random, len(c.offsets), inOrder)
+			}
+		}
+		if wrote != 2 {
+			t.Errorf("random %v: %d connections sent WRITEs, want the load's and the probe's", random, wrote)
+		}
+	}
+	if len(files) != 4 {
+		t.Errorf("the two runs wrote %d files, want a load's and a probe's each", len(files))
 	}
 }
 

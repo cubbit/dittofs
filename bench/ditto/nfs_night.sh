@@ -8,7 +8,8 @@
 #               flight on each connection, on one connection and on NODE_CONNS: the scripted
 #               client, since a kernel mount's attribute cache answers most small calls itself
 #   latency     nfsops's 4 KiB WRITE probe, its 99th percentile, while a second connection keeps
-#               DEPTH writes in flight
+#               DEPTH writes in flight, and how many of those a second are answered: both writing
+#               in order over a file each, then again at random offsets
 #   throughput  fio, 1 MiB sequential read and write, direct, 4 threads, on an NFSv3 and an
 #               NFSv4.1 mount, each with nconnect 1 and 4, one mount at a time, since the client
 #               shares one set of connections among a server's mounts
@@ -166,9 +167,12 @@ smallops() {
 }
 
 latency() {
+    local failed=0
     server "$1"
     mkdir -p "$RES/latency"
-    nfsops -op write >"$RES/latency/write-p99.json"
+    nfsops -op write >"$RES/latency/write-p99.json" || failed=1
+    nfsops -op write -random >"$RES/latency/write-random-p99.json" || failed=1
+    return "$failed"
 }
 
 # throughput: each mount's reads and writes, time based, over 4 files laid out on the first, so

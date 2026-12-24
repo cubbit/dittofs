@@ -34,6 +34,8 @@ The behaviours this file pins, none of them starting a server or needing root:
 - A night missing any one of the small operations', throughput, latency or untar points
   on both targets, its steps all ok, leaves that point's area incomplete and the night
   without its figure, rather than scored on fewer points.
+- The load beside nfs_night.sh's write probe has its writes a second scored as a point of
+  their own: halved on DittoFS, that point alone drops to half.
 - Every step nfs_night.sh records against a target is one score.py maps to areas, so
   a step renamed in the script is never scored as nothing.
 - bigwrite, through the real function with stub servers, fio and df: every point starts
@@ -537,11 +539,13 @@ class CompetitorComparisons(unittest.TestCase):
             shutil.rmtree(work)
 
 
+# Each area's step and its points that have a result of their own; the latency step's writes a
+# second come from the same results as its 99th percentiles.
 NFS_NIGHT_POINTS = {
     "small operations": ("smallops", ["getattr-conn", "getattr-node", "lookup-conn", "lookup-node"]),
     "throughput": ("throughput", [f"v{v}-{rw}-n{n}" for v in ("3", "41") for rw in ("read", "write")
                                   for n in (1, 4)]),
-    "latency under load": ("latency", ["write-p99"]),
+    "latency under load": ("latency", ["write-p99", "write-random-p99"]),
     "untar": ("untar", ["untar-wall"]),
 }
 
@@ -565,8 +569,9 @@ def write_nfs_night(work, date, slower=1.0, drop=None):
         b = os.path.join(night, "r1", t)
         docs = {f"smallops/{n}": {"op": n.split("-")[0], "conns": 1, "depth": 32, "calls": round(400000 / k),
                                   "seconds": 20.0} for n in NFS_NIGHT_POINTS["small operations"][1]}
-        docs["latency/write-p99"] = {"op": "write", "conns": 1, "depth": 32, "calls": 90000, "seconds": 20.0,
-                                     "probes": 4000, "p99_ms": 1.5 * k}
+        docs.update({f"latency/{n}": {"op": "write", "conns": 1, "depth": 32, "calls": round(90000 / k),
+                                      "seconds": 20.0, "probes": 4000, "p99_ms": 1.5 * k}
+                     for n in NFS_NIGHT_POINTS["latency under load"][1]})
         docs.update({f"throughput/{n}": fio(round(900 * 2**20 / k)) for n in NFS_NIGHT_POINTS["throughput"][1]})
         for rel, doc in docs.items():
             if rel.split("/")[1] == drop:
@@ -593,7 +598,7 @@ class NFSNight(unittest.TestCase):
             fig = extra["figures"]["nfs-night"]
             self.assertAlmostEqual(fig["score"], 1.0)
             self.assertEqual(sorted(fig["areas"]), sorted(["small operations", "throughput", "latency under load", "untar"]))
-            self.assertEqual(len(fig["points"]), 14)
+            self.assertEqual(len(fig["points"]), 17)
             self.assertIsNone(extra["score"], "a night of one comparison has no aggregate")
             self.assertEqual((extra["off"], extra["failures"], extra["flags"]), ([], [], []))
             self.assertTrue(out.startswith("DittoFS at 100% of knfsd over NFS end to end"), out)
@@ -601,12 +606,37 @@ class NFSNight(unittest.TestCase):
             out, extra = score(write_nfs_night(work, "2026-11-12", slower=1.5))
             self.assertAlmostEqual(extra["figures"]["nfs-night"]["score"], 1 / 1.5, places=4)
             for entity in ["nfs-night:score", "nfs-night:small operations", "nfs-night:throughput",
-                           "nfs-night:latency under load", "nfs-night:untar", "nfs-night:write-p99"]:
+                           "nfs-night:latency under load", "nfs-night:untar", "nfs-night:write-p99",
+                           "nfs-night:write-rate", "nfs-night:write-random-p99", "nfs-night:write-random-rate"]:
                 self.assertIn(entity, extra["flags"])
             self.assertIn("Below their 7-day median: ", out)
             self.assertEqual(extra["failures"], [], "a flag fails nothing")
         finally:
             shutil.rmtree(work)
+
+    def test_the_rate_of_the_load_beside_the_write_probe_is_a_point_of_its_own(self):
+        """The load's writes a second are scored apart from the probe's p99, higher is better: a
+        load answered half as often shows, whatever the p99 did."""
+        for run, point in [("write-p99", "write-rate"), ("write-random-p99", "write-random-rate")]:
+            with self.subTest(point=point):
+                work = tempfile.mkdtemp()
+                try:
+                    night = write_nfs_night(work, "2026-11-11")
+                    path = os.path.join(night, "r1", "dittofs-nfs", "latency", f"{run}.json")
+                    with open(path) as f:
+                        doc = json.load(f)
+                    with open(path, "w") as f:
+                        json.dump({**doc, "calls": doc["calls"] // 2}, f)
+                    out, extra = score(night)
+                    ratios = {n: p["ratio"] for n, p in extra["figures"]["nfs-night"]["points"].items()}
+                    self.assertIn(point, ratios)
+                    self.assertAlmostEqual(ratios[point], 0.5)
+                    self.assertEqual([n for n, r in ratios.items() if r != 1.0], [point])
+                    self.assertIn("2250 vs 4500 a second", out)
+                    with open(os.path.join(night, "points.csv")) as f:
+                        self.assertIn(f"dittofs-nfs,{point},latency under load,2250,ops/s,higher", f.read())
+                finally:
+                    shutil.rmtree(work)
 
     def test_a_night_missing_a_point_leaves_its_area_incomplete(self):
         for area, (step, points) in NFS_NIGHT_POINTS.items():

@@ -6,15 +6,17 @@
 //	getattr  GETATTR of the export's root
 //	lookup   LOOKUP of one file in the root, which it creates first
 //	write    a 4 KiB WRITE probe, one at a time on a connection of its own,
-//	         while a second connection keeps -depth 4 KiB WRITEs in flight
+//	         while a second connection keeps -depth 4 KiB WRITEs in flight,
+//	         both in order over their files or, with -random, at random
+//	         offsets
 //
 // getattr and lookup keep -depth calls in flight on each of -conns
 // connections for -for; write runs for -for too. It prints one JSON object:
-// the calls answered and the seconds they took, and for write the probes'
-// count and their 99th percentile latency. Every call goes out as AUTH_SYS
-// root from a reserved port, which a server exporting with secure requires.
-// A reply other than NFS3_OK fails the run, as does a WRITE the server took
-// less of than it was sent.
+// the calls answered and the seconds they took, for write the load's, and for
+// write the probes' count and their 99th percentile latency. Every call goes
+// out as AUTH_SYS root from a reserved port, which a server exporting with
+// secure requires. A reply other than NFS3_OK fails the run, as does a WRITE
+// the server took less of than it was sent.
 //
 //	nfsops -nfs 127.0.0.1:2049 -mount 127.0.0.1:20048 -export /srv/data -op getattr -conns 8 -depth 32 -for 20s
 package main
@@ -27,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -71,16 +74,18 @@ const (
 )
 
 // The files nfsops makes in the export's root: the one lookup reads, and the
-// ones write's load and probe write.
+// ones write's load and probe write, other ones at random offsets.
 const (
-	lookupName = "nfsops-lookup"
-	loadName   = "nfsops-load"
-	probeName  = "nfsops-probe"
-	fileMode   = 0o644
+	lookupName   = "nfsops-lookup"
+	loadName     = "nfsops-load"
+	probeName    = "nfsops-probe"
+	randomSuffix = "-random"
+	fileMode     = 0o644
 )
 
 // A write is 4 KiB at the next 4 KiB of a 64 MiB span of its file, wrapping,
-// so the load rewrites a bounded file rather than growing one.
+// or at a random one, so the load rewrites a bounded file rather than growing
+// one.
 const (
 	writeSize = 4 << 10
 	writeSpan = 64 << 20
@@ -115,13 +120,15 @@ const (
 var asRoot = nfsclient.AuthSys(0, 0)
 
 // options is one run: the servers, the export, the operation, its
-// connections, depth and length, and how a connection is made.
+// connections, depth and length, whether write's offsets are random, and how a
+// connection is made.
 type options struct {
 	nfs, mount netip.AddrPort
 	export     string
 	op         string
 	conns      int
 	depth      int
+	random     bool
 	length     time.Duration
 	dial       func(context.Context, netip.AddrPort) (*nfsclient.Client, error)
 }
@@ -147,6 +154,7 @@ func main() {
 	flag.StringVar(&o.op, "op", "", "getattr, lookup or write")
 	flag.IntVar(&o.conns, "conns", 1, "connections, for getattr and lookup")
 	flag.IntVar(&o.depth, "depth", 1, "calls in flight on each connection; for write, on the load's")
+	flag.BoolVar(&o.random, "random", false, "for write, random offsets instead of in order")
 	flag.DurationVar(&o.length, "for", 20*time.Second, "how long the calls go on")
 	flag.Parse()
 	if mountAt == "" {
@@ -412,12 +420,21 @@ func keep(ctx context.Context, c *nfsclient.Client, depth int, until time.Time, 
 // decision: both write UNSTABLE, as a client's buffered writes go out, so the
 // probe times the request path under load and not the device's flush, which
 // a COMMIT pays and the throughput points measure.
+//
+// decision: random offsets go to files of their own, empty at first, not to
+// the ones a run in order filled: writes at random leave holes among the
+// data until the span is full, and a server that looks for them on each write
+// pays for it there alone.
 func writeUnderLoad(ctx context.Context, o options, root []byte) (result, error) {
-	loadFH, err := file(ctx, o, root, loadName)
+	suffix := ""
+	if o.random {
+		suffix = randomSuffix
+	}
+	loadFH, err := file(ctx, o, root, loadName+suffix)
 	if err != nil {
 		return result{}, err
 	}
-	probeFH, err := file(ctx, o, root, probeName)
+	probeFH, err := file(ctx, o, root, probeName+suffix)
 	if err != nil {
 		return result{}, err
 	}
@@ -437,10 +454,10 @@ func writeUnderLoad(ctx context.Context, o options, root []byte) (result, error)
 	var calls int
 	var loadErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { calls, loadErr = keep(ctx, load, o.depth, until, writes(loadFH), wrote) })
+	wg.Go(func() { calls, loadErr = keep(ctx, load, o.depth, until, writes(loadFH, o.random), wrote) })
 	var took []time.Duration
 	var probeErr error
-	next := writes(probeFH)
+	next := writes(probeFH, o.random)
 	for probeErr == nil && time.Now().Before(until) {
 		t0 := time.Now()
 		var rep nfsclient.Reply
@@ -464,21 +481,27 @@ func writeUnderLoad(ctx context.Context, o options, root []byte) (result, error)
 }
 
 // writes is the UNSTABLE WRITEs of fh, 4 KiB of a fixed pattern each, at
-// offsets that step through the span and wrap.
-func writes(fh []byte) func() nfsclient.Call {
+// offsets that step through the span and wrap or, for random, at ones drawn
+// over it, the same ones on every run so two servers answer the same writes.
+func writes(fh []byte, random bool) func() nfsclient.Call {
 	data := make([]byte, writeSize)
 	for i := range data {
 		data[i] = byte(i) // not zeros, which a server may store as a hole
 	}
-	var off uint64
+	draw := rand.New(rand.NewPCG(1, 1))
+	var next uint64
 	return func() nfsclient.Call {
+		off := next
+		if random {
+			off = writeSize * draw.Uint64N(writeSpan/writeSize)
+		}
+		next = (next + writeSize) % writeSpan
 		var a nfswire.Writer
 		a.Opaque(fh)
 		a.Uint64(off)
 		a.Uint32(writeSize)
 		a.Uint32(stableUnstable)
 		a.Opaque(data)
-		off = (off + writeSize) % writeSpan
 		return nfsclient.Call{Prog: progNFS, Vers: vers3, Proc: procWrite, Cred: asRoot, Args: a.Bytes()}
 	}
 }
