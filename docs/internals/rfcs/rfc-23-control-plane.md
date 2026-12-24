@@ -1052,6 +1052,70 @@ another unread range — and never blocks one. A range that
 reads again before the operation reaches it is dropped from the operation
 with nothing of it dropped, and the result says so.
 
+The CLI's `node acknowledge-unreadable` **previews before it drops**: it
+first calls the route with `check=true` and prints what will lose data —
+each file and its held extents, the files made unread, and each part nothing
+names with its segment and range — then asks the operator to type a
+confirmation before it sends the request that drops. `--yes` skips the
+prompt, for scripts. Without `--yes` and with no terminal on its input it
+refuses, prints why, and sends nothing that drops, so a script never drops on
+an answer nobody gave.
+
+> decision: the preview and the confirmation guard only the CLI. The
+> route's request is the same with or without them, and a direct caller of
+> the API is not guarded: it runs `check=true` itself or drops unseen, as
+> an `admin` may. Overturned when a second client of the route is built,
+> a UI or an automation: it previews too, or the route takes the
+> confirmation itself.
+
+The preview is a forecast, not the drop. For a part nothing names it can name
+the segment and range but not every file step 2 of RFC 28 §3.3 drops there:
+step 2 judges each held extent against metadata only when the drop runs. A
+range added to the running operation, or a write between the two calls, also
+changes what drops. So the drop can take more than the preview showed, and
+the operation's result, not the preview, is the record.
+
+**The operation's result and its audit record list every file that lost
+data**: each file the acknowledgement dropped an extent of, by either step of
+RFC 28 §3.3, with its extents, and each part nothing names with its segment
+and range. The journal answers only that a part was unnamed; the engine
+supplies its segment and range, from the ranges it acknowledged. The engine
+builds the list: it persists each answer of the journal before it retries,
+one returned with an error included, for the losses it lists stay; it merges
+the answers by file, joining touching and overlapping ranges, step 2's drops included,
+so bytes two answers list count once, as lost where one answer lists them
+lost and the other repairable; and it records the list with
+each range's done mark (RFC 28 §3.3), exact totals and the files with their
+extents up to §6's 64 KiB cut, below the smallest metadata backend's value
+limit ([RFC 16 §5](rfc-16-metadata-store.md#5.%20Decisions%20and%20evidence)), marking itself
+cut when it stops short. The list it builds in memory is bounded at 10,000
+files, each with at most 64 extents; past either bound a file keeps its count
+of extents in place of them. Each file's extents come in two lists with
+their own totals: lost, which no remote store holds, and repairable, which
+were offloaded and the next read fetches again. An extent covers the dropped
+content's bytes: a write over part of it after the drop is no loss and still
+serves. The totals are exact over what the journal listed while each file
+stays within 64 extents: past that bound a file keeps only its count, which a
+later answer cannot merge by range, so bytes two answers list may count twice
+there. An extent whose
+loss record placed but answered an error is listed by no answer, so it is
+missing from them, and its loss record names it. The operation's `Result`
+(§4.6), kept in the operation record for the operation's 7 days, holds the
+exact totals, files and extents, and lists the files with their extents only
+up to §6's 64 KiB cut, marking itself cut when it stops short. The audit
+record of the operation's ended transition (§6) carries the totals and the
+list in two fields of its `change`, the list cut by §6's per-field
+convention, so the totals outlive the operation record. The node log records
+every file at Info as each answer of the journal arrives, one line per
+file naming its file ID and at most 64 of its extents, then its count past
+them, never a path: beside the loss records on disk, it is the only list of
+every file. A crash between
+a drop and the persist of its answer
+loses those files from the list: the result then marks it incomplete for
+each range not done when the run stopped, and the loss records of reason
+*acknowledged*, which the journal reports per file ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), are the
+trace while they stand, until repack drops them.
+
 ### 3.4 Adapters
 
 An adapter is configured by its own record, at installation scope per adapter
@@ -1677,7 +1741,7 @@ type Operation struct {
 	Started  time.Time  // store time
 	Updated  time.Time
 	Error    *Problem   // set when failed: the owner's error, as §4.7 carries it
-	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...
+	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...; for acknowledge-unreadable also when failed: the files it dropped (§3.3)
 }
 
 type Progress struct {

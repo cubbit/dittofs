@@ -380,15 +380,15 @@ func byRecord(placed []index.Placed) []recordPieces {
 	return groups
 }
 
-// coalesce sorts missing by offset and joins extents that touch, so a gap the
-// index never held and a neighbouring extent a dropped record held are
-// reported as one extent, as they would be had neither been held.
+// coalesce sorts missing by offset and joins extents that touch or overlap,
+// so a gap the index never held and a neighbouring extent a dropped record
+// held are reported as one extent, as they would be had neither been held.
 func coalesce(missing []core.Extent) []core.Extent {
 	slices.SortFunc(missing, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
 	out := missing[:0]
 	for _, m := range missing {
-		if k := len(out) - 1; k >= 0 && out[k].Off+out[k].Len == m.Off {
-			out[k].Len += m.Len
+		if k := len(out) - 1; k >= 0 && m.Off <= out[k].Off+out[k].Len {
+			out[k].Len = max(out[k].Off+out[k].Len, m.Off+m.Len) - out[k].Off
 			continue
 		}
 		out = append(out, m)

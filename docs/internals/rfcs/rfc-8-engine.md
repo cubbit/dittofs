@@ -697,7 +697,9 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
 > across its cut's completion; the snapshot-store call the engine uses to mark
 > a snapshot `failed`, which [§2.1](#2.1%20Content%20composition) does not declare; and keeping the
 > `AckResult` across a crash, for which a resume that finds a range not yet marked done fails
-> every snapshot with a live hold on the journal instead. The ceiling: a
+> every snapshot with a live hold on the journal instead. Only `AckResult.Dropped`
+> is persisted, with each range's done mark, and only for the operation's report
+> ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)); no snapshot is judged from it. The ceiling: a
 > snapshot can reach `complete` with a file read at a version the
 > acknowledgement dropped from under it, where none of the three paths names
 > that file. Overturned by RFC 12's retention and completion being specified
@@ -4250,8 +4252,8 @@ type Overlay struct {
 }
 
 // FileID, ShareID, ShardID, NamespaceID, OpenID, Version, Verifier, TimeMask,
-// Span: aliases of the metadata types. ShareTag, SegmentRange, AckResult:
-// RFC 1's; JournalID, InstallationID: the identifiers RFC 1's calls take.
+// Span: aliases of the metadata types. ShareTag, SegmentRange, AckResult,
+// AckDrop: RFC 1's; JournalID, InstallationID: the identifiers RFC 1's calls take.
 // StoreID: RFC 3's. Each alias is an import of its owner's contract, which
 // RFC 0 §1.2 allows, never of its implementation. Errors: the engine declares
 // none (below).

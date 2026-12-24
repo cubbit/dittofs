@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -478,22 +479,54 @@ func TestAcknowledgeNamesAWaitingSourceBeforeItsWaitIsCancelled(t *testing.T) {
 }
 
 // An acknowledgement whose cut waits out a repack unit over the dropped
-// piece's segment counts the piece once, whether the unit repoints its copy
-// or abandons it: the cut names the source before it waits, and an abandoned
-// unit leaves the piece there for the cut's own drop.
+// piece's segment counts and lists the piece once, whether the unit repoints
+// its copy or abandons it: the cut names the source before it waits, and an
+// abandoned unit leaves the piece there for the cut's own drop. An offloaded
+// bit that changes while the cut waits — an Unmark of a piece offloaded
+// before, or a MarkOffloaded of a dirty one — is read once, by the cut: the
+// piece is listed in the one list its counter names, never in both.
 func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
-	for _, abandon := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unit repoints", true: "unit abandons"}[abandon], func(t *testing.T) {
+	const (
+		none = iota
+		unmark
+		markOffloaded
+	)
+	w0Extent := []Extent{{Off: 0, Len: 16}}
+	for _, tc := range []struct {
+		name       string
+		during     int // what runs on W0's [0,16) while the cut waits
+		abandon    bool
+		repairable bool // the piece is listed and counted as repairable, not lost
+	}{
+		{"unit repoints", none, false, false},
+		{"unit abandons", none, true, false},
+		{"unmarked during the wait, unit abandons", unmark, true, false},
+		{"unmarked during the wait, unit repoints", unmark, false, false},
+		{"offloaded during the wait, unit repoints", markOffloaded, false, true},
+		{"offloaded during the wait, unit abandons", markOffloaded, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			w0 := rawRecordWrite(200, 3, 16, 0x11)
 			d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
 			p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
 				[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
 			j, h := p.open(t)
+			w0Version := Version{Counter: 3}
 
 			held := make(chan struct{})   // the repack holds its copies, nothing carried yet
 			resume := make(chan struct{}) // the repack may go on
 			waiting := make(chan struct{}, 1)
+			var duringErr error
+			var duringOnce sync.Once
 			j.core.SetCutHooks(func() {
+				duringOnce.Do(func() {
+					switch tc.during {
+					case unmark:
+						duringErr = h.Unmark(t.Context(), fileOf(1), w0Extent)
+					case markOffloaded:
+						duringErr = h.MarkOffloaded(t.Context(), fileOf(1), w0Extent, w0Version, w0Version)
+					}
+				})
 				select {
 				case waiting <- struct{}{}:
 				default:
@@ -507,6 +540,11 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			})
 			if err := j.core.WaitSpares(t.Context()); err != nil {
 				t.Fatalf("WaitSpares: %v", err)
+			}
+			if tc.during == unmark {
+				if err := h.MarkOffloaded(t.Context(), fileOf(1), w0Extent, w0Version, w0Version); err != nil {
+					t.Fatalf("MarkOffloaded W0's [0,16) before the acknowledgement: %v", err)
+				}
 			}
 			rctx, rcancel := context.WithCancel(t.Context())
 			defer rcancel()
@@ -524,8 +562,10 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			}
 			before := j.Stats().Counters
 			acked := make(chan error, 1)
+			var ackRes AckResult
 			go func() {
-				_, err := j.Acknowledge(t.Context(), segmentTwo)
+				var err error
+				ackRes, err = j.Acknowledge(t.Context(), segmentTwo)
 				acked <- err
 			}()
 			select {
@@ -535,23 +575,92 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			case <-time.After(time.Minute): // backstop only
 				t.Fatal("the acknowledgement never waited on the repack's copy")
 			}
-			if abandon {
+			if tc.abandon {
 				rcancel() // the unit's carry meets the cancelled context and abandons
 			}
 			close(resume)
-			if err := <-repacked; (err != nil) != abandon || (abandon && !errors.Is(err, context.Canceled)) {
+			if err := <-repacked; (err != nil) != tc.abandon || (tc.abandon && !errors.Is(err, context.Canceled)) {
 				t.Fatalf("Repack = %v, want nil when the unit repoints and the cancelled context when it abandons", err)
 			}
 			if err := <-acked; err != nil {
 				t.Fatalf("Acknowledge: %v", err)
 			}
+			if duringErr != nil {
+				t.Fatalf("the offloaded bit's change during the cut's wait: %v", duringErr)
+			}
 			if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
 				t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,16) dropped", got, missing)
 			}
 			after := j.Stats().Counters
-			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
-				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, want)
+			wantLoss, wantRepairable := before.AcknowledgedExtentsDataLoss+1, before.AcknowledgedExtentsRepairable
+			want := AckDrop{File: fileOf(1), Extents: w0Extent}
+			if tc.repairable {
+				wantLoss, wantRepairable = before.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsRepairable+1
+				want = AckDrop{File: fileOf(1), Repairable: w0Extent}
 			}
+			if got := after.AcknowledgedExtentsDataLoss; got != wantLoss {
+				t.Errorf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, wantLoss)
+			}
+			if got := after.AcknowledgedExtentsRepairable; got != wantRepairable {
+				t.Errorf("Counters.AcknowledgedExtentsRepairable = %d after the acknowledgement dropped W0's [0,16), want %d", got, wantRepairable)
+			}
+			wantAckDropped(t, ackRes, want)
 		})
 	}
+}
+
+// An acknowledgement whose loss record naming a repack unit's source is
+// refused before the cut waits answers the refusal and lists nothing: Lose
+// handed the piece back, so nothing dropped. The retry, once the device
+// writes again, drops the piece and lists it.
+func TestAcknowledgeRefusedPlacementRecordListsNothing(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, _ := p.open(t)
+
+	held := make(chan struct{})   // the repack holds its copies, nothing carried yet
+	resume := make(chan struct{}) // the repack may go on
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release) // a failed assertion still frees the repack before the journal closes
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+
+	p.writes.Store(true) // the placement's loss record is refused
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	p.writes.Store(false)
+	if err == nil {
+		t.Fatal("Acknowledge whose placement loss record the device refused answered nil, want the refusal")
+	}
+	wantAckDropped(t, res)
+
+	release()
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of segment 1: %v", err)
+	}
+	res, err = j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("the acknowledgement's retry: %v", err)
+	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 }

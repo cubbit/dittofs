@@ -882,6 +882,28 @@ func TestAcknowledgeUnreadableOpensPastANarrowRange(t *testing.T) {
 	wantReadsBack(t, p)
 }
 
+// An acknowledgement over an unnamed part that answers an error still sets
+// Unnamed, even when it refuses before dropping anything: the caller then
+// judges every held extent whatever the error, the safe side.
+func TestAcknowledgeOverAnUnnamedPartSetsUnnamedOnAnError(t *testing.T) {
+	p := plantNarrowUnnamed(t)
+	name, off, _ := p.fs.r.get()
+	w2 := format.RecordSize(format.KindWrite, 16)
+	p.fs.r.set(name, off, off+w2)
+	ack := []SegmentRange{{Segment: 2, Off: off, Len: w2}}
+	j, err := Open(t.Context(), p.fixture.dir, Version{}, p.fixture.id, nil, append(p.opts(nil), withAcknowledged(ack))...)
+	if err != nil {
+		t.Fatalf("the open passing over W2's bytes %+v: %v", ack, err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	res, err := j.Acknowledge(ctx, ack)
+	if !errors.Is(err, context.Canceled) || !res.Unnamed {
+		t.Fatalf("Acknowledge cancelled before it ran = %+v, %v, want Unnamed set with context.Canceled", res, err)
+	}
+}
+
 // A failing run that starts inside the acknowledged range and runs on past it
 // is not the acknowledgement's: the failing bytes cover W2 and the first 8
 // bytes of R, only W2's bytes are acknowledged, and the open refuses, naming
