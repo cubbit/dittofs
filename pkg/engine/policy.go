@@ -15,7 +15,7 @@ import (
 // the node hands it in.
 const defaultUploadWorkers = 128
 
-// journalStats is what offloadDue reads of one journal.
+// journalStats is what offloadDue and fill read of one journal.
 type journalStats struct {
 	// Workers is the pass bound in block targets: a pass offers at most
 	// Workers block targets of dirty bytes across its files.
@@ -23,6 +23,44 @@ type journalStats struct {
 	// Pressure is set while the journal is under capacity pressure, which
 	// makes every dirty file due.
 	Pressure bool
+	// Free is the journal's free capacity, the fraction of its maximum
+	// footprint neither used nor reserved; 1 for a journal with no maximum.
+	Free float64
+	// FillLowWater is the fill low-water mark, Settings.FillLowWater.
+	FillLowWater float64
+}
+
+// readInfo is what fill reads of one read.
+type readInfo struct {
+	// Scan is the bytes of the sequential scan the read continues, its own
+	// included; zero for a read that continues none.
+	Scan int64
+	// Window is the read-ahead window's cap in bytes, the most the window
+	// can be: readahead.max_blocks blocks or readahead.max_bytes, the smaller.
+	Window int64
+}
+
+// The reasons a fill is declined, as engine_fills_total's reason label names
+// them.
+const (
+	declinedLowWater = "low_water" // the journal's free capacity is below the low-water mark
+	declinedScan     = "scan"      // the read is part of a scan longer than the window's cap
+	declinedBound    = "bound"     // the share's fills in flight have no room for it
+)
+
+// fill decides whether a demanded extent's fetched bytes fill the journal:
+// they do unless the journal's free capacity is below the fill low-water
+// mark, or the read is part of a sequential scan longer than the read-ahead
+// window can be. A declined extent answers the reason. It does no I/O and
+// keeps no state.
+func fill(r readInfo, s journalStats) (fills bool, declined string) {
+	switch {
+	case s.Free < s.FillLowWater:
+		return false, declinedLowWater
+	case r.Scan > r.Window:
+		return false, declinedScan
+	}
+	return true, ""
 }
 
 // shareView is one share's dirty files as offloadDue reads them, with the

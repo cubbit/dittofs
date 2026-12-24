@@ -46,6 +46,8 @@ type binding struct {
 	// flow is the share's syncer flow, which carved reads fetch through; nil
 	// while offload opens none, and then a carved run reads unavailable.
 	flow syncer.Flow
+	// fillBound is the bytes of the share's demanded fills in flight.
+	fillBound fillBound
 }
 
 // holdsNoJournal reports whether b, which may be nil, is no share the engine

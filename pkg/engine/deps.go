@@ -108,6 +108,10 @@ type Handle interface {
 	offload.Offers
 	WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (journal.Version, error)
 	ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (n int, missing []journal.Extent, held []journal.Held, asOf journal.Version, err error)
+	// Fill places p, bytes fetched from the remote at content version v, in
+	// the parts of (off, len(p)) of id the journal does not hold, refused with
+	// journal.ErrStaleFill when the file changed after asOf, ReadAt's answer.
+	Fill(ctx context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error
 	// Sync returns, per append stream holding a named record outside a
 	// sealed segment, the mark covering the newest of them.
 	Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error)

@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -78,12 +79,21 @@ type remoteRig struct {
 	spans *spanSink
 	ns    entity.NamespaceID
 	nonce atomic.Uint64
+	// fillFaults is each handle the fake journal opened, in order, the
+	// rig's share's first, under a fault wrapper of its Fill.
+	fillFaults []*enginetest.FillFaults
 }
 
 // rigOpts is what a test asks of newRemote.
 type rigOpts struct {
 	encrypt bool                                // the chain encrypts under RFC 5's in-memory provider
 	content func(engine.Content) engine.Content // wraps the engine's content view
+	// fills lets fetched bytes fill the journal; without it every Fill is
+	// refused as stale, so a read of an extent fetched before fetches again.
+	fills bool
+	// maxChunk is the codec's largest chunk and the syncer's chunk Max, at
+	// least rigPoolMax; zero is rigMaxChunk and rigPoolMax.
+	maxChunk int
 }
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
@@ -96,7 +106,15 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 			d.Content = o.content(d.Content)
 		}
 	}}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
+	wrap := func(h engine.Handle) engine.Handle {
+		ff := enginetest.NewFillFaults(h)
+		if !o.fills {
+			ff.FailEvery(journal.ErrStaleFill)
+		}
+		r.fillFaults = append(r.fillFaults, ff)
+		return ff
+	}
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
 	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
 
@@ -117,8 +135,12 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	t.Cleanup(r.pin.Release)
 
 	r.w = memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
+	maxChunk, poolMax := rigMaxChunk, rigPoolMax
+	if o.maxChunk > 0 {
+		maxChunk, poolMax = o.maxChunk, max(o.maxChunk, rigPoolMax)
+	}
 	r.codec, err = codec.New(r.w, codec.Config{
-		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, MaxChunk: rigMaxChunk, Version: rigFormat,
+		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, MaxChunk: maxChunk, Version: rigFormat,
 	}, codec.Deps{Logger: discard, Recorder: noRecorder{}, CPU: freeCPU{}})
 	if err != nil {
 		t.Fatalf("codec.New: %v", err)
@@ -130,7 +152,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	r.clock = sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	r.sy, err = pool.New(pool.Config{
 		UploadWorkers: 1, FetchWorkers: rigFetchWorkers,
-		Max: rigPoolMax, MaxDecodeLen: int64(c.MaxDecodeLen(rigPoolMax)), HeaderCap: int64(hdr),
+		Max: int64(poolMax), MaxDecodeLen: int64(c.MaxDecodeLen(poolMax)), HeaderCap: int64(hdr),
 		BlockTarget: rigBlockTarget, MaxChunks: rigMaxChunks, Clock: r.clock, Logger: discard,
 	})
 	if err != nil {
@@ -221,10 +243,11 @@ func (r *remoteRig) existAt(t *testing.T, s entity.ShareID, f entity.FileID, off
 }
 
 // cref is a ref of a carved file: [off, off+n) of the file reads chunk c of
-// its block from skip bytes in.
+// its block from skip bytes in, written at v, zero for rigVersion.
 type cref struct {
 	off, n, skip int64
 	c            int
+	v            entity.JournalVersion
 }
 
 // carve stores chunks as one block and commits refs of file f of share s
@@ -255,7 +278,8 @@ func (r *remoteRig) commitBlock(t *testing.T, s entity.ShareID, f entity.FileID,
 	}
 	var crs []entity.ChunkRef
 	for _, c := range refs {
-		crs = append(crs, entity.ChunkRef{Offset: c.off, Length: c.n, Skip: c.skip, Chunk: at[c.c].Hash, Oldest: rigVersion, Newest: rigVersion})
+		v := cmp.Or(c.v, rigVersion)
+		crs = append(crs, entity.ChunkRef{Offset: c.off, Length: c.n, Skip: c.skip, Chunk: at[c.c].Hash, Oldest: v, Newest: v})
 	}
 	var uniq []metadata.ChunkAt
 	for _, a := range at {
@@ -646,7 +670,7 @@ func TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch(t *testing.T) {
 func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 	for _, pruned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chunk record pruned %v", pruned), func(t *testing.T) {
-			r := newRemote(t, rigOpts{})
+			r := newRemote(t, rigOpts{fills: true})
 			f := r.x.Create(t, "no-flow")
 			r.exist(t, r.share.ID, f, 4*kib, 4*kib)
 			block, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 1)}, cref{off: 4 * kib, n: 4 * kib})
@@ -667,6 +691,9 @@ func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 			}
 			if got := r.e.ReadStateFilesForTest(); got != 0 {
 				t.Errorf("the read table holds %d files, want none: a share with no flow keeps no read state", got)
+			}
+			if st := r.e.Stats(); st.Fills != nil || st.FillDeclines != nil {
+				t.Errorf("fills %v, declines %v; want none counted: a share with no flow fills nothing", st.Fills, st.FillDeclines)
 			}
 			if logs := r.logs.String(); strings.Contains(logs, "read failed") {
 				t.Errorf("a loss was logged: %q, want none", logs)
