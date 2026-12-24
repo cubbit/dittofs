@@ -32,7 +32,7 @@ func TestClosedSetsAreRFC23s(t *testing.T) {
 		{"OpKind", strs(opKinds), []string{
 			"installation.rotate-signing-key", "installation.resolve-principal",
 			"installation.test-directory", "installation.join-domain",
-			"installation.rotate-machine-password", "installation.leave-domain", "share.delete", "user.delete",
+			"installation.rotate-machine-password", "installation.leave-domain", "installation.remap-ids", "share.delete", "user.delete",
 			"group.delete", "identity.nt-hash-delete", "node.reload-provisioning",
 		}},
 		{"OpState", strs(opStates), []string{

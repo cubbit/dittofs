@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"slices"
 	"strconv"
@@ -45,6 +46,25 @@ func (c ControlPlane) Holder(ctx context.Context, id entity.ProtocolID) (u entit
 }
 
 func (c controlTx) Holder(id entity.ProtocolID) (entity.User, bool, error) { return holderIn(c.tx, id) }
+
+// Holding is the principal, of any kind, whose record holds the spelling
+// id, read tracked over the spelling's row; false when none does. A
+// deletion's mark removes its principal's spelling rows, so no marked
+// principal is found.
+func (c controlTx) Holding(id entity.ProtocolID) (entity.Principal, bool, error) {
+	return holdingIn(c.tx, id)
+}
+
+// holdingIn is the principal whose spelling row for id r reads; false for
+// none.
+func holdingIn(r kv.Reader, id entity.ProtocolID) (entity.Principal, bool, error) {
+	b, ok, err := get(r, protocolKey(id))
+	if err != nil || !ok {
+		return entity.Principal{}, false, err
+	}
+	p, _, err := decodeProtocolRow(id.Scheme, b)
+	return p, err == nil, err
+}
 
 // HeldIn guards the scheme's whole index, then walks it and yields each
 // principal whose spelling parses as a decimal in [lo, hi]. A deletion's mark
@@ -88,12 +108,8 @@ func (c controlTx) HeldIn(scheme entity.ProtocolScheme, lo, hi uint32) iter.Seq2
 // holderIn reads the spelling id's row and the user or machine record it
 // names.
 func holderIn(r kv.Reader, id entity.ProtocolID) (entity.User, bool, error) {
-	b, ok, err := get(r, protocolKey(id))
-	if err != nil || !ok {
-		return entity.User{}, false, err
-	}
-	p, _, err := decodeProtocolRow(id.Scheme, b)
-	if err != nil || p.Kind == entity.PrincipalGroup {
+	p, ok, err := holdingIn(r, id)
+	if err != nil || !ok || p.Kind == entity.PrincipalGroup {
 		return entity.User{}, false, err
 	}
 	return userIn(r, p)
@@ -124,6 +140,51 @@ func (c ControlPlane) Groups(ctx context.Context, after string) iter.Seq2[entity
 			}
 			return decodeGroup(id, b)
 		})
+}
+
+// UserRecords lists every user record, machines and users with no name
+// included, in ID order, resuming after the ID after (from the first for the
+// zero ID). It walks the records, not the name index; a record marked deleted
+// is left out.
+func (c ControlPlane) UserRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.User, error] {
+	return unmarked(records(ctx, c, keys.KindU, after, decodeUser), func(u entity.User) bool { return u.Deleted })
+}
+
+// GroupRecords is UserRecords for the group records.
+func (c ControlPlane) GroupRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.Group, error] {
+	return unmarked(records(ctx, c, keys.KindG, after, decodeGroup), func(g entity.Group) bool { return g.Deleted })
+}
+
+// records pages the records under kind, a principal's record kind, after the
+// one of ID after, each decoded by its ID, the key's remainder.
+func records[T any](ctx context.Context, c ControlPlane, kind byte, after entity.PrincipalID, decode func(entity.PrincipalID, []byte) (T, error)) iter.Seq2[T, error] {
+	var from []byte
+	if after != (entity.PrincipalID{}) {
+		from = keys.ID([]byte{kind}, after[:])
+	}
+	return pages(ctx, c.s.kv, []byte{kind}, from, func(_ kv.Reader, row kv.KeyValue) (T, error) {
+		var id entity.PrincipalID
+		if len(row.Key) != 1+len(id) {
+			var zero T
+			return zero, fmt.Errorf("a principal record's key %x holds no principal ID", row.Key)
+		}
+		copy(id[:], row.Key[1:])
+		return decode(id, row.Value)
+	})
+}
+
+// unmarked is seq without the records deleted reports marked.
+func unmarked[T any](seq iter.Seq2[T, error], deleted func(T) bool) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		for v, err := range seq {
+			if err == nil && deleted(v) {
+				continue
+			}
+			if !yield(v, err) || err != nil {
+				return
+			}
+		}
+	}
 }
 
 // User is the user or machine record of p, as a write's transaction reads

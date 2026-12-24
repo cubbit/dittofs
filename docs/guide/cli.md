@@ -483,6 +483,7 @@ Global flags:
     - [`dfsctl group remove-member`](#dfsctl-group-remove-member) — Remove a user from a group
     - [`dfsctl group update`](#dfsctl-group-update) — Change a group
   - [`dfsctl installation`](#dfsctl-installation) — Act on the installation as a whole
+    - [`dfsctl installation remap-ids`](#dfsctl-installation-remap-ids) — Rewrite each principal's uid and gid to the number the ID source gives
     - [`dfsctl installation rotate-signing-key`](#dfsctl-installation-rotate-signing-key) — Rotate the key access tokens are signed with
   - [`dfsctl login`](#dfsctl-login) — Authenticate with DittoFS server
   - [`dfsctl logout`](#dfsctl-logout) — Clear stored credentials
@@ -1506,6 +1507,52 @@ Act on the installation as a whole
 
 ```
 dfsctl installation [flags]
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl installation remap-ids`
+
+Rewrite each principal's uid and gid to the number the ID source gives
+
+Rewrite each directory principal's uid and gid, and each group with no name,
+to the number identity.id_source gives it now, after a change of the source.
+The principal keeps its ID and its files.
+
+With --check the command runs a dry run, waits for its end and prints its
+report, judged against the numbers as they stand: the rewrites, the numbers
+another principal holds,
+pairs that hold each other's number, entries gone from the directory, and
+local numbers inside the sssd span that no SID names. It also prints the
+ETag of the identity.id_source it judged. A report past 64 KiB is cut; it
+names the last principal it lists, and --after with that name lists on.
+
+Without --check the command starts the run, which takes the dry run's ETag
+with --etag: the run is refused if identity.id_source changed since. The
+command prints the operation's ID, or, with --wait, follows it to its end.
+A check and a run refuse each other while one of them runs. The run judges
+each principal against the numbers its earlier rewrites left, so it can
+move one the check showed held, or hold one the check showed moved. A chain
+of numbers moves at least one step per run: run again while the held list
+shrinks.
+
+```
+dfsctl installation remap-ids [flags]
+```
+
+Flags:
+
+```
+      --after string         With --check, list after the principal a cut report names last (kind:id)
+      --check[=true|false]   Run a dry run, wait for it and print its report
+      --etag string          The ETag a dry run printed, which a run requires; it is refused if identity.id_source changed since
+      --wait[=true|false]    Follow the operation the command starts to its end
 ```
 
 Global flags:

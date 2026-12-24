@@ -2173,9 +2173,10 @@ rewrites each directory principal's uid or gid, the unnamed ones included, to
 the number the current source gives it, the entry's `uidNumber` or `gidNumber`
 under `attributes` and the formula's ID under `sssd`, where it gives one, §2.3
 rule 3 takes it, and it differs from the stored number. Its dry run returns
-the `identity.id_source` ETag it read, and a run given that ETag in
-`If-Match` is refused `412` when the setting has changed since, so the run
-applies the settings the dry run showed. It allocates nothing. A
+the `identity.id_source` ETag it read, and a run takes that ETag in
+`If-Match`, is refused `428` without it, and is refused `412` when the
+setting has changed since, so the run applies the settings the dry run
+showed. It allocates nothing. A
 number another principal holds is left and reported, and two principals each
 needing the other's number are reported as a swap the operator makes by hand,
 through a third number. Its dry run also lists, under `sssd`, every principal

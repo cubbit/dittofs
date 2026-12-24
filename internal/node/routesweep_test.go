@@ -623,6 +623,9 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		reload := "/api/v1/nodes/" + uuid.UUID(w.h.NodeID()).String() + ":reload-provisioning"
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/nodes/{id}:reload-provisioning", path: reload, hdr: idemKey()})
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:test-directory", path: "/api/v1/installation:test-directory", hdr: idemKey()})
+		// A remap's dry run starts its operation; the run itself needs the
+		// If-Match the dry run reports.
+		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:remap-ids", path: "/api/v1/installation:remap-ids?check=true", hdr: idemKey()})
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:resolve-principal", path: "/api/v1/installation:resolve-principal", body: apiv1.ResolvePrincipalParams{Name: "bob@AD.EXAMPLE"}, hdr: idemKey()})
 		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:join-domain", path: "/api/v1/installation:join-domain", secrets: secretForms(joinPassword),
 			body: apiv1.JoinDomain{Spec: apiv1.JoinDomainSpec{Mode: apiv1.JoinOnline}, Credential: apiv1.JoinCredential{User: "Administrator@AD.EXAMPLE", Password: []byte(joinPassword)}}})

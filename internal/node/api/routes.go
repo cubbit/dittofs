@@ -116,26 +116,29 @@ func (rt *route) creates() bool {
 
 // precondition is what a write row's request must carry: an
 // Idempotency-Key; If-Match; or, a PUT that may create its record, If-Match
-// or If-None-Match: *.
-type precondition struct{ key, match, create bool }
+// or If-None-Match: *; and what it may carry: optional, an If-Match compared
+// when sent.
+type precondition struct{ key, match, create, optional bool }
 
 // precondition is the row's: a POST and a DELETE carry an Idempotency-Key,
 // but on a keyless row, which refuses one;
 // a PATCH, a DELETE and a POST action that changes the spec carry If-Match;
 // a PUT carries If-Match or If-None-Match: *, which a record that always
-// exists answers 412.
+// exists answers 412; a tagged POST action (taggedAction) compares an
+// If-Match it carries, and its pre-write step requires one where it must.
 func (rt *route) precondition() precondition {
 	m := rt.method
 	return precondition{
-		key:    (m == http.MethodPost || m == http.MethodDelete) && !rt.keyless,
-		match:  m == http.MethodPatch || m == http.MethodDelete || m == http.MethodPost && rt.serve.changesSpec,
-		create: m == http.MethodPut,
+		key:      (m == http.MethodPost || m == http.MethodDelete) && !rt.keyless,
+		match:    m == http.MethodPatch || m == http.MethodDelete || m == http.MethodPost && rt.serve.changesSpec,
+		create:   m == http.MethodPut,
+		optional: m == http.MethodPost && rt.serve.tagged,
 	}
 }
 
 // compares reports whether the write compares its record's tag, and so may
 // be refused 412.
-func (p precondition) compares() bool { return p.match || p.create }
+func (p precondition) compares() bool { return p.match || p.create || p.optional }
 
 // op names the row in its metrics and its span: its method and pattern, and
 // its verb.
@@ -266,6 +269,22 @@ var baseRoutes = []route{
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "join-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpJoinDomain, keyless: true, serve: action(prepareJoin)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-signing-key", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateSigningKey, serve: action[none](nil)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-machine-password", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateMachinePassword, serve: action(prepareRotate)},
+	// decision: a run carries If-Match, the identity.id_source ETag its dry
+	// run reported, and is refused 428 without it (prepareRemap), so a run
+	// applies only the settings a dry run showed; the dry run, on this row
+	// too, carries none, having no tag before it reads one. A check and a
+	// run share the installation as their target, so a run is refused 409
+	// while a check runs, and the other way round.
+	{
+		method: http.MethodPost, pattern: "/api/v1/installation", verb: "remap-ids", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRemapIDs,
+		query: []string{"check", "after"},
+		params: []param{
+			{name: "check", desc: "true, or false the default: true starts the dry run, which writes nothing and reports the identity.id_source ETag it read."},
+			{name: "after", example: "user:7c1e2f3a-0000-4000-8000-000000000001", desc: "A dry run's: the principal, as a cut report's last names it, it lists after."},
+		},
+		desc:  "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; a run carries If-Match, the ETag a dry run reported, and is refused 428 without it and 412 once identity.id_source has changed since.",
+		serve: taggedAction(idSourceTag, prepareRemap),
+	},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "leave-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpLeaveDomain, keyless: true, serve: action(prepareLeave)},
 }
 

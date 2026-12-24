@@ -173,7 +173,8 @@ func (r *runner) turn(ctx context.Context, all bool) bool {
 // drive runs one step of op and commits its answer when the step's cursor,
 // the operation's state or the phase its progress reads changed, audited
 // when the state or the phase did: a step's error that failed names, or its
-// panic, fails the operation, any other is retried with the same cursor
+// panic, fails the operation, with any Result it answered beside it, any
+// other is retried with the same cursor
 // after a wait, and a done step ends it with its Result and its End's
 // writes, an End's error or panic answered as a step's is. An operation
 // failed is written with its kind's failed writes; when those writes are
@@ -210,7 +211,7 @@ func (r *runner) drive(ctx context.Context, op entity.Operation) bool {
 	end := res.End
 	switch {
 	case fails:
-		next.State, next.Error, end = entity.OpFailed, problem, row.failed
+		next.State, next.Error, next.Result, end = entity.OpFailed, problem, res.Result, row.failed
 	case err != nil:
 		r.retry(ctx, op, now, err)
 		return false

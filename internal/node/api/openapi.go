@@ -260,6 +260,8 @@ func docOperation(rt *route, id string, sc *schemas) (map[string]any, error) {
 			add("header", "If-None-Match", false, map[string]any{"const": "*"}, "A PUT creating its record.")
 		case p.match:
 			add("header", "If-Match", true, str, "The ETag the write expects.")
+		case p.optional:
+			add("header", "If-Match", false, str, "The tag the action is judged against; the operation says which of its requests require it, answering 428 without it.")
 		}
 	}
 	if params != nil {

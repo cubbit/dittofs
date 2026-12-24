@@ -151,6 +151,10 @@ func WithoutIdempotencyKey() CallOption { return func(c *call) { c.noKey = true 
 // ?snapshots=.
 func WithQuery(q url.Values) CallOption { return func(c *call) { c.query = q } }
 
+// WithIfMatch sends tag in If-Match, as an action that takes an ETag it
+// judges the call against, such as installation:remap-ids.
+func WithIfMatch(tag string) CallOption { return func(c *call) { c.etag = tag } }
+
 // call is one logical API call: its method, its path with its query, the
 // query its options add, its JSON body, nil for none, the tag it sends in
 // If-Match, "*" sending If-None-Match: * instead, whether it goes without an

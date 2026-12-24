@@ -3793,6 +3793,109 @@
         "x-dittofs-starts": "installation.leave-domain"
       }
     },
+    "/api/v1/installation:remap-ids": {
+      "post": {
+        "description": "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; a run carries If-Match, the ETag a dry run reported, and is refused 428 without it and 412 once identity.id_source has changed since.",
+        "operationId": "installation_remap_ids",
+        "parameters": [
+          {
+            "description": "true, or false the default: true starts the dry run, which writes nothing and reports the identity.id_source ETag it read.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A dry run's: the principal, as a cut report's last names it, it lists after.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "examples": [
+                "user:7c1e2f3a-0000-4000-8000-000000000001"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "At most 255 bytes; a retry with the same key and request answers what the first answered.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The tag the action is judged against; the operation says which of its requests require it, answering 428 without it.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "ETag": {
+                "required": false,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem422"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem428"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem503"
+          }
+        },
+        "x-dittofs-role": "admin",
+        "x-dittofs-starts": "installation.remap-ids"
+      }
+    },
     "/api/v1/installation:resolve-principal": {
       "post": {
         "operationId": "installation_resolve_principal",

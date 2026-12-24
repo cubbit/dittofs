@@ -487,7 +487,8 @@ func TestEndPanicFailsOperation(t *testing.T) {
 
 // A step's terminal error, its problem, wrapped or not, and its panic fail
 // the operation with it as Error; a cancelled context's error is retried,
-// leaving the state and cursor as recorded; a done step records its Result.
+// leaving the state and cursor as recorded; a done step records its Result,
+// and so does a failing one, beside its Error.
 func TestStepAnswerRecorded(t *testing.T) {
 	t.Parallel()
 	gone := &apiv1.Problem{Status: 404, Code: "not_found", Title: "no such user"}
@@ -509,6 +510,7 @@ func TestStepAnswerRecorded(t *testing.T) {
 		{"a panic", step.StepResult{}, nil, "boom", entity.OpFailed, "s1",
 			`{"status":500,"title":"the operation failed","detail":"step failed: panic: boom","retryable":false,"request_id":""}`, ""},
 		{"a cancelled context", step.StepResult{Next: []byte("s2")}, context.Canceled, nil, entity.OpRunning, "s1", "", ""},
+		{"a problem with what was done before it", step.StepResult{Result: json.RawMessage(`{"done":3}`)}, gone, nil, entity.OpFailed, "s1", string(goneBody), `{"done":3}`},
 		{"done", step.StepResult{Next: []byte("s2"), Done: true, Result: json.RawMessage(`{"id":7}`)}, nil, nil, entity.OpSucceeded, "s2", "", `{"id":7}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

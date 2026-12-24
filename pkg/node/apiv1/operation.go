@@ -7,7 +7,8 @@ import (
 
 // Operation is the API's record of one piece of long work: a view onto the
 // owning component's durable state, plus who started it, when, and the
-// answer. Error is set when it failed, Result when it succeeded.
+// answer. Error is set when it failed, Result when it succeeded and, for a
+// kind that says so, beside Error as what the work did before it failed.
 type Operation struct {
 	ID       string          `json:"id"`
 	Kind     OpKind          `json:"kind"`

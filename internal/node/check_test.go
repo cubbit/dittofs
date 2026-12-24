@@ -85,12 +85,13 @@ var leastRole = func() map[string]entity.APIRole {
 			"PATCH /api/v1/users/{id}", "PUT /api/v1/users/{id}", "POST /api/v1/users/{id}:set-password",
 		},
 		// The audit; the keytab, the installation's right (§3.5); the signing
-		// key's rotation; the directory's actions but resolve-principal; and
+		// key's rotation; the directory's actions but resolve-principal; the ID remap; and
 		// a store's escrow check.
 		entity.RoleAdmin: {
 			"GET /api/v1/audit", "DELETE /api/v1/installation/keytab", "PUT /api/v1/installation/keytab",
 			"POST /api/v1/installation:join-domain", "POST /api/v1/installation:leave-domain",
-			"POST /api/v1/installation:rotate-machine-password", "POST /api/v1/installation:rotate-signing-key", "POST /api/v1/installation:test-directory",
+			"POST /api/v1/installation:remap-ids", "POST /api/v1/installation:rotate-machine-password",
+			"POST /api/v1/installation:rotate-signing-key", "POST /api/v1/installation:test-directory",
 			"POST /api/v1/nodes/{id}:reload-provisioning",
 			"POST /api/v1/stores/{id}:verify-escrow",
 		},
@@ -133,6 +134,7 @@ var actions = map[string]struct {
 	"resolve-principal": {"installation", false}, "test-directory": {"installation", false},
 	"join-domain": {"installation", false}, "leave-domain": {"installation", false},
 	"rotate-machine-password": {"installation", false},
+	"remap-ids":               {"installation", false},
 	"verify-escrow":           {"stores", false},
 	"cancel":                  {"operations", true},
 }

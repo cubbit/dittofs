@@ -287,19 +287,49 @@ and group it would change, each it cannot because another user holds the new num
 each pair that would swap numbers, which you change by hand through a spare number, and,
 under `sssd`, every user or group whose uid names no one: one inside SSSD's span that is
 not its mapped uid, or is but on a slice now in collision, and a directory user's outside
-the span and outside `identity.id_range`. A user keeps its files; a client still sending the old uid acts as whoever
+the span and outside `identity.id_range`. A user keeps its ID and its files; a client still sending the old uid acts as whoever
 holds that uid now, or as anonymous, until it picks up the new one. It needs the `admin`
-role:
+role.
 
-```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)" \
-  "http://127.0.0.1:8080/api/v1/installation:remap-ids?check=true"
-```
+1. Run the check. It waits for its end and prints the report and the ETag of the
+   `identity.id_source` it judged:
 
-Both runs are operations; read the report from the operation they return. A long check
-report is cut: it names the last user it lists, and a check with `after=<that id>` reads
-on. The check also returns the `identity.id_source` ETag it read; send it as `If-Match`
-on the real run, which is then refused if the setting changed since.
+   ```bash
+   dfsctl installation remap-ids --check
+   ```
+
+2. Read the report. A report past 64 KiB is cut: it names the last principal it lists.
+   To read on, run the check again with that name:
+
+   ```bash
+   dfsctl installation remap-ids --check --after user:<id>
+   ```
+
+3. Run the remap with the ETag the check printed. The run requires it, and is refused
+   (412) if `identity.id_source` changed since the check:
+
+   ```bash
+   dfsctl installation remap-ids --etag <etag> --wait
+   ```
+
+4. Run the check and the remap again while the report's `held` list gets shorter.
+   The check judges each user against the numbers as they stand, the run against
+   the numbers its earlier rewrites left: the run can move a user the check showed
+   held, once the holder walked before it moved away, and can hold one the check
+   showed moved, once an earlier user took that number. A chain of numbers moves
+   at least one step per run. Stop when `held` stops shrinking, and change the
+   rest by hand.
+
+While a run runs, a change of `identity.id_source` or of the directory record is
+refused (409); a check does not block them. A check and a run refuse each other (409)
+while one of them runs. Under `attributes` the run reads each user's
+number from the directory, so it fails if the directory does not answer; run it again
+when the directory is back, and it skips the users already at their number. A user whose
+entry is gone from the directory keeps its number and shows as skipped.
+
+Through the API, the same operation is `POST /api/v1/installation:remap-ids`, with
+`?check=true` (and `&after=<kind:id>`) for the check, and the ETag in `If-Match` for the
+run, which is refused (428) without it. Read the report from the result of the operation it returns.
 
 If you switch back from `sssd` to `attributes`, users keep their SSSD-mapped uids, and
 those uids still name them until you run `remap-ids`; a client that reads `uidNumber` may

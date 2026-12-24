@@ -66,6 +66,9 @@ type writing[B any] struct {
 	hidden      func(ctx context.Context, tx entity.ControlPlaneTx, id [16]byte) (bool, error)
 	raises      bool
 	changesSpec bool
+	// tagged marks an action whose read answers a tag an If-Match is
+	// compared with when the request carries one.
+	tagged      bool
 	secret      func(path string) bool
 	keyedSecret func(d Deps, sub, path string) bool
 	auditAs     string
@@ -210,7 +213,7 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // operation the row starts: its ID, its params and the release of what the
 // step holds under it.
 func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) (I, error), h func(context.Context, request[B], I, entity.ControlPlaneTx) (R, [16]byte, error)) adapter {
-	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, replays: true, raises: w.raises, managed: w.managed != nil, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
+	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, tagged: w.tagged, replays: true, raises: w.raises, managed: w.managed != nil, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
 		if s.d.Store == nil {
 			return answer{}, &refusal{code: apiv1.CodeUnavailable, detail: "the node holds no control-plane store"}
 		}
@@ -316,6 +319,7 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 		if err != nil {
 			return answer{}, err
 		}
+		rq.matched = cond.match != ""
 		// decision: the pre-write step's answer is an input to the
 		// transaction, not a call from inside it. Inside, a conflict retry
 		// would repeat a directory query or a credential probe for every
@@ -591,6 +595,8 @@ func conditionOf(r *http.Request, key string, p precondition) (condition, error)
 		return condition{}, nil
 	case p.create && none == "*":
 		return condition{create: true}, nil
+	case match == "" && p.optional:
+		return condition{}, nil
 	case match == "" && p.create:
 		return condition{}, &refusal{code: apiv1.CodePreconditionRequired, detail: "a " + m + " carries If-Match, or a PUT creating its record If-None-Match: *"}
 	case match == "":

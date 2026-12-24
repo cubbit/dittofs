@@ -259,3 +259,22 @@ func (s *Server) OnDomainSIDRead(f func()) { s.sidRead = f }
 // OnDomainSIDAnswer has every domain SID read an Apply starts call f once
 // the directory answered it, before the SID is stored.
 func (s *Server) OnDomainSIDAnswer(f func()) { s.sidAnswer = f }
+
+// UseControlPlane has the server make its control-plane calls through cp,
+// as the node hands in its store's.
+func (s *Server) UseControlPlane(cp ControlPlane) { s.deps.ControlPlane = cp }
+
+// BeforeRemapWrite has each remap's move call f with its principal after
+// the walk read its record and looked up the number's holder, before the
+// transaction that judges and writes it.
+func (s *Server) BeforeRemapWrite(f func(entity.Principal)) { s.beforeRemapWrite = f }
+
+// DirectoryCached reports whether the applied State's shared directory cache
+// holds an answer to the question by and value.
+func (s *Server) DirectoryCached(by directory.Key, value []byte) bool {
+	return s.state.Load().dir.get(dirKey{by: by, value: string(value)}) != nil
+}
+
+// RemapDirectoryWaits is how many turns a remap waits for this node to
+// apply the directory record it started under.
+const RemapDirectoryWaits = remapDirectoryWaits
