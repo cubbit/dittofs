@@ -161,9 +161,11 @@ func DecodeHeader(msg []byte, off int) (*Header, error) {
 // req's command, credit charge (MS-SMB2 3.3.4.1), bits of its flags, message
 // ID and session, and a sync-form request's Reserved and tree ID, which ride
 // through as copied, where v1 zeroed the Reserved: the capture's replies back
-// the echo. An async-form request's reply has Reserved and TreeId 0. SIGNED
-// is cleared and the signature is zero: a reply is signed, when it is, after
-// it is encoded. Its StructureSize is 64, whatever req's.
+// the echo. An async-form request's reply has Reserved and TreeId 0, and a
+// NEGOTIATE's has TreeId and SessionId 0 whatever its request's, since it runs
+// under neither (MS-SMB2 2.2.1.2). SIGNED is cleared and the signature is zero:
+// a reply is signed, when it is, after it is encoded. Its StructureSize is 64,
+// whatever req's.
 func AppendReply(out []byte, req *Header, status uint32, credits uint16) []byte {
 	// Read the flags before the append: the append copies the header and the
 	// writes below go over those bytes, so the flags are read from the
@@ -188,6 +190,9 @@ func AppendReply(out []byte, req *Header, status uint32, credits uint16) []byte 
 	// answered nothing (MS-SMB2 3.3.5.16).
 	if flags&FlagAsyncCommand != 0 {
 		clear(r[offAsyncID:offSessionID])
+	}
+	if r.Command() == CommandNegotiate {
+		clear(r[offTreeID:offSignature])
 	}
 
 	return out

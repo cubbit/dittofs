@@ -71,8 +71,11 @@ const (
 // (RFC 22 §3.2, §16.4).
 //
 // decision: a list of algorithms holds at most 8, twice the longest MS-SMB2
-// defines, the four ciphers, and a request with a longer one is refused.
-// MS-SMB2 sets no limit. Overturned by a client that sends more.
+// defines, the four ciphers; a salt 256 bytes, eight times what clients send;
+// and a request 16 contexts and 64 dialects. MS-SMB2 sets no limit. A request
+// past one is refused whatever dialect it would get, since a client that offers
+// 3.1.1 has its contexts decoded before a dialect is chosen. Overturned by a
+// client that sends more.
 type negotiateContext struct {
 	ContextType uint16 `smb2:"union"`
 	_           uint16 `smb2:"name=DataLength"`

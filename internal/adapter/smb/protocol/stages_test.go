@@ -165,7 +165,7 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 // credit, then the ERROR response's 9 bytes; a success is the header alone,
 // its body the command's.
 func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
-	req := request(cmdNegotiate, 0, 0, 42, 36, 0)
+	req := request(cmdRead, 0, 0, 42, 36, 0)
 	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
 	if err != nil {
 		t.Fatal(err)

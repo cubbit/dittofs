@@ -249,8 +249,10 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 // decision: an SMB2 NEGOTIATE that was refused counts as the connection's one,
 // where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen: RFC 22
 // §4.1 closes on any second one, and which of two runs first would otherwise
-// be a race. A client refused a dialect connects again. Overturned if a client
-// is seen to send its second offer on the connection that refused the first.
+// be a race. A client refused a dialect connects again. The close also drops
+// the replies a chain still holds, so a chain of two is answered nothing, its
+// first included. Overturned if a client is seen to send its second offer on
+// the connection, or in the chain, of the first.
 func (r *router) negotiate(op uint32) bool {
 	if op == OpMultiProtocol {
 		return r.negotiation.CompareAndSwap(negotiateNone, negotiateMulti)
