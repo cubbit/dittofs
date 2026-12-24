@@ -15,7 +15,7 @@
 //     counts the variable part's first byte, refused when missing and written
 //     when the variable part is empty, but where empty says that part may be
 //     empty, as a reply's may;
-//   - name=L on a blank uint16 or uint32: a layout field, an offset, length or
+//   - name=L on a blank uint8, uint16 or uint32: a layout field, an offset, length or
 //     count the encoder fills from the field it describes;
 //   - offset=L, len=L, count=L: where a variable field lies and how long it
 //     is, in bytes or members; with no offset it follows the field before;
@@ -23,11 +23,15 @@
 //     carries;
 //   - align=N on a field with an offset: the multiple its offset must be;
 //   - utf16 on a string: UTF-16LE;
+//   - nul on a []byte that follows the field before it: a null after it, which
+//     its length does not count (an extended attribute's name);
 //   - chain on a []T with offset, count and an align that is a multiple of
 //     8, as the decoder asks the offset be: each member at the next multiple
 //     of 8 (negotiate contexts); chain=L on a []T with offset and len: each
 //     found from the one before by its first field, a blank uint32 named L
-//     (create contexts);
+//     (create contexts); chain=L alone, with max and align: the same, filling
+//     the rest of the structure, so its last field (MS-FSCC 2.4's lists). A
+//     linked chain's align, 4 or 8, is each member's;
 //   - union on a []byte or integer discriminant, case=V on each arm, a struct
 //     whose bytes the discriminant's value V chooses, and default on one
 //     []byte arm, the bytes of any other, kept up to its max and none past
@@ -41,6 +45,9 @@
 //   - if=L:V on a chain: on the wire only when L, a []uint16 field before it,
 //     holds V (a NEGOTIATE request's negotiate contexts, there when its
 //     Dialects hold 0x0311).
+//
+// An empty tag states nothing but that its struct, of plain fixed fields alone,
+// is a wire struct: one with no tag at all gains no codec.
 //
 // []byte, string, []uint16 (with count), []T and an arm T take tags; a field
 // the generator cannot honour fails generation, naming the field, and nothing

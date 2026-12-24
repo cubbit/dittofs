@@ -21,7 +21,8 @@ var (
 	errBefore = errors.New("smb: a field located in the bytes of a field before it")
 	errExact  = errors.New("smb: a context's data longer than its structure")
 	errAlign  = errors.New("smb: an offset off the alignment its layout asks")
-	errStep   = errors.New("smb: a chained structure's step that is not a multiple of 8 inside its chain")
+	errStep   = errors.New("smb: a chained structure's step off its alignment or outside its chain")
+	errNul    = errors.New("smb: a name whose terminating null is another byte")
 	errUTF16  = errors.New("smb: a UTF-16 string of an odd byte length")
 	errWTF8   = errors.New("smb: a string to encode that is not WTF-8")
 	errWide   = errors.New("smb: a length or offset its field is too narrow for")
@@ -166,6 +167,19 @@ func (d *Decoder) Next(n, limit int) []byte {
 	return d.take(n)
 }
 
+// Rest returns every byte past the fields read so far, a chain that fills the
+// rest of its structure (MS-FSCC 2.4's lists), refused past limit bytes.
+func (d *Decoder) Rest(limit int) []byte { return d.Next(len(d.B)-d.N, limit) }
+
+// Nul reads the null that ends a name whose length does not count it (MS-FSCC
+// 2.4.16's EaName), refused when it is another byte: the name's length is then
+// not the name's.
+func (d *Decoder) Nul() {
+	if d.Uint8() != 0 {
+		d.fail(errNul)
+	}
+}
+
 // Uint16s reads n 16-bit integers in order, refused before the slice is made
 // when n is past limit or the bytes are not there.
 func (d *Decoder) Uint16s(n, limit int) []uint16 {
@@ -249,11 +263,11 @@ func (d *Decoder) Exact(s *Decoder) {
 }
 
 // Link returns the member of a linked chain that begins at at in region, and
-// where the next begins (MS-SMB2 2.2.13.2's Next). A member's first four bytes
-// are its step to the next, 0 on the last, which spans the rest of region. A
-// step that is not a multiple of 8, or that leads to no byte of region, is
-// refused.
-func (d *Decoder) Link(region []byte, at int) ([]byte, int) {
+// where the next begins (MS-SMB2 2.2.13.2's Next, MS-FSCC 2.4's
+// NextEntryOffset). A member's first four bytes are its step to the next, 0 on
+// the last, which spans the rest of region. A step that is not a multiple of
+// align, or that leads to no byte of region, is refused.
+func (d *Decoder) Link(region []byte, at, align int) ([]byte, int) {
 	if d.Err != nil {
 		return nil, len(region)
 	}
@@ -265,21 +279,25 @@ func (d *Decoder) Link(region []byte, at int) ([]byte, int) {
 	switch {
 	case step == 0:
 		return region[at:], len(region)
-	case step < 0 || step%8 != 0 || step >= len(region)-at:
+	case step < 0 || step%align != 0 || step >= len(region)-at:
 		d.fail(errStep)
 		return nil, len(region)
 	}
 	return region[at : at+step : at+step], at + step
 }
 
-// Links is how many members Link walks in region, one whose step it refuses
-// among them: what a linked chain's slice is made to hold before its members
-// are decoded.
-func Links(region []byte) int {
+// Links is how many members Link walks in region: what a linked chain's slice
+// is made to hold before its members are decoded. It stops at the first one
+// Link refuses or shorter than least, the fewest bytes a member takes, whose
+// decode refuses the chain, so steps too short for a member claim no memory.
+func Links(region []byte, align, least int) int {
 	var d Decoder
 	n := 0
-	for at := 0; at < len(region) && d.Err == nil; n++ {
-		_, at = d.Link(region, at)
+	for at := 0; at < len(region); n++ {
+		var m []byte
+		if m, at = d.Link(region, at, align); len(m) < least {
+			break
+		}
 	}
 	return n
 }
@@ -410,6 +428,14 @@ func (e *Encoder) Arm(empty bool) {
 	}
 }
 
+// Rest refuses a chain that fills the rest of its structure, from at on, past
+// limit bytes.
+func (e *Encoder) Rest(at, limit int) {
+	if len(e.B)-at > limit {
+		e.fail(errMax)
+	}
+}
+
 // Off fills the w-byte layout field at p with the offset of the field that
 // begins at at. A field of no bytes keeps offset 0 and drops the padding
 // before it, from begin: MS-SMB2 2.2.13.2 asks it of a context's DataOffset.
@@ -433,6 +459,8 @@ func (e *Encoder) put(p, w, v int) {
 		return
 	}
 	switch w {
+	case 1:
+		e.B[p] = byte(v) //nolint:gosec // v fits its w bytes, checked above
 	case 2:
 		binary.LittleEndian.PutUint16(e.B[p:], uint16(v))
 	case 4:
@@ -472,12 +500,12 @@ func (e *Encoder) UTF16(s string) {
 }
 
 // Link ends a linked chain's member before the one about to begin: it pads
-// to a multiple of 8 and writes the step from prev, the member before's first
+// to a multiple of align and writes the step from prev, the member before's first
 // byte, into that member's first four bytes; prev is -1 before the first. It
 // returns the place of the member about to begin.
-func (e *Encoder) Link(prev int) int {
+func (e *Encoder) Link(prev, align int) int {
 	if prev >= 0 {
-		e.Begin(8)
+		e.Begin(align)
 		e.put(prev, 4, len(e.B)-prev)
 	}
 	return len(e.B)

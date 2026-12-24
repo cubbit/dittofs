@@ -46,7 +46,7 @@ var dialects = []string{"0x210", "0x300", "0x302", "0x311"}
 var allowed = map[kind][]string{
 	kInt:     {"size", "empty", "name", "union", "since"},
 	kFixed:   {"since"},
-	kBytes:   {"offset", "len", "max", "align", "union", "default", "known", "since"},
+	kBytes:   {"offset", "len", "max", "align", "union", "default", "known", "since", "nul"},
 	kString:  {"offset", "len", "max", "align", "utf16", "since"},
 	kUint16s: {"count", "max", "since"},
 	kChain:   {"offset", "len", "count", "max", "align", "chain", "since", "if"},
@@ -68,6 +68,7 @@ type field struct {
 	align                 int
 	utf16, chain, union   bool
 	exact                 bool   // an arm whose data is its struct's bytes, none past them
+	nul                   bool   // a null follows, which its length does not count
 	empty                 bool   // a StructureSize whose variable part may be empty
 	link                  string // chain=L
 	cas                   string // case=
@@ -80,6 +81,17 @@ type field struct {
 
 // variable reports whether f follows the fixed part.
 func (f *field) variable() bool { return f.kind >= kBytes }
+
+// rest reports whether f is a chain that fills the rest of its structure.
+func (f *field) rest() bool { return f.kind == kChain && f.link != "" && f.offset == "" }
+
+// null is the width of the null after f, 0 when none follows.
+func (f *field) null() int {
+	if f.nul {
+		return 1
+	}
+	return 0
+}
 
 type strct struct {
 	name   string
@@ -267,7 +279,7 @@ func (g *gen) field(st string, f *ast.Field) *field {
 	}
 	raw, _ := strconv.Unquote(f.Tag.Value)
 	tag, ok := reflect.StructTag(raw).Lookup("smb2")
-	if !ok {
+	if !ok || tag == "" {
 		return fl
 	}
 	for kv := range strings.SplitSeq(tag, ",") {
@@ -308,6 +320,8 @@ func (g *gen) field(st string, f *ast.Field) *field {
 			fl.def = true
 		case "known":
 			fl.known = strings.Split(v, "|")
+		case "nul":
+			fl.nul = true
 		case "exact":
 			fl.exact = true
 		case "since":
@@ -337,7 +351,7 @@ func (g *gen) check(s *strct) {
 	users := map[string]*field{}  // the field each label locates or sizes
 	before := map[string]*field{} // the named fields before this one
 	unions := 0
-	pastVariable := false
+	pastVariable, pastRest := false, false
 	for _, f := range s.fields {
 		where := s.name + "." + f.name
 		bad := func(format string, args ...any) { g.errorf(f.pos, where, format, args...) }
@@ -352,8 +366,11 @@ func (g *gen) check(s *strct) {
 		if pastVariable && !f.variable() {
 			bad("a fixed field after a variable one")
 		}
+		if pastRest {
+			bad("a field after a chain that fills the rest of its structure")
+		}
 		if f.variable() {
-			pastVariable = true
+			pastVariable, pastRest = true, f.rest()
 		}
 		if f.union {
 			if unions++; unions > 1 {
@@ -381,8 +398,11 @@ func (g *gen) check(s *strct) {
 				users[l] = f
 			}
 		}
-		if f.align > 1 && f.offset == "" {
+		if f.align > 1 && f.offset == "" && !f.rest() {
 			bad("align without an offset")
+		}
+		if f.nul && (f.offset != "" || f.union || f.def) {
+			bad("nul on a located field or a union's")
 		}
 		switch f.kind {
 		case kInt:
@@ -393,8 +413,8 @@ func (g *gen) check(s *strct) {
 				bad("a StructureSize is a uint16")
 			case f.empty && f.size%2 == 0:
 				bad("empty on no odd StructureSize")
-			case f.label != "" && f.n != 2 && f.n != 4:
-				bad("a layout field is a uint16 or a uint32")
+			case f.label != "" && f.n > 4:
+				bad("a layout field is a uint8, a uint16 or a uint32")
 			case f.union && f.name == "_":
 				bad("a union's discriminant is a named field")
 			case labels[f.label] != nil:
@@ -517,16 +537,18 @@ func (g *gen) checkChain(f *field, bad func(string, ...any)) {
 	switch {
 	case !f.chain:
 		bad("a []T with no chain")
-	case f.offset == "":
+	case f.offset == "" && (f.link == "" || f.length != "" || f.count != ""):
 		bad("a chain with no offset")
 	case f.link == "" && (f.count == "" || f.length != ""):
 		bad("a counted chain takes count, not len")
-	case f.link != "" && (f.length == "" || f.count != ""):
+	case f.link != "" && f.offset != "" && (f.length == "" || f.count != ""):
 		bad("a linked chain takes len, not count")
 	case f.link == "" && f.align%8 != 0:
 		// Its offset is written at its align, and its decoder refuses one
 		// that is not a multiple of 8, where each member begins.
 		bad("a counted chain aligned to %d, not a multiple of 8", f.align)
+	case f.link != "" && f.align != 4 && f.align != 8:
+		bad("a linked chain aligned to %d, not 4 or 8", f.align)
 	case f.link != "":
 		m := g.byName[f.typ]
 		if len(m.fields) == 0 || m.fields[0].name != "_" || m.fields[0].n != 4 || m.fields[0].label != f.link {
@@ -574,7 +596,7 @@ func (g *gen) structMax(s *strct, seen map[string]bool) int {
 		case f.kind == kChain && f.link == "":
 			n += f.align - 1 + f.max*(7+g.structMax(g.byName[f.typ], seen))
 		default:
-			n += f.align - 1 + f.max
+			n += f.align - 1 + f.max + f.null()
 		}
 	}
 	return n
@@ -616,7 +638,7 @@ func (g *gen) bounds() {
 		case kInt, kFixed:
 			return uint64(f.n)
 		case kBytes, kString:
-			return add(uint64(f.align-1), uint64(f.max))
+			return add(uint64(f.align-1), uint64(f.max+f.null())) //nolint:gosec // a tag's align and max are never negative
 		case kUint16s:
 			return mul(2, uint64(f.max))
 		case kChain:
