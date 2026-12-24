@@ -829,8 +829,9 @@ flowchart TD
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
-T20.1 to T20.3 need neither passes nor epic 16, so they can start at once; they land before track A
-reaches T20.6. T20.6 to T20.8 can run in any order once their inputs land.
+T20.1 to T20.3 need neither passes nor epic 16. T20.1 can start at once, T20.2 once S5's
+salvage-key wrap lands, and T20.3 after both. T20.3 lands before track A reaches the reconcile row of
+epic 19's T19.11. T20.6 to T20.8 can run in any order once their inputs land.
 
 ## 8. Suggested pull requests
 

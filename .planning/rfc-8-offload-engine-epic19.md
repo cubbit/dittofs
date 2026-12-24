@@ -868,9 +868,10 @@ them. T19.6 is track B's.
 | --- | --- | --- | --- | --- |
 | 1 | T19.1, T19.2 | 5.5 | — | the store views the census listing and the reseed read; can be open beside PR 3 |
 | 2 | T19.3, T19.4, T19.5 | 9.5 | PR 1, S6's 9b | the reseed, its gates and the re-offer: a restart that marks, gates and re-offers |
-| 3 | T19.6, T19.7, T19.8 | 12.5 | PR 2 for T19.7 and T19.8 | every device started, a refused one attached late, a lost one acknowledged |
-| 4 | T19.9, T19.10, T19.11 | 9.5 | PR 2, S6's 7b | the reconcile's walk, gate, retries and end |
-| 5 | T19.12 | 4 | PR 3, PR 4 | the handle's owner, the only part racing `Bind`, `Unbind`, `Drop` and `Close` |
+| 3 | T19.6 | 6.5 | none | every device started |
+| 4 | T19.7, T19.8 | 6 | PR 2, PR 3 | a refused device attached late, a lost one acknowledged |
+| 5 | T19.9, T19.10, T19.11 | 9.5 | PR 2, S6's 7b | the reconcile's walk, gate, retries and end |
+| 6 | T19.12 | 4 | PR 4, PR 5 | the handle's owner, the only part racing `Bind`, `Unbind`, `Drop` and `Close` |
 
 A suggestion only: one pull request per subtask works as well.
 
