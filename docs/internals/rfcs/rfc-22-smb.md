@@ -1719,8 +1719,9 @@ The server must answer it without doing it twice.
 - Every other request naming a FileId, on 3.x, is checked at the primary
   against the open's `Channel.Seq` and its two `Channel.Outstanding` counts — requests
   in flight under `Channel.Seq`, and under the sequences before it — fields of
-  RFC 14's Open ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), exactly as
-  MS-SMB2 3.3.5.2.10 does. "Newer" means a 16-bit difference from
+  RFC 14's Open ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), as
+  MS-SMB2 3.3.5.2.10 does, but for a request held between two attempts
+  (below). "Newer" means a 16-bit difference from
   `Channel.Seq` of at most 0x7FFF, and "older" any other unequal value:
   - **not flagged as a replay**: equal to `Channel.Seq`, it is counted under
     it; newer, the current count is added to the earlier one, the request
@@ -1737,10 +1738,20 @@ The server must answer it without doing it twice.
     request is the current one's only request; older, a
     `WRITE`, `SET_INFO` or `IOCTL` is refused the same way.
 
-  A request leaving the primary lowers the count of the sequence it was
-  counted under. So a replay never runs beside the original it repeats: while
-  the original is in flight under an earlier sequence, the replay is refused,
-  and the client sends it again. `STATUS_FILE_NOT_AVAILABLE` is also the
+  The adapter states the check on each service call the request makes
+  (`Call.Channel`, [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)): the open,
+  the sequence, the replay flag, and `Refuse` for a `WRITE`, `SET_INFO` or
+  `IOCTL`. A request that would make no service call, a `SET_INFO` of the
+  position or an `IOCTL` the adapter answers itself, makes one `DeletePending`
+  carrying it, whose error is the request's and whose answer is not used,
+  before it is answered. A pipe on `IPC$` is no RFC 14 open and is not
+  checked. A call leaving the primary lowers the count of the sequence it was
+  counted under. So a `WRITE`, `SET_INFO` or `IOCTL` replayed under a
+  newer sequence never runs beside a call of the original it repeats: while one
+  is in flight, the replay is refused, and the client sends it again. An
+  original held between two attempts (§6.3) has left the primary: its replay
+  under a newer sequence runs, and the original's next attempt, older by then,
+  is refused if it is one of those three. `STATUS_FILE_NOT_AVAILABLE` is also the
   status a request held past a freeze's or grace's bound ends with (§16.5).
   `Channel.Seq` is durable with a persistent open, written in the transaction of
   the request that raised it, so a stale replayed `WRITE` is refused after a
@@ -2977,7 +2988,7 @@ Message IDs are per connection, so two channels of one session can send two
 different requests under one (`ClientGuid`, session ID, message ID), and an ID
 derived from them would answer the second with the first's result. A request
 the client flags as a replay carries a new request ID, and the primary matches
-it against the open as MS-SMB2 3.3.5.2.10 does: a create by its `CreateGuid`
+it against the open as §6.5 says: a create by its `CreateGuid`
 (`Durable.Create`), a lock by the open's lock sequence (`Durable.LockSeq`),
 and every other operation on an open by `Channel.Seq`, refusing with
 `STATUS_FILE_NOT_AVAILABLE` a `WRITE`, `SET_INFO` or `IOCTL` whose channel
@@ -3127,7 +3138,7 @@ mapping it needs is here.
 | `Durable.Create` | `CreateGuid` (`DH2Q`, `DH2C`) | — | zero for a v1 durable open |
 | `Durable.Instance` | `AppInstanceId`, `AppInstanceVersion` | — | §6.4 |
 | `Durable.LockSeq` | `LockSequenceNumber` and `LockSequenceIndex` | — | §6.5; durable v2 and persistent opens on 3.x |
-| `Open.Channel.Seq` | `ChannelSequence` | — | checked at the primary as MS-SMB2 3.3.5.2.10 says (§6.5) |
+| `Call.Channel`, judged against `Open.Channel` | the FileId, `ChannelSequence`, `SMB2_FLAGS_REPLAY_OPERATION`, and the command for `Refuse` | — | checked at the primary on 3.x, as §6.5 says |
 | `Open.Session` | the session ID with its gateway node and that node's epoch | none | session IDs are unique only per node and process; set on every SMB open, so the mark a lock state and a caching grant take from it never refuses an SMB call ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) |
 | `Open.Via` | the directory the create named | — | zero for a create by file ID, which then grants no delete through a parent |
 | `Open.Delete.OnClose` | `FILE_DELETE_ON_CLOSE` | — | `Delete.By` is the creating principal |
@@ -3246,6 +3257,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrState` (`Revoked`) | never met: an SMB client's record has no `Owner` (§16.4), so it has no revoked set, and an administrator's revoke deletes the record and closes its opens as an expiry does: a FileId of one is `ErrState` (`BadState`), below; every SMB grant covers opens, and at a recall's deadline is cut to none, never revoked ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)); the fault, as for `ClientInUse` |
 | `ErrState` (`BadState`) — a FileId whose open is gone: closed, a removed share's, a client's an administrator revoked, or never issued ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_FILE_CLOSED`; a durable reconnect naming it is `ErrState` (`NoReclaim`), below |
 | `ErrState` (`StaleClient`) — the client's record expired, or was marked by a loss of a shard's open state ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)) | `STATUS_FILE_CLOSED` for an open of that client |
+| `ErrState` (`StaleChannel`): a `WRITE`, `SET_INFO` or `IOCTL` whose channel sequence is stale, or that replays a request still in flight under an earlier one (§6.5) | `STATUS_FILE_NOT_AVAILABLE` at once, never held pending |
 | `ErrState` (`CreateInUse`) — a create naming a create ID another open of the client holds, not marked as a replay, a replay of a disconnected open, or a replay on another session or share than the open's ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `STATUS_DUPLICATE_OBJECTID` |
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | `STATUS_ACCESS_DENIED` |
 | `ErrWrongSecurity` — the share's policy does not admit the session's authentication ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED`, at tree connect and on any later request |
@@ -3549,7 +3561,7 @@ session, file or principal label.
 | neutral errors spelled as SMB statuses, by the neutral error, from the service's closed error set (§16.5) | `adapter_status_mapped_total{protocol, error}` | counter |
 | errors no row of §16.5 maps, answered `STATUS_INTERNAL_ERROR`; any nonzero is a bug | `adapter_unmapped_errors_total{protocol}` | counter |
 | `Adapter` bytes that failed to decode, by `reason` (`truncated`, `corrupt`, `unknown_version`); any nonzero is an alert | `adapter_record_decode_failures_total{protocol, reason}` | counter |
-| `CREATE` and `LOCK` replays answered from the record (§6.5) | `adapter_record_replays_total{protocol}` | counter |
+| `CREATE` and `LOCK` replays answered from the record (§6.5), a `CREATE`'s read from `OpenResult.Replayed` | `adapter_record_replays_total{protocol}` | counter |
 
 **The request span.** One per SMB2 message, named `adapter.smb.<COMMAND>`, or
 `adapter.smb` for one refused before `Route` or whose command its table lacks
@@ -3592,7 +3604,7 @@ name, a SID, a principal or a client address
 | S22 | A stability reply waits for the journal sync of its range, the existence commit of every pending overwrite of committed content in it, and, where its range covers committed content, a recorded sync mark covering the sync; a loss of acknowledged writes fails the next `FLUSH` of every open across it, once. |
 | S23 | A share's journal limit is held pending like a full journal; a transient capacity refusal is held up to `pending_timeout` and answered `STATUS_DISK_FULL` only there; only a logical quota or a permanent cause is answered at once. A request refused for a frozen share is held until the freeze ends plus 35 s. |
 | S24 | A copy or clone of overlapping ranges of one file, or a duplicate-extents over `clone_max_len`, is `STATUS_INVALID_PARAMETER` and changes nothing; one across namespaces is `STATUS_NOT_SUPPORTED`; duplicate-extents is atomic, copychunk runs in bounded chunks. |
-| S25 | No replay is matched by message ID; a replay never runs beside a request still in flight under an earlier channel sequence; a change notification names a file only as a listing would. |
+| S25 | No replay is matched by message ID; a replayed `WRITE`, `SET_INFO` or `IOCTL` never runs beside a call still in flight under an earlier channel sequence, and once it has run under a newer sequence the original never runs after it; a change notification names a file only as a listing would. |
 | S26 | A missed break fences the machine's caching for 90 s, not for the life of its record; at the grant budget no new grant is offered and none held is broken. |
 | S27 | A held request's credits are granted in its interim response and its final response grants none, except a call still in the service past the pending ceiling, or past its floor with the pool spent, whose interim grants only what keeps the client's balance at one and whose final response grants the rest; a connection may always hold 256 requests and 32 MiB of receive charge, each counted at its record's whole charge, more only from the node's hold pool, and a request whose hold starts on an error the service returned, past its floor with the pool spent, is `STATUS_INSUFFICIENT_RESOURCES`, while a call the interim timer finds still in the service there is not refused and keeps its receive reservation. |
 | S28 | Privilege applies to a backup- or restore-intent `CREATE` and every request through its handle, never to another handle or to `MaximalAccess`; take-ownership is a right, not a privilege. |
@@ -3636,7 +3648,7 @@ name, a SID, a principal or a client address
 | §3.3 pending ceiling | smbtorture `smb2.credits.1conn_ipc_max_async_credits`: on one connection, `READ`s of empty named pipes on `IPC$` park until 511 are pending, and each one after is `STATUS_INSUFFICIENT_RESOURCES` at once. | no pending ceiling, or one that counts held requests and not parked ones |
 | §3.3 multi-session host through a freeze *(1 node)* | One connection carries 40 sessions, each writing its own 4 GiB profile disk at queue depth 8 with 64 KiB writes. Freeze the share for 20 s, then stall the metadata store for 30 s: assert every write held is answered success after each, none `STATUS_INSUFFICIENT_RESOURCES`, `adapter_held_requests` past 256 during the hold, and `adapter_hold_refusals_total{protocol="smb"}` unchanged. | a per-connection cap that fails a multi-session host's writes during a planned freeze or a short stall |
 | §16.5 share cap on a profile share *(1 node)* | The same 40-session host, its share the only one with calls in flight, the process memory limit set so its writes take the receive pool past three quarters. Assert no `WRITE` is answered `STATUS_INSUFFICIENT_RESOURCES` and `memory_pool_refusals_total{reason="share_cap"}` is unchanged. | a share cap ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) that fails a lone share's guests with I/O errors while no other share waits for the memory |
-| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, on its session and on another: assert `STATUS_ACCESS_DENIED` each time. Replay it with no lease context, then as it was sent: assert the open and its lease both times. Replay the `CREATE` of a directory naming its lease key again: assert the open, with no lease. Replay a `CREATE` made with a batch oplock, naming a lease key: assert `STATUS_ACCESS_DENIED`. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
+| §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, on its session and on another: assert `STATUS_ACCESS_DENIED` each time. Replay it with no lease context, then as it was sent: assert the open and its lease both times. Replay the `CREATE` of a directory naming its lease key again: assert the open, with no lease. Replay a `CREATE` made with a batch oplock, naming a lease key: assert `STATUS_ACCESS_DENIED`. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served; a `SET_INFO` of the position under 0: refused. Hold a `WRITE` under 2 for a full journal, replay it under 3 once there is room, then let the first run again: assert it `STATUS_FILE_NOT_AVAILABLE` and the bytes of a later `WRITE` under 3 kept. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
 | §4.3 session after a restart *(1 node)* | Hold a persistent open made on the node's first session after a start; restart the node and, before the client reconnects, set up a session, which takes the same session ID; drop that session's connection: assert the persistent open's timeout does not start, and the client's reconnect then succeeds. | an open named by a session ID a new process reuses |
 | §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
 | §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. B sends the same waiting `LOCK` twice: assert the first is `STATUS_LOCK_NOT_GRANTED` and the second waits; B then sends an unlock: assert `STATUS_RANGE_NOT_LOCKED` and the second still waits; repeat racing A's unlock, 10^3 times, B unlocking once per success: assert no lock of B's is left. A late `LockWaitOver` of an earlier request, `granted` true, comes while a later `LOCK` waits on the range another client now holds: assert it is not answered success. B closes its open with a `LOCK` waiting: assert `STATUS_RANGE_NOT_LOCKED`. An administrator revokes B's client with a `LOCK` waiting: assert the same. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |
@@ -3957,7 +3969,10 @@ maximum component length 255; and the file system name `NTFS`
 Every command and RPC the SMB adapter serves, the [RFC 17](rfc-17-vfs.md)
 service method it becomes, and what the adapter answers without the service.
 What each method then calls below is
-[RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s.
+[RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s. On 3.x, a
+request that names an open and whose row makes no service call makes one
+`DeletePending`, for its channel sequence alone
+([§6.5](#6.5%20Replay)).
 
 **SMB 2 and 3.**
 

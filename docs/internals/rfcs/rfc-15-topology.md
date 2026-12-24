@@ -588,7 +588,9 @@ as [RFC 11 §8.1](rfc-11-ownership.md#8.1%20Operations%20across%20shards) gives 
   check the operation against its open state, recall the caching grants it
   breaks, and hold the files until an outcome or a deadline in store time, no
   later than its own node lease expiry less the drift bound, and first commit a
-  durable hold record for the operation. Each participant draws, under each of
+  durable hold record for the operation. The prepare carries the call's
+  `Channel` and who made it, and the primary of the open it names checks it
+  first ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). Each participant draws, under each of
   its files' accept locks, the version that file's change takes from its own
   journal ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)),
   and answers yes with those versions, its (shard, epoch) and (node, node

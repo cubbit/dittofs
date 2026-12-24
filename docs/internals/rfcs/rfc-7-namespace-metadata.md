@@ -1553,7 +1553,10 @@ around the read.
 ### 5.3 Rename moves an entry and nothing else
 
 A rename **MUST NOT** change a handle ([§6.1](#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)), invalidate a lock ([RFC 14](rfc-14-open-state.md)), touch a
-ref ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)), or move a byte. Everything below this component keys on the
+ref ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)), or move a byte. Beside what
+[§5.1](#5.1%20One%20transaction) lists, its transaction writes the entry's new
+name in the record of each persistent open made through it
+([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)). Everything below this component keys on the
 file, which did not change.
 
 An implementation that has to do work proportional to a file's size or its lock
@@ -2593,7 +2596,7 @@ type Namespace interface {
 	// through an open, a delete on close), whose grant and privilege decide
 	// it (§7.4, §7.7, §8.2); nil otherwise.
 	Unlink(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, open *OpenGrant) (Orphaned, error) // §4; of a directory, range-guards its entries (§3.6)
-	Rename(ctx context.Context, id Identity, v Versions, from Handle, fromName []byte, to Handle, toName []byte, open *OpenGrant) (Orphaned, error) // §5
+	Rename(ctx context.Context, id Identity, v Versions, from Handle, fromName []byte, to Handle, toName []byte, open *OpenGrant, recs ...OpenRecord) (Orphaned, error) // §5; recs: open records its transaction writes, the moved file's under their new name (RFC 14 §9.4) and those that keep a replaced file (RFC 14 §9.1)
 	PendingReleases(ctx context.Context, share ShareID, shard ShardID) iter.Seq2[FileID, error] // recovery: one shard's rows of the pending-release index (§4.3)
 }
 

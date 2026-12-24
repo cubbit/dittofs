@@ -3202,6 +3202,7 @@ empty list.
 | `ErrExpired`: a ticket that ended after the call's header verified (§10) | `NFS4ERR_ACCESS`: the client does not resend, so the members before it never run twice, and its next call meets the expired context at unwrap | the RPC is rejected `RPCSEC_GSS_CTXPROBLEM`; NLM, NSM and MOUNT likewise |
 | `ErrState` (`AdapterVersion`) | never met: a node writes only an `Adapter` version every node of the installation reads ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)); the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`NoRecall`) | never met: it answers an acknowledgement, with no recall in flight, of a grant that covers opens, a lease or an oplock ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)); a delegation covers none, so an unasked `DELEGRETURN` is a return; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
+| `ErrState` (`StaleChannel`) | never met: it answers an SMB request whose channel sequence is stale ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and an NFS call carries none; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`CreateInUse`) | never met: it answers an SMB create naming a create ID another open of its client holds ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), and an NFS open carries none; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 
 The adapter answers the capacity error the service returns and decides none of

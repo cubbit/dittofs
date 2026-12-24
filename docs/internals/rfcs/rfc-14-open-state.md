@@ -2677,7 +2677,10 @@ stable before it is acknowledged
 [RFC 17](rfc-17-vfs.md#6.%20Invariants%2C%20and%20the%20test%20of%20each) V19).
 So must every write through an open while it is write-through: its create sets
 `Open.WriteThrough`, and `Update` sets or clears it later. A write admitted
-after the change is answered follows the new value. A reconnect and a replayed
+after the change is answered follows the new value: `CheckIO` answers, in the
+step that admits the write, whether its open is write-through
+([§11.3](#11.3%20Methods)), and the service makes the write stable when it is.
+A reconnect and a replayed
 create keep and answer the current value, whatever the request asks. A
 persistent open writes it nowhere and always answers it true, as its writes are
 stable without it.
@@ -2990,16 +2993,71 @@ pending is held in the file's table with the entry — parent and name — the
 marking open was opened through (`Via`, `Name`), the principal that marked it
 (`Delete.By`), and the marking open's reference. A rename of that entry,
 through this open or another, moves the open's `Name` in the rename's step, so
-the deferred unlink removes the entry's current name: the service calls
-`Opens.Renamed` once the rename commits, before it answers and still under the
-admission locks it holds, and the step moves the `Via` and `Name` of every open
-made through the old entry, and their counts of §9.5. A durable open of a file
-with no entry has no name to move, and its record is not rewritten; a
-persistent open's record is, in that step's transaction (§8.1). A record a
-crash or a failed write leaves naming the old entry removes nothing it should
-not — the deferred unlink removes the recorded entry only if it still names
-the file — so `Renamed` never fails the rename, which has already committed. That principal's delete access was decided
-when it marked the file, against the file and the directory it was opened
+the deferred unlink removes the entry's current name. The service makes the
+rename through `Opens.Renamed`, under the admission and accept locks it holds:
+the step moves the `Via` and `Name` of every open made through the old entry,
+and their counts of §9.5. The service passes the share's `FoldRule`, and the
+step compares names under it, as the store does: on a case-insensitive share an
+open made as `Report.txt` follows a rename or an unlink that spells the entry
+`REPORT.TXT`.
+
+**The rename's transaction writes the new name in the records too.** Within the
+step, `Renamed` builds the new `OpenRecord` of each persistent open made through
+the old entry (§8.1) and calls the service's `RenameTx.Write`, which commits them
+with the rename in one transaction; only then does the step move the names in
+memory. No other write of those records lands between the two, so none puts the
+old name back. A crash or a failover leaves the entry and the record under one
+name, and a reconnect under a lease that gives the current name is not refused
+for it. A write that commits nothing moves nothing, and the rename answers its error. A
+durable open of a file with no entry has no name to move, and its record is not
+rewritten. `Write` and `Moved` (below) run under the file's entry mutex, so
+neither may call the table or take an admission or accept lock. **(cluster)** How
+the records reach the commit when the file's primary is not the one that commits
+the rename is not settled here.
+
+**A write that answers an error may still have committed**
+([RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend)).
+The step then asks `RenameTx.Moved` whether the old entry still names the file,
+and moves the names if it does not; the rename answers the error either way. An
+error raised before the commit, by the rename's own checks or by a store that
+refuses the write for want of free space, committed nothing, unless it wraps
+`kv.ErrInDoubt` (RFC 16 §4.1): `Moved` answers "not moved" at once and writes
+nothing, so a full store still lets the file be removed. After any other error
+the commit may land late, once `Moved` has looked, so `Moved` **MUST** answer
+"not moved" only from a transaction that committed a write of the old entry,
+unchanged: the rename read that entry, so its late commit then conflicts and
+aborts. `Moved` runs under a short deadline of its own, since the request's may
+be what ended `Write`. While `Moved` fails too, the outcome is unknown: each
+later step on the file asks it again first, and the timer asks for every such
+file until it answers. Until it answers, the table **MUST NOT** write or delete
+those records, match a reconnect to their opens, or admit a change through
+`CheckChange`: such a call is answered `Moved`'s error, the close of a
+persistent open included, which stays open. A last close, when its open has no
+record, keeps the file's entry in the table and its delete pending, and hands
+over no deferred unlink, since the name to remove is not known; the step that
+gets the answer hands it over with the right name, through `Sink.Closed` when no
+close is there to return it.
+
+**A removed name is cleared after the commit.** After an unlink of the entry, or
+a rename over it, the service calls `Renamed` with no new name and no
+`RenameTx`, before it answers and still under the admission locks; for a
+directory, that step also ends its watches (§2.5). A persistent open's record is
+rewritten in that step's transaction, not in the unlink's, so a crash or a
+failed write can leave it naming the removed entry. The deferred unlink then
+removes nothing it should not, since it removes the recorded entry only if it
+still names the file, and `Renamed` never fails the unlink, which has already
+committed.
+
+> decision: after that crash a reconnect under a lease is still compared with
+> the removed name. It succeeds for the client that opened the file by it, and
+> is refused `ErrInvalid` for one whose file was renamed by another client
+> between its open and the unlink, which gives the older name. The entry it
+> opened through is gone, and the window is one record write. Write the cleared record in
+> the unlink's transaction, as the rename does, if a client is found that loses
+> work to it.
+
+The delete access of the principal that marked the file was decided
+when it marked it, against the file and the directory it was opened
 through
 ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)),
 and the unlink runs as it, through that reference, so the marking open's grant,
@@ -3312,7 +3370,7 @@ type Opens interface {
 
 `Opens.Durable` (§11.3) returns records for the unlink to write in its own
 transaction, so the unlink's half of §9.1 is the namespace's write, not this
-view's.
+view's; so is the record a rename moves (§9.4).
 
 > ponytail: `Clients.ByShard` scans every client record, since a mark's key
 > puts the shard last; a shard runs it once, when its grace begins, to tell each
@@ -3464,6 +3522,12 @@ type Clients interface {
 	Disconnect(ctx, c ClientID, s SessionRef, end SessionEnd) (gen uint64, err error) // ends one session as end says, at each primary before the lease owner; its closes reach Sink.Closed (§11.1); Last also removes the node's Reach.Sessions entry at end.Gen, or leaves a newer one and returns its Gen; zero once the entry is gone; ErrStaleClient once the record is released (§2.1)
 }
 
+// RenameTx is a rename's transaction, which Renamed runs (§9.4).
+type RenameTx struct {
+	Write func(ctx context.Context, recs []entity.OpenRecord) error // commits the rename and recs in one transaction
+	Moved func(ctx context.Context) (bool, error)                   // after an error from Write: whether the old entry no longer names the file; false only once a late commit of Write can no longer land
+}
+
 type Opens interface {
 	Open(ctx, who Caller, f FileKey, r OpenRequest) (OpenResult, error)
 	Replay(ctx, who Caller, share ShareID, r OpenRequest) (OpenResult, error) // §8.1: a create whose create ID names an open its client holds, of whichever file, answered as Open answers it; a zero result where none is named; changes nothing
@@ -3478,7 +3542,7 @@ type Opens interface {
 	Flushed(ctx, who Caller, o OpenID, loss uint64) error                   // ErrLost once per loss (§8.1)
 	Durable(ctx, f FileKey) (recs []entity.OpenRecord, commit func(committed bool), err error) // §9.1: the unlink writes recs in its transaction
 	Releasing(ctx, f FileKey) (done func(released bool), err error)          // §9.1: under the file's admission lock, marks f releasing; ErrFileOpen if an open exists, ErrReleasing if already marked; done(false) clears the mark
-	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte) error // §9.4: after a rename commits, moves the Via and Name of f's opens made through the old entry; a nil toName and zero toDir, after an unlink or a rename over f, clears them and, for a directory, ends its watches (§2.5)
+	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte, fold FoldRule, tx *RenameTx) error // §9.4: runs a rename's tx within f's step and moves the Via and Name of f's opens made through the old entry, names compared under fold, the share's rule; a nil tx, nil toName and zero toDir, after an unlink or a rename over f, clear them and, for a directory, end its watches (§2.5)
 	Entry(ctx, who Caller, f FileKey, o OpenRef) (dir FileID, name []byte, err error) // the Via and Name of the open o names, a lock state's open's for a Locked one, as renames have moved them; zero and nil for one made by handle, one whose entry was removed, or an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §3.5 reports a change to f's attributes or data there
 	Suspended(ctx, who Caller, f FileKey, o OpenRef) (TimeMask, error)     // the times the open o names leaves alone, a lock state's open's for a Locked one; zero for an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §5.1 passes them with the write (§2.2)
 	Privileged(ctx, who Caller, f FileKey, o OpenRef) (bool, error)        // whether the open o names, a lock state's open's for a Locked one, was granted privileged, as a backup-intent open by a privileged caller is; false for an anonymous or delegated reference; changes nothing
@@ -3519,7 +3583,7 @@ type Recovery interface {
 }
 
 type Checks interface {
-	CheckIO(ctx, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) error // want: ReadData for a read, WriteData for a write starting below the file's size, AppendData for one starting at or past it, which WriteData also admits (§2.2); f: the file o's handle names; its Shard, not o's, decides grace and anonymous I/O
+	CheckIO(ctx, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) (writeThrough bool, err error) // writeThrough: whether the open o names, a lock state's open's for a Locked one, is write-through as the I/O is admitted (§8.1), always true for a persistent open; false for an anonymous or delegated reference; want: ReadData for a read, WriteData for a write starting below the file's size, AppendData for one starting at or past it, which WriteData also admits (§2.2); f: the file o's handle names; its Shard, not o's, decides grace and anonymous I/O
 	CheckChange(ctx, who Caller, f FileKey, via *OpenRef, what ChangeMask) error // recalls grants and never waits; via: the open it came through, nil: none (§2.4); who.keepsNames() adds §9.5's rule to §7's, and, with ChangeReplace, refuses ErrAccess a target any open holds
 }
 ```
@@ -3772,7 +3836,7 @@ Deleted numbers are not reused.
 | L8 | After a failover, nothing is released before grace ends, except by a share's removal; a handover or a batch move of files hands the state over and runs no grace. | **(cluster)** Hold opens, locks and a grant, move the shard: no grace and every holding intact. Open a file, move the shard, unlink through the new primary: no release before grace ends. `DropShare` a share holding a blocked lock and a pending watch: both are answered, a reference there is `ErrBadState` and a reclaim `ErrNoReclaim`; the service's `ErrStale` for the share's handles is RFC 17's. |
 | L9 | Open state never makes an extent ineligible for eviction or reclamation. | Engine layer: hold an open and a lock on a file, evict and reclaim its extent: assert both proceed. |
 | L11 | (cluster) A primary serves no open state past its node lease expiry less the drift bound. | Pause a primary past its node lease, let a new primary finish grace, resume the old one: assert it grants nothing. |
-| L14 | A delete-pending file refuses every new open and every rename, keeps its name until its last open closes, and then loses that name through the ordinary unlink, run as the marker; it is durable while the file has a persistent open. | Open a file twice over SMB, the first delete-on-close; close the first. The name resolves, a third open through each protocol and a rename are refused `ErrDeletePending`; close the second, the name is gone and the file released; with a second hard link, only the opened name goes. On a directory holding an entry, a set disposition is refused `ErrNotEmpty`, and the close of a delete-on-close open leaves it. Repeat on a persistent open across a failover, and with the last open closed by an administrator's revoke: the unlink runs as the marker. Hold a persistent open and a volatile open of one file and set the disposition through the persistent one, which holds delete access: `F‖id‖dp` is written. Close the persistent open: the record is gone, and the volatile open's close still removes the name. |
+| L14 | A delete-pending file refuses every new open and every rename, keeps its name until its last open closes, and then loses that name through the ordinary unlink, run as the marker; it is durable while the file has a persistent open. | Open a file twice over SMB, the first delete-on-close; close the first. The name resolves, a third open through each protocol and a rename are refused `ErrDeletePending`; close the second, the name is gone and the file released; with a second hard link, only the opened name goes. On a directory holding an entry, a set disposition is refused `ErrNotEmpty`, and the close of a delete-on-close open leaves it. Repeat on a persistent open across a failover, and with the last open closed by an administrator's revoke: the unlink runs as the marker. Hold a persistent open and a volatile open of one file and set the disposition through the persistent one, which holds delete access: `F‖id‖dp` is written. Close the persistent open: the record is gone, and the volatile open's close still removes the name. On a share that folds case, open `Report.txt` with delete on close, rename it as `REPORT.TXT` to `new.txt`, and close: `new.txt` is gone. |
 | L15 | A reconnect matches only on principal, share, create ID and lease key, for an open under a lease key on the client too and, unless it is delete on close or its `Name` was cleared, on the file name, and moves an open under no lease key to a client that may receive it; it rebinds the open to the reconnecting session, refused for a call with no session when the open was created on one; a replay returns its first result; an app instance closes only another client's open, for a caller that may read the file. | Reconnect an SMB durable v2 open with each of another share, create ID and lease key: each refused, the exact match accepted. As another principal: `ErrAccess`, then the owner accepted. From another client: refused under a lease key, and under none accepted when `Adopt` is set, with the open, its locks and its charges then that client's. Reconnect with no session an open created on one: `ErrNotYoursSessioned`. Replay a create with a dropped reply: one open, `Replayed`. Replay it as another principal, then, for an open under a lease key, under another key, each on the open's session and on another: `ErrAccess` each time, the open unchanged; naming no key, for an open under one: `Replayed`, with the grant it holds; naming a key, for an open under none that holds an oplock: `ErrAccess`, and for one whose key was refused: `Replayed`, with no grant; as the owner on another session: `ErrCreateInUse`. On a persistent open, replay a lock with a sequence after a failover: success and one lock; a two-range lock under one sequence takes both ranges, and its retry after a refusal is applied, not answered as a replay. Reconnect in S2, drop S2's last channel: `Timeout` starts; equal session IDs on two nodes: disconnecting one leaves the other's opens. App instance: B with A's instance closes A's open; a lower version, a caller without read, and A's own second create do not. Under a lease, name another file: `ErrInvalid`, the open unchanged; the same as another principal: `ErrInvalid`; the same with another create ID: `ErrNoReclaim`; on an open that is delete on close, and on one whose name an unlink cleared: accepted. Move one of two v1 durable opens of one client, both with a zero create ID, then the other: both accepted. Reconnect an open made write-through at its create, one made so by `Update`, and one whose mark `Update` cleared: each keeps its current value and answers it. |
 | L16 | One grant per (client, lease key, file); opens under one key never break their own lease; a v2 lease's epoch rises with every change of its kind sent to the holder, and a v1 lease's stays zero; an NFS delegation is never a handle grant; the service asks no grant for an open of a directory (§2.4); a new v2 lease starts at its request's epoch and a timeout raises none; an unasked return of a delegation is valid, an acknowledgement of a lease or oplock with no recall in flight is `ErrNoRecall`; a stat open breaks no grant; a change through an open breaks the caller's other keys. | Open a file twice from one client under one key, then under a second key: the second open does not break the first's lease, the third does, the first lease starts at the request's epoch (smbtorture `v2_epoch1`), each break carries a higher epoch, and no delegation is offered with the handle kind. Through the service (`internal/vfs`), open a directory asking a lease: granted none, and no key is recorded. Return a delegation with no recall outstanding: accepted, the grant gone. Acknowledge a lease break twice, and once after its recall timed out: each `ErrNoRecall`, nothing changed (smbtorture `breaking2`, `breaking5`, `lease.timeout`); an acknowledgement to a kind the recall did not ask is `ErrInvalid`, and the recall stays for a lease and ends at none for an oplock. A stat open from another client against a write lease: no break; one asking write-EA: broken. Rename through an open under key A a file with a lease under key B from the same client: B is broken; with no `via`, it is not. Race first opens under one free key on two files of one primary, by alice and by mallory under one `ClientGuid`: exactly one holds a lease, and the other's open is granted uncached. |
 | L17 | A lock names an owner, and an NFSv4 or NLM owner's locks never conflict with each other; an NLM lock needs no open. A lock request's ranges are granted all or none, at most 64 of them, and only a single range waits; an unlock stops at the first range its owner does not hold, `ErrRangeNotLocked`, which an NFSv4 or NLM owner never meets. A loss of NLM locks raises the durable NSM state number and reports it before grace. | Two NFSv4 lock-owners of one client lock one range: the second refused, its `LockedError` naming the first; one owner's overlapping ranges merge. An NLM lock is held with no open and refuses an overlapping NFSv4 lock. Over SMB, lock three ranges in one call whose third conflicts: refused, none held; a 65-range list: `ErrInvalid`, no step taken; a two-range list asking to wait: answered as not waiting. Unlock three in one call whose second is not held: `ErrRangeNotLocked`, the first released and the third held. Fail over a shard holding two hosts' NLM locks: the number rose before grace, both are reported through `Revoked`, their reclaims granted and a non-reclaim lock `ErrGrace`; a restart notice from one releases its locks at once. |
@@ -3832,6 +3896,7 @@ Deleted numbers are not reused.
 | L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
 | L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal (on a protected record any other principal and the owner's proof, on one without `Protect` only another principal whose held ID is not the record's), then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; on a protected record, from another principal or from a caller that does not prove its owner, `ErrClientInUse`; on a record without `Protect`, from another principal holding ID 1 under 5, a rebind, and holding ID 9, `ErrClientInUse`. |
 | L74 | A directory that becomes delete pending, or is removed, ends every watch held on it, each told `ChangeDeletePending` once, and takes no new one while the mark stands or once it is removed (§2.5). | Watch a directory from one client with a filter that no change matches, and its parent, recursively, from another. Mark the directory by a set-disposition, and in a second run by closing an open with `Delete.OnClose`: the first watch is told `ChangeDeletePending` with no sweep, its client's watch count falls by one, and the parent's watch is told nothing. A new `Watch` on the directory is `ErrDeletePending`. Clear the mark: a new `Watch` is granted, and the old one hears nothing. Remove an empty watched directory held open, by a delete with POSIX semantics, by an NFS `RMDIR` and by a rename over it: each time its watch is told `ChangeDeletePending` once, and a new `Watch` through the service is `ErrDeletePending`. Rename a watched directory: its watch stays. |
+| L75 | A rename writes the new name in the record of every persistent open made through the entry in its own transaction, and no write from the table puts the old name back. | Open a file persistent under a lease and rename it through another client. Crash right after the transaction commits, restart, and reconnect giving the new name: the open. Fail the transaction uncommitted: the rename is an error, and a reconnect giving the old name is the open. Commit it and answer an error: the rename is an error, and after a lock through the open and a restart, a reconnect giving the new name is the open. The same with `Moved` failing too: the lock is refused and the record unchanged, until `Moved` answers. Hold the commit back until `Moved` has answered that nothing moved, then let it go: it aborts, and the entry and the record keep the old name. Refuse the rename for want of free space: it is an error, and an unlink of the file succeeds. Close a file's last open, marked delete on close, while `Moved` fails: the file is removed under its current name once `Moved` answers. |
 
 ## 13. Conformance
 

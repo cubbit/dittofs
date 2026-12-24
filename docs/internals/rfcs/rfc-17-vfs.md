@@ -680,14 +680,14 @@ store holds (below).
 | Type | What it is |
 | --- | --- |
 | `Identity` | what the adapter proved, not yet mapped through any share's policy, in neutral terms: `Proof`, how it was proved — `None`, `Claimed` (asserted, not proved), `Secret` (a shared-secret challenge, such as NTLM), `Ticket` (a third party's mutual proof, such as Kerberos); `Protection`, how its messages are protected — `None`, `Integrity` (every message signed), `Privacy` (every message sealed); `Claims`, the uid, gid and groups a client asserted, marked as claims and never trusted as proof; the client's address; and `Evidence`, what sign-in established — `Name`, the proven `Principal` or zero for none, `SIDs`, `DenyOnly`, `Expires` ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface)) — which key every cache, so a cache stays keyed on what was proved ([RFC 18 §7.1](rfc-18-identity.md#7.1%20Every%20key%20carries%20the%20whole%20proof)); never the session key. No protocol name, credential flavour or mechanism level: each adapter maps its own to `Proof` and `Protection` ([RFC 21 §11.4](rfc-21-nfs.md#11.4%20Open%20state), [RFC 22 §16.4](rfc-22-smb.md#16.4%20Open%20state)). Every method takes one inside a `Call`; the filesystem resolves it per share ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)), except a call that names no share, such as the `Clients` area's, which is mapped under the installation's defaults, never a share's ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
-| `Call` | `{Identity Identity; Caps Caps; Client ClientID; Session SessionRef; ByHolder bool; Channel struct{Seq uint16; Replay bool}}`: who a call comes from, taken by every method of every area but `SignIn`, `Keyless`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`, which act for no caller (§3.1). `Identity` is the user, what the resolver resolves and caches; the rest sit beside it, never inside it, so no cache ever sees them and two machines signed in as one principal share a resolution but never a client. `Caps` the capabilities the adapter states, one profile per call (below); the protocol is no field of `Call`, only a context label for observability (below); `Client` the machine, as the adapter proved it — for NFSv4.1 and SMB its session's, for an NFSv4.0 operation that names an open or lock owner that owner's client, and only a client confirmed under NFSv4.0, as [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines it, for NLM the host's client record, zero for an NFSv3 call that names no lock and for an NFSv4.0 operation that names only a stateid, which sets `ByHolder` instead; `Session` the SMB or NFSv4.1 session, zero otherwise; `ByHolder` a mark, set only by an NFSv4.0 row's `Resolve`, asking the service to judge a call that has no session and names no client by the holder of the state it presents (below); `Channel` an SMB request's channel sequence and whether it is a replay, checked through `Opens.Channel` ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). It is not `Identity.Client`, which is the client's address. One shape serves every call: an NFSv4 `REMOVE` or an SMB delete on close can name an open (`Target.Open`) whose `NotYours` check needs the call's client, and every access event carries the call's protocol label and the client the service judged the call by, `Client` or, for a call marked `ByHolder`, the holder (§3.3); a call that names no open, a `Lookup` say, leaves `Client` unused. A `Clients` method names the client it acts on as its own argument; only `Propose` and `Connect`, which come before there is one, take a `Call` whose `Client` is not yet that client |
+| `Call` | `{Identity Identity; Caps Caps; Client ClientID; Session SessionRef; ByHolder bool; Channel ChannelCheck}`: who a call comes from, taken by every method of every area but `SignIn`, `Keyless`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`, which act for no caller (§3.1). `Identity` is the user, what the resolver resolves and caches; the rest sit beside it, never inside it, so no cache ever sees them and two machines signed in as one principal share a resolution but never a client. `Caps` the capabilities the adapter states, one profile per call (below); the protocol is no field of `Call`, only a context label for observability (below); `Client` the machine, as the adapter proved it — for NFSv4.1 and SMB its session's, for an NFSv4.0 operation that names an open or lock owner that owner's client, and only a client confirmed under NFSv4.0, as [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines it, for NLM the host's client record, zero for an NFSv3 call that names no lock and for an NFSv4.0 operation that names only a stateid, which sets `ByHolder` instead; `Session` the SMB or NFSv4.1 session, zero otherwise; `ByHolder` a mark, set only by an NFSv4.0 row's `Resolve`, asking the service to judge a call that has no session and names no client by the holder of the state it presents (below); `Channel` `{Open OpenID; Seq uint16; Replay, Refuse bool}`, the check of an SMB request against the channel sequence of the open its FileId names, made through `Opens.Channel` ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), its zero `Open` asking for none (below). It is not `Identity.Client`, which is the client's address. One shape serves every call: an NFSv4 `REMOVE` or an SMB delete on close can name an open (`Target.Open`) whose `NotYours` check needs the call's client, and every access event carries the call's protocol label and the client the service judged the call by, `Client` or, for a call marked `ByHolder`, the holder (§3.3); a call that names no open, a `Lookup` say, leaves `Client` unused. A `Clients` method names the client it acts on as its own argument; only `Propose` and `Connect`, which come before there is one, take a `Call` whose `Client` is not yet that client |
 | `Handle` | opaque bytes naming a file or a pseudo directory (§3.4, [§4.4](#4.4%20Handles%20are%20opaque)) |
 | `OpenRef` | RFC 14's, aliased: `{Kind RefKind; State StateRef; Open OpenID; Handle Handle}` ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)). `Kind` is `Opened`, `Locked` (a lock state), `Delegated` or `Anonymous`; an NFS reference is its stateid, `State`, whose `Seq` is the seqid presented (zero: current; an older one is `StateError` `OldState`); an SMB one is its `OpenID`, its shard in `State.Shard`. It is the only place that seqid travels: `Seqs` carries the owner sequence numbers only. It names no client — the call's client is the one the adapter proved (`Call.Client`), or for a call marked `ByHolder` the one on the state it resolves to — and carries no identity: the call's `Identity` is compared with the principal the open was granted to, a lock state's open's for a `Locked` one (§3.1). `vfs.Anonymous(h)` builds an anonymous one, `vfs.Delegated(g, h)` one for I/O under a delegation |
 | `Target` | `{H Handle; Open *OpenRef}`: what a mutation acts on — the file for an attribute change, the directory for a name change — and, when set, the open the request came through, whose grant authorises it ([§4.6](#4.6%20One%20chokepoint)). `Open` is always an open of the file the change acts on — for a name change, the named entry's file, as an SMB rename or delete through its `FileId` sends — never an open of the directory in `H`; it is the `via` RFC 14's `CheckChange` takes, which refuses an open of any other file ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
 | `Cursor` | where a listing resumes: the 63-bit digest of the last entry returned ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)), zero to start |
 | `FilesystemInfo`, `Capabilities` | what `StatFS` answers: [RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)'s two types, each with one more field. `FilesystemInfo.MountedOn uint64` is the numeric file id of the pseudo-filesystem node at the share's path, the directory the share is mounted on, never the directory above it, which NFSv4 reports as the share root's `mounted_on_fileid` ([RFC 21 §7.4](rfc-21-nfs.md#7.4%20Pseudo-filesystem%2C%20SECINFO%20and%20locations)); for a handle inside a snapshot, which NFS serves as a filesystem of its own, it is the numeric id of the share's browse directory, which the snapshot's root reports as its `mounted_on_fileid` ([RFC 12 §2.5](rfc-12-snapshots.md#2.5%20Browsing%20a%20snapshot), [RFC 21 §7.1](rfc-21-nfs.md#7.1%20File%20handles)); it is zero in what `StatFS` answers for a pseudo directory, which is mounted on nothing. The service computes it from the pseudo-filesystem ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)) and the snapshot view, not from the `File`, which is the stored record. `Capabilities.UTF8Only bool` is true where the share holds no name that is not UTF-8: under the `windows` name rule, or on a case-insensitive share ([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use), [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case)); false on a case-sensitive share under the `posix` rule. The service computes it from those two rules, so an adapter reads one bit and decides nothing ([RFC 21 §7.3](rfc-21-nfs.md#7.3%20Names)'s `fs_charset_cap`) |
 | `DirEntry`, `Page`, `EntryFields` | one listed entry — name, handle, its digest as cursor, its file's `Number`, and its `File` when asked; the number is filled for every entry the caller may list, from the entry row ([RFC 7 §2.2](rfc-7-namespace-metadata.md#2.2%20Entry)), also where a caller who may not traverse the directory is given no handle or `File`, as POSIX `readdir` gives `d_ino` without search permission, so NFS's required `fileid` costs no record read per entry; a mount in the pseudo-filesystem lists with its pseudo directory's number, the file id it is mounted on; a page `{Entries []DirEntry; Next Cursor; EOF bool}`; which fields a listing fills |
-| `OpenRequest`, `OpenResult` | disposition, access, deny, `Stream` (the name of the named stream to open, empty for the file itself: the service finds that stream among the file's and passes its id to open state, [RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods), and never answers an open that names a stream with the file itself, [RFC 22 §12.1](rfc-22-smb.md#12.1%20Streams); a stream the file lacks is `ErrNotFound` when the disposition may not create), the caching grant wanted, `Conn` (SMB: the principals of the other sessions signed in on the open's connection, one of whom among an existing lease's openers lets the caller join it, [RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)), durability, delete on close, `Backup` (the open asks for backup or restore intent: it is marked privileged when the caller is privileged, [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved), and otherwise opens unprivileged), `RegularOnly` (the open opens a regular file alone: the service refuses any other type before open state records the open, a directory `ErrIsDir` and any other type `ErrInvalid`, each a `TypeError`, [§4.3](#4.3%20Errors%20are%20neutral%20values)), `MaximumAllowed` in its access (SMB's `MAXIMUM_ALLOWED`, which the service resolves to `G`, with the open's privilege on a backup intent, [RFC 19 §3.4](rfc-19-authorization.md#3.4%20Maximal%20access%20and%20an%20open%27s%20grant)), `WantOpenID` and `GrantBelongsToOpen`, read from the call's `Caps` (below), create GUID and app instance, write-through for the whole open, reclaim, the owner of opens and its sequence, a reconnect's match, a snapshot token, the parent and name it resolves through, `CreateArgs` for a create / the `OpenRef`, the `File`, `MaximalAccess`, the grant given, the durability the open holds and its timeout (none for an open that asked it and was not granted it, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), whether the open is write-through now, on a reconnect and a replay too, `Confirm` (the owner must confirm first, [RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)), `Created`, and the parent's `WCC` when it created |
+| `OpenRequest`, `OpenResult` | disposition, access, deny, `Stream` (the name of the named stream to open, empty for the file itself: the service finds that stream among the file's and passes its id to open state, [RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods), and never answers an open that names a stream with the file itself, [RFC 22 §12.1](rfc-22-smb.md#12.1%20Streams); a stream the file lacks is `ErrNotFound` when the disposition may not create), the caching grant wanted, `Conn` (SMB: the principals of the other sessions signed in on the open's connection, one of whom among an existing lease's openers lets the caller join it, [RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)), durability, delete on close, `Backup` (the open asks for backup or restore intent: it is marked privileged when the caller is privileged, [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved), and otherwise opens unprivileged), `RegularOnly` (the open opens a regular file alone: the service refuses any other type before open state records the open, a directory `ErrIsDir` and any other type `ErrInvalid`, each a `TypeError`, [§4.3](#4.3%20Errors%20are%20neutral%20values)), `MaximumAllowed` in its access (SMB's `MAXIMUM_ALLOWED`, which the service resolves to `G`, with the open's privilege on a backup intent, [RFC 19 §3.4](rfc-19-authorization.md#3.4%20Maximal%20access%20and%20an%20open%27s%20grant)), `WantOpenID` and `GrantBelongsToOpen`, read from the call's `Caps` (below), create GUID and app instance, write-through for the whole open, reclaim, the owner of opens and its sequence, a reconnect's match, a snapshot token, the parent and name it resolves through, `CreateArgs` for a create / the `OpenRef`, the `File`, `MaximalAccess`, the grant given, the durability the open holds and its timeout (none for an open that asked it and was not granted it, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), whether the open is write-through now, on a reconnect and a replay too, `Replayed` (a replayed create answered with the open it made, which the adapter counts, [RFC 22 §16.7](rfc-22-smb.md#16.7%20Monitoring)), `Confirm` (the owner must confirm first, [RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)), `Created`, and the parent's `WCC` when it created |
 | `AttrChange` | `metadata.Attrs` plus `Owners` (a new owner or group by the protocol's spelling, a uid, a gid or an owner string, which the service finds as `Find` does only once it has admitted the call, so a caller the share refuses gets that refusal whether or not a principal holds the spelling; a spelling set takes the place of the owner or group `Attrs` names, and a `Create` or an `Open` that creates finds its `CreateArgs.Owners` the same way, before it takes any lock), `Guard *time.Time` (a ctime guard, [RFC 20 §2.4](rfc-20-adapters.md#2.4%20Protocol%20details%20that%20stay%20in%20the%20adapter); one that no longer holds is `ErrGuardFailed`, §4.3), `DeleteOnClose *bool`, `Suspend`, `Resume` time masks and `WriteThrough *bool` (sets or clears the open's write-through, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), the last three only through an open. A change that names `WriteThrough` alone changes no file: it asks no right, recalls no grant and moves no time. It carries `ModeMask *uint32` and `ACL *ACLSet` beside them (§3.1): with `ModeMask` set, `Attrs.Mode`, named by `AttrMode`, applies only to the bits the mask names and the stored mode keeps the rest, as a `chmod` of those bits, so a zero mask changes no bit; `ACL` is an ACL set by its parts ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)), applied with the attributes in one transaction. `Attrs` sets the access or the modify time either to a time the caller gives (`WithAccess`, `WithModify`) or to the server's time (`WithAccessNow`, `WithModifyNow`, which set `AttrAccessNow` or `AttrModifyNow` beside `AttrAccess` or `AttrModify` and carry no time): the server's is the metadata store's clock when it applies the change, clamped one microsecond past the time the file holds ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), never the adapter's clock |
 | `Access` | an access mask in RFC 7's terms ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)), plus `MaximumAllowed` (`0x02000000`, SMB's `MAXIMUM_ALLOWED`), which only `OpenRequest.Access` carries and §5.3 resolves to `G` before any check |
 | `WCC` | `{Before *File; After File}`: one object's attributes either side of a mutation, from one hold of its accept lock; when `Before` is nil is [§5.7](#5.7%20GetAttr)'s |
@@ -731,6 +731,44 @@ which marks the client ended in that primary's client index
 after which the client's calls are `StaleClient` and its references absent. A
 call refused for its reference or its principal, and one presenting a revoked
 reference, counts as no activity.
+
+**A call whose `Channel` names an open is checked against that open's channel
+sequence.** `Channel.Open` is the open the request's FileId names, stated apart
+from the call's other arguments because a method such as `GetAttr` takes a
+handle and names no open; a zero `Open` asks for no check, as every NFS call,
+every call at an SMB dialect before 3.0 and a `CREATE` leave it, and the
+`Seq` of a `CREATE` that makes an open becomes that open's first. `Seq` is the
+request's channel sequence, `Replay` its replay flag, and `Refuse` says that a
+stale request is refused, which the adapter knows from the command and the
+service cannot: one `GetAttr` serves a `QUERY_INFO`, which runs when stale, and
+an `IOCTL`, which does not
+([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
+
+The service checks after admission (§4.9) and before anything else the call
+does, at the primary of the open's file, through `Opens.Channel`, which counts
+the call in flight until it returns; a call another primary coordinates, a
+`Rename` say, is checked there in its prepare and counted until its hold ends,
+by the outcome or at the hold's deadline. A stale call with `Refuse` set is
+answered `StateError` `StaleChannel` and changes nothing; without it the call
+runs. An error of `Opens.Channel` is the call's.
+
+**Each call is judged by itself**, so nothing is kept between two calls of one
+request or between two attempts of a held one. A request held between attempts
+counts nowhere, so its replay under a newer sequence runs and raises the
+open's, and the next attempt of the original is then older and is refused if
+it sets `Refuse`. So once its replay has run under a newer sequence, a held
+`WRITE`, `SET_INFO` or `IOCTL` never runs, and cannot undo what the client
+changed since.
+
+> decision: the check travels on the call that does the work rather than in a
+> pair of calls around the request, which would cost a forwarded request two
+> more round trips and leave a count behind when the gateway node stops between
+> them. Nor is a held request's first verdict kept: the counts are lost in a
+> failover, so its next attempt, not judged again, could overwrite a later write
+> already answered. The cost: a held request whose client moved to a new
+> sequence is refused at its next attempt, where MS-SMB2 3.3.5.2.10 would let
+> it finish. Overturned if a client is seen to fail an operation on that refusal
+> instead of sending it again.
 
 **The service acts on what the caller states, never on its protocol.** A rule
 that differs between clients reads a capability the adapter states, one bit of
@@ -1087,7 +1125,8 @@ that is a side effect of serving the read, never a second call. So is a client's
 activity: a call on the list with no session, `Read`, `Seek`, `TestLock` or
 `Record` among them, made by or judged as a client holding a lease, is reported
 to that client's lease owner as activity (§3.0), which keeps the lease and is
-no change the call makes.
+no change the call makes. So is the channel sequence a call's `Channel` raises
+(§3.0): `GetAttr` with one is still on the list.
 
 > decision: the attributes are always returned, and atomic when present:
 > `After` always, `Before` only as [§5.7](#5.7%20GetAttr) says. Rejected: a separate `GetAttr`, which is not atomic with the change and lets
@@ -1540,6 +1579,8 @@ An open-state call is named by its RFC 14 view (§2.3); `openstate.Clients` is
 qualified so as not to read as the store's `metadata.Clients`, and a bare
 `Opens` is RFC 14's view too, never the store's `metadata.Opens`
 ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)).
+Every method first calls `Opens.Channel` when the call's `Channel` names an open
+([§3.0](#3.0%20Value%20types)), which the rows do not repeat.
 
 | Method | Metadata calls (RFC 7, RFC 6, RFC 14, RFC 16, RFC 12) | Engine calls (RFC 8) | Runs at |
 | --- | --- | --- | --- |
@@ -1555,7 +1596,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `LookupEntry` | `Namespace.LookupEntry`; `ReadDir`'s rights, filter and fields, for one entry; `ErrNotFound` for a name the listing would not yield | `Overlay` | as `Lookup` |
 | `ReadDir` | `Namespace.Entries` or `EntriesPlus` | `Overlay` per entry, batched per primary through `Peers.Overlay` | the directory's primary |
 | `Create`, `Link` | `Namespace.Create`, with the umask, ACL set and extended attributes its `CreateArgs` carry, / `Link`, `Checks.CheckChange` on the parent, and for `Link` on the linked file, `ChangeAttrs`, whose link count and change time change | `Draw` (parent, new file) | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
-| `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed` after a rename, and after an unlink or a rename over a file or directory to clear its opens' entry and end a directory's watches ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
+| `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed`, with the share's fold rule, which runs a rename's `Namespace.Rename` within its step, and again after an unlink or a rename over a file or directory to clear its opens' entry and end a directory's watches ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
@@ -1716,7 +1757,9 @@ same grace), `LocksHeld` (a lock owner released, or a lock state freed, while
 it still holds locks; a live open or grant freed), `BadSeqID` (an
 NFSv4.0 owner sequence out of order), `NoRecall` (an acknowledgement of a lease
 or oplock with no recall in flight), `CreateInUse` (an SMB create naming a create
-ID another open of its client holds, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), `NotYours` (state another client or
+ID another open of its client holds, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), `StaleChannel` (an SMB
+request whose channel sequence is stale, or that replays one still in flight
+under an earlier sequence, §3.0), `NotYours` (state another client or
 principal holds, §3.1), `OpenMode` (a reference whose access mode does not
 allow the call: a write through a read grant, §3.1, or through an open not
 granted it) and `Revoked` (the call
@@ -1880,7 +1923,7 @@ default: // anonymous, delegated or no open: the caller afresh
 	err = meta.Files.Authorize(ctx, caller, h, parent, want) // parent: the directory h was resolved through, or zero
 }
 // the chokepoint has emitted the access event the audit policy selects (§3.3)
-err = open.CheckIO(ctx, keyOf(f), ref, r, want)   // or CheckChange: deny modes, locks, grants — RFC 14 §7
+wt, err = open.CheckIO(ctx, keyOf(f), ref, r, want) // wt: the open is write-through (§5.1); or CheckChange: deny modes, locks, grants — RFC 14 §7
 ```
 
 - **The share grant is checked on every call**, not only at `Root`. The
@@ -2256,7 +2299,8 @@ func (s *Filesystem) writeOnce(ctx context.Context, c Caller, ref OpenRef, f Fil
 	if off >= f.Size {
 		want = AppendData
 	}
-	if err = s.checks.CheckIO(ctx, c.Who(), keyOf(f), ref, span(off, src), want); err != nil { // step 3: ErrGrace, ErrLocked, ErrShareViolation, ErrDelay(DelayRecall)
+	wt, err := s.checks.CheckIO(ctx, c.Who(), keyOf(f), ref, span(off, src), want) // wt: the open is write-through as this write is admitted
+	if err != nil { // step 3: ErrGrace, ErrLocked, ErrShareViolation, ErrDelay(DelayRecall)
 		return wr, false, err
 	}
 	if len(src) == 0 { // a write of no byte returns after step 3: nothing reserved, cleared, timed or staged (above)
@@ -2291,7 +2335,7 @@ func (s *Filesystem) writeOnce(ctx context.Context, c Caller, ref OpenRef, f Fil
 		res.Release()
 		return WriteResult{}, retry, err
 	}
-	if stable(ref, st) {
+	if stable(f.Share, wt, st) { // the share is continuously available, the open write-through, or the client asked
 		var v Verifier
 		v, _, err = s.engine.Commit(ctx, f.Share, f.ID, off, int64(len(src))) // step 7: RFC 8 §5.1
 		if err == nil && v != wr.Verifier { // a loss between staging and the sync may have taken it (§5.8)
@@ -2306,7 +2350,7 @@ func (s *Filesystem) writeOnce(ctx context.Context, c Caller, ref OpenRef, f Fil
 **Which writes are stable.** A write is stable when the client asks for it (NFS
 `FILE_SYNC` or `DATA_SYNC`, SMB write-through), and every write through an open
 that is write-through, set at its create or later by `SetAttr`, which open state
-remembers
+remembers and `CheckIO` answers as it admits the write
 ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
 Every write through a persistent open, or through any open on a continuously
 available share, is stable whatever the client asked: those opens survive a
@@ -2485,7 +2529,9 @@ since only an SMB open can mark a file and a delete on close is Windows'
 delete (§3.0), and through the marking open's `OpenGrant`, so that open's grant — a backup or restore intent's privilege
 included — authorises it ([§4.6](#4.6%20One%20chokepoint),
 [RFC 7 §8.2](rfc-7-namespace-metadata.md#8.2%20A%20delete%20on%20close%20is%20an%20ordinary%20unlink%2C%20later)),
-and returns the parent's `WCC`. One still refused is logged at `Warn`, counted
+and returns the parent's `WCC`. While a rename's outcome is unknown the close
+hands over no unlink, and open state reports it later through `Sink.Closed`
+([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)). An unlink still refused is logged at `Warn`, counted
 (§7), and the file keeps its name: the client has closed, and no reply reaches
 it.
 
@@ -2592,7 +2638,7 @@ func (s *Filesystem) unlinkLocked(ctx context.Context, c Caller, dir Target, nam
 		r.Dir.After = s.overlaid(ctx, dir.H)
 	}, fileOf(dir.H), f.ID)
 	if err == nil { // still under the admission locks: clears its opens' entry, and ends a directory's watches (RFC 14 §2.5)
-		if rerr := s.opens.Renamed(ctx, keyOf(f), fileOf(dir.H), name, FileID{}, nil); rerr != nil {
+		if rerr := s.opens.Renamed(ctx, keyOf(f), fileOf(dir.H), name, FileID{}, nil, foldOf(f.Share), nil); rerr != nil {
 			s.log.Warn("open names not cleared", "err", rerr)
 		}
 	}
@@ -2636,6 +2682,9 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 	if err := s.authz.Rename(ctx, c, from, src, to, dst); err != nil { // delete-child at from, add-entry at to; through an open its grant
 		return RenameResult{}, err
 	}
+	if exists && dst.ID == src.ID && !respells(from.H, fromName, to, toName) {
+		return s.unchanged(ctx, from.H, to), nil // two names of one file: nothing changes (RFC 7 §5.4), and open state is not told
+	}
 	if err := s.checks.CheckChange(ctx, c.Who(), keyOf(to), nil, ChangeAddEntry); err != nil { // ErrDeletePending: the target directory is marked (§5.4)
 		return RenameResult{}, err
 	}
@@ -2657,21 +2706,26 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 		// One transaction; the loop check — a directory into its own subtree, ErrInvalid —
 		// is inside it (RFC 7 §5.2); ErrCross(CrossProject) across tree quotas (RFC 7 §2.8).
 		// Across two primaries this filesystem, as coordinator, prepares at the other (RFC 15 §4.2).
-		orphan, err = s.meta.Namespace.Rename(ctx, c.Resolved(), v, from.H, fromName, to, toName, grantOf(from.Open))
+		// Open state runs it, so the opens made through the old entry follow it, a
+		// persistent one's record in the same transaction (RFC 14 §9.4).
+		err = s.opens.Renamed(ctx, keyOf(src), fileOf(from.H), fromName, fileOf(to), toName, foldOf(src.Share), &RenameTx{
+			Write: func(ctx context.Context, recs []entity.OpenRecord) (err error) { // a replaced dst's records, from Opens.Durable before this call, go with recs (RFC 14 §9.1)
+				orphan, err = s.meta.Namespace.Rename(ctx, c.Resolved(), v, from.H, fromName, to, toName, grantOf(from.Open), recs...)
+				return err
+			},
+			// At once when Write failed before its commit and not kv.ErrInDoubt, read before storeErr; else one transaction, which
+			// rewrites an entry still there so a late commit of Write aborts.
+			Moved: func(ctx context.Context) (bool, error) { return s.nameGone(ctx, from.H, fromName, src.ID) },
+		})
 		r.From.After, r.To.After = s.overlaid(ctx, from.H), s.overlaid(ctx, to)
 		if err == nil && src.Type == Dir && !sameDir(from.H, to) { // its ".." changed
 			moved := WCC{After: s.overlaid(ctx, src.Handle)}
 			r.Moved = &moved
 		}
 	}, fileOf(from.H), fileOf(to), src.ID, dst.ID)
-	if err == nil { // still under the admission locks: the opens made through the old entry follow it (RFC 14 §9.4)
-		if rerr := s.opens.Renamed(ctx, keyOf(src), fileOf(from.H), fromName, fileOf(to), toName); rerr != nil {
-			s.log.Warn("open names not moved", "err", rerr) // the rename committed; a stale record is safe (RFC 14 §9.4)
-		}
-		if exists { // the replaced target's entry is gone, as after an unlink
-			if rerr := s.opens.Renamed(ctx, keyOf(dst), fileOf(to), toName, FileID{}, nil); rerr != nil {
-				s.log.Warn("open names not cleared", "err", rerr)
-			}
+	if err == nil && exists && dst.ID != src.ID { // still under the admission locks: as after an unlink, a replaced target's opens lose their entry, and a directory's watches end (RFC 14 §9.4)
+		if rerr := s.opens.Renamed(ctx, keyOf(dst), fileOf(to), toName, FileID{}, nil, foldOf(dst.Share), nil); rerr != nil {
+			s.log.Warn("open names not cleared", "err", rerr) // the rename committed
 		}
 	}
 	if err == nil && orphan.File != 0 {
@@ -3292,6 +3346,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V46 | `Refuse` advances the owner's sequence for `RefusedInvalid` and for nothing else, and a refusal for a reference or a principal advances none. | An NFSv4.0 owner's `Refuse` with `RefusedInvalid` at its next number, then its next request at the number after: served; at the same number: `BadSeqID`. `Refuse` with `RefusedBadState`, and a marked `Close` refused `NotYours`, then the owner's next request at the unmoved number: served. A `Refuse` for an `OPEN` of a new owner, through `vfs.Anonymous` of its directory: no `Sequence` created. |
 | V47 | A call with no session counts as its client's activity, at most once per renewal interval, and a refused one counts as none. | On `memory.New`'s clock, a client's lease run most of its length, one marked `Write`, then the rest: the client is still live; the same with the `Write` refused `NotYours`: the client expired. A `Read` and a `TestLock` that change nothing count the same way. 100 marked writes within one renewal interval report one activity. A marked `Write` after the client's expiry reached its primary: `StaleClient`. |
 | V48 | An ACL set commits with the attribute change or the create that carries it, or not at all, and leaves every part it does not name as stored. | A `SetAttr` of mode 04750 with an access list stores the list as sent, setuid set and `Mode` the list's own bits; with a fault injected on the store's commit, neither changes. An administrator's set of the access list alone keeps the audit list and its flags, and a set without `ACLListFlags` over a protected list keeps it protected. A mask of 0070 with mode 0050 changes only the group bits, and a mask of 0 none. A create with mode 0644, umask 022 and an access list granting `GROUP@` write data stores the list as sent and a mode whose group bits read write. |
+| V49 | A call whose `Channel` names an open is judged against that open's sequence before it does anything, and is counted in flight until it returns; a stale one is refused only when it sets `Refuse`, and a call naming no open is never judged. | Raise an open's sequence to 2. A `Write` at 1 with `Refuse`: `StaleChannel`, nothing written; a `Read` at 1 without it: served; a `GetAttr` at 1: refused with it, served without; a `Write` with a zero `Channel`: served. Hold a `Write` at 2 inside the service, behind a clone: a replay at 3 is `StaleChannel` until it returns. Answer a `Write` at 3 `ErrDelay`, run its replay at 4, then the first again at 3: `StaleChannel`, the bytes written once. |
 | §3.2 | A callback path moves; notifications honour traverse; a break that times out leaves its opens usable. | A recursive watch reports nothing below a directory its holder cannot traverse; an SMB lease whose break times out leaves its open usable for the holder's next write. |
 | §3.2 | A lost back channel is offered no grant until it is re-registered, on one node too. | An NFSv4.1 client holding a read delegation has its back channel's connection drop: after `ChannelDown`, `Record` shows `Reach.Down` set and its next open is offered no delegation; its next `Connect` on the same node clears it, as `Record` shows, and the open after that is offered one. A `ChannelDown` from a node the record no longer names changes nothing. |
 | §4.9 | Only a `HostCall` `Root`, `ListShares` or `Lookup`, or a `HostCall` lock call, `GetAttr`, or share-reservation `Open` or `Close`, meets step 2's lowered minimums; `HostCall` on any other method naming a share, or with a `Session`, is `ErrInvalid`. | On a share whose `MinProof` is `Ticket` and `MinProtection` `Integrity`: an NLM lock and an NLM `GetAttr` at `Claimed` are admitted and one at `None` refused `ErrWrongSecurity`; a `HostCall` `SetAttr` is `ErrInvalid`; an NFSv3 `Root`, `Lookup` and `ListShares` at `Claimed` are admitted, and a `GetAttr` from NFSv3 at `Claimed` with the handle that `Root` returned, or that a `HostCall` `Lookup` below the share's root returned, is refused `ErrWrongSecurity`; an NFSv4 `Root` naming the share, and an SMB `ListShares`, at `Claimed` are refused or leave the share out. A `HostCall` `Lock` that carries a `Session`: `ErrInvalid`. |

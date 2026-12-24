@@ -108,7 +108,7 @@ The questions piece 1's build left open, which may add more, are plan §5 Q4.
 
 **D8. What #3526 settled** (written into RFC 7, 14, 16, 17, 21 and 22 by #3529):
 - Every method but `Principals`' `SignIn`, `ServerNames` and `Spell`, `NoticeCallbacks` and `Lease` takes a `vfs.Call` (`Identity`, `Protocol`,
-  `Client`, `Session` and `Channel{Seq, Replay}`), not an `Identity` with more fields: the
+  `Client`, `Session` and `Channel{Open, Seq, Replay, Refuse}`), not an `Identity` with more fields: the
   resolver caches only `Identity`, so over NFSv4.1 and SMB two machines signed in as one user
   never share a client. A call that names no open leaves `Client` unused. NFSv4.0's client is the
   one on the state its stateid resolves to, or for an operation that names an open or lock owner,
