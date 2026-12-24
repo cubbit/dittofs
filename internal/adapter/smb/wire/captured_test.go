@@ -96,14 +96,10 @@ func checkSambaCaptures(dir string, areas map[string]string) []string {
 				continue
 			}
 			// A chain's members may be answered in messages of their own, so
-			// a reply answers one of its request's members. It names that
-			// member's session, or the new one where the member is a
-			// SESSION_SETUP that names none: two of those, each the first of
-			// its connection, differ in nothing a header holds, so their
-			// replies swapped are not told apart.
-			if !reply || !slices.ContainsFunc(asked, func(q *Header) bool {
-				return q.MessageID() == heads[0].MessageID() && q.Command() == heads[0].Command() &&
-					(q.SessionID() == heads[0].SessionID() || q.SessionID() == 0 && q.Command() == commandSessionSetup)
+			// a reply answers one of its request's members, and each member of
+			// a chained reply does.
+			if slices.ContainsFunc(heads, func(r *Header) bool {
+				return !slices.ContainsFunc(asked, func(q *Header) bool { return answers(r, q) })
 			}) {
 				fail("%s: not a reply to the request beside it", name)
 			}
@@ -132,6 +128,26 @@ func checkSambaCaptures(dir string, areas map[string]string) []string {
 	}
 	slices.Sort(bad)
 	return bad
+}
+
+// answers reports whether r is a reply to q: a server's message of q's command
+// and message ID, naming q's session. A related member may name none, all ones,
+// and a session's first SESSION_SETUP names 0 and is answered with the new one:
+// two of those, each the first of its connection, differ in nothing a header
+// holds, so their replies swapped are not told apart.
+func answers(r, q *Header) bool {
+	if r.Flags()&FlagServerToRedir == 0 || r.MessageID() != q.MessageID() || r.Command() != q.Command() {
+		return false
+	}
+	switch q.SessionID() {
+	case r.SessionID():
+		return true
+	case 0:
+		return q.Command() == commandSessionSetup
+	case ^uint64(0):
+		return q.Flags()&FlagRelatedOperations != 0
+	}
+	return false
 }
 
 // chain returns the header of each member of the message in the golden file
@@ -175,6 +191,8 @@ func TestSambaCaptureCheckReports(t *testing.T) {
 	first := msg(5, 4, signed)
 	cut := first[:2*offNextCommand] + "40000000" + first[2*offNextCommand+8:]
 	chained := cut + msg(8, 5, signed)
+	reply := msg(5, 4, signed|FlagServerToRedir)
+	replies := reply[:2*offNextCommand] + "40000000" + reply[2*offNextCommand+8:]
 	good := map[string]string{
 		"samba-io-read-request":       msg(8, 4, signed),
 		"samba-io-read-reply":         msg(8, 4, signed|FlagServerToRedir),
@@ -201,6 +219,17 @@ func TestSambaCaptureCheckReports(t *testing.T) {
 			"samba-io-setup-request": msg(commandSessionSetup, 1, 0), "samba-io-setup-reply": of("02", msg(commandSessionSetup, 1, signed|FlagServerToRedir)),
 		}, ""},
 		{"a reply that names a session its request does not", map[string]string{"samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir))}, "samba-io-read-reply: not a reply"},
+		{"a reply to a related member that names no session", map[string]string{
+			"samba-io-read-request": cut + of("ffffffffffffffff", msg(8, 5, signed|FlagRelatedOperations)),
+			"samba-io-read-reply":   of("02", msg(8, 5, signed|FlagServerToRedir)),
+		}, ""},
+		{"a reply to an unrelated request that names all ones", map[string]string{
+			"samba-io-read-request": of("ffffffffffffffff", msg(8, 4, signed)), "samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir)),
+		}, "samba-io-read-reply: not a reply"},
+		{"a chained reply whose second member answers nothing", map[string]string{
+			"samba-io-read-request": chained, "samba-io-read-reply": replies + msg(8, 6, FlagServerToRedir),
+		}, "samba-io-read-reply: not a reply"},
+		{"a chained reply", map[string]string{"samba-io-read-request": chained, "samba-io-read-reply": replies + msg(8, 5, FlagServerToRedir)}, ""},
 		{"a reply to another session's request", map[string]string{
 			"samba-io-read-request": of("01", msg(8, 4, signed)), "samba-io-read-reply": of("02", msg(8, 4, signed|FlagServerToRedir)),
 		}, "samba-io-read-reply: not a reply"},
