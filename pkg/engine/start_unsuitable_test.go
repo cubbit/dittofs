@@ -428,6 +428,35 @@ func TestABindAfterTheLateAttachSucceeds(t *testing.T) {
 	}
 }
 
+// A late attach on a default node holds no share back: a share handed to
+// Start with no record, one whose removal finished, attaches on the retried
+// open with no refusal and no share_journal_unmatched, as before per-device
+// journals.
+func TestALateAttachOnADefaultNodeHoldsNoShare(t *testing.T) {
+	s := newStarter(t, withOpens(unsuitable()))
+	s.closeAtEnd(t)
+
+	gone := s.two
+	gone.ID = entity.NewShareID()
+	gone.Tag = s.two.Tag + 1 // a tag no share record names
+	s.more = append(s.more, gone)
+
+	if err := s.start(t); err != nil {
+		t.Fatal(err)
+	}
+
+	s.retry(t, retryEvery)
+	s.attached(t)
+
+	if err := s.e.BindingOf(gone.ID); err != nil {
+		t.Errorf("the share with no record is not attached by the retry: %v", err)
+	}
+
+	if got := s.e.Stats().Shares[gone.ID]; got.Refused != nil || len(got.Conditions) != 0 {
+		t.Errorf("the share with no record has stats %+v after the retry, want no refusal and no condition", got)
+	}
+}
+
 // A retried open that Close overtook, after it rebuilt a clone, takes the
 // rebuild back: the clone's registrations on both files and the guard of its
 // destination are gone once Close returns.

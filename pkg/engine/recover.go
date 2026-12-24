@@ -618,11 +618,14 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 			}
 		}
 
+		// Held are the waited shares the placement left off this device: those
+		// the match refuses as Start does, and those placed on another device.
+		refused := p.refusals(e.d.Devices, waited)
 		for _, s := range waited {
-			if err, ok := p.unplaced[s.ID]; ok {
+			if err, ok := refused[s.ID]; ok {
 				held[s.ID] = err
-			} else if p.of[s.ID] != dir {
-				held[s.ID] = fmt.Errorf("%w: device %s's at the start, %s's now", errSplit, dir, p.of[s.ID])
+			} else if d := p.of[s.ID]; d != "" && d != dir {
+				held[s.ID] = fmt.Errorf("share %v: %w: device %s's, not %s's", s.ID, errMoved, d, dir)
 			}
 		}
 		maps.Copy(e.unmatched, held)

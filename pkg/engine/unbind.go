@@ -247,6 +247,8 @@ func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.Shar
 	case refused:
 		// Its shards may name one device's journal by now, but the tag's
 		// records stay where the share last served, which no placement names.
+		// A retried open cannot hold it again after the delete above: forget
+		// waits for every device's journal, so that open published first.
 		dirs, all = e.d.Devices, true
 	case dir == "":
 		d, err := e.deviceFor(ctx, id)

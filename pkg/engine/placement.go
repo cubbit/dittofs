@@ -12,9 +12,12 @@ import (
 var (
 	// errUnplaced refuses a share whose shards name no journal of this node's
 	// devices: a foreign identity, or none on a node with several devices.
-	errUnplaced = errors.New("engine: the share's shards name no journal of this node's devices")
+	errUnplaced = errors.New("the share's shards name no journal of this node's devices")
 	// errSplit refuses a share whose shards name more than one journal.
-	errSplit = errors.New("engine: the share's shards name more than one journal")
+	errSplit = errors.New("the share's shards name more than one journal")
+	// errMoved refuses a share whose shards came to name another device's
+	// journal while its own device's open was retried.
+	errMoved = errors.New("the share's shards moved to another device's journal")
 )
 
 // placement is where the store places each share: the journal recorded for
@@ -154,9 +157,10 @@ func unmatchedCondition(id entity.ShareID, cause error) Condition {
 }
 
 // unmatched reports whether err is a refusal of the journal match: a
-// share whose shards name no journal of this node's devices, or two.
+// share whose shards name no journal of this node's devices, or two, or
+// moved off the device a retried open attaches.
 func unmatched(err error) bool {
-	return errors.Is(err, errUnplaced) || errors.Is(err, errSplit)
+	return errors.Is(err, errUnplaced) || errors.Is(err, errSplit) || errors.Is(err, errMoved)
 }
 
 // deviceOf is the device of devices whose recorded journal, in ids, is the

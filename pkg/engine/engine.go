@@ -407,8 +407,10 @@ func (e *Engine) publishOpened(o *opened) {
 	e.shares.Store(&t)
 
 	// The device's journal replaces any listed for it, so journalOn never
-	// answers a journal an earlier open of the device published. A new
-	// slice, as Stats and SparesReady range over the old one outside mu.
+	// answers a journal an earlier open of the device published; none is
+	// listed today, as a device's open is retried only while it has none,
+	// so the replaced one is not closed. A new slice, as Stats and
+	// SparesReady range over the old one outside mu.
 	if o.journal != nil {
 		js := make([]*versionLimit, 0, len(e.journals)+1)
 		for _, vl := range e.journals {
