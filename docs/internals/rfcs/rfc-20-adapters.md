@@ -2007,6 +2007,7 @@ package gss
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done
+	Size() int64       // the bytes it keeps while it waits for its next token, which Exchanges charges
 }
 
 // Context is what a finished exchange leaves: what it proved, the keys,
@@ -2042,6 +2043,14 @@ type Exchanges struct{ /* … */ }
 
 func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
 
+// StepEstablished is Step outside the count, for a session already set up that
+// re-authenticates or binds to this connection (RFC 22 §4.1). Drop removes one
+// exchange and Close every one, a leg running included. An exchange there is
+// no room for is ErrTooManyExchanges, which is no logon failure.
+func (x *Exchanges) StepEstablished(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
+func (x *Exchanges) Drop(key Key)
+func (x *Exchanges) Close()
+
 // Identity builds a request's Identity from a context. It is the one place
 // either protocol builds one from a security context (§4.4). An AUTH_SYS or
 // AUTH_NONE credential, which proves nothing (RFC 18 §3.2), is no context:
@@ -2058,7 +2067,7 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
-| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses: `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
+| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses, or one past the count a connection holds in setup ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)): `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
 | NTLMv2 verification — local NT hash, or pass-through to a domain controller over NETLOGON | the server's authenticator behind `SignIn` ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)) | — | through the NTLM mechanism | needs the NT hash or the machine account's secure channel |
 | Kerberos AP-REQ acceptance, keytab, PAC verification | the server's authenticator behind `SignIn` ([RFC 18 §3.3](rfc-18-identity.md#3.3%20Kerberos), [§3.4](rfc-18-identity.md#3.4%20The%20PAC)) | through the Kerberos mechanism | through the Kerberos mechanism | needs the keytab; its rotation is RFC 18's |
 | SMB signing and encryption keys from the session key | SMB adapter, `smb/protocol` | — | yes | MS-SMB2's key derivation; the key arrives beside the `Evidence`, in `Keys` |

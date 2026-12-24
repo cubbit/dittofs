@@ -15,6 +15,9 @@ import (
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done; nil before, and after a failed first Step
+	// Size is the bytes it keeps while it waits for its next token, read
+	// after each Step that is not the last: what Exchanges charges for it.
+	Size() int64
 }
 
 // Context is what a finished exchange leaves: what it proved, and the keys.
