@@ -74,8 +74,8 @@ attributes at create, and the `ErrUnknownPrincipal` row for a `who` (RFC 20 §4.
   E16's T16.3 (R27).
 - RFC 19 §9's halves that read or write over SMB, and every row on the composed node: E16's T16.9 and T16.10,
   jointly with RFC 22's plan. `translate`'s descriptor functions, `SID` and `PrincipalBySID`: RFC 22's descriptor epic (E12).
-  The inheritance parts of an ACL set, and the owner and group set beside it through `SetAttr`:
-  RFC 22's E12 too (§9, point 9).
+  `vfs.SetACL` by parts, with RFC 19 §5.1's owner, group and inheritance parts: no plan yet (§9,
+  point 9).
 - Recording `acl_set_refused_total`, `acl_set_normalised_total`, `acl_who_sid_fallback_total` and
   `adapter_translation_refused_total{reason="attribute"}`: whoever §6.1 point 4 of the plan names,
   pending Marco (§9, point 4). This epic returns the counts and reasons they need.
@@ -246,18 +246,19 @@ which are the service's and E16's T16.10.
     `internal/vfs/attrs.go` keeps the stored list only for a non-administrator, whose set carries
     no audit entries, while an administrator's ACL reaches the store whole and replaces it; the
     amendment extends the keep to the administrator. Its ceiling: over NFSv4.0, which has no `sacl`, an
-    administrator cannot empty a non-empty audit list (§9, point 1). The
+    administrator cannot empty a non-empty audit list (§9, point 1). The owner, group and
     inheritance parts are SMB's, added with their first caller;
-  - `GetACL(ctx, c, h, parts)` reads the parts named, asking the read-the-ACL right (RFC 22's E12
-    later gives it the target's open and `ACLView`);
+  - `GetACL(ctx, c, h, parts)` reads the parts named, asking the read-the-ACL right;
   - `AttrChange` carries `ACL *ACLSet` and `ModeMask *uint32`: an attribute change and an ACL set
     in one transaction, asking write the ACL beside the other attributes' rights, the ACL stored as
     sent with only the special bits taken from `Mode`, and a present mask, zero included, applying
     only the bits it names;
   - `CreateArgs` carries `Umask uint32` and `ACL *ACLSet`, applied in the create's transaction.
-  `vfs.SetACL` is left as it is: NFS no longer calls it, and RFC 22's descriptor epic (E12) sets a
-  descriptor through `SetAttr`, as NFS does, adding the inheritance parts (§9, point 9).
-  The alternatives: (b) a read and a write back in the handler, two calls and a race the RFCs forbid; (c) refusing the sets the surface cannot make, which breaks
+  `vfs.SetACL` is left as it is: NFS no longer calls it, and RFC 22's descriptor epic (E12) is its
+  one caller. E12 plans whole sets ("one `Find` per SID beside the one `SetACL` or `Open`", T12.2),
+  so moving `SetACL` to parts and adding RFC 19 §5.1's owner, group and inheritance parts is owned
+  by no plan yet (§9, point 9). The alternatives: (b) a read and a write back in the handler, two
+  calls and a race the RFCs forbid; (c) refusing the sets the surface cannot make, which breaks
   `nfs4_setfacl` on NFSv4.1, `chmod` through `mode_set_masked`, and Linux's `mode_umask` on
   NFSv4.2. Changing these signatures after E5, E9 and RFC 22's descriptor epic call them costs a
   rewrite of each caller and its tests, so the surface is settled before T6.1. Prior art: Samba's
@@ -826,10 +827,12 @@ A suggestion only: one pull request per subtask works as well.
    plan is changed only if the user asks. The user asked for one: the plan's epic 6 line now has
    the ACL attributes read through `GetACL` by parts and written through `SetAttr`'s and the
    create's ACL set (D1), in the ACL amendment's pull request.
-9. **Settled: the SMB half of D1 is RFC 22's E12's.** A descriptor is set by one `SetAttr`: its
-   owner and group are the file's attributes, and its lists an ACL set by parts (RFC 22 §11), so
-   `vfs.SetACL` needs no parts. E12 adds the inheritance parts of RFC 7 §2.6 with their one
-   caller, SMB's auto-inherit request (T12.4).
+9. **The SMB half of D1 has no owner.** RFC 22's plan's E12 plans whole sets through `SetACL`
+   and `Open` (T12.2, T12.4), so nothing there moves `vfs.SetACL` to parts or adds RFC 19 §5.1's
+   owner, group and inheritance parts, though RFC 19 §5.1 requires them for SMB's security
+   information bits. Recommended: a row in RFC 22's plan's deferral ledger, owned by its E12,
+   triggered by T6.1 landing, carried by an edit to that plan; until it is made, D1's SMB half is
+   named here and owned by nobody. This epic does not build it: SMB is its only caller (rule 12).
 10. **Settled: `ACE4_INHERITED_ACE` in `acl`.** RFC 8881 §6.2.1.4.1 says clients and servers
    "MUST clear this bit in the acl attribute; it may only be used in the dacl and sacl
    attributes", while RFC 21 §11.3's entry-flag table mapped `0x80` for all three attributes and

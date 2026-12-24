@@ -1280,18 +1280,19 @@ classes; RFC 19 §2, §3.4, §3.5, §4.4, §5.1, §5.2; RFC 18 §4.4.
 
 - T12.1 The security descriptor codec: self-relative form, SIDs, ACLs and every entry kind, the
   refused ones included.
-- T12.2 `translate`'s `DescriptorFromACL` and `ACLFromDescriptor`: the owner and group fold, control
+- T12.2 `translate`'s `DescriptorFromACL` and `ACLFromDescriptor`: the owner and group spelling, control
   bits, flags by name, order kept, §11's refusals, the null DACL, `Normalised` (RFC 19 §5.1); names
   through `Spell` and `Find` bound to the call, one `Find` per SID beside the one `SetAttr` or `Open`,
   outside the one-call rule (A5); round-trip property tests.
 - T12.3 Principals by SID: §16.3's well-known SIDs, a deleted principal as `S-1-0-0`.
 - T12.4 Security `QUERY_INFO` and `SET_INFO`: the parts the security-information bits name, through
-  the open; the owner and group refusals; the auto-inherit request; the SACL behind
+  the open; the owner and group refusals; the auto-inherit request's flag rule; the SACL behind
   `ACCESS_SYSTEM_SECURITY`; `SecD` on `CREATE`, its SIDs found as T12.2's are (A5). In the service
   and the store, which the estimate above does not count yet: the built `vfs.GetACL` and `Files.ACL`
   take the target's open and return `ACLView`, the NFS adapter's call and `vfstest`'s wrappers
   changed with them, a security set through an open is decided by its grant, and `Files.SetAttrs`
-  takes RFC 7 §2.6's inheritance parts.
+  takes RFC 7 §2.6's `ACLFoldOwner`, the owner and group fold, and
+  `GetACL` through an open checks it with `Opens.Entry` (RFC 17 §4.6).
 - T12.5 The quota class by SID through `Quota`, and `FsControl`; §18's §11 rows on
   `memory.New`.
 
@@ -1830,7 +1831,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
-| A `Find` in `SET_INFO` minting a principal record before the `SetAttr` is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SET_INFO` row |
+| A `Find` in `SET_INFO`, in a `CREATE`'s `SecD` or in a quota query by SID minting a principal record before the call that needs it is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SET_INFO` and `SecD` rows and T12.5's quota rows |
 | Witness, RFC 22 §14 (amendment A1; §6.2, point 13) | **(cluster)**: one node has no other node to move a client to | the cluster stage | a share served by more than one node |
 | The trigger of the re-list at a new node epoch (RFC 14 §2.1): what tells the adapter that the epoch rose under live sessions, so that it calls `Connect` again for each client it holds a session of | **(cluster)**: on a single node the epoch rises only at `Start` (RFC 14 §11.2), when the node holds no session; a rise under live sessions comes with a new node lease, which only a cluster has (RFC 0's glossary, node epoch) | the cluster stage | a node takes a new lease at a higher node epoch while it holds sessions |
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
@@ -1965,6 +1966,7 @@ each check runs").
 | §11 inheritance at set | T12.5 |
 | §11 owner SID | T12.5 |
 | §11 null DACL | T12.5 |
+| §11 absent list | T12.5 |
 | §11 descriptor size | T12.5 |
 | §11 query through the handle | T12.5 |
 | Appendix E quota by SID | T12.5 |

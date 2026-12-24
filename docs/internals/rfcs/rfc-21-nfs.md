@@ -2937,7 +2937,9 @@ auditing off, so both protocols gate them alike
 - **Owner pairs.** An effective `OWNER@` or `GROUP@` entry with no inherit flags
   directly followed by the CREATOR OWNER or CREATOR GROUP inherit-only entry that
   RFC 22 §11 would fold with it is folded as RFC 22 folds it, so neither protocol
-  stores the two apart.
+  stores the two apart. NFSv4 folds the literal `OWNER@` and `GROUP@` pairs
+  whoever owns the file: it spells them as themselves, so it needs no owner and
+  cannot tell an owner no caller matches.
 
 **`who`.** Every principal an entry can name has a spelling
 ([RFC 19 §5.2](rfc-19-authorization.md#5.2%20Principals%20on%20the%20wire)):
