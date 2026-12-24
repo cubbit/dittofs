@@ -165,8 +165,7 @@ func (fs *Filesystem) listable(ctx context.Context, a *admitted, op vfs.Op, dir 
 }
 
 // page is the page of at most max entries that rows, read from dir, makes,
-// with the fields want names. Every entry a share lists is judged and filled
-// here, for ReadDir and LookupEntry alike.
+// with the fields want names. Every entry a share lists is filled here, for ReadDir and LookupEntry alike.
 func (fs *Filesystem) page(ctx context.Context, a *admitted, dir vfs.Handle, rows iter.Seq2[metadata.Listed, error], max int, want vfs.EntryFields) (vfs.Page, error) {
 	page := vfs.Page{EOF: true}
 	var files []vfs.File // each entry's record, when want asks for it

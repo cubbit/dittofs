@@ -232,6 +232,9 @@ func (fs *Filesystem) mountParent(ctx context.Context, c vfs.Call, share entity.
 // SECINFO there, and a path is all a walk learns. Hide a path from a lookup
 // too if share paths are found to be secret.
 func (fs *Filesystem) pseudoLookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
+	if hostRefused(c, 0) {
+		return nil, vfs.File{}, vfs.ErrInvalid
+	}
 	n, t, err := fs.pseudoChild(ctx, c, dir, name)
 	if err != nil {
 		return nil, vfs.File{}, err
@@ -275,6 +278,9 @@ func (fs *Filesystem) cross(ctx context.Context, a *admitted, op vfs.Op, name []
 // O(shares) admissions a page, and reads each mounted share's root again.
 // Keep the admitted set per caller with admission's cache once one exists.
 func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
+	if hostRefused(c, 0) {
+		return vfs.Page{}, vfs.ErrInvalid
+	}
 	t, err := fs.tree(ctx)
 	if err != nil {
 		return vfs.Page{}, err
@@ -307,6 +313,9 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 // pseudoLookupEntry is LookupEntry in a pseudo directory: the child name
 // names, as pseudoReadDir lists it, and ErrNotFound for one it leaves out.
 func (fs *Filesystem) pseudoLookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	if hostRefused(c, 0) {
+		return vfs.DirEntry{}, vfs.ErrInvalid
+	}
 	t, err := fs.tree(ctx)
 	if err != nil {
 		return vfs.DirEntry{}, err

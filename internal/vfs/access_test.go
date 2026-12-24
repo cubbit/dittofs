@@ -332,7 +332,7 @@ func TestASetAccessTimeReplacesAReads(t *testing.T) {
 	}
 }
 
-// A time is answered by GetAttr and by a lookup while it is only held, and
+// A time is answered by GetAttr, a lookup and a listing while it is only held, and
 // when it is stored between a join's two reads.
 func TestAHeldAccessTimeIsAnsweredByEveryJoin(t *testing.T) {
 	for name, get := range map[string]func(*testing.T, *accessFixture) time.Time{
@@ -341,6 +341,11 @@ func TestAHeldAccessTimeIsAnsweredByEveryJoin(t *testing.T) {
 			_, f, err := a.Lookup(t.Context(), a.admin, a.fs.Root, []byte("f"))
 			a.must(t, err)
 			return f.Access
+		},
+		"LookupEntry": func(t *testing.T, a *accessFixture) time.Time {
+			e, err := a.LookupEntry(t.Context(), a.admin, a.fs.Root, []byte("f"), vfs.EntryFile)
+			a.must(t, err)
+			return e.File.Access
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

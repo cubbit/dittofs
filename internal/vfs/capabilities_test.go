@@ -201,7 +201,13 @@ func TestAHostCallIsGatedOnAPseudoDirectory(t *testing.T) {
 	withSession := host
 	withSession.Session = vfs.SessionRef{ID: 1}
 	for name, err := range map[string]error{
-		"SetAttr":                errOf(s.SetAttr(ctx, host, vfs.Target{H: pseudo}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o755)})),
+		"SetAttr": errOf(s.SetAttr(ctx, host, vfs.Target{H: pseudo}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o755)})),
+		"Lookup": func() error {
+			_, _, err := s.Lookup(ctx, host, pseudo, []byte("missing"))
+			return err
+		}(),
+		"ReadDir":                errOf(s.ReadDir(ctx, host, pseudo, ^vfs.Cursor(0), 0, 0)),
+		"LookupEntry":            errOf(s.LookupEntry(ctx, host, pseudo, []byte("missing"), 0)),
 		"GetAttr with a session": errOf(s.GetAttr(ctx, withSession, pseudo)),
 		"Root with a session": func() error {
 			_, _, err := s.Root(ctx, withSession, vfs.ShareRef{})

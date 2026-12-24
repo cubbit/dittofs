@@ -1240,6 +1240,30 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	}
 }
 
+// Listing a share's directory is decided through the audited chokepoint, a
+// page and one name alike.
+func TestListingAShareIsAudited(t *testing.T) {
+	rec := &recorder{}
+	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	s.must(t, errOf(s.ReadDir(ctx, admin, s.fs.Root, 0, 0, 0)))
+	if _, err := s.LookupEntry(ctx, admin, s.fs.Root, []byte("missing"), 0); !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var ops []vfs.Op
+	for _, e := range rec.got {
+		if e.Want == entity.ListDirectory && e.Allowed {
+			ops = append(ops, e.Op)
+		}
+	}
+	if want := []vfs.Op{vfs.OpReadDir, vfs.OpLookupEntry}; !slices.Equal(ops, want) {
+		t.Errorf("the listings audited: %v, want %v", ops, want)
+	}
+}
+
 // failKV fails the next View once armed: a store failing a read. With fails
 // set, a View or an Update fails with what fails answers for it, update set
 // for an Update.
