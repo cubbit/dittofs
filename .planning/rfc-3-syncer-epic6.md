@@ -159,7 +159,7 @@ cite them. Sections are RFC 3's unless named.
 | R4 | Every caller of a fetch reads the same bytes, which the syncer never modifies | MUST, MUST NOT | §4.1 | T6.2, T6.4 |
 | R5 | A reader waiting on one chunk is answered when that chunk arrives, not when the whole range has: each chunk is yielded as soon as it is verified, before the next is read from the store | invariant | §4.1; §4.2; §6, RFC 3 S11; §7.1, "§4.2 yield at once" | T6.2, T6.8 |
 | R6 | A chunk's `Bytes` is borrowed until its caller's next iteration, and stays unchanged until then | invariant | §1.3; §4.2; §6, RFC 3 S11 | T6.2, T6.5, T6.8 |
-| R7 | An error is yielded once and ends the stream; chunks already yielded stay valid | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
+| R7 | An error is yielded once and ends the stream; chunks already yielded stay verified, their bytes borrowed as above | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
 | R8 | Leaving the loop, or cancelling `ctx`, detaches the caller from its own fetch or only from a joined one, and there is no `Close` to forget; once no caller is left, the store's read stops | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2, T6.4 |
 
 **Resume and the re-get**
