@@ -20,14 +20,18 @@ const protocolSMB1 = 0x424D53FF
 // in part.
 func IsMultiProtocolNegotiate(msg []byte) bool {
 	const (
-		headerLen    = 32   // the SMB1 header, its command at offset 4
+		headerLen    = 32               // the SMB1 header
+		offCommand   = 4                // in it, after the protocol ID
+		offWordCount = headerLen        // one byte
+		offByteCount = offWordCount + 1 // two bytes, with no parameter words
+		offDialects  = offByteCount + 2
 		negotiate    = 0x72 // SMB_COM_NEGOTIATE
 		bufferFormat = 0x02 // before each dialect string
 	)
-	if len(msg) < headerLen+3 || binary.LittleEndian.Uint32(msg) != protocolSMB1 || msg[4] != negotiate {
+	if len(msg) < offDialects || binary.LittleEndian.Uint32(msg) != protocolSMB1 || msg[offCommand] != negotiate {
 		return false
 	}
-	words, n, data := msg[headerLen], int(binary.LittleEndian.Uint16(msg[headerLen+1:])), msg[headerLen+3:]
+	words, n, data := msg[offWordCount], int(binary.LittleEndian.Uint16(msg[offByteCount:])), msg[offDialects:]
 	if words != 0 || n > len(data) {
 		return false
 	}

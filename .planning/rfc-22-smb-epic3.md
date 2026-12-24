@@ -66,7 +66,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | The server negotiates the highest of 3.1.1, 3.0.2, 3.0 and 2.1 offered inside `adapters.smb.dialects`. | MUST | RFC 22 §3.1 | T3.2 |
-| R2 | An SMB1 `NEGOTIATE` naming an SMB2 dialect string gets the SMB2 multi-protocol response; one naming none is closed. | MUST | RFC 22 §3.1 | T3.1, T3.2 |
+| R2 | An SMB1 `NEGOTIATE` naming `SMB 2.???` gets the SMB2 multi-protocol response; one that does not, `SMB 2.002` alone included, is closed. | MUST | RFC 22 §3.1 | T3.1, T3.2 |
 | R3 | A client offering only SMB 2.0.2 is answered `STATUS_NOT_SUPPORTED`. | MUST | RFC 22 §3.1, §17 S1 | T3.2 |
 | R4 | `Capabilities` holds exactly §3.1's table for the dialect; an "if asked" bit only when the request sets it. | MUST | RFC 22 §3.1 | T3.2 |
 | R5 | On 3.1.1 the server takes the first of its own order the client offers: SHA-512; AES-256-GCM, AES-128-GCM, AES-256-CCM, AES-128-CCM; AES-GMAC, AES-CMAC. 3.0, 3.0.2 and a 3.1.1 client that sends no signing context sign with AES-CMAC; 3.0 and 3.0.2 encrypt with AES-128-CCM. 2.1 signs with HMAC-SHA256. | MUST | RFC 22 §3.2; MS-SMB2 3.1.4.1, 3.1.4.3 | T3.1, T3.2, T3.3, T3.4 |

@@ -66,8 +66,13 @@ const (
 
 // negotiateContext is MS-SMB2 2.2.3.1's SMB2 NEGOTIATE_CONTEXT, its data
 // decoded by its type. A context the server does not answer keeps its type
-// alone past 1024 bytes of data: a netname, which is not checked (RFC 22
-// §3.2), a capability not offered, or a type the server does not know.
+// alone past 1024 bytes of data, and the request is served: a capability not
+// offered, a type the server does not know, or a netname, which nothing reads
+// (RFC 22 §3.2, §16.4).
+//
+// decision: a list of algorithms holds at most 8, twice the longest MS-SMB2
+// defines, the four ciphers, and a request with a longer one is refused.
+// MS-SMB2 sets no limit. Overturned by a client that sends more.
 type negotiateContext struct {
 	ContextType uint16 `smb2:"union"`
 	_           uint16 `smb2:"name=DataLength"`
@@ -107,6 +112,10 @@ const hashSHA512 = 1
 // SMB2_NEGOTIATE_SIGNING_ENABLED and _REQUIRED: every client signs from
 // session setup on (RFC 22 §4.1).
 const signingRequired = 0x0001 | 0x0002
+
+// saltLen is the length of the salt each response carries. MS-SMB2 leaves it
+// open, and 32 bytes is what Windows and the reference server send.
+const saltLen = 32
 
 // maxTransfer is MaxTransactSize, MaxReadSize and MaxWriteSize (RFC 22 §3.3).
 const maxTransfer = 8 << 20
@@ -243,7 +252,7 @@ func named[T ~uint8](ids []uint16) []T {
 // own, then the cipher and the signing algorithm chosen, each where the client
 // sent its context (MS-SMB2 3.3.5.4). A cipher of 0 says the two share none.
 func (o offered) answer(caps protocol.Caps) []negotiateContext {
-	salt := make([]byte, 32)
+	salt := make([]byte, saltLen)
 	rand.Read(salt)
 	cs := []negotiateContext{{ContextType: contextPreauth, Preauth: preauthCapabilities{HashAlgorithms: []uint16{hashSHA512}, Salt: salt}}}
 	if o.encrypts {

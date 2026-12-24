@@ -2891,7 +2891,8 @@ What the tags must carry beyond fixed fields:
   of it (MS-SMB2 3.3.5.9), and a negotiate context's free to run past its
   struct (MS-SMB2 2.2.3.1); an unknown one kept as bytes and ignored, and
   past its bytes' maximum ignored and kept as no bytes, the request not
-  refused (MS-SMB2 3.3.5.4's "ignore"); a known one with no struct of its own
+  refused (MS-SMB2 3.3.5.4's "ignore"), and a netname context the same, since
+  nothing reads its name (§3.2); any other known one with no struct of its own
   kept as bytes, and past their maximum the request refused, so nothing the
   server acts on is dropped;
 - `IOCTL`'s input and output buffers, the input decoded by the control code

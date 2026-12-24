@@ -301,12 +301,12 @@ suites:
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, fuzz two minutes each: each reads a few fixed-width fields, and fuzz-weekly gives them
-  # their hour. That brings the cell to about 102 of the 115 minutes, and the security
-  # descriptor's five to about 107.
-  # ponytail: about one five-minute target more fills the test limit, and past it the cell
-  # outlasts journal-soak. Split it then into options, one cell per owner, rather than cut each
-  # target's time again.
+  # ref, SMB1's NEGOTIATE and the codec of SMB's commands fuzz two minutes each: each reads a few
+  # fixed-width fields or short lists, and fuzz-weekly gives them their hour. That brings the cell
+  # to about 111 of the 115 minutes.
+  # ponytail: no five-minute target more fits the test limit, and past it the cell outlasts
+  # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
+  # time again.
   fuzz:
     tier: nightly
     cmd:
@@ -349,7 +349,8 @@ suites:
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/smb/wire/
       # The security descriptor both ways: decode, encode and decode again to the same value.
       - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
-      - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/smb/ops/
+      - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/
+      - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 115m, cell: 120m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
@@ -1711,9 +1712,10 @@ suites:
         cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
         tests: test/scenarios/[0-9][0-9]-*.sh
         # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
-        # (roadmap v1.1): v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB
-        # scenarios fail at their first SMB call on every develop commit. The nightly keeps the long
-        # 9x ones an NFS scenario may add. Drop both selects when RFC 22's rows land.
+        # (roadmap v1.1): v2's SMB adapter negotiates a dialect and answers every other command
+        # NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at their first SMB call on every
+        # develop commit. The nightly keeps the long 9x ones an NFS scenario may add. Drop both
+        # selects when RFC 22's rows land.
         select: { merge: "[0-8][0-9]-nfs-*.sh", nightly: "[0-9][0-9]-nfs-*.sh" }
         # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past
         # its cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's

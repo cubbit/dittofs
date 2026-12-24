@@ -31,7 +31,12 @@ var (
 func TestHighestIsTheHighestOfferedInsideTheRange(t *testing.T) {
 	for lo := range named {
 		for hi := lo; hi < len(named); hi++ {
-			c := NewConn(settings.VersionRange{Min: named[lo].name, Max: named[hi].name})
+			s := settings.DefaultSMB()
+			s.Dialects = settings.VersionRange{Min: named[lo].name, Max: named[hi].name}
+			if err := s.Validate(); err != nil {
+				t.Errorf("no operator can set %s to %s: %v", named[lo].name, named[hi].name, err)
+			}
+			c := NewConn(s.Dialects)
 			for set := range 1 << (len(named) + 1) {
 				var offered []uint16
 				if set&(1<<len(named)) != 0 {

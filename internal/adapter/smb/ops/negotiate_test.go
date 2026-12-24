@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 	"time"
 
@@ -35,13 +36,25 @@ func node() *Handlers {
 // served connection has from its handler.
 func negotiate(t *testing.T, rn *adaptertest.Runner, r settings.VersionRange, a negotiateRequest) (core.Status, *negotiateResponse, *protocol.Conn) {
 	t.Helper()
+	c := protocol.NewConn(r)
+	return send(t, rn, c, c.Highest(a.Dialects), message(t, a))
+}
+
+// message is a behind an SMB2 header.
+func message(t *testing.T, a negotiateRequest) []byte {
+	t.Helper()
 	msg := &resources.Buf{B: append([]byte{0xFE, 'S', 'M', 'B', 64}, make([]byte, 59)...)}
 	if err := a.EncodeWire(0, msg); err != nil {
 		t.Fatal(err)
 	}
-	c := protocol.NewConn(r)
+	return msg.B
+}
+
+// send is negotiate of a message's bytes, on c, answered at dialect.
+func send(t *testing.T, rn *adaptertest.Runner, c *protocol.Conn, dialect uint16, msg []byte) (core.Status, *negotiateResponse, *protocol.Conn) {
+	t.Helper()
 	rep := smbharness.Row(t, rn, Table(node()), smbharness.Request{
-		Msg: msg.B, Version: core.Version(c.Highest(a.Dialects)), State: &protocol.State{Conn: c},
+		Msg: msg, Version: core.Version(dialect), State: &protocol.State{Conn: c},
 	})
 	if rep.Status != 0 {
 		if c.Negotiated.Load() != nil {
@@ -166,7 +179,7 @@ func TestNegotiateRefuses(t *testing.T) {
 // encryption and signing contexts where the client sent them, by the server's
 // own order; a netname naming another server, two contexts of a type it does
 // not know, and what it does not offer are answered nothing. Contexts sent to
-// a server whose range ends below 3.1.1 are not read.
+// a server whose range ends below 3.1.1 are decoded and answered nothing.
 func TestNegotiateAnswersContexts(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	for _, c := range []struct {
@@ -182,7 +195,7 @@ func TestNegotiateAnswersContexts(t *testing.T) {
 		{"a cipher and an algorithm the server prefers less", []negotiateContext{preauth(1), encryption(1, 3), signing(0, 1)}, []negotiateContext{preauth(1), encryption(3), signing(1)}},
 		{"nothing in common but the hash", []negotiateContext{preauth(1), encryption(0x0104, 9), signing(0, 0x0102)}, []negotiateContext{preauth(1), encryption(0), signing(1)}},
 		{"no cipher named", []negotiateContext{preauth(1), encryption()}, []negotiateContext{preauth(1), encryption(0)}},
-		{"a netname past 1024 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1024)))}, []negotiateContext{preauth(1)}},
+		{"a netname of 1024 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1024)))}, []negotiateContext{preauth(1)}},
 	} {
 		status, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: c.cs})
 		if status != 0 {
@@ -211,7 +224,28 @@ func TestNegotiateAnswersContexts(t *testing.T) {
 		Dialects: []uint16{0x0302, 0x0311}, Contexts: []negotiateContext{encryption(1), encryption(1)},
 	})
 	if status != 0 || got.DialectRevision != 0x0302 {
-		t.Errorf("3.1.1 offered to a server that ends at 3.0.2: status %#x, %+v; want 3.0.2, its contexts unread", uint32(status), got)
+		t.Errorf("3.1.1 offered to a server that ends at 3.0.2: status %#x, %+v; want 3.0.2, its contexts answered nothing", uint32(status), got)
+	}
+}
+
+// A netname longer than the server keeps does not refuse its client, which is
+// answered as one that sends none. The codec writes no context as long, so
+// the last one's DataLength is raised by hand over bytes added to the message.
+func TestALongNetnameIsServed(t *testing.T) {
+	const longest = 1024
+	msg := message(t, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: []negotiateContext{preauth(1), other(5, string(make([]byte, longest)))}})
+	dataLength := len(msg) - longest - 6 // behind it, 4 reserved bytes, then the data
+	if got := binary.LittleEndian.Uint16(msg[dataLength:]); got != longest {
+		t.Fatalf("the netname's DataLength reads %d, want %d", got, longest)
+	}
+	rn := adaptertest.NewRunner(t)
+	for _, more := range []int{1, 60000 - longest} {
+		long := append(bytes.Clone(msg), make([]byte, more)...)
+		binary.LittleEndian.PutUint16(long[dataLength:], uint16(longest+more))
+		status, got, _ := send(t, rn, protocol.NewConn(allDialects), 0x0311, long)
+		if status != 0 || len(got.Contexts) != 1 || got.Contexts[0].ContextType != 1 {
+			t.Errorf("a netname of %d bytes: status %#x, %+v; want the preauthentication context alone", longest+more, uint32(status), got)
+		}
 	}
 }
 

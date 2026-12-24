@@ -38,7 +38,7 @@ var ErrUnaddressable = errors.New("smb: an SMB2 header no reply can be addressed
 // allocates nothing.
 var (
 	errShort      = fmt.Errorf("%w: a message shorter than the 64-byte header", ErrUnaddressable)
-	errProtocolID = fmt.Errorf("%w: a protocol ID other than SMB2's", ErrUnaddressable)
+	errProtocolID = fmt.Errorf("%w: a protocol ID other than SMB2's, SMB1's included", ErrUnaddressable)
 	errCommand    = fmt.Errorf("%w: a command code no SMB2 request carries", ErrUnaddressable)
 )
 
