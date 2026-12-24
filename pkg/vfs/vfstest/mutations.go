@@ -238,6 +238,11 @@ func (rec *Mutations) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a v
 	return rec.s.SetAttr(ctx, c, t, a)
 }
 
+func (rec *Mutations) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (_ bool, err error) {
+	defer rec.start(Mutation{Op: vfs.OpDeletePending})(&err)
+	return rec.s.DeletePending(ctx, c, h)
+}
+
 func (rec *Mutations) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
 	defer rec.start(Mutation{Op: vfs.OpGetACL})(&err)
 	return rec.s.GetACL(ctx, c, h, parts)

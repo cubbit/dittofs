@@ -270,6 +270,7 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		}},
 
 		{"GetAttr", vfs.OpGetAttr, "ok", func() error { _, err := svc.GetAttr(ctx, admin, f); return err }},
+		{"DeletePending", vfs.OpDeletePending, "ok", func() error { _, err := svc.DeletePending(ctx, admin, f); return err }},
 		{"SetAttr", vfs.OpSetAttr, "ok", func() error {
 			_, err := svc.SetAttr(ctx, admin, vfs.Target{H: f}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o644)})
 			return err

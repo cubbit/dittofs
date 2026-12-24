@@ -261,6 +261,12 @@ func (tm timed) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a vfs.Att
 	return tm.fs.SetAttr(ctx, c, t, a)
 }
 
+func (tm timed) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (_ bool, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpDeletePending, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.DeletePending(ctx, c, h)
+}
+
 func (tm timed) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpGetACL, tm.fs.clock.Elapsed(), &err)

@@ -67,6 +67,31 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 	return fs.file(ctx, a, h)
 }
 
+// DeletePending reports whether h's file is marked for delete, whichever open
+// marked it, to a caller GetAttr would answer. A pseudo-filesystem node never
+// is.
+func (fs *Filesystem) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	a, release, err := fs.admitHandle(ctx, c, h)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if a == nil {
+		_, err := fs.pseudoNode(ctx, h)
+		return false, err
+	}
+	if err := fs.authz.Decide(ctx, a.caller, vfs.OpDeletePending, h, nil, nil, entity.ReadAttributes); err != nil {
+		return false, storeErr(err)
+	}
+	pending, err := fs.opens.DeletePending(ctx, openstate.FileKey{Share: a.share.ID, ID: fileOf(h)})
+	return pending, openErr(err)
+}
+
 // file is h's record joined with the engine's overlay and with the access
 // time a read moved and the store does not hold yet, both read first: a commit
 // folds staged operations into the store before it takes them out of the

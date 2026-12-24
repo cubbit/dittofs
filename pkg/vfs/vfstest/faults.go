@@ -488,6 +488,13 @@ func (f *FaultService) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a 
 	return f.inner.SetAttr(ctx, c, t, a)
 }
 
+func (f *FaultService) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	if err := f.at(ctx, vfs.OpDeletePending); err != nil {
+		return false, err
+	}
+	return f.inner.DeletePending(ctx, c, h)
+}
+
 func (f *FaultService) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	if err := f.at(ctx, vfs.OpGetACL); err != nil {
 		return vfs.ACL{}, err
