@@ -34,6 +34,8 @@ func TestServerNames(t *testing.T) {
 	}
 	refused("before Apply")
 	corp := &directory.Record{Schema: directory.SchemaAD, Address: "ldaps://dc1.corp.example", Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}
+	rfc2307 := *corp
+	rfc2307.Schema = directory.SchemaRFC2307
 	for _, tc := range []struct {
 		name    string
 		netbios string
@@ -50,6 +52,12 @@ func TestServerNames(t *testing.T) {
 		{name: "another NetBIOS name", netbios: "FILER-2", host: "nas01.lab.example", dir: corp, joined: true,
 			want: pid.ServerNames{Computer: "FILER-2", Domain: "CORP", DNSComputer: "nas01.lab.example", DNSDomain: "corp.example", Joined: true}},
 		{name: "a directory it left", netbios: "FILER-2", host: "nas01.lab.example", dir: corp,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{name: "joined, the directory's schema changed since", netbios: "FILER-2", host: "nas01.lab.example", dir: &rfc2307, joined: true,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{name: "joined, the directory's record removed since", netbios: "FILER-2", host: "nas01.lab.example", joined: true,
+			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{name: "a host name written with the root's dot", netbios: "FILER-2", host: "nas01.lab.example.",
 			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
 		{name: "a host renamed to a name with no domain", netbios: "FILER-2", host: "filer", dir: corp,
 			want: pid.ServerNames{Computer: "FILER-2", Domain: "FILER-2", DNSComputer: "filer"}},

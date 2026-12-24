@@ -670,7 +670,8 @@ func TestSignInPassesThroughToAuth(t *testing.T) {
 }
 
 // ServerNames reaches Deps.Auth and answers what it answers, the names of the
-// State in force at each call. Catches names the filesystem kept.
+// State in force at each call. Catches names the filesystem kept, or passed on
+// in part.
 func TestServerNamesPassThroughToAuth(t *testing.T) {
 	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
@@ -682,8 +683,12 @@ func TestServerNamesPassThroughToAuth(t *testing.T) {
 		if err := srv.Apply(identitysrv.State{Settings: identitysrv.Settings{NetBIOSName: name, IDSource: identity.DefaultIDSource()}}); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := s.ServerNames(t.Context()); err != nil || got.Computer != name {
-			t.Errorf("ServerNames once %s is applied = %+v, %v; want it as the computer", name, got, err)
+		want, err := srv.ServerNames(t.Context())
+		if err != nil || want.Computer != name || want.DNSComputer == "" {
+			t.Fatalf("the identity server's names once %s is applied = %+v, %v; want it as the computer, and a host name", name, want, err)
+		}
+		if got, err := s.ServerNames(t.Context()); err != nil || got != want {
+			t.Errorf("ServerNames once %s is applied = %+v, %v; want the identity server's %+v", name, got, err, want)
 		}
 	}
 }

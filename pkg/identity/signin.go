@@ -5,8 +5,9 @@ import (
 	"net/netip"
 )
 
-// Authenticator verifies one handshake round. It is the same shape as
-// vfs.Principals.SignIn, so the filesystem passes it through.
+// Authenticator verifies one handshake round, and says what the server is
+// called. Its methods are the same shape as vfs.Principals' of those names, so
+// the filesystem passes them through.
 //
 // Before it returns, SignIn binds what it verified to one principal and sets
 // Evidence.Principal; every call on that security context then acts as that
@@ -28,7 +29,8 @@ type Authenticator interface {
 	ServerNames(ctx context.Context) (ServerNames, error)
 }
 
-// ServerNames are the installation's own names, all from one applied state.
+// ServerNames are the installation's own names: the settings' and the
+// directory's from one applied state, the host's as it is at the call.
 type ServerNames struct {
 	Computer    string // the NetBIOS name, which a join makes the machine account's
 	Domain      string // the directory's NetBIOS domain when joined, else Computer
