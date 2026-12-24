@@ -588,10 +588,25 @@ func claimRetirement(t *testing.T, j *Journal) (complete func()) {
 	return func() {
 		j.core.Set().Release(2)
 		// The worker may take the released claim first; its own retirement
-		// then answers the waiter, and this one answers ErrClaimed.
-		if _, err := j.core.Retire(2, segment.NotHeld); err != nil && !errors.Is(err, segment.ErrClaimed) && !errors.Is(err, segment.ErrNotInSet) {
+		// then answers the waiter, and this one answers ErrNotInSet.
+		if _, err := retireUnclaimed(j); err != nil && !errors.Is(err, segment.ErrNotInSet) {
 			t.Errorf("complete the claimed retirement: %v", err)
 		}
+	}
+}
+
+// retireUnclaimed retires segment 2, trying again while the worker holds the
+// claim: its pass gives the claim back or retires the segment itself, and a
+// segment the worker retired answers ErrNotInSet. It gives up with ErrClaimed
+// after a minute, a backstop bound.
+func retireUnclaimed(j *Journal) (segment.Retirement, error) {
+	deadline := time.Now().Add(time.Minute)
+	for {
+		ret, err := j.core.Retire(2, segment.NotHeld)
+		if !errors.Is(err, segment.ErrClaimed) || time.Now().After(deadline) {
+			return ret, err
+		}
+		time.Sleep(time.Millisecond) // the poll's pause
 	}
 }
 
@@ -845,12 +860,16 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 			}
 			settle()
 			// The release the worker's requeue reports, then the retirement.
-			j.core.Set().ReleaseAbandoned(2)
+			// The fault stands before the release: the worker may take the
+			// released claim and retire the segment itself, and its
+			// retirement must meet the same directory sync. Retire then
+			// answers ErrNotInSet, and the call's answer is the check.
 			p.syncDir.Store(tc.failDir)
-			ret, rerr := j.core.Retire(2, segment.NotHeld)
+			j.core.Set().ReleaseAbandoned(2)
+			ret, rerr := retireUnclaimed(j)
 			p.syncDir.Store(false)
-			if rerr != nil || ret.Durable == tc.failDir {
-				t.Fatalf("Retire(2) = %+v, %v; want it to land with Durable %v", ret, rerr, !tc.failDir)
+			if !errors.Is(rerr, segment.ErrNotInSet) && (rerr != nil || ret.Durable == tc.failDir) {
+				t.Fatalf("Retire(2) = %+v, %v; want it to land with Durable %v, or the worker's retirement to have taken it", ret, rerr, !tc.failDir)
 			}
 			hold.Release()
 			var got error
