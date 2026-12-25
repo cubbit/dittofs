@@ -241,6 +241,11 @@ func (s *Server) JoinStep(ctx context.Context, op entity.Operation) (res step.St
 			return step.StepResult{}, err
 		}
 	}
+	if st.Directory != nil && st.Directory.IsAD() {
+		if detail := unnamedDomain(st.Directory); detail != "" {
+			return step.StepResult{}, j.fail(ctx, http.StatusConflict, detail)
+		}
+	}
 	switch c.Phase {
 	case joinStart:
 		err = j.start(ctx, op.Target, p.JoinDomainSpec)
@@ -358,6 +363,22 @@ func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec api
 	}
 	j.c.Phase, j.c.Account, j.c.OU, j.c.DNSHostName = joinPin, account, spec.OU, host
 	return nil
+}
+
+// unnamedDomain says which of a record's two names of its domain is not set,
+// "" when both are. Pass-through compares a sign-in's domain with the two, so
+// an installation joined without one refuses every user who writes it.
+func unnamedDomain(rec *directory.Record) string {
+	key := ""
+	switch {
+	case rec.Realm == "":
+		key = KeyDirectoryRealm
+	case rec.NetBIOSDomain == "":
+		key = KeyNetBIOSDomain
+	default:
+		return ""
+	}
+	return key + " is not set, and a domain user's sign-in is matched against it"
 }
 
 // needBindCredential fails the join when the directory record names no bind

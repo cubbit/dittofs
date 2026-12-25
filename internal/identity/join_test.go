@@ -344,7 +344,9 @@ func TestOnlineJoinUnansweredPinsAnother(t *testing.T) {
 }
 
 // A join is refused at its first turn, nothing sealed or written, for an
-// rfc2307 record, an organisational unit outside the base, a host name of
+// rfc2307 record, one that does not name its realm or its NetBIOS domain, which
+// would leave every sign-in naming the domain refused once joined, an
+// organisational unit outside the base, a host name of
 // one label, an account name outside [A-Z0-9-] or named as the domain, and
 // while a rotation runs, naming it.
 func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
@@ -355,7 +357,9 @@ func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
 		set  func(*rotFixture)
 		want string
 	}{
-		{"rfc2307", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) { fx.rec.Schema = directory.SchemaRFC2307 }, "rfc2307"},
+		{"rfc2307", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) { fx.rec.Schema, fx.rec.NetBIOSDomain = directory.SchemaRFC2307, "" }, "rfc2307"},
+		{"no realm", apiv1.JoinDomainSpec{Account: "NAS", DNSHostName: "nas.corp.example"}, func(fx *rotFixture) { fx.rec.Realm = "" }, "identity.directory.realm is not set"},
+		{"no NetBIOS domain", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) { fx.rec.NetBIOSDomain = "" }, "identity.directory.netbios_domain is not set"},
 		{"ou outside the base", apiv1.JoinDomainSpec{Account: "NAS", OU: "OU=Servers,DC=other,DC=example"}, nil, "not under the directory's base"},
 		{"the base itself", apiv1.JoinDomainSpec{Account: "NAS", OU: "DC=corp,DC=example"}, nil, "not under the directory's base"},
 		{"one-label host", apiv1.JoinDomainSpec{Account: "NAS", DNSHostName: "nas"}, nil, "not a DNS name"},
@@ -390,6 +394,20 @@ func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
 				t.Error("the credential is still held after the refused join")
 			}
 		})
+	}
+}
+
+// A join whose directory record loses its NetBIOS domain after the first turn
+// fails naming the setting, rather than ending joined to a domain no sign-in
+// matches.
+func TestOnlineJoinDomainUnsetMidway(t *testing.T) {
+	fx := newMachine(t)
+	op := fx.joinOp(t, apiv1.JoinDomainSpec{Account: "NAS"}, true)
+	fx.until(t, op, "confirm")
+	fx.rec.NetBIOSDomain = ""
+	fx.wantFailed(t, op, "identity.directory.netbios_domain is not set")
+	if j := fx.join(t); j.Joined || !j.LastRotation.Failed {
+		t.Errorf("join %+v, want not joined, the last rotation failed", j)
 	}
 }
 

@@ -1112,7 +1112,10 @@ the fully qualified service names are made. An organisational unit not
 strictly under the base, one given while the record names no base, or a host
 name that is not a DNS name of two labels or more, is refused before the
 join's first step. A join of either kind is refused while the directory
-record's schema is `rfc2307`, which has no domain controller (§5.1). The join's first step records the one
+record's schema is `rfc2307`, which has no domain controller (§5.1), and while
+the record names no realm or no NetBIOS domain, since pass-through compares a
+sign-in's domain with the two; while the installation is joined, a write that
+empties either is refused. The join's first step records the one
 domain controller it uses, and every later step and a resumed join use that one,
 so a controller that has not replicated the account never reads as "no such
 account". A resumed join creates nothing if that controller already accepts the
@@ -2272,8 +2275,9 @@ that hold a user's and a group's name (default `sAMAccountName`; `uid` and `cn`
 for an `rfc2307` one), `require_pac`, true unless the record sets it false
 (§3.4), and optionally a domain controller address and a
 DNS server, used instead of the domain's DNS service records (§3.5). There is
-at most one. An `ad` record's realm is refused at validation when it holds a
-lower-case ASCII letter, since a ticket's realm is compared exactly (§4.2).
+at most one. An `ad` record's realm is refused at validation when it is not a
+DNS name, or holds a lower-case ASCII letter, since a ticket's realm is compared
+exactly (§4.2), and its NetBIOS domain when it is longer than 15 bytes.
 
 **The directory's domain SID** is the `objectSid` of its domain object, the
 entry the root DSE's `defaultNamingContext` names, read by each new client
@@ -3277,6 +3281,7 @@ RFC 16's conformance suite's, not repeated here.
 | zeroed secure channel reply | 1 | In `integration/ad-dc`, through the same fault wrapper: zero the server challenge in `NetrServerReqChallenge`'s reply, and the channel is refused before `NetrServerAuthenticate3` is sent; zero the server credential in `NetrServerAuthenticate3`'s reply, and it is refused. A unit row refuses a challenge of one byte repeated, and a reply whose all-zero server credential equals the one the client computed from such a challenge. | a server challenge or credential the set-up accepts though §3.5 refuses it |
 | NETLOGON wire | 1 | In `integration/ad-dc`, through the same fault wrapper. Drop the connection after a pass-through's `NetrLogonSamLogonEx` with a wrong password was written: `ErrUnavailable`, the request not sent again, and the account's `badPwdCount` up by one; drop it before the request was written: sent once on a new connection. The client's `NetrServerAuthenticate3` offers no RC4, and with the AES flag cleared in the flags the reply negotiates, the channel is refused. Every `NetrLogonSamLogonEx` the wrapper passes carries a Netlogon verifier at the privacy level. | a bad password counted twice toward lockout; a channel negotiated down from AES; a logon sent unsealed |
 | NetBIOS name while joined | 1 | On a joined installation, a settings change to `identity.netbios_name`: refused by the settings route (409 joined), the name unchanged. | a CHALLENGE naming an account the installation does not hold |
+| domain names and the join | 1 | Join with a directory record that names no realm, and one that names no NetBIOS domain: each refused naming the setting, nothing sealed. On a joined installation, a write that empties either: refused at validation. | an installation joined to a domain whose users' sign-ins all read as an unknown domain |
 | NetBIOS name and domain | 1 | A settings change giving `identity.netbios_name` the directory record's NetBIOS domain, and a directory record whose NetBIOS domain is `identity.netbios_name`, in another case: each refused at validation, naming the other. | one domain routing to both sources |
 | keytab rollover | 1 | During a rollover, tickets under the old and the new key version are both accepted; past the retention, an old-version ticket is refused. | a rotation failing tickets, or a retired key accepted forever |
 | `ManageGIDs` (deferred, §3.2) | 2 | A user in 20 store groups calls over `AUTH_SYS`: a file whose ACL grants only the 20th group is granted. Written with RFC 21's plan, which adds the field. | groups capped at the credential's 16 |

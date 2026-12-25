@@ -15,6 +15,7 @@ import (
 	"time"
 
 	identitysrv "github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
@@ -674,21 +675,28 @@ func TestSignInPassesThroughToAuth(t *testing.T) {
 // in part.
 func TestServerNamesPassThroughToAuth(t *testing.T) {
 	store := metadatatest.NewFS(t, memKV)
-	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
+	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0)),
+		Hostname: func() (string, error) { return "nas01.lab.example", nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := startShares(t, newFixtureOver(t, Deps{Auth: srv}, store), nil)
-	for _, name := range []string{"NAS", "FILER-2"} {
-		if err := srv.Apply(identitysrv.State{Settings: identitysrv.Settings{NetBIOSName: name, IDSource: identity.DefaultIDSource()}}); err != nil {
+	for _, c := range []struct {
+		joined bool
+		want   identity.ServerNames
+	}{
+		{false, identity.ServerNames{Computer: "NAS", Domain: "NAS", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{true, identity.ServerNames{Computer: "FILER-2", Domain: "CORP", DNSComputer: "nas01.lab.example", DNSDomain: "corp.example", Joined: true}},
+	} {
+		if err := srv.Apply(identitysrv.State{
+			Settings:  identitysrv.Settings{NetBIOSName: c.want.Computer, IDSource: identity.DefaultIDSource()},
+			Directory: &directory.Record{Address: "ldaps://dc1.corp.example", Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"},
+			Join:      entity.MachineJoin{Joined: c.joined},
+		}); err != nil {
 			t.Fatal(err)
 		}
-		want, err := srv.ServerNames(t.Context())
-		if err != nil || want.Computer != name || want.DNSComputer == "" {
-			t.Fatalf("the identity server's names once %s is applied = %+v, %v; want it as the computer, and a host name", name, want, err)
-		}
-		if got, err := s.ServerNames(t.Context()); err != nil || got != want {
-			t.Errorf("ServerNames once %s is applied = %+v, %v; want the identity server's %+v", name, got, err, want)
+		if got, err := s.ServerNames(t.Context()); err != nil || got != c.want {
+			t.Errorf("ServerNames, joined %v = %+v, %v; want %+v", c.joined, got, err, c.want)
 		}
 	}
 }
