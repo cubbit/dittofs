@@ -227,7 +227,12 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 }
 `, region(f, strconv.Itoa(f.max)), f.align, least(g.byName[f.typ]), f.name, f.typ, f.align, f.typ, f.name, f.name)
 		case f.kind == kChain:
-			fmt.Fprintf(b, `if at := d.Chain(l%s, l%s, %d, %d); at >= 0 {
+			// With no offset the first member follows the fixed part.
+			off := "d.Base+d.N"
+			if f.offset != "" {
+				off = "l" + f.offset
+			}
+			fmt.Fprintf(b, `if at := d.Chain(%s, l%s, %d, %d); at >= 0 {
 	x.%s = make([]%s, l%s)
 	for i := range x.%s {
 		sub, start := d.Member(at)
@@ -235,7 +240,7 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 		at = d.After(&sub, start)
 	}
 }
-`, f.offset, f.count, f.max, least(g.byName[f.typ]), f.name, f.typ, f.count, f.name, f.name)
+`, off, f.count, f.max, least(g.byName[f.typ]), f.name, f.typ, f.count, f.name, f.name)
 		default: // a union's arms, at its first
 			// A union's bytes are bounded by the bytes holding them alone, not
 			// by its default's max: an arm reads its own struct from them; a
@@ -276,13 +281,22 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 	b.WriteString("}\n")
 }
 
-// carried is s's odd StructureSize when its variable part's first byte, which
-// that size counts, must be there; 0 when it need not.
+// carried is s's StructureSize when it counts the start of its variable part,
+// which must then be there: the first byte, for an odd size, or LOCK's first
+// element (MS-SMB2 2.2.26). It is 0 when the size is the fixed part's alone or
+// that start need not be there.
 func carried(s *strct) int {
+	size, fixed := 0, 0
 	for _, f := range s.fields {
-		if f.size%2 == 1 && !f.empty {
-			return f.size
+		if f.size > 0 && !f.empty {
+			size = f.size
 		}
+		if !f.variable() {
+			fixed += f.n
+		}
+	}
+	if size > fixed {
+		return size
 	}
 	return 0
 }
@@ -355,6 +369,9 @@ func (g *gen) encode(b *bytes.Buffer, s *strct) {
 			fmt.Fprintf(b, "for _, u := range x.%s {\ne.Uint16(u)\n}\n", f.name)
 		case f.kind == kChain && f.link != "":
 			fmt.Fprintf(b, "link := -1\nfor i := range x.%s {\nlink = e.Link(link, %d)\nsub := e.Sub()\nx.%s[i].encodeSMB2(&sub, v)\ne.Join(&sub)\n}\n", f.name, f.align, f.name)
+			if f.pad {
+				fmt.Fprintf(b, "e.Begin(%d)\n", f.align)
+			}
 		case f.kind == kChain:
 			fmt.Fprintf(b, "for i := range x.%s {\ne.Begin(8)\nsub := e.Sub()\nx.%s[i].encodeSMB2(&sub, v)\ne.Join(&sub)\n}\n", f.name, f.name)
 		default: // a union's arms, at its first
@@ -422,7 +439,7 @@ func (g *gen) maxWire(b *bytes.Buffer, s *strct) {
 		end := gate(&rest, f, false)
 		fmt.Fprintf(&rest, "n += %s\n%s", n, end)
 	}
-	// An odd StructureSize that counts the variable part's first byte is
+	// A StructureSize that counts the start of the variable part is
 	// filled to whole however few bytes the fields on the wire at v take, a
 	// since-gated one left out (Encoder.Fill).
 	ret := "n"

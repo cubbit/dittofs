@@ -386,8 +386,8 @@ func (e *Encoder) Bytes(b []byte) { e.B = append(e.B, b...) }
 func (e *Encoder) Zero(n int) { e.B = append(e.B, make([]byte, n)...) }
 
 // Fill pads the structure that began at start with zeros to n bytes: the
-// variable part's first byte an odd StructureSize n counts, when that part
-// is empty.
+// start of the variable part a StructureSize n counts, when that part is
+// empty.
 func (e *Encoder) Fill(start, n int) {
 	if k := start + n - len(e.B); k > 0 {
 		e.Zero(k)
