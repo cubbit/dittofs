@@ -29,6 +29,35 @@ import (
 const ntlmOffer uint32 = 0x00000001 | 0x00000004 | 0x00000010 | 0x00000200 | 0x00008000 |
 	0x00080000 | 0x02000000 | 0x20000000 | 0x40000000 | 0x80000000
 
+// The widths of what a client reads and writes (MS-NLMP 2.2.1, 2.2.2.1,
+// 2.2.2.7), and where a CHALLENGE's fixed fields lie (2.2.1.2).
+const (
+	ntlmSignatureLen       = 8
+	ntlmTypeLen            = 4
+	ntlmBufferOffset       = 2 + 2 // after a payload's Len and MaxLen
+	ntlmFieldLen           = ntlmBufferOffset + 4
+	ntlmFlagsLen           = 4
+	ntlmChallengeLen       = 8 // the server's, and the client's
+	ntlmReservedLen        = 8
+	ntlmVersionLen         = 8
+	ntlmTimeLen            = 8
+	ntlmLMLen              = 24 // an LMv2 response
+	ntlmSessionKeyLen      = 16
+	ntlmPairLen            = 2 + 2 // an AV pair's AvId and AvLen
+	ntlmBlobEndLen         = 4     // the zeros after a client's AV pairs
+	ntlmAuthenticateFields = 6     // the payloads an AUTHENTICATE points to
+
+	ntlmTargetNameAt = ntlmSignatureLen + ntlmTypeLen
+	ntlmFlagsAt      = ntlmTargetNameAt + ntlmFieldLen
+	ntlmNonceAt      = ntlmFlagsAt + ntlmFlagsLen
+	ntlmTargetInfoAt = ntlmNonceAt + ntlmChallengeLen + ntlmReservedLen
+	ntlmVersionAt    = ntlmTargetInfoAt + ntlmFieldLen
+	ntlmChallengeEnd = ntlmVersionAt + ntlmVersionLen
+
+	// The fixed fields of an AUTHENTICATE, its MIC left out (2.2.1.3).
+	ntlmAuthenticateLen = ntlmSignatureLen + ntlmTypeLen + ntlmAuthenticateFields*ntlmFieldLen + ntlmFlagsLen + ntlmVersionLen
+)
+
 // NTLMInitiator is the NTLM mechanism's initiator for one user's password. Its
 // first Step, on no token, answers the NEGOTIATE; its second takes the
 // CHALLENGE, answers the AUTHENTICATE and is done.
@@ -66,7 +95,7 @@ func (i *NTLMInitiator) Step(_ context.Context, in []byte) ([]byte, bool, error)
 		i.sent = true
 		i.negotiate = ntlmMessage(1)
 		i.negotiate = binary.LittleEndian.AppendUint32(i.negotiate, ntlmOffer)
-		i.negotiate = append(i.negotiate, make([]byte, 16)...) // no domain and no workstation
+		i.negotiate = append(i.negotiate, make([]byte, 2*ntlmFieldLen)...) // no domain and no workstation
 		i.negotiate = append(i.negotiate, ntlmClientVersion[:]...)
 		return i.negotiate, false, nil
 	case i.ctx != nil:
@@ -76,24 +105,24 @@ func (i *NTLMInitiator) Step(_ context.Context, in []byte) ([]byte, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
-	secret := make([]byte, 8+16)
+	secret := make([]byte, ntlmChallengeLen+ntlmSessionKeyLen)
 	if _, err := io.ReadFull(i.rand, secret); err != nil {
 		return nil, false, err
 	}
-	clientChallenge, session := secret[:8], secret[8:]
+	clientChallenge, session := secret[:ntlmChallengeLen], secret[ntlmChallengeLen:]
 
 	stamp, marks := c.Pairs[7]
 	if !marks {
-		stamp = make([]byte, 8)
+		stamp = make([]byte, ntlmTimeLen)
 	}
 	blob := append([]byte{1, 1, 0, 0, 0, 0, 0, 0}, stamp...)
 	blob = append(blob, clientChallenge...)
 	blob = append(blob, 0, 0, 0, 0)
-	blob = append(blob, c.info[:len(c.info)-4]...) // all but MsvAvEOL
+	blob = append(blob, c.info[:len(c.info)-ntlmPairLen]...) // all but MsvAvEOL
 	if marks {
 		blob = append(blob, 6, 0, 4, 0, 2, 0, 0, 0) // MsvAvFlags: a MIC is present
 	}
-	blob = append(blob, make([]byte, 8)...) // MsvAvEOL, then four zero bytes
+	blob = append(blob, make([]byte, ntlmPairLen+ntlmBlobEndLen)...) // MsvAvEOL, then the zeros
 
 	hash, err := rfc4757.StringToKey(i.password) // the NT hash is RC4-HMAC's key (RFC 4757 §2)
 	if err != nil {
@@ -109,13 +138,13 @@ func (i *NTLMInitiator) Step(_ context.Context, in []byte) ([]byte, bool, error)
 	rc.XORKeyStream(wrapped, session)
 
 	a := &NTLMAuthenticate{
-		LM: make([]byte, 24), NT: append(proof, blob...), SessionKey: wrapped,
+		LM: make([]byte, ntlmLMLen), NT: append(proof, blob...), SessionKey: wrapped,
 		Domain: i.domain, User: i.user, Workstation: i.workstation,
 		// What the CHALLENGE chose, without its target's type or OEM.
 		Flags: c.Flags&^0x00030002 | 0x00000004,
 	}
 	if marks {
-		a.MIC = make([]byte, 16)
+		a.MIC = make([]byte, md5.Size)
 		a.MIC = hmacMD5(session, i.negotiate, in, a.Bytes())
 	} else {
 		a.LM = append(hmacMD5(key, c.Nonce[:], clientChallenge), clientChallenge...)
@@ -134,9 +163,9 @@ func (i *NTLMInitiator) Context() *gss.Context { return i.ctx }
 // NTLMChallenge is a CHALLENGE as a client reads it (MS-NLMP 2.2.1.2).
 type NTLMChallenge struct {
 	Flags      uint32
-	Nonce      [8]byte
+	Nonce      [ntlmChallengeLen]byte
 	TargetName string
-	Version    [8]byte
+	Version    [ntlmVersionLen]byte
 	Pairs      map[uint16][]byte // the AV pairs by their id, MsvAvEOL left out
 	info       []byte
 }
@@ -148,7 +177,7 @@ func (c *NTLMChallenge) Name(id uint16) string { return fromUTF16LE(c.Pairs[id])
 // none.
 func (c *NTLMChallenge) Time() time.Time {
 	v := c.Pairs[7]
-	if len(v) != 8 {
+	if len(v) != ntlmTimeLen {
 		return time.Time{}
 	}
 	since1601 := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
@@ -159,25 +188,25 @@ func (c *NTLMChallenge) Time() time.Time {
 // ParseNTLMChallenge reads msg, and refuses one a client cannot use: a field
 // past its end, an AV pair twice, or a list MsvAvEOL does not end.
 func ParseNTLMChallenge(msg []byte) (*NTLMChallenge, error) {
-	if len(msg) < 56 || !bytes.HasPrefix(msg, ntlmMessage(2)) {
+	if len(msg) < ntlmChallengeEnd || !bytes.HasPrefix(msg, ntlmMessage(2)) {
 		return nil, errors.New("gsstest: not a CHALLENGE")
 	}
-	target, err := payload(msg, 12)
+	target, err := payload(msg, ntlmTargetNameAt)
 	if err != nil {
 		return nil, err
 	}
-	info, err := payload(msg, 40)
+	info, err := payload(msg, ntlmTargetInfoAt)
 	if err != nil {
 		return nil, err
 	}
-	c := &NTLMChallenge{Flags: binary.LittleEndian.Uint32(msg[20:]), Nonce: [8]byte(msg[24:32]),
-		TargetName: fromUTF16LE(target), Version: [8]byte(msg[48:56]), Pairs: map[uint16][]byte{}, info: info}
+	c := &NTLMChallenge{Flags: binary.LittleEndian.Uint32(msg[ntlmFlagsAt:]), Nonce: [ntlmChallengeLen]byte(msg[ntlmNonceAt:]),
+		TargetName: fromUTF16LE(target), Version: [ntlmVersionLen]byte(msg[ntlmVersionAt:]), Pairs: map[uint16][]byte{}, info: info}
 	for b := info; ; {
-		if len(b) < 4 {
+		if len(b) < ntlmPairLen {
 			return nil, errors.New("gsstest: the AV pairs do not end in MsvAvEOL")
 		}
 		id, n := binary.LittleEndian.Uint16(b), int(binary.LittleEndian.Uint16(b[2:]))
-		if b = b[4:]; n > len(b) {
+		if b = b[ntlmPairLen:]; n > len(b) {
 			return nil, fmt.Errorf("gsstest: AV pair %d runs past the list", id)
 		}
 		if id == 0 {
@@ -205,7 +234,7 @@ type NTLMAuthenticate struct {
 // the names, the responses, the session key.
 func (a *NTLMAuthenticate) Bytes() []byte {
 	fields := [][]byte{utf16LE(a.Domain), utf16LE(a.User), utf16LE(a.Workstation), a.LM, a.NT, a.SessionKey}
-	at := 72 + len(a.MIC)
+	at := ntlmAuthenticateLen + len(a.MIC)
 	where := make([][]byte, len(fields))
 	for n, f := range fields {
 		size := uint16(len(f)) //nolint:gosec // a test's few hundred bytes
@@ -225,14 +254,14 @@ func (a *NTLMAuthenticate) Bytes() []byte {
 }
 
 // ntlmClientVersion is the VERSION of MS-NLMP 4.2.4.3's AUTHENTICATE.
-var ntlmClientVersion = [8]byte{0x05, 0x01, 0x28, 0x0a, 0, 0, 0, 0x0f}
+var ntlmClientVersion = [ntlmVersionLen]byte{0x05, 0x01, 0x28, 0x0a, 0, 0, 0, 0x0f}
 
 // ntlmMessage is the signature and type every message of type kind begins with.
 func ntlmMessage(kind byte) []byte { return append([]byte("NTLMSSP\x00"), kind, 0, 0, 0) }
 
 // payload is what the fields at offset at of msg point to.
 func payload(msg []byte, at int) ([]byte, error) {
-	n, off := int(binary.LittleEndian.Uint16(msg[at:])), int(binary.LittleEndian.Uint32(msg[at+4:]))
+	n, off := int(binary.LittleEndian.Uint16(msg[at:])), int(binary.LittleEndian.Uint32(msg[at+ntlmBufferOffset:]))
 	if off > len(msg) || n > len(msg)-off {
 		return nil, fmt.Errorf("gsstest: a field of %d bytes at %d in a message of %d", n, off, len(msg))
 	}

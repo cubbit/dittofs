@@ -98,8 +98,9 @@ func TestNTLMSignsIn(t *testing.T) {
 
 // A client's sign-in that is wrong in any way is the logon failure and leaves
 // no context, and nor does a token after it. Catches an old response let
-// through, a MIC that never reaches the check, a wrong password told from an
-// unknown user, and a failed exchange that goes on.
+// through, a MIC that never reaches the check, a client with no user name let
+// in, a wrong password told from an unknown user, and a failed exchange that
+// goes on.
 func TestNTLMRefusesASignIn(t *testing.T) {
 	svc := memory.WithPassword(t, password)
 	var told []string // what a wrong password and an unknown user are answered
@@ -117,6 +118,8 @@ func TestNTLMRefusesASignIn(t *testing.T) {
 		{name: "a MIC with a bit changed", user: "admin", password: password, edit: func(a *gsstest.NTLMAuthenticate) { a.MIC[0] ^= 1 }},
 		{name: "a MIC of zeros", user: "admin", password: password, edit: func(a *gsstest.NTLMAuthenticate) { clear(a.MIC) }},
 		{name: "a MIC taken out", user: "admin", password: password, edit: func(a *gsstest.NTLMAuthenticate) { a.MIC = nil }},
+		{name: "a response with no user name", user: "", password: password, invalid: true},
+		{name: "neither a user name nor a response, as an anonymous client sends", user: "", password: password, edit: func(a *gsstest.NTLMAuthenticate) { a.LM, a.NT, a.MIC = []byte{0}, nil, nil }, invalid: true},
 		{name: "a session key cut short", user: "admin", password: password, edit: func(a *gsstest.NTLMAuthenticate) { a.SessionKey = a.SessionKey[:8] }, invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

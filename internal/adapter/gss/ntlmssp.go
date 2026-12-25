@@ -61,21 +61,55 @@ const (
 	avTimestamp       uint16 = 7
 )
 
-// The size of each message's fixed fields, the optional Version of NEGOTIATE
-// and AUTHENTICATE and the latter's MIC left out.
+// The widths of the messages' fixed fields (MS-NLMP 2.2.1).
 const (
-	ntlmNegotiateSize    = 32
-	ntlmChallengeSize    = 56
-	ntlmAuthenticateSize = 64
+	ntlmSignatureLen = 8
+	ntlmTypeLen      = 4 // MessageType
+	ntlmFlagsLen     = 4 // NegotiateFlags
+	ntlmNonceLen     = 8 // ServerChallenge
+	ntlmReservedLen  = 8
+	ntlmVersionLen   = 8
+
+	// What points to a payload: its Len, MaxLen and BufferOffset.
+	ntlmBufferOffset = 2 + 2
+	ntlmFieldLen     = ntlmBufferOffset + 4
+)
+
+// Where the fields the acceptor reads lie, and the size of each message's
+// fixed fields, in the order of MS-NLMP 2.2.1.1 to 2.2.1.3. The optional
+// Version of NEGOTIATE and AUTHENTICATE and the latter's MIC are left out.
+const (
+	ntlmHeaderLen = ntlmSignatureLen + ntlmTypeLen
+
+	negotiateFlags       = ntlmHeaderLen
+	negotiateDomain      = negotiateFlags + ntlmFlagsLen
+	negotiateWorkstation = negotiateDomain + ntlmFieldLen
+	ntlmNegotiateSize    = negotiateWorkstation + ntlmFieldLen
+
+	// TargetName, NegotiateFlags, ServerChallenge, Reserved, TargetInfo and
+	// Version.
+	ntlmChallengeSize = ntlmHeaderLen + ntlmFieldLen + ntlmFlagsLen + ntlmNonceLen + ntlmReservedLen + ntlmFieldLen + ntlmVersionLen
+
+	authenticateLM          = ntlmHeaderLen
+	authenticateNT          = authenticateLM + ntlmFieldLen
+	authenticateDomain      = authenticateNT + ntlmFieldLen
+	authenticateUser        = authenticateDomain + ntlmFieldLen
+	authenticateWorkstation = authenticateUser + ntlmFieldLen
+	authenticateSessionKey  = authenticateWorkstation + ntlmFieldLen
+	authenticateFlags       = authenticateSessionKey + ntlmFieldLen
+	ntlmAuthenticateSize    = authenticateFlags + ntlmFlagsLen
 )
 
 // ntlmVersionInfo is the VERSION a CHALLENGE carries when it is negotiated
 // (MS-NLMP 2.2.2.10): 6.1, build 0, NTLMSSP revision 15, as Samba's servers
 // say. It is for debugging only, but Windows refuses a zero one.
-var ntlmVersionInfo = [8]byte{0: 6, 1: 1, 7: 15}
+var ntlmVersionInfo = [ntlmVersionLen]byte{0: 6, 1: 1, 7: 15}
 
-// filetimeEpoch is 1 January 1970 as a FILETIME: 100 ns units since 1601.
-const filetimeEpoch = 116444736000000000
+// A FILETIME counts filetimeTicks since 1601; filetimeEpoch is 1 January 1970.
+const (
+	filetimeTick  = 100 * time.Nanosecond
+	filetimeEpoch = 116444736000000000
+)
 
 // decodeNegotiate is the flags of the NEGOTIATE msg. The names it may carry
 // are not read, only held to the message's bounds when the flags say they are
@@ -89,17 +123,17 @@ func decodeNegotiate(msg []byte) (flags uint32, err error) {
 	if err := ntlmMessage(msg, ntlmNegotiate, ntlmNegotiateSize); err != nil {
 		return 0, err
 	}
-	flags = binary.LittleEndian.Uint32(msg[12:])
+	flags = binary.LittleEndian.Uint32(msg[negotiateFlags:])
 	if flags&ntlmUnicode == 0 {
 		return 0, errors.New("a NEGOTIATE without Unicode")
 	}
 	if flags&ntlmDomainSupplied != 0 {
-		if _, err := ntlmField(msg, 16); err != nil {
+		if _, err := ntlmField(msg, negotiateDomain); err != nil {
 			return 0, err
 		}
 	}
 	if flags&ntlmWorkstationSupplied != 0 {
-		if _, err := ntlmField(msg, 24); err != nil {
+		if _, err := ntlmField(msg, negotiateWorkstation); err != nil {
 			return 0, err
 		}
 	}
@@ -109,7 +143,13 @@ func decodeNegotiate(msg []byte) (flags uint32, err error) {
 // encodeChallenge is the CHALLENGE that answers a NEGOTIATE of flags asked:
 // the nonce, the server's names n, and the time now, without which a client
 // sends no MIC (MS-NLMP 3.1.5.1.2).
-func encodeChallenge(asked uint32, nonce [8]byte, n vfs.ServerNames, now time.Time) []byte {
+//
+// decision: a joined server with no NetBIOS domain name answers all the same,
+// naming an empty target. Such a join is the join's to refuse, and here it
+// fails closed: CORP\alice names no domain it knows and is refused, while the
+// server's own users still sign in. Overturned if a client is shown to refuse
+// an empty target.
+func encodeChallenge(asked uint32, nonce [ntlmNonceLen]byte, n vfs.ServerNames, now time.Time) []byte {
 	flags := asked&ntlmSupported | ntlmAlways
 	if n.Joined {
 		flags |= ntlmTargetDomain
@@ -124,7 +164,7 @@ func encodeChallenge(asked uint32, nonce [8]byte, n vfs.ServerNames, now time.Ti
 	if n.DNSDomain != "" {
 		info = appendAV(info, avDNSDomainName, utf16LE(n.DNSDomain))
 	}
-	ft := uint64(now.UnixNano()/100 + filetimeEpoch) //nolint:gosec // the clock is past 1601
+	ft := uint64(now.UnixNano()/int64(filetimeTick) + filetimeEpoch) //nolint:gosec // the clock is past 1601
 	info = appendAV(info, avTimestamp, binary.LittleEndian.AppendUint64(nil, ft))
 	info = appendAV(info, avEOL, nil)
 
@@ -134,9 +174,9 @@ func encodeChallenge(asked uint32, nonce [8]byte, n vfs.ServerNames, now time.Ti
 	b = appendNTLMField(b, target, ntlmChallengeSize)
 	b = binary.LittleEndian.AppendUint32(b, flags)
 	b = append(b, nonce[:]...)
-	b = append(b, make([]byte, 8)...) // reserved
+	b = append(b, make([]byte, ntlmReservedLen)...)
 	b = appendNTLMField(b, info, ntlmChallengeSize+len(target))
-	var version [8]byte
+	var version [ntlmVersionLen]byte
 	if flags&ntlmVersion != 0 {
 		version = ntlmVersionInfo
 	}
@@ -151,18 +191,18 @@ func decodeAuthenticate(msg []byte) (*vfs.NTLMAuthenticate, error) {
 	if err := ntlmMessage(msg, ntlmAuthenticate, ntlmAuthenticateSize); err != nil {
 		return nil, err
 	}
-	a := &vfs.NTLMAuthenticate{Flags: binary.LittleEndian.Uint32(msg[60:]), Raw: msg}
+	a := &vfs.NTLMAuthenticate{Flags: binary.LittleEndian.Uint32(msg[authenticateFlags:]), Raw: msg}
 	var domain, user, workstation []byte
 	for _, f := range []struct {
 		at   int
 		into *[]byte
 	}{
-		{12, new([]byte)}, // the LM response, which no sign-in is proven by
-		{20, &a.NTResponse},
-		{28, &domain},
-		{36, &user},
-		{44, &workstation},
-		{52, &a.EncryptedSessionKey},
+		{authenticateLM, new([]byte)}, // the LM response, which no sign-in is proven by
+		{authenticateNT, &a.NTResponse},
+		{authenticateDomain, &domain},
+		{authenticateUser, &user},
+		{authenticateWorkstation, &workstation},
+		{authenticateSessionKey, &a.EncryptedSessionKey},
 	} {
 		v, err := ntlmField(msg, f.at)
 		if err != nil {
@@ -188,7 +228,7 @@ func ntlmMessage(msg []byte, kind uint32, size int) error {
 	if len(msg) < size || !bytes.HasPrefix(msg, ntlmSignature) {
 		return errors.New("not an NTLMSSP message, or one cut short")
 	}
-	if got := binary.LittleEndian.Uint32(msg[len(ntlmSignature):]); got != kind {
+	if got := binary.LittleEndian.Uint32(msg[ntlmSignatureLen:]); got != kind {
 		return fmt.Errorf("an NTLMSSP message of type %d, want %d", got, kind)
 	}
 	return nil
@@ -199,7 +239,7 @@ func ntlmMessage(msg []byte, kind uint32, size int) error {
 // empty one's offset is not read.
 func ntlmField(msg []byte, at int) ([]byte, error) {
 	n := uint64(binary.LittleEndian.Uint16(msg[at:]))
-	off := uint64(binary.LittleEndian.Uint32(msg[at+4:]))
+	off := uint64(binary.LittleEndian.Uint32(msg[at+ntlmBufferOffset:]))
 	if n == 0 {
 		return nil, nil
 	}
