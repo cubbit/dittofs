@@ -234,9 +234,13 @@ func (e *Engine) openJournal(
 
 	// A share the placement holds back is refused as one refused here is, so
 	// a clone between it and a share of this device holds that share back;
-	// it is not served here either way.
+	// it is not served here either way. One whose removal reached its offload
+	// step ties nothing, as a removed share placed here does not.
 	tied := slices.Clip(shares)
 	for _, h := range held {
+		if st := all[h.ID].State; st == entity.TagOffloaded || st == entity.TagForgotten {
+			continue
+		}
 		refused[h.ID] = h.err
 		tied = append(tied, h.Share)
 	}
@@ -494,9 +498,10 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 // unsuitable, or with the journal's own refusal at recovery — one goroutine
 // for the journal: every retryInterval it runs
 // the start steps again over shares, until the journal attaches or Close
-// cancels it (RFC 8 §2.5). It runs only once Start has published, so a Start
-// that fails leaves none.
-func (e *Engine) retryUnsuitable(dir string, shares []Share) {
+// cancels it (RFC 8 §2.5); atStart is the handed shares Start's placement held
+// back, which tie clones at each retry. It runs only once Start has
+// published, so a Start that fails leaves none.
+func (e *Engine) retryUnsuitable(dir string, shares []Share, atStart []heldShare) {
 	defer e.retrying.wg.Done()
 
 	for {
@@ -506,7 +511,7 @@ func (e *Engine) retryUnsuitable(dir string, shares []Share) {
 			return
 		}
 
-		if e.attachLate(e.retrying.ctx, dir, e.latestShares(shares)) {
+		if e.attachLate(e.retrying.ctx, dir, e.latestShares(shares), atStart) {
 			return
 		}
 	}
@@ -561,7 +566,7 @@ func (e *Engine) retryInterval(dir string) time.Duration {
 // component it uses). The mutex covers only that check and the publish;
 // what the retry opened is closed after it is released, never across I/O
 // (RFC 8 §2.3), and Close joins the retry before it closes anything.
-func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) bool {
+func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share, atStart []heldShare) bool {
 	if e.closed.Load() {
 		return true
 	}
@@ -574,12 +579,23 @@ func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) boo
 
 		// The device's shares as placed now: one moved off the device since
 		// is not attached here, and is held back with those the match refuses.
+		// Start's held shares tie clones here too.
+		//
+		// decision: a share Start held stays held at every retry, even one
+		// corrected onto this device since: Bind refuses it too until the next
+		// start, so it is served nowhere before then. Drop the atStart entries
+		// p.on now places here if Bind ever serves a corrected share.
+		//
+		// ponytail: a share a Bind refuses after Start ties no clone at a
+		// retried open, since atStart is fixed at Start and e.unmatched keeps
+		// no Share. Keep the refused Share beside its refusal if a clone into
+		// a share a Bind refused is seen served at a late attach.
 		held := p.held(e.d.Devices, dir, shares)
 		shares, tags = p.on(e.d.Devices, dir, shares)
 
 		var o opened
 
-		o, err = e.startOver(ctx, dir, p.ids[dir], shares, held, tags, p.tags, &u)
+		o, err = e.startOver(ctx, dir, p.ids[dir], shares, append(slices.Clip(atStart), held...), tags, p.tags, &u)
 		if err == nil {
 			return e.attached(dir, p, o, held, &u)
 		}

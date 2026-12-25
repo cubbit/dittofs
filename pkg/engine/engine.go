@@ -380,12 +380,14 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	e.started = true
 	e.salvageRefused = salvage
 
+	held := p.held(e.d.Devices, "", shares)
+
 	for _, o := range os {
 		if o.unsuitable {
 			mine, _ := p.on(e.d.Devices, o.dir, shares)
 			e.retrying.wg.Add(1)
 
-			go e.retryUnsuitable(o.dir, mine)
+			go e.retryUnsuitable(o.dir, mine, held)
 		}
 	}
 

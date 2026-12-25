@@ -124,13 +124,7 @@ func TestACloneOfAnUnmatchedShareHoldsItsOtherShareBack(t *testing.T) {
 		dst := r.sibling(t, "destination")
 		src := r.fileIn(t, r.one, "src")
 		r.commitSize(t, r.one.ID, src, 8192)
-		op := metadata.CloneOp{
-			Share: dst.ID, File: r.fileIn(t, dst, "dst"), Version: entity.VersionOf(7), Time: committed,
-			Spec: entity.CloneSpec{SrcShare: r.one.ID, Src: src, Len: 4096, AsOf: entity.VersionOf(1)},
-		}
-		if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
-			t.Fatalf("clone into share %v: %v", dst.ID, err)
-		}
+		r.cloneFrom(t, dst, src)
 		r.unplace(t, dst)
 		r.startHanding(t, dst)
 		r.heldBackFor(t, r.one.ID, dst.ID)
@@ -160,5 +154,81 @@ func (r *rig) unplace(t *testing.T, s engine.Share) {
 	t.Helper()
 	if err := metadatatest.PlaceShard(t.Context(), r.db, r.fs.Store, s.ID, s.Shard, journal.JournalID{0xee}); err != nil {
 		t.Fatalf("place share %v on a journal no device holds: %v", s.ID, err)
+	}
+}
+
+// A share the match refused at Start holds back the other share of an
+// unfinished clone at a retried open too, though the retry's device is not
+// its own.
+func TestALateAttachHoldsBackACloneOfAShareUnmatchedAtStart(t *testing.T) {
+	perDevice := withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true })
+
+	t.Run("the source unmatched", func(t *testing.T) {
+		r := newRig(t, withOpens(unsuitable()), perDevice)
+		src := r.sibling(t, "source")
+		r.cloneInto(t, src, r.newFile2(t, "dst"), entity.VersionOf(7))
+		r.unplace(t, src)
+		r.startHanding(t, src)
+		r.retry(t, retryEvery)
+		eventually(t, "the retried open attaches share two", func() bool { return r.refused(r.two.ID) == nil })
+		r.heldBackFor(t, r.one.ID, src.ID)
+	})
+
+	t.Run("the destination unmatched", func(t *testing.T) {
+		r := newRig(t, withOpens(unsuitable()), perDevice)
+		dst := r.sibling(t, "destination")
+		src := r.fileIn(t, r.one, "src")
+		r.commitSize(t, r.one.ID, src, 8192)
+		r.cloneFrom(t, dst, src)
+		r.unplace(t, dst)
+		r.startHanding(t, dst)
+		r.retry(t, retryEvery)
+		eventually(t, "the retried open attaches share two", func() bool { return r.refused(r.two.ID) == nil })
+		r.heldBackFor(t, r.one.ID, dst.ID)
+	})
+}
+
+// A share the match refuses whose removal reached its offload step holds
+// back no clone partner: the source of an unfinished clone into it is served.
+func TestARemovedUnmatchedShareHoldsNoCloneBack(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state entity.TagState
+	}{
+		{"offloaded", entity.TagOffloaded},
+		{"forgotten", entity.TagForgotten},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true }))
+			dst := r.sibling(t, "destination")
+			src := r.fileIn(t, r.one, "src")
+			r.commitSize(t, r.one.ID, src, 8192)
+			r.cloneFrom(t, dst, src)
+			removeShare(t, r.fs.Store, dst, tc.state)
+			r.unplace(t, dst)
+			r.startHanding(t, dst)
+			if r.refused(dst.ID) == nil {
+				t.Fatalf("share %v refused with nil, want the journal match refusing it", dst.ID)
+			}
+			if got := r.refused(r.one.ID); got != nil {
+				t.Errorf("share one refused with %v, want it served beside a share whose tag reads %s", got, tc.name)
+			}
+			if err := r.starter.write(t, r.one.ID); err != nil {
+				t.Errorf("a write on share one = %v, want it served", err)
+			}
+		})
+	}
+}
+
+// cloneFrom records phase 1 of a clone of [0, 4096) of file src of share one
+// into a new file of share dst, through the store.
+func (r *rig) cloneFrom(t *testing.T, dst engine.Share, src entity.FileID) {
+	t.Helper()
+	op := metadata.CloneOp{
+		Share: dst.ID, File: r.fileIn(t, dst, "dst"), Version: entity.VersionOf(7), Time: committed,
+		Spec: entity.CloneSpec{SrcShare: r.one.ID, Src: src, Len: 4096, AsOf: entity.VersionOf(1)},
+	}
+	if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
+		t.Fatalf("clone into share %v: %v", dst.ID, err)
 	}
 }

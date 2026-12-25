@@ -129,6 +129,12 @@ type heldShare struct {
 // another device, as Start holds one the match refuses, since its records in
 // from's journal are not replayed anywhere else. A start passes from empty:
 // a share placed on another device is that device's to serve.
+//
+// ponytail: a start does not hold back a share it finds placed on a device
+// other than the one an unfinished clone's partner lives on, so a clone whose
+// source a start finds moved fails that start with its source unserved. No
+// code moves a share between devices yet. Hold a share whose unfinished
+// clones name another device's share once a share can be moved.
 func (p placement) held(devices []string, from string, shares []Share) []heldShare {
 	refused := p.refusals(devices, shares)
 
