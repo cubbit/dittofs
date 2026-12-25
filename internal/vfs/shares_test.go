@@ -1254,13 +1254,17 @@ func TestListingAShareIsAudited(t *testing.T) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	var ops []vfs.Op
+	var names []string
 	for _, e := range rec.got {
 		if e.Want == entity.ListDirectory && e.Allowed {
-			ops = append(ops, e.Op)
+			ops, names = append(ops, e.Op), append(names, string(e.Name))
 		}
 	}
 	if want := []vfs.Op{vfs.OpReadDir, vfs.OpLookupEntry}; !slices.Equal(ops, want) {
 		t.Errorf("the listings audited: %v, want %v", ops, want)
+	}
+	if want := []string{"", "missing"}; !slices.Equal(names, want) {
+		t.Errorf("the names audited: %q, want %q", names, want)
 	}
 }
 
