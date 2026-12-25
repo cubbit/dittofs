@@ -213,6 +213,12 @@ func (tm timed) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []b
 	return tm.fs.Lookup(ctx, c, dir, name)
 }
 
+func (tm timed) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (_ vfs.DirEntry, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpLookupEntry, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (tm timed) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (_ vfs.Page, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpReadDir, tm.fs.clock.Elapsed(), &err)

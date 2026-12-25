@@ -253,6 +253,10 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		{"NoticeCallbacks", vfs.OpNoticeCallbacks, "ok", func() error { return svc.NoticeCallbacks(ctx, &vfstest.Callbacks{}) }},
 
 		{"Lookup", vfs.OpLookup, "ok", func() error { _, _, err := svc.Lookup(ctx, admin, root, []byte("f")); return err }},
+		{"LookupEntry", vfs.OpLookupEntry, "ok", func() error {
+			_, err := svc.LookupEntry(ctx, admin, root, []byte("f"), vfs.EntryHandle|vfs.EntryFile)
+			return err
+		}},
 		{"ReadDir", vfs.OpReadDir, "ok", func() error {
 			_, err := svc.ReadDir(ctx, admin, root, 0, 16, vfs.EntryHandle|vfs.EntryFile)
 			return err

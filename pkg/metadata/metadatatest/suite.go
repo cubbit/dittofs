@@ -136,6 +136,7 @@ func Run(t *testing.T, open Opener) {
 		{"RootAndResolve", testRootAndResolve},
 		{"RootTakesCreateAttrs", testRootTakesCreateAttrs},
 		{"Entries", testEntries},
+		{"LookupEntry", testLookupEntry},
 		{"CreateAndLookup", testCreateAndLookup},
 		{"OpError", testOpError},
 		{"CaseInsensitiveShare", testCaseInsensitiveShare},

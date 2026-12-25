@@ -1236,6 +1236,13 @@ func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
 			}
 			return *p.Entries[0].File, nil
 		}},
+		{"LookupEntry", func(n *names, h vfs.Handle) (vfs.File, error) {
+			e, err := n.LookupEntry(t.Context(), n.admin, n.fs.Root, []byte("f"), vfs.EntryFile)
+			if err != nil || e.File == nil {
+				return vfs.File{}, fmt.Errorf("entry %+v: %w", e, err)
+			}
+			return *e.File, nil
+		}},
 		{"GetAttr", func(n *names, h vfs.Handle) (vfs.File, error) {
 			return n.GetAttr(t.Context(), n.admin, h)
 		}},
@@ -1356,13 +1363,15 @@ func TestASymlinksSizeIsItsTargetsLength(t *testing.T) {
 			if len(page.Entries) != 1 || page.Entries[0].File == nil {
 				t.Fatalf("ReadDir answered %+v, want the link with its attributes", page.Entries)
 			}
+			listed, err := n.LookupEntry(ctx, n.admin, n.fs.Root, []byte("l"), vfs.EntryFile)
+			n.must(t, err)
 			w, err := n.SetAttr(ctx, n.admin, vfs.Target{H: made.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o700)})
 			n.must(t, err)
 			for _, a := range []struct {
 				from string
 				f    vfs.File
 			}{
-				{"Create", made.File}, {"GetAttr", got}, {"Lookup", found}, {"ReadDir", *page.Entries[0].File},
+				{"Create", made.File}, {"GetAttr", got}, {"Lookup", found}, {"ReadDir", *page.Entries[0].File}, {"LookupEntry", *listed.File},
 				{"SetAttr's before", *w.Before}, {"SetAttr's after", w.After},
 			} {
 				if a.f.Size != c.size || a.f.Charged != 0 {

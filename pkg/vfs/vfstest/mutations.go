@@ -198,6 +198,11 @@ func (rec *Mutations) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	return rec.s.Lookup(ctx, c, dir, name)
 }
 
+func (rec *Mutations) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (_ vfs.DirEntry, err error) {
+	defer rec.start(Mutation{Op: vfs.OpLookupEntry})(&err)
+	return rec.s.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (rec *Mutations) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (_ vfs.Page, err error) {
 	defer rec.start(Mutation{Op: vfs.OpReadDir})(&err)
 	return rec.s.ReadDir(ctx, c, dir, after, max, want)

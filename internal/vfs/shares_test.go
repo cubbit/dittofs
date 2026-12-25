@@ -1238,7 +1238,7 @@ func TestAPseudoListingIsTheSameWhateverIsAsked(t *testing.T) {
 }
 
 // Crossing from the pseudo-filesystem into a share is decided through the
-// audited chokepoint, by a lookup and by a listing alike.
+// audited chokepoint, by a lookup and by either listing alike.
 func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	rec := &recorder{}
 	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
@@ -1250,6 +1250,8 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	s.must(t, err)
 	_, err = s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle)
 	s.must(t, err)
+	_, err = s.LookupEntry(ctx, admin, root, []byte("data"), vfs.EntryHandle)
+	s.must(t, err)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	var ops []vfs.Op
@@ -1258,8 +1260,36 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 			ops = append(ops, e.Op)
 		}
 	}
-	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir}) {
-		t.Errorf("the crossings audited: %v, want a lookup then a listing", ops)
+	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir, vfs.OpLookupEntry}) {
+		t.Errorf("the crossings audited: %v, want a lookup, a listing and a listing of one name", ops)
+	}
+}
+
+// Listing a share's directory is decided through the audited chokepoint, a
+// page and one name alike.
+func TestListingAShareIsAudited(t *testing.T) {
+	rec := &recorder{}
+	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	s.must(t, errOf(s.ReadDir(ctx, admin, s.fs.Root, 0, 0, 0)))
+	if _, err := s.LookupEntry(ctx, admin, s.fs.Root, []byte("missing"), 0); !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var ops []vfs.Op
+	var names []string
+	for _, e := range rec.got {
+		if e.Want == entity.ListDirectory && e.Allowed {
+			ops, names = append(ops, e.Op), append(names, string(e.Name))
+		}
+	}
+	if want := []vfs.Op{vfs.OpReadDir, vfs.OpLookupEntry}; !slices.Equal(ops, want) {
+		t.Errorf("the listings audited: %v, want %v", ops, want)
+	}
+	if want := []string{"", "missing"}; !slices.Equal(names, want) {
+		t.Errorf("the names audited: %q, want %q", names, want)
 	}
 }
 

@@ -184,7 +184,7 @@ Values use one frame (`kv/codec`): a version byte, then fields in fixed order. D
 | `Principals` | authentication | `ByName(kind, name)`, `ByProtocolID`, `Groups` (transitive), `Grant` | `principals.go` |
 | `ControlPlane` | management API | users, groups, memberships, shares (each with its journal tag), grants, export policies, netgroups, settings, quota limits (`SetQuota`, `Quotas`), `DeleteShare` | `users.go shares.go settings.go shareremove.go quota.go` |
 | `Files` | filesystem service | `Resolve`, `Root`, `Get`, `SetAttrs`, ACLs, xattrs, `Authorize` | `files.go attrs.go auth.go` |
-| `Namespace` | filesystem service | `Lookup`, `Create`, `Entries`, `Link`, `Unlink`, `Rename`, `PendingReleases`, `FoldDirectory` | `namespace.go listing.go remove.go rename.go dirfold.go` |
+| `Namespace` | filesystem service | `Lookup`, `LookupEntry`, `Create`, `Entries`, `Link`, `Unlink`, `Rename`, `PendingReleases`, `FoldDirectory` | `namespace.go listing.go remove.go rename.go dirfold.go` |
 | `Capacity` | filesystem service | `Usage`, `PrincipalUsage`, `FoldUsage`, `Quota`, `SoftExceeded` | `usage.go quota.go` |
 | `Existence` | engine, write path | `Commit`, `Remove`, `Clone`, `Applied`, `Overwrites`, `Allocation`, `PruneOverwrites` | `existence.go removal.go release.go clone.go allocation.go` |
 | `Content` | engine, offload path | `Covering`, `Intend`, `Commit` (the offload commit), `Resume`, `PruneRemovals` | `covering.go offload.go removal.go` |

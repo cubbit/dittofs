@@ -432,6 +432,13 @@ func (f *FaultService) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 	return f.inner.Lookup(ctx, c, dir, name)
 }
 
+func (f *FaultService) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	if err := f.at(ctx, vfs.OpLookupEntry); err != nil {
+		return vfs.DirEntry{}, err
+	}
+	return f.inner.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (f *FaultService) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	if err := f.at(ctx, vfs.OpReadDir); err != nil {
 		return vfs.Page{}, err
