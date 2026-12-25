@@ -789,3 +789,24 @@ func (e *Engine) retryLater(r *removal, op entity.RemoveOp, outcome func(error))
 // errLoopEnded is a retried phase 1's outcome when its loop ended first:
 // vfserr.ErrUnavailable.
 var errLoopEnded = errClosed
+
+// idleOrPark is nil when the loop waits with no item running or due, else a
+// channel closed at its next park.
+func (l *removalLoop) idleOrPark() <-chan struct{} {
+	now := l.e.d.Clock.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	due := slices.ContainsFunc(l.items, func(it *loopItem) bool {
+		return !it.refused() && !it.notBefore.After(now)
+	})
+	if l.parked.Load() && l.running == nil && !due {
+		return nil
+	}
+
+	if l.parkedCh == nil {
+		l.parkedCh = make(chan struct{})
+	}
+
+	return l.parkedCh
+}

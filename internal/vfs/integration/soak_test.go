@@ -350,6 +350,8 @@ type soakRun struct {
 	// own stream so a call's wait never changes the calls that follow.
 	clock      *sim.TestClock
 	clockSteps *rand.Rand
+	// idle returns once the engine's loops wait with nothing due (move).
+	idle func(context.Context) error
 
 	resends int // the resends a Commit acknowledged
 
@@ -397,6 +399,15 @@ func runSoak(t *testing.T, seed uint64, list *listCounts, heap bool) {
 	}
 
 	r.clock = r.c.Clock
+	r.idle = func(ctx context.Context) error {
+		// A share the engine refused has no loops to wait for; only a wait
+		// its context ended is an error.
+		if err := r.c.E.Idle(ctx, r.c.Share.ID); err != nil && ctx.Err() != nil {
+			return err
+		}
+
+		return nil
+	}
 
 	t.Cleanup(func() {
 		r.t.Logf("seed %d slowest call: %s took %v", seed, r.slowestDesc, r.slowest)
@@ -565,7 +576,7 @@ func (r *soakRun) startProcess() {
 		// test clock.
 		for try := 0; errors.Is(err, vfs.ErrGrace) && try < 3; try++ {
 			if try > 0 {
-				r.c.Clock.Advance(2 * time.Minute)
+				r.mustMove(2 * time.Minute)
 			}
 
 			ctx, cancel := r.bounded()
@@ -927,7 +938,37 @@ func (r *soakRun) step() {
 		op.mtime, op.version = attr.Modify, r.pending(h)
 	}
 
-	r.c.Clock.Advance(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
+	r.mustMove(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
+}
+
+// move moves the test clock by d once the engine's group commit and removal
+// loop wait with nothing due, and returns once they do again. The
+// self-fence times a write transaction on the same clock, so one in flight
+// across a move reads as outstanding that long with no commit, and the fenced
+// node answers every Write and Commit retry-later until one lands: a seed's
+// Commit after a failed window then never sees the changed verifier. The
+// wait before keeps every transaction of the loops out of the move; the wait
+// after runs what the move made due, a failed commit's retry among them,
+// before the next call reads the fence.
+func (r *soakRun) move(ctx context.Context, d time.Duration) error {
+	if err := r.idle(ctx); err != nil {
+		return err
+	}
+
+	r.clock.Advance(d)
+
+	return r.idle(ctx)
+}
+
+// mustMove is move between two calls, where a loop that never goes idle is a
+// wedge.
+func (r *soakRun) mustMove(d time.Duration) {
+	ctx, cancel := r.bounded()
+	defer cancel()
+
+	if err := r.move(ctx, d); err != nil {
+		r.fail("process %d, after call %d: the engine's loops did not go idle around a clock move: %v", r.proc, r.calls, err)
+	}
 }
 
 // resend is the NFS client's answer to a Commit of file i that answered
@@ -1137,31 +1178,34 @@ func truncateGrows(size int64, reported vfs.File) bool {
 }
 
 // waiting runs call, a client call, and moves the test clock while it waits:
-// every soakTick of real time, by a step the seed's clock stream draws, up to
-// twice ExistenceAge as between calls. A call waiting on the engine's timers,
+// every soakTick of real time, through move, by a step the seed's clock
+// stream draws, up to twice ExistenceAge as between calls. A call waiting on the engine's timers,
 // such as an existence commit it retries after the store failed it, gets them
 // as it would on a running clock; a call waiting on anything else still meets
 // its own deadline.
 func (r *soakRun) waiting(call func()) {
-	done, moved := make(chan struct{}), make(chan struct{})
+	// Ended when the call returns, or at the call's own backstop.
+	ctx, cancel := context.WithTimeout(context.Background(), soakCallBound)
+	moved := make(chan struct{})
 
 	go func() {
 		defer close(moved)
 
 		for {
 			select {
-			case <-done:
+			case <-ctx.Done():
 				return
 			case <-time.After(soakTick):
-				r.clock.Advance(
-					time.Duration(r.clockSteps.Int64N(int64(2 * enginetest.Settings.ExistenceAge))),
-				)
+				d := time.Duration(r.clockSteps.Int64N(int64(2 * enginetest.Settings.ExistenceAge)))
+				if r.move(ctx, d) != nil {
+					return
+				}
 			}
 		}
 	}()
 
 	call()
-	close(done)
+	cancel()
 	<-moved
 }
 
@@ -1646,6 +1690,7 @@ func TestSoakWaitingMovesTheClock(t *testing.T) {
 		clock:      sim.NewTestClock(time.Unix(1000, 0)),
 		clockSteps: rand.New(rand.NewPCG(1, 1)),
 		rng:        rand.New(rand.NewPCG(1, 0)),
+		idle:       func(context.Context) error { return nil },
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), soakCallBound)
