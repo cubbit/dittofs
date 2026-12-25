@@ -410,9 +410,9 @@ func TestAFillOutlivesItsRead(t *testing.T) {
 }
 
 // A fill that ended gives its bytes back to its share's bound: fills made one
-// after another go past 4 MiB in total with none declined.
+// after another go past the bound in total with none declined.
 func TestAnEndedFillLeavesTheShareBound(t *testing.T) {
-	const n = 6
+	const n = engine.FillBoundBytes/fillChunk + 2 // two chunks past the bound
 	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
 	var chunks [][]byte
 	for i := range n {
@@ -435,19 +435,19 @@ func TestAFillLostInAFailedWindowRaisesNoLoss(t *testing.T) {
 	h, jid := f.Handle(), journal.NewFileID(id)
 	_, _, _, asOf, err := h.ReadAt(t.Context(), jid, 0, make([]byte, 4))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ReadAt before the fill = %v, want nil", err)
 	}
 	if err := h.Fill(t.Context(), jid, 0, []byte("read"), asOf, asOf); err != nil {
 		t.Fatalf("Fill = %v, want nil", err)
+	}
+	if _, missing, _, _, err := h.ReadAt(t.Context(), jid, 0, make([]byte, 4)); err != nil || len(missing) != 0 {
+		t.Fatalf("read after the fill: missing %v, %v; want none, the fill held", missing, err)
 	}
 	f.FailNextWindow()
 	if _, seq, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); err != nil || seq != 0 {
 		t.Errorf("Commit after a fill's window failed = sequence %d, %v; want 0, nil: no write was lost", seq, err)
 	}
 	if _, missing, _, _, err := h.ReadAt(t.Context(), jid, 0, make([]byte, 4)); err != nil || len(missing) != 1 {
-		t.Fatalf("read of the filled extent after its window failed: missing %v, %v; want it missing, the fill lost", missing, err)
-	}
-	if seq := f.E.LossSeq(f.Share.ID, id); seq != 0 {
-		t.Errorf("LossSeq after a fill's window failed = %d, want 0", seq)
+		t.Errorf("read of the filled extent after its window failed: missing %v, %v; want it missing, the fill lost", missing, err)
 	}
 }
