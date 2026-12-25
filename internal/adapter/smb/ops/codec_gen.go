@@ -228,7 +228,7 @@ func (x *negotiateContext) decodeSMB2(d *wire.Decoder, v uint32) {
 			x.Signing.decodeSMB2(&sub, v)
 			d.Join(&sub)
 		default:
-			if len(r) <= 1024 {
+			if len(r) <= 1044 {
 				x.Data = r
 			}
 		}
@@ -262,13 +262,13 @@ func (x *negotiateContext) encodeSMB2(e *wire.Encoder, v uint32) {
 			e.Arm(x.Preauth.IsZero() && x.Encryption.IsZero() && x.Signing.IsZero())
 			e.Bytes(x.Data)
 		}
-		e.Len(pDataLength, 2, e.Pos()-at, 1024)
+		e.Len(pDataLength, 2, e.Pos()-at, 1044)
 	}
 }
 
 func (*negotiateContext) MaxWire(v uint32) int {
 	n := 8
-	n += 0 + max(1024, (*preauthCapabilities)(nil).MaxWire(v), (*encryptionCapabilities)(nil).MaxWire(v), (*signingCapabilities)(nil).MaxWire(v))
+	n += 0 + max(1044, (*preauthCapabilities)(nil).MaxWire(v), (*encryptionCapabilities)(nil).MaxWire(v), (*signingCapabilities)(nil).MaxWire(v))
 	return n
 }
 
@@ -285,7 +285,7 @@ func (x *preauthCapabilities) decodeSMB2(d *wire.Decoder, v uint32) {
 	lHashAlgorithmCount = int(d.Uint16())
 	lSaltLength = int(d.Uint16())
 	x.HashAlgorithms = d.Uint16s(lHashAlgorithmCount, 8)
-	x.Salt = d.Next(lSaltLength, 256)
+	x.Salt = d.Next(lSaltLength, 1024)
 }
 
 func (x *preauthCapabilities) encodeSMB2(e *wire.Encoder, v uint32) {
@@ -301,14 +301,14 @@ func (x *preauthCapabilities) encodeSMB2(e *wire.Encoder, v uint32) {
 	{
 		at := e.Pos()
 		e.Bytes(x.Salt)
-		e.Len(pSaltLength, 2, e.Pos()-at, 256)
+		e.Len(pSaltLength, 2, e.Pos()-at, 1024)
 	}
 }
 
 func (*preauthCapabilities) MaxWire(v uint32) int {
 	n := 4
 	n += 16
-	n += 256
+	n += 1024
 	return n
 }
 

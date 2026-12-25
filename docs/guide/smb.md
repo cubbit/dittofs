@@ -10,8 +10,8 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > **Not available yet on this version.** This version does not serve SMB. You
 > cannot mount a share from it today: `dfsctl adapter set smb --enabled` turns
 > the SMB adapter on, but all it does is agree on a dialect with a client. It
-> answers every other command, signing in first, with `STATUS_NOT_SUPPORTED`
-> until its command handlers are built.
+> answers every other command, signing in included, with
+> `STATUS_NOT_SUPPORTED` until its command handlers are built.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is served.

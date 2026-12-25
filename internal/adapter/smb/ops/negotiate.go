@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -66,16 +67,16 @@ const (
 
 // negotiateContext is MS-SMB2 2.2.3.1's SMB2 NEGOTIATE_CONTEXT, its data
 // decoded by its type. A context the server does not answer keeps its type
-// alone past 1024 bytes of data, and the request is served: a capability not
+// alone past 1044 bytes of data, and the request is served: a capability not
 // offered, a type the server does not know, or a netname, which nothing reads
 // (RFC 22 §3.2, §16.4).
 //
 // decision: a list of algorithms holds at most 8, twice the longest MS-SMB2
-// defines, the four ciphers; a salt 256 bytes, eight times what clients send;
-// and a request 16 contexts and 64 dialects. MS-SMB2 sets no limit. A request
-// past one is refused whatever dialect it would get, since a client that offers
-// 3.1.1 has its contexts decoded before a dialect is chosen. Overturned by a
-// client that sends more.
+// defines, the four ciphers; a salt 1024 bytes, so a preauthentication context
+// 1044, which every other may take too; and a request 16 contexts and 64
+// dialects. MS-SMB2 sets no limit. A request past one is refused whatever
+// dialect it would get, since a client that offers 3.1.1 has its contexts
+// decoded before a dialect is chosen. Overturned by a client that sends more.
 type negotiateContext struct {
 	ContextType uint16 `smb2:"union"`
 	_           uint16 `smb2:"name=DataLength"`
@@ -83,7 +84,7 @@ type negotiateContext struct {
 	Preauth     preauthCapabilities    `smb2:"len=DataLength,case=1"`
 	Encryption  encryptionCapabilities `smb2:"len=DataLength,case=2"`
 	Signing     signingCapabilities    `smb2:"len=DataLength,case=8"`
-	Data        []byte                 `smb2:"len=DataLength,max=1024,default"`
+	Data        []byte                 `smb2:"len=DataLength,max=1044,default"`
 }
 
 // preauthCapabilities is MS-SMB2 2.2.3.1.1's
@@ -92,7 +93,7 @@ type preauthCapabilities struct {
 	_              uint16   `smb2:"name=HashAlgorithmCount"`
 	_              uint16   `smb2:"name=SaltLength"`
 	HashAlgorithms []uint16 `smb2:"count=HashAlgorithmCount,max=8"`
-	Salt           []byte   `smb2:"len=SaltLength,max=256"`
+	Salt           []byte   `smb2:"len=SaltLength,max=1024"`
 }
 
 // encryptionCapabilities is MS-SMB2 2.2.3.1.2's SMB2_ENCRYPTION_CAPABILITIES.
@@ -244,7 +245,7 @@ func readContexts(cs []negotiateContext) (offered, error) {
 func named[T ~uint8](ids []uint16) []T {
 	out := make([]T, 0, len(ids))
 	for _, id := range ids {
-		if id <= 0xFF {
+		if id <= math.MaxUint8 {
 			out = append(out, T(id))
 		}
 	}

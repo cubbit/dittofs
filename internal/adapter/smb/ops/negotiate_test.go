@@ -195,7 +195,7 @@ func TestNegotiateAnswersContexts(t *testing.T) {
 		{"a cipher and an algorithm the server prefers less", []negotiateContext{preauth(1), encryption(1, 3), signing(0, 1)}, []negotiateContext{preauth(1), encryption(3), signing(1)}},
 		{"nothing in common but the hash", []negotiateContext{preauth(1), encryption(0x0104, 9), signing(0, 0x0102)}, []negotiateContext{preauth(1), encryption(0), signing(1)}},
 		{"no cipher named", []negotiateContext{preauth(1), encryption()}, []negotiateContext{preauth(1), encryption(0)}},
-		{"a netname of 1024 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1024)))}, []negotiateContext{preauth(1)}},
+		{"a netname of 1044 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1044)))}, []negotiateContext{preauth(1)}},
 	} {
 		status, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: c.cs})
 		if status != 0 {
@@ -228,11 +228,76 @@ func TestNegotiateAnswersContexts(t *testing.T) {
 	}
 }
 
+// A request at each ceiling the server sets is served, and one past it refused.
+// The message is built here byte by byte, since the codec writes none past a
+// ceiling. Catches a ceiling lowered under what a client may send, and a list
+// read without one.
+func TestNegotiateServesItsCeilings(t *testing.T) {
+	entry := func(typ uint16, data ...uint16) []byte { // its data given as 16-bit words
+		b := binary.LittleEndian.AppendUint16(nil, typ)
+		b = binary.LittleEndian.AppendUint16(b, uint16(2*len(data)))
+		b = append(b, 0, 0, 0, 0)
+		for _, w := range data {
+			b = binary.LittleEndian.AppendUint16(b, w)
+		}
+		return b
+	}
+	list := func(n int, first ...uint16) []uint16 { return append(first, make([]uint16, n-len(first))...) }
+	build := func(dialects []uint16, contexts ...[]byte) []byte {
+		b := append([]byte{0xFE, 'S', 'M', 'B', 64}, make([]byte, 59)...)
+		b = append(b, 36, 0, byte(len(dialects)), 0)
+		b = append(b, make([]byte, 24)...)
+		b = binary.LittleEndian.AppendUint32(b, uint32((len(b)+8+2*len(dialects)+7)&^7))
+		b = append(b, byte(len(contexts)), 0, 0, 0)
+		for _, d := range dialects {
+			b = binary.LittleEndian.AppendUint16(b, d)
+		}
+		for _, c := range contexts {
+			b = append(append(b, make([]byte, -len(b)&7)...), c...)
+		}
+		return b
+	}
+	hash := entry(contextPreauth, 1, 0, 1)
+	rn := adaptertest.NewRunner(t)
+	for _, c := range []struct {
+		name    string
+		ceiling int
+		request func(n int) []byte
+	}{
+		{"dialects", 64, func(n int) []byte { return build(list(n, 0x0311), hash) }},
+		{"contexts", 16, func(n int) []byte {
+			cs := [][]byte{hash}
+			for len(cs) < n {
+				cs = append(cs, entry(0x0100))
+			}
+			return build([]uint16{0x0311}, cs...)
+		}},
+		{"hashes", 8, func(n int) []byte {
+			return build([]uint16{0x0311}, entry(contextPreauth, list(n+2, uint16(n), 0, 1)...))
+		}},
+		{"ciphers", 8, func(n int) []byte {
+			return build([]uint16{0x0311}, hash, entry(contextEncryption, list(n+1, uint16(n))...))
+		}},
+		{"signing algorithms", 8, func(n int) []byte {
+			return build([]uint16{0x0311}, hash, entry(contextSigning, list(n+1, uint16(n))...))
+		}},
+		{"words of salt", 512, func(n int) []byte {
+			return build([]uint16{0x0311}, entry(contextPreauth, list(n+3, 1, uint16(2*n), 1)...))
+		}},
+	} {
+		for n, want := range map[int]core.Status{c.ceiling: 0, c.ceiling + 1: statusInvalidParameter} {
+			if status, _, _ := send(t, rn, protocol.NewConn(allDialects), 0x0311, c.request(n)); status != want {
+				t.Errorf("%d %s: status %#x, want %#x", n, c.name, uint32(status), uint32(want))
+			}
+		}
+	}
+}
+
 // A netname longer than the server keeps does not refuse its client, which is
 // answered as one that sends none. The codec writes no context as long, so
 // the last one's DataLength is raised by hand over bytes added to the message.
 func TestALongNetnameIsServed(t *testing.T) {
-	const longest = 1024
+	const longest = 1044
 	msg := message(t, negotiateRequest{Dialects: []uint16{0x0311}, Contexts: []negotiateContext{preauth(1), other(5, string(make([]byte, longest)))}})
 	dataLength := len(msg) - longest - 6 // behind it, 4 reserved bytes, then the data
 	if got := binary.LittleEndian.Uint16(msg[dataLength:]); got != longest {
@@ -253,7 +318,7 @@ func TestALongNetnameIsServed(t *testing.T) {
 // buffer and each of its contexts at their limits, on 3.1.1, though the request is
 // routed before its connection has a dialect.
 func TestNegotiatesBoundHoldsItsLargestReply(t *testing.T) {
-	full := other(5, string(make([]byte, 1024)))
+	full := negotiateContext{ContextType: contextPreauth, Preauth: preauthCapabilities{HashAlgorithms: make([]uint16, 8), Salt: make([]byte, 1024)}}
 	res := negotiateResponse{SecurityBuffer: make([]byte, 1024), Contexts: []negotiateContext{full, full, full, full}}
 	var out resources.Buf
 	if err := res.EncodeWire(0x0311, &out); err != nil {

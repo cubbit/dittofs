@@ -59,7 +59,9 @@ func (v *header) Op() uint32 {
 
 // Version is the connection's negotiated dialect (RFC 20 §4.7), 0 until it
 // has one. It is read at each call, so the reply to the NEGOTIATE that fixes
-// the dialect is encoded at it.
+// the dialect is encoded at it. So is one routed before it and encoded after,
+// whose room was reckoned at 0: a reply that grows with the dialect must bound
+// itself at the highest, as NEGOTIATE's does.
 func (v *header) Version() core.Version { return core.Version(v.conn.dialect()) }
 
 // Next is the record's offset of the next member; 0 for the last.

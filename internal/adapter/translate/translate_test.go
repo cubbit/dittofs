@@ -40,7 +40,8 @@ func TestFromTime32(t *testing.T) {
 }
 
 // FILETIME counts 100 ns from 1601, the Unix epoch being 116444736000000000,
-// and drops what is less.
+// and drops what is less. A time it cannot hold is the nearest it can: catches
+// a file dated far ahead or far back over NFSv4 shown to SMB in another century.
 func TestFiletime(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -52,6 +53,10 @@ func TestFiletime(t *testing.T) {
 		{"1601", time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC), 0},
 		{"before 1601", time.Date(1600, 12, 31, 23, 59, 59, 0, time.UTC), 0},
 		{"2026", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 134_116_992_000_000_000},
+		{"the last second held whole", time.Unix(910_692_730_084, 999_999_999), 9_223_372_036_849_999_999},
+		{"the second after it", time.Unix(910_692_730_085, 0), 9_223_372_036_854_775_807},
+		{"past what the ticks hold", time.Unix(1<<62, 0), 9_223_372_036_854_775_807},
+		{"as far back", time.Unix(-1<<62, 0), 0},
 	} {
 		if got := Filetime(c.t); got != c.want {
 			t.Errorf("%s: Filetime is %d, want %d", c.name, got, c.want)
