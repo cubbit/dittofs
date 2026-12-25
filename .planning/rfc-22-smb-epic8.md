@@ -42,8 +42,8 @@ name rules.
 access-based filter of T8.6a and the loopback rows (they need a tree), and S2b for the stream rows.
 E7's open table, `FileId` lookup, path parser and `CREATE` row. E5 for the calls SMB states,
 `OpenFilesKeepNames` among them. E3's error table and `ioctl` table. E1's state types, where they
-have landed. E13's T13.3a, the change mask of a file's flags, and the ruling of #8591 come before T8.4b
-closes.
+have landed. E13's T13.3a, the change mask of a file's flags, the RFC change of E7's O8 and the ruling
+of #8591 come before T8.4b closes.
 
 **Blocks:** E11 (a notification spells names as a listing does), E12 (the security and quota classes
 go through the `QUERY_INFO` and `SET_INFO` rows) and E13 (the volume serial, the file id digest and the control codes),
@@ -496,7 +496,8 @@ internal/adapter/smb/
 **Subtask T8.4b estimate: 4 man-days.**
 
 - **Track:** C. **Depends on:** T8.2, T8.3a, T8.3b, T8.3c, T8.3d, T8.4a, E13's T13.3a (the
-  change mask of a file's flags), and the ruling of
+  change mask of a file's flags), the RFC change of E7's O8 for an open of a directory alone (until it
+  lands, a disposition set through one could delete a file of another type), and the ruling of
   [#8591](https://github.com/cubbit/dittofs/issues/8591) on DOS attributes set by a non-owner.
 - **Covers:** R4, R18, R19, R21 to R30, R32, R37, R52, R54, R55, R56, R57.
 - **Deliverables:** `ops/setinfo.go` for `Basic`, `EndOfFile`, `Allocation`, `Disposition`,
@@ -747,10 +748,11 @@ flowchart LR
   E7(["E7 opens and CREATE"]) --> T3
   E6(["E6 T6.1 trees"]) --> T5
   E13(["E13 T13.3a flags mask"]) --> T4b
+  E7O8(["E7 O8, an RFC change"]) --> T4b
   E7 --> T1
   E7 --> T7
   classDef sync fill:none,stroke:#888,stroke-width:2px
-  class S2,S2b,T25,E3,E5,E6,E7,E13 sync
+  class S2,S2b,T25,E3,E5,E6,E7,E13,E7O8 sync
 ```
 
 ## 8. Suggested pull requests
@@ -764,7 +766,7 @@ A suggestion only: one pull request per subtask works as well.
 | 3 | T8.6a | 4.5 | S2, E6 | the listing's two service changes |
 | 4 | T8.1, T8.2 | 6 | S2, T2.4, E7 | pure mappings and codecs |
 | 5 | T8.3b | 4.5 | PR 1, 2, 4, E7 | the first row that reports a file |
-| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, E13, #8591 | every change through `SET_INFO` |
+| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, E13, E7's O8, #8591 | every change through `SET_INFO` |
 | 7 | T8.6b | 4 | PR 3, 5 | the listing |
 | 8 | T8.7 | 2 | PR 4, E3, E7 | reparse points |
 | 9 | T8.8 | 2 | PR 6, 7, 8, S2b, T2.5 | streams and the suite rows |
