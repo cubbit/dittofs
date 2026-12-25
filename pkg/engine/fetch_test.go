@@ -591,8 +591,10 @@ func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	if got := r.e.Stats().Reresolves; got != 0 {
 		t.Errorf("Reresolves = %d, want 0: a corrupt chunk was re-resolved", got)
 	}
-	if spans := r.spans.named("engine.fetch"); len(spans) != 1 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) {
-		t.Errorf("engine.fetch spans %+v, want one ended corrupt", spans)
+	// The stream ends at the corrupt chunk, so the whole-block fetch ends
+	// corrupt and the chunks after it are fetched again by range.
+	if spans := r.spans.named("engine.fetch"); len(spans) != 2 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) || spans[1].err != nil {
+		t.Errorf("engine.fetch spans %+v, want two, the first ended corrupt and the second clean", spans)
 	}
 }
 

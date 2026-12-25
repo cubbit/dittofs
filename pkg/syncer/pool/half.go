@@ -25,8 +25,8 @@ const (
 
 // half is one direction's pool: its scheduler and the callers queued in it,
 // under one lock that no other half shares (RFC 3 §1.2). A worker is a slot:
-// a dispatched caller runs its transfer on its own goroutine and returns the
-// slot when it ends.
+// a dispatched Upload runs on its caller's goroutine, a fetch on its
+// flight's, and each returns the slot when it ends.
 //
 // The lock is held only for scheduler calls and the wake-ups they produce,
 // never across a transfer or a wait.
@@ -51,6 +51,14 @@ type half struct {
 	// heldHook, when set, runs under the lock at each worker a call takes,
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
+
+	// flightHook, when set, runs on each flight's goroutine as it starts,
+	// before its get loop; handHook, as it is about to hand a chunk to the
+	// callers attached; handedHook, once each of them moved past it or
+	// left, before the next pull; endHook, once the store's stream has ended
+	// whole, before the flight gives its worker back. Only tests set them,
+	// before any call.
+	flightHook, handHook, handedHook, endHook func()
 
 	// onOutcome is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock: New sets it to the pool's
@@ -268,6 +276,12 @@ type call struct {
 	fh    *flowHalf
 	since time.Duration // when the call queued
 	start time.Duration // when it was dispatched
+
+	// fl, while the call is a fetch not yet dispatched, is its flight:
+	// dispatching it starts the flight's goroutine, and refusing it ends the
+	// flight, in place of the wake-up. Cleared under the lock by either, or
+	// by the flight's last caller taking it out of its queue.
+	fl *flight
 }
 
 func (h *half) addStore(s *store) {
@@ -381,7 +395,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 //
 // decision: the flow is corrected by the whole time it held the worker, and
 // the store's rate is folded from the time spent in the store alone, inStore
-// when set. A fetch holds its worker while its caller's loop body runs
+// when set. A fetch holds its worker while its callers' loop bodies run
 // between chunks; that time is the flow's, so its flow pays for it, but it
 // says nothing of the store's throughput (RFC 3 §2.4, §2.9), so one slow
 // reader does not lower the rate every flow on the store is charged at. An
@@ -418,6 +432,21 @@ func (h *half) dispatch() {
 		if h.dispatchHook != nil {
 			h.dispatchHook()
 		}
+		if fl := cl.fl; fl != nil {
+			// Counted before go, while the flight's callers, inside until
+			// it ends, keep the count above zero, though dispatch may run
+			// on a goroutine that is not inside (a Flow.Close).
+			//
+			// decision: no test can see this count today, since the last
+			// caller waits for the flight it leaves, and the flight runs
+			// only its own leave after that. It keeps Close waiting for
+			// the flight itself, whoever waits on it; drop it only if every
+			// leaver is ever proved to wait.
+			cl.fl = nil
+			cl.f.p.enterHeld()
+			go fl.run()
+			continue
+		}
 		close(cl.wake)
 	}
 }
@@ -444,6 +473,11 @@ func (h *half) refuse(e *sched.Entry) {
 	cl := h.waiting[e]
 	h.unqueue(cl)
 	cl.sh.refused[e.Refused].Add(1)
+	if fl := cl.fl; fl != nil {
+		cl.fl = nil
+		fl.end(cl.f.refusal(e.Refused))
+		return
+	}
 	close(cl.wake)
 }
 

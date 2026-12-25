@@ -159,7 +159,7 @@ cite them. Sections are RFC 3's unless named.
 | R4 | Every caller of a fetch reads the same bytes, which the syncer never modifies | MUST, MUST NOT | §4.1 | T6.2, T6.4 |
 | R5 | A reader waiting on one chunk is answered when that chunk arrives, not when the whole range has: each chunk is yielded as soon as it is verified, before the next is read from the store | invariant | §4.1; §4.2; §6, RFC 3 S11; §7.1, "§4.2 yield at once" | T6.2, T6.8 |
 | R6 | A chunk's `Bytes` is borrowed until its caller's next iteration, and stays unchanged until then | invariant | §1.3; §4.2; §6, RFC 3 S11 | T6.2, T6.5, T6.8 |
-| R7 | An error is yielded once and ends the stream; chunks already yielded stay valid | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
+| R7 | An error is yielded once and ends the stream; chunks already yielded stay verified, their bytes borrowed as above | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
 | R8 | Leaving the loop, or cancelling `ctx`, detaches the caller from its own fetch or only from a joined one, and there is no `Close` to forget; once no caller is left, the store's read stops | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2, T6.4 |
 
 **Resume and the re-get**
@@ -493,6 +493,21 @@ pkg/syncer/
     func (fl *flight) run(slot slot)       // the flight's goroutine: E4's get loop, the hand-off
     ```
 
+    As built (2026-12-17), T6.2 differs in shape, not in rule: `startFlight(ctx, c, name, want, census)`, its census passed on to the store's `Get`;
+    `run()`, the worker carried on the flight's call `fl.cl`, whose `e` is the entry; `caller.ch` is
+    a `chan remote.Chunk` beside `next` and `gone`; `key`, `done` and `wants` are absent, arriving
+    with the flight table and joins (T6.4, T6.6, T6.7). Five rules T6.4 inherits: a get pulls no more once no caller moved past a chunk, so a caller left at it keeps its bytes, and its try ends with `errLeft`; with joins, a caller left at a chunk gets it through the codec's `Keep`, and the get waits only once no caller is attached (the `ponytail:` at `hand`); only the last
+    caller waits for the flight it leaves, so a joined caller leaving before the end needs its own
+    delivered check, and a caller's yielded count is compared with the chunks handed since it
+    joined, not since the flight started; and a flight whose last caller left is cancelled with the cause `errLeft`, though one that never
+    ran ends with no error, so a join checks for no caller left, not for `errLeft`; the loop's `demand`, which
+    spends the budget's reserve, is set once at dispatch and read on the flight's goroutine, so a
+    promotion of a running flight updates it under a lock; and the census is the starter's,
+    so a join brings a census of its own only if the block's can differ between callers. The
+    Close row is met by the last caller waiting for the flight it leaves; the count the dispatching
+    goroutine takes before `go` is not observable until a caller can leave without waiting (T6.5),
+    and carries a `decision:` marker until then.
+
   - `fetch.go`: E3's T3.6 `Fetch` and `Prefetch` over one flight per call, every chunk handed off and
     released once the caller's loop body returns; an error yielded once; `ctx` ending or the loop
     left removes the caller, and the last one leaving cancels the flight and returns its slot; a
@@ -507,7 +522,11 @@ pkg/syncer/
   - Every chunk a caller is yielded was yielded by `codec.Store.Get` without error, with `Keep`
     cleared, unchanged until the caller's next iteration.
   - Chunk 1 is yielded while the get is held at chunk 2's first body byte.
-  - An error ends the stream after one yield; chunks yielded before it keep their bytes.
+  - An error ends the stream after one yield; chunks yielded before it were verified, and their
+    bytes are owed only until the next iteration, which is the error: a caller that needs them
+    later copies them, since the syncer clears `Keep` (D1). Decided by the user on 2026-12-17: a chunk failing verification is decoded
+    into the buffer the chunk before it was lent in, so that chunk's bytes change before the
+    `ErrCorrupt` is yielded.
   - Leaving the loop after one chunk ends the store's read and returns the slot, under the leak
     check; cancelling `ctx` while transferring does too and yields `ctx.Err()` once; cancelling it
     after the last chunk's yield, before the iterator returns, yields no error.

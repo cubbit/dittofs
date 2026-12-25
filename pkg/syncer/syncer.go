@@ -75,7 +75,8 @@ type Syncer interface {
 //
 // A stream is an iter.Seq2 (RFC 3 §1.3): each chunk is verified before it is
 // yielded, its Bytes borrowed until the next iteration; an error is yielded
-// once and ends the stream, and the chunks already yielded stay valid; leaving the loop, or ending ctx, detaches the
+// once and ends the stream, and the chunks already yielded stay verified,
+// their Bytes borrowed as above; leaving the loop, or ending ctx, detaches the
 // caller, so there is no Close to forget. A loop body must not fetch from the
 // block it is iterating.
 type Flow interface {

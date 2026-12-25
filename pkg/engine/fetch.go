@@ -339,25 +339,24 @@ func (r *reader) startsBlock(ctx context.Context, name entity.BlockName, p part)
 // bytes are borrowed until then, and only those. When again allows and the
 // fetch ended in a way worth fetching again, it answers the chunks still
 // wanted and leaves their parts unfilled; otherwise it answers nil, every
-// part of g left unfilled having its error. An error yielded with the hash of
-// a wanted chunk is that chunk's, whether or not the stream goes on after it;
-// the last error yielded answers for the chunks never yielded. A whole-block
-// fetch ending corrupt or with its material destroyed is worth fetching
-// again by range, since the failure may be a chunk the read does not want.
+// part of g left unfilled having its error. The syncer yields an error once
+// and ends the stream: an error yielded with the hash of a wanted chunk is
+// that chunk's, and it answers for the chunks never yielded too. A
+// whole-block fetch ending corrupt or with its material destroyed is worth
+// fetching again by range, since the failure may be a chunk the read does not
+// want.
 //
-// ponytail: a whole-block fetch stops at the first error yielded for a chunk
-// the read does not want, though the codec goes on past a chunk's own
-// failure, and fetches the wanted chunks not yet yielded again by range only
-// when that error is corruption or destroyed material; an unwanted chunk's
-// unavailable material fails the read unavailable. Read on past an unwanted
-// chunk's failure, and fetch by range after any error an unwanted chunk
-// ended the stream with, if blocks of several materials or corrupt
-// neighbours show in the field.
-//
-// ponytail: a fetch the codec ends with a block's own failure, such as a
-// recorded range past the chain's bound, fails every part of the block not
-// yet filled, healthy ones before the bad one included. Fetch each chunk
-// alone after such an end if corrupt chunk records show in the field.
+// ponytail: any error ends the fetch, since the syncer ends the stream
+// there, so a fetch by range fails every part of the block not yet filled,
+// healthy chunks after a bad one in the block included, even those before it
+// in the file, since want is in block order: a repeated chunk, file A B A
+// read from the second chunk, fetches A first. A whole-block fetch fetches
+// the wanted chunks not yet yielded again by range only when that error is
+// corruption or destroyed material, and an unwanted chunk's unavailable
+// material fails the read unavailable. Fetch the other chunks again, without
+// the bad one, before a flow is opened in production, and fetch by range
+// after any error an unwanted chunk ended the stream with, if blocks of
+// several materials or corrupt neighbours show in the field.
 //
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
