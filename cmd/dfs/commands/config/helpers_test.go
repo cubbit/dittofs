@@ -93,3 +93,21 @@ func hostEnviron(t *testing.T, extra ...string) []string {
 		"DITTOFS_ENCRYPTION_PASSPHRASE="+passphrase,
 	)
 }
+
+// shortTempDir is a temporary directory with a short name, for a test whose
+// socket goes under it: a socket's path is capped at 107 bytes, and t.TempDir
+// names its directory after the test and the subtest.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "dfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+
+	return dir
+}
