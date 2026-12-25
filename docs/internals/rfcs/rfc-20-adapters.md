@@ -3112,6 +3112,11 @@ chain member whose row is a compound row is refused with `ErrNotSupported`:
 its one reply cannot join the chain's record, and no protocol nests one, since
 NFS does not chain and SMB's compound is the chain itself.
 
+`core` reads a record's chain from the header `Unwrap` returns for its first
+message, or `Decode`'s where that refuses, and from there each member's `Next`,
+an offset in the record. An encrypted SMB record's transform header names no
+next, and its members' offsets count it.
+
 A chain member is admitted only once the reply of the one before it is
 encoded. The chain keeps the place the one before it was admitted to until the
 member is admitted. The member is first tried under an ended context, which
@@ -3317,7 +3322,7 @@ replies and chains are `core` mechanisms that a protocol drives; nothing in
 type Header interface {
 	Op() uint32       // the code the operation table is keyed by
 	Version() Version // the version or dialect: the header's own, or for SMB its connection's negotiated dialect
-	Next() int        // offset of the next message chained in the record; 0 for the last
+	Next() int        // offset of the next message chained in the record; 0 for the last, and for an encrypted record's first header, whose chain the one Unwrap returns tells
 	Related() bool    // takes its handles from the member before it (SMB's related flag)
 }
 
