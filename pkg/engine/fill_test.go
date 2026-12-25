@@ -384,3 +384,42 @@ func TestADeclinedFillCountsItsReason(t *testing.T) {
 		}
 	})
 }
+
+// A fill outlives its read: with the read's context ended and its buffer
+// reused before the fill reaches the journal, the fill still places the
+// fetched bytes. The context ends while the fill waits to be received at the
+// hold, so a fill on the read's context refuses there, every time.
+func TestAFillOutlivesItsRead(t *testing.T) {
+	r := newRemote(t, rigOpts{fills: true})
+	f, want, _, _ := r.carvedFile(t, "outlived", payload(4*kib, 86))
+	arrived, release := r.fillFaults[0].Hold()
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dst := make([]byte, len(want))
+	if n, err := r.e.Read(ctx, r.share.ID, f, 0, dst); n != len(want) || err != nil {
+		t.Fatalf("Read = %d, %v; want %d, nil", n, err, len(want))
+	}
+	cancel()
+	clear(dst)
+	within(t, "the fill never reached the journal's hold: it ended with its read", arrived)
+	release()
+	r.waitFills(t, 1, 0)
+	r.read(t, f, 0, want)
+}
+
+// A fill that ended gives its bytes back to its share's bound: fills made one
+// after another go past 4 MiB in total with none declined.
+func TestAnEndedFillLeavesTheShareBound(t *testing.T) {
+	const n = 6
+	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
+	var chunks [][]byte
+	for i := range n {
+		chunks = append(chunks, payload(fillChunk, byte(90+i)))
+	}
+	f, want, _, _ := r.carvedFile(t, "ended", chunks...)
+	for i := range n {
+		r.read(t, f, int64(i)*fillChunk, want[i*fillChunk:(i+1)*fillChunk])
+		r.waitFills(t, int64(i+1), 0)
+	}
+}
