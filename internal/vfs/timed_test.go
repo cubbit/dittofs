@@ -355,6 +355,7 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		// Deps.Names), so the Principals area refuses every call.
 		{"SignIn", vfs.OpSignIn, "error", func() error { _, err := svc.SignIn(ctx, vfs.SignInStep{}); return err }},
 		{"Spell", vfs.OpSpell, "error", func() error { _, err := svc.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID); return err }},
+		{"ServerNames", vfs.OpServerNames, "error", func() error { _, err := svc.ServerNames(ctx); return err }},
 		{"Find", vfs.OpFind, "error", func() error { _, err := svc.Find(ctx, admin, vfs.Spelling{}); return err }},
 
 		{"Lease", vfs.OpLease, "ok", func() error { _, err := svc.Lease(ctx); return err }},

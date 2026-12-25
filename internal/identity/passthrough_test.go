@@ -516,25 +516,3 @@ func TestPassThroughCallerEndsTheCall(t *testing.T) {
 	}
 	wait(t, "the held call ended and its slot freed", func() bool { return fx.f.Holding() == 0 && fx.s.PassThroughs() == 0 })
 }
-
-// The seam answers identity.netbios_name from the State in force, a new one
-// after Apply, and ErrUnavailable before any.
-func TestComputerName(t *testing.T) {
-	s, err := identity.New(identity.Deps{Store: newStore(t), Clock: sim.NewTestClock(mt0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ComputerName(); !errors.Is(err, vfserr.ErrUnavailable) {
-		t.Errorf("ComputerName before Apply: %v, want ErrUnavailable", err)
-	}
-	for _, name := range []string{"NAS", "FILER-2"} {
-		st := state(1)
-		st.Settings.NetBIOSName = name
-		if err := s.Apply(st); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := s.ComputerName(); err != nil || got != name {
-			t.Errorf("ComputerName after Apply of %s = %q, %v; want %q", name, got, err, name)
-		}
-	}
-}

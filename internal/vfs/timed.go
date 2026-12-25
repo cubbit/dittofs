@@ -477,6 +477,12 @@ func (tm timed) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (_ vf
 	return tm.fs.Spell(ctx, p, as)
 }
 
+func (tm timed) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpServerNames, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.ServerNames(ctx)
+}
+
 func (tm timed) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpFind, tm.fs.clock.Elapsed(), &err)

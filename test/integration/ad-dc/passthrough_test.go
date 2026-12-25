@@ -105,9 +105,9 @@ func computerName(t *testing.T) string {
 	if err := s.Apply(identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "DITTOFS", IDSource: pid.DefaultIDSource()}}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	name, err := s.ComputerName()
+	names, err := s.ServerNames(ctx)
 	if err != nil {
-		t.Fatalf("ComputerName: %v", err)
+		t.Fatalf("ServerNames: %v", err)
 	}
-	return name
+	return names.Computer
 }

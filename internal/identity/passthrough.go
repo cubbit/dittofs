@@ -162,16 +162,3 @@ func checkReply(rep netlogon.Reply, domain []byte) error {
 	}
 	return nil
 }
-
-// ComputerName is the NetBIOS name the NTLM CHALLENGE's MsvAvNbComputerName
-// carries: identity.netbios_name in the State in force, which a join writes
-// as the machine account's name, so a response passed through names the
-// computer the secure channel is set up as, which a controller may require
-// (RFC 18 §3.5). ErrUnavailable before the first Apply and after Stop.
-func (s *Server) ComputerName() (string, error) {
-	st := s.state.Load()
-	if st == nil {
-		return "", fmt.Errorf("%w: no State applied", vfserr.ErrUnavailable)
-	}
-	return st.Settings.NetBIOSName, nil
-}

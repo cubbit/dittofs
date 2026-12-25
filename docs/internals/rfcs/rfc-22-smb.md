@@ -804,7 +804,7 @@ one gateway node's memory; a client that loses the node signs in again.
   names below, `MsvAvTimestamp`, without which a client sends no MIC
   (3.1.5.1.2), and `MsvAvEOL`:
 
-  | AV pair | joined to a directory's domain | not joined |
+  | AV pair | joined to an Active Directory domain | not joined |
   |---|---|---|
   | `MsvAvNbComputerName` | `identity.netbios_name` | `identity.netbios_name` |
   | `MsvAvNbDomainName` | the directory record's NetBIOS domain | `identity.netbios_name` |

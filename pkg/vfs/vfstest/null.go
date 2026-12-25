@@ -276,6 +276,10 @@ func (Null) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spel
 	return vfs.Spelling{}, nil
 }
 
+func (Null) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	return vfs.ServerNames{}, nil
+}
+
 func (Null) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {
 	return vfs.Principal{}, nil
 }

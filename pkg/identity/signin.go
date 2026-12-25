@@ -5,8 +5,9 @@ import (
 	"net/netip"
 )
 
-// Authenticator verifies one handshake round. It is the same shape as
-// vfs.Principals.SignIn, so the filesystem passes it through.
+// Authenticator verifies one handshake round, and says what the server is
+// called. Its methods are the same shape as vfs.Principals' of those names, so
+// the filesystem passes them through.
 //
 // Before it returns, SignIn binds what it verified to one principal and sets
 // Evidence.Principal; every call on that security context then acts as that
@@ -17,6 +18,25 @@ import (
 // anonymous session.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
+	// ServerNames is what an NTLM CHALLENGE says the server is called. It is
+	// ErrUnavailable while no settings are applied, and never a made-up name.
+	//
+	// decision: a caller reads the names for each CHALLENGE and keeps none. A
+	// settings change, a join and a leave change them while the server runs,
+	// and a client's response names the computer it was told, which a domain
+	// controller may refuse once it is not the machine account's. Overturned if
+	// the read, a State's load and the host's name, shows in a profile.
+	ServerNames(ctx context.Context) (ServerNames, error)
+}
+
+// ServerNames are the installation's own names: the settings' and the
+// directory's from one applied state, the host's as it is at the call.
+type ServerNames struct {
+	Computer    string // the NetBIOS name, which a join makes the machine account's
+	Domain      string // the directory's NetBIOS domain when joined, else Computer
+	DNSComputer string // the host's name as its operating system reports it, or Computer in lower case when it reports none
+	DNSDomain   string // the directory's realm in lower case when joined, else the host name's own domain, empty when it has none
+	Joined      bool   // the installation is joined to its directory's domain
 }
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded

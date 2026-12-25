@@ -243,6 +243,7 @@ type (
 	Transport        = identity.Transport
 	NTLMAuthenticate = identity.NTLMAuthenticate
 	SignInResult     = identity.SignInResult
+	ServerNames      = identity.ServerNames
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling

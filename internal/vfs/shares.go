@@ -417,7 +417,7 @@ func (fs *Filesystem) pseudoOnly(ctx context.Context, h vfs.Handle, err error) e
 // errNoIdentity is the Principals area's answer while the filesystem is
 // built without the Deps field the call passes through to: ErrUnavailable,
 // one of the errors RFC 18 §3.1 allows SignIn, so it fails closed.
-var errNoIdentity = fmt.Errorf("vfs: no identity component signs in or spells principals: %w", vfs.ErrUnavailable)
+var errNoIdentity = fmt.Errorf("vfs: no identity component signs in, names the server or spells principals: %w", vfs.ErrUnavailable)
 
 // SignIn passes through to Deps.Auth, its answer unchanged.
 func (fs *Filesystem) SignIn(ctx context.Context, step vfs.SignInStep) (vfs.SignInResult, error) {
@@ -430,6 +430,19 @@ func (fs *Filesystem) SignIn(ctx context.Context, step vfs.SignInStep) (vfs.Sign
 		return vfs.SignInResult{}, errNoIdentity
 	}
 	return fs.auth.SignIn(ctx, step)
+}
+
+// ServerNames passes through to Deps.Auth, its answer unchanged.
+func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return vfs.ServerNames{}, err
+	}
+	defer done()
+	if fs.auth == nil {
+		return vfs.ServerNames{}, errNoIdentity
+	}
+	return fs.auth.ServerNames(ctx)
 }
 
 // Spell passes through to Deps.Names.

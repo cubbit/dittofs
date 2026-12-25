@@ -591,9 +591,10 @@ func TestTheStubsAnswerTheirPlaceholders(t *testing.T) {
 	_, e1 := s.SignIn(ctx, vfs.SignInStep{})
 	_, e2 := s.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID)
 	_, e3 := s.Find(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Spelling{})
-	for i, err := range []error{e1, e2, e3} {
+	_, e4 := s.ServerNames(ctx)
+	for i, err := range []error{e1, e2, e3, e4} {
 		if !errors.Is(err, vfs.ErrUnavailable) {
-			t.Errorf("Principals call %d (SignIn, Spell, Find) answered %v, want ErrUnavailable", i, err)
+			t.Errorf("Principals call %d (SignIn, Spell, Find, ServerNames) answered %v, want ErrUnavailable", i, err)
 		}
 	}
 }
@@ -665,6 +666,30 @@ func TestSignInPassesThroughToAuth(t *testing.T) {
 	_, want := srv.SignIn(ctx, step)
 	if _, got := s.SignIn(ctx, step); got == nil || want == nil || got.Error() != want.Error() || !errors.Is(got, vfs.ErrInvalid) {
 		t.Errorf("SignIn of a step naming no user = %v, want the identity server's %v", got, want)
+	}
+}
+
+// ServerNames reaches Deps.Auth and answers what it answers, the names of the
+// State in force at each call. Catches names the filesystem kept, or passed on
+// in part.
+func TestServerNamesPassThroughToAuth(t *testing.T) {
+	store := metadatatest.NewFS(t, memKV)
+	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startShares(t, newFixtureOver(t, Deps{Auth: srv}, store), nil)
+	for _, name := range []string{"NAS", "FILER-2"} {
+		if err := srv.Apply(identitysrv.State{Settings: identitysrv.Settings{NetBIOSName: name, IDSource: identity.DefaultIDSource()}}); err != nil {
+			t.Fatal(err)
+		}
+		want, err := srv.ServerNames(t.Context())
+		if err != nil || want.Computer != name || want.DNSComputer == "" {
+			t.Fatalf("the identity server's names once %s is applied = %+v, %v; want it as the computer, and a host name", name, want, err)
+		}
+		if got, err := s.ServerNames(t.Context()); err != nil || got != want {
+			t.Errorf("ServerNames once %s is applied = %+v, %v; want the identity server's %+v", name, got, err, want)
+		}
 	}
 }
 
