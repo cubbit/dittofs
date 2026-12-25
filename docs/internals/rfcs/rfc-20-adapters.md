@@ -1342,9 +1342,10 @@ the protocol carries it beside the shape, `adapters.<protocol>.enabled`
 and the shapes stay the protocols' own.
 
 > decision: a share's encryption requirement is read at tree connect and held
-> for the tree's life. Unwrap enforces it per tree (§5.5); reading the share
-> policy on every message would put a service read on the request path. A
-> tree connected before the change keeps its flag until it disconnects.
+> for the tree's life. Unwrap enforces it per tree, and route for a tree
+> connected earlier in the same chain (§5.5); reading the share policy on every
+> message would put a service read on the request path. A tree connected before
+> the change keeps its flag until it disconnects.
 
 **Listen addresses are not adapter settings; the port is.** A host's listen
 addresses are bootstrap facts ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
@@ -1591,7 +1592,8 @@ in three groups:
    - **route**: the header to its version's table and its operation's row,
      then the row's checks (§4.2): an operation the table lacks or the
      operator switched off, its versions, its `needs` and its current
-     filehandle.
+     filehandle. Before the row's checks, a related SMB2 chain member's session
+     and tree are checked again (§5.5).
    - **decode args** — the operation's arguments, into its request struct,
      through the protocol's one generated codec (§5.1). No handler decodes.
      The request's reply is then reserved, the row's reply bound and the
@@ -1619,7 +1621,7 @@ How each stage refuses:
 | unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6); a `CANCEL` whose refusal would be signed closes it too, unanswered ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | admit | the default cap never refuses, since the connection is not read until a request completes; a protocol's `Flow` may refuse, and a `Stages.Errors` row maps that refusal |
 | replay check | the cached reply, or the protocol's sequence error; past the deadline, the reply reservation's `ErrDelay` with `DelayResources` (§4.7's `ReplayCache`) |
-| route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8 |
+| route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8; and `STATUS_ACCESS_DENIED` for a related chain member whose session, or whose tree other than one its chain connected, is not by ID the one unwrap checked it against, or that needs a tree and came plain to one its chain connected and that requires encryption (§5.5) |
 | resolve IDs | a table ID not in its table: the protocol's bad-ID answer. A client-held name is never refused here |
 | send | connection closed |
 
@@ -4062,7 +4064,22 @@ encrypted SMB message, the inner one. A connection with no transform has no
   encrypted or signed — the session's or share's requirement — is decided by
   the protocol RFCs and checked in unwrap, against the requirement the tree
   connected with (§3.6); a plain message where one is required is refused there, with the protocol's status, before the replay
-  check.
+  check. A related SMB2 chain member may run under a tree unwrap could not look
+  at: a `TREE_CONNECT` earlier in its chain names the tree it connects in its
+  reply alone, and unwrap sees only the header of the member before. So route
+  checks a related member again, against the session and tree it runs under, and
+  refuses it with `STATUS_ACCESS_DENIED` in two cases: the session, or a tree
+  its chain did not connect, is not by ID the one unwrap checked it against; or
+  its chain connected the tree, which requires encryption, the record came plain
+  and its row needs a tree (MS-SMB2 3.3.5.2.11), even where its header names that
+  tree's ID, unknown at unwrap. That is after the replay check, so the member has
+  used its message ID. Two states are no mismatch. One with no
+  session, as after a `CANCEL` in the chain (§4.7), is filled before route
+  compares, with the session, its `FileId` table and the tree unwrap checked. One
+  with a session and no tree, or whose tree is gone, keeps none, and the row's
+  need for a tree answers it. A `CANCEL` never reaches route, and a tree's
+  requirement is not applied to one
+  ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)).
 - **The refusal of a header that failed decode is not passed to `Wrap`; one at
   unwrap is signed under the key the server holds, unless its answer carries
   no signature.** A header that failed decode never
