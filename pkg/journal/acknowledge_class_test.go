@@ -301,7 +301,10 @@ func TestFailedClassMateRetirementDoesNotUnlinkOnStaleRetry(t *testing.T) {
 	p := classTestPlant(t)
 	failOnce := &removeOnceFault{FS: p.fs.FS, name: format.SegmentName(1), failed: make(chan struct{})}
 	p.fs.FS = failOnce
-	j, h := p.open(t)
+	// The reclaim worker is held off so its tick's scan cannot offer segment 1
+	// again while the acknowledgement runs; the queued retirement is enqueued
+	// directly, as the worker's hand-over does.
+	j, h := p.openWith(t, NewOption(func(cfg *core.Config) { cfg.NoRetireStart = true }))
 	if err := j.core.WaitSpares(t.Context()); err != nil {
 		t.Fatalf("WaitSpares: %v", err)
 	}
@@ -318,7 +321,7 @@ func TestFailedClassMateRetirementDoesNotUnlinkOnStaleRetry(t *testing.T) {
 		}
 	})
 	releaseKeep(t, h)
-	j.core.PromptRetirement(1)
+	j.core.Retirer().Enqueue(1, segment.NotHeld)
 	select {
 	case <-failOnce.failed:
 	case <-time.After(time.Minute): // backstop only
