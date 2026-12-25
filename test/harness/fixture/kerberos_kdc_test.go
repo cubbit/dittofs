@@ -109,9 +109,8 @@ func TestKDC(t *testing.T) {
 	}
 }
 
-// A KDC whose port another socket holds exits, and kdc.log says why. An
-// outgoing connection holds the port here, since startKDC would take a
-// listener's answer for the KDC's.
+// A KDC whose port another process listens on exits, startKDC fails, and
+// kdc.log says why. Catches the other listener's answer taken for the KDC's.
 func TestKDCLogsWhyItExits(t *testing.T) {
 	ctx := buildKDC(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -119,18 +118,13 @@ func TestKDCLogsWhyItExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	conn, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	port := conn.LocalAddr().(*net.TCPAddr).Port
+	port := l.Addr().(*net.TCPAddr).Port
 
 	out := t.TempDir()
 	k, err := startKDC(ctx, filepath.Join(t.TempDir(), "kdc"), "kdc-host.test", secret(), port, out)
 	if err == nil {
 		k.stop()
-		t.Fatalf("startKDC on port %d, which a connection holds: no error, want the KDC's exit", port)
+		t.Fatalf("startKDC on port %d, which a listener holds: no error, want the KDC's exit", port)
 	}
 	log, readErr := os.ReadFile(filepath.Join(out, "kdc.log"))
 	if readErr != nil {

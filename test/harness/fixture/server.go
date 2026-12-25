@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -547,7 +546,7 @@ func (s *Server) configure(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading the NFS adapter: %w", err)
 	}
-	// A port the system finds free lets cells run beside each other and
+	// A port found free lets cells run beside each other and
 	// beside a server already on the default port. It is set as the
 	// adapter's own, not left 0, so a Restart binds it again and a client
 	// mounted before the restart reaches the server after it.
@@ -757,21 +756,6 @@ func (s *Server) waitSettingApplied(ctx context.Context, key string) error {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-}
-
-// freePort is a TCP port on loopback that was free when asked.
-//
-// ponytail: another process may take the port before the KDC or the NFS
-// adapter binds it, which fails the fixture's start. Have the KDC bind port 0
-// and report its port, and pin the port the adapter bound at 0, if that
-// shows up.
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
 // WaitApplied polls the share whose ID is id until every node reporting it
