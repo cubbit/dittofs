@@ -116,15 +116,18 @@ func (o *opened) takeBack() {
 // live there, and tags, the share records that do, it reads the shares'
 // version limits and floors from the store, opens the journal with the
 // identity and the largest floor, forgets the tags of finished removals,
-// gives each served share its handle, then writes every served share's
-// version limit and passes it to the journal. all is every share record of
-// the installation, whose tags step 5 strands none of. Each thing it opens is
-// pushed on u, for Start to close on a failure.
+// placed or not, gives each served share its handle, then writes every served
+// share's version limit and passes it to the journal. all is every share
+// record of the installation, whose tags step 5 strands none of. held is the
+// handed shares the placement holds back, which hold back the shares an
+// unfinished clone ties to them. Each thing it opens is pushed on u, for
+// Start to close on a failure.
 func (e *Engine) openJournal(
 	ctx context.Context,
 	dir string,
 	id journal.JournalID,
 	shares []Share,
+	held []heldShare,
 	tags, all map[entity.ShareID]entity.TagRecord,
 	u *undo,
 ) (opened, error) {
@@ -168,7 +171,7 @@ func (e *Engine) openJournal(
 
 	u.push(j.Close)
 
-	if err := forgetFinished(ctx, j, tags); err != nil {
+	if err := forgetFinished(ctx, j, all); err != nil {
 		return opened{}, err
 	}
 
@@ -229,8 +232,17 @@ func (e *Engine) openJournal(
 		}
 	}
 
+	// A share the placement holds back is refused as one refused here is, so
+	// a clone between it and a share of this device holds that share back;
+	// it is not served here either way.
+	tied := slices.Clip(shares)
+	for _, h := range held {
+		refused[h.ID] = h.err
+		tied = append(tied, h.Share)
+	}
+
 	if len(refused) > 0 {
-		if err := e.holdBackClones(ctx, j, shares, o.table, refused, floor); err != nil {
+		if err := e.holdBackClones(ctx, j, tied, o.table, refused, floor); err != nil {
 			return opened{}, err
 		}
 	}
@@ -296,9 +308,11 @@ type cloneEdge struct{ dst, src entity.ShareID }
 // store.
 //
 // ponytail: the read is a second pass over every handed share's journal
-// changes above applied and its unfinished-removal index, run only when a
-// share is refused. Fold it into steps 3 and 4 if a start with a refused share
-// is seen taking twice as long.
+// changes above applied and its unfinished-removal index, run on a device when
+// one of its shares is refused, and on every device while the placement holds
+// back a handed share, each such share adding a removal-index read and a
+// handle on a journal that may hold none of its records. Fold it into steps 3
+// and 4 if a start with a refused share is seen taking twice as long.
 //
 // decision: a share refused for a zero tag or a negative limit has no journal
 // handle to open, so only its removals are read, not its markers: a clone
@@ -363,8 +377,11 @@ func (e *Engine) holdBackClones(
 		// the destination could let a rebuild read a refused share. It fails
 		// closed. The share stays refused until the next start, as every
 		// share this pass refuses does, and that start reads the markers once
-		// the record reads and refuses it only for a clone it finds. Overturned
-		// by a retry that re-evaluates a refused share within the process.
+		// the record reads and refuses it only for a clone it finds. A share
+		// the placement holds back at Start counts on every device, as its
+		// former device is unknown, so one unmatched share refuses such a
+		// share on each device. Overturned by a retry that re-evaluates a
+		// refused share within the process.
 		for _, dst := range unreadShares {
 			if refused[dst] != nil {
 				continue
@@ -556,15 +573,15 @@ func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) boo
 		var tags map[entity.ShareID]entity.TagRecord
 
 		// The device's shares as placed now: one moved off the device since
-		// is not attached here.
-		waited := shares
+		// is not attached here, and is held back with those the match refuses.
+		held := p.held(e.d.Devices, dir, shares)
 		shares, tags = p.on(e.d.Devices, dir, shares)
 
 		var o opened
 
-		o, err = e.startOver(ctx, dir, p.ids[dir], shares, tags, p.tags, &u)
+		o, err = e.startOver(ctx, dir, p.ids[dir], shares, held, tags, p.tags, &u)
 		if err == nil {
-			return e.attached(dir, p, o, waited, &u)
+			return e.attached(dir, p, o, held, &u)
 		}
 
 		err = u.unwind(err)
@@ -577,18 +594,17 @@ func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) boo
 
 // attached ends a retried open of device dir whose steps succeeded: a journal
 // open is published as Start's is, unless Close began, and o's refusal ends
-// the retry or not as retryRefused says; waited is the shares the retry was
-// for. It reports whether the retry is over.
-func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *undo) bool {
+// the retry or not as retryRefused says; held is the shares the retry was
+// for that the placement holds back, recorded once the retry is over. It
+// reports whether the retry is over.
+func (e *Engine) attached(dir string, p placement, o opened, held []heldShare, u *undo) bool {
 	if o.journal == nil {
-		return e.retryRefused(&o)
+		return e.retryRefused(&o, held)
 	}
 
 	// The lines come before the publish, as retryRefused's do, and before the
 	// lock: once published, Bind may write the map they read.
 	e.logRefused(&o)
-
-	held := map[entity.ShareID]error{}
 
 	e.mu.Lock()
 
@@ -618,29 +634,17 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 			}
 		}
 
-		// Held are the waited shares the placement left off this device: those
-		// the match refuses as Start does, and those placed on another device.
-		refused := p.refusals(e.d.Devices, waited)
-		for _, s := range waited {
-			if err, ok := refused[s.ID]; ok {
-				held[s.ID] = err
-			} else if d := p.of[s.ID]; d != "" && d != dir {
-				held[s.ID] = fmt.Errorf("share %v: device %s's, not %s's: %w", s.ID, d, dir, errMoved)
-			}
-		}
-		maps.Copy(e.unmatched, held)
+		e.hold(held)
 	}
 
 	e.mu.Unlock()
-
-	for id, err := range held {
-		e.d.Logger.Warn("share refused at a retried open", "share", id, "device", dir, "err", err)
-	}
 
 	if closed {
 		o.takeBack()
 
 		_ = u.unwind(errClosed)
+	} else {
+		e.logHeld(dir, held)
 	}
 
 	return true
@@ -651,14 +655,16 @@ func (e *Engine) attached(dir string, p placement, o opened, waited []Share, u *
 // recorded. A refusal as unsuitable goes on, with what Stats names for it
 // now; any other outcome is final, as it is at Start: a journal missing or
 // foreign raises journal_lost and waits for an operator, and one not recorded
-// raises nothing, as its content is intact (RFC 8 §2.5). It reports whether
+// raises nothing, as its content is intact (RFC 8 §2.5). A final outcome also
+// records held, the waited shares the placement holds back. It reports whether
 // the retry is over.
-func (e *Engine) retryRefused(o *opened) bool {
+func (e *Engine) retryRefused(o *opened, held []heldShare) bool {
 	// The retry ends here, as a refused Start leaves its shares: each share
 	// is logged at Warn, so an operator sees why the timer stopped. The lines
 	// come before the publish below, which is the event a caller waits on.
 	if !o.unsuitable {
 		e.logRefused(o)
+		e.logHeld(o.dir, held)
 	}
 
 	e.mu.Lock()
@@ -666,7 +672,28 @@ func (e *Engine) retryRefused(o *opened) bool {
 
 	e.publishHealth(o)
 
+	// Recorded only once the retry is over: while it goes on, Bind answers
+	// the retry's delay.
+	if !o.unsuitable {
+		e.hold(held)
+	}
+
 	return !o.unsuitable
+}
+
+// hold records each held share's refusal until the next start, as Start
+// records one the match refuses. The caller holds mu.
+func (e *Engine) hold(held []heldShare) {
+	for _, h := range held {
+		e.unmatched[h.ID] = h.err
+	}
+}
+
+// logHeld logs each share a retried open of device dir held back, at Warn.
+func (e *Engine) logHeld(dir string, held []heldShare) {
+	for _, h := range held {
+		e.d.Logger.Warn("share refused at a retried open", "share", h.ID, "device", dir, "err", h.err)
+	}
 }
 
 // publishHealth makes o's refusals and conditions the health of o's device,

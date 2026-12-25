@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -99,5 +100,65 @@ func TestTheSourceOfACloneIntoARefusedShareIsHeldBack(t *testing.T) {
 
 			r.heldBackFor(t, r.one.ID, dst.ID)
 		})
+	}
+}
+
+// A share the journal match refuses holds back the other share of an
+// unfinished clone, as a share refused for its settings does: a source left
+// unmatched does not fail Start, and a destination left unmatched leaves no
+// write into its source's cloned range before the clone is done.
+func TestACloneOfAnUnmatchedShareHoldsItsOtherShareBack(t *testing.T) {
+	perDevice := withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true })
+
+	t.Run("the source unmatched", func(t *testing.T) {
+		r := newRig(t, perDevice)
+		src := r.sibling(t, "source")
+		r.cloneInto(t, src, r.newFile2(t, "dst"), entity.VersionOf(7))
+		r.unplace(t, src)
+		r.startHanding(t, src)
+		r.heldBackFor(t, r.one.ID, src.ID)
+	})
+
+	t.Run("the destination unmatched", func(t *testing.T) {
+		r := newRig(t, perDevice)
+		dst := r.sibling(t, "destination")
+		src := r.fileIn(t, r.one, "src")
+		r.commitSize(t, r.one.ID, src, 8192)
+		op := metadata.CloneOp{
+			Share: dst.ID, File: r.fileIn(t, dst, "dst"), Version: entity.VersionOf(7), Time: committed,
+			Spec: entity.CloneSpec{SrcShare: r.one.ID, Src: src, Len: 4096, AsOf: entity.VersionOf(1)},
+		}
+		if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
+			t.Fatalf("clone into share %v: %v", dst.ID, err)
+		}
+		r.unplace(t, dst)
+		r.startHanding(t, dst)
+		r.heldBackFor(t, r.one.ID, dst.ID)
+	})
+}
+
+// A share the placement holds back at a retried open holds back the other
+// share of an unfinished clone, as at Start: the retry attaches the device
+// with that share refused, rather than failing for want of the clone's source.
+func TestALateAttachHoldsBackACloneOfAHeldShare(t *testing.T) {
+	r := newRig(t, withOpens(unsuitable()), withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true }))
+	src := r.sibling(t, "source")
+	r.cloneInto(t, src, r.newFile2(t, "dst"), entity.VersionOf(7))
+	r.startHanding(t, src)
+	r.unplace(t, src)
+	r.retry(t, retryEvery)
+	eventually(t, "the retried open attaches share two", func() bool { return r.refused(r.two.ID) == nil })
+	r.heldBackFor(t, r.one.ID, src.ID)
+	if got := r.refused(src.ID); got == nil || !strings.Contains(got.Error(), "name no journal of this node's devices") {
+		t.Errorf("the clone's source refused with %v, want the journal match naming it", got)
+	}
+}
+
+// unplace places every shard of share s on a journal no device holds, so the
+// journal match refuses s.
+func (r *rig) unplace(t *testing.T, s engine.Share) {
+	t.Helper()
+	if err := metadatatest.PlaceShard(t.Context(), r.db, r.fs.Store, s.ID, s.Shard, journal.JournalID{0xee}); err != nil {
+		t.Fatalf("place share %v on a journal no device holds: %v", s.ID, err)
 	}
 }

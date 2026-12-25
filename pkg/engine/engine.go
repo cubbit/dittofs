@@ -65,9 +65,10 @@ type Engine struct {
 	// it took it: every stranded tag's export fails with it (RFC 1 §3).
 	salvageRefused error
 
-	// unmatched is each share the journal match refused, at Start or at a
-	// Bind, with the refusal: held back until the next start, and dropped by
-	// the share's removal. Stats reports it under share_journal_unmatched.
+	// unmatched is each share the journal match refused, at Start, at a Bind
+	// or at a retried open, with the refusal: held back until the next start,
+	// and dropped by the share's removal. Stats reports it under
+	// share_journal_unmatched.
 	unmatched map[entity.ShareID]error
 
 	conds conditionSet // the conditions raised as the engine runs
@@ -466,10 +467,12 @@ func (e *Engine) start(ctx context.Context, shares []Share) ([]opened, placement
 
 	var os []opened
 
+	held := p.held(e.d.Devices, "", shares)
+
 	for _, dir := range e.d.Devices {
 		mine, tags := p.on(e.d.Devices, dir, shares)
 
-		o, err := e.startOver(ctx, dir, p.ids[dir], mine, tags, p.tags, &u)
+		o, err := e.startOver(ctx, dir, p.ids[dir], mine, held, tags, p.tags, &u)
 		if err != nil {
 			for i := len(os) - 1; i >= 0; i-- {
 				os[i].takeBack()
@@ -486,18 +489,20 @@ func (e *Engine) start(ctx context.Context, shares []Share) ([]opened, placement
 
 // startOver runs the start steps for device dir, whose journal the store
 // records as id, over shares, the shares handed to the start that live there,
-// and tags, the share records that do; all is every share record. What the
-// steps open is pushed on u, which the caller unwinds when a step fails; a
-// clone a failed step rebuilt is taken back first.
+// and tags, the share records that do; all is every share record, and held
+// the handed shares the placement holds back. What the steps open is pushed
+// on u, which the caller unwinds when a step fails; a clone a failed step
+// rebuilt is taken back first.
 func (e *Engine) startOver(
 	ctx context.Context,
 	dir string,
 	id journal.JournalID,
 	shares []Share,
+	held []heldShare,
 	tags, all map[entity.ShareID]entity.TagRecord,
 	u *undo,
 ) (opened, error) {
-	o, err := e.openJournal(ctx, dir, id, shares, tags, all, u)
+	o, err := e.openJournal(ctx, dir, id, shares, held, tags, all, u)
 	if err != nil {
 		return opened{}, err
 	}

@@ -90,13 +90,13 @@ func (f *Fixture) Place(s engine.Share, id journal.JournalID) {
 }
 
 // otherOptions are the options a device WithDevices added opens its journal
-// with: the fixture's own, through the device's own seam rather than Dir's,
-// so its pool conditions no spare, as Dir's does not, and its first spares
-// are ready without zeros written over every cap.
+// with: the fixture's own, its format version included, through the device's
+// own seam rather than Dir's, so its pool conditions no spare, as Dir's does
+// not, and its first spares are ready without zeros written over every cap.
 func (f *Fixture) otherOptions(seam *kit.Seam) []journal.Option {
 	return []journal.Option{
-		journaltest.SuitableMount(), journal.WithStorage(seam.FS()),
-		journal.WithClock(f.Clock), journal.WithSettings(f.settings),
+		journaltest.SuitableMount(), journal.WithStorage(seam.FS()), journal.WithClock(f.Clock),
+		journal.WithFormatVersion(f.journalFormatVersion), journal.WithSettings(f.settings),
 	}
 }
 

@@ -1353,6 +1353,22 @@ func TestStartForgetsFinishedRemovalsAndAttachesNoRemovedShare(t *testing.T) {
 	}
 }
 
+// A share whose removal reads forgotten has its tag forgotten at start even
+// when its shards name no journal of this node: the journal still names the
+// tag, so the start forgets it there.
+func TestStartForgetsAFinishedRemovalPlacedOnNoDevice(t *testing.T) {
+	r := newRig(t, withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true }))
+	gone := r.removing(t, "forgotten", entity.TagForgotten)
+	r.unplace(t, gone)
+	r.seed(t, gone.Tag)
+	if err := r.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	if forget := fmt.Sprintf("forget %d", gone.Tag); !r.j.called(forget) {
+		t.Errorf("calls %v, want %s: the journal still named the forgotten share's tag", r.j.log(), forget)
+	}
+}
+
 // removals is the shares startedWithRemovals takes through their removal.
 type removals struct {
 	forgotten engine.Share // forgotten, its tag still in the journal

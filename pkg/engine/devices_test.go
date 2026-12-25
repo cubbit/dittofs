@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +414,49 @@ func TestARefusedMatchIsHeldAcrossARetriedOpen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// RFC 8 §2.5: a share moved to the other device while its device's open is
+// retried is held back when the retry ends with the journal lost, as when the
+// retry attaches: Stats names the move and its Bind answers ErrUnavailable,
+// which holds it until the next start.
+func TestAShareMovedDuringARetryThatFindsItsJournalLostIsHeld(t *testing.T) {
+	f, second, _, _ := twoDevices(t)
+	f.RestartAfter(func() { f.RefuseOpens(true) })
+	t.Cleanup(func() { f.RefuseOpens(false) })
+	f.Place(f.Share, journal.JournalID(f.E.Stats().Journals[second].ID))
+	names, err := os.ReadDir(f.Dir)
+	if err != nil {
+		t.Fatalf("read device %s: %v", f.Dir, err)
+	}
+	for _, e := range names {
+		if err := os.RemoveAll(filepath.Join(f.Dir, e.Name())); err != nil {
+			t.Fatalf("empty device %s: %v", f.Dir, err)
+		}
+	}
+	f.RefuseOpens(false)
+	lost := func() bool {
+		for _, c := range f.E.Stats().Journals[f.Dir].Conditions {
+			if c.Name == "journal_lost" {
+				return true
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(deviceBound); !lost(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("device %s's retry did not find its journal lost", f.Dir)
+		}
+		f.Clock.Advance(retryEvery)
+		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
+	}
+	const want = "moved to another device's journal"
+	if got := f.E.Stats().Shares[f.Share.ID].Refused; got == nil || !strings.Contains(got.Error(), want) {
+		t.Errorf("the moved share's Refused = %v, want it naming %q", got, want)
+	}
+	if err := f.E.Bind(deviceCtx(t), f.Share); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("Bind of a share moved off a lost device = %v, want ErrUnavailable", err)
 	}
 }
 

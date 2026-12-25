@@ -117,6 +117,34 @@ func (p placement) on(devices []string, dir string, shares []Share) ([]Share, ma
 	return mine, tags
 }
 
+// heldShare is a handed share the placement holds back, with the refusal
+// naming it.
+type heldShare struct {
+	Share
+	err error
+}
+
+// held is each of shares the placement holds back: each the match refuses
+// and, when from names the device a retried open is for, each now placed on
+// another device, as Start holds one the match refuses, since its records in
+// from's journal are not replayed anywhere else. A start passes from empty:
+// a share placed on another device is that device's to serve.
+func (p placement) held(devices []string, from string, shares []Share) []heldShare {
+	refused := p.refusals(devices, shares)
+
+	var out []heldShare
+
+	for _, s := range shares {
+		if err, ok := refused[s.ID]; ok {
+			out = append(out, heldShare{s, err})
+		} else if d := p.of[s.ID]; from != "" && d != "" && d != from {
+			out = append(out, heldShare{s, fmt.Errorf("share %v: device %s's, not %s's: %w", s.ID, d, from, errMoved)})
+		}
+	}
+
+	return out
+}
+
 // refusals is every share the placement leaves on no device that a start
 // would serve: each handed share, and each share record not being removed,
 // with the refusal naming it.
