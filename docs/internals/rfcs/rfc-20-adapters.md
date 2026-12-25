@@ -4943,9 +4943,11 @@ script set, are compared as they are.
 
 Everything else is compared, in the forms below: statuses, flags, which
 optional fields are present, attribute sets and values, sizes, counts and
-offsets, credit grants, the order of entries a reply lists. A normalisation
-rule **MUST** name a field, never a message: masking a whole reply to make it
-match is masking the test.
+offsets, credit grants, and the order of entries a reply lists, other than a
+directory listing's. A normalisation rule **MUST** name a field, never a
+message: masking a whole reply to make it match is masking the test. A script's
+opening, the same in every script, is compared once, in the scripts that test
+it. In the others it has to succeed.
 
 Three things are compared in a form of their own, since correct servers differ
 in them and no client depends on it:

@@ -47,7 +47,7 @@ The comparison; the runner over the scripted client; the scripts; the divergence
 - **E3:** negotiation, signing, encryption, credits, the error table.
 - **E4:** authentication mechanisms, and `gsstest`, their clients for tests.
 - **E5:** sessions and the scripted client, `adaptertest/smbclient`.
-- **E6:** trees, `IPC$` and the RPC services.
+- **E6:** trees, `IPC$` and the RPC services. Its T6.1b is numbered in its own document, which is open in [#8939](https://github.com/cubbit/dittofs/pull/8939).
 - **S5:** the composed node in a test, `internal/node/nodetest`, serving SMB.
 - **S6a:** sign-in against the local directory.
 - **Reference:** Samba, as `test/fsfuzz/fixture/smb` runs it: a domain controller and two member servers, `ref` and `ref2`.
@@ -95,8 +95,8 @@ R4 and R11 are review rules: no test can fail on them.
 | --- | --- | --- | --- | --- |
 | R8 | Each value that means nothing to an SMB client is replaced by a stable token, consistently within a run: nonces, GUIDs, session, tree and async IDs; `FileId`s and numeric file IDs; signatures, encrypted payloads and the lengths of fields that carry only these; server names and domain names; a domain's SIDs; a volume's serial number, and its total and free space. | invariant | RFC 20 §8.3 | T14.1, T14.5 |
 | R9 | A time a server set is one token whatever its value. A zero time, a time the script set, and a well-known SID are compared as they are. | invariant | RFC 20 §8.3 | T14.1, T14.5 |
-| R10 | Everything else is compared: statuses, flags, which optional fields are present, attribute sets and values, sizes, counts and offsets, credit grants, the order of entries a reply lists. R12 to R14 say in which form. | invariant | RFC 20 §8.3 | T14.1 |
-| R11 | A normalisation rule names a field, never a message. | MUST | RFC 20 §8.3 | T14.1 |
+| R10 | Everything else is compared: statuses, flags, which optional fields are present, attribute sets and values, sizes, counts and offsets, credit grants, and the order of entries a reply lists, other than a directory listing's. R12 to R14 say in which form. | invariant | RFC 20 §8.3 | T14.1 |
+| R11 | A normalisation rule names a field, never a message. A script's opening, the same in every script, is compared once, in the scripts that test it (D9). | MUST | RFC 20 §8.3 | T14.1 |
 | R12 | The entries of a directory listing are matched by name, over all its pages, not by place. An entry only one server lists differs. | invariant | RFC 20 §8.3 | T14.1, T14.5 |
 | R13 | An interim response is compared only at a step the script expects to wait. At any other step it is left out, and so is the async form it gives the final response. | invariant | RFC 20 §8.3 | T14.1, T14.4 |
 | R14 | Credits are compared as their sum over the responses of a compounded chain, and over the two responses of a request whose interim is left out. At a step that waits, each response's are compared. | invariant | RFC 20 §8.3 | T14.1 |
@@ -143,7 +143,7 @@ Prior art is given where one was looked for: D1 is the choice of approach, and t
 
 **D8. Every script signs, and one also seals.** RFC 22 §4.1 requires signing of every authenticated session, so it can't be off. A signed message is still readable, and only its signature is a token. The `sealed` script is decrypted by `tshark` with the session's keys, which the runner writes for it.
 
-**D9. The opening of a script is compared once.** Every script negotiates and signs in the same way. Those replies are compared in the scripts `negotiate`, `session` and `sealed`; in the others they have to succeed. The node is not in the fixture's domain, so its NTLM challenge differs from Samba's (RFC 22 §4.1), and the list would otherwise need the same entries for every script. *Marker:* `decision:` where a script marks its opening.
+**D9. The opening of a script is compared once**, as RFC 20 §8.3 allows. Every script negotiates and signs in the same way. Those replies are compared in the scripts `negotiate`, `session` and `sealed`; in the others they have to succeed. The node is not in the fixture's domain, so its NTLM challenge differs from Samba's (RFC 22 §4.1), and the list would otherwise need the same entries for every script. *Marker:* `decision:` where a script marks its opening.
 
 **D10. The reference is the fixture `fs-fuzz` runs, with a mode for the wire tests.** In that mode it mounts nothing, and its members serve three more shares, each with a stored descriptor on its root: `wire`, one that is read-only, and one the second user can't enter. It also sets what puts Samba where RFC 22 puts DittoFS: signing mandatory and no DFS, which are settings of the whole server, and `kernel share modes` and `posix locking` off, without which this Samba grants no durable handle. `fs-fuzz` keeps its own configuration. Each script empties the shares first. The alternative, a script of its own that starts Samba as `smb-record.sh` does, is a second way to do one thing.
 
@@ -383,7 +383,7 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-1. **What T5.8's client must offer.** Its text says it signs in through `gsstest`, but the import test refuses `gsstest` to a file that is not a test's, the client's own among them. The client has to be given the sign-in by its caller, as `nfsclient` is given each token. This epic also needs from it: a chosen `MessageId`, credit charge and credit request for each member of a chain; raw bytes, for SMB1; a bad signature; each message as it arrives, interims, breaks and the server's close included. To settle in epic 5, before T5.8 is written.
+1. **What T5.8's client must offer.** Its text says it signs in through `gsstest`, but the import test refuses `gsstest` to a file that is not a test's, the client's own among them. The client has to be given the sign-in by its caller, as `nfsclient` is given each token. This epic also needs from it: a chosen `MessageId`, credit charge and credit request for each member of a chain; raw bytes, for SMB1; a bad signature; each message as it arrives, interims, breaks and the server's close included. T5.8 will probably take more than its 1.5 man-days. To settle in epic 5, before T5.8 is written.
 2. **Offsets, padding and the order of create contexts.** RFC 20 §8.3 compares them, and RFC 22 has no rule to cite where they only place another field. If the first run on the node shows such a difference, propose RFC 20 §8.3 to leave that field out, by name.
 3. **Decrypting `sealed`.** `tshark` takes a table of SMB2 session keys, but this has not been tried on a capture of ours. If it does not read 3.1.1's AES-256-GCM, the script asks for a cipher it does read, and if it reads none, the runner writes the messages its client decrypted into the capture file.
 4. **The estimates least certain:** T14.1, for how many fields need a rule before two Samba servers agree, and T14.7, for how many differences the first run shows.

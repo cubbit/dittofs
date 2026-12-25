@@ -140,10 +140,10 @@ and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R8 | Values that mean nothing to a client (times, nonces, verifiers, client and session IDs, file handles, file IDs, `READDIR` cookies, the `other` field of an ordinary stateid, `fsid`s, signatures, server and domain names and scopes) are replaced by a stable token, consistently within a run | MUST | RFC 20 §8.3 | T14.1 (in part, D3) |
+| R8 | Values that mean nothing to a client (times a server set, nonces, verifiers, GUIDs, client, session, tree and async IDs, file handles, file IDs, `READDIR` cookies, the `other` field of an ordinary stateid, `fsid`s, signatures, server and domain names and scopes, a domain's SIDs, a volume's serial number and its total and free space) are replaced by a stable token, consistently within a run. A server's time is one token whatever its value; a zero time and a time the script set are compared as they are | MUST | RFC 20 §8.3 | T14.1 (in part, D3) |
 | R9 | An ordinary stateid's `seqid` is compared; the special stateids, all zeros, all ones and the current stateid, are compared as they are | MUST | RFC 20 §8.3 | T14.1 |
 | R10 | A normalisation rule names a field, never a message | MUST | RFC 20 §8.3 | T14.1 |
-| R11 | Everything else is compared: statuses, flags, which optional fields are present, attribute sets and values, sizes, counts and offsets, the order of entries a reply lists | MUST | RFC 20 §8.3 | T14.1 (in part, D3) |
+| R11 | Everything else is compared: statuses, flags, which optional fields are present, attribute sets and values, sizes, counts and offsets, and the order of entries a reply lists, other than a directory listing's, whose entries are matched by name over all its pages | MUST | RFC 20 §8.3 | T14.1 (in part, D3) |
 
 **Divergences**
 
@@ -161,7 +161,7 @@ and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R18 | A script exists per area the protocol's RFC owns: negotiation and security setup, opens and caching grants, locks, directory listing at buffer edges, attribute and information queries, errors for every status its error table produces, and the operations it answers not supported | MUST | RFC 20 §8.5 | T14.1, T14.2 (in part, §9 point 3) |
-| R19 | A new status in an error table needs a script that provokes it | MUST | RFC 20 §8.5 | T14.2 (in part, §9 point 4) |
+| R19 | A new status in an error table needs a script that provokes it or, where no client's request makes a healthy reference server answer it, a row in the protocol's list of unprovoked statuses, with the reason and the test that covers it | MUST | RFC 20 §8.5 | T14.2 (in part, §9 point 4) |
 | R20 | A script runs on demand, alone | MUST | RFC 20 §8.5 | T14.1 |
 | R21 | A red run keeps both captures and the normalised diff as artifacts | MUST | RFC 20 §8.5 | T14.1 |
 | R22 | A run that could not reach a reference server is a failure, never a skip | MUST NOT | RFC 20 §8.5 | T14.1 |
@@ -240,6 +240,8 @@ already reads).
   somewhere (Wireshark's `packet-rpc.c` and `packet-nfs.c`; not run). `v3-names` and `v4-readdir` send many calls of one operation, so a `NOENT` answered to
   the wrong `LOOKUP` passes unseen as long as both sides answer `NOENT` to some `LOOKUP`. Nor does
   it align requests, order entries or compare a size, count or offset (R2, R8, R11 in part). The
+  forms RFC 20 §8.3 gives a listing's entries, an interim response and credits leave the skeleton as it
+  is: a set never compared a listing's order, and NFS has neither interims nor credits. The
   fixes are the ones NFS needs: the dissector hint of `pcap-diff.sh` names `nbss`, which is SMB's,
   so an NFS candidate on a non-standard port is not decoded (a `--candidate-dissector` option,
   `rpc` for NFS, on both TCP and UDP); `KEEP_ENUM`'s list extended to every status and procedure
@@ -272,7 +274,7 @@ already reads).
   Wireshark's request and response tracking (`rpc.repframe`, `rpc.reqframe`, `rpc.time`, names
   from memory, checked like the rest), which is about the capture, not the wire, and whose
   presence on a call depends on whether its reply was captured. A `ponytail:` marker at `normalize.py`'s header names the ceiling: a
-  wrong size, a reordered listing, a handle used in the wrong request or a status answered to the
+  wrong size, a handle used in the wrong request or a status answered to the
   wrong one of several like requests passes unseen unless it makes an (operation, status) pair
   occur on one side only, and for NFSv3 and MOUNT, per script, unless the status occurs on one side
   only. The
@@ -690,7 +692,8 @@ A suggestion only: one pull request per subtask works as well. PR 2 and PR 3 can
 
 1. **The diff is weaker than RFC 20 §8.2 and §8.3 (D3), open for review.** The tools
    `test/pcap-corpus/` has compare one set of field paths over a whole capture; the RFC asks for
-   tokens, request-by-request alignment and sizes, counts, offsets and entry order compared. The
+   tokens, request-by-request alignment and sizes, counts, offsets and entry order, other than a
+   listing's, compared. The
    set holds each (operation, status) pair once, so a status answered to the wrong one of several
    like requests is seen only when the pair occurs on one side alone: `v3-names` and `v4-readdir`
    can answer `OK` to a request on one side and `NOENT` on the other and still diff clean. For
@@ -726,12 +729,13 @@ A suggestion only: one pull request per subtask works as well. PR 2 and PR 3 can
    deferral ledger, added by this pull request, owner `unowned` until a stage or RFC takes it,
    trigger the subtask that builds the missing piece.
 4. **A script per status (R19).** The scripts provoke the statuses of their areas; RFC 20 §8.5's
-   rule that a new status in an error table gets a script has no check. Proposed: E16's totality
+   rule that a new status in an error table gets a script, or a row in the list of unprovoked
+   statuses, has no check for NFS. Proposed: E16's totality
    test (RFC 20 §7.3) lists each status no script provokes, which needs each script to declare the
    statuses it expects. E16's document does not take it: its T16.11 totality test reads the
    tables, not the scripts. Open for review; until then the scripts declare operations
    only (T14.2), and the check is a row of the plan's §6.6 deferral ledger, added by this pull
-   request, owner `unowned`, trigger E16 taking it or RFC 20 §8.5's rule being amended.
+   request, owner `unowned`, trigger E16 taking it or RFC 20 §8.5 dropping the rule.
 5. **S5's node.** T14.3 assumes `nodetest` serves NFS on a TCP address a script can reach, with a
    share an `AUTH_SYS` caller may use, and is started from a test with a `testing.TB`. `nodetest`
    already passes its `Harness.Clock` to the node as its `Clock`, which only a test advances, so
