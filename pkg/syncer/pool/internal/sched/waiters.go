@@ -83,7 +83,7 @@ func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 // does: its callers' waiters are counted on their own flows, so refusing it
 // frees no slot of the bound for the demand that takes its place, and the
 // bound would pass by one until each caller left. A demand finding only
-// joined speculation queued is then refused, as RFC 3 §2.9 states. This
+// joined speculation queued is then refused, as the RFC states. This
 // holds while a demand join re-homes a queued speculation at once, so only
 // speculative callers share one; revisit if WaitersFull demands are seen
 // beside joined speculation.

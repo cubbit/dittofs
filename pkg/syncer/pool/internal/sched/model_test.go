@@ -2336,6 +2336,7 @@ const (
 	plainSteps = 114
 	joinSteps  = joinDraws + leaveDraws + rehomeDraws + promoteDraws
 
+	// The joinSteps draws' bands, in the order step tests them.
 	joinDraws    = 6
 	leaveDraws   = 5
 	rehomeDraws  = 3

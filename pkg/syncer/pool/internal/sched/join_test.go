@@ -245,8 +245,9 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 
 // A promotion with no demand queued, nor any other entry of its old class,
 // settles as a Done does with nothing queued: the demand debt stands while the
-// entry runs, and its Done forgives it (a promotion that dropped the move, or
-// one charged past the Done, fails here).
+// entry runs, and its Done forgives it, overrun included (a promotion that
+// drops the move, or that leaves the entry's charge on its old class, fails
+// here).
 func TestPromoteWithNothingQueued(t *testing.T) {
 	r := newRig(t, 1, 1)
 	r.store(1, 1)
@@ -255,8 +256,8 @@ func TestPromoteWithNothingQueued(t *testing.T) {
 
 	r.s.Promote(e)
 
-	if got := r.fc(1, Demand).deficit; got != -e.charge {
-		t.Fatalf("demand deficit after the promotion is %d, want %d, the moved charge in debt", got, -e.charge)
+	if spec, demand := r.fc(1, Speculation).deficit, r.fc(1, Demand).deficit; spec != 0 || demand != -e.charge {
+		t.Fatalf("deficits after the promotion are %d in speculation and %d in demand, want 0 and %d, the moved charge in debt", spec, demand, -e.charge)
 	}
 
 	r.s.Done(e, time.Duration(e.charge+q))

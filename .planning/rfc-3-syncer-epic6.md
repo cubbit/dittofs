@@ -628,6 +628,8 @@ pkg/syncer/
   removed from the table before its callers see its error, so the next demand starts afresh; the
   starter leaving a flight others wait on, queued or running, cancels nothing and removes no entry,
   and drops its own waiter with `Leave` only if the entry was converted (D4), never otherwise;
+  the flight records the starter's and each joiner's flow and class at its call, since `Rehome`
+  and `Promote` rewrite the entry's and `Leave` names the caller's own;
   `Stats`' `Joined`, `Rehomed` and joined `Waiters` (D11).
   Consumed by T6.5, T6.6 and T6.7.
 - **Acceptance criteria:**

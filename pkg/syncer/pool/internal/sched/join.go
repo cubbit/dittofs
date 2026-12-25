@@ -195,13 +195,14 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 // instead, and the caller reads the entry's state under the same lock.
 //
 // decision: the move settles as any Done's deficit change does. The old
-// class's credit is forgiven at once if its queue is empty and nothing of it
-// runs; the demand debt stands while the entry runs, and its Done forgives it
-// if no demand is queued then. So a flow with no demand queued pays nothing
-// for a promoted fetch, as for a demand it ran alone. Charge it if
-// promotions are seen to let one flow pass its fair share.
+// class's credit is forgiven at once if its queue is empty, and its debt too
+// once nothing of it runs. The demand debt stands while the entry runs, and
+// its Done forgives it if no demand is queued and no other demand runs then.
+// So a flow with no demand queued pays nothing for a promoted fetch, as for a
+// demand it ran alone. Charge it if promotions are seen to let one flow pass
+// its fair share.
 //
-// decision: a background entry is promoted too, though RFC 3 §4.3 names only
+// decision: a background entry is promoted too, though the RFC names only
 // speculation: left in its class, a throttling reply would requeue it as
 // background with a demanding caller attached, which the re-home rule exists
 // to prevent. Withdraw it if background reads never share a fetch with
