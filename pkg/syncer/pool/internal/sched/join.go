@@ -45,7 +45,7 @@ import "fmt"
 // nor dispatched, and on a class that does not exist.
 func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) {
 	if to.state == idle || c >= classes {
-		panic(fmt.Sprintf("sched: Join of class %d to an entry in state %d", c, to.state))
+		panic(fmt.Sprintf("sched: Join of class %d, to an entry in state %d: a class that does not exist or an idle entry", c, to.state))
 	}
 
 	fl, ok := s.flows[f]
@@ -189,10 +189,17 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 // Promote makes e, dispatched in speculation or background, a demand: its
 // class becomes demand and its charge moves from its flow's deficit of its old
 // class to the demand deficit, so its Done corrects the class it now holds,
-// and a Requeue puts it in the demand queue. A demand queue empty at its Done
-// forgives the debt, as any Done does; the fair share is judged at the next
-// dispatch, as no running entry is preempted. It does nothing for an entry not
-// holding a worker or already a demand.
+// and a Requeue puts it in the demand queue. The fair share is judged at the
+// next dispatch, as no running entry is preempted. It does nothing for an
+// entry not holding a worker or already a demand: a queued one is re-homed
+// instead, and the caller reads the entry's state under the same lock.
+//
+// decision: the move settles as any Done's deficit change does. The old
+// class's credit is forgiven at once if its queue is empty and nothing of it
+// runs; the demand debt stands while the entry runs, and its Done forgives it
+// if no demand is queued then. So a flow with no demand queued pays nothing
+// for a promoted fetch, as for a demand it ran alone. Charge it if
+// promotions are seen to let one flow pass its fair share.
 //
 // decision: a background entry is promoted too, though RFC 3 §4.3 names only
 // speculation: left in its class, a throttling reply would requeue it as

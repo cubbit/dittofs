@@ -2334,7 +2334,12 @@ func (r *run) steps(n int, stop func() bool) error {
 // with joins the same bytes decode to another.
 const (
 	plainSteps = 114
-	joinSteps  = 16
+	joinSteps  = joinDraws + leaveDraws + rehomeDraws + promoteDraws
+
+	joinDraws    = 6
+	leaveDraws   = 5
+	rehomeDraws  = 3
+	promoteDraws = 2
 )
 
 func (r *run) step() {
@@ -2376,11 +2381,11 @@ func (r *run) step() {
 		r.requeue()
 	case op < plainSteps:
 		r.release()
-	case op < plainSteps+6:
+	case op < plainSteps+joinDraws:
 		r.join()
-	case op < plainSteps+11:
+	case op < plainSteps+joinDraws+leaveDraws:
 		r.leave()
-	case op < plainSteps+14:
+	case op < plainSteps+joinDraws+leaveDraws+rehomeDraws:
 		r.rehome()
 	default:
 		r.promote()

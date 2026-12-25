@@ -243,14 +243,36 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 	}
 }
 
+// A promotion with no demand queued, nor any other entry of its old class,
+// settles as a Done does with nothing queued: the demand debt stands while the
+// entry runs, and its Done forgives it (a promotion that dropped the move, or
+// one charged past the Done, fails here).
+func TestPromoteWithNothingQueued(t *testing.T) {
+	r := newRig(t, 1, 1)
+	r.store(1, 1)
+	r.add(1, Speculation, block, 1)
+	e := r.next()
+
+	r.s.Promote(e)
+
+	if got := r.fc(1, Demand).deficit; got != -e.charge {
+		t.Fatalf("demand deficit after the promotion is %d, want %d, the moved charge in debt", got, -e.charge)
+	}
+
+	r.s.Done(e, time.Duration(e.charge+q))
+
+	if spec, demand := r.fc(1, Speculation).deficit, r.fc(1, Demand).deficit; spec != 0 || demand != 0 {
+		t.Fatalf("deficits after the Done are %d in speculation and %d in demand, want 0 and 0, forgiven with nothing queued", spec, demand)
+	}
+}
+
 // A requeue adds no waiter for an entry whose first join found it queued
 // fresh, its starter a joined caller already, and its starter's waiter for
 // any other, whatever its joins; a requeued entry re-homed goes to its new
 // flow's demand queue in backoff, holding it until Release, its own waiter,
 // if any, moving with it (a requeue that counts a converted entry again lets
 // waiters pass the bound plus the pool; one that counts nobody for an entry
-// joined after dispatch lets its queue grow past the bound once its joiners
-// leave).
+// joined after dispatch leaves its starter's caller uncounted).
 func TestJoinsOfRequeuedEntries(t *testing.T) {
 	const (
 		atQueued  = iota // joined before its dispatch: converted

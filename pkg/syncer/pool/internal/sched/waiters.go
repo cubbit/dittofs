@@ -87,8 +87,11 @@ func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 // holds while a demand join re-homes a queued speculation at once, so only
 // speculative callers share one; revisit if WaitersFull demands are seen
 // beside joined speculation.
-// The walk passes only queued entries a caller joined, at most every queued
-// speculation, and runs only at a full bound.
+//
+// ponytail: the walk passes every queued speculation a caller joined, at
+// most every queued speculation, and runs only at a full bound. Keep the
+// unjoined speculation on a list of its own when a profile of a full half
+// holding joined speculation shows it.
 func (s *Sched) evictable() *Entry {
 	for n := s.spec.prev; n != &s.spec; n = n.prev {
 		if !n.v.joined {
@@ -174,8 +177,9 @@ func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 
 	s.lastVictim = best.key
 
-	// The walk passes only queued entries a caller joined, at most the
-	// flow's queue of the class.
+	// ponytail: the walk passes every queued entry a caller joined, at most
+	// the flow's queue of the class. Keep the unjoined entries on a list of
+	// their own when a profile of a full half shows it.
 	n := best.lowest(c).queue.prev
 	for ; n.v.joined; n = n.prev {
 		s.ops++
