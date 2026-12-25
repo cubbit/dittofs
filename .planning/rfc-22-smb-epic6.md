@@ -30,13 +30,13 @@ runner of an RPC table.
 **Depends on:** synchronisation point S2, and two RFC changes: RFC 24's rows (O3) for T6.1b and T6.3,
 and RFC 22 §5.2's list of lookups (O5) for T6.5. Each other dependency holds one part: E4's T4.2 for
 the server's names in T6.4 and T6.5; E3's T3.2 for the connection's `Caps` in T6.1b, its T3.4 for
-T6.1d and its T3.5 for the pipe control codes; E7's T7.2 for T6.1c and T6.3, and its T7.5, T7.6 and
-T7.7, pending #8826, for T6.3; S4 for T6.3's loopback rows, S4b for T6.1d, S6a for the lookups of
+T6.1d and its T3.5 for the pipe control codes; E7's T7.2a for T6.1c, and its T7.2a, T7.2b, T7.5b, T7.6b
+and T7.7 for T6.3, all pending #8826; E4's T4.3 before T6.5; S4 for T6.3's loopback rows, S4b for T6.1d, S6a for the lookups of
 T6.5 that succeed.
 
 **Blocks:** S4 (T6.1a, T6.1b); E4's T4.3, which follows T6.4; E5's T5.5 and E9, whose rows need a
 tree; E11, whose `CancelLock` and `Unwatch` join T6.1c's closes; E8's T8.6a (T6.1a), and its T8.5 and
-other loopback rows (T6.1b); E16.
+other loopback rows (T6.1b); E13's T13.3b and T13.5 (T6.1b); E14's T14.7 (T6.1b); E16.
 
 ---
 
@@ -115,8 +115,8 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 |---|-------------|------|--------|----------|
 | R1 | A tree connect is `Root` with the share's name, then `StatFS` on its handle for the share's ID. One to `IPC$` makes no service call. | invariant | RFC 22 §5.1, App. G; RFC 20 §4.3 | T6.1b |
 | R2 | For a session that reaches `Root`, a name no share has is `STATUS_BAD_NETWORK_NAME`. | invariant | RFC 22 §5.1 | T6.1b |
-| R3 | A null session's tree connect to any share but `IPC$` is `STATUS_ACCESS_DENIED`, always. | MUST | RFC 22 §4.1, S19 | T6.1b |
-| R4 | A guest session's tree connect is `STATUS_ACCESS_DENIED` unless the policy enables guest access, off by default, and the share does not encrypt. | MUST | RFC 22 §4.1, S19 | T6.1a, T6.1b |
+| R3 | A null session's tree connect to any share but `IPC$` is `STATUS_ACCESS_DENIED`, always. | MUST | RFC 22 §4.1, S19 | T6.1b, T6.1d |
+| R4 | A guest session's tree connect is `STATUS_ACCESS_DENIED` unless the policy enables guest access, off by default, and the share does not encrypt. | MUST | RFC 22 §4.1, S19 | T6.1a, T6.1b, T6.1d |
 | R5 | A share that encrypts reports it; a session that does not encrypt may connect, and its reply goes unencrypted. | MUST | RFC 22 §5.1 | T6.1b, T6.1d |
 | R6 | A client that cannot encrypt at all is refused at an encrypting share with `STATUS_ACCESS_DENIED`: 2.1, 3.0 or 3.0.2 without the capability, 3.1.1 sharing no cipher. | invariant | RFC 22 §5.1 | T6.1b, T6.1d |
 | R7 | Continuously available sets the availability and cluster capabilities from 3.0 on. The access-based enumeration flag is reported. Guest and hidden put nothing on the wire. | invariant | RFC 22 §5.1 | T6.1a, T6.1b |
@@ -127,6 +127,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R12 | A disconnect of `IPC$` makes no service call. | invariant | RFC 22 App. G | T6.1b, T6.3 |
 | R13 | A share whose policy does not admit the session's authentication is `STATUS_ACCESS_DENIED` at tree connect. | invariant | RFC 22 §16.5 | T6.1b |
 | R14 | Every table that grows with load has a stated bound and a named refusal there. | MUST | RFC 24 §5.1 | T6.1b, T6.3 |
+| R33 | A `TREE_CONNECT` related to the `SESSION_SETUP` of a session still in setup is refused and connects no tree. One related to a leg of a re-authentication runs as the identity the session already holds. | test row | RFC 22 §16.6 (§16.5) | T6.1b |
 
 ### 3.2 Pipes and RPC
 
@@ -154,7 +155,8 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R27 | A lookup by an unauthenticated caller never mints. The service enforces it; the adapter passes the session's own identity. | invariant | RFC 18 §4.4 | T6.5 |
 | R28 | A SID with no principal behind it is reported unmapped and fails no other in the request. | invariant | RFC 18 §4.4; MS-LSAT | T6.5 |
 | R31 | A lookup is refused unless its policy handle was granted the right to look up names. | MUST | MS-LSAT 3.1.4.6, 3.1.4.10, 3.1.4.11 | T6.5 |
-| R32 | A keyless session is refused share information at level 2, and the enumeration at 2 and 501. | invariant | RFC 22 §18 (§5.2) | T6.4 |
+| R32 | A keyless session is refused share information at level 2, and the enumeration at 2 and 501. | invariant | D11 | T6.4 |
+| R34 | A null session is never granted the lookup right, so it translates no name and no SID. A guest and a signed-in session may be. | invariant | D12 | T6.5 |
 
 ## 4. Decisions this epic takes
 
@@ -244,18 +246,22 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   handle being the last share's index. `NetShareEnumAll` serves levels 0, 1, 2 and 501, and
   `NetSrvGetInfo` 100 and 101. Marker: `decision:` on the empty path and on the guest. Overturned if a
   client is found that needs the path.
-- **D12. A pipe has one policy handle and the access granted to it.** Every session, keyless ones
-  included, may be granted what Samba grants everyone: its read and execute rights, lookup among
-  them. Asking for zero is `STATUS_INVALID_PARAMETER` (MS-LSAD 3.1.4.4.1), for any other right
-  `STATUS_ACCESS_DENIED`, and `MAXIMUM_ALLOWED` grants all of those. `OpenPolicy3` with a version
+- **D12. A pipe has one policy handle and the access granted to it.** A guest or a signed-in session
+  may be granted what Samba grants everyone: its read and execute rights, lookup among them. A null
+  session may be granted the same without lookup, since a caller with no credentials must not learn the
+  installation's accounts. Asking for zero is `STATUS_INVALID_PARAMETER` (MS-LSAD 3.1.4.4.1), for any
+  right the session may not have `STATUS_ACCESS_DENIED`, and `MAXIMUM_ALLOWED` grants all it may. `OpenPolicy3` with a version
   other than 1 is `STATUS_NOT_SUPPORTED`; it answers version 1 and no feature. A second open adds its
   rights to the same handle, and `Close` leaves it to the other opens. A handle the pipe did not give
-  faults with a context mismatch, as Samba's does. Windows refuses anonymous lookups by default (from
-  memory); RFC 18 §4.4 lets them run without minting. Marker: `ponytail:`. Overturned when a served
-  call needs more than the lookup right.
+  faults with a context mismatch, as Samba's does. Windows refuses anonymous lookups by default too (from
+  memory), and Explorer's security tab never runs as a null session. Markers: `decision:` on the null
+  session, overturned if a supported client is found to look names up with one; `ponytail:` on the one
+  handle, overturned when a served call needs more than the lookup right.
 - **D13. A name with no domain is tried as the installation's, then as the directory's.** The names
-  come from `ServerNames`, and each try is one `Find`. Samba also tries several domains in turn (from
-  memory). Marker: `decision:`.
+  come from `ServerNames`, and each try is one `Find`.
+  [MS-LSAT 2.2.16](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lsat/9d1166cc-bcfd-4e22-a8ac-f55eae57c99f)
+  gives `LsapLookupWksta` the same order: the server's own accounts, then the domain it is joined to.
+  Marker: `decision:`.
 - **D14. The lookups take the counts of MS-LSAT's IDL: 1,000 names, 20,480 SIDs; more faults.**
   ([Appendix
   A](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lsat/23cd602f-e46c-430d-ab5d-a678b9044a7d).)
@@ -318,7 +324,7 @@ internal/adapter/smb/dcerpc/
   maximal access, from E2's T2.4. It uses T3.8's error rows, or, merging first, adds those it needs:
   `ErrNotFound` and `ErrStale` for a share's name, and `ErrWrongSecurity`, with those of its own
   refusals.
-- **Covers:** R1 to R10, R12 to R14, R29.
+- **Covers:** R1 to R10, R12 to R14, R29, R33.
 - **Deliverables:** the tagged structs and rows of both commands; `protocol.Trees` with `Add`, `Get`,
   `Remove` and `RemoveAll`, for E3's stages and E5's registry (E9's T9.3 adds the lookup by share its
   `Revoked` needs); the handler, which sets `Tree` and `TreeMade` after its last refusal; the
@@ -351,6 +357,11 @@ internal/adapter/smb/dcerpc/
   - The counter set just below its end: catches all-ones issued, or a wrap to 1.
   - A tree made before a re-authentication, used after it, in the later of T6.1b and E5's T5.5.
     Catches a new `Session` with an empty table.
+  - `StatFS` failing after `Root` succeeded, through `vfstest.Faults`: the mapped status, no tree, no
+    ID and no `TreeMade`. Catches a tree added before the last refusal.
+  - A first `SESSION_SETUP` leg, then a related `TREE_CONNECT`: `STATUS_USER_SESSION_DELETED`, and no
+    tree. The same after a leg of a re-authentication: connected. In the later of T6.1b and E5's T5.3.
+    Catches a tree made for a session nobody signed in.
   - Connect, disconnect, connect: another ID. Catches a freed ID given again.
   - Connect, disconnect, then a related member that needs a tree: `STATUS_NETWORK_NAME_DELETED`.
     Catches a state that keeps its tree.
@@ -420,7 +431,7 @@ internal/adapter/smb/dcerpc/
 
 **Subtask T6.1c estimate: 1.5 man-days.**
 
-- **Track:** B. **Depends on:** T6.1b; E7's T7.2.
+- **Track:** B. **Depends on:** T6.1b; E7's T7.2a.
 - **Covers:** R11.
 - **Deliverables:** the disconnect's closes: the tree's opens taken from the table in one step, one
   `Close` each, the retries on RFC 22 §6.3's backoff, and the one context, to which E11 adds its two
@@ -439,8 +450,8 @@ internal/adapter/smb/dcerpc/
 
 **Subtask T6.3 estimate: 5 man-days.**
 
-- **Track:** B. **Depends on:** T6.1b, T6.1c, T6.2, T6.4; E3's T3.5; E7's T7.2, T7.5, T7.6,
-  T7.7; S4 for the loopback rows; RFC 24's rows (O3). A disconnect ends a tree's pipes through T6.1c.
+- **Track:** B. **Depends on:** T6.1b, T6.1c, T6.2, T6.4; E3's T3.5; E7's T7.2a, T7.2b, T7.5b,
+  T7.6b, T7.7; S4 for the loopback rows; RFC 24's rows (O3). A disconnect ends a tree's pipes through T6.1c.
 - **Covers:** R12, R14, R15, R17 to R21, R29, R30.
 - **Deliverables:** the endpoint field on `protocol.Open`, which is what tells a pipe; what E7's
   `CREATE`, `READ`, `WRITE`, `CLOSE` and `FLUSH` rows dispatch to, the branches written by whichever
@@ -449,7 +460,8 @@ internal/adapter/smb/dcerpc/
 - **Acceptance criteria:**
   - A pipe name outside the three is `STATUS_OBJECT_NAME_NOT_FOUND`, in a `CREATE` and a pipe wait, as
     is a malformed one in a wait. A wait with a `FileId` other than all-ones is
-    `STATUS_INVALID_PARAMETER`.
+    `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
+    the wait only if it merges first.
   - A peek answers at once, on an empty pipe too: connected, the bytes waiting, no message count, and
     what fits of the bytes, which stay.
   - Parked `READ`s of one pipe are answered in the order they arrived.
@@ -484,10 +496,10 @@ internal/adapter/smb/dcerpc/
 
 **Subtask T6.5 estimate: 4.5 man-days.**
 
-- **Track:** B. **Depends on:** T6.2; E4's T4.2; S6a for the lookups that succeed; the RFC 22 answer
-  to O5. It runs after E4's T4.3, which has the earlier consumer. The well-known names wait for O2. If
+- **Track:** B. **Depends on:** T6.2; E4's T4.2; E4's T4.3, which has the earlier consumer; S6a for the
+  lookups that succeed; the RFC 22 change of O5. The well-known names wait for O2. If
   O5 drops its two calls, this subtask is 0.25 man-days shorter.
-- **Covers:** R25 to R28, R31.
+- **Covers:** R25 to R28, R31, R34.
 - **Deliverables:** `Close`, `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`,
   `LookupSids3`, `LookupNames3` and `LookupNames4` (opnums 0, 6, 44, 130, 15, 57, 76, 68 and 77),
   with the table of referenced domains.
@@ -507,7 +519,11 @@ internal/adapter/smb/dcerpc/
     sends it, which also seed the NDR fuzz target: catches a field misplaced on both sides alike.
   - An open for zero, for the lookup right, without it, for the most allowed and for a right to
     change the policy, each on its own pipe, then a lookup on each handle given: catches a grant
-    never checked. The same as a null session. `OpenPolicy3` at versions 1 and 2.
+    never checked. `OpenPolicy3` at versions 1 and 2.
+  - The same opens as a guest: as a signed-in session. As a null session: the lookup right refused with
+    `STATUS_ACCESS_DENIED`, and a lookup on the handle `MAXIMUM_ALLOWED` gave it refused too, with no
+    `Find` or `Spell` recorded. Catches the installation's accounts shown to a caller with no
+    credentials.
   - A local and a directory user of one name: the bare name is the local one's, each qualified name
     its own, and a bare name only the directory has is found there. Then `identity.netbios_name`
     changed: the new spelling. Catches the order reversed, or a kept name.
@@ -515,7 +531,7 @@ internal/adapter/smb/dcerpc/
   - The name just answered looked up again: the same SID. Catches two spellings.
   - `Find` failing with an outage, through `vfstest.Faults`: catches a real owner shown as unknown,
     which the security tab would keep.
-  - A directory SID with no principal, asked by a null session: unmapped, and none made. Catches a
+  - A directory SID with no principal, asked by a guest session: unmapped, and none made. Catches a
     `Call` that claims more proof than the session has.
   - 1,000 names and 1,001; 1,001 SIDs, answered; and a handle of another pipe, which faults: catches
     the names' limit put on SIDs, and a handle never checked.
@@ -545,13 +561,13 @@ flowchart LR
   T42(["E4 T4.2 server names"]) --> V
   V --> K(["E4 T4.3 may start"])
   B --> C["T6.1c closes"]
-  T72(["E7 T7.2 open table"]) --> C
+  T72(["E7 T7.2a, T7.2b open table"]) --> C
   B --> P["T6.3 pipes"]
   C --> P
   R --> P
   V --> P
   T72 --> P
-  T75(["E7 T7.5, T7.6, T7.7 pipe rows"]) --> P
+  T75(["E7 T7.5b, T7.6b, T7.7 pipe rows"]) --> P
   T32(["E3 T3.2 Caps"]) --> B
   T35(["E3 T3.5 ioctl table"]) --> P
   O3(["RFC 24 rows, O3"]) --> B
@@ -560,6 +576,7 @@ flowchart LR
   S4(["S4 guest session"]) --> P
   R --> L["T6.5 lsarpc"]
   T42 --> L
+  K --> L
   S6a(["S6a lookups"]) --> L
   B --> D["T6.1d signed rows"]
   T34(["E3 T3.4 encryption"]) --> D
@@ -578,9 +595,9 @@ T6.2 and T4.2, so where T4.3 is the more urgent, or O3's rows are late, the two 
 | 1 | T6.1a | 1 | none | the flags S4 and E8 wait for |
 | 2 | T6.1b | 4 | PR 1, T3.2, O3 | a session reaches a share |
 | 3 | T6.2, T6.4 | 8.25 | T4.2 | the RPC layer with its first calls |
-| 4 | T6.1c | 1.5 | PR 2, T7.2 | a disconnect leaves nothing open |
-| 5 | T6.3 | 5 | PR 3, PR 4, T3.5, T7.5, T7.6, T7.7, S4, O3 | shares listed over a real pipe |
-| 6 | T6.5 | 4.5 | PR 3, S6a, O5 | names in the security tab |
+| 4 | T6.1c | 1.5 | PR 2, T7.2a | a disconnect leaves nothing open |
+| 5 | T6.3 | 5 | PR 3, PR 4, T3.5, T7.2b, T7.5b, T7.6b, T7.7, S4, O3 | shares listed over a real pipe |
+| 6 | T6.5 | 4.5 | PR 3, T4.3, S6a, O5 | names in the security tab |
 | 7 | T6.1d | 1.5 | PR 2, T3.4, S4b | the signing and encryption rows |
 
 PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask works as well.
@@ -613,11 +630,12 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
   [one](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lsat/2c0e8a6d-df0f-4c77-bbeb-f7cd0f6b2361):
   "The RPC server MUST return STATUS_INVALID_SERVER_STATE in the return value if it is not a domain
   controller", and asks for Netlogon security or a domain controller's or computer's token. Its §2.1
-  has clients send both over TCP. This server is no domain controller. T6.5 waits for the answer.
+  has clients send both over TCP. This server is no domain controller. Agreed in review (Marco); T6.5 waits for the
+  RFC change.
 - **O6, what is taken from documents still in review.** From #8932: `Capabilities.Fold` and `Names`,
   `FilesystemInfo.FileIDHigh`, and D4. From #8826 (epic 7): the rows' dispatch on the endpoint field,
-  a pipe's `CLOSE` and `FLUSH`, the method that takes a tree's opens, T7.2b's second lookup of a
-  pipe, and T7.6's and T7.7's rows. If either changes, D4, T6.1c or T6.3 follows.
+  a pipe's `CLOSE` and `FLUSH`, T7.2a's method that takes a tree's opens, T7.2b's second lookup of a
+  pipe, and T7.6b's and T7.7's rows. If either changes, D4, T6.1c or T6.3 follows.
 - **O7, how the stages find a tree.** Epic 3 has `Route` use "the lookup `Unwrap` resolves a tree
   with" and names none; epic 5's T5.2 builds the session and does not mention trees. Under D3 the
   lookup is `Session.Trees`, which T5.2 creates and carries across a re-authentication and ends with
@@ -630,6 +648,18 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
 - **O9, what `Caps.Durable` tells.** RFC 20 §4.9 declares the field and no document its values. D15
   needs E3's T3.2 to tell durable v2, from 3.0 on, from v1. If epic 3 does not, §4.9 needs a field for
   the 3.x share capabilities.
-- **O10, answers that are Marco's to confirm:** the caps of D2, every figure of D9, the empty path of
-  D11 and its refusal of a guest, the lookups D12 grants a null session, the domain order of D13 and
-  the bits' condition of D15.
+- **O10, settled in review (Marco):** the caps of D2, every figure of D9, the empty path of D11 and its
+  refusal of a guest, D12's refusal of a null session's lookups, the domain order of D13, and the bits'
+  condition of D15, provided O9 is answered.
+- **O11, two forms of a name that `Find` does not know.** MS-LSAT 3.1.4.5, whose translation
+  `LookupNames3` follows, says of a qualified name that "the domain name MUST match the Domain NetBIOS
+  Name column or Domain DNS Name column", and that a user principal name SHOULD match too. The service
+  compares the domain with NetBIOS names alone and searches the directory by account name, so
+  `corp.example.com\alice` and `alice@corp.example.com` are both unmapped. Owner: RFC 18 §4.6, and
+  `Find` after it; T6.5 passes the name on as sent and changes nothing.
+- **O12, an unsigned `TREE_CONNECT` at 3.1.1.** [MS-SMB2
+  3.3.5.7](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/652e0c14-5014-4470-999d-b174d7b2da87)
+  has the server disconnect when the session is neither anonymous nor a guest and the request is not
+  signed or not encrypted, and Samba does (`require_signed_tcon`). RFC 22 §4.1 answers any unsigned
+  request with `STATUS_ACCESS_DENIED` and does not name this case, nor do epics 3 and 5. Owner: RFC 22
+  §4.1, before T6.1d, which runs the signing row.
