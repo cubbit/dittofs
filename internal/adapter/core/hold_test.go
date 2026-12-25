@@ -1603,6 +1603,81 @@ func TestCloseEndsAPark(t *testing.T) {
 	})
 }
 
+// A close that finds a park whose handler has not returned yet ends its
+// request only once both that handler and the park's cancel have returned,
+// whichever is first: the request's time in resolve_ids is observed, its span
+// ends once, and every budget is back at zero (§4.7, §6.5, §10.1). The handler
+// is held in its Park, in the wrap of the interim. Catches a close that ends
+// the request while its handler's goroutine still writes to it, and one whose
+// connection is gone while the cancel still calls the service.
+func TestACloseEndsAParkOnceItsHandlerAndCancelReturn(t *testing.T) {
+	for _, first := range []string{"handler", "cancel"} {
+		t.Run(first+" first", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := metrics.New("v", "c")
+				spans := tracetest.NewSpanRecorder()
+				tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test")
+				w := &heldWrap{open: make(chan struct{})}
+				open := sync.OnceFunc(func() { close(w.open) })
+				defer open()
+				s := newHeld(t, 1<<20, adapter.Deps{Metrics: m, Tracer: tracer, SampleRatio: 1}, newManualClock(), func(st *core.Stages) {
+					w.Security = st.Security
+					st.Security = w
+				})
+				// The handler's own read, then the park's wait, whose end would end
+				// the cancel's call too.
+				read, wait := s.faults.Hold(vfs.OpGetAttr), s.faults.Hold(vfs.OpGetAttr)
+				cancel := s.faults.Hold(vfs.OpCancelLock)
+				defer read.Release()
+				defer wait.Release()
+				defer cancel.Release()
+				before, _ := scrape(t, m)
+				s.serve(s.parkChain(1, "f")...)
+				<-read.Reached()
+				w.armed.Store(true)
+				read.Release()
+				synctest.Wait() // the handler waits in its Park, in the interim's wrap
+				s.p.Close()
+				<-cancel.Reached()
+
+				release := map[string]func(){"handler": open, "cancel": cancel.Release}
+				release[first]()
+				synctest.Wait()
+				if n := parksEnded(spans); n != 0 {
+					t.Errorf("the request ended with only its %s returned", first)
+				}
+				open()
+				cancel.Release()
+				ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+				defer stop()
+				if err := s.p.Wait(ctx); err != nil {
+					t.Fatalf("the park outlived its connection: %v", err)
+				}
+				if n := parksEnded(spans); n != 1 {
+					t.Errorf("the park's request span ended %d times, want once", n)
+				}
+				if counts, _ := wireSince(t, m, before); counts["resolve_ids"] != 2 {
+					t.Errorf("resolve_ids was observed %v times, want once for the PutFH and once for the Park", counts["resolve_ids"])
+				}
+				if recv, reply := s.budgets.Receive.Reserved(), s.budgets.Reply.Reserved(); recv != 0 || reply != 0 {
+					t.Errorf("after the close the receive budget holds %d and the reply budget %d, want 0", recv, reply)
+				}
+			})
+		})
+	}
+}
+
+// parksEnded is how many Park request spans have ended.
+func parksEnded(spans *tracetest.SpanRecorder) int {
+	n := 0
+	for _, sd := range spans.Ended() {
+		if sd.Name() == "adapter."+testproto.Name+".Park" && !sd.Parent().IsValid() {
+			n++
+		}
+	}
+	return n
+}
+
 // A Park whose call starts only once its connection has closed parks on the
 // closed connection and is dropped as a close drops a park: Park calls its
 // cancel at once, so the service sees its one CancelLock and no file is made,

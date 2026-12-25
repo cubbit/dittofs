@@ -570,6 +570,7 @@ type parked struct {
 	called    bool  // done was called, with err
 	err       error
 	over      bool // answered or dropped
+	closed    bool // its connection closed, and its cancel has returned
 }
 
 // park is Request.Park's body, on the goroutine of pd's call, which the
@@ -731,7 +732,8 @@ func (p *pipeline) parkDone(pd *pending, err error) {
 // for a request that did not park. Its admission goes, and a record its hold
 // kept, its chain, if one waits for it, running on to its end, since a
 // parked member is the last; otherwise its record goes with its request's
-// goroutine or its chain. A done that came before is answered now.
+// goroutine or its chain. A done that came before is answered now, and a
+// request its connection's close ended is dropped now.
 //
 // A park's record goes here, once the handler returns ErrParked, as §4.7 has
 // it: a handler copies out of its decoded arguments what done needs after
@@ -751,13 +753,16 @@ func (p *pipeline) parked(pd *pending, release func()) bool {
 	}
 	pd.mu.Lock()
 	pk.returned = true
-	answer, err := pk.called && !pk.over, pk.err
+	answer, closed, err := pk.called && !pk.over, pk.closed, pk.err
 	if answer {
 		pk.over = true
 	}
 	pd.mu.Unlock()
-	if answer {
+	switch {
+	case answer:
 		p.answerPark(pd, err)
+	case closed:
+		p.dropPark(pd)
 	}
 	return true
 }
@@ -839,8 +844,9 @@ func (p *pipeline) cancelPark(pd *pending, why error) {
 }
 
 // closePark ends pd, parked, as its connection closes: its handler's cancel
-// is called, unless it was before, its reply buffer released and its request
-// ended unsent, and a done that comes later does nothing (§4.7, §6.5).
+// is called, unless it was before, a done that comes later does nothing, and
+// its request is dropped once the call that parked it has returned, since
+// that call's goroutine still times the request (§4.7, §6.5).
 func (p *pipeline) closePark(pd *pending) {
 	pk := pd.park
 	pd.mu.Lock()
@@ -853,6 +859,18 @@ func (p *pipeline) closePark(pd *pending) {
 	if !cancelled {
 		pk.cancel()
 	}
+	pd.mu.Lock()
+	pk.closed = true
+	returned := pk.returned
+	pd.mu.Unlock()
+	if returned {
+		p.dropPark(pd)
+	}
+}
+
+// dropPark releases the reply buffer of pd, parked, and ends its request
+// unsent.
+func (p *pipeline) dropPark(pd *pending) {
 	pd.reply.Release()
 	p.end(pd.tr, false, 0, 0, nil)
 	p.unpark(pd)
