@@ -3,6 +3,7 @@ package fixture
 import (
 	"net"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -40,33 +41,56 @@ func TestFreePortIsBelowTheEphemeralRange(t *testing.T) {
 
 // A port that a TCP listener, an outgoing TCP connection or a UDP socket holds
 // is not free, whichever address holds it, since the KDC binds every address
-// for both. Catches a check of TCP alone.
+// for both. Catches a check of TCP alone, or of 127.0.0.1 alone.
 func TestFreePortInSkipsAHeldPort(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	conn, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	p, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = p.Close() })
-	for _, tc := range []struct {
-		name string
-		port int
-	}{
-		{"a TCP listener", l.Addr().(*net.TCPAddr).Port},
-		{"a TCP connection", conn.LocalAddr().(*net.TCPAddr).Port},
-		{"a UDP socket", p.LocalAddr().(*net.UDPAddr).Port},
-	} {
-		if got, err := freePortIn(tc.port, tc.port+1); err == nil {
-			t.Errorf("freePortIn names %d, which %s holds", got, tc.name)
+	held := func(t *testing.T, port int) {
+		t.Helper()
+		if got, err := freePortIn(port, port+1); err == nil {
+			t.Errorf("freePortIn names %d, which is held", got)
 		}
 	}
+	listen := func(t *testing.T, addr string) (net.Listener, error) {
+		l, err := net.Listen("tcp", addr)
+		if err == nil {
+			t.Cleanup(func() { _ = l.Close() })
+		}
+		return l, err
+	}
+	t.Run("a TCP listener", func(t *testing.T) {
+		l, err := listen(t, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held(t, l.Addr().(*net.TCPAddr).Port)
+	})
+	t.Run("a TCP listener on another address", func(t *testing.T) {
+		l, err := listen(t, "127.0.0.2:0")
+		if err != nil {
+			t.Skipf("only Linux and Windows hold all of 127.0.0.0/8: %v", err)
+		}
+		held(t, l.Addr().(*net.TCPAddr).Port)
+	})
+	t.Run("a TCP connection", func(t *testing.T) {
+		if runtime.GOOS == "darwin" {
+			t.Skip("macOS lets a listener bind a connected socket's local port")
+		}
+		l, err := listen(t, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		held(t, conn.LocalAddr().(*net.TCPAddr).Port)
+	})
+	t.Run("a UDP socket", func(t *testing.T) {
+		p, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		held(t, p.LocalAddr().(*net.UDPAddr).Port)
+	})
 }
