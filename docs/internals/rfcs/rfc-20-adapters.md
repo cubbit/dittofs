@@ -4922,7 +4922,8 @@ comparison each is replaced by a stable token, consistently within a run, so
 that "the handle this `LOOKUP` returned is the one that `READ` sent" still
 compares:
 
-- times, nonces, verifiers, GUIDs, session and tree IDs, client IDs;
+- times a server set, nonces, verifiers, GUIDs, session, tree and async IDs,
+  client IDs;
 - file handles, `FileId`s, `READDIR` cookies;
 - the `other` field of an ordinary stateid. Its `seqid` is compared, since a
   client acts on its increments
@@ -4932,12 +4933,33 @@ compares:
 - numeric file IDs and `fsid`s;
 - signatures, encrypted payloads, and the lengths of fields that carry only
   these;
-- server names, domain names and scopes.
+- server names, domain names and scopes;
+- a domain's SIDs. A well-known SID is compared as it is;
+- a volume's serial number, and its total and free space.
 
-Everything else is compared: statuses, flags, which optional fields are
-present, attribute sets and values, sizes, counts and offsets, credit grants,
-the order of entries a reply lists. A normalisation rule **MUST** name a field,
-never a message: masking a whole reply to make it match is masking the test.
+A server's time is one token whatever its value, since whether two of them are
+equal depends on the step of the server's clock. A zero time, and a time the
+script set, are compared as they are.
+
+Everything else is compared, in the forms below: statuses, flags, which
+optional fields are present, attribute sets and values, sizes, counts and
+offsets, credit grants, the order of entries a reply lists. A normalisation
+rule **MUST** name a field, never a message: masking a whole reply to make it
+match is masking the test.
+
+Three things are compared in a form of their own, since correct servers differ
+in them and no client depends on it:
+
+- **the entries of a directory listing are matched by name**, over all its
+  pages, not by place: the order is the server's own
+  ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)). An
+  entry only one server lists still differs;
+- **an interim response is compared only at a step the script expects to
+  wait.** At any other step a server sends one only when it is slow, so it is
+  left out, and so is the async form it gives the final response;
+- **credits are compared as their sum** over the responses of a compounded
+  chain, and over the two responses of a request whose interim is left out. At
+  a step that waits, each response's are compared.
 
 **Example.** The same SMB `CREATE` reply, from each server:
 
@@ -4945,7 +4967,7 @@ never a message: masking a whole reply to make it match is masking the test.
                         reference                    DittoFS                       normalised
 Status                  SUCCESS                      SUCCESS                       compared: equal
 FileId                  0x00000a3c:0x00007f11        0x00000001:0x0000001d         FILE#1 = FILE#1
-CreationTime            2026-10-15T10:03:11.402Z     2026-10-15T10:03:11.981Z      TIME#1 = TIME#1
+CreationTime            2026-10-15T10:03:11.402Z     2026-10-15T10:03:11.981Z      TIME = TIME
 MaximalAccess           0x001f01ff                   0x001f01ff                    compared: equal
 Lease state             RWH                          RW                            compared: DIFFERS
 ```
@@ -4978,7 +5000,9 @@ Each protocol keeps a script per area its RFC owns — negotiation and security
 setup, opens and caching grants, locks, directory listing at buffer edges,
 attribute and information queries, errors for every status its error table
 produces, and the operations it answers not supported. A new status in an error
-table needs a script that provokes it.
+table needs a script that provokes it or, where no client's request makes a
+healthy reference server answer it, a row in the protocol's list of unprovoked
+statuses, which gives the reason and names the test that covers the status.
 
 Wire tests run nightly, against the reference servers of Appendix C, and on
 demand against a single script. A red run keeps both captures and the
