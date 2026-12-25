@@ -830,7 +830,9 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 // cancelPark is a cancel of pd, parked: its client's, why ErrCancelled, or
 // the drain's start, why the drain's error. Unless done has come or its
 // handler's cancel was called, why replaces the error done reports, and then
-// that cancel is called (§3.1, §4.7, §6.5).
+// that cancel is called (§3.1, §4.7, §6.5). It counts in runs of its own, since
+// a done or a close may end the request while the cancel is in the service, and
+// the connection's state goes only once nothing runs.
 func (p *pipeline) cancelPark(pd *pending, why error) {
 	pk := pd.park
 	pd.mu.Lock()
@@ -839,8 +841,10 @@ func (p *pipeline) cancelPark(pd *pending, why error) {
 		return
 	}
 	pk.why, pk.cancelled = why, true
+	p.add()
 	pd.mu.Unlock()
 	pk.cancel()
+	p.done()
 }
 
 // closePark ends pd, parked, as its connection closes: its handler's cancel

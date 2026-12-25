@@ -1667,6 +1667,37 @@ func TestACloseEndsAParkOnceItsHandlerAndCancelReturn(t *testing.T) {
 	}
 }
 
+// A close waits for a client's cancel that is still in the service, though it
+// drops the request the cancel names (§4.7, §6.5). Catches a connection whose
+// state goes while that cancel may still read it.
+func TestACloseWaitsForAClientsCancelInTheService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHeld(t, 1<<20, adapter.Deps{}, newManualClock())
+		wait := s.parkWait()
+		defer wait.Release()
+		cancel := s.faults.Hold(vfs.OpCancelLock)
+		defer cancel.Release()
+		s.serve(s.parkChain(1, "f")...)
+		s.interimOf(2)
+		<-wait.Reached()
+		s.serve(cancelOf(2, 7))
+		<-cancel.Reached()
+		s.p.Close()
+		ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		gone := start(func() { _ = s.p.Wait(ctx) })
+		synctest.Wait()
+		if gone.returned() {
+			t.Error("the connection is gone with a cancel in the service")
+		}
+		cancel.Release()
+		synctest.Wait()
+		if !gone.returned() {
+			t.Error("the connection outlived its last cancel")
+		}
+	})
+}
+
 // parksEnded is how many Park request spans have ended.
 func parksEnded(spans *tracetest.SpanRecorder) int {
 	n := 0
