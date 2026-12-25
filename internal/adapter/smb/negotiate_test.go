@@ -181,6 +181,46 @@ func TestAMessageIDIsReceivedOnce(t *testing.T) {
 	}
 }
 
+// A malformed header takes its message ID before it is answered, as any other
+// request's does: under an ID never granted or received before, it closes the
+// connection with nothing sent. So does a malformed CANCEL, whose answer would
+// go out under its target's message ID.
+func TestAMalformedHeaderTakesItsMessageID(t *testing.T) {
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	_, a := serve(t, d)
+	malformed := func(cmd uint16, id uint64) []byte {
+		b := request(cmd, 0, 0, id)
+		binary.LittleEndian.PutUint16(b[4:], 65) // StructureSize
+		return b
+	}
+	first := captured(t, "samba-session-negotiate311-request")
+	binary.LittleEndian.PutUint16(first[14:], 4) // so IDs 1 to 4 are granted
+	for _, c := range []struct {
+		name     string
+		answered []byte
+		status   uint32
+		last     []byte
+	}{
+		{"sent twice", malformed(cmdUnserved, 1), statusInvalidParameter, malformed(cmdUnserved, 1)},
+		{"under the ID of one before it", request(cmdUnserved, 0, 0, 1), statusNotSupported, malformed(cmdUnserved, 1)},
+		{"whose ID the next one uses", malformed(cmdUnserved, 1), statusInvalidParameter, request(cmdUnserved, 0, 0, 1)},
+		{"under an ID never granted", malformed(cmdUnserved, 4), statusInvalidParameter, malformed(cmdUnserved, 100)},
+		{"a CANCEL", malformed(cmdUnserved, 1), statusInvalidParameter, malformed(cmdCancel, 2)},
+	} {
+		conn := dial(t, a)
+		negotiated(t, conn, first)
+		send(t, conn, c.answered)
+		if rs := recv(t, conn); len(rs) != 1 || rs[0].status != c.status {
+			t.Fatalf("%s: the request before it was answered %+v, want status %#x", c.name, rs, c.status)
+		}
+		send(t, conn, c.last)
+		if err := closed(conn); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 // A chain spends the message ID of each member, one that is answered the failure
 // before it with no call included: sent again, either closes the connection. An
 // ID left unspent would hold the window, which then stops granting.

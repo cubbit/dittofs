@@ -1,6 +1,6 @@
 # Epic 3: Negotiation and the connection's stages
 
-**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §10 (the `IOCTL` header rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow`, `Replay` and `HoldCodec` stages), §5.5 and §7.3.
+**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §10 (the `IOCTL` header rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow` and `HoldCodec` stages), §5.5 and §7.3.
 **Track:** A.
 
 **Epic 3 estimate: 9 subtasks, 24 man-days.**
@@ -17,7 +17,7 @@ A connection negotiates its dialect and algorithms, signs and encrypts, accounts
 - The `NEGOTIATE` codec and its handling for SMB 2.1, 3.0, 3.0.2 and 3.1.1, and the refusal of SMB1 and SMB 2.0.2.
 - Signing, encryption and preauthentication integrity as the connection's `Security` stage.
 - `VALIDATE_NEGOTIATE_INFO`, with the `IOCTL` codec and the table that dispatches by control code.
-- Credits as the `Flow` stage and the message-ID window as the `Replay` stage.
+- Credits as the `Flow` stage, and the message-ID window in the `Security` stage, whose `Unwrap` takes each request's ID.
 - The `HoldCodec`: interim and final responses, `CANCEL` keys, the pending ceiling.
 - The SMB error table, total over the service's errors and `core`'s refusals.
 - `ECHO` and `CANCEL`.
@@ -128,7 +128,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 - **D4, `ErrNoFH` and `ErrTooLong`.** `ErrNoFH` is `STATUS_INVALID_HANDLE`, the answer of MS-SMB2 3.3.5.2.7.2 to a related member with no file ID. `ErrTooLong` is raised only for a compound row's member cap, which SMB has none of, so its row is `STATUS_INTERNAL_ERROR`, as §16.5 treats `ErrReplyTooBig`. A `decision:` marker on each row says when it would become reachable. Prior art: none looked up.
 - **D5, where keys come from.** The `Security` stage reads keys through a small interface it declares; E5's registry implements it. The contract is pinned here because signing cannot be tested without it, and its conformance suite holds both implementations. Prior art: none looked up.
 - **D6, a `CANCEL` inside a chain.** `core` settles it: once `Cancels` (T3.7) answers for a `CANCEL`, it ends the hold after `Unwrap`, sends no reply and never reaches `Route`. The members after it run, a related one starting from no request (RFC 20 §4.7). T3.9 therefore removes the scaffold's `ErrCancel` refusal and its `NoReply` row.
-- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3). A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
+- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3) and a malformed header (T3.6), whose answer, though never signed, would go out under the target's message ID. A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
 
 ## 5. Target tree
 
@@ -138,8 +138,7 @@ internal/adapter/smb/
   protocol/negotiate.go    T3.2  dialect, capabilities, algorithms
   protocol/preauth.go      T3.5  SHA-512 hash per connection and session
   protocol/security.go     T3.3, T3.4  Unwrap and Wrap
-  protocol/window.go       T3.6  message-ID window (Replay)
-  protocol/credits.go      T3.6  Flow
+  protocol/credits.go      T3.6  Flow, and the message-ID window Unwrap takes from
   protocol/hold.go         T3.7  HoldCodec
   ops/errors.go            T3.8  the error table
   ops/negotiate.go         T3.1, T3.2  NEGOTIATE structs, contexts and handler
@@ -215,7 +214,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - `IOCTL` added to `FuzzCodec`, seeded with its golden vectors: catches an over-read on input offsets.
 - **Rules:** 1, 2, 7, 9, 12.
 
-### T3.6 `Flow` and `Replay`
+### T3.6 `Flow` and the message-ID window
 
 **Subtask T3.6 estimate: 3 man-days.**
 
@@ -225,10 +224,11 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 - **Acceptance criteria:**
   - The balance never reaches zero, and passes the target only by the one credit that keeps it at one, under any sequence of requests, interims and finals.
   - `InFlight` reports the requests admitted and not released, with the credit target, 512, as its fixed limit, as `adaptertest.FlowConformance` asks; the credits a client really holds are enforced by the message-ID window. Under a context already ended, `Flow` tries once and returns.
-  - A message ID reused or outside the window is reported as such; a `CreditCharge` consumes that many IDs. A `CANCEL` is not checked against the window (T3.3).
+  - A message ID reused or outside the window is reported as such; a `CreditCharge` consumes that many IDs. A `CANCEL` is not checked against the window (T3.3). A malformed header takes its ID before it is answered, and a malformed `CANCEL` closes the connection (D7).
 - **Tests:**
   - Property test over random request, grant and cancel sequences (unit): catches a balance of zero, or one past the target by more than that credit.
   - Window edges with multi-credit charges (unit): catches an off-by-charge window.
+  - A malformed header sent twice, and one under an ID never granted (loopback): each closes the connection; catches a refusal that skips the window.
   - `adaptertest` flow conformance: catches a `release` that returns nothing.
 - **Rules:** 1, 3, 10.
 

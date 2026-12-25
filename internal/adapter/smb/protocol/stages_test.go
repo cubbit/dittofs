@@ -105,7 +105,7 @@ func TestDecodeWalksAChainByTheRecordsOffsets(t *testing.T) {
 }
 
 // A header no reply can be addressed to comes back with none; a malformed one
-// that can be answered comes back with its error. A refused NextCommand
+// that can be answered comes back with its flaw, for Unwrap. A refused NextCommand
 // reports a Next past the record's end, so the walk ends there; a header
 // refused for anything else keeps its step.
 func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
@@ -148,8 +148,9 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 		{"StructureSize 65 and NextCommand 80, past the first", patched(patched(second, 80+20, 80), 80+4, 0x41), 80, 160, true},
 	} {
 		h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: c.rec}, c.off)
-		if h == nil || err == nil || errors.Is(err, wire.ErrNextCommand) == c.keepsStep {
-			t.Errorf("%s: Decode = %v, %v; want the header and its error", c.name, h, err)
+		v, ok := h.(*header)
+		if !ok || err != nil || v.flaw == nil || errors.Is(v.flaw, wire.ErrNextCommand) == c.keepsStep {
+			t.Errorf("%s: Decode = %+v, %v; want the header and its flaw", c.name, h, err)
 			continue
 		}
 		if c.next < 0 && h.Next() <= len(c.rec) {

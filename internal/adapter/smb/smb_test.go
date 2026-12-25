@@ -454,7 +454,7 @@ func refusals(t *testing.T, m *metrics.Registry) map[string]float64 {
 }
 
 // Every answer counts under protocol="smb": a malformed header's, refused
-// before Route under the stages' label, and an unserved command's, refused at Route
+// at Unwrap under the stages' label, and an unserved command's, refused at Route
 // under the table's (RFC 20 §10.1).
 func TestAnswersCountUnderSMB(t *testing.T) {
 	d := newDeps(t)
@@ -468,7 +468,7 @@ func TestAnswersCountUnderSMB(t *testing.T) {
 	recv(t, c)
 	send(t, c, request(cmdUnserved, 0, 0, 1))
 	recv(t, c)
-	want := map[string]float64{"smb/decode_header": 1, "smb/route": 1}
+	want := map[string]float64{"smb/unwrap": 1, "smb/route": 1}
 	if got := refusals(t, d.Metrics); !maps.Equal(got, want) {
 		t.Errorf("adapter_refusals_total by protocol/stage = %v, want %v", got, want)
 	}

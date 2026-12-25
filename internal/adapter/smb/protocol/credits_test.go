@@ -197,15 +197,17 @@ func TestChargeIsTheHeaders(t *testing.T) {
 
 // A reply encoded a second time, as a status alone in place of results that
 // did not encode, grants what the first did, and the client is granted it
-// once. A header refused at decode spends its ID when it is answered.
+// once.
 func TestAReplyGrantsItsCreditsOnce(t *testing.T) {
 	conn := &Conn{}
 	hs := headerStage{conn}
-	bad := request(cmdRead, 0, 0, 0, 8, 0)
-	bad[4] = 65 // StructureSize
-	h, err := hs.Decode(&resources.Buf{B: bad}, 0)
-	if err == nil || h == nil {
-		t.Fatalf("a StructureSize of 65 decodes %v, %v; want a header and its refusal", h, err)
+	rec := &resources.Buf{B: request(cmdNegotiate, 0, 0, 0, 8, 0)}
+	h, err := hs.Decode(rec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err = (security{conn}).Unwrap(h, rec, nil); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		var out resources.Buf

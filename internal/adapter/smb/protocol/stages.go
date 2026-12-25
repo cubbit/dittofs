@@ -48,8 +48,8 @@ type header struct {
 	off  int // where it lies in its record
 	next int // the record's offset of the next member: 0 for the last, pastEnd for a refused step
 
-	refused bool // Decode refused it, so it is not unwrapped and Encode takes its message ID
-	granted bool // its reply was encoded once, and grant is what it grants
+	flaw    error // what is wrong with it, for Unwrap to refuse
+	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
 }
 
@@ -92,8 +92,8 @@ type headerStage struct{ conn *Conn }
 
 // Decode returns the header at off in rec, as a view of its bytes: nil with
 // wire's error for a header no reply can be addressed to, which closes the
-// connection, and the header with its error for a malformed one, which is
-// answered. core wraps either error in ErrDecode (RFC 20 §4.7). An SMB1
+// connection (RFC 20 §4.7). A malformed one that can be answered comes back
+// with no error: Unwrap refuses it, once it has taken its message ID. An SMB1
 // NEGOTIATE naming "SMB 2.???" is a record of its own, and every other SMB1
 // message is closed on (RFC 22 §3.1).
 func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
@@ -104,14 +104,14 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 		}
 		return nil, err
 	}
-	v := &header{h: h, conn: s.conn, off: off, refused: err != nil}
+	v := &header{h: h, conn: s.conn, off: off, flaw: err}
 	switch {
 	case errors.Is(err, wire.ErrNextCommand):
 		v.next = pastEnd
 	case h.NextCommand() != 0:
 		v.next = off + int(h.NextCommand())
 	}
-	return v, err
+	return v, nil
 }
 
 // Encode appends the reply's header for s and, for a status other than
@@ -128,9 +128,6 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	// with a status alone, and the client reads only the second. Overturned if
 	// core comes to send two replies under one header.
 	if !v.granted {
-		if v.refused { // answered, so its ID is spent as any other's
-			v.conn.credits.take(v.h.MessageID(), v.charge())
-		}
 		v.grant, v.granted = v.conn.credits.grant(v.h.Credits()), true
 	}
 	out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)

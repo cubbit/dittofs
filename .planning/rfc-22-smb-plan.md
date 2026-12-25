@@ -134,7 +134,7 @@ and E5 to E8, for sign-in (§3.2).
 | | v1 (deleted by RFC 20's epic 1) | v2 |
 | --- | --- | --- |
 | Reaches files through | `pkg/controlplane/runtime`, which hands out the stores; locks taken and checked in handlers (RFC 20 Appendix B) | `vfs.Service` only, one mutating call per handler (RFC 20 §4.3) |
-| Connection, signing, credits, replay | inline in one connection loop in `pkg/adapter/smb` | `core`'s pipeline; SMB's `Security`, `Flow`, `Replay` and `HoldCodec` stages in `smb/protocol` |
+| Connection, signing, credits, replay | inline in one connection loop in `pkg/adapter/smb` | `core`'s pipeline; SMB's `Security`, `Flow` and `HoldCodec` stages in `smb/protocol` |
 | Sign-in | `SESSION_SETUP` decodes Kerberos itself and runs NETLOGON pass-through to the domain controller | `gss`'s mechanisms (RFC 20 §4.4); every secret behind `SignIn` (RFC 18) |
 | Held requests | per-handler pending code | `core`'s hold and park, with SMB's bounds by cause (RFC 22 §16.5) |
 | Codecs | split between `smbenc`, `header` and handlers | one codec, pure, generated from each command's tagged structs in `smb/ops/<cmd>.go` over `smb/wire`'s runtime; golden vectors and fuzz targets |
@@ -643,8 +643,7 @@ internal/adapter/
       names.go                E8: RFC 22 Appendix B's mapping
     protocol/                 RFC 20's E6: Router; E1: State, Conn, Negotiated, Session, Tree, Open, FileIDs, Caps
       security.go             E3: signing, encryption, preauthentication
-      credits.go              E3: Flow
-      window.go               E3: Replay, the message-ID window
+      credits.go              E3: Flow, the message-ID window
       hold.go                 E3: HoldCodec
       sessions.go             E5: the session registry
     ops/                      E1: Handlers and the table; <cmd>.go per command, in its epic
@@ -824,14 +823,14 @@ calls: `core`'s `ErrorTable.Gaps` and `NotFailures` (its T16.11), which T3.8 cal
 to build the first, and is kept, since no plan prices that piece alone; it never counted the second.
 
 Everything a connection does before and around a session: the dialect and its capabilities, the
-algorithms, signing and encryption in `Security`, credits in `Flow`, the message-ID window in
-`Replay`, held and cancelled requests in `HoldCodec`, and the error table every handler's answer
+algorithms, signing, encryption and the message-ID window in `Security`, credits in
+`Flow`, held and cancelled requests in `HoldCodec`, and the error table every handler's answer
 goes through. Stages are tested without a socket from S2; their loopback rows run at S3.
 
 RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing and encryption rules,
 §16.5's table, chain paragraph, `core`'s refusals and the roles a drain serves; Appendix F's
 `VALIDATE_NEGOTIATE_INFO`; §10's `IOCTL` header rules; Appendix G's `NEGOTIATE`, `ECHO` and
-`CANCEL`; RFC 20 §4.5, §4.7's `Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3, and
+`CANCEL`; RFC 20 §4.5, §4.7's `Security`, `Flow` and `HoldCodec`, §5.5, §7.3, and
 §2.5's `ioctl/`.
 
 - T3.1 `NEGOTIATE`'s tagged structs: request, response and negotiate contexts (preauthentication,
@@ -868,7 +867,7 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
   by control code; an `IOCTL` without `SMB2_0_IOCTL_IS_FSCTL` refused `STATUS_NOT_SUPPORTED`, and
   a `MaxOutputResponse` below 24 bytes closing the connection, the flag checked first (RFC 22 §10).
-- T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
+- T3.6 `Flow` and the message-ID window: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
   never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's
   `Flow` run through `adaptertest.FlowConformance`; the message-ID window, which a `CANCEL` neither
@@ -2002,7 +2001,7 @@ each check runs").
 | RFC 20 §3.3 (SMB callbacks) | E9, E11 |
 | RFC 20 §4.4 (`gss`) | E4; the Kerberos side and the MIC token RFC 21's plan's E13 |
 | RFC 20 §4.5, §7.3 (the error table, totality) | E3 |
-| RFC 20 §4.6, §4.7 (SMB's `Security`, `Flow`, `Replay`, `HoldCodec`; `Park`; `Keep`) | E3, E9, E10, E11 |
+| RFC 20 §4.6, §4.7 (SMB's `Security`, `Flow`, `HoldCodec`; `Park`; `Keep`) | E3, E9, E10, E11 |
 | RFC 20 §4.9 (`translate`, `Caps`) | E1, E3, E7, E8, E12 |
 | RFC 20 §5 (codecs), §6.10 (SMB codec gates) | each command's epic; gates in E7, E8 |
 | RFC 20 §6.10's pipeline micro-benchmark and end-to-end benchmark, §7.4, §7.5 | E16 |
