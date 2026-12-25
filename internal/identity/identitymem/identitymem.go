@@ -20,25 +20,22 @@ import (
 // New is the identity server over st, its first State applied from the
 // identity settings st holds, started, and stopped when the test ends. Its
 // clock is a test clock nothing advances, reading time.Unix(0, 0).
-//
-// ponytail: it passes no Secrets, so an NTLM SignIn answers ErrUnavailable,
-// and New holds no keytab, so a Kerberos one does too. Pass a key provider over
-// the test's own key files when a test of memory's NTLM SignIn needs one.
+// It holds no keytab and no secret provider, so every SignIn answers
+// ErrUnavailable.
 func New(t testing.TB, st *metadata.Store) *identity.Server {
 	t.Helper()
-	return WithKeytab(t, st, nil)
+	return With(t, st, nil, nil)
 }
 
-// WithKeytab is New with keytab, in MIT's keytab format, as the State's only
-// keytab version, so its SignIn accepts the tickets of the realm the keytab
-// is for, issued for the clock's time. Each attempt's logon event is dropped.
-func WithKeytab(t testing.TB, st *metadata.Store, keytab []byte) *identity.Server {
+// With is New whose SignIn accepts what it is given the secrets for: with
+// keytab, in MIT's keytab format and the State's only keytab version, the
+// tickets of the realm the keytab is for, issued for the clock's time; with sp,
+// the passwords whose NT hashes sp sealed in st. Either may be nil. Each
+// attempt's logon event is dropped.
+func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider) *identity.Server {
 	t.Helper()
-	deps := identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0))}
-	if keytab != nil {
-		deps.Logons = identity.LogLines(slog.New(slog.DiscardHandler))
-	}
-	srv, err := identity.New(deps)
+	srv, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0)), Secrets: sp,
+		Logons: identity.LogLines(slog.New(slog.DiscardHandler))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +49,7 @@ func WithKeytab(t testing.TB, st *metadata.Store, keytab []byte) *identity.Serve
 }
 
 // Reapply applies srv a State read again from the identity settings and the
-// principals generation st holds, with keytab as WithKeytab takes it, as a
+// principals generation st holds, with keytab as With takes it, as a
 // node applies one after a principal changes: a caller admission cached
 // under the State before is no longer served.
 func Reapply(t testing.TB, srv *identity.Server, st *metadata.Store, keytab []byte) {

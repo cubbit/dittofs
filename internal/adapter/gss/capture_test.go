@@ -38,7 +38,13 @@ var capturedInits = []capturedInit{
 // readGolden is a golden file's bytes: its hex digits, '#' comments dropped.
 func readGolden(t testing.TB, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(goldenDir + name + ".hex")
+	return readHex(t, goldenDir+name+".hex")
+}
+
+// readHex is the bytes of the golden file at path.
+func readHex(t testing.TB, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +57,7 @@ func readGolden(t testing.TB, name string) []byte {
 	}
 	b, err := hex.DecodeString(digits.String())
 	if err != nil {
-		t.Fatalf("golden %s: %v", name, err)
+		t.Fatalf("golden %s: %v", path, err)
 	}
 	return b
 }

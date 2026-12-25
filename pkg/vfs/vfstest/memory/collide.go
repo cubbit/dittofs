@@ -27,5 +27,5 @@ const (
 func Colliding(t *testing.T) *Service {
 	t.Helper()
 	var faults *kvtest.FaultKV
-	return over(t, metadatatest.NewKeyedFS(t, faultKV(&faults), CollideKey), nil, faults)
+	return over(t, metadatatest.NewKeyedFS(t, faultKV(&faults), CollideKey), creds{}, faults)
 }

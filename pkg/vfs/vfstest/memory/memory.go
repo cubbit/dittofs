@@ -27,6 +27,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -44,7 +45,7 @@ type Service struct {
 	Content *contenttest.Memory // the share's content, bound
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 
-	keytab   []byte
+	creds    creds
 	faults   *kvtest.FaultKV // beneath the store, passing every call until a test fails some
 	unserved *sync.Map       // the shares Unserve made unbound, each an entity.ShareID
 	fs       *ivfs.Filesystem
@@ -53,12 +54,19 @@ type Service struct {
 	stop     func()           // stops the filesystem, then open state
 }
 
+// creds is what a Service's SignIn accepts: the tickets of the realm keytab is
+// for, and by NTLM the administrator's password.
+type creds struct {
+	keytab   []byte
+	password string
+}
+
 // New is a serving filesystem over memory, with the null event sink, drained
 // and stopped when the test ends. Its open state and its filesystem read a
 // test clock only the test advances, Clock, so no lease expires and no grant
 // or recall is sent again unless it does; its Content stamps the wall clock, as the
 // store does, so a write's times are later than the file's creation and move
-// them. Its SignIn holds no keytab.
+// them. Its SignIn accepts nothing.
 func New(t *testing.T) *Service {
 	t.Helper()
 	return WithKeytab(t, nil)
@@ -71,7 +79,14 @@ func New(t *testing.T) *Service {
 // administrator. It takes a benchmark too, with a nil keytab New's service.
 func WithKeytab(t testing.TB, keytab []byte) *Service {
 	t.Helper()
-	return serve(t, keytab, entity.FoldIdentity)
+	return serve(t, creds{keytab: keytab}, entity.FoldIdentity)
+}
+
+// WithPassword is New whose SignIn accepts password by NTLM for "admin", the
+// share's administrator, on a server named DITTOFS and joined to no domain.
+func WithPassword(t *testing.T, password string) *Service {
+	t.Helper()
+	return serve(t, creds{password: password}, entity.FoldIdentity)
 }
 
 // NewTB is New for any testing.TB, such as a fuzz target's, which builds
@@ -79,27 +94,27 @@ func WithKeytab(t testing.TB, keytab []byte) *Service {
 func NewTB(tb testing.TB) *Service {
 	tb.Helper()
 	var faults *kvtest.FaultKV
-	return over(tb, metadatatest.NewFoldFS(tb, faultKV(&faults), entity.FoldIdentity), nil, faults)
+	return over(tb, metadatatest.NewFoldFS(tb, faultKV(&faults), entity.FoldIdentity), creds{}, faults)
 }
 
 // NewCaseInsensitive is New whose share compares names case-insensitively,
 // under the upcase fold, keeping each name's case as created.
 func NewCaseInsensitive(t *testing.T) *Service {
 	t.Helper()
-	return serve(t, nil, entity.FoldUpcase)
+	return serve(t, creds{}, entity.FoldUpcase)
 }
 
 // serve is the filesystem over memory whose share compares names under fold
-// and whose SignIn holds keytab.
-func serve(t testing.TB, keytab []byte, fold entity.FoldRule) *Service {
+// and whose SignIn accepts c.
+func serve(t testing.TB, c creds, fold entity.FoldRule) *Service {
 	t.Helper()
 	var faults *kvtest.FaultKV
-	return over(t, metadatatest.NewFoldFS(t, faultKV(&faults), fold), keytab, faults)
+	return over(t, metadatatest.NewFoldFS(t, faultKV(&faults), fold), c, faults)
 }
 
 // over is the filesystem over the store fs, whose KV is faults, and whose
-// SignIn holds keytab.
-func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
+// SignIn accepts c.
+func over(t testing.TB, fs *metadatatest.FS, c creds, faults *kvtest.FaultKV) *Service {
 	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	// The administrator holds a uid, so that it signs in as itself rather
@@ -107,13 +122,17 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	admin := entity.User{Principal: fs.Admin.Principal, Name: "admin", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "100"}, {Scheme: entity.SchemeSID, Value: "sid-100"}}}
 	stored, err := fs.Store.Principals().User(t.Context(), admin.Principal)
 	must(t, err)
+	var sp *secrets.Provider
+	if c.password != "" {
+		sp = sealPassword(t, fs.Store.ControlPlane(), &admin, c.password)
+	}
 	_, err = fs.Store.ControlPlane().PutUser(t.Context(), admin, stored.Generation, entity.Alloc{})
 	must(t, err)
 	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Entries: fs.Store.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	must(t, err)
 	content := contenttest.NewOver(wallClock{}, fs.Store)
 	content.Bind(fs.Share.ID)
-	srv := identitymem.WithKeytab(t, fs.Store, keytab)
+	srv := identitymem.With(t, fs.Store, c.keytab, sp)
 	unserved := new(sync.Map)
 	running := func(share entity.ShareID) bool { _, out := unserved.Load(share); return !out }
 	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock, Running: running})
@@ -135,7 +154,7 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, unserved: unserved, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, keytab) }, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, creds: c, faults: faults, unserved: unserved, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, c.keytab) }, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a
@@ -146,7 +165,7 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 func (s *Service) Restart(t *testing.T) *Service {
 	t.Helper()
 	s.stop()
-	return over(t, s.Store, s.keytab, s.faults)
+	return over(t, s.Store, s.creds, s.faults)
 }
 
 // Revoke revokes client cl as an administrator does: every open, lock and

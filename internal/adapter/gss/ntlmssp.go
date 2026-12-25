@@ -1,0 +1,242 @@
+package gss
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"time"
+	"unicode/utf16"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// The three NTLMSSP messages (MS-NLMP 2.2.1): NEGOTIATE and AUTHENTICATE as
+// the acceptor reads them, and CHALLENGE as it writes it.
+
+var ntlmSignature = []byte("NTLMSSP\x00")
+
+const (
+	ntlmNegotiate    uint32 = 1
+	ntlmChallenge    uint32 = 2
+	ntlmAuthenticate uint32 = 3
+)
+
+// The NegotiateFlags the acceptor reads or sets (MS-NLMP 2.2.2.5).
+const (
+	ntlmUnicode             uint32 = 0x00000001
+	ntlmRequestTarget       uint32 = 0x00000004
+	ntlmSign                uint32 = 0x00000010
+	ntlmNTLM                uint32 = 0x00000200
+	ntlmDomainSupplied      uint32 = 0x00001000
+	ntlmWorkstationSupplied uint32 = 0x00002000
+	ntlmAlwaysSign          uint32 = 0x00008000
+	ntlmTargetDomain        uint32 = 0x00010000
+	ntlmTargetServer        uint32 = 0x00020000
+	ntlmExtendedSecurity    uint32 = 0x00080000
+	ntlmTargetInfo          uint32 = 0x00800000
+	ntlmVersion             uint32 = 0x02000000
+	ntlm128                 uint32 = 0x20000000
+	ntlmKeyExchange         uint32 = 0x40000000
+	ntlm56                  uint32 = 0x80000000
+)
+
+// ntlmSupported are the flags a CHALLENGE answers when the client asks for
+// them, and ntlmAlways those every CHALLENGE carries (MS-NLMP 3.2.5.1.1).
+// Sealing is not among them: SMB 3 encrypts with its own keys, and nothing
+// else signs in through this mechanism. Linux refuses a CHALLENGE without the
+// 128-bit flag it asked for.
+const (
+	ntlmSupported = ntlmSign | ntlmExtendedSecurity | ntlmVersion | ntlm128 | ntlmKeyExchange | ntlm56
+	ntlmAlways    = ntlmUnicode | ntlmRequestTarget | ntlmNTLM | ntlmAlwaysSign | ntlmTargetInfo
+)
+
+// The AV pairs of a CHALLENGE's TargetInfo (MS-NLMP 2.2.2.1).
+const (
+	avEOL             uint16 = 0
+	avNbComputerName  uint16 = 1
+	avNbDomainName    uint16 = 2
+	avDNSComputerName uint16 = 3
+	avDNSDomainName   uint16 = 4
+	avTimestamp       uint16 = 7
+)
+
+// The size of each message's fixed fields, the optional Version of NEGOTIATE
+// and AUTHENTICATE and the latter's MIC left out.
+const (
+	ntlmNegotiateSize    = 32
+	ntlmChallengeSize    = 56
+	ntlmAuthenticateSize = 64
+)
+
+// ntlmVersionInfo is the VERSION a CHALLENGE carries when it is negotiated
+// (MS-NLMP 2.2.2.10): 6.1, build 0, NTLMSSP revision 15, as Samba's servers
+// say. It is for debugging only, but Windows refuses a zero one.
+var ntlmVersionInfo = [8]byte{0: 6, 1: 1, 7: 15}
+
+// filetimeEpoch is 1 January 1970 as a FILETIME: 100 ns units since 1601.
+const filetimeEpoch = 116444736000000000
+
+// decodeNegotiate is the flags of the NEGOTIATE msg. The names it may carry
+// are not read, only held to the message's bounds when the flags say they are
+// there; MS-NLMP 2.2.1.1 has their fields ignored otherwise.
+//
+// decision: a client that does not offer Unicode is refused, though MS-NLMP
+// lets a server answer in the OEM character set. An SMB 2 client names its
+// files in UTF-16, so it has Unicode, and a user name in an unnamed code page
+// could be read as another's. Overturned if such a client is shown.
+func decodeNegotiate(msg []byte) (flags uint32, err error) {
+	if err := ntlmMessage(msg, ntlmNegotiate, ntlmNegotiateSize); err != nil {
+		return 0, err
+	}
+	flags = binary.LittleEndian.Uint32(msg[12:])
+	if flags&ntlmUnicode == 0 {
+		return 0, errors.New("a NEGOTIATE without Unicode")
+	}
+	if flags&ntlmDomainSupplied != 0 {
+		if _, err := ntlmField(msg, 16); err != nil {
+			return 0, err
+		}
+	}
+	if flags&ntlmWorkstationSupplied != 0 {
+		if _, err := ntlmField(msg, 24); err != nil {
+			return 0, err
+		}
+	}
+	return flags, nil
+}
+
+// encodeChallenge is the CHALLENGE that answers a NEGOTIATE of flags asked:
+// the nonce, the server's names n, and the time now, without which a client
+// sends no MIC (MS-NLMP 3.1.5.1.2).
+func encodeChallenge(asked uint32, nonce [8]byte, n vfs.ServerNames, now time.Time) []byte {
+	flags := asked&ntlmSupported | ntlmAlways
+	if n.Joined {
+		flags |= ntlmTargetDomain
+	} else {
+		flags |= ntlmTargetServer
+	}
+	target := utf16LE(n.Domain)
+	var info []byte
+	info = appendAV(info, avNbComputerName, utf16LE(n.Computer))
+	info = appendAV(info, avNbDomainName, target)
+	info = appendAV(info, avDNSComputerName, utf16LE(n.DNSComputer))
+	if n.DNSDomain != "" {
+		info = appendAV(info, avDNSDomainName, utf16LE(n.DNSDomain))
+	}
+	ft := uint64(now.UnixNano()/100 + filetimeEpoch) //nolint:gosec // the clock is past 1601
+	info = appendAV(info, avTimestamp, binary.LittleEndian.AppendUint64(nil, ft))
+	info = appendAV(info, avEOL, nil)
+
+	b := make([]byte, 0, ntlmChallengeSize+len(target)+len(info))
+	b = append(b, ntlmSignature...)
+	b = binary.LittleEndian.AppendUint32(b, ntlmChallenge)
+	b = appendNTLMField(b, target, ntlmChallengeSize)
+	b = binary.LittleEndian.AppendUint32(b, flags)
+	b = append(b, nonce[:]...)
+	b = append(b, make([]byte, 8)...) // reserved
+	b = appendNTLMField(b, info, ntlmChallengeSize+len(target))
+	var version [8]byte
+	if flags&ntlmVersion != 0 {
+		version = ntlmVersionInfo
+	}
+	b = append(b, version[:]...)
+	b = append(b, target...)
+	return append(b, info...)
+}
+
+// decodeAuthenticate is the AUTHENTICATE msg, its responses and Raw slices of
+// msg. Its names are UTF-16, the only character set a CHALLENGE answers.
+func decodeAuthenticate(msg []byte) (*vfs.NTLMAuthenticate, error) {
+	if err := ntlmMessage(msg, ntlmAuthenticate, ntlmAuthenticateSize); err != nil {
+		return nil, err
+	}
+	a := &vfs.NTLMAuthenticate{Flags: binary.LittleEndian.Uint32(msg[60:]), Raw: msg}
+	var domain, user, workstation []byte
+	for _, f := range []struct {
+		at   int
+		into *[]byte
+	}{
+		{12, new([]byte)}, // the LM response, which no sign-in is proven by
+		{20, &a.NTResponse},
+		{28, &domain},
+		{36, &user},
+		{44, &workstation},
+		{52, &a.EncryptedSessionKey},
+	} {
+		v, err := ntlmField(msg, f.at)
+		if err != nil {
+			return nil, err
+		}
+		*f.into = v
+	}
+	for _, f := range []struct {
+		from []byte
+		into *string
+	}{{domain, &a.Domain}, {user, &a.User}, {workstation, &a.Workstation}} {
+		if len(f.from)%2 != 0 {
+			return nil, fmt.Errorf("a UTF-16 name of %d bytes", len(f.from))
+		}
+		*f.into = fromUTF16LE(f.from)
+	}
+	return a, nil
+}
+
+// ntlmMessage wants msg to be an NTLMSSP message of type kind with at least
+// size bytes of fixed fields.
+func ntlmMessage(msg []byte, kind uint32, size int) error {
+	if len(msg) < size || !bytes.HasPrefix(msg, ntlmSignature) {
+		return errors.New("not an NTLMSSP message, or one cut short")
+	}
+	if got := binary.LittleEndian.Uint32(msg[len(ntlmSignature):]); got != kind {
+		return fmt.Errorf("an NTLMSSP message of type %d, want %d", got, kind)
+	}
+	return nil
+}
+
+// ntlmField is the payload the fields at offset at of msg point to: a length,
+// the length allotted, which is ignored, and an offset from msg's start. An
+// empty one's offset is not read.
+func ntlmField(msg []byte, at int) ([]byte, error) {
+	n := uint64(binary.LittleEndian.Uint16(msg[at:]))
+	off := uint64(binary.LittleEndian.Uint32(msg[at+4:]))
+	if n == 0 {
+		return nil, nil
+	}
+	if off+n > uint64(len(msg)) {
+		return nil, fmt.Errorf("a field of %d bytes at %d in a message of %d", n, off, len(msg))
+	}
+	return msg[off : off+n : off+n], nil
+}
+
+// appendNTLMField appends the fields that point to v, which lies at offset at.
+func appendNTLMField(b, v []byte, at int) []byte {
+	n := uint16(len(v)) //nolint:gosec // the server's names, a few hundred bytes
+	b = binary.LittleEndian.AppendUint16(b, n)
+	b = binary.LittleEndian.AppendUint16(b, n)
+	return binary.LittleEndian.AppendUint32(b, uint32(at)) //nolint:gosec // as above
+}
+
+// appendAV appends the AV pair id of value v.
+func appendAV(b []byte, id uint16, v []byte) []byte {
+	b = binary.LittleEndian.AppendUint16(b, id)
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(v))) //nolint:gosec // one of the server's names
+	return append(b, v...)
+}
+
+func utf16LE(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	b := make([]byte, 0, 2*len(units))
+	for _, u := range units {
+		b = binary.LittleEndian.AppendUint16(b, u)
+	}
+	return b
+}
+
+func fromUTF16LE(b []byte) string {
+	units := make([]uint16, len(b)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(units))
+}
