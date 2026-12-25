@@ -63,6 +63,16 @@ func fill(r readInfo, s journalStats) (fills bool, declined string) {
 	return true, ""
 }
 
+// windowCap is the read-ahead window's cap: blocks blocks of blockSize bytes,
+// or bytes when that is smaller. The product is never formed past bytes, so
+// it cannot overflow.
+func windowCap(blocks int, bytes, blockSize int64) int64 {
+	if int64(blocks) <= bytes/blockSize {
+		return int64(blocks) * blockSize
+	}
+	return bytes
+}
+
 // shareView is one share's dirty files as offloadDue reads them, with the
 // share's settings it needs.
 type shareView struct {

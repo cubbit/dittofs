@@ -54,6 +54,7 @@ type unitConfig struct {
 	kv         func(kv.KV) kv.KV                 // wraps the store's kv.KV
 	openState  bool                              // holds clones in the real open-state table; otherwise noHolds
 	storeClock func() time.Time                  // the store's clock; nil is time.Now
+	heapSlack  uint64                            // the live heap growth the test may leave; 0 is the default
 }
 
 // newUnit is the unit with its share bound, each of deps changing the
@@ -91,6 +92,7 @@ func newUnitWith(t *testing.T, c unitConfig) *unit {
 		Unstarted:  c.unstarted,
 		OpenState:  c.openState,
 		StoreClock: c.storeClock,
+		HeapSlack:  c.heapSlack,
 		Stop:       (*engine.Engine).CloseGroupCommits,
 	})
 	u.x, u.e, u.j, u.fs, u.clock, u.share, u.tb, u.sink = x, x.E, x.J, x.FS, x.Clock, x.Share, x.Opens, x.Sink

@@ -56,6 +56,13 @@ func (s *fillSeries) decline(reason string) {
 // part of its maximum not allocated, and the low-water mark. A write's
 // reserved bytes lie inside allocated segments, so allocation counts them.
 //
+// decision: spare segments count as used, as the journal allocates them, so
+// free capacity never reaches 1: a journal whose spares and repack reserve
+// come to the low-water mark of its maximum declines every fill. The snapshot
+// gives the spares' count but not the segment size, so their bytes cannot be
+// added back. Withdrawn once the journal reports its spares' bytes, or if a
+// journal sized near its spares is a configuration the node accepts.
+//
 // ponytail: each read that fetches takes the journal's whole Stats snapshot,
 // its per-share maps included, for three figures. Read them through a narrow
 // accessor of the journal if the snapshot shows in a cold read's profile.
@@ -79,11 +86,7 @@ func (r *reader) fillStats() journalStats {
 // share's chunking settings reach the engine.
 func (r *reader) declines(g *blockFetch, s journalStats) string {
 	ss := r.b.settings.Load()
-	window := ss.ReadaheadBytes // the byte cap, unless the block cap is smaller
-	if int64(ss.ReadaheadBlocks) <= ss.ReadaheadBytes/g.size {
-		window = int64(ss.ReadaheadBlocks) * g.size
-	}
-	_, declined := fill(readInfo{Scan: r.scan, Window: window}, s)
+	_, declined := fill(readInfo{Scan: r.scan, Window: windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, g.size)}, s)
 	return declined
 }
 
@@ -97,11 +100,10 @@ func (r *reader) declines(g *blockFetch, s journalStats) string {
 // does not fit its share's bound is declined under the bound reason, and the
 // read that fetched it answers all the same. The ceiling is fills declined
 // under a burst of cold reads, which fetch those bytes again; withdrawn if
-// declined fills are measured costing re-fetches, which the bound reason
-// tells apart from fill's own declines. A fill meeting a shut gate, its share
-// unbinding or the engine closing, is declined uncounted: no reason names it.
-// A fill is not cancelled: Unbind waits for it within its context, and Close
-// within its stop bound.
+// declined fills are measured costing re-fetches. A fill meeting a shut
+// gate, its share unbinding or the engine closing, is declined uncounted: no
+// reason names it. A fill is not cancelled: Unbind waits for it within its
+// context, and Close within its stop bound.
 //
 // ponytail: one Fill per span writes a journal record per chunk. Fill
 // adjacent spans of one version together if journal record counts show in a
@@ -139,9 +141,9 @@ func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 
 // fillExtent places p at off of file f of share b's journal, fetched at
 // content version v under the read's asOf, and counts the fill done or
-// refused. Every fill goes through it. A refusal, the file changed since asOf
-// or the journal out of room, is no error of anyone's: the bytes are still
-// the remote's. Any other failure is logged, and answered to no one.
+// refused. Every fill goes through it. A refusal, the file changed since asOf,
+// the journal out of room or read-only, is no error of anyone's: the bytes
+// are still the remote's. Any other failure is logged, and answered to no one.
 func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) {
 	err := b.h.Fill(ctx, fileID(f), off, p, asOf, v)
 	if err == nil {
@@ -149,7 +151,9 @@ func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, of
 		return
 	}
 	e.fillSeries.refused.Add(1)
-	if _, capacity := capacityRefusal(err); !capacity && !errors.Is(err, journal.ErrStaleFill) {
+	if _, capacity := capacityRefusal(err); capacity || errors.Is(err, journal.ErrStaleFill) || errors.Is(err, journal.ErrJournalReadOnly) {
+		e.d.Logger.Debug("fill refused", "share", b.share.ID, "file", f, "off", off, "len", len(p), "err", err)
+	} else {
 		e.d.Logger.Error("fill failed", "share", b.share.ID, "file", f, "off", off, "len", len(p), "err", err)
 	}
 }

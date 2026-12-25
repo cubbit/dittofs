@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -279,6 +280,25 @@ func TestFillDeclinesBelowTheLowWaterMarkAndPastTheWindow(t *testing.T) {
 		fills, reason := fill(readInfo{Scan: c.scan, Window: window}, journalStats{Free: c.free, FillLowWater: mark})
 		if fills != c.fills || reason != c.reason {
 			t.Errorf("%s: fill = %v, %q; want %v, %q", c.name, fills, reason, c.fills, c.reason)
+		}
+	}
+}
+
+func TestTheWindowCapIsTheSmallerOfItsTwoCaps(t *testing.T) {
+	const block = 4 << 20
+	for _, c := range []struct {
+		name   string
+		blocks int
+		bytes  int64
+		want   int64
+	}{
+		{"the block cap smaller", 2, 3 * block, 2 * block},
+		{"the caps equal", 3, 3 * block, 3 * block},
+		{"the byte cap smaller", 4, 3 * block, 3 * block},
+		{"a block cap whose bytes overflow", math.MaxInt, 3 * block, 3 * block},
+	} {
+		if got := windowCap(c.blocks, c.bytes, block); got != c.want {
+			t.Errorf("%s: windowCap(%d, %d, %d) = %d; want %d", c.name, c.blocks, c.bytes, block, got, c.want)
 		}
 	}
 }

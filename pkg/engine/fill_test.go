@@ -27,7 +27,8 @@ func (r *remoteRig) fills() (byResult, declined map[string]int64) {
 }
 
 // waitFills waits until the engine has counted done fills and refused ones,
-// and names the counts it last saw when it gives up.
+// and names the counts it last saw when it gives up. It shows the counts were
+// reached, not that no later fill moves them.
 func (r *remoteRig) waitFills(t *testing.T, done, refused int64) {
 	t.Helper()
 	var got, declined map[string]int64
@@ -41,13 +42,34 @@ func (r *remoteRig) waitFills(t *testing.T, done, refused int64) {
 	}
 }
 
-// read reads [off, off+n) of f of the rig's share and fails the test unless it
-// answers want whole.
+// heapCopies is how many copies of a read's bytes a fill test may leave live
+// until it ends: the store's block, the journal's fills, and the reply.
+const heapCopies = 3
+
+// read reads [off, off+len(want)) of f of the rig's share and fails the test
+// unless it answers want whole.
 func (r *remoteRig) read(t *testing.T, f entity.FileID, off int64, want []byte) {
 	t.Helper()
+	r.readIn(t, r.share.ID, f, off, want)
+}
+
+// readIn is read of f of share s. The read runs beside the test, so a read
+// that waits on a fill the test holds fails within the bound, not by hanging.
+func (r *remoteRig) readIn(t *testing.T, s entity.ShareID, f entity.FileID, off int64, want []byte) {
+	t.Helper()
+	type answer struct {
+		n   int
+		err error
+	}
 	dst := make([]byte, len(want))
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, off, dst); n != len(want) || err != nil || !bytes.Equal(dst, want) {
-		t.Fatalf("Read [%d, %d) = %d, %v, bytes equal %t; want its %d bytes", off, off+int64(len(want)), n, err, bytes.Equal(dst, want), len(want))
+	done := make(chan answer, 1)
+	go func() {
+		n, err := r.e.Read(t.Context(), s, f, off, dst)
+		done <- answer{n, err}
+	}()
+	a := within(t, "the read waited on a fill", done)
+	if a.n != len(want) || a.err != nil || !bytes.Equal(dst, want) {
+		t.Fatalf("Read [%d, %d) = %d, %v, bytes equal %t; want %d, nil, its bytes", off, off+int64(len(want)), a.n, a.err, bytes.Equal(dst, want), len(want))
 	}
 }
 
@@ -119,9 +141,10 @@ func TestADoneFillMakesTheNextReadLocal(t *testing.T) {
 // first and declines the other four under the bound reason, never waiting
 // for room.
 func TestFillsPastTheShareBoundAreDeclined(t *testing.T) {
-	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk})
+	const n = 8
+	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
 	var chunks [][]byte
-	for i := range 8 {
+	for i := range n {
 		chunks = append(chunks, payload(fillChunk, byte(50+i)))
 	}
 	f, want, _, _ := r.carvedFile(t, "bound", chunks...)
@@ -143,7 +166,7 @@ func TestFillsPastTheShareBoundAreDeclined(t *testing.T) {
 // of 16 MiB cuts, is filled with nothing declined.
 func TestAChunkLargerThanTheBoundFillsAlone(t *testing.T) {
 	const big = 16 << 20
-	r := newRemote(t, rigOpts{fills: true, maxChunk: big})
+	r := newRemote(t, rigOpts{fills: true, maxChunk: big, heapSlack: heapCopies * big})
 	f, want, _, _ := r.carvedFile(t, "big", payload(big, 60))
 
 	r.read(t, f, 0, want)
@@ -194,9 +217,10 @@ func TestAFillNamesTheAsOfBeforeTheLookup(t *testing.T) {
 // and its bound full, declines a fifth span under the bound reason, while
 // share B's read fills.
 func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
-	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk})
+	const n = 5
+	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
 	var chunks [][]byte
-	for i := range 5 {
+	for i := range n {
 		chunks = append(chunks, payload(fillChunk, byte(70+i)))
 	}
 	fa, want, _, _ := r.carvedFile(t, "a", chunks...)
@@ -211,10 +235,7 @@ func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
 	for range 4 {
 		within(t, "a fill of share A never reached the journal's hold", arrived)
 	}
-	dst := make([]byte, len(wantB))
-	if n, err := r.e.Read(t.Context(), b, fb, 0, dst); n != len(wantB) || err != nil || !bytes.Equal(dst, wantB) {
-		t.Fatalf("share B's Read = %d, %v; want its bytes", n, err)
-	}
+	r.readIn(t, b, fb, 0, wantB)
 	r.waitFills(t, 1, 0)
 	if _, declined := r.fills(); declined["bound"] != 1 {
 		t.Errorf("declines %v, want share A's fifth span alone under the bound reason", declined)
@@ -223,17 +244,12 @@ func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
 	r.waitFills(t, 5, 0)
 }
 
-// joiningWork closes the channel it answers the first time Unbind has to
-// wait for the work in its share.
-func joiningWork(e *engine.Engine) <-chan struct{} {
-	joining := make(chan struct{})
-	var once sync.Once
-	e.OnJoining(func(what string) {
-		if what == "work in flight" {
-			once.Do(func() { close(joining) })
-		}
-	})
-	return joining
+// waitJoin waits until a join of the engine, read from joins, has to wait
+// for what.
+func waitJoin(t *testing.T, joining <-chan string, what string) {
+	t.Helper()
+	for within(t, "no join waited for "+what, joining) != what {
+	}
 }
 
 // A share unbound while one of its fills is held returns only once the fill
@@ -247,10 +263,10 @@ func TestUnbindWaitsForAHeldFill(t *testing.T) {
 	r.read(t, f, 0, want)
 	within(t, "the fill never reached the journal's hold", arrived)
 
-	joining := joiningWork(r.e)
+	joining := joins(r.e)
 	unbound := make(chan error, 1)
 	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
-	within(t, "Unbind never waited for the work in its share", joining)
+	waitJoin(t, joining, "work in flight")
 	select {
 	case err := <-unbound:
 		t.Fatalf("Unbind returned %v while the share's fill was held", err)
@@ -258,7 +274,7 @@ func TestUnbindWaitsForAHeldFill(t *testing.T) {
 	}
 	release()
 	if err := within(t, "Unbind did not return once the fill was released", unbound); err != nil {
-		t.Errorf("Unbind = %v", err)
+		t.Errorf("Unbind = %v, want nil", err)
 	}
 	if got, _ := r.fills(); got["done"] != 1 || got["refused"] != 0 {
 		t.Errorf("fills once Unbind returned = %v, want the one fill done", got)
@@ -281,19 +297,19 @@ func TestAShareUnbindingDeclinesItsReadsFills(t *testing.T) {
 	}()
 	within(t, "the read's get never reached the store", held)
 
-	joining := joiningWork(r.e)
+	joining := joins(r.e)
 	unbound := make(chan error, 1)
 	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
-	within(t, "Unbind never waited for the read", joining)
+	waitJoin(t, joining, "work in flight")
 	close(releaseGet)
 	if err := within(t, "the read did not return once its get was released", read); err != nil || !bytes.Equal(dst, want) {
 		t.Errorf("Read = %v, bytes equal %t; want the chunk's bytes", err, bytes.Equal(dst, want))
 	}
 	if err := within(t, "Unbind did not return once the read had", unbound); err != nil {
-		t.Errorf("Unbind = %v", err)
+		t.Errorf("Unbind = %v, want nil", err)
 	}
 	if err := r.e.Close(context.Background()); err != nil { // joins every fill handed off, so none is still on its way
-		t.Fatalf("Close = %v", err)
+		t.Fatalf("Close = %v, want nil", err)
 	}
 	if st := r.e.Stats(); st.Fills != nil {
 		t.Errorf("fills %v, declines %v; want none: a share that is going fills nothing", st.Fills, st.FillDeclines)
@@ -309,18 +325,13 @@ func TestCloseWaitsForAHeldFill(t *testing.T) {
 	r.read(t, f, 0, want)
 	within(t, "the fill never reached the journal's hold", arrived)
 
-	joining := make(chan string, 1)
-	r.e.OnJoining(func(what string) {
-		if what == "a fill" {
-			joining <- what
-		}
-	})
+	joining := joins(r.e)
 	closed := make(chan error, 1)
 	go func() { closed <- r.e.Close(context.Background()) }()
-	within(t, "Close never waited for the fill", joining)
+	waitJoin(t, joining, "a fill")
 	release()
 	if err := within(t, "Close did not return once the fill was released", closed); err != nil {
-		t.Errorf("Close = %v", err)
+		t.Errorf("Close = %v, want nil", err)
 	}
 	r.waitFills(t, 1, 0)
 }
@@ -335,7 +346,9 @@ func TestADeclinedFillCountsItsReason(t *testing.T) {
 		const seg, segs = 4 * kib, 10
 		r.j.SegmentCap(seg, segs*seg)
 		other := r.x.Create(t, "full")
-		for i := range segs { // every segment the journal may allocate, so none of it is free
+		// Every segment the journal may allocate, so none of it is free; the
+		// unit's clock never moves, so no offload or eviction frees it again.
+		for i := range segs {
 			r.write(t, other, int64(i)*seg, fill(seg, 'f'))
 		}
 

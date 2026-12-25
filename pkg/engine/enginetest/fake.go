@@ -871,7 +871,7 @@ func (h *FakeHandle) Fill(_ context.Context, id journal.FileID, off int64, p []b
 	if err != nil || len(p) == 0 {
 		return err
 	}
-	if f.asOf.Compare(asOf) > 0 {
+	if f.asOf.Counter > asOf.Counter { // the journal compares counters alone
 		return journal.ErrStaleFill
 	}
 	end, at := off+int64(len(p)), off

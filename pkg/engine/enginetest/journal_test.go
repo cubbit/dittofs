@@ -607,7 +607,8 @@ func extentsOf(t *testing.T, j engine.Journal) {
 // share's dirty bytes are the write's alone; it moves no asOf; it is refused
 // as stale, holding nothing, once the file changed after the asOf it names;
 // and a share's limit refuses it as a write. The fill's version is not the
-// write's beside it, so a fill held at any version but its own shows.
+// write's beside it, so a fill held at any version but its own shows; and a
+// fill of a file the journal holds nothing of claims it.
 func TestFillAgreesWithTheJournal(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -640,7 +641,7 @@ func fillBeside(t *testing.T, j engine.Journal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrote, err := h.WriteAt(ctx, id, 0, []byte("abc"), 7)
+	wrote, err := h.WriteAt(ctx, id, 2, []byte("c"), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,22 +650,44 @@ func fillBeside(t *testing.T, j engine.Journal) {
 		t.Fatal(err)
 	}
 	if err := h.Fill(ctx, id, 0, []byte("XXXXXX"), asOf, filled); err != nil {
-		t.Fatalf("Fill over a held write and a gap: %v", err)
+		t.Fatalf("Fill over a held write between two gaps: %v", err)
 	}
 	got := make([]byte, 6)
 	_, missing, held, after, err := h.ReadAt(ctx, id, 0, got)
-	if err != nil || string(got) != "abcXXX" || len(missing) != 0 {
-		t.Errorf("read after the fill = %q, missing %v, %v; want \"abcXXX\", none missing", got, missing, err)
+	if err != nil || string(got) != "XXcXXX" || len(missing) != 0 {
+		t.Errorf("read after the fill = %q, missing %v, %v; want \"XXcXXX\", none missing", got, missing, err)
 	}
-	wantHeld := []journal.Held{{Extent: journal.Extent{Off: 0, Len: 3}, Version: wrote}, {Extent: journal.Extent{Off: 3, Len: 3}, Version: filled}}
+	wantHeld := []journal.Held{
+		{Extent: journal.Extent{Off: 0, Len: 2}, Version: filled},
+		{Extent: journal.Extent{Off: 2, Len: 1}, Version: wrote},
+		{Extent: journal.Extent{Off: 3, Len: 3}, Version: filled},
+	}
 	if !reflect.DeepEqual(held, wantHeld) {
 		t.Errorf("held after the fill = %+v, want %+v", held, wantHeld)
 	}
 	if after != asOf {
 		t.Errorf("asOf after the fill = %v, want %v unmoved", after, asOf)
 	}
-	if st := j.Stats().Shares[tag]; st.HeldBytes != 7 || st.DirtyBytes != 4 {
-		t.Errorf("share stats after the fill: held %d, dirty %d; want 7 held, 4 dirty (the filled bytes offloaded)", st.HeldBytes, st.DirtyBytes)
+	if st := j.Stats().Shares[tag]; st.HeldBytes != 7 || st.DirtyBytes != 2 {
+		t.Errorf("share stats after the fill: held %d, dirty %d; want 7 held, 2 dirty (the filled bytes offloaded)", st.HeldBytes, st.DirtyBytes)
+	}
+
+	// A file the journal holds nothing of, as a cold read finds it.
+	cold := journal.NewFileID([16]byte{'c'})
+	_, _, _, coldAsOf, err := h.ReadAt(ctx, cold, 0, make([]byte, 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Fill(ctx, cold, 0, []byte("UUUU"), coldAsOf, filled); err != nil {
+		t.Fatalf("Fill of a file the journal holds nothing of: %v", err)
+	}
+	got = make([]byte, 4)
+	if _, missing, held, _, err := h.ReadAt(ctx, cold, 0, got); err != nil || string(got) != "UUUU" || len(missing) != 0 ||
+		!reflect.DeepEqual(held, []journal.Held{{Extent: journal.Extent{Off: 0, Len: 4}, Version: filled}}) {
+		t.Errorf("read of the filled cold file = %q, missing %v, held %+v, %v; want \"UUUU\" held whole at %v", got, missing, held, err, filled)
+	}
+	if st := j.Stats().Shares[tag]; st.HeldBytes != 11 || st.DirtyBytes != 2 {
+		t.Errorf("share stats after the cold fill: held %d, dirty %d; want 11 held, 2 dirty", st.HeldBytes, st.DirtyBytes)
 	}
 
 	if _, err := h.WriteAt(ctx, id, 10, []byte("d"), 7); err != nil {

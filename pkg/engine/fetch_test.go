@@ -94,6 +94,10 @@ type rigOpts struct {
 	// maxChunk is the codec's largest chunk and the syncer's chunk Max, at
 	// least rigPoolMax; zero is rigMaxChunk and rigPoolMax.
 	maxChunk int
+	// heapSlack is the live heap growth the test may leave, 0 for the
+	// default: a test whose blocks and fills stay in the store and the
+	// journal until it ends gives room for both.
+	heapSlack uint64
 }
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
@@ -114,7 +118,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		r.fillFaults = append(r.fillFaults, ff)
 		return ff
 	}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
 	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
 
