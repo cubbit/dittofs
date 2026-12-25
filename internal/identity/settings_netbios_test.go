@@ -73,7 +73,7 @@ func mustPut(t *testing.T, cp metadata.ControlPlane, key, value string) {
 func refusedNaming(t *testing.T, name string, err error, key, other string) {
 	t.Helper()
 	if !errors.Is(err, settings.ErrInvalid) {
-		t.Errorf("%s: put of %s = %v, want ErrInvalid", name, key, err)
+		t.Errorf("%s: write of %s = %v, want ErrInvalid", name, key, err)
 		return
 	}
 	if line := "setting (installation): " + key + ": "; !strings.HasPrefix(err.Error(), line) || !strings.Contains(err.Error(), other) {

@@ -341,7 +341,7 @@ const (
 // of the record's NetBIOS domain reads identity.netbios_name in the write's
 // transaction, tracked, and refuses a domain equal to it. A write that leaves
 // the realm or the NetBIOS domain empty is refused while the installation is
-// joined, as a join is refused without them (unnamedDomain).
+// joined, as a join is refused without them (domainNamed).
 //
 // decision: a delete of the record under sssd is not judged here, since no
 // write removes the record: its address is Required and Record.Validate

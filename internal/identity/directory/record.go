@@ -153,7 +153,7 @@ func (r Record) Validate() error {
 				return fmt.Errorf("realm: ad realm %q holds the lower-case letter %q", r.Realm, c)
 			}
 		}
-		if strings.Trim(r.Realm, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" || strings.Contains("."+r.Realm+".", "..") && r.Realm != "" {
+		if strings.Trim(r.Realm, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" || (r.Realm != "" && strings.Contains("."+r.Realm+".", "..")) {
 			return fmt.Errorf("realm: ad realm %q is not a DNS name in upper case", r.Realm)
 		}
 		if len(r.NetBIOSDomain) > MaxNetBIOSName {

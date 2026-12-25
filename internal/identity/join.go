@@ -241,9 +241,13 @@ func (s *Server) JoinStep(ctx context.Context, op entity.Operation) (res step.St
 			return step.StepResult{}, err
 		}
 	}
-	if st.Directory != nil && st.Directory.IsAD() {
-		if detail := unnamedDomain(st.Directory); detail != "" {
-			return step.StepResult{}, j.fail(ctx, http.StatusConflict, detail)
+	if c.Phase != joinStart || (st.Directory != nil && st.Directory.IsAD()) {
+		err := s.deps.ControlPlane.Write(ctx, entity.WriteMeta{}, domainNamed)
+		if _, unnamed := errors.AsType[unnamedError](err); unnamed {
+			return step.StepResult{}, j.fail(ctx, http.StatusConflict, err.Error())
+		}
+		if err != nil {
+			return step.StepResult{}, err
 		}
 	}
 	switch c.Phase {
@@ -365,20 +369,29 @@ func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec api
 	return nil
 }
 
-// unnamedDomain says which of a record's two names of its domain is not set,
-// "" when both are. Pass-through compares a sign-in's domain with the two, so
-// an installation joined without one refuses every user who writes it.
-func unnamedDomain(rec *directory.Record) string {
-	key := ""
-	switch {
-	case rec.Realm == "":
-		key = KeyDirectoryRealm
-	case rec.NetBIOSDomain == "":
-		key = KeyNetBIOSDomain
-	default:
-		return ""
+// unnamedError is the key of one of the domain's two names, which the stored
+// directory record does not hold.
+type unnamedError string
+
+func (e unnamedError) Error() string {
+	return string(e) + " is not set, and a domain user's sign-in is matched against it"
+}
+
+// domainNamed refuses, as an unnamedError, a directory record that lacks its
+// realm or its NetBIOS domain. Pass-through compares a sign-in's domain with the
+// two, so an installation joined without one refuses every user who writes it.
+// It reads the store, tracked in tx, since the State applied may trail it.
+func domainNamed(tx entity.ControlPlaneTx) error {
+	for _, key := range []string{KeyDirectoryRealm, KeyNetBIOSDomain} {
+		name, _, err := settingString(tx, key)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return unnamedError(key)
+		}
 	}
-	return key + " is not set, and a domain user's sign-in is matched against it"
+	return nil
 }
 
 // needBindCredential fails the join when the directory record names no bind
@@ -731,6 +744,11 @@ func (j *joining) confirm(ctx context.Context, round int) (step.StepResult, erro
 	var owner bytes.Buffer
 	sid.EncodeSID(&owner, &acct.Owner)
 	return step.StepResult{Next: next, Done: true, Result: result, End: func(tx entity.ControlPlaneTx) error {
+		// A name emptied since the turn began has the turn run again, which fails
+		// the join with its record: a problem answered here would roll it back.
+		if err := domainNamed(tx); err != nil {
+			return err
+		}
 		now := tx.Now()
 		jn := entity.MachineJoin{Joined: true, Account: c.Account + "$", Owner: owner.Bytes(),
 			Delegation: acct.Delegation, Names: acct.Names}
