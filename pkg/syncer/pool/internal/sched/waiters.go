@@ -24,9 +24,9 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 	}
 }
 
-// admit decides a call of class c on fl, whose queue of c is fc, before it is
-// queued: a nil error to queue it, with the entry refused in its place if
-// any, or the call's own refusal.
+// admit decides a call of class c on fl before it is queued or joined, full
+// when it finds its queue full: a nil error to take its waiter, with the
+// entry refused in its place if any, or the call's own refusal.
 //
 // decision: a call that finds its own queue full, its requeued entries not
 // counted, is refused as QueueFull, and one that finds the half at its waiter
@@ -46,11 +46,11 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 // that a demand finding its queue full evicts. Revisit when benchmarks show
 // other flows' background fetches starved: WaitersFull refusals while one
 // flow's waiters hold most of the bound.
-func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
+func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 	var why Reason
 
 	switch {
-	case fc.len-fc.kept >= s.cfg.QueueLen:
+	case full:
 		why = QueueFull
 	case s.waiters < s.cfg.Waiters:
 		return nil, nil
@@ -66,14 +66,39 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 		}
 	}
 
-	if c == Demand && !s.spec.empty() {
-		v := s.spec.prev.v
-		s.refuse(v, Evicted)
+	if c == Demand {
+		if v := s.evictable(); v != nil {
+			s.refuse(v, Evicted)
 
-		return v, nil
+			return v, nil
+		}
 	}
 
 	return nil, why
+}
+
+// evictable returns the youngest queued speculation no caller joined, or nil.
+//
+// decision: eviction passes over an entry a caller joined, as displacement
+// does: its callers' waiters are counted on their own flows, so refusing it
+// frees no slot of the bound for the demand that takes its place, and the
+// bound would pass by one until each caller left. A demand finding only
+// joined speculation queued is then refused, as RFC 3 §2.9 states. This
+// holds while a demand join re-homes a queued speculation at once, so only
+// speculative callers share one; revisit if WaitersFull demands are seen
+// beside joined speculation.
+// The walk passes only queued entries a caller joined, at most every queued
+// speculation, and runs only at a full bound.
+func (s *Sched) evictable() *Entry {
+	for n := s.spec.prev; n != &s.spec; n = n.prev {
+		if !n.v.joined {
+			return n.v
+		}
+
+		s.ops++
+	}
+
+	return nil
 }
 
 // fresh is fl's waiters that are not requeued: what its share counts.
@@ -109,12 +134,16 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // decision: a victim comes only from a flow at or above its share, which the
 // caller's never is, so no flow below its share is ever refused for the bound;
 // with no entry requeued the fullest flow is always one, since the caller is
-// below its share and the bound is full. Among them the fullest holding an entry of class c or a lower
-// one is chosen, ties going to the first flow key after the last victim's,
-// wrapping, so no one flow is always displaced first; within it the lowest
-// class first, speculation, then background, then demand, and the youngest
-// entry of that class. When none holds such an entry, as when each holds only
-// waiters of a higher class, the call is refused.
+// below its share and the bound is full, though its waiters may all be joined
+// callers or the joined entries' own, which nothing displaces: the call is
+// then refused, as the RFC allows when no waiter can be displaced. Among them
+// the fullest holding an entry of class c or a lower one is chosen, ties going
+// to the first flow key after the last victim's, wrapping, so no one flow is
+// always displaced first; within it the lowest class first, speculation, then
+// background, then demand, and the youngest entry of that class. When none
+// holds such an entry, as when each holds only waiters of a higher class, the
+// call is refused. An entry a caller joined is never displaced: refusing it
+// would refuse its joined callers, from flows that may be below their share.
 //
 // ponytail: the scan walks every flow holding waiters, at most the bound, and
 // runs only at a full bound, never on dispatch. Keep the flows in buckets by
@@ -145,17 +174,24 @@ func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 
 	s.lastVictim = best.key
 
-	return best.lowest(c).queue.prev.v
+	// The walk passes only queued entries a caller joined, at most the
+	// flow's queue of the class.
+	n := best.lowest(c).queue.prev
+	for ; n.v.joined; n = n.prev {
+		s.ops++
+	}
+
+	return n.v
 }
 
 // lowest returns fl's queue of the lowest class at or below c that holds an
-// entry other than a requeued one, or nil. Requeued entries sit ahead of the
-// rest, so that queue's youngest entry is never requeued.
+// entry neither requeued nor joined, or nil. Requeued entries sit ahead of the
+// rest, so that queue's youngest entry not joined is never requeued.
 func (fl *flow) lowest(c Class) *flowClass {
 	// Class is unsigned, so the decrement past Demand wraps to above every
 	// class and the k < classes guard ends the loop.
 	for k := Speculation; k >= c && k < classes; k-- {
-		if fc := &fl.fc[k]; fc.len > fc.kept {
+		if fc := &fl.fc[k]; fc.len > fc.kept+fc.shared {
 			return fc
 		}
 	}
@@ -164,6 +200,9 @@ func (fl *flow) lowest(c Class) *flowClass {
 }
 
 // refuse takes queued v out of its queue in another call's place, for why.
+// v is its flow's head only when every entry behind it is joined, passed
+// over, and none requeued: the new head can run, so no rehead is needed, and
+// its flow is not judged again, as at Remove (the decision: at Remove).
 func (s *Sched) refuse(v *Entry, why Reason) {
 	s.unqueue(v)
 	v.state, v.Refused = idle, why

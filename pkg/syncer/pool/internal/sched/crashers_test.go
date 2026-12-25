@@ -139,18 +139,23 @@ func corpusInput(t *testing.T, path string) []byte {
 	return []byte(q)
 }
 
-// Each throttle seed of FuzzSched's corpus decodes to a run that throttles,
-// requeues and releases, so the corpus reaches the steps it was added for
-// however the decoding changes.
-func TestThrottleSeedsReachTheirSteps(t *testing.T) {
-	paths, err := filepath.Glob("testdata/fuzz/FuzzSched/seed-throttle-*")
+// seedsReach runs each seed of FuzzSched's corpus matching glob, with the
+// join steps drawn when joins, fails unless each draws every step of kinds,
+// and returns the runs by path.
+func seedsReach(t *testing.T, glob string, joins bool, kinds ...opKind) map[string]*run {
+	t.Helper()
+
+	paths, err := filepath.Glob(filepath.Join("testdata", "fuzz", "FuzzSched", glob))
 	if err != nil || len(paths) == 0 {
-		t.Fatalf("throttle seeds: %v, %v; want some", paths, err)
+		t.Fatalf("seeds %s: %v, %v; want some", glob, paths, err)
 	}
+
+	runs := map[string]*run{}
 
 	for _, p := range paths {
 		src := &byteSource{b: corpusInput(t, p)}
 		r := newRun(src)
+		r.joins = joins
 		if err := r.steps(fuzzSteps, src.done); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
@@ -160,12 +165,23 @@ func TestThrottleSeedsReachTheirSteps(t *testing.T) {
 			n[o.kind]++
 		}
 
-		for _, k := range []opKind{opThrottle, opRequeue, opRelease} {
+		for _, k := range kinds {
 			if n[k] == 0 {
 				t.Errorf("%s: no %s step, want at least one", p, opNames[k])
 			}
 		}
+
+		runs[p] = r
 	}
+
+	return runs
+}
+
+// Each throttle seed of FuzzSched's corpus decodes to a run that throttles,
+// requeues and releases, so the corpus reaches the steps it was added for
+// however the decoding changes.
+func TestThrottleSeedsReachTheirSteps(t *testing.T) {
+	seedsReach(t, "seed-throttle-*", false, opThrottle, opRequeue, opRelease)
 }
 
 // A flow on its ring in debt, kept there because it still covers its 0-byte
@@ -202,5 +218,24 @@ func TestReleaseRejudgesFlowInDebt(t *testing.T) {
 		if r.err != nil {
 			t.Errorf("%s: %v", className(c), r.err)
 		}
+	}
+}
+
+// Each join seed of FuzzSched's corpus decodes, with the join steps drawn, to
+// a run that joins at a full bound, leaves, re-homes and promotes, so the
+// corpus reaches the steps it was added for however the decoding changes.
+func TestJoinSeedsReachTheirSteps(t *testing.T) {
+	converted, unconverted := 0, 0
+
+	for p, r := range seedsReach(t, "seed-join-*", true, opJoin, opLeave, opRehome, opPromote) {
+		if r.m.boundJoins == 0 {
+			t.Errorf("%s: no join met a full bound, want at least one", p)
+		}
+
+		converted, unconverted = converted+r.m.convertedRequeues, unconverted+r.m.unconvertedRequeues
+	}
+
+	if converted == 0 || unconverted == 0 {
+		t.Errorf("join seeds requeue %d converted entries and %d joined after dispatch, want some of each", converted, unconverted)
 	}
 }
