@@ -117,8 +117,7 @@ type blockFetch struct {
 	parts   []int
 	want    []remote.ChunkRange
 	byHash  map[entity.ChunkHash][]int // the parts each chunk fills
-	fills   bool                       // fill's answer for the read's spans in the block
-	reason  string                     // why fill declines them
+	decline string                     // why fill declines the read's spans in the block, empty when it takes them
 }
 
 // fetch reads carved parts, in file order, from the remote into dst, which
@@ -179,7 +178,7 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 	js := r.fillStats() // one read of the journal's capacity serves every block
 	for _, g := range blocks {
 		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
-		g.fills, g.reason = r.fills(g, js)
+		g.decline = r.declines(g, js)
 	}
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
@@ -285,7 +284,7 @@ func sameLocation(a, b entity.Location) bool {
 var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 
 // fetchBlock fetches block g's chunks, or the whole block as blockShape
-// answers from fill's answer for the block, and copies each wanted chunk into its parts of dst, setting each
+// answers, and copies each wanted chunk into its parts of dst, setting each
 // part's entry of errs: nil once filled, else why not. A fetch the syncer
 // ends with a detach is fetched again once, for the chunks it did not yield,
 // as is a whole-block fetch ending in a failure that may be a chunk the read
@@ -302,11 +301,12 @@ var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 // what a fill of another read left meanwhile. Ask the journal first if
 // second fetches are measured whose chunks a fill had already placed.
 func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, errs []error, off int64, dst []byte) {
-	sh := blockShape(g.missing, g.size, false, r.continues, g.fills)
+	fills := g.decline == ""
+	sh := blockShape(g.missing, g.size, false, r.continues, fills)
 	// The lookup of the byte before runs only when its answer can turn the
 	// chunks into the block: they are few, the read continues nothing, and
 	// fill takes the block.
-	if sh == shapeChunks && g.fills && r.startsBlock(ctx, g.name, carved[g.parts[0]]) {
+	if sh == shapeChunks && fills && r.startsBlock(ctx, g.name, carved[g.parts[0]]) {
 		sh = shapeBlock
 	}
 	if left := r.fetchOnce(ctx, g, g.want, sh, true, carved, errs, off, dst); left != nil {
@@ -339,9 +339,7 @@ func (r *reader) startsBlock(ctx context.Context, name entity.BlockName, p part)
 // fetchOnce runs one fetch of want from block g, or of the whole block when
 // sh is shapeBlock, under its own engine.fetch span, copying each wanted
 // chunk into the parts of dst it fills before the next iteration, since its
-// bytes are borrowed until then, and only those, and handing each part's
-// bytes to a fill beside the reply when fill takes the block's spans, else
-// counting it declined. When again allows and the
+// bytes are borrowed until then, and only those. When again allows and the
 // fetch ended in a way worth fetching again, it answers the chunks still
 // wanted and leaves their parts unfilled; otherwise it answers nil, every
 // part of g left unfilled having its error. The syncer yields an error once
@@ -426,10 +424,10 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			span := dst[ref.Offset-off : ref.End()-off]
 			copy(span, c.Bytes[ref.Skip:ref.Skip+ref.Length])
 			errs[i] = nil
-			if g.fills {
+			if g.decline == "" { // the part's verified bytes fill beside the reply
 				r.handOff(ctx, ref, span)
 			} else {
-				r.e.fillSeries.decline(g.reason)
+				r.e.fillSeries.decline(g.decline)
 			}
 		}
 	}

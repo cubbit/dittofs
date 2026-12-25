@@ -8,11 +8,12 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // fillChunk is the chunk the fill rows carve whose bound they count in: a
@@ -25,13 +26,19 @@ func (r *remoteRig) fills() (byResult, declined map[string]int64) {
 	return st.Fills, st.FillDeclines
 }
 
-// waitFills waits until the engine has counted done fills and refused ones.
+// waitFills waits until the engine has counted done fills and refused ones,
+// and names the counts it last saw when it gives up.
 func (r *remoteRig) waitFills(t *testing.T, done, refused int64) {
 	t.Helper()
-	eventually(t, "the fills were not counted", func() bool {
-		got, _ := r.fills()
-		return got["done"] == done && got["refused"] == refused
-	})
+	var got, declined map[string]int64
+	for deadline := time.Now().Add(bound); ; time.Sleep(time.Millisecond) { // a polling loop's pause: the counts are the condition
+		if got, declined = r.fills(); got["done"] == done && got["refused"] == refused {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after %v: fills %v, declines %v; want %d done and %d refused", bound, got, declined, done, refused)
+		}
+	}
 }
 
 // read reads [off, off+n) of f of the rig's share and fails the test unless it
@@ -147,7 +154,8 @@ func TestAChunkLargerThanTheBoundFillsAlone(t *testing.T) {
 }
 
 // afterCovering runs hook once, the first time a covering lookup has yielded
-// its whole answer, before the reader goes on.
+// its whole answer, before the reader goes on: after the lookup, as the
+// asOf row holds the read, where hookContent runs before it.
 type afterCovering struct {
 	engine.Content
 	once sync.Once
@@ -194,7 +202,8 @@ func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
 	fa, want, _, _ := r.carvedFile(t, "a", chunks...)
 	b := r.x.BindShare(t, "b", r.ns)
 	r.openFlow(t, b)
-	fb, wantB := shareFile(t, r, b, payload(4*kib, 79))
+	wantB := payload(4*kib, 79)
+	fb := r.shareFile(t, b, wantB)
 	arrived, release := r.fillFaults[0].Hold()
 	t.Cleanup(release)
 
@@ -214,26 +223,22 @@ func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
 	r.waitFills(t, 5, 0)
 }
 
-// shareFile creates a file in share s whose [0, len(c)) is carved into one
-// chunk c, and answers it with its bytes.
-func shareFile(t *testing.T, r *remoteRig, s entity.ShareID, c []byte) (entity.FileID, []byte) {
-	t.Helper()
-	grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
-		t.Fatal(err)
-	}
-	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, made := r.fs.Create(t, r.fs.Admin, root, "carved", metadata.Regular(0o644))
-	r.exist(t, s, made.ID, 0, int64(len(c)))
-	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
-	return made.ID, c
+// joiningWork closes the channel it answers the first time Unbind has to
+// wait for the work in its share.
+func joiningWork(e *engine.Engine) <-chan struct{} {
+	joining := make(chan struct{})
+	var once sync.Once
+	e.OnJoining(func(what string) {
+		if what == "work in flight" {
+			once.Do(func() { close(joining) })
+		}
+	})
+	return joining
 }
 
 // A share unbound while one of its fills is held returns only once the fill
-// has, and the fill reached the share's journal handle while it served.
+// has, and the fill reached the share's journal handle while it served: it is
+// counted done by the time Unbind returns.
 func TestUnbindWaitsForAHeldFill(t *testing.T) {
 	r := newRemote(t, rigOpts{fills: true})
 	f, want, _, _ := r.carvedFile(t, "unbind", payload(4*kib, 80))
@@ -242,9 +247,7 @@ func TestUnbindWaitsForAHeldFill(t *testing.T) {
 	r.read(t, f, 0, want)
 	within(t, "the fill never reached the journal's hold", arrived)
 
-	joining := make(chan struct{})
-	var once sync.Once
-	r.e.OnJoining(func(string) { once.Do(func() { close(joining) }) })
+	joining := joiningWork(r.e)
 	unbound := make(chan error, 1)
 	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
 	within(t, "Unbind never waited for the work in its share", joining)
@@ -257,7 +260,44 @@ func TestUnbindWaitsForAHeldFill(t *testing.T) {
 	if err := within(t, "Unbind did not return once the fill was released", unbound); err != nil {
 		t.Errorf("Unbind = %v", err)
 	}
-	r.waitFills(t, 1, 0)
+	if got, _ := r.fills(); got["done"] != 1 || got["refused"] != 0 {
+		t.Errorf("fills once Unbind returned = %v, want the one fill done", got)
+	}
+}
+
+// A read whose share is unbound while its fetch is held hands nothing to the
+// journal once its share's gate is shut: Unbind waits for the read, and the
+// read's span is neither filled nor counted, so no Fill reaches the handle of
+// a share that is going, by the time Close has joined every fill.
+func TestAShareUnbindingDeclinesItsReadsFills(t *testing.T) {
+	r := newRemote(t, rigOpts{fills: true})
+	f, want, block, _ := r.carvedFile(t, "going", payload(4*kib, 85))
+	held, releaseGet := r.holdGet(remote.Name(block))
+	read := make(chan error, 1)
+	dst := make([]byte, len(want))
+	go func() {
+		_, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst)
+		read <- err
+	}()
+	within(t, "the read's get never reached the store", held)
+
+	joining := joiningWork(r.e)
+	unbound := make(chan error, 1)
+	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
+	within(t, "Unbind never waited for the read", joining)
+	close(releaseGet)
+	if err := within(t, "the read did not return once its get was released", read); err != nil || !bytes.Equal(dst, want) {
+		t.Errorf("Read = %v, bytes equal %t; want the chunk's bytes", err, bytes.Equal(dst, want))
+	}
+	if err := within(t, "Unbind did not return once the read had", unbound); err != nil {
+		t.Errorf("Unbind = %v", err)
+	}
+	if err := r.e.Close(context.Background()); err != nil { // joins every fill handed off, so none is still on its way
+		t.Fatalf("Close = %v", err)
+	}
+	if st := r.e.Stats(); st.Fills != nil {
+		t.Errorf("fills %v, declines %v; want none: a share that is going fills nothing", st.Fills, st.FillDeclines)
+	}
 }
 
 // Close waits for a fill in flight before it closes the journal under it.

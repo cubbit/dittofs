@@ -50,7 +50,10 @@ type Engine struct {
 	reresolves                       atomic.Int64 // engine_reresolves_total
 	readState                        readTable    // the speculator's per-file read state
 	fillSeries                       fillSeries   // engine_fills_total
-	// filling holds every fill in flight, which Close shuts and joins.
+	// filling holds every fill in flight, which Close shuts and joins. A gate
+	// rather than a WaitGroup, so a fill arriving once Close has begun, from
+	// a read Close's contract excludes, is refused rather than added under
+	// the join.
 	filling gate
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
@@ -619,10 +622,10 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.FetchBytes = e.fetchBytes.Load()
 	}
 	s.Reresolves = e.reresolves.Load()
-	if fs := &e.fillSeries; fs.counted.Load() {
-		s.Fills = map[string]int64{"done": fs.done.Load(), "refused": fs.refused.Load(),
-			"declined": fs.lowWater.Load() + fs.scan.Load() + fs.bound.Load()}
-		s.FillDeclines = map[string]int64{declinedLowWater: fs.lowWater.Load(), declinedScan: fs.scan.Load(), declinedBound: fs.bound.Load()}
+	fs := &e.fillSeries
+	if done, refused, lw, sc, bd := fs.done.Load(), fs.refused.Load(), fs.lowWater.Load(), fs.scan.Load(), fs.bound.Load(); done+refused+lw+sc+bd > 0 {
+		s.Fills = map[string]int64{"done": done, "refused": refused, "declined": lw + sc + bd}
+		s.FillDeclines = map[string]int64{declinedLowWater: lw, declinedScan: sc, declinedBound: bd}
 	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}

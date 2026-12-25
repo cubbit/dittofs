@@ -876,22 +876,22 @@ func (h *FakeHandle) Fill(_ context.Context, id journal.FileID, off int64, p []b
 	}
 	end, at := off+int64(len(p)), off
 	var gaps []journal.Extent
+	var n int64 // the gaps' bytes
+	gap := func(lo, hi int64) {
+		gaps, n = append(gaps, journal.Extent{Off: lo, Len: hi - lo}), n+hi-lo
+	}
 	for _, pc := range f.pieces {
 		lo, hi := max(pc.off, off), min(pc.end(), end)
 		if lo >= hi {
 			continue
 		}
 		if lo > at {
-			gaps = append(gaps, journal.Extent{Off: at, Len: lo - at})
+			gap(at, lo)
 		}
 		at = hi
 	}
 	if at < end {
-		gaps = append(gaps, journal.Extent{Off: at, Len: end - at})
-	}
-	var n int64
-	for _, g := range gaps {
-		n += g.Len
+		gap(at, end)
 	}
 	if n == 0 {
 		return nil

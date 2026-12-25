@@ -34,41 +34,57 @@ func (fb *fillBound) take(n int64) bool {
 func (fb *fillBound) give(n int64) { fb.held.Add(-n) }
 
 // fillSeries is engine_fills_total by result, a declined fill also by reason.
+// A fill whose Fill fails for any reason counts refused: a refusal and a
+// failure alike leave the bytes the remote's, and the read is answered.
 type fillSeries struct {
 	done, refused         atomic.Int64
 	lowWater, scan, bound atomic.Int64 // declined, by reason
-	counted               atomic.Bool  // any fill was counted: the series is reported from then on
 }
 
 func (s *fillSeries) decline(reason string) {
-	s.counted.Store(true)
 	switch reason {
 	case declinedLowWater:
 		s.lowWater.Add(1)
 	case declinedScan:
 		s.scan.Add(1)
-	default:
+	case declinedBound:
 		s.bound.Add(1)
 	}
 }
 
-// fillStats is what fill reads of the read's journal: its free capacity, and
-// the low-water mark.
+// fillStats is what fill reads of the read's journal: its free capacity, the
+// part of its maximum not allocated, and the low-water mark. A write's
+// reserved bytes lie inside allocated segments, so allocation counts them.
+//
+// ponytail: each read that fetches takes the journal's whole Stats snapshot,
+// its per-share maps included, for three figures. Read them through a narrow
+// accessor of the journal if the snapshot shows in a cold read's profile.
 func (r *reader) fillStats() journalStats {
 	st := r.b.j.Stats()
 	free := 1.0
 	if st.MaxBytes > 0 {
-		free = float64(st.MaxBytes-st.UsedBytes-st.ReservedBytes) / float64(st.MaxBytes)
+		free = float64(st.MaxBytes-st.UsedBytes) / float64(st.MaxBytes)
 	}
 	return journalStats{Free: free, FillLowWater: r.e.settings.Load().FillLowWater}
 }
 
-// fills is fill's answer for the read's spans in block g, whose encoded size
-// stands for the block size readahead.max_blocks counts in.
-func (r *reader) fills(g *blockFetch, s journalStats) (bool, string) {
+// declines is why fill declines the read's spans in block g, empty when it
+// takes them. Every block of one read is asked with the same scan and
+// journal, so it answers as one question per demanded extent would, but for
+// the window, which counts in each block's size.
+//
+// ponytail: the window's cap counts readahead.max_blocks in the block's
+// encoded size, standing in for the block size the share's carver targets,
+// which the engine does not know. Use the carver's block target once the
+// share's chunking settings reach the engine.
+func (r *reader) declines(g *blockFetch, s journalStats) string {
 	ss := r.b.settings.Load()
-	window := min(int64(ss.ReadaheadBlocks)*g.size, ss.ReadaheadBytes)
-	return fill(readInfo{Scan: r.scan, Window: window}, s)
+	window := ss.ReadaheadBytes // the byte cap, unless the block cap is smaller
+	if int64(ss.ReadaheadBlocks) <= ss.ReadaheadBytes/g.size {
+		window = int64(ss.ReadaheadBlocks) * g.size
+	}
+	_, declined := fill(readInfo{Scan: r.scan, Window: window}, s)
+	return declined
 }
 
 // handOff fills ref's extent of the read's file with b, the span's verified
@@ -77,22 +93,23 @@ func (r *reader) fills(g *blockFetch, s journalStats) (bool, string) {
 // read's asOf, the journal's answer before the covering lookup that resolved
 // the span. Nothing the fill does reaches the reply.
 //
-// decision: a fill copies its span's bytes, since dst is the caller's once
-// the read returns, and the copy is a buffer in flight to the journal, kept
-// by nothing and released when Fill returns. Each share holds at most
-// fillBoundBytes of fills in flight, or one span when a span is larger, each
-// span taking its size by try-acquire before it copies: one that does not fit
-// is declined, counted under the bound reason, so no fill waits and no
-// share's fills hold another's. A fill runs inside its share's gate and the
-// engine's fill gate, so Unbind, Drop and Close wait for it, and a shut gate
-// declines it uncounted, as the share or the engine is going. The ceiling is
-// fills declined under a burst of cold reads, which then fetch again;
-// withdrawn if declined fills are measured costing re-fetches, which the bound
-// reason tells apart from fill's own declines.
+// decision: no fill waits and no share's fills hold another's: a span that
+// does not fit its share's bound is declined under the bound reason, and the
+// read that fetched it answers all the same. The ceiling is fills declined
+// under a burst of cold reads, which fetch those bytes again; withdrawn if
+// declined fills are measured costing re-fetches, which the bound reason
+// tells apart from fill's own declines. A fill meeting a shut gate, its share
+// unbinding or the engine closing, is declined uncounted: no reason names it.
+// A fill is not cancelled: Unbind waits for it within its context, and Close
+// within its stop bound.
 //
 // ponytail: one Fill per span writes a journal record per chunk. Fill
 // adjacent spans of one version together if journal record counts show in a
 // profile.
+//
+// ponytail: the bound is per share, and nothing bounds fills across shares:
+// n shares hold up to n times fillBoundBytes of copies, and a goroutine per
+// span. Bound them engine-wide once a node memory budget sets a figure.
 func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 	n := int64(len(b))
 	if !r.b.fillBound.take(n) {
@@ -127,7 +144,6 @@ func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 // the remote's. Any other failure is logged, and answered to no one.
 func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) {
 	err := b.h.Fill(ctx, fileID(f), off, p, asOf, v)
-	e.fillSeries.counted.Store(true)
 	if err == nil {
 		e.fillSeries.done.Add(1)
 		return

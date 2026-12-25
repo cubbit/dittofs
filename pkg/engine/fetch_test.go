@@ -332,6 +332,24 @@ func (r *remoteRig) carvedFile(t *testing.T, name string, chunks ...[]byte) (ent
 	return f, want, block, at
 }
 
+// shareFile creates a file in share s whose [0, len(c)) is carved into one
+// chunk c.
+func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.FileID {
+	t.Helper()
+	grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
+	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, made := r.fs.Create(t, r.fs.Admin, root, "carved", metadata.Regular(0o644))
+	r.exist(t, s, made.ID, 0, int64(len(c)))
+	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
+	return made.ID
+}
+
 // fillerLen is the length of the chunk chunkedFile puts first in its block:
 // the largest chunk, so a few small chunks after it stay below a quarter of
 // the block.
@@ -670,7 +688,7 @@ func TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch(t *testing.T) {
 func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 	for _, pruned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chunk record pruned %v", pruned), func(t *testing.T) {
-			r := newRemote(t, rigOpts{fills: true})
+			r := newRemote(t, rigOpts{})
 			f := r.x.Create(t, "no-flow")
 			r.exist(t, r.share.ID, f, 4*kib, 4*kib)
 			block, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 1)}, cref{off: 4 * kib, n: 4 * kib})
@@ -1103,19 +1121,8 @@ func TestAHeldColdReadDoesNotHoldAnotherShares(t *testing.T) {
 	fa, _, blockA, _ := r.carvedFile(t, "a", payload(4*kib, 18))
 	b := r.x.BindShare(t, "b", r.ns)
 	r.openFlow(t, b)
-	grant := entity.ShareGrant{Share: b, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
-		t.Fatal(err)
-	}
-	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, made := r.fs.Create(t, r.fs.Admin, root, "b", metadata.Regular(0o644))
-	fb := made.ID
 	cb := payload(4*kib, 19)
-	r.exist(t, b, fb, 0, 4*kib)
-	r.carve(t, b, fb, [][]byte{cb}, cref{n: 4 * kib})
+	fb := r.shareFile(t, b, cb)
 
 	held, release := r.holdGet(remote.Name(blockA))
 	doneA := make(chan error, 1)

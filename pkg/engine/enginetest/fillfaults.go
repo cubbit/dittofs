@@ -26,7 +26,8 @@ type FillFaults struct {
 func NewFillFaults(h engine.Handle) *FillFaults { return &FillFaults{Handle: h} }
 
 // FailNext makes the next Fill fail with err without reaching the handle;
-// the channel closes once that Fill has failed.
+// the channel closes once that Fill has failed. A second FailNext before a
+// Fill replaces the first, whose channel never closes.
 func (f *FillFaults) FailNext(err error) (fired <-chan struct{}) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -45,7 +46,7 @@ func (f *FillFaults) FailEvery(err error) {
 // Hold holds every later Fill before it reaches the handle until release is
 // called, or its context ends; arrived receives one value per Fill as it
 // reaches the hold, and a Fill the test does not receive from waits for the
-// release all the same.
+// release all the same. Once released, later Fills pass straight through.
 func (f *FillFaults) Hold() (arrived <-chan struct{}, release func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
