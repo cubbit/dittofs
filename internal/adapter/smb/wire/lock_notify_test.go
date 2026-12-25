@@ -83,6 +83,8 @@ func TestLockCount(t *testing.T) {
 func TestNotifyEntryRefusals(t *testing.T) {
 	b := golden(t, "samba-lock-notify-entries-reply")
 	const first = wire.HeaderLen + 8 // the first entry's position
+	// The last of the four entries, with 64 KiB after it for a longer name.
+	long := patched(append(bytes.Clone(b), make([]byte, 65536)...), 68, le32(4*36+65536)...)
 	for _, c := range []struct {
 		name string
 		b    []byte
@@ -94,6 +96,8 @@ func TestNotifyEntryRefusals(t *testing.T) {
 		{"a step past the buffer", patched(b, first, le32(4*36)...), false},
 		{"a name past its entry", patched(b, first+8, 26), false},
 		{"a name of an odd length", patched(b, first+8, 21), false},
+		{"a name at its maximum", patched(long, first+3*36+8, le32(65534)...), true},
+		{"a name past its maximum", patched(long, first+3*36+8, le32(65536)...), false},
 	} {
 		var r wire.ChangeNotifyResponse
 		if _, err := r.DecodeWire(c.b, 0x311); (err == nil) != c.ok {
