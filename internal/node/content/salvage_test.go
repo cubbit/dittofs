@@ -235,3 +235,31 @@ func TestSalvageWrapperPassesOverAKeyServiceStore(t *testing.T) {
 		t.Errorf("past a share's key-service store: wrapped under %x, %v; want the key-file store's %x", got, err, want)
 	}
 }
+
+// A share's store whose key file or materials do not read fails the export,
+// though a later store holds a key that does: a choice that moves on past the
+// failure seals under another store's key and fails here.
+func TestSalvageWrapperFailsOnAStoreThatDoesNotRead(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		materials func(dir string) string
+	}{
+		{"key file missing", func(dir string) string { return `{"key_file":"` + filepath.Join(dir, "missing.key") + `"}` }},
+		{"materials not decoding", func(string) string { return `{"kmip":{"timeout":"5"}}` }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k, _, _ := keysOver(t)
+			broken, good := [16]byte{0x01}, [16]byte{0x02}
+			row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: broken}, Key: keyMaterials, Value: []byte(c.materials(t.TempDir()))}
+			if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
+				t.Fatal(err)
+			}
+			namespaceOn(t, k, broken, true)
+			keyedStore(t, k, good)
+			namespaceOn(t, k, good, true)
+			if got, err := wrappedUnder(t, k); err == nil || errors.Is(err, errKeyServiceOnly) || errors.Is(err, errNoMasterKey) {
+				t.Errorf("past a share's store that does not read: wrapped under %x, %v; want the export refused with the store's own error", got, err)
+			}
+		})
+	}
+}

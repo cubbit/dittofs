@@ -32,9 +32,10 @@ import (
 // before it (salvageIndexW) sealed with associated data header ‖ kind 2, so a
 // reader refuses a file with no end, a count that is not the records it read,
 // a record copied over or moved past another, or bytes after the end: a copy
-// cut between records is never read as whole. The kind bytes are not sealed:
-// a reader refuses any kind but these two, and an end record that does not
-// open.
+// cut between records is never read as whole. The kind bytes and a record's
+// length are not sealed: a reader refuses any kind but these two and an end
+// record that does not open, and checks each record's length against its
+// opened body.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
 // defines the reader, which then owns it. Each record holds one version, as a
@@ -118,8 +119,9 @@ type salvager struct {
 // file is made and synced again after the rename. It reads through a handle of the tag
 // attached for the purpose with no limit at floor, the journal's floor, and
 // closes it before it returns. A held range that reads missing or fails
-// fails the export, naming the file and the range; a failed export removes its
-// .tmp- file, or the renamed export when the sync after the rename fails.
+// fails the export, naming the file and the range, and so does a handle the
+// journal closed before the walk; a failed export removes its .tmp- file, or
+// the renamed export when the sync after the rename fails.
 //
 // ponytail: exports every held extent of the tag, its one version each, with
 // no record of which ranges a previous export already holds. Export only
@@ -290,6 +292,15 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 				count++
 			}
 		}
+	}
+	// decision: Files yields nothing, with no error, on a handle the journal's
+	// close has closed, so the walk counts only if the handle still answers
+	// after it. A close before the listing leaves the walk empty, and this
+	// probe is its only guard; a close after the listing fails the walk's own
+	// Extents or ReadAt. Only ErrClosed fails it, as the zero file ID may
+	// name another share's file. Withdrawn when Files reports the close.
+	if _, err := h.Extents(journal.FileID{}); errors.Is(err, journal.ErrClosed) {
+		return fmt.Errorf("the handle after the walk: %w", err)
 	}
 	aad = append(aad[:0], header...)
 	aad = append(aad, salvageEnd)

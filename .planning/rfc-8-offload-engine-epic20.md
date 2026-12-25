@@ -21,7 +21,7 @@ Appendix B.2 (the salvage key) and B.4 (`material_destroyed`, with `data_loss`);
 [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 (the flow's `Healthy` and `Health`, a cause
 per direction).
 **Track:** A, but T20.1 to T20.3, which are track B's.
-**Epic 20 estimate: 8 subtasks, 24 man-days.**
+**Epic 20 estimate: 8 subtasks, 24.5 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `SalvageTo`,
 `Remote()` (faulted with `memory` rules, epic 12's D2 amendment) and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
 `workqueue.Stats` with `Stalled` (its D8, #5986) and T13.4's stall
@@ -338,8 +338,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   (8 bytes), so a record copied over or moved past another fails to open. The end record is a kind byte (2) and, after a 4-byte length, a body sealing the
   count of records before it (8 bytes) with associated data `header ‖ 2`, so a reader refuses a
   file with no end record, a count other than the records it read, or bytes after the end: a copy
-  cut between records is never read as a whole export. The kind bytes are not sealed: a reader
-  refuses any other kind, and an end record that does not open. A record covers at most 1 MiB
+  cut between records is never read as a whole export. The kind bytes and a record's length are
+  not sealed: a reader refuses any other kind and an end record that does not open, and checks each
+  record's length against its opened body. A record covers at most 1 MiB
   and one `Held` range of `ReadAt`, which is where the version comes from. A range of a listed
   extent that `ReadAt` reports `missing`, or a read error, fails the export, naming the file and the
   range: an export with a gap is not one of "every held extent" (RFC 1 §3), and the `Forget` after
@@ -602,7 +603,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 ### T20.3 The salvage rounds and `stranded_export_failed`
 
-**Subtask T20.3 estimate: 3 man-days.**
+**Subtask T20.3 estimate: 3.5 man-days.**
 
 - **Track:** B. **Depends on:** T20.1, T20.2.
 - **Covers:** R7, R8, R22, R23, R25, R29, R30, R31, R32.
@@ -619,6 +620,12 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   removed. `test/journal/trace.yaml`'s row keeps its `owner:`, its `reason:` naming
   `TestRFC8A_StrandedTagSalvagedAfterServing` in `engine-offload` for the single-node legs and
   RFC 26 for the import's, since the journal's trace test reads its own conformance package only.
+  In `internal/node/content`, the salvage wrapper unseals `remote.kmip_client_key` through the
+  node's secret provider and passes it to the provider's config, so a store whose master key lives
+  in a key service wraps salvage keys, and the key-service `decision:` at `salvageWrapper`, with
+  `errKeyServiceOnly`, is withdrawn (D5). Only the content wiring reads the client key: unsealed
+  per export, held no longer than that export's provider, never cached, and never reaching the
+  engine, a log line, `Stats` or the condition's text, which names the tag only.
   Consumed by T20.6, epic 19's "§2.5 metadata reconcile" (whichever lands second removes its
   entry), and the integration epic.
 - **Acceptance criteria:**
@@ -631,6 +638,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     bytes stay in `Stats().Shares` until the export succeeds.
   - Fixed while serving, the next round exports, forgets, and the condition is gone at the next
     `Stats` with no restart; a `Forget` refused after a complete export is retried alone.
+  - An installation whose only master key lives in a key service exports, its salvage key wrapped
+    under that key; a client key the secret provider refuses to unseal fails the export, never
+    moving it to another store.
 - **Tests:**
   - `TestRFC8B_StrandedExportFailed` green: `salvage.path` a directory made mode 0500, then 0700
     while serving, the retry driven by advancing the test clock 30 s (R31). Root ignores the mode,
@@ -653,6 +663,10 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     left by a crash is gone after the first round (catches a tag lost or forgotten unexported across
     a restart, R23).
   - `prof.Watch` around `Stop` (catches the loop or a tag's handle left behind).
+  - At the integration tier, against the KMIP server the key provider's integration tests use: a
+    share's store whose master key is in the key service wraps the salvage key, which the service
+    unwraps (catches a client key left unsealed); a sealed client key of the wrong owner fails the
+    export (catches a fall-through to another store).
   Doubles: kind 3 around the filesystem interface and the journal; the recorder passes every call
   through.
 - **Rules:** rule 4, the leak check; rule 6, the entry removed and the trace row's reason; rule 9,
@@ -884,7 +898,7 @@ epic 19's T19.11. T20.6 to T20.8 can run in any order once their inputs land.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T20.1, T20.2, T20.3 | 10 | S5 (the salvage-key wrap) | the salvage export end to end, from the path check to `Forget`, with its two rows |
+| 1 | T20.1, T20.2, T20.3 | 10.5 | S5 (the salvage-key wrap) | the salvage export end to end, from the path check to `Forget`, with its two rows |
 | 2 | T20.4, T20.5 | 5.5 | epic 16 | offload health and the scheduler's condition, with three rows; can be open beside PR 1 |
 | 3 | T20.6, T20.7 | 5.5 | PR 1, PR 2 | the drain figures and the wait that reads them, with one row |
 | 4 | T20.8 | 3 | PR 1, PR 2, epics 18 and 19 | `material_destroyed`, the one fail-closed evaluation |
@@ -919,9 +933,9 @@ A suggestion only: one pull request per subtask works as well.
   sealed a block keeps `material_destroyed` raised for good, as RFC 25 §3.9 counts every census
   entry; that is fail closed, and clears once GC prunes.
 
-**Estimate.** 24 man-days in 8 subtasks against the plan's 20 in 7. Added: the salvage path check's
+**Estimate.** 24.5 man-days in 8 subtasks against the plan's 20 in 7. Added: the salvage path check's
 Linux readers with the thin-pool walk, and its macOS and Windows readers (T20.1), the export's
-durability legs (T20.3), the content wiring's two adapters (T20.2, T20.8) and `material_destroyed`'s fail-closed states. Saved by
+durability legs and the key-service salvage wrap (T20.3), the content wiring's two adapters (T20.2, T20.8) and `material_destroyed`'s fail-closed states. Saved by
 review: one background loop for salvage and material, one export file instead of a directory, a
 polled `WaitOffloaded`, and `work_queue_stalled` folded into T20.5. The least certain figures are
 T20.3, the first export over the real journal's stranded handle, and T20.8, which depends on how

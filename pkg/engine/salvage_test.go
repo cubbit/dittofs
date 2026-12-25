@@ -843,8 +843,9 @@ func TestSalvageExportCutsAReadAtEachHeldRange(t *testing.T) {
 // Each filesystem step of an export that fails, every write among them, fails
 // the export, closes the journal handle it attached and leaves no file under
 // the salvage path, the export removed when the directory sync after its
-// rename fails: a step whose error is dropped, a handle left open, or a failed
-// export that leaves its .tmp- file or an export a crash may undo, fails here.
+// rename fails: a step whose error is dropped, a handle or file left open, or
+// a failed export that leaves its .tmp- file or an export a crash may undo,
+// fails here.
 func TestSalvageExportFailingAStepLeavesNoFile(t *testing.T) {
 	fj, _, _ := stranded(t)
 	s, _ := salvageKey(t)
@@ -904,6 +905,14 @@ func TestSalvageExportFailingAStepLeavesNoFile(t *testing.T) {
 			}
 			if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
 				t.Errorf("export failing %s left %v and %v, want nothing", c.name, exports, tmps)
+			}
+			made := func(op string) bool {
+				return slices.ContainsFunc(rec.Calls(), func(call []string) bool { return call[0] == op })
+			}
+			// A failed close is never kept, and the recorder closes the file
+			// behind it, so that step has nothing to check.
+			if c.name != "the close" && made("create") && !made("close") {
+				t.Errorf("export failing %s left its file open", c.name)
 			}
 			if len(j.handles) != 1 {
 				t.Fatalf("export failing %s attached %d handles, want 1", c.name, len(j.handles))
@@ -1002,5 +1011,66 @@ func TestSalvageExportFailingTheHandleCloseLeavesNoFile(t *testing.T) {
 	}
 	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
 		t.Errorf("export over a failing handle close left %v and %v, want nothing", exports, tmps)
+	}
+}
+
+// An export whose journal closes after it attached and before it lists the
+// tag's files fails and leaves no file: an empty walk sealed as a whole
+// export fails here.
+func TestSalvageExportFailsWhenItsJournalClosesFirst(t *testing.T) {
+	f := journaltest.New(t)
+	if _, err := f.Share(1).WriteAt(t.Context(), journaltest.File(1), 0, []byte("held"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Detach(1); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := salvageKey(t)
+	dir := t.TempDir()
+	// The journal closes at the export's create, after it attached and before
+	// it lists the tag's files.
+	rec := &engine.FSRecord{Fail: func(call ...string) error {
+		if call[0] == "create" {
+			f.Shutdown()
+		}
+		return nil
+	}}
+	err := engine.ExportTag(t.Context(), s, rec, engine.JournalOf(f.J), salvageJournal, f.Floor(), journaltest.Tag(1), dir)
+	if !errors.Is(err, journal.ErrClosed) {
+		t.Errorf("export of a journal closed before its files were listed: %v, want ErrClosed", err)
+	}
+	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+	}
+}
+
+// A context that ends mid-export, as a reopen or Stop ends one, fails the
+// export and leaves no file: a read that ignores it fails here.
+func TestSalvageExportStopsWhenItsContextEnds(t *testing.T) {
+	f := journaltest.New(t)
+	if _, err := f.Share(1).WriteAt(t.Context(), journaltest.File(1), 0, []byte("held"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Detach(1); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := salvageKey(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The context ends at the export's create, before its first read, which
+	// the journal's ReadAt checks.
+	rec := &engine.FSRecord{Fail: func(call ...string) error {
+		if call[0] == "create" {
+			cancel()
+		}
+		return nil
+	}}
+	err := engine.ExportTag(ctx, s, rec, engine.JournalOf(f.J), salvageJournal, f.Floor(), journaltest.Tag(1), dir)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("export whose context ended before its first read: %v, want context.Canceled", err)
+	}
+	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
 	}
 }
