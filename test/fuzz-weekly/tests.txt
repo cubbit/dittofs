@@ -38,5 +38,7 @@ internal/adapter/smb/wire/FuzzCodec owner=llucian-iws
 internal/adapter/translate/FuzzDescriptor owner=rif
 internal/adapter/smb/wire/FuzzMultiProtocolNegotiate owner=llucian-iws
 internal/adapter/smb/ops/FuzzCodec owner=llucian-iws
+# The mapping between stored names and the names SMB shows.
+internal/adapter/translate/FuzzSMBNames owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
 # until its known divergence is fixed; then it joins here.

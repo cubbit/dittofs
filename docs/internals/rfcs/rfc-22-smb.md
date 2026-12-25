@@ -2638,8 +2638,11 @@ SMB carries UTF-16. The share's name rule is `Capabilities.Names`
    `" * : < > ? \ |`, or a trailing space or period — is shown with each such
    character replaced by its private-use code point
    ([Appendix B](#Appendix%20B%20%E2%80%94%20private-use%20mapping)); an SMB
-   name containing those code points is converted back. A stored name that
-   already contains one of those code points is treated as case 3.
+   name containing those code points is converted back, U+F028 and U+F029 only
+   in the run of spaces and periods, spelled or not, that ends the name:
+   anywhere else they are ordinary characters, so two names never reach one
+   file through them. A stored name that already contains a code point this
+   would convert is treated as case 3.
 3. **Not valid UTF-8**, or a name case 2 cannot round-trip: **hidden** from SMB.
    It is not listed, cannot be opened by name, and a directory holding only such
    names is not empty to `Unlink` (`STATUS_DIRECTORY_NOT_EMPTY`).
