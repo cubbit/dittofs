@@ -51,7 +51,7 @@ func belowEphemeral(contents string) int {
 }
 
 // freePortIn is a port in [low, high) that no socket holds, the first from
-// one drawn at random, so fixtures that start together ask for different ones.
+// one drawn at random, so fixtures that start together rarely ask for the same.
 func freePortIn(low, high int) (int, error) {
 	n := high - low
 	first := rand.IntN(n)
