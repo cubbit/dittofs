@@ -6,6 +6,7 @@ package protocol
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -14,6 +15,7 @@ import (
 
 var (
 	_ core.HeaderCodec = headerStage{}
+	_ core.Header      = (*header)(nil)
 	_ core.Router      = (*router)(nil)
 )
 
@@ -25,96 +27,87 @@ var (
 	ErrCancel = errors.New("smb: a CANCEL is answered nothing")
 )
 
-// header is the SMB2 header at offset 0 of its record.
+// header is a request's SMB2 header, where it lies in its record and the
+// connection it came on.
 //
-// decision: a header is a view of its record, one pointer to its 64 bytes, so
-// handing it to core as a core.Header allocates nothing. It is valid while the
-// record's Buf is retained, which core does for a request's life but a park's:
-// that it releases once the handler returns ErrParked, having taken Final's
-// header, which must not point into the record (RFC 20 section 4.7). A member
-// past the first carries its offset besides, since NextCommand counts from its
-// own header and Next from the record's start; writing the offset into the
-// protocol ID, already checked, would allocate nothing but change bytes a
-// signature covers. Withdraw the view, and copy the fields out, if core ever
-// reads a header after it releases the record.
-type header struct{ h *wire.Header }
+// decision: a header is a view of its record, a pointer to its 64 bytes. It is
+// valid while the record's Buf is retained, which core does for a request's
+// life but a park's: that it releases once the handler returns ErrParked,
+// having taken Final's header, which must not point into the record (RFC 20
+// section 4.7). Its offsets are kept beside it, since NextCommand counts from
+// its own header and Next from the record's start; writing them into the
+// protocol ID, already checked, would change bytes a signature covers.
+// Withdraw the view, and copy the fields out, if core ever reads a header
+// after it releases the record.
+//
+// ponytail: each header allocates once. Make it with the request and State
+// Route allocates, or one array for a record, if a profile shows it.
+type header struct {
+	h    *wire.Header
+	conn *Conn
+	off  int // where it lies in its record
+	next int // the record's offset of the next member: 0 for the last, pastEnd for a refused step
+}
 
-func (v header) Op() uint32 { return uint32(v.h.Command()) }
+// Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
+func (v *header) Op() uint32 {
+	if v.h == &multiProtocol {
+		return OpMultiProtocol
+	}
+	return uint32(v.h.Command())
+}
 
-// Version is 0: a request's dialect is its connection's, which NEGOTIATE
-// fixes, and none is negotiated here.
-func (v header) Version() core.Version { return 0 }
+// Version is the connection's negotiated dialect (RFC 20 §4.7), 0 until it
+// has one. It is read at each call, so the reply to the NEGOTIATE that fixes
+// the dialect is encoded at it. So is one routed before it and encoded after,
+// whose room was reckoned at 0: a reply that grows with the dialect must bound
+// itself at the highest, as NEGOTIATE's does.
+func (v *header) Version() core.Version { return core.Version(v.conn.dialect()) }
 
-// Next is the offset of the next member, NextCommand itself at offset 0.
-func (v header) Next() int { return int(v.h.NextCommand()) }
+// Next is the record's offset of the next member; 0 for the last.
+func (v *header) Next() int { return v.next }
 
 // Related reports SMB2_FLAGS_RELATED_OPERATIONS: the member takes its
 // session, tree and file from the one before it (MS-SMB2 2.2.1.2, 3.3.5.2.7.2).
-func (v header) Related() bool { return v.h.Flags()&wire.FlagRelatedOperations != 0 }
-
-func (v header) raw() *wire.Header { return v.h }
-func (v header) at() int           { return 0 }
-
-// badNext is a header at offset 0 refused for its NextCommand. Its Next is
-// pastEnd, a step the walk refuses, so the chain ends there and the replies
-// before it go out before the connection closes (RFC 20 §4.7, RFC 22 §16.5).
-type badNext struct{ header }
-
-func (badNext) Next() int { return pastEnd }
+func (v *header) Related() bool { return v.h.Flags()&wire.FlagRelatedOperations != 0 }
 
 // pastEnd is an offset past the end of every record: a Direct TCP header
-// counts at most MaxRecord bytes.
+// counts at most MaxRecord bytes. It is the Next of a header refused for its
+// NextCommand, a step the walk refuses, so the chain ends there and the
+// replies before it go out before the connection closes (RFC 20 §4.7, RFC 22
+// §16.5).
 const pastEnd = wire.MaxRecord + 1
 
-// member is a header past the first in its record, with its offset and the
-// record's offset of the next member: 0 for the last, pastEnd for a refused
-// step.
-//
-// ponytail: each member past the first allocates once, for its offsets. Give
-// a record one array of offsets, filled as its chain is walked, if a profile
-// shows chains.
-type member struct {
-	header
-	off, next int
-}
+// multiProtocol stands for the header of an SMB1 NEGOTIATE, which has none of
+// SMB2's: a NEGOTIATE's with every other field 0, whose reply is the one
+// MS-SMB2 3.3.5.3.1 describes. Nothing writes it.
+var multiProtocol = wire.Header{0xFE, 'S', 'M', 'B', wire.HeaderLen}
 
-func (m *member) Next() int { return m.next }
-func (m *member) at() int   { return m.off }
-
-// view is a header this stage decoded: its bytes and where they lie.
-type view interface {
-	core.Header
-	raw() *wire.Header
-	at() int
-}
-
-// headerStage is SMB2's core.HeaderCodec.
-type headerStage struct{}
+// headerStage is SMB2's core.HeaderCodec on one connection.
+type headerStage struct{ conn *Conn }
 
 // Decode returns the header at off in rec, as a view of its bytes: nil with
 // wire's error for a header no reply can be addressed to, which closes the
 // connection, and the header with its error for a malformed one, which is
-// answered. core wraps either error in ErrDecode (RFC 20 §4.7).
-func (headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
+// answered. core wraps either error in ErrDecode (RFC 20 §4.7). An SMB1
+// NEGOTIATE naming "SMB 2.???" is a record of its own, and every other SMB1
+// message is closed on (RFC 22 §3.1).
+func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 	h, err := wire.DecodeHeader(rec.B, off)
 	if h == nil {
+		if off == 0 && wire.IsMultiProtocolNegotiate(rec.B) {
+			return &header{h: &multiProtocol, conn: s.conn}, nil
+		}
 		return nil, err
 	}
-	stepped := !errors.Is(err, wire.ErrNextCommand)
-	if off == 0 {
-		if !stepped {
-			return badNext{header{h}}, err
-		}
-		return header{h}, err
-	}
-	m := &member{header: header{h}, off: off}
+	v := &header{h: h, conn: s.conn, off: off}
 	switch {
-	case !stepped:
-		m.next = pastEnd
+	case errors.Is(err, wire.ErrNextCommand):
+		v.next = pastEnd
 	case h.NextCommand() != 0:
-		m.next = off + int(h.NextCommand())
+		v.next = off + int(h.NextCommand())
 	}
-	return m, err
+	return v, err
 }
 
 // Encode appends the reply's header for s and, for a status other than
@@ -122,7 +115,7 @@ func (headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 // alone needs (RFC 22 §16.5, MS-SMB2 3.3.4.4). A success's body is its
 // command's.
 func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) error {
-	v, ok := h.(view)
+	v, ok := h.(*header)
 	if !ok {
 		return errForeign
 	}
@@ -138,7 +131,7 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	// would take a client holding one credit down to zero. Grant what RFC 22
 	// section 3.3 states, what the client asks, up to the connection's
 	// target, once a stage keeps the connection's credit count.
-	out.B = wire.AppendReply(out.B, v.raw(), uint32(s), 1)
+	out.B = wire.AppendReply(out.B, v.h, uint32(s), 1)
 	// decision: every status but success gets the ERROR body here, though RFC
 	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
 	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
@@ -168,17 +161,18 @@ func (headerStage) Chain(out *resources.Buf, prev int) error {
 }
 
 // Args is the bytes of h's message past its 64-byte header, to the next
-// member or the record's end; nil for a header this stage did not decode.
+// member or the record's end; nil for a header this stage did not decode and
+// for an SMB1 NEGOTIATE, which Decode read whole.
 func (headerStage) Args(rec *resources.Buf, h core.Header) []byte {
-	v, ok := h.(view)
-	if !ok {
+	v, ok := h.(*header)
+	if !ok || v.h == &multiProtocol {
 		return nil
 	}
-	end := v.Next()
+	end := v.next
 	if end == 0 || end > len(rec.B) {
 		end = len(rec.B)
 	}
-	return rec.B[v.at()+wire.HeaderLen : end]
+	return rec.B[v.off+wire.HeaderLen : end]
 }
 
 // HasResult is true: a row's reply follows every SMB2 header, its error
@@ -201,6 +195,9 @@ type router struct {
 	table *core.OpTable
 	conn  *core.Conn
 	smb   *Conn
+	// negotiation is how far the connection's negotiation has come. Requests
+	// are routed each on a goroutine of its own, and core routes each once.
+	negotiation atomic.Int32
 }
 
 // routed is a request and its State, allocated together, so routing a request
@@ -213,15 +210,14 @@ type routed struct {
 
 // Route returns the table and a Request of the request's own, whose State is
 // prev's for a related member and a new one on the router's Conn for every
-// other request, a related member with no prev included (RFC 20 §4.7).
+// other request, a related member with no prev included (RFC 20 §4.7). The
+// request's version is its connection's dialect, 0 until NEGOTIATE fixes one.
 //
-// decision: every request is routed at version 0 and level NeedsNothing, and
-// a new State holds no session, tree or open. A request's dialect is the one
-// NEGOTIATE fixes for its connection, and its level is what its session and
-// tree reach; no stage negotiates or keeps a session or a tree yet, so none
-// has either, and a row that needs more than nothing meets its check only
-// once the pipeline's row checks land. Withdrawn once NEGOTIATE fixes a
-// dialect and a request's session and tree are resolved here. A CANCEL is
+// decision: every request is routed at level NeedsNothing, and a new State
+// holds no session, tree or open. A request's level is what its session and
+// tree reach; no stage keeps either yet, so none has one, and a row that needs
+// more than nothing meets its check only once the pipeline's row checks land.
+// Withdrawn once a request's session and tree are resolved here. A CANCEL is
 // refused here, ErrCancel, which the table maps to a row with no reply, so
 // every CANCEL counts in adapter_refusals_total{protocol="smb",stage="route"}
 // until CANCEL gets its own row. A CANCEL inside a compound ends the chain
@@ -229,11 +225,16 @@ type routed struct {
 // answered, and the members after it neither run nor are answered, a case
 // MS-SMB2 leaves undefined.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	// A CANCEL is answered nothing (MS-SMB2 3.3.5.16).
-	if h.Op() == wire.CommandCancel {
+	switch h.Op() {
+	case wire.CommandCancel: // answered nothing (MS-SMB2 3.3.5.16)
 		return r.table, nil, ErrCancel
+	case wire.CommandNegotiate, OpMultiProtocol:
+		if !r.negotiate(h.Op()) {
+			r.conn.Close(ErrNegotiated)
+			return r.table, nil, ErrNegotiated
+		}
 	}
-	q := &routed{req: core.Request{Version: 0, Level: core.NeedsNothing, Conn: r.conn}}
+	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
 	if s := stateOf(prev); s != nil {
 		q.req.State = s
 	} else {
@@ -241,6 +242,24 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		q.req.State = &q.state
 	}
 	return r.table, &q.req, nil
+}
+
+// negotiate takes the connection's negotiation to op, a NEGOTIATE's, and
+// reports whether op may run: an SMB2 one after an SMB1 one or none, an SMB1
+// one after none.
+//
+// decision: an SMB2 NEGOTIATE that was refused counts as the connection's one,
+// where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen: RFC 22
+// §4.1 closes on any second one, and which of two runs first would otherwise
+// be a race. A client refused a dialect connects again. The close also drops
+// the replies a chain still holds, so a chain of two is answered nothing, its
+// first included. Overturned if a client is seen to send its second offer on
+// the connection, or in the chain, of the first.
+func (r *router) negotiate(op uint32) bool {
+	if op == OpMultiProtocol {
+		return r.negotiation.CompareAndSwap(negotiateNone, negotiateMulti)
+	}
+	return r.negotiation.Swap(negotiateDone) != negotiateDone
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

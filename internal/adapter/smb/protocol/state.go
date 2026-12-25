@@ -41,6 +41,16 @@ type Conn struct {
 	// once, whole. It never changes after, so the connection's requests, each
 	// on a goroutine of its own, read it without a lock.
 	Negotiated atomic.Pointer[Negotiated]
+
+	dialects []uint16 // those the operator's range admits, the highest first
+}
+
+// dialect is the dialect the connection negotiated, 0 until it has.
+func (c *Conn) dialect() uint16 {
+	if n := c.Negotiated.Load(); n != nil {
+		return n.dialect
+	}
+	return 0
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a
@@ -48,6 +58,8 @@ type Conn struct {
 type Negotiated struct {
 	Caps       Caps
 	ClientGuid [16]byte
+
+	dialect uint16 // the version the connection's messages are coded at
 }
 
 // Caps is what a connection's dialect and negotiate contexts give it, which
@@ -55,7 +67,7 @@ type Negotiated struct {
 type Caps struct {
 	Signing      SigningAlg // HMAC-SHA256, AES-CMAC, AES-GMAC
 	Encryption   Cipher     // none, AES-128/256-CCM/GCM
-	Leases       LeaseKind  // none, file, directory
+	Leases       LeaseKind  // none, file
 	Durable      DurableKind
 	Multichannel bool
 	LargeMTU     bool

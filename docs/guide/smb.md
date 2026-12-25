@@ -8,13 +8,10 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > [SMB protocol internals](../internals/smb-protocol.md).
 
 > **Not available yet on this version.** This version does not serve SMB. You
-> cannot mount a share from it today:
->
-> - The SMB adapter cannot be turned on: `dfsctl adapter set smb --enabled` is
->   refused with `unknown_key`, because the node does not declare the adapter
->   settings yet.
-> - Once it can be turned on, it answers every SMB command with
->   `STATUS_NOT_SUPPORTED` until its command handlers are built.
+> cannot mount a share from it today: `dfsctl adapter set smb --enabled` turns
+> the SMB adapter on, but all it does is agree on a dialect with a client. It
+> answers every other command, signing in included, with
+> `STATUS_NOT_SUPPORTED` until its command handlers are built.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is served.
@@ -46,9 +43,9 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving SMB at all | Yes | **No**: the adapter cannot be enabled, and answers every command `STATUS_NOT_SUPPORTED` |
+| Serving SMB at all | Yes | **No**: the adapter agrees on a dialect with a client, and answers every other command `STATUS_NOT_SUPPORTED` |
 | Default port | 12445 | 12445 (`adapters.smb.port`) |
-| Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting, not settable yet); SMB 2.0.2 is not offered |
+| Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting); SMB 2.0.2 is not offered |
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |
 | Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy (kept for when SMB is served) |
 | Users, groups, directory, domain join | Yes | Yes, through `dfsctl` |
@@ -165,8 +162,7 @@ To mount at boot, see [Mount at boot](persistent-mounts.md).
 ## Dialects
 
 > **On this version:** the dialects served are the `adapters.smb.dialects`
-> setting, from `2.1` to `3.1.1` by default (it cannot be changed yet:
-> `unknown_key`). SMB 2.0.2 is not offered.
+> setting, from `2.1` to `3.1.1` by default. SMB 2.0.2 is not offered.
 
 SMB picks the dialect by itself: client and server agree on the newest one both
 support. Most clients need no version option.

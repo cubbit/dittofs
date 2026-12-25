@@ -69,7 +69,7 @@ func decodeAll(t *testing.T, rec *resources.Buf) []core.Header {
 	t.Helper()
 	var hs []core.Header
 	for off := 0; ; {
-		h, err := headerStage{}.Decode(rec, off)
+		h, err := headerStage{&Conn{}}.Decode(rec, off)
 		if h == nil || err != nil {
 			t.Fatalf("Decode at %d = %v, %v", off, h, err)
 		}
@@ -83,7 +83,7 @@ func decodeAll(t *testing.T, rec *resources.Buf) []core.Header {
 // Next is the record's offset of the next member, not NextCommand, which
 // counts from the member's own header: core's walk follows Next.
 func TestDecodeWalksAChainByTheRecordsOffsets(t *testing.T) {
-	h, err := headerStage{}.Decode(&resources.Buf{B: request(cmdNegotiate, 0, 0, 1, 36, 0)}, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: request(cmdNegotiate, 0, 0, 1, 36, 0)}, 0)
 	if h == nil || err != nil || h.Op() != cmdNegotiate || h.Next() != 0 || h.Related() || h.Version() != 0 {
 		t.Fatalf("a single NEGOTIATE: Decode = %v, %v; want Op 0, Next 0, not related, version 0", h, err)
 	}
@@ -126,7 +126,7 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 		{"command 0x0013", patched(ok, 12, 0x13), 0},
 		{"protocol ID 0xFC 'SMB'", patched(ok, 0, 0xfc), 0},
 	} {
-		if h, err := (headerStage{}).Decode(&resources.Buf{B: c.rec}, c.off); h != nil || err == nil {
+		if h, err := (headerStage{&Conn{}}).Decode(&resources.Buf{B: c.rec}, c.off); h != nil || err == nil {
 			t.Errorf("%s: Decode = %v, %v; want no header and an error", c.name, h, err)
 		}
 	}
@@ -147,7 +147,7 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 		{"NextCommand 68, past the first", patched(second, 80+20, 68), 80, -1, false},
 		{"StructureSize 65 and NextCommand 80, past the first", patched(patched(second, 80+20, 80), 80+4, 0x41), 80, 160, true},
 	} {
-		h, err := headerStage{}.Decode(&resources.Buf{B: c.rec}, c.off)
+		h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: c.rec}, c.off)
 		if h == nil || err == nil || errors.Is(err, wire.ErrNextCommand) == c.keepsStep {
 			t.Errorf("%s: Decode = %v, %v; want the header and its error", c.name, h, err)
 			continue
@@ -165,8 +165,8 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 // credit, then the ERROR response's 9 bytes; a success is the header alone,
 // its body the command's.
 func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
-	req := request(cmdNegotiate, 0, 0, 42, 36, 0)
-	h, err := headerStage{}.Decode(&resources.Buf{B: req}, 0)
+	req := request(cmdRead, 0, 0, 42, 36, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
 		{"STATUS_SUCCESS", 0, reply([]byte{0, 0, 0, 0})},
 	} {
 		out := &resources.Buf{}
-		if err := (headerStage{}).Encode(h, c.s, out); err != nil {
+		if err := (headerStage{&Conn{}}).Encode(h, c.s, out); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if !bytes.Equal(out.B, c.want) {
@@ -207,12 +207,12 @@ func TestChainedRepliesLieAtMultiplesOfEight(t *testing.T) {
 	var starts []int
 	for i, h := range hs {
 		if i > 0 {
-			if err := (headerStage{}).Chain(out, starts[i-1]); err != nil {
+			if err := (headerStage{&Conn{}}).Chain(out, starts[i-1]); err != nil {
 				t.Fatal(err)
 			}
 		}
 		starts = append(starts, len(out.B))
-		if err := (headerStage{}).Encode(h, statuses[i], out); err != nil {
+		if err := (headerStage{&Conn{}}).Encode(h, statuses[i], out); err != nil {
 			t.Fatal(err)
 		}
 		if statuses[i] == 0 {
@@ -242,7 +242,7 @@ func TestArgsAreEachMembersOwn(t *testing.T) {
 		bytes.Repeat([]byte{0xa2}, 24),
 	}
 	for i, h := range decodeAll(t, rec) {
-		if got := (headerStage{}).Args(rec, h); !bytes.Equal(got, want[i]) {
+		if got := (headerStage{&Conn{}}).Args(rec, h); !bytes.Equal(got, want[i]) {
 			t.Errorf("member %d: Args = % x\nwant % x", i, got, want[i])
 		}
 	}
@@ -253,13 +253,13 @@ func TestReplyLenBoundsEncode(t *testing.T) {
 	for i, h := range decodeAll(t, &resources.Buf{B: chainOfThree()}) {
 		for _, s := range []core.Status{0, wire.StatusNotSupported, statusInvalidParameter, statusInternalError} {
 			out := &resources.Buf{}
-			if err := (headerStage{}).Encode(h, s, out); err != nil {
+			if err := (headerStage{&Conn{}}).Encode(h, s, out); err != nil {
 				t.Fatal(err)
 			}
-			if err := (headerStage{}).Chain(out, 0); err != nil {
+			if err := (headerStage{&Conn{}}).Chain(out, 0); err != nil {
 				t.Fatal(err)
 			}
-			if n := (headerStage{}).ReplyLen(h); len(out.B) > n {
+			if n := (headerStage{&Conn{}}).ReplyLen(h); len(out.B) > n {
 				t.Errorf("member %d, status %#x: Encode and Chain write %d bytes, past ReplyLen %d", i, uint32(s), len(out.B), n)
 			}
 		}
@@ -281,15 +281,15 @@ func newRouter() *router {
 // level NeedsNothing, on the router's connection, with a State on the
 // router's Conn that holds no session, tree, table or open. A related member
 // comes after one whose request is at level NeedsTree, a level it does not
-// take.
+// take. Each is a connection's first, since a second NEGOTIATE is refused.
 func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
-	r := newRouter()
 	for cmd := uint16(0); cmd <= 0x0012; cmd++ {
 		if cmd == cmdCancel {
 			continue // answered nothing, in its own test
 		}
 		for _, flags := range []uint32{0, related} {
-			h, err := headerStage{}.Decode(&resources.Buf{B: request(cmd, flags, 0, 1, 8, 0)}, 0)
+			r := newRouter()
+			h, err := headerStage{r.smb}.Decode(&resources.Buf{B: request(cmd, flags, 0, 1, 8, 0)}, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -317,11 +317,11 @@ func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 // header and Request, so each reply carries its own message ID.
 func TestConcurrentRequestsOnOneConnectionKeepTheirOwn(t *testing.T) {
 	const n = 8
-	var hs headerStage
+	hs := headerStage{&Conn{}}
 	r := newRouter()
 	headers := make([]core.Header, n)
 	for i := range headers {
-		h, err := hs.Decode(&resources.Buf{B: request(cmdNegotiate, 0, 0, uint64(100+i), 36, 0)}, 0)
+		h, err := hs.Decode(&resources.Buf{B: request(cmdRead, 0, 0, uint64(100+i), 36, 0)}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -358,39 +358,44 @@ func TestConcurrentRequestsOnOneConnectionKeepTheirOwn(t *testing.T) {
 	}
 }
 
-// The header stage decodes and encodes a single message, and decodes each
-// refusal with a header, with no allocation; a member past the first costs
-// one, for its offsets.
+// A header costs one allocation wherever it lies and whatever is wrong with
+// it, and its reply's none.
 func TestHeaderStageAllocs(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the race detector changes allocation counts")
 	}
-	var hs headerStage
-	single := &resources.Buf{B: request(cmdNegotiate, 0, 0, 1, 36, 0)}
+	hs := headerStage{&Conn{}}
+	single := &resources.Buf{B: request(cmdRead, 0, 0, 1, 36, 0)}
+	structure := request(cmdRead, 0, 0, 1, 200, 0)
+	structure[4] = 0x41 // StructureSize 65
+	for _, c := range []struct {
+		name string
+		rec  []byte
+		off  int
+	}{
+		{"a single message", single.B, 0},
+		{"StructureSize 65", structure, 0},
+		{"NextCommand 68", request(cmdRead, 0, 68, 1, 200, 0), 0},
+		{"a member past the first", chainOfThree(), 80},
+	} {
+		rec := &resources.Buf{B: c.rec}
+		if n := testing.AllocsPerRun(100, func() { _, _ = hs.Decode(rec, c.off) }); n != 1 {
+			t.Errorf("%s: its header's decode allocates %v times, want 1", c.name, n)
+		}
+	}
+
+	h, err := hs.Decode(single, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := &resources.Buf{B: make([]byte, 0, replyLen)}
 	if n := testing.AllocsPerRun(100, func() {
-		h, _ := hs.Decode(single, 0)
 		for _, s := range []core.Status{0, wire.StatusNotSupported} {
 			out.B = out.B[:0]
 			_ = hs.Encode(h, s, out)
 		}
 	}); n != 0 {
-		t.Errorf("a single message's decode and encodes allocate %v times, want 0", n)
-	}
-
-	structure := request(cmdNegotiate, 0, 0, 1, 200, 0)
-	structure[4] = 0x41 // StructureSize 65
-	step := request(cmdNegotiate, 0, 68, 1, 200, 0)
-	for name, b := range map[string][]byte{"StructureSize 65": structure, "NextCommand 68": step} {
-		rec := &resources.Buf{B: b}
-		if n := testing.AllocsPerRun(100, func() { _, _ = hs.Decode(rec, 0) }); n != 0 {
-			t.Errorf("the refusal of %s allocates %v times, want 0", name, n)
-		}
-	}
-
-	chain := &resources.Buf{B: chainOfThree()}
-	if n := testing.AllocsPerRun(100, func() { _, _ = hs.Decode(chain, 80) }); n != 1 {
-		t.Errorf("a member past the first allocates %v times, want 1", n)
+		t.Errorf("a reply's encode allocates %v times, want 0", n)
 	}
 }
 
@@ -401,7 +406,7 @@ func TestACancelIsAnsweredNothing(t *testing.T) {
 	r := newRouter()
 	for _, flags := range []uint32{0, wire.FlagAsyncCommand} {
 		req := request(cmdCancel, flags, 0, 42, 36, 0)
-		h, err := headerStage{}.Decode(&resources.Buf{B: req}, 0)
+		h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -427,10 +432,10 @@ func (otherHeader) Related() bool         { return false }
 // A header the stage did not decode is refused by Encode and has no arguments.
 func TestAForeignHeader(t *testing.T) {
 	out := &resources.Buf{}
-	if err := (headerStage{}).Encode(otherHeader{}, 0, out); !errors.Is(err, errForeign) {
+	if err := (headerStage{&Conn{}}).Encode(otherHeader{}, 0, out); !errors.Is(err, errForeign) {
 		t.Errorf("Encode of a foreign header returns %v", err)
 	}
-	if args := (headerStage{}).Args(&resources.Buf{B: make([]byte, 64)}, otherHeader{}); args != nil {
+	if args := (headerStage{&Conn{}}).Args(&resources.Buf{B: make([]byte, 64)}, otherHeader{}); args != nil {
 		t.Errorf("Args of a foreign header is %v", args)
 	}
 }
@@ -444,12 +449,12 @@ func TestAForeignHeader(t *testing.T) {
 // 3.3.5.2, 3.3.1.2, 2.2.1.1's flags table; RFC 22 section 3.3).
 func TestAnAsyncFormsReplyIsGrantedAsAnySynchronousOne(t *testing.T) {
 	req := request(cmdRead, wire.FlagAsyncCommand, 0, 42, 0, 0)
-	h, err := headerStage{}.Decode(&resources.Buf{B: req}, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := &resources.Buf{}
-	if err := (headerStage{}).Encode(h, wire.StatusNotSupported, out); err != nil {
+	if err := (headerStage{&Conn{}}).Encode(h, wire.StatusNotSupported, out); err != nil {
 		t.Fatal(err)
 	}
 	if got := binary.LittleEndian.Uint16(out.B[14:]); got != 1 {

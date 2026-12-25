@@ -3794,7 +3794,7 @@ capabilities value the connection carries:
 type Caps struct {
 	Signing      SigningAlg // HMAC-SHA256, AES-CMAC, AES-GMAC
 	Encryption   Cipher     // none, AES-128/256-CCM/GCM
-	Leases       LeaseKind  // none, file, directory
+	Leases       LeaseKind  // none, file
 	Durable      DurableKind
 	Multichannel bool
 	LargeMTU     bool

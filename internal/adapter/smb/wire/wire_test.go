@@ -350,6 +350,31 @@ func TestAppendReplyTakesNoAsyncForm(t *testing.T) {
 	}
 }
 
+// A NEGOTIATE's reply names no session and no tree, whatever its request's
+// header holds, and any other command's keeps both (MS-SMB2 2.2.1.2). Catches a
+// client told that it has a session before it signs in.
+func TestANegotiatesReplyNamesNoSessionAndNoTree(t *testing.T) {
+	for _, c := range []struct {
+		command, tree uint16
+		session       uint64
+	}{
+		{command: 0x0000},
+		{command: 0x0003, tree: 7, session: 9},
+	} {
+		req := patched(readGolden(t, "sync_request"), 12, byte(c.command), 0)
+		binary.LittleEndian.PutUint32(req[36:], 7)
+		binary.LittleEndian.PutUint64(req[40:], 9)
+		h, err := DecodeHeader(req, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := AppendReply(nil, h, 0, 1)
+		if tree, session := binary.LittleEndian.Uint32(reply[36:]), binary.LittleEndian.Uint64(reply[40:]); tree != uint32(c.tree) || session != c.session {
+			t.Errorf("command %#x of tree 7 and session 9 is answered under tree %d and session %d, want %d and %d", c.command, tree, session, c.tree, c.session)
+		}
+	}
+}
+
 func TestAppendErrorWritesTheNineByteBody(t *testing.T) {
 	got := AppendError([]byte{0xaa})
 	if want := append([]byte{0xaa}, readGolden(t, "error_body")...); !bytes.Equal(got, want) {

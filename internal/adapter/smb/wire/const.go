@@ -19,14 +19,30 @@ const (
 // ProtocolSMB2 is the protocol ID that opens a server's own SMB2 message on
 // the Direct TCP stream, 0xFE 'S' 'M' 'B' read as the little-endian field it
 // is (MS-SMB2 2.2.1.2), the one header DecodeHeader decodes. A transform
-// header the reader unwraps (RFC 22 section 4.1) and an SMB1 NEGOTIATE the
-// server answers (RFC 22 section 3.1) are told apart upstream, and their IDs
-// arrive with the reader that reads them.
+// header the reader unwraps (RFC 22 section 4.1) is told apart upstream, and
+// its ID arrives with the reader that reads it; an SMB1 NEGOTIATE the server
+// answers (RFC 22 section 3.1) is IsMultiProtocolNegotiate's.
 const ProtocolSMB2 = 0x424D53FE
 
-// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 2.2.1.2,
-// 3.3.5.16): the protocol's router refuses it, ErrCancel in hand.
-const CommandCancel = 0x000C
+// The commands the protocol's stages tell from every other (MS-SMB2 2.2.1.2).
+const (
+	// CommandNegotiate is NEGOTIATE, which a connection serves once.
+	CommandNegotiate = 0x0000
+	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
+	// the protocol's router refuses it, ErrCancel in hand.
+	CommandCancel = 0x000C
+)
+
+// The dialects a NEGOTIATE names (MS-SMB2 2.2.3, 2.2.4).
+const (
+	Dialect210 = 0x0210
+	Dialect300 = 0x0300
+	Dialect302 = 0x0302
+	Dialect311 = 0x0311
+	// DialectWildcard answers an SMB1 NEGOTIATE naming "SMB 2.???": the
+	// client's SMB2 NEGOTIATE, which follows, fixes the dialect.
+	DialectWildcard = 0x02FF
+)
 
 // lastCommand is OPLOCK_BREAK, the highest of the command codes MS-SMB2
 // 2.2.1.2 defines, all those from 0 to it. MS-SMB2 2.2.1.1 adds 0x0013,
@@ -60,4 +76,6 @@ const (
 	StatusInvalidParameter = 0xC000000D
 	StatusNotSupported     = 0xC00000BB
 	StatusInternalError    = 0xC00000E5
+	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
+	StatusNoPreauthOverlap = 0xC05D0000
 )
