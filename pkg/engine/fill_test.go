@@ -207,7 +207,7 @@ func TestAFillNamesTheAsOfBeforeTheLookup(t *testing.T) {
 	var wrote error // the hook runs on the read's goroutine, so it fails nothing itself
 	r = newRemote(t, rigOpts{fills: true, content: func(inner engine.Content) engine.Content {
 		return &afterCovering{Content: inner, hook: func() {
-			_, wrote = r.e.Write(t.Context(), r.share.ID, f, 64*kib, []byte("after"), engine.WriteOpts{Done: func() {}})
+			_, wrote = r.e.Write(t.Context(), r.share.ID, f, 64*kib, []byte("after"), engine.WriteOpts{})
 		}}
 	}})
 	var want []byte
@@ -224,6 +224,7 @@ func TestAFillNamesTheAsOfBeforeTheLookup(t *testing.T) {
 // and its bound full, declines a fifth span under the bound reason, while
 // share B's read fills.
 func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
+	// The heap default fits heapCopies of its five chunks, so it sets no slack.
 	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk})
 	var chunks [][]byte
 	for i := range 5 {
