@@ -1584,10 +1584,11 @@ in three groups:
      stage judges its credential, and route answers it `RPC_MISMATCH`
      ([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)). An NFSv4 `COMPOUND`'s tag
      and minor version are read with its header (§4.8).
-   - **unwrap** — decrypt, verify a signature or checksum (§5.5).
+   - **unwrap** — decrypt, verify a signature or checksum, SMB's message-ID
+     window before its signature (§5.5).
    - **admit** — charge the connection's flow control (§6.3).
-   - **replay check** — NFSv4.1 slot and sequence; the SMB message-ID window.
-     SMB's `ChannelSequence` is the open's, checked at the primary
+   - **replay check** — NFSv4.1 slot and sequence. SMB has none: its
+     `ChannelSequence` is the open's, checked at the primary
      ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
    - **route**: the header to its version's table and its operation's row,
      then the row's checks (§4.2): an operation the table lacks or the
@@ -3415,7 +3416,7 @@ func (c *Conn) SetSession(s string)
 
 // HoldCodec is the stage a table that Holds needs (§4.6). The key doubles as
 // the async ID the interim and final replies carry; no two of a connection's
-// pending requests share one, since the replay check refuses a message ID
+// pending requests share one, since the window at unwrap refuses a message ID
 // already used (§4.1; MS-SMB2 3.3.5.2.3). The interim, like every
 // reply, passes Security.Wrap, so an encrypting session sends nothing in clear.
 // Cancels is asked after Unwrap, so an unverified cancel ends no hold. core

@@ -47,6 +47,10 @@ type header struct {
 	conn *Conn
 	off  int // where it lies in its record
 	next int // the record's offset of the next member: 0 for the last, pastEnd for a refused step
+
+	refused bool // Decode refused it, so it is not unwrapped and Encode takes its message ID
+	granted bool // its reply was encoded once, and grant is what it grants
+	grant   uint16
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -100,7 +104,7 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 		}
 		return nil, err
 	}
-	v := &header{h: h, conn: s.conn, off: off}
+	v := &header{h: h, conn: s.conn, off: off, refused: err != nil}
 	switch {
 	case errors.Is(err, wire.ErrNextCommand):
 		v.next = pastEnd
@@ -119,19 +123,17 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	if !ok {
 		return errForeign
 	}
-	// ponytail: every reply grants one credit, which never takes a client
-	// past any credit target and keeps its balance above zero, an async-form
-	// request's reply included: this stage puts no request off, so that
-	// reply takes no async form - the form belongs to the stage that puts a
-	// request off, with the AsyncId it chose (MS-SMB2 3.3.4.2) - and falls
-	// under 3.3.4.4's Otherwise, which grants per 3.3.1.2 at least 1 (RFC 22
-	// section 3.3), never its CreditResponse 0 branch: that keys on
-	// Request.AsyncId, the server's own, zeroed on receipt by 3.3.5.2 and set
-	// only by 3.3.4.2 going async, not on the form a request arrives with, and
-	// would take a client holding one credit down to zero. Grant what RFC 22
-	// section 3.3 states, what the client asks, up to the connection's
-	// target, once a stage keeps the connection's credit count.
-	out.B = wire.AppendReply(out.B, v.h, uint32(s), 1)
+	// decision: a header is granted its credits once, by the first reply
+	// encoded under it: a reply whose results do not encode is encoded again
+	// with a status alone, and the client reads only the second. Overturned if
+	// core comes to send two replies under one header.
+	if !v.granted {
+		if v.refused { // answered, so its ID is spent as any other's
+			v.conn.credits.take(v.h.MessageID(), v.charge())
+		}
+		v.grant, v.granted = v.conn.credits.grant(v.h.Credits()), true
+	}
+	out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)
 	// decision: every status but success gets the ERROR body here, though RFC
 	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
 	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
@@ -195,9 +197,19 @@ type router struct {
 	table *core.OpTable
 	conn  *core.Conn
 	smb   *Conn
-	// negotiation is how far the connection's negotiation has come. Requests
-	// are routed each on a goroutine of its own, and core routes each once.
-	negotiation atomic.Int32
+	// negotiated is set by the connection's first SMB2 NEGOTIATE. Requests are
+	// routed each on a goroutine of its own, and core routes each once. An SMB1
+	// NEGOTIATE needs no mark: its message ID is 0, which the window grants
+	// once, so it is the connection's first message or closes it.
+	//
+	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
+	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
+	// RFC 22 §4.1 closes on any second one, and which of two runs first would
+	// otherwise be a race. A client refused a dialect connects again. The close
+	// also drops the replies a chain still holds, so a chain of two is answered
+	// nothing, its first included. Overturned if a client is seen to send its
+	// second offer on the connection, or in the chain, of the first.
+	negotiated atomic.Bool
 }
 
 // routed is a request and its State, allocated together, so routing a request
@@ -228,8 +240,8 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 	switch h.Op() {
 	case wire.CommandCancel: // answered nothing (MS-SMB2 3.3.5.16)
 		return r.table, nil, ErrCancel
-	case wire.CommandNegotiate, OpMultiProtocol:
-		if !r.negotiate(h.Op()) {
+	case wire.CommandNegotiate:
+		if r.negotiated.Swap(true) {
 			r.conn.Close(ErrNegotiated)
 			return r.table, nil, ErrNegotiated
 		}
@@ -242,24 +254,6 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		q.req.State = &q.state
 	}
 	return r.table, &q.req, nil
-}
-
-// negotiate takes the connection's negotiation to op, a NEGOTIATE's, and
-// reports whether op may run: an SMB2 one after an SMB1 one or none, an SMB1
-// one after none.
-//
-// decision: an SMB2 NEGOTIATE that was refused counts as the connection's one,
-// where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen: RFC 22
-// §4.1 closes on any second one, and which of two runs first would otherwise
-// be a race. A client refused a dialect connects again. The close also drops
-// the replies a chain still holds, so a chain of two is answered nothing, its
-// first included. Overturned if a client is seen to send its second offer on
-// the connection, or in the chain, of the first.
-func (r *router) negotiate(op uint32) bool {
-	if op == OpMultiProtocol {
-		return r.negotiation.CompareAndSwap(negotiateNone, negotiateMulti)
-	}
-	return r.negotiation.Swap(negotiateDone) != negotiateDone
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

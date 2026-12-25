@@ -18,13 +18,6 @@ var ErrNegotiated = errors.New("smb: a second NEGOTIATE on the connection")
 // commands are 16 bits, so none is this one.
 const OpMultiProtocol = 1 << 16
 
-// How far a connection's negotiation has come, which the router keeps.
-const (
-	negotiateNone  = iota
-	negotiateMulti // an SMB1 NEGOTIATE was routed: an SMB2 one may follow
-	negotiateDone  // an SMB2 NEGOTIATE was routed: none may follow
-)
-
 // The bits of a NEGOTIATE's Capabilities the server sets (MS-SMB2 2.2.3,
 // 2.2.4). It serves no DFS, no directory leases and no notifications (RFC 22
 // §3.1), so their bits have no name here.

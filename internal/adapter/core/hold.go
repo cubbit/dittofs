@@ -14,7 +14,7 @@ import (
 
 // HoldCodec is the stage a table that Holds needs. The key doubles as the
 // async ID the interim and final replies carry; no two of a connection's
-// pending requests share one, since the replay check refuses a message ID
+// pending requests share one, since the window at unwrap refuses a message ID
 // already used (§4.1; MS-SMB2 3.3.5.2.3). The interim, like every reply,
 // passes Security.Wrap, so an encrypting session sends nothing in clear.
 // Cancels is asked after Unwrap, so an unverified cancel ends no hold. A

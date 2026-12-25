@@ -221,7 +221,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 
 - **Track:** A. **Depends on:** S2.
 - **Covers:** R13, R20 to R22.
-- **Deliverables:** credits as a state machine behind `core`'s `FlowControl`, its grant written into reply headers, replacing the one-credit grant of the scaffold; the message-ID window behind `ReplayCache`, consulted by T3.3; SMB's `Flow` run through `adaptertest.FlowConformance`.
+- **Deliverables:** credits as a state machine behind `core`'s `FlowControl`, its grant written into reply headers, replacing the one-credit grant of the scaffold; the message-ID window, whose IDs `Unwrap` takes, so a chain's member answered with no call spends its own; SMB's `Flow` run through `adaptertest.FlowConformance`.
 - **Acceptance criteria:**
   - The balance never reaches zero, and passes the target only by the one credit that keeps it at one, under any sequence of requests, interims and finals.
   - `InFlight` reports the requests admitted and not released, with the credit target, 512, as its fixed limit, as `adaptertest.FlowConformance` asks; the credits a client really holds are enforced by the message-ID window. Under a context already ended, `Flow` tries once and returns.

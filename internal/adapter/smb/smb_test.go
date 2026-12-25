@@ -35,6 +35,7 @@ const (
 	cmdUnserved            = 0x0012 // OPLOCK_BREAK, a command the table has no row for yet
 	flagServerToRedir      = 0x00000001
 	flagAsyncCommand       = 0x00000002
+	flagRelated            = 0x00000004
 	statusInvalidParameter = 0xC000000D
 	statusNotSupported     = 0xC00000BB
 	statusInternalError    = 0xC00000E5
@@ -227,22 +228,25 @@ func TestPortZeroBindsAPortTheSystemPicks(t *testing.T) {
 
 // A command the table lacks is answered STATUS_NOT_SUPPORTED
 // under its own message ID, in a record whose Direct TCP header states its
-// length: the reply's header, granting one credit and flagged a response,
-// then the ERROR response's body.
+// length: the reply's header, granting the credits it asks and flagged a
+// response, then the ERROR response's body. The credits are the next message
+// IDs, which the client may use in any order.
 func TestAnUnservedCommandIsNotSupported(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
 	c := dial(t, a)
-	send(t, c, request(cmdUnserved, 0, 0, 7))
-	rs := recv(t, c)
-	if len(rs) != 1 {
-		t.Fatalf("it was answered %d replies, want 1", len(rs))
-	}
-	r := rs[0]
-	if r.status != statusNotSupported || r.id != 7 || r.credits != 1 || r.flags&flagServerToRedir == 0 || string(r.body) != string(errorBody) {
-		t.Errorf("the reply: status %#x, message ID %d, %d credits, flags %#x, body % x; want %#x, 7, 1, SERVER_TO_REDIR set, % x",
-			r.status, r.id, r.credits, r.flags, r.body, statusNotSupported, errorBody)
+	for _, id := range []uint64{0, 7, 1} {
+		send(t, c, request(cmdUnserved, 0, 0, id))
+		rs := recv(t, c)
+		if len(rs) != 1 {
+			t.Fatalf("message ID %d was answered %d replies, want 1", id, len(rs))
+		}
+		r := rs[0]
+		if r.status != statusNotSupported || r.id != id || r.credits != 8 || r.flags&flagServerToRedir == 0 || string(r.body) != string(errorBody) {
+			t.Errorf("the reply: status %#x, message ID %d, %d credits, flags %#x, body % x; want %#x, %d, 8, SERVER_TO_REDIR set, % x",
+				r.status, r.id, r.credits, r.flags, r.body, statusNotSupported, id, errorBody)
+		}
 	}
 }
 
@@ -253,20 +257,20 @@ func TestAMalformedHeaderIsAnsweredAndTheConnectionKept(t *testing.T) {
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
 	c := dial(t, a)
-	bad := request(cmdUnserved, 0, 0, 1)
+	bad := request(cmdUnserved, 0, 0, 0)
 	binary.LittleEndian.PutUint16(bad[4:], 65) // StructureSize
 	send(t, c, bad)
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInvalidParameter || rs[0].id != 1 {
-		t.Fatalf("a header whose StructureSize is 65 was answered %+v, want STATUS_INVALID_PARAMETER under message ID 1", rs)
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInvalidParameter || rs[0].id != 0 {
+		t.Fatalf("a header whose StructureSize is 65 was answered %+v, want STATUS_INVALID_PARAMETER under message ID 0", rs)
 	}
-	send(t, c, request(cmdUnserved, 0, 0, 2))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 2 {
-		t.Errorf("a command after the malformed header was answered %+v, want STATUS_NOT_SUPPORTED under message ID 2", rs)
+	send(t, c, request(cmdUnserved, 0, 0, 1))
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 1 {
+		t.Errorf("a command after the malformed header was answered %+v, want STATUS_NOT_SUPPORTED under message ID 1", rs)
 	}
 }
 
-// A CANCEL, sync and then async, is answered nothing, and the connection
-// stays: the next record read is the reply to a command sent after them,
+// A CANCEL, sync and then async, is answered nothing, whatever message ID it
+// carries, and the connection stays: the next record read is the reply to a command sent after them,
 // and nothing follows it (MS-SMB2 3.3.5.16). The check after Stop, that the
 // connection closes with nothing after that reply, is what catches an
 // answered CANCEL: replies need not come back in their requests' order, and
@@ -277,11 +281,11 @@ func TestACancelIsAnsweredNothing(t *testing.T) {
 	adaptertest.CheckLeaks(t, d.Budgets)
 	srv, a := serve(t, d)
 	c := dial(t, a)
-	async := request(cmdCancel, flagAsyncCommand, 0, 2)
+	async := request(cmdCancel, flagAsyncCommand, 0, 600)
 	binary.LittleEndian.PutUint64(async[32:], 9) // AsyncId, in the async form's place of Reserved and TreeId
-	send(t, c, request(cmdCancel, 0, 0, 1), async, request(cmdUnserved, 0, 0, 3))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 3 {
-		t.Fatalf("the first record read after two CANCELs and a command holds %+v, want the command's STATUS_NOT_SUPPORTED under message ID 3 alone", rs)
+	send(t, c, request(cmdCancel, 0, 0, 5), async, request(cmdUnserved, 0, 0, 0))
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 0 {
+		t.Fatalf("the first record read after two CANCELs and a command holds %+v, want the command's STATUS_NOT_SUPPORTED under message ID 0 alone", rs)
 	}
 	// Stop drains: it returns once the CANCELs, read before the command,
 	// have ended and whatever they were answered is written, then closes.
@@ -303,6 +307,8 @@ func TestARefusedNextCommandEndsTheChainAndTheConnection(t *testing.T) {
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
 	c := dial(t, a)
+	send(t, c, request(cmdUnserved, 0, 0, 0)) // whose reply grants the chain's message IDs
+	recv(t, c)
 	// The second member, at offset 64, carries 4 bytes and then a
 	// header at 132, its offset plus 68, which a walk past the refused step
 	// would answer.
@@ -329,16 +335,16 @@ func TestUnaddressableRecordsCloseTheConnection(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
-	foreign := request(cmdNegotiate, 0, 0, 1)
+	foreign := request(cmdNegotiate, 0, 0, 0)
 	foreign[0] = 0xFC
-	notZero := frame(request(cmdNegotiate, 0, 0, 1))
+	notZero := frame(request(cmdNegotiate, 0, 0, 0))
 	notZero[0] = 1
 	for _, cs := range []struct {
 		name string
 		b    []byte
 	}{
-		{"a message of 63 bytes", frame(request(cmdNegotiate, 0, 0, 1)[:63])},
-		{"a command code of 0x0013", frame(request(0x0013, 0, 0, 1))},
+		{"a message of 63 bytes", frame(request(cmdNegotiate, 0, 0, 0)[:63])},
+		{"a command code of 0x0013", frame(request(0x0013, 0, 0, 0))},
 		{"a protocol ID of 0xFC 'SMB'", frame(foreign)},
 		{"a Direct TCP header whose first byte is not zero", notZero},
 		{"a Direct TCP header past the cap", []byte{0, 0x80, 0x10, 0x01}},
@@ -384,9 +390,9 @@ func TestAnEchoRowIsServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := dial(t, start(t, srv))
-	send(t, c, request(cmdEcho, 0, 0, 5, 4, 0, 0, 0))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != 0 || rs[0].id != 5 || string(rs[0].body) != "\x04\x00\x00\x00" {
-		t.Errorf("an ECHO was answered %+v; want STATUS_SUCCESS under message ID 5 with the body 04 00 00 00", rs)
+	send(t, c, request(cmdEcho, 0, 0, 0, 4, 0, 0, 0))
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != 0 || rs[0].id != 0 || string(rs[0].body) != "\x04\x00\x00\x00" {
+		t.Errorf("an ECHO was answered %+v; want STATUS_SUCCESS under message ID 0 with the body 04 00 00 00", rs)
 	}
 }
 
@@ -408,7 +414,7 @@ func TestAFailedRowIsAnsweredTheErrorBodyAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := dial(t, start(t, srv))
-	for id := uint64(5); id <= 6; id++ {
+	for id := range uint64(2) {
 		send(t, c, request(cmdEcho, 0, 0, id, 4, 0, 0, 0))
 		if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInternalError || rs[0].id != id || string(rs[0].body) != string(errorBody) {
 			t.Errorf("a failed ECHO was answered %+v; want STATUS_INTERNAL_ERROR under message ID %d with the ERROR body alone, % x", rs, id, errorBody)
@@ -456,10 +462,11 @@ func TestAnswersCountUnderSMB(t *testing.T) {
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
 	c := dial(t, a)
-	bad := request(cmdUnserved, 0, 0, 1)
+	bad := request(cmdUnserved, 0, 0, 0)
 	binary.LittleEndian.PutUint16(bad[4:], 65) // StructureSize
-	send(t, c, bad, request(cmdUnserved, 0, 0, 2))
+	send(t, c, bad)
 	recv(t, c)
+	send(t, c, request(cmdUnserved, 0, 0, 1))
 	recv(t, c)
 	want := map[string]float64{"smb/decode_header": 1, "smb/route": 1}
 	if got := refusals(t, d.Metrics); !maps.Equal(got, want) {

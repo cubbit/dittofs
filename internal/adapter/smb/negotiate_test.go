@@ -1,6 +1,7 @@
 package smb_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"net"
@@ -40,13 +41,25 @@ func contexts(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[6:]
 func guid(r reply) string         { return string(r.body[8:24]) }
 func capabilities(r reply) uint32 { return binary.LittleEndian.Uint32(r.body[24:]) }
 
-// negotiated sends msg on c and returns its one reply, a success with a body.
+// withID is a captured message under message ID id.
+func withID(msg []byte, id uint64) []byte {
+	msg = bytes.Clone(msg)
+	binary.LittleEndian.PutUint64(msg[24:], id)
+	return msg
+}
+
+// negotiated sends msg on c and returns its one reply, a success with a body
+// that grants the credits msg asks, and one to SMB1's, which cannot ask.
 func negotiated(t *testing.T, c net.Conn, msg []byte) reply {
 	t.Helper()
+	asked := uint16(1)
+	if msg[0] == 0xFE {
+		asked = binary.LittleEndian.Uint16(msg[14:])
+	}
 	send(t, c, msg)
 	rs := recv(t, c)
-	if len(rs) != 1 || rs[0].status != 0 || rs[0].credits != 1 || rs[0].flags != flagServerToRedir || len(rs[0].body) < 64 {
-		t.Fatalf("a NEGOTIATE was answered %+v; want one success of one credit, flagged a response, with a body", rs)
+	if len(rs) != 1 || rs[0].status != 0 || rs[0].credits != asked || rs[0].flags != flagServerToRedir || len(rs[0].body) < 64 {
+		t.Fatalf("a NEGOTIATE was answered %+v; want one success of %d credits, flagged a response, with a body", rs, asked)
 	}
 	return rs[0]
 }
@@ -105,11 +118,11 @@ func TestASecondNegotiateClosesTheConnection(t *testing.T) {
 		name          string
 		first, second []byte
 	}{
-		{"the same again", first, first},
-		{"another dialect", first, captured(t, "samba-session-negotiate210-request")},
+		{"the same again", first, withID(first, 1)},
+		{"another dialect", first, withID(captured(t, "samba-session-negotiate210-request"), 1)},
 		{"one that does not decode", first, request(cmdNegotiate, 0, 0, 1)},
 		{"an SMB1 one", first, smb1},
-		{"after a refused one", refused, first},
+		{"after a refused one", refused, withID(first, 1)},
 		{"an SMB1 one after a refused one", refused, smb1},
 	} {
 		conn := dial(t, a)
@@ -118,6 +131,73 @@ func TestASecondNegotiateClosesTheConnection(t *testing.T) {
 		send(t, conn, c.second)
 		if err := closed(conn); err != nil {
 			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// charging is an unserved command under message ID id that spends charge
+// credits and asks for one.
+func charging(id uint64, charge uint16) []byte {
+	b := request(cmdUnserved, 0, 0, id)
+	binary.LittleEndian.PutUint16(b[6:], charge)
+	binary.LittleEndian.PutUint16(b[14:], 1)
+	return b
+}
+
+// A request takes the message IDs its CreditCharge covers from those the
+// connection granted: one under an ID never granted, received before, or
+// covered by an earlier charge closes the connection with nothing sent, and a
+// CANCEL takes none (MS-SMB2 3.3.5.2.3, 3.3.5.16).
+func TestAMessageIDIsReceivedOnce(t *testing.T) {
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	_, a := serve(t, d)
+	first := captured(t, "samba-session-negotiate311-request")
+	binary.LittleEndian.PutUint16(first[14:], 4) // so IDs 1 to 4 are granted
+	for _, c := range []struct {
+		name     string
+		answered [][]byte
+		last     []byte
+	}{
+		{"one never granted", nil, charging(5, 1)},
+		{"the NEGOTIATE's again", nil, charging(0, 1)},
+		{"one received before", [][]byte{charging(2, 1)}, charging(2, 1)},
+		{"a charge past the last", nil, charging(3, 3)},
+		{"one an earlier charge covered", [][]byte{charging(1, 3)}, charging(3, 1)},
+		{"past what a charge of 3 was granted", [][]byte{charging(1, 3), charging(4, 1), charging(5, 1), charging(6, 1)}, charging(9, 1)},
+	} {
+		conn := dial(t, a)
+		negotiated(t, conn, first)
+		for _, msg := range c.answered {
+			send(t, conn, request(cmdCancel, 0, 0, binary.LittleEndian.Uint64(msg[24:])), msg)
+			if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].credits != 1 {
+				t.Fatalf("%s: a message ID granted and not received was answered %+v, want STATUS_NOT_SUPPORTED granting one credit", c.name, rs)
+			}
+		}
+		send(t, conn, c.last)
+		if err := closed(conn); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// A chain spends the message ID of each member, one that is answered the failure
+// before it with no call included: sent again, either closes the connection. An
+// ID left unspent would hold the window, which then stops granting.
+func TestAChainSpendsEachMembersMessageID(t *testing.T) {
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	_, a := serve(t, d)
+	for id := uint64(1); id <= 2; id++ {
+		conn := dial(t, a)
+		negotiated(t, conn, captured(t, "samba-session-negotiate311-request"))
+		send(t, conn, append(request(cmdUnserved, 0, 64, 1), request(cmdUnserved, flagRelated, 0, 2)...))
+		if rs := recv(t, conn); len(rs) != 2 || rs[0].status != statusNotSupported || rs[1].status != statusNotSupported {
+			t.Fatalf("a chain of two commands the table lacks was answered %+v, want STATUS_NOT_SUPPORTED twice", rs)
+		}
+		send(t, conn, request(cmdUnserved, 0, 0, id))
+		if err := closed(conn); err != nil {
+			t.Errorf("message ID %d a second time: %v", id, err)
 		}
 	}
 }
@@ -138,7 +218,7 @@ func TestAnSMB1Negotiate(t *testing.T) {
 	if revision(r) != 0x02FF || r.id != 0 || contexts(r) != 0 || capabilities(r) != 0x06 {
 		t.Errorf("answered revision %#x under message ID %d with %d contexts and capabilities %#x; want 0x2ff, 0, 0, 0x6", revision(r), r.id, contexts(r), capabilities(r))
 	}
-	if r := negotiated(t, conn, captured(t, "samba-session-negotiate311-request")); revision(r) != 0x0311 {
+	if r := negotiated(t, conn, withID(captured(t, "samba-session-negotiate311-request"), 1)); revision(r) != 0x0311 {
 		t.Errorf("the SMB2 NEGOTIATE after it was answered revision %#x, want 0x311", revision(r))
 	}
 

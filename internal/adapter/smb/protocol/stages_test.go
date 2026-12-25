@@ -161,9 +161,9 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 	}
 }
 
-// A refusal is the request's header with MS-SMB2 3.3.4.4's changes, one
-// credit, then the ERROR response's 9 bytes; a success is the header alone,
-// its body the command's.
+// A refusal is the request's header with MS-SMB2 3.3.4.4's changes and the
+// credits it asks, then the ERROR response's 9 bytes; a success is the header
+// alone, its body the command's.
 func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
 	req := request(cmdRead, 0, 0, 42, 36, 0)
 	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
@@ -173,7 +173,7 @@ func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
 	reply := func(status []byte) []byte {
 		b := bytes.Clone(req[:64])
 		copy(b[8:], status)              // Status
-		copy(b[14:], []byte{1, 0})       // CreditResponse: one credit
+		copy(b[14:], []byte{8, 0})       // CreditResponse: the 8 asked
 		copy(b[16:], []byte{1, 0, 0, 0}) // Flags: SERVER_TO_REDIR
 		return b
 	}
@@ -440,8 +440,8 @@ func TestAForeignHeader(t *testing.T) {
 	}
 }
 
-// The reply to an async-form request is granted as any synchronous one, one
-// credit and the sync form: no request is put off here, so the reply
+// The reply to an async-form request is granted as any synchronous one, the
+// credits it asks and the sync form: no request is put off here, so the reply
 // falls under 3.3.4.4's Otherwise, not its CreditResponse 0 branch, which
 // keys on Request.AsyncId, the server's own, rather than on the form the
 // request arrives with; ASYNC_COMMAND is not a bit a reply echoes, the
@@ -457,8 +457,8 @@ func TestAnAsyncFormsReplyIsGrantedAsAnySynchronousOne(t *testing.T) {
 	if err := (headerStage{&Conn{}}).Encode(h, wire.StatusNotSupported, out); err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.LittleEndian.Uint16(out.B[14:]); got != 1 {
-		t.Errorf("the reply to an async-form request grants %d credits, want one", got)
+	if got := binary.LittleEndian.Uint16(out.B[14:]); got != 8 {
+		t.Errorf("the reply to an async-form request grants %d credits, want the 8 it asks", got)
 	}
 	if got := binary.LittleEndian.Uint32(out.B[16:]); got != wire.FlagServerToRedir {
 		t.Errorf("the reply to an async-form request carries flags %#x, want SERVER_TO_REDIR alone", got)

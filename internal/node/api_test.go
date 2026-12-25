@@ -305,7 +305,7 @@ func exchanged(t *testing.T, protocol string, c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	var err error
 	if protocol == "smb" {
-		err = node.Negotiate(c, 1)
+		err = node.Negotiate(c)
 	} else {
 		_, err = node.Null(c, 1, 3)
 	}
