@@ -2,21 +2,25 @@ package enginetest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
-// device is a journal device WithDevices adds: its directory and the
-// identity Init gave its journal, which the store records for it.
+// device is a journal device WithDevices adds: its directory, the seam its
+// journal reaches it through, and the identity Init gave its journal, which
+// the store records for it.
 type device struct {
-	dir string
-	id  journal.JournalID
+	dir  string
+	seam *kit.Seam
+	id   journal.JournalID
 }
 
 // WithDevices runs the fixture over n journal devices, one journal each,
@@ -53,7 +57,12 @@ func (f *Fixture) addOthers() {
 	for i := range f.others {
 		dir := f.t.TempDir()
 
-		id, err := journal.Init(ctx, dir, fixtureInstall, f.otherOptions()...)
+		seam, err := kit.NewSeam(dir)
+		if err != nil {
+			f.t.Fatalf("fixture: seam on device %s: %v", dir, err)
+		}
+
+		id, err := journal.Init(ctx, dir, fixtureInstall, f.otherOptions(seam)...)
 		if err != nil {
 			f.t.Fatalf("fixture: journal init on device %s: %v", dir, err)
 		}
@@ -62,7 +71,7 @@ func (f *Fixture) addOthers() {
 			f.t.Fatalf("fixture: record the journal of device %s: %v", dir, err)
 		}
 
-		f.others[i] = device{dir: dir, id: id}
+		f.others[i] = device{dir: dir, seam: seam, id: id}
 	}
 
 	f.Place(f.Share, f.Journal)
@@ -81,10 +90,14 @@ func (f *Fixture) Place(s engine.Share, id journal.JournalID) {
 }
 
 // otherOptions are the options a device WithDevices added opens its journal
-// with: the fixture's own, on the device's own directory rather than through
-// the seam, which is Dir's.
-func (f *Fixture) otherOptions() []journal.Option {
-	return []journal.Option{journaltest.SuitableMount(), journal.WithClock(f.Clock), journal.WithSettings(f.settings)}
+// with: the fixture's own, through the device's own seam rather than Dir's,
+// so its pool conditions no spare, as Dir's does not, and its first spares
+// are ready without zeros written over every cap.
+func (f *Fixture) otherOptions(seam *kit.Seam) []journal.Option {
+	return []journal.Option{
+		journaltest.SuitableMount(), journal.WithStorage(seam.FS()),
+		journal.WithClock(f.Clock), journal.WithSettings(f.settings),
+	}
 }
 
 // openOther opens the journal of a device WithDevices added.
@@ -107,7 +120,12 @@ func (f *Fixture) openOther(
 		marks[i] = journal.SyncMark(m)
 	}
 
-	raw, err := journal.Open(ctx, dir, floor, expect, marks, f.otherOptions()...)
+	i := slices.IndexFunc(f.others, func(d device) bool { return d.dir == dir })
+	if i < 0 {
+		return nil, fmt.Errorf("fixture: no journal device at %s", dir)
+	}
+
+	raw, err := journal.Open(ctx, dir, floor, expect, marks, f.otherOptions(f.others[i].seam)...)
 	if err != nil {
 		return nil, err
 	}
