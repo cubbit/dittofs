@@ -696,6 +696,9 @@ func fillBeside(t *testing.T, j engine.Journal) {
 	if err := h.Fill(ctx, id, 20, []byte("YY"), asOf, filled); !errors.Is(err, journal.ErrStaleFill) {
 		t.Errorf("Fill under an asOf the file changed after = %v, want ErrStaleFill", err)
 	}
+	if err := h.Fill(ctx, id, 20, []byte("YY"), journal.Version{Epoch: asOf.Epoch + 1}, filled); !errors.Is(err, journal.ErrStaleFill) {
+		t.Errorf("Fill under an asOf of a later epoch and an earlier counter = %v, want ErrStaleFill: staleness compares counters", err)
+	}
 	if _, missing, _, _, err := h.ReadAt(ctx, id, 20, make([]byte, 2)); err != nil || len(missing) != 1 {
 		t.Errorf("read of the stale fill's extent: missing %v, %v; want it missing", missing, err)
 	}

@@ -52,7 +52,8 @@ const (
 // they do unless the journal's free capacity is below the fill low-water
 // mark, or the read is part of a sequential scan longer than the read-ahead
 // window can be. A declined extent answers the reason. It does no I/O and
-// keeps no state.
+// keeps no state. A read that continues no earlier one is no scan, however
+// long, so only a later read of a scan is declined as one.
 func fill(r readInfo, s journalStats) (fills bool, declined string) {
 	switch {
 	case s.Free < s.FillLowWater:

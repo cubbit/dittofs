@@ -43,7 +43,8 @@ func (r *remoteRig) waitFills(t *testing.T, done, refused int64) {
 }
 
 // heapCopies is how many copies of a read's bytes a fill test may leave live
-// until it ends: the store's block, the journal's fills, and the reply.
+// until it ends: the store's block and the journal's fills, and one more as
+// margin for what the collector has not yet freed.
 const heapCopies = 3
 
 // read reads [off, off+len(want)) of f of the rig's share and fails the test
@@ -203,13 +204,19 @@ func (c *afterCovering) Covering(ctx context.Context, s entity.ShareID, f entity
 func TestAFillNamesTheAsOfBeforeTheLookup(t *testing.T) {
 	var r *remoteRig
 	var f entity.FileID
+	var wrote error // the hook runs on the read's goroutine, so it fails nothing itself
 	r = newRemote(t, rigOpts{fills: true, content: func(inner engine.Content) engine.Content {
-		return &afterCovering{Content: inner, hook: func() { r.write(t, f, 64*kib, []byte("after")) }}
+		return &afterCovering{Content: inner, hook: func() {
+			_, wrote = r.e.Write(t.Context(), r.share.ID, f, 64*kib, []byte("after"), engine.WriteOpts{Done: func() {}})
+		}}
 	}})
 	var want []byte
 	f, want, _, _ = r.carvedFile(t, "asof", payload(4*kib, 61))
 
 	r.read(t, f, 0, want)
+	if wrote != nil {
+		t.Fatalf("the write after the lookup = %v, want nil", wrote)
+	}
 	r.waitFills(t, 0, 1)
 }
 
@@ -217,10 +224,9 @@ func TestAFillNamesTheAsOfBeforeTheLookup(t *testing.T) {
 // and its bound full, declines a fifth span under the bound reason, while
 // share B's read fills.
 func TestAShareBoundHoldsOnlyItsOwnFills(t *testing.T) {
-	const n = 5
-	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
+	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk})
 	var chunks [][]byte
-	for i := range n {
+	for i := range 5 {
 		chunks = append(chunks, payload(fillChunk, byte(70+i)))
 	}
 	fa, want, _, _ := r.carvedFile(t, "a", chunks...)
@@ -333,7 +339,9 @@ func TestCloseWaitsForAHeldFill(t *testing.T) {
 	if err := within(t, "Close did not return once the fill was released", closed); err != nil {
 		t.Errorf("Close = %v, want nil", err)
 	}
-	r.waitFills(t, 1, 0)
+	if got, _ := r.fills(); got["done"] != 1 || got["refused"] != 0 {
+		t.Errorf("fills once Close returned = %v, want the one fill done", got)
+	}
 }
 
 // Below the low-water mark a demanded extent is declined under the low_water

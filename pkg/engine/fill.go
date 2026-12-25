@@ -113,18 +113,18 @@ func (r *reader) declines(g *blockFetch, s journalStats) string {
 // n shares hold up to n times fillBoundBytes of copies, and a goroutine per
 // span. Bound them engine-wide once a node memory budget sets a figure.
 func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
-	n := int64(len(b))
-	if !r.b.fillBound.take(n) {
-		r.e.fillSeries.decline(declinedBound)
-		return
-	}
 	if !r.b.gate.enter() {
-		r.b.fillBound.give(n)
 		return
 	}
 	if !r.e.filling.enter() {
 		r.b.gate.leave()
-		r.b.fillBound.give(n)
+		return
+	}
+	n := int64(len(b)) // taken last, so a fill meeting a shut gate holds no room
+	if !r.b.fillBound.take(n) {
+		r.e.filling.leave()
+		r.b.gate.leave()
+		r.e.fillSeries.decline(declinedBound)
 		return
 	}
 	p := slices.Clone(b)
