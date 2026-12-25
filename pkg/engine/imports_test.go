@@ -45,17 +45,20 @@ var allowed = map[string][]string{
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
 	// put the fault-injecting kv.KV under that store. The offload pipeline's
-	// tests run a pass over a real journal's offers.
-	module + "pkg/journal/journaltest":     {"enginetest", internalTests, "offload_test"},
-	module + "pkg/journal/journaltest/kit": {"enginetest"},
+	// tests run a pass over a real journal's offers, and the salvage export's
+	// fail a read with a storage fault under the real journal.
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests, "offload_test", unitTests},
+	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
-	module + "pkg/metadata/kv":             {"enginetest", unitTests},
-	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
-	module + "pkg/metadata/kv/keys":        {"enginetest", "conformance", unitTests},
-	module + "pkg/metadata/kv/kvtest":      {"enginetest", unitTests},
-	module + "pkg/metadata/metadatatest":   {"enginetest", unitTests},
-	module + "pkg/sim":                     {"enginetest", "conformance", unitTests, internalTests},
+	// A salvage export syncs its directory the way each platform can.
+	module + "pkg/internal/dirsync":      {"."},
+	module + "pkg/metadata/kv":           {"enginetest", unitTests},
+	module + "pkg/metadata/kv/badgerkv":  {"enginetest", unitTests},
+	module + "pkg/metadata/kv/keys":      {"enginetest", "conformance", unitTests},
+	module + "pkg/metadata/kv/kvtest":    {"enginetest", unitTests},
+	module + "pkg/metadata/metadatatest": {"enginetest", unitTests},
+	module + "pkg/sim":                   {"enginetest", "conformance", unitTests, internalTests},
 	// The remote tier's contract and RFC 4's in-memory store under its fault
 	// wrapper, which the fixture composes for the offload rows and the rows
 	// inject faults into. "conformance" is the whole conformance package,
@@ -75,8 +78,14 @@ var allowed = map[string][]string{
 	module + "pkg/transform/chain":          {unitTests},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
 	module + "pkg/transform/keys":           {".", "enginetest", unitTests},
+	module + "pkg/transform/keys/provider":  {unitTests},
 	module + "pkg/transform/keystest":       {"enginetest", unitTests},
 	module + "internal/archtest":            {internalTests},
+	// The salvage export's tests seal through the real key provider over a
+	// key file, and read the export back as an operator's tool would,
+	// unwrapping its key with the master key.
+	module + "internal/keyfile": {unitTests},
+	module + "pkg/keyprovider":  {unitTests},
 	// The offload pipeline takes the carver's root, whose settings it holds
 	// sealed, never its cut or fold (RFC 8 §2.8). The carver's internal
 	// parameters, which its root reaches, Go's internal rule keeps out of a
@@ -162,6 +171,9 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/vfs/vfstest", false},
 		{module + "internal/vfs", false},
 		{module + "pkg/journal/journaltest", false},
+		{module + "pkg/journal/journaltest/kit", false},
+		{module + "internal/keyfile", false},
+		{module + "pkg/transform/keys/provider", false},
 		{module + "pkg/journal", true},
 		{module + "pkg/engine/enginetest", true},
 		{module + "pkg/metadata/entity", true},
