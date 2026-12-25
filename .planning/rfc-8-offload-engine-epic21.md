@@ -26,7 +26,7 @@ below are paths there.
 **Track:** the team.
 **Epic 21 estimate: 12 subtasks, 38.75 man-days.**
 **Depends on:** sync point **S4**, offload complete in the fixture (epics 13 to 20): `content.Compose`
-composes `Deps.Carver`, `Deps.Chain`, `Deps.Puts` (epic 15), `pool.New` over the stores it is given,
+composes `Deps.Carver`, `Deps.Chain`, `Deps.Puts` (epic 16's T16.1), `pool.New` over the stores it is given,
 each registered with its probe key, `Share.Store` and the share's refusal at `Bind` (epic 16),
 `Deps.Watch` (epic 14) and `Deps.Destroyed` (epic 18); epic 20's `Salvage` and `MaterialInUse` in the
 content wiring, and the engine's `Stats` carrying every offload condition, `material_destroyed` among
@@ -457,6 +457,11 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   - The syncer's two counts registered only under the offload flag, off by default (user decision
     2026-12-10: users run v1.0 only until the flag), withdrawing the `decision:` at `SyncerSections`
     and `TestAppendixBSyncerSections`' check that `newTable` holds neither key.
+  - `engine.Deps.Offload` (epic 16's T16.1) set from the same offload flag: with it on,
+    `content.Compose` composes `Carver`, `Chain` and `Puts` into `engine.Deps`; with it off, none,
+    and `New` refuses an absent member only with it on. Its test has two rows: a default node, the
+    flag off, starts with the members absent; with the flag on, the node composes them and `New`
+    accepts them. The refusal by name stays T16.1's unit test.
   - The guide work the RFC 3 plan's epic 8 deferred here (the RFC 3 plan's §6 row "Epic 8's guide
     work"): a `docs/guide/configuration.md` section on `upload_workers` and `fetch_workers`, each
     setting, its default, that it takes effect at the next start, and the memory per worker,
