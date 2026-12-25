@@ -42,7 +42,8 @@ name rules.
 access-based filter of T8.6a and the loopback rows (they need a tree), and S2b for the stream rows.
 E7's open table, `FileId` lookup, path parser and `CREATE` row. E5 for the calls SMB states,
 `OpenFilesKeepNames` among them. E3's error table and `ioctl` table. E1's state types, where they
-have landed. The ruling of #8591 comes before T8.4b closes.
+have landed. E13's T13.3a, the change mask of a file's flags, and the ruling of #8591 come before T8.4b
+closes.
 
 **Blocks:** E11 (a notification spells names as a listing does), E12 (the security and quota classes
 go through the `QUERY_INFO` and `SET_INFO` rows) and E13 (the volume serial, the file id digest and the control codes),
@@ -393,7 +394,8 @@ internal/adapter/smb/
 **Subtask T8.3d estimate: 2.5 man-days.**
 
 - **Track:** C. **Depends on:** S2. Whichever of this and E7's
-  T7.5 merges second makes `CREATE` keep the granted access on the open's entry.
+  T7.5 merges second makes `CREATE` keep the granted access on the open's entry, and whichever of this
+  and E6's T6.1 merges second makes `TREE_CONNECT` keep the digest on the tree.
 - **Covers:** R10, R19, R60.
 - **Deliverables:** `OpenResult.Granted` (RFC 17 §3.0), on a reconnect and a replay too; an `Access`
   field on `protocol.Open` set from it (O15); the digest of the `ShareID` under the share's digest key
@@ -417,7 +419,8 @@ internal/adapter/smb/
 **Subtask T8.4a estimate: 4 man-days.**
 
 - **Track:** C. **Depends on:** S2. Whichever of this and E7's T7.5 merges second
-  makes the create apply its attributes by this rule (`CreateArgs.Xattrs`).
+  makes the create apply its attributes by this rule (`CreateArgs.Xattrs`), and whichever of this and
+  E6's T6.1 merges second makes `TREE_CONNECT` keep `Fold` and `Names` on the tree.
 - **Covers:** R30, R31, R56, R59.
 - **Deliverables:** `ChangeXattrs(ctx, c Call, t Target, xs []Xattr) (WCC, error)` on the
   attributes interface, the metadata store's `Files.ChangeXattrs` and `memory.New`, and the `Faults`,
@@ -468,8 +471,10 @@ internal/adapter/smb/
   - Each class on `memory.New` against its golden bytes. Catches `Charged` not rounded, a wrong time
     field or a stale attribute bit.
   - Query ids for a file and check the `FileID` is absent. Catches the handle leaking.
-  - `FsSize` and `FsFullSize` for a caller whose quota is tighter than the share's, and on a share
-    that squashes all. Catches the share's numbers reported alone, or the signed-in user's quota.
+  - `FsSize` and `FsFullSize` for a caller whose quota is tighter than the share's, for one whose limit
+    is under the share's total while the share has less free than the quota leaves, and on a share
+    that squashes all. Catches the share's numbers reported alone, the total and the free space taken
+    from one source, or the signed-in user's quota.
   - `Access` through an open for read alone, after the file's ACL grants more and then less: the
     open's grant each time. Catches the caller's rights of now reported.
   - `FileAlternateNameInformation`: `STATUS_OBJECT_NAME_NOT_FOUND`. Catches a short name made up.
@@ -490,13 +495,15 @@ internal/adapter/smb/
 
 **Subtask T8.4b estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** T8.2, T8.3a, T8.3b, T8.3c, T8.3d, T8.4a, and the ruling of
+- **Track:** C. **Depends on:** T8.2, T8.3a, T8.3b, T8.3c, T8.3d, T8.4a, E13's T13.3a (the
+  change mask of a file's flags), and the ruling of
   [#8591](https://github.com/cubbit/dittofs/issues/8591) on DOS attributes set by a non-owner.
 - **Covers:** R4, R18, R19, R21 to R30, R32, R37, R52, R54, R55, R56, R57.
 - **Deliverables:** `ops/setinfo.go` for `Basic`, `EndOfFile`, `Allocation`, `Disposition`,
   `DispositionEx`, `Position`, `Mode` and `FullEa`, and the `Position` and `Mode` fields on
   `protocol.Open` that hold the two (O15). A time set passes the open in `Target.Open`: the service
-  already stores it on the open's grant.
+  already stores it on the open's grant. A `Basic` set names in the change mask only the attributes it
+  carries.
 - **Acceptance criteria:**
   - Each request makes at most one mutating call; `Position` makes none, and `Mode` none until T10.2
     adds `AttrChange.WriteThrough` (R29).
@@ -513,6 +520,8 @@ internal/adapter/smb/
     DOS attribute is refused whole. Catches the time stored and the attribute refused.
   - `Mode` with write-through, then a write through that open asks for stable data, run when E7's
     `WRITE` row (T7.6) has landed. Catches the mode held and never applied.
+  - A `Basic` set of the hidden attribute on a sparse file, and one on an immutable file by a caller who
+    may change it: the sparse and the immutable flag stay. Catches a set that replaces every flag.
   - A short name, valid data length, volume label and object id set: each status of R32. Catches one
     status used for all four.
   - Delete on close on a read-only directory: `STATUS_CANNOT_DELETE`. Catches a check on files only.
@@ -737,10 +746,11 @@ flowchart LR
   E5(["E5 sessions"]) --> T5
   E7(["E7 opens and CREATE"]) --> T3
   E6(["E6 T6.1 trees"]) --> T5
+  E13(["E13 T13.3a flags mask"]) --> T4b
   E7 --> T1
   E7 --> T7
   classDef sync fill:none,stroke:#888,stroke-width:2px
-  class S2,S2b,T25,E3,E5,E6,E7 sync
+  class S2,S2b,T25,E3,E5,E6,E7,E13 sync
 ```
 
 ## 8. Suggested pull requests
@@ -754,7 +764,7 @@ A suggestion only: one pull request per subtask works as well.
 | 3 | T8.6a | 4.5 | S2, E6 | the listing's two service changes |
 | 4 | T8.1, T8.2 | 6 | S2, T2.4, E7 | pure mappings and codecs |
 | 5 | T8.3b | 4.5 | PR 1, 2, 4, E7 | the first row that reports a file |
-| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, #8591 | every change through `SET_INFO` |
+| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, E13, #8591 | every change through `SET_INFO` |
 | 7 | T8.6b | 4 | PR 3, 5 | the listing |
 | 8 | T8.7 | 2 | PR 4, E3, E7 | reparse points |
 | 9 | T8.8 | 2 | PR 6, 7, 8, S2b, T2.5 | streams and the suite rows |
