@@ -46,7 +46,9 @@ func (f *FillFaults) FailEvery(err error) {
 // Hold holds every later Fill before it reaches the handle until release is
 // called, or its context ends; arrived receives one value per Fill as it
 // reaches the hold, and a Fill the test does not receive from waits for the
-// release all the same. Once released, later Fills pass straight through.
+// release all the same. A Fill released after its context ended answers the
+// context's error, so a test that ends the context before it releases sees
+// the refusal every time. Once released, later Fills pass straight through.
 func (f *FillFaults) Hold() (arrived <-chan struct{}, release func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -81,7 +83,9 @@ func (f *FillFaults) Fill(ctx context.Context, id journal.FileID, off int64, p [
 		select {
 		case <-release:
 		case <-ctx.Done():
-			return ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 	return f.Handle.Fill(ctx, id, off, p, asOf, v)

@@ -288,10 +288,15 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		// to this skip.
 		f := entity.FileID(ev.File.Bytes())
 		if ev.Offloaded || ev.Reason == journal.LossStale {
-			// The window's SyncError names an offloaded loss's file too, a
-			// fill's among them, and it lost no write. A loss found at open
-			// has no SyncError after it, and its mark would hide a later one.
-			if ev.Offloaded && !ev.AtOpen && ev.Reason == journal.LossFailedWindow {
+			// decision: a failed window's SyncError names the file of an
+			// offloaded loss too, a fill's among them, which lost no write, so
+			// the loss marks the window as a write's does and the SyncError
+			// raises nothing. The mark lasts until the file's next Sync, as
+			// the journal's own does. A loss found at open has no SyncError
+			// after it, the journal's marks being gone with the process, and
+			// its mark would hide a later one. An offloaded corrupt loss still
+			// costs a raise, as the corrupt-loss decision below accepts.
+			if !ev.AtOpen && ev.Reason == journal.LossFailedWindow {
 				l.markWindow(f)
 			}
 			continue

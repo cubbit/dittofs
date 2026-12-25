@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -386,9 +387,9 @@ func TestADeclinedFillCountsItsReason(t *testing.T) {
 }
 
 // A fill outlives its read: with the read's context ended and its buffer
-// reused before the fill reaches the journal, the fill still places the
-// fetched bytes. The context ends while the fill waits to be received at the
-// hold, so a fill on the read's context refuses there, every time.
+// reused while the fill is held, the fill still places the fetched bytes. The
+// context ends before the hold releases, so a fill on the read's context is
+// refused every time.
 func TestAFillOutlivesItsRead(t *testing.T) {
 	r := newRemote(t, rigOpts{fills: true})
 	f, want, _, _ := r.carvedFile(t, "outlived", payload(4*kib, 86))
@@ -400,9 +401,9 @@ func TestAFillOutlivesItsRead(t *testing.T) {
 	if n, err := r.e.Read(ctx, r.share.ID, f, 0, dst); n != len(want) || err != nil {
 		t.Fatalf("Read = %d, %v; want %d, nil", n, err, len(want))
 	}
+	within(t, "the fill never reached the journal's hold", arrived)
 	cancel()
 	clear(dst)
-	within(t, "the fill never reached the journal's hold: it ended with its read", arrived)
 	release()
 	r.waitFills(t, 1, 0)
 	r.read(t, f, 0, want)
@@ -421,5 +422,32 @@ func TestAnEndedFillLeavesTheShareBound(t *testing.T) {
 	for i := range n {
 		r.read(t, f, int64(i)*fillChunk, want[i*fillChunk:(i+1)*fillChunk])
 		r.waitFills(t, int64(i+1), 0)
+	}
+}
+
+// A fill lost in a failed sync window loses no write: the file's next Commit
+// answers its loss sequence unraised, over the real journal. The fixture
+// composes no remote, so the fill reaches the handle the engine opened as a
+// carved read's hand-off would place it.
+func TestAFillLostInAFailedWindowRaisesNoLoss(t *testing.T) {
+	f := enginetest.New(t)
+	_, id := f.File("read")
+	h, jid := f.Handle(), journal.NewFileID(id)
+	_, _, _, asOf, err := h.ReadAt(t.Context(), jid, 0, make([]byte, 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Fill(t.Context(), jid, 0, []byte("read"), asOf, asOf); err != nil {
+		t.Fatalf("Fill = %v, want nil", err)
+	}
+	f.FailNextWindow()
+	if _, seq, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); err != nil || seq != 0 {
+		t.Errorf("Commit after a fill's window failed = sequence %d, %v; want 0, nil: no write was lost", seq, err)
+	}
+	if _, missing, _, _, err := h.ReadAt(t.Context(), jid, 0, make([]byte, 4)); err != nil || len(missing) != 1 {
+		t.Fatalf("read of the filled extent after its window failed: missing %v, %v; want it missing, the fill lost", missing, err)
+	}
+	if seq := f.E.LossSeq(f.Share.ID, id); seq != 0 {
+		t.Errorf("LossSeq after a fill's window failed = %d, want 0", seq)
 	}
 }
