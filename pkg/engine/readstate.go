@@ -57,8 +57,9 @@ type readShard struct {
 }
 
 // touch records a read of n bytes of f at off and reports whether it
-// continues where f's previous read ended.
-func (t *readTable) touch(f entity.FileID, off, n int64) bool {
+// continues where f's previous read ended, and if so the bytes of the scan it
+// continues, its own included.
+func (t *readTable) touch(f entity.FileID, off, n int64) (continues bool, scan int64) {
 	sh := &t.shards[binary.LittleEndian.Uint64(f[:8])%readShards]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -70,7 +71,10 @@ func (t *readTable) touch(f entity.FileID, off, n int64) bool {
 			st.scan = 0
 		}
 		st.end, st.scan = off+n, st.scan+n
-		return continues
+		if !continues {
+			return false, 0
+		}
+		return true, st.scan
 	}
 	if sh.m == nil {
 		sh.m = map[entity.FileID]*list.Element{}
@@ -79,5 +83,5 @@ func (t *readTable) touch(f entity.FileID, off, n int64) bool {
 		delete(sh.m, sh.lru.Remove(sh.lru.Back()).(*readState).f)
 	}
 	sh.m[f] = sh.lru.PushFront(&readState{f: f, end: off + n, scan: n})
-	return false
+	return false, 0
 }

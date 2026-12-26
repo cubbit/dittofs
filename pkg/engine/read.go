@@ -62,7 +62,7 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	start := e.d.Clock.Elapsed()
 	r := reader{e: e, b: b, s: s, f: f}
 	if b.flow != nil { // only a share that can fetch keeps read state
-		r.continues = e.readState.touch(f, off, int64(len(dst)))
+		r.continues, r.scan = e.readState.touch(f, off, int64(len(dst)))
 	}
 	n, err := r.window(ctx, off, dst)
 	if errors.Is(err, vfserr.ErrCorrupt) {
@@ -73,15 +73,17 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 }
 
 // reader is one read in progress: its file, whether it continues where the
-// file's last read ended, whether any part of it read as zeros or was
-// fetched, and the pass's journal answer, asOf and the pending operations at
-// or below it, which a re-resolution resolves under again.
+// file's last read ended and the scan it continues, whether any part of it
+// read as zeros or was fetched, and the pass's journal answer, asOf and the
+// pending operations at or below it, which a re-resolution resolves under
+// again and a fill names.
 type reader struct {
 	e         *Engine
 	b         *binding
 	s         entity.ShareID
 	f         entity.FileID
 	continues bool
+	scan      int64
 	zeros     bool
 	fetched   bool
 	ops       []pendingOp

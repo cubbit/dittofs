@@ -50,6 +50,9 @@ func (e *Engine) ReadStateFilesForTest() int {
 // still ask for only its chunks.
 const Quarter = quarter
 
+// FillBoundBytes is the bytes of fills a share holds in flight.
+const FillBoundBytes = fillBoundBytes
+
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.
 const DefaultVersionBlock = defaultVersionBlock

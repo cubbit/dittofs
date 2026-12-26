@@ -850,6 +850,67 @@ func (h *FakeHandle) ReadAt(_ context.Context, id journal.FileID, off int64, p [
 	return n, missing, held, f.asOf, nil
 }
 
+// Fill holds the parts of p at off that no piece holds, at version v and
+// offloaded, as the journal's Fill does, never overwriting a held byte and
+// changing no asOf. It is refused with journal.ErrStaleFill, holding nothing,
+// when the file changed after asOf, and by the share's limit as a write is.
+// The segment model does not model it: with the model on it answers
+// journal.ErrNotImplemented.
+//
+// ponytail: a removal marker above v does not mask the parts it covers, as
+// it does in the journal. Model it once a test fills an extent a removal
+// at or below asOf covers, which the engine's resolution answers as a hole.
+func (h *FakeHandle) Fill(_ context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error {
+	j := h.j
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.sm != nil {
+		return journal.ErrNotImplemented
+	}
+	f, err := h.file(id, false)
+	if err != nil || len(p) == 0 {
+		return err
+	}
+	if f.asOf.Counter > asOf.Counter { // the journal compares counters alone
+		return journal.ErrStaleFill
+	}
+	end, at := off+int64(len(p)), off
+	var gaps []journal.Extent
+	var n int64 // the gaps' bytes
+	gap := func(lo, hi int64) {
+		gaps, n = append(gaps, journal.Extent{Off: lo, Len: hi - lo}), n+hi-lo
+	}
+	for _, pc := range f.pieces {
+		lo, hi := max(pc.off, off), min(pc.end(), end)
+		if lo >= hi {
+			continue
+		}
+		if lo > at {
+			gap(at, lo)
+		}
+		at = hi
+	}
+	if at < end {
+		gap(at, end)
+	}
+	if n == 0 {
+		return nil
+	}
+	if h.limit > 0 && j.held[h.tag]+n > h.limit {
+		return &journal.NoSpaceError{Limit: journal.LimitShare, Missing: j.held[h.tag] + n - h.limit, Unit: journal.UnitBytes}
+	}
+	if j.files[id] == nil {
+		j.files[id] = f // a fill claims the file, as a write does
+	}
+	for _, g := range gaps {
+		j.appendRecord(f, g.Len)
+		f.pieces = append(f.pieces, piece{off: g.Off, b: slices.Clone(p[g.Off-off : g.Off-off+g.Len]), v: v, offloaded: true})
+	}
+	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
+	j.held[h.tag] += n
+	return nil
+}
+
 // appendRecord appends a record of n bytes of f to the stream. j.mu is held.
 func (j *FakeJournal) appendRecord(f *fakeFile, n int64) {
 	j.seq++
