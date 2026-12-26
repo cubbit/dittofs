@@ -901,13 +901,13 @@ A suggestion only: one pull request per subtask works as well.
   is missing, where `keys.go` skips a missing row), how it reaches the binding, and the test at the
   pass that shows it arrived. The same read feeds `pkg/syncer/pool`'s `Config.BlockTarget`, the
   largest target of the namespaces served (a namespace's target is its store's), for its memory
-  figure and read charges, so no pass's target exceeds the pool's; the owner names a test there
-  too, two stores at different targets and a pass at the larger one, read from the pool's memory
-  figure, failing when the pool is sized from the smaller. `Config` is fixed at `pool.New` while
-  the setting is `next write`, so the owner also decides, and tests, what a target raised after
-  start does: rebuild the pool, hold the raise until restart, or size the pool at
-  `carver.MaxBlockTarget`, which the pool already restates and `PutLimit` sizes at, at 16 times
-  the default's memory.
+  figure and read charges, so no pass's target exceeds the pool's; `Config` is fixed at
+  `pool.New` while the setting is `next write`, so the owner also decides what a target raised
+  after start does: rebuild the pool, hold the raise until restart, or size the pool at the format's
+  largest target, which overturns the `decision:` above `LargestBlock` (about twelve times the memory at the
+  defaults). The owner names the test of that choice, read from `LargestBlock` of the `Config` the
+  pool is built with: under the first two, two stores at different targets, failing when the pool
+  is sized from the smaller.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
