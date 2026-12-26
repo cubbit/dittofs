@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 	"testing"
 
@@ -159,8 +160,8 @@ func TestReadTableWindow(t *testing.T) {
 		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
 		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
 		{off: 3, n: 1, window: 4, ahead: [2]int64{5, 8}},
-		{off: 4, n: 1, window: 8, ahead: [2]int64{8, 13}},
-		{off: 5, n: 1, window: 8, ahead: [2]int64{13, 14}}, // capped: the window stays at 8
+		{off: 4, n: 1, window: 8}, // the scan's cap ends at block 8: nothing past it
+		{off: 5, n: 1, window: 8}, // capped: the window stays at 8
 		{off: 900, n: 1, cancelled: true},
 		{off: 901, n: 1, window: 1, ahead: [2]int64{902, 903}},
 	})
@@ -170,11 +171,11 @@ func TestReadTableWindow(t *testing.T) {
 	replayReads(t, "strided", 8, []windowStep{
 		{off: 0, n: 1}, {off: 2, n: 1}, {off: 4, n: 1}, {off: 6, n: 1},
 	})
-	replayReads(t, "a scan past the cap", 2, []windowStep{
+	replayReads(t, "a scan past the cap", 3, []windowStep{
 		{off: 0, n: 1},
-		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
-		{off: 2, n: 1, window: 2}, // the scan is 3 blocks, past the cap's 2: nothing more read ahead
-		{off: 3, n: 1, window: 2},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}}, // the cap's 3 blocks end the scan's hints
+		{off: 2, n: 1, window: 2},
+		{off: 3, n: 1, window: 3}, // the scan is 4 blocks, past the cap's 3: nothing more read ahead
 	})
 	replayReads(t, "a cap below one block", 0, []windowStep{
 		{off: 0, n: 1}, {off: 1, n: 1}, {off: 2, n: 1},
@@ -189,16 +190,16 @@ func TestReadTableResetAndCurrent(t *testing.T) {
 	f := fileIn(0, 0)
 	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, nil)
 	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, nil)
-	if !rt.current(f, s.gen) {
+	if !rt.wantedAny(f, s.gen) {
 		t.Fatal("the hint of the open window is not current")
 	}
 	rt.reset(f, s.gen)
-	if rt.current(f, s.gen) {
+	if rt.wantedAny(f, s.gen) {
 		t.Fatal("after a reset the old generation is still current")
 	}
 	fresh := rt.shards[0].m[f].Value.(*readState).gen
 	rt.reset(f, s.gen)
-	if !rt.current(f, fresh) {
+	if !rt.wantedAny(f, fresh) {
 		t.Error("a reset under the old generation moved the new one on")
 	}
 	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
@@ -213,7 +214,7 @@ func TestReadTableResetAndCurrent(t *testing.T) {
 	delete(rt.shards[1].m, g)
 	rt.shards[1].lru.Init()
 	rt.touch(g, 0, 1, 0, nil)
-	if rt.current(g, old) {
+	if rt.wantedAny(g, old) {
 		t.Error("a file dropped and read again took back an old generation")
 	}
 }
@@ -274,14 +275,14 @@ func TestHintsCancelKeepsNewerGenerations(t *testing.T) {
 }
 
 // Reads smaller than a block move the frontier in whole blocks: every hint
-// ends on a block's edge, and a read whose window reaches no new block
-// plans none.
+// ends on a block's edge, none past where the scan crosses the cap, and a
+// read whose window reaches no new block plans none.
 func TestReadTableFrontierMovesInBlocks(t *testing.T) {
 	const b, half = readaheadBlock, readaheadBlock / 2
 	var rt readTable
 	f := fileIn(0, 0)
 	for i, want := range [][2]int64{
-		{}, {b, 2 * b}, {2 * b, 4 * b}, {4 * b, 6 * b}, {6 * b, 11 * b}, {}, {11 * b, 12 * b},
+		{}, {b, 2 * b}, {2 * b, 4 * b}, {4 * b, 6 * b}, {6 * b, 8 * b}, {}, {}, // the cap ends the scan's hints at 8 blocks
 	} {
 		s := rt.touch(f, int64(i)*half, half, 8*b, nil)
 		if got := [2]int64{s.ahead.Offset, s.ahead.End()}; s.ahead.Length == 0 && want != ([2]int64{}) || s.ahead.Length > 0 && got != want {
@@ -305,5 +306,25 @@ func TestObserveCancelsADroppedFilesHints(t *testing.T) {
 	s.observe(&b, fileIn(0, readShardFiles), 0, 1)
 	if want := []hint{{f: kept, gen: gen}}; !slices.Equal(b.hints.q, want) {
 		t.Errorf("queue after the table dropped file %v = %+v, want %+v", old, b.hints.q, want)
+	}
+}
+
+// wantedAny is wanted for a hint reaching the end of the file space.
+func (t *readTable) wantedAny(f entity.FileID, gen uint64) bool {
+	return t.wanted(f, gen, math.MaxInt64)
+}
+
+// A hint whose bytes the file's reader has read past is no longer wanted.
+func TestReadTableWantsNoHintTheReaderPassed(t *testing.T) {
+	var rt readTable
+	f := fileIn(0, 0)
+	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, nil)
+	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, nil)
+	if !rt.wanted(f, s.gen, 3*readaheadBlock) {
+		t.Fatal("a hint past the reader's end is not wanted")
+	}
+	rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, nil)
+	if rt.wanted(f, s.gen, 3*readaheadBlock) {
+		t.Error("a hint ending where the reader's last read ended is still wanted")
 	}
 }
