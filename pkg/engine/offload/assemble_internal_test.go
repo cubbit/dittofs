@@ -3,6 +3,7 @@ package offload
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 // RFC 6 §5.2, RFC 8 E40: a plan's keys are recomputed from its refs, each
 // file's keys once and the block's only when it carries a chunk, and a plan
 // over K is refused with its count and handed on to nothing, while the plans
-// after it still are. A row at K passes, one at K + 1 is refused: a lone
+// after it, its own file's included, still are. A row at K passes, one at K + 1 is refused: a lone
 // over-K chunk handed on, the block's keys charged to a zero-ref commit, or
 // a file's keys charged per ref, fails a row.
 func TestTakeRefusesAPlanOverK(t *testing.T) {
@@ -45,19 +46,24 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 				handed = append(handed, pl)
 				return nil
 			}}
-			next := carver.BlockPlan{Refs: []carver.ChunkInfo{ref(c, 1, true)}}
+			// The next plan is file a's too: a refused block holds back no other.
+			next := carver.BlockPlan{Refs: []carver.ChunkInfo{ref(a, 1, true)}}
 			for _, pl := range []carver.BlockPlan{r.plan, next} {
 				if err := as.take(pl); err != nil {
 					t.Fatalf("take: %v, want a refusal to end no pass", err)
 				}
 			}
-			if want := 1 + count(r.taken); len(handed) != int(want) {
-				t.Fatalf("%d plans handed on, want %d", len(handed), want)
+			want := 1 // the next plan
+			if r.taken {
+				want = 2
+			}
+			if len(handed) != want || !slices.ContainsFunc(handed, func(pl carver.BlockPlan) bool { return pl.Refs[0].Keys == 1 }) {
+				t.Fatalf("%d plans handed on, want %d, the next plan of the same file among them", len(handed), want)
 			}
 			err := as.refused[a]
 			switch {
-			case r.taken && err != nil:
-				t.Errorf("refused %v, want the plan taken", err)
+			case r.taken && (err != nil || as.refused[c] != nil):
+				t.Errorf("refused %v, %v, want the plan taken", err, as.refused[c])
 			case !r.taken && !errors.Is(err, errOverK):
 				t.Errorf("file's refusal %v, want errOverK", err)
 			case !r.taken && !strings.Contains(fmt.Sprint(err), fmt.Sprintf("%d keys, over K %d", r.keys, b.K)):

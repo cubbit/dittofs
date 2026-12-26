@@ -153,12 +153,16 @@ func TestAssembleHoldsAShortYoungBlock(t *testing.T) {
 	tile(t, in(pl.Carried, size+gap, size+gap+more), c.p.Settings, content, size+gap, size+gap+more)
 }
 
+// pastK multiplies the fold's key budget far past K at its floor, so the
+// fold plans whole blocks whatever their keys.
+const pastK = 1000
+
 // faultyFold is the real carver over a fold that plans past the key budget
 // it is given, as a fold or a carve with a bug would.
 type faultyFold struct{ cutter }
 
 func (f faultyFold) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
-	c.KeyBudget *= 1000
+	c.KeyBudget *= pastK
 	return f.cutter.NewFold(c)
 }
 

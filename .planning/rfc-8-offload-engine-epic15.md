@@ -512,7 +512,7 @@ pkg/metadata/
   offload.go               T15.6  fileCost's ponytail narrowed
 internal/node/content/
   content.go               T15.5  Carver, Chain, Puts in Deps (D2, superseded: epic 16)
-  carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor
+  carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor (epic 16, T16.1)
 test/engine/offload-known.yaml  T15.5  41 messages rewritten; T15.10 O1's crash leg
 test/suites.yaml           T15.8  unit/engine-allocs; T15.3 the fuzz target's line
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.1's three rows, §3.1, §6.3, §6.7 (D12)

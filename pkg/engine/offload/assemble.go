@@ -77,14 +77,15 @@ func (a *assembly) finish(now time.Time) error {
 
 // take hands plan pl on, unless its keys, recomputed from its refs, pass K:
 // then each of its files is refused with the count, its extents left Dirty,
-// and the pass goes on with the plans after it.
+// and the pass goes on with the plans after it, its files' included: a failed
+// block holds back no other block (RFC 8 §6.3 O5, §6.8).
 //
 // decision: Carve ends a stretch before any chunk whose commit could pass K,
-// so a plan over K is reachable only through a Carve bug, which the fold
-// would plan alone and the commit could never apply. The check guards
-// against that bug, refusing the plan before its intent rather than on every
-// commit. Withdraw it when the fold's Add gains the error that reports such
-// a chunk.
+// so a plan over K is reachable only through a bug in Carve or the fold, which
+// would plan the chunk alone and the commit could never apply. The check
+// guards against that bug, refusing the plan before its intent rather than on
+// every commit. Withdraw it when the fold's Add gains the error that reports
+// such a chunk.
 func (a *assembly) take(pl carver.BlockPlan) error {
 	if n := planKeys(pl, a.budget); n > a.budget.K {
 		err := fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K)
@@ -99,10 +100,11 @@ func (a *assembly) take(pl carver.BlockPlan) error {
 	return a.planned(pl)
 }
 
-// planKeys is the most keys pl's commit writes: each ref's keys, the refs it
-// replaces counted, each file's once, and the block's own when the plan
-// carries a chunk; a plan with none is the zero-ref commit, which writes no
-// block (RFC 6 §4.1).
+// planKeys is the most keys pl's commit writes as of its cut: each ref's keys,
+// the refs it replaces counted, each file's once, and the block's own when the
+// plan carries a chunk; a plan with none is the zero-ref commit, which writes
+// no block (RFC 6 §4.1). Parts that commits landing after the cut add are the
+// commit's to refuse (entity.Budget).
 func planKeys(pl carver.BlockPlan, b entity.Budget) int {
 	n := 0
 	files := map[entity.FileID]struct{}{}
