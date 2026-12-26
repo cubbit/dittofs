@@ -81,7 +81,7 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	case r.answered:
 		e.spec.readAhead(b, f, sn, r.asOf)
 	default: // the journal never answered: the window starts again
-		e.spec.reads.reset(f, sn.gen)
+		e.spec.retire(b, f, sn.gen)
 	}
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
@@ -146,7 +146,9 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	if err != nil {
 		return 0, false, r.e.journalReadErr(r.b.dev, err)
 	}
-	r.asOf, r.answered = entity.JournalVersion(asOf.Bytes()), true // read ahead at it, whatever the journal held
+	// Read ahead at the last pass's asOf, whatever the journal held: any
+	// pass answers before a hint's own covering lookup.
+	r.asOf, r.answered = entity.JournalVersion(asOf.Bytes()), true
 	if len(missing) == 0 {
 		return len(dst), false, nil
 	}

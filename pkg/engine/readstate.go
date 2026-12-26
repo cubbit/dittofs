@@ -28,6 +28,7 @@ const readShardFiles = readStateFiles / readShards
 // is cancelled.
 type readState struct {
 	f        entity.FileID
+	q        *hints // the queue of the share the file was last read in
 	end      int64
 	scan     int64
 	window   int64
@@ -38,15 +39,17 @@ type readState struct {
 // seen is what the read table answers of one read: whether it continues
 // where the file's last read ended and the bytes of the scan it continues,
 // its own included, zero when it continues none; the bytes it newly reads
-// ahead, empty for none, under the file's hint generation gen; and cancel,
-// that it reset a window whose hints, of generation gen and older, may still
-// be queued.
+// ahead, empty for none, under the file's hint generation gen; cancel, that
+// it reset a window whose hints, of generation gen and older, may still be
+// queued; and the file the table dropped to make room, with its share's
+// queue and its last generation, a nil queue when none was dropped.
 type seen struct {
 	continues bool
 	scan      int64
 	ahead     entity.Extent
 	gen       uint64
 	cancel    bool
+	dropped   *readState
 }
 
 // readTable is the speculator's per-file read state, kept apart from the file
@@ -61,8 +64,7 @@ type seen struct {
 // recently read file once full, so the table is LRU per shard, not across the
 // whole engine, and is engine-wide, so one share's churn of files can drop
 // another share's state; a dropped file relearns its scan and window, and its
-// queued hints are cancelled with it, as their generation is no longer
-// found. A client with several reads of one file in flight can deliver
+// queued hints are cancelled with it. A client with several reads of one file in flight can deliver
 // them out of order, and each such read resets the window too. Keep a few
 // streams per file, each matched by where a read continues, or count a read
 // within the window's reach as continuing, if concurrent readers of one file
@@ -84,29 +86,32 @@ type readShard struct {
 	lru list.List                       // front is the most recently read
 }
 
-// touch records a read of n bytes of f at off, the share's window cap being
-// capBytes, and answers what it saw. A read that continues the last opens
+// touch records a read of n bytes of f at off, of the share whose queue is
+// q, the share's window cap being capBytes, and answers what it saw. A read that continues the last opens
 // the window at one block, or doubles it, up to capBytes' whole blocks, and
 // reads ahead to the window's end past the read, each byte once; a scan past
 // capBytes reads nothing more ahead, as fill would decline its bytes. A read
 // that does not continue resets the window and moves the generation on.
-func (t *readTable) touch(f entity.FileID, off, n, capBytes int64) seen {
+func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) seen {
 	sh := t.shard(f)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	el, ok := sh.m[f]
 	if !ok {
+		var s seen
 		if sh.m == nil {
 			sh.m = map[entity.FileID]*list.Element{}
 		}
 		if sh.lru.Len() >= readShardFiles {
-			delete(sh.m, sh.lru.Remove(sh.lru.Back()).(*readState).f)
+			s.dropped = sh.lru.Remove(sh.lru.Back()).(*readState)
+			delete(sh.m, s.dropped.f)
 		}
-		sh.m[f] = sh.lru.PushFront(&readState{f: f, end: off + n, scan: n, gen: t.gens.Add(1)})
-		return seen{}
+		sh.m[f] = sh.lru.PushFront(&readState{f: f, q: q, end: off + n, scan: n, gen: t.gens.Add(1)})
+		return s
 	}
 	sh.lru.MoveToFront(el)
 	st := el.Value.(*readState)
+	st.q = q
 	if st.end != off {
 		s := seen{cancel: st.frontier > 0, gen: st.gen}
 		st.end, st.scan = off+n, n

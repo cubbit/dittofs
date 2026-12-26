@@ -72,7 +72,7 @@ func TestReadTableTouch(t *testing.T) {
 		if s.continues {
 			wantScan = s.scan
 		}
-		if got := rt.touch(f, s.off, s.n, 0); got.continues != s.continues || got.scan != wantScan {
+		if got := rt.touch(f, s.off, s.n, 0, nil); got.continues != s.continues || got.scan != wantScan {
 			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got.continues, got.scan, s.continues, wantScan)
 		}
 		st := rt.shards[0].m[f].Value.(*readState)
@@ -88,12 +88,12 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 	var rt readTable
 	for i := range readShardFiles {
 		for sh := range readShards {
-			rt.touch(fileIn(sh, i), 0, 1, 0)
+			rt.touch(fileIn(sh, i), 0, 1, 0, nil)
 		}
 	}
-	rt.touch(fileIn(0, 0), 1, 1, 0) // file 0 of shard 0 read again, so file 1 is its oldest
+	rt.touch(fileIn(0, 0), 1, 1, 0, nil) // file 0 of shard 0 read again, so file 1 is its oldest
 	for sh := range readShards {
-		rt.touch(fileIn(sh, readShardFiles), 0, 1, 0)
+		rt.touch(fileIn(sh, readShardFiles), 0, 1, 0, nil)
 	}
 	total := 0
 	for sh := range readShards {
@@ -113,7 +113,7 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 			t.Errorf("shard %d file %d: kept %v, want %v", c.sh, c.i, ok, c.kept)
 		}
 	}
-	if !rt.touch(fileIn(0, 0), 2, 1, 0).continues {
+	if !rt.touch(fileIn(0, 0), 2, 1, 0, nil).continues {
 		t.Error("the file read again lost its state")
 	}
 }
@@ -135,7 +135,7 @@ func replayReads(t *testing.T, name string, capBlocks int64, steps []windowStep)
 	var rt readTable
 	f := fileIn(0, 0)
 	for _, s := range steps {
-		got := rt.touch(f, s.off*readaheadBlock, s.n*readaheadBlock, capBlocks*readaheadBlock)
+		got := rt.touch(f, s.off*readaheadBlock, s.n*readaheadBlock, capBlocks*readaheadBlock, nil)
 		want := entity.Extent{Offset: s.ahead[0] * readaheadBlock, Length: (s.ahead[1] - s.ahead[0]) * readaheadBlock}
 		if s.ahead[0] == s.ahead[1] {
 			want = entity.Extent{}
@@ -187,8 +187,8 @@ func TestReadTableWindow(t *testing.T) {
 func TestReadTableResetAndCurrent(t *testing.T) {
 	var rt readTable
 	f := fileIn(0, 0)
-	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock)
-	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock)
+	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, nil)
+	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, nil)
 	if !rt.current(f, s.gen) {
 		t.Fatal("the hint of the open window is not current")
 	}
@@ -204,15 +204,15 @@ func TestReadTableResetAndCurrent(t *testing.T) {
 	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
 		t.Errorf("after a reset: window %d, frontier %d; want 0, 0", st.window, st.frontier)
 	}
-	if again := rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock); !again.continues || again.ahead.Length == 0 {
+	if again := rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, nil); !again.continues || again.ahead.Length == 0 {
 		t.Errorf("a read continuing after a reset = %+v, want it to read ahead again", again)
 	}
 	g := fileIn(1, 0)
-	rt.touch(g, 0, 1, 0)
+	rt.touch(g, 0, 1, 0, nil)
 	old := rt.shards[1].m[g].Value.(*readState).gen
 	delete(rt.shards[1].m, g)
 	rt.shards[1].lru.Init()
-	rt.touch(g, 0, 1, 0)
+	rt.touch(g, 0, 1, 0, nil)
 	if rt.current(g, old) {
 		t.Error("a file dropped and read again took back an old generation")
 	}
@@ -283,9 +283,27 @@ func TestReadTableFrontierMovesInBlocks(t *testing.T) {
 	for i, want := range [][2]int64{
 		{}, {b, 2 * b}, {2 * b, 4 * b}, {4 * b, 6 * b}, {6 * b, 11 * b}, {}, {11 * b, 12 * b},
 	} {
-		s := rt.touch(f, int64(i)*half, half, 8*b)
+		s := rt.touch(f, int64(i)*half, half, 8*b, nil)
 		if got := [2]int64{s.ahead.Offset, s.ahead.End()}; s.ahead.Length == 0 && want != ([2]int64{}) || s.ahead.Length > 0 && got != want {
 			t.Errorf("read %d at %d: ahead %+v, want [%d, %d)", i, int64(i)*half, s.ahead, want[0], want[1])
 		}
+	}
+}
+
+// observe discards the queued hints of the file the table drops to make
+// room, on the queue of the share that read it, and keeps other files'.
+func TestObserveCancelsADroppedFilesHints(t *testing.T) {
+	var s speculator
+	var b binding
+	b.settings.Store(&ShareSettings{})
+	old, kept := fileIn(0, 0), fileIn(0, 1)
+	for i := range readShardFiles {
+		s.observe(&b, fileIn(0, i), 0, 1)
+	}
+	gen := s.reads.shards[0].m[old].Value.(*readState).gen
+	b.hints.q = []hint{{f: old, gen: gen}, {f: kept, gen: gen}}
+	s.observe(&b, fileIn(0, readShardFiles), 0, 1)
+	if want := []hint{{f: kept, gen: gen}}; !slices.Equal(b.hints.q, want) {
+		t.Errorf("queue after the table dropped file %v = %+v, want %+v", old, b.hints.q, want)
 	}
 }
