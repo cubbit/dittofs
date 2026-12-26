@@ -607,6 +607,12 @@ func TestARefusedChangeIsAudited(t *testing.T) {
 	if got := refusals(rec, vfs.OpSetXattr); len(got) != 1 {
 		t.Errorf("the refused xattr change's events: %+v, want one", got)
 	}
+	if _, err := s.ChangeXattrs(ctx, bob, vfs.Target{H: h}, []vfs.Xattr{{Name: []byte("k"), Value: []byte("v")}}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("bob's list of xattrs on alice's file: %v, want ErrAccess", err)
+	}
+	if got := refusals(rec, vfs.OpChangeXattrs); len(got) != 1 || got[0].Want != entity.WriteNamedAttrs {
+		t.Errorf("the refused list of xattrs' events: %+v, want one asking write named attributes", got)
+	}
 }
 
 // Each attribute asks its own right: a caller an entry grants write the ACL
