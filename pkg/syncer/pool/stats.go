@@ -50,9 +50,9 @@ func byClass[T any](v [classes]T) syncer.ByClass[T] {
 // so across fields they can disagree while calls move: a call being
 // dispatched may show in neither a store's busy count nor its queue depth.
 // Waiters is the callers waiting: the queued calls whose entry no join
-// converted, which the scheduler counts against the waiter bound, and the
-// joined callers, each on its own flow and class, a converted entry's
-// starter among them, which it caps per flow and class instead.
+// converted, which the scheduler counts against the waiter bound; the joined
+// callers, each on its own flow and class, which it caps per flow and class
+// instead; and each converted entry's starter, outside both.
 func (p *pool) Stats() syncer.Stats {
 	st := syncer.Stats{
 		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},

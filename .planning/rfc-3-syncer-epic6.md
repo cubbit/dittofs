@@ -627,7 +627,7 @@ pkg/syncer/
   or background flight promotes it (D4); a late caller's passed chunks in its own fetch; a flight
   removed from the table before its callers see its error, so the next demand starts afresh; the
   starter leaving a flight others wait on, queued or running, cancels nothing and removes no entry,
-  and drops its joined caller with `Leave` only if the entry was converted (D4), never otherwise;
+  and calls no `Leave`, a converted entry's starter being counted nowhere (D4);
   the flight records the starter's and each joiner's flow and class at its call, since `Rehome`
   and `Promote` rewrite the entry's and `Leave` names the caller's own;
   `Stats`' `Joined`, `Rehomed` and joined `Waiters` (D11).

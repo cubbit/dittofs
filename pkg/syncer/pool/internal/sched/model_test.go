@@ -228,8 +228,8 @@ type mEntry struct {
 	kept   bool   // requeued and queued
 	burst  uint32 // its store's halvings when it was dispatched
 	joined bool   // a caller joined it
-	// converted reports that its first join found it queued fresh and made
-	// its starter's waiter a joined caller: queued, it holds no waiter then.
+	// converted reports that its first join found it queued fresh and took
+	// its starter's waiter out of the bound: queued, it holds no waiter then.
 	converted bool
 }
 
@@ -1731,7 +1731,7 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) error {
 		return sched.Closed
 	}
 
-	if fl.fc[c].joined >= m.cfg.QueueLen { // one queue length
+	if fl.fc[c].joined >= sched.JoinsPerQueue*m.cfg.QueueLen {
 		m.capJoins++
 
 		return sched.QueueFull
@@ -3566,8 +3566,8 @@ func (r *run) check() {
 	// within the bound beside at most one requeued throttled transfer per
 	// worker, since it allows at most the pool past the bound, and fewer
 	// while transfers run.
-	// A running converted entry is left out of the second: its starter is a
-	// joined caller already, and a Requeue of it adds none.
+	// A running converted entry is left out of the second: its join took its
+	// starter out of the bound, and a Requeue of it adds none.
 	kept, alone := 0, 0
 	for _, me := range m.entries {
 		if me.kept && !me.converted {

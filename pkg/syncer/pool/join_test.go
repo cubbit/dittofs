@@ -249,7 +249,7 @@ func TestFailureReachesEveryCallerAndIsNotKept(t *testing.T) {
 // A demand from flow B joining A's queued Prefetch moves it to B's demand
 // queue, so it is dispatched before A's queued background fetch, and is
 // counted re-homed; A's converted starter and B's joiner are each one waiter
-// on their own flow, and B's flow holds the entry (a re-home left out, or
+// in Stats on their own flow, and B's flow holds the entry (a re-home left out, or
 // left in the speculation class, dispatches the background fetch first).
 func TestDemandJoinRehomesAQueuedPrefetch(t *testing.T) {
 	prof.Watch(t, prof.Options{})

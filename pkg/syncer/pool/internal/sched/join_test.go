@@ -154,7 +154,7 @@ func TestRehomeIntoFullDemandQueue(t *testing.T) {
 // entry stays queued, to be dispatched (a conversion that keeps the
 // starter's waiter counts a caller twice; one that counts it a joined caller
 // takes a slot of its flow's cap).
-func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
+func TestConvertedStarterIsCountedNowhere(t *testing.T) {
 	r := newRig(t, 1, 1)
 	r.store(1, 1, 2)
 	e := r.add(1, Background, block, 1)[0]
@@ -229,7 +229,7 @@ func TestPromoteWithNothingQueued(t *testing.T) {
 }
 
 // A requeue adds no waiter for an entry whose first join found it queued
-// fresh, its starter a joined caller already, and its starter's waiter for
+// fresh, its starter out of the bound already, and its starter's waiter for
 // any other, whatever its joins; a requeued entry re-homed goes to its new
 // flow's demand queue in backoff, holding it until Release, its own waiter,
 // if any, moving with it (a requeue that counts a converted entry again lets
@@ -343,10 +343,10 @@ func TestReAddedEntryIsFresh(t *testing.T) {
 	}
 }
 
-// Closing a flow drops its joined callers, and a later Leave of the closed
-// flow does nothing: the entry stays queued (a Leave of a closed flow that
-// panics, or a close that keeps the callers counted).
-func TestCloseFlowDropsJoinedCallers(t *testing.T) {
+// A Leave of a flow closed after its callers joined does nothing: it does
+// not panic, and the entry they joined stays queued (a Leave that looks the
+// closed flow up panics on it).
+func TestLeaveOfAClosedFlowDoesNothing(t *testing.T) {
 	r := newRig(t, 1, 1)
 	r.store(1, 1, 2)
 	e := r.add(1, Background, block, 1)[0]
