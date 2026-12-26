@@ -248,8 +248,8 @@ holds it.
   on `feat/storage-v2` and E5's T5.11 (#5314); from memory, gokrb5 keeps captured MIT
   tickets as test vectors.
 - **D4, folded into D2.**
-- **D5, "anonymous lookup" runs on `LookupSids2`.** RFC 22's plan's T6.5 builds `LookupSids`,
-  `LookupSids2` and `LookupSids3`, and the row needs only one. The rule, a
+- **D5, "anonymous lookup" runs on `LookupSids2`.** RFC 22's plan's T6.5 builds `LookupSids`
+  and `LookupSids2`, and the row needs only one. The rule, a
   lookup that never mints for an unauthenticated caller, is `Find`'s (`FindOpts.Mint`, §4.4), the
   same whichever opnum carries it. A control in the same test, the lookup over an authenticated
   session minting the SID, keeps the row from passing on a lookup that never reaches the directory.

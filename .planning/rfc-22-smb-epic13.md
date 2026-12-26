@@ -167,7 +167,7 @@ Sources are RFC 22 sections unless they name another document.
 | R28 | A zero request with a short input, a negative offset, or a start past its end is `STATUS_INVALID_PARAMETER`. A start equal to its end succeeds. | MUST | MS-FSA 2.1.5.10, `FSCTL_SET_ZERO_DATA` | T13.3b |
 | R29 | `QUERY_ALLOCATED_RANGES` answers the data ranges `Seek` finds, cut to the range asked and to the file's size. A zero ref under a newer overwrite record is data. | invariant | §10, App. F, RFC 17 §5.2 | T13.3b |
 | R30 | A query with a short input, or a negative or overflowing range, is `STATUS_INVALID_PARAMETER`. One of no byte, or that starts at or past the end, succeeds with no range, whatever the output buffer. | MUST | MS-FSA 2.1.5.10, `FSCTL_QUERY_ALLOCATED_RANGES`; Samba's `fsctl_qar` for the buffer (O2) | T13.3b |
-| R31 | A buffer under one range is `STATUS_BUFFER_TOO_SMALL`. One that holds some of the ranges and not all is `STATUS_BUFFER_OVERFLOW`, with the ranges that fit in its body (O1), and stays a failure, so a related request after it does not run. | MUST | §16.5, MS-SMB2 3.3.5.15 | T13.3b, T13.5 |
+| R31 | A buffer under one range is `STATUS_BUFFER_TOO_SMALL`. One that holds some of the ranges and not all is `STATUS_BUFFER_OVERFLOW`, with the ranges that fit in its output buffer (O1), and stays a failure, so a related request after it does not run. | MUST | §16.5, MS-SMB2 3.3.5.15 | T13.3b, T13.5 |
 | R32 | One query answers at most 4096 ranges, and stops at the request's deadline. | bound | RFC 24 §5.1, D5 | T13.3b |
 | R33 | `SET_SPARSE` sets or clears the sparse attribute and nothing else. No input means set. A directory is `STATUS_INVALID_PARAMETER`. | invariant | §9.3, App. F, MS-FSA 2.1.5.10, `FSCTL_SET_SPARSE` | T13.3a, T13.3b |
 | R34 | The object id is §9.1's 128-bit file id, never the `FileID`. Setting or deleting one is `STATUS_NOT_SUPPORTED`. An output buffer under the reply's 64 bytes is `STATUS_INVALID_PARAMETER`. | MUST | §9.1, App. F, App. E.3, MS-FSCC 2.3 | T13.1, T13.3b, T13.5 |
@@ -536,7 +536,7 @@ A suggestion only: one pull request per subtask works as well.
   | clearing sparse on a file with holes | the holes stay | fully allocated (MS-FSA); `sparse_punch`, `sparse_hole_dealloc` |
   | copychunk to an open with append data and no write data | `STATUS_ACCESS_DENIED`: the service asks for write data | allowed by MS-SMB2 3.3.5.15.6 and Samba; no test |
   | ranges asked from the file's end or past it, with a buffer under one range | success, no range, as Samba | `STATUS_BUFFER_TOO_SMALL`: MS-FSA exempts a range of no byte alone; no test |
-  | zero, allocated ranges, sparse, a copy or a clone on a directory | `STATUS_INVALID_PARAMETER`, as MS-FSA and now §16.5 | the same for sparse |
+  | zero, allocated ranges, sparse, a copy or a clone on a directory | `STATUS_INVALID_PARAMETER`, as §16.5 | the same for sparse; MS-FSA has `STATUS_NOT_SUPPORTED` for a clone onto a directory |
 
 - **O3. A copy out of an encrypting share.** D8 lets a request that is signed and not encrypted copy
   from a share that encrypts into one that does not. Settled in review (Marco): it is allowed.

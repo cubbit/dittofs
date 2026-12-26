@@ -448,8 +448,9 @@ protocol's attribute bits onto them ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namesp
 for a marker leaves it unchanged: its change names, in `Attrs.FlagMask`
 ([§11.1](#11.1%20Interface)), the flags it does spell, and the store merges them into the
 stored ones in the change's transaction, so two callers changing different
-flags of one file at once both take effect. A masked change is judged on the
-flags it leaves the file, by the rules of an unmasked one. A link a protocol represents as a special
+flags of one file at once both take effect. The merge comes first, and the
+change is then judged as an unmasked one to the merged flags would be: by the
+flags that differ from the stored ones ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)). A link a protocol represents as a special
 kind of file is a `Symlink`; a special-file kind no `FileType` holds is refused
 by its adapter before it reaches this component.
 
@@ -2693,8 +2694,11 @@ type Capacity interface {
 // server's time instead of the one Attrs carries: Apply draws it from the
 // store's clock, clamped by ServerTime (§9.4). FlagMask, when set, makes Flags
 // apply only to the flags it names, the rest staying as stored: an empty mask
-// changes none, and nil replaces them all. One that names sparse on a
-// directory is refused as ErrIsDir, whichever way it sets it.
+// changes none and is still a change of the flags, and nil replaces them all.
+// It is invalid without AttrFlags, as a mode mask is without AttrMode, and a
+// create ignores flags and mask alike. On a directory, a mask naming sparse,
+// whichever way it sets it, and an unmasked change setting it are ErrIsDir,
+// and nothing changes.
 type Attrs struct {
 	Mask                  AttrMask
 	Owner, Group          Principal

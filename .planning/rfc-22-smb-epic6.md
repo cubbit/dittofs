@@ -228,7 +228,7 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   keyless pipes they take 128 MiB, a quarter of the pool; without the last row they would take 2
   GiB. 128 KiB holds smbtorture's 160-byte bind on all 514 pipes (81 KiB), or one reply of about
   1,900 shares with 12-character names at level 1, 68 bytes each. A signed-in client can still fill
-  the pool from 256 connections. A pipe counts on the connection that opened it. Marker:
+  the pool from about 250 connections. A pipe counts on the connection that opened it. Marker:
   `decision:`. RFC 24 needs the rows (O3).
 - **D10. NDR is written by hand, 32-bit only, and a bind that asks for RPC authentication is
   refused.** The bind gets a `bind_nak` with the reason `authentication_type_not_recognized`, the
