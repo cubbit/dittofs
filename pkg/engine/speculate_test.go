@@ -3,7 +3,6 @@ package engine_test
 import (
 	"bytes"
 	"context"
-	"iter"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -180,24 +179,13 @@ func TestAWholeBlockPrefetchFillsOnlyTheFilesSpans(t *testing.T) {
 	}
 }
 
-// coveringCalls counts every covering lookup, and passes each through.
-type coveringCalls struct {
-	engine.Content
-	calls *atomic.Int64
-}
-
-func (c coveringCalls) Covering(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
-	c.calls.Add(1)
-	return c.Content.Covering(ctx, s, f, off, n)
-}
-
 // A file the journal holds whole, read sequentially twice, costs the remote
 // nothing and block metadata no lookup: each hint finds its bytes held in the
 // journal's Extents first. With one block only carved, exactly that block is
 // prefetched, once, and its reads are the journal's.
 func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 	var lookups atomic.Int64
-	r := newAhead(t, 6*aheadChunks, rigOpts{content: func(c engine.Content) engine.Content { return coveringCalls{Content: c, calls: &lookups} }})
+	r := newAhead(t, 6*aheadChunks, rigOpts{content: func(c engine.Content) engine.Content { return lookupsOf{Content: c, calls: &lookups} }})
 	f, want, _ := r.layout(t, "held", 1, seg{held: true, chunks: 3 * aheadChunks})
 	for range 2 {
 		r.readChunks(t, f, want, 0, 3)
@@ -391,7 +379,7 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 		releases[remote.Name(b)] = rel
 		r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(b)}, memory.Hold(0, rel))
 	}
-	t.Cleanup(func() {
+	releaseAll := func() {
 		for _, rel := range releases {
 			select {
 			case <-rel:
@@ -399,7 +387,8 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 				close(rel)
 			}
 		}
-	})
+	}
+	t.Cleanup(releaseAll)
 
 	for i, f := range files {
 		for c := range 2 {
@@ -409,9 +398,9 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 	for range workers {
 		within(t, "a prefetch never reached the store", order.got)
 	}
-	r.waitQueued(t, func(st queueDepth) bool { return st.speculation >= 4-workers })
+	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= 4-workers }) // whatever class they queue as
 	answered := r.readAsync(t, demand, 0, make([]byte, 4*kib))
-	r.waitQueued(t, func(st queueDepth) bool { return st.demand >= 1 })
+	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= 4-workers+1 })
 
 	first := order.list()[0]
 	close(releases[first])
@@ -419,13 +408,7 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 	if got := order.list(); got[workers] == first || slices.Contains(blocks, entity.BlockName(got[workers])) {
 		t.Errorf("gets reached the store in order %v; want the demand read's after the %d prefetches", got, workers)
 	}
-	for _, rel := range releases {
-		select {
-		case <-rel:
-		default:
-			close(rel)
-		}
-	}
+	releaseAll()
 	if a := within(t, "the demand read never answered", answered); a.err != nil {
 		t.Errorf("the demand read = %d, %v; want its bytes", a.n, a.err)
 	}

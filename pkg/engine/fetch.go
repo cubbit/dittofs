@@ -117,7 +117,6 @@ type blockFetch struct {
 	parts   []int
 	want    []remote.ChunkRange
 	byHash  map[entity.ChunkHash][]int // the parts each chunk fills
-	decline string                     // why fill declines the read's spans in the block, empty when it takes them
 }
 
 // blocksOf groups carved parts, in file order, by the block carrying their
@@ -185,10 +184,7 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 		return int(p.off - off), false, fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
 	blocks := blocksOf(carved)
-	decline := r.declines(r.fillStats())
-	for _, g := range blocks {
-		g.decline = decline
-	}
+	r.decline = r.declines(r.fillStats())
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
 	errs := make([]error, len(carved))
@@ -310,7 +306,7 @@ var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 // what a fill of another read left meanwhile. Ask the journal first if
 // second fetches are measured whose chunks a fill had already placed.
 func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, errs []error, off int64, dst []byte) {
-	fills := g.decline == ""
+	fills := r.decline == ""
 	sh := blockShape(g.missing, g.size, false, r.continues, fills)
 	// The lookup of the byte before runs only when its answer can turn the
 	// chunks into the block: they are few, the read continues nothing, and
@@ -433,10 +429,10 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			span := dst[ref.Offset-off : ref.End()-off]
 			copy(span, c.Bytes[ref.Skip:ref.Skip+ref.Length])
 			errs[i] = nil
-			if g.decline == "" { // the part's verified bytes fill beside the reply
+			if r.decline == "" { // the part's verified bytes fill beside the reply
 				r.handOff(ctx, ref, span)
 			} else {
-				r.e.fillSeries.decline(g.decline)
+				r.e.fillSeries.decline(r.decline)
 			}
 		}
 	}

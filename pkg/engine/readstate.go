@@ -116,10 +116,7 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64) seen {
 	if st.window == 0 || st.scan > capBytes {
 		return s
 	}
-	want := int64(math.MaxInt64) // the window's end, past which nothing is read
-	if ahead := st.window * readaheadBlock; st.end <= want-ahead {
-		want = st.end + ahead
-	}
+	want := st.end + min(st.window*readaheadBlock, math.MaxInt64-st.end) // the window's end
 	if lo := max(st.frontier, st.end); lo < want {
 		s.ahead = entity.Extent{Offset: lo, Length: want - lo}
 		st.frontier = want
