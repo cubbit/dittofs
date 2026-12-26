@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -188,6 +189,7 @@ func stops(pieces []entity.Extent, most int, limit int64) []int64 {
 // its bytes are all zeros. pieces lie in offset order.
 func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd bool, pieces []entity.Extent) error {
 	var emitErr error
+	var emitted time.Duration // spent in emit, folding and what follows: not carve time
 	set := c.p.Settings
 	began := c.d.Clock.Now()
 	consumed, err := c.d.Carver.Cut(io.NewSectionReader(o.Offered, start, stop-start), start, set, c.buf, realEnd,
@@ -206,7 +208,10 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 				Keys:   c.budget.NewRef + under*c.budget.Replaced,
 				Oldest: f.Oldest, // the file's oldest dirty write (File's ponytail)
 			}
-			if emitErr = c.emit(info); emitErr != nil {
+			at := c.d.Clock.Now()
+			emitErr = c.emit(info)
+			emitted += c.d.Clock.Now().Sub(at)
+			if emitErr != nil {
 				return emitErr
 			}
 			n := int(ch.Length)
@@ -219,7 +224,7 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 			return nil
 		})
 	c.stats.Stretches++
-	c.stats.Duration += c.d.Clock.Now().Sub(began)
+	c.stats.Duration += c.d.Clock.Now().Sub(began) - emitted
 	switch {
 	case err != nil && emitErr != nil:
 		c.stats.EmitErrors++
