@@ -1060,12 +1060,15 @@ func TestSetAttrCarriesTheFlagMask(t *testing.T) {
 }
 
 // Naming the sparse marker on a directory, set or cleared, is ErrIsDir as a
-// TypeError, and a hidden change beside it is not made.
+// TypeError before open state is asked to judge it, so it recalls no other
+// client's grant, and a hidden change beside it is not made.
 func TestSetAttrRefusesSparseOnADirectory(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin := proven(s.fs.Admin.Principal, inLab)
 	dir, before := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o755))
+	cc := &countingChecks{Checks: s.checks}
+	s.checks = cc
 	for name, flags := range map[string]entity.FileFlags{"set": vfs.FlagHidden | vfs.FlagSparse, "cleared": vfs.FlagHidden} {
 		a := vfs.Attrs{}.WithFlagsIn(flags, vfs.FlagHidden|vfs.FlagSparse)
 		_, err := s.SetAttr(ctx, admin, vfs.Target{H: dir}, vfs.AttrChange{Attrs: a})
@@ -1075,6 +1078,9 @@ func TestSetAttrRefusesSparseOnADirectory(t *testing.T) {
 		if got := s.record(t, dir); got.Flags != 0 || got.Version != before.Version {
 			t.Errorf("sparse %s on a directory left flags %b at version %v, want none at %v", name, got.Flags, got.Version, before.Version)
 		}
+	}
+	if n := cc.changes.Load(); n != 0 {
+		t.Errorf("sparse on a directory asked open state %d times, want never", n)
 	}
 }
 
