@@ -48,7 +48,7 @@ type Engine struct {
 	// bytes of the chunks fetched, a whole block's encoded size.
 	fetches, fetchBlocks, fetchBytes atomic.Int64
 	reresolves                       atomic.Int64 // engine_reresolves_total
-	readState                        readTable    // the speculator's per-file read state
+	spec                             speculator   // the read table and read-ahead
 	fillSeries                       fillSeries   // engine_fills_total
 	// filling holds every fill in flight, which Close shuts and joins. A gate
 	// rather than a WaitGroup, so a fill arriving once Close has begun, from
@@ -232,6 +232,7 @@ func New(d Deps) (*Engine, error) {
 		block:      cmp.Or(d.VersionBlock, defaultVersionBlock),
 	}
 	e.uploadWorkers = defaultUploadWorkers
+	e.spec.e = e
 	if e.d.FreeSpace == nil {
 		e.d.FreeSpace = freeSpace
 	}
@@ -722,6 +723,7 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.FetchBytes = e.fetchBytes.Load()
 	}
 	s.Reresolves = e.reresolves.Load()
+	s.SpeculationBytes = e.spec.bytes.Load()
 	fs := &e.fillSeries
 	if done, refused, lw, sc, bd := fs.done.Load(), fs.refused.Load(), fs.lowWater.Load(), fs.scan.Load(), fs.bound.Load(); done+refused+lw+sc+bd > 0 {
 		s.Fills = map[string]int64{"done": done, "refused": refused, "declined": lw + sc + bd}

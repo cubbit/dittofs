@@ -167,6 +167,9 @@ type Fixture struct {
 
 	// asked is every component the options asked for: see refuseMissing.
 	asked []component
+	// noReadahead binds every share with read-ahead off: see
+	// WithoutReadahead.
+	noReadahead bool
 
 	// watch, the seam's one fault for the fixture's life, records the
 	// segment written last, so FailNextWindow fails one segment alone.
@@ -1015,6 +1018,10 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 
 	f.addSecond()
 	f.addOthers()
+	if f.noReadahead {
+		f.Share.Settings.ReadaheadBytes = NoReadaheadBytes
+		f.Second.Settings.ReadaheadBytes = NoReadaheadBytes
+	}
 
 	t.Cleanup(func() { f.stop(true) })
 	f.start()

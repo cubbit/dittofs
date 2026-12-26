@@ -61,10 +61,28 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	// no read's latency. Count it once RFC 8 §14 names a series for refusals.
 	start := e.d.Clock.Elapsed()
 	r := reader{e: e, b: b, s: s, f: f}
-	if b.flow != nil { // only a share that can fetch keeps read state
-		r.continues, r.scan = e.readState.touch(f, off, int64(len(dst)))
+	var sn seen
+	if b.flow != nil && len(dst) > 0 { // only a share that can fetch keeps read state and reads ahead
+		sn = e.spec.observe(b, f, off, int64(len(dst)))
+		r.continues, r.scan = sn.continues, sn.scan
 	}
 	n, err := r.window(ctx, off, dst)
+	// A read that failed once the journal answered still reads ahead: a hint
+	// fails no read, and the read table has moved past its bytes already.
+	//
+	// decision: hints are queued once the read has answered, so a cold
+	// sequential reader's next block is not fetched beside its current one:
+	// the step-1 asOf is known before the read's fetch, but queueing there
+	// would race a whole-block demand fetch with a hint of the same block.
+	// Withdrawn if a single reader's cold scan measures the lost overlap
+	// costing more than that duplicate fetch.
+	switch {
+	case sn.ahead.Length == 0:
+	case r.answered:
+		e.spec.readAhead(b, f, sn, r.asOf)
+	default: // the journal never answered: the window starts again
+		e.spec.retire(b, f, sn.gen)
+	}
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
 	}
@@ -86,8 +104,10 @@ type reader struct {
 	scan      int64
 	zeros     bool
 	fetched   bool
+	decline   string // why fill declines the read's fetched spans, empty when it takes them
 	ops       []pendingOp
 	asOf      entity.JournalVersion
+	answered  bool // the journal answered a pass, at asOf
 }
 
 // window reads dst at off, passes until one needs no asking again. Each
@@ -126,10 +146,13 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	if err != nil {
 		return 0, false, r.e.journalReadErr(r.b.dev, err)
 	}
+	// Read ahead at the last pass's asOf, whatever the journal held: any
+	// pass answers before a hint's own covering lookup.
+	r.asOf, r.answered = entity.JournalVersion(asOf.Bytes()), true
 	if len(missing) == 0 {
 		return len(dst), false, nil
 	}
-	r.ops, r.asOf = r.e.files.opsAt(r.f, asOf), entity.JournalVersion(asOf.Bytes())
+	r.ops = r.e.files.opsAt(r.f, asOf)
 	n = len(dst) // where the read stops before any fetch, and err why
 	var carved []part
 resolving:

@@ -75,18 +75,14 @@ func (r *reader) fillStats() journalStats {
 	return journalStats{Free: free, FillLowWater: r.e.settings.Load().FillLowWater}
 }
 
-// declines is why fill declines the read's spans in block g, empty when it
-// takes them. Every block of one read is asked with the same scan and
-// journal, so it answers as one question per demanded extent would, but for
-// the window, which counts in each block's size.
-//
-// ponytail: the window's cap counts readahead.max_blocks in the block's
-// encoded size, standing in for the block size the share's carver targets,
-// which the engine does not know. Use the carver's block target once the
-// share's chunking settings reach the engine.
-func (r *reader) declines(g *blockFetch, s journalStats) string {
+// declines is why fill declines the read's spans, empty when it takes them:
+// one question per read, as every block of it is asked with the same scan,
+// journal and window cap, the cap counted in readaheadBlock as the
+// speculator's is, so a scan whose fills are declined is one it no longer
+// reads ahead.
+func (r *reader) declines(s journalStats) string {
 	ss := r.b.settings.Load()
-	_, declined := fill(readInfo{Scan: r.scan, Window: windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, g.size)}, s)
+	_, declined := fill(readInfo{Scan: r.scan, Window: windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock)}, s)
 	return declined
 }
 
@@ -132,23 +128,24 @@ func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 	fctx := context.WithoutCancel(ctx) // the fill outlives the read
 	e, sb, f := r.e, r.b, r.f
 	go func() {
+		defer sb.gate.leave() // left last, as a read-ahead consumer leaves it
 		defer e.filling.leave()
-		defer sb.gate.leave()
 		defer sb.fillBound.give(n)
-		e.fillExtent(fctx, sb, f, ref.Offset, p, asOf, v)
+		_ = e.fillExtent(fctx, sb, f, ref.Offset, p, asOf, v) // counted and logged there
 	}()
 }
 
 // fillExtent places p at off of file f of share b's journal, fetched at
-// content version v under the read's asOf, and counts the fill done or
-// refused. Every fill goes through it. A refusal, the file changed since asOf,
+// content version v under the read's asOf, counts the fill done or refused,
+// and answers Fill's error, for a caller that acts on a stale refusal. Every
+// fill goes through it. A refusal, the file changed since asOf,
 // the journal out of room or read-only, is no error of anyone's: the bytes
 // are still the remote's. Any other failure is logged, and answered to no one.
-func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) {
+func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) error {
 	err := b.h.Fill(ctx, fileID(f), off, p, asOf, v)
 	if err == nil {
 		e.fillSeries.done.Add(1)
-		return
+		return nil
 	}
 	e.fillSeries.refused.Add(1)
 	if _, capacity := capacityRefusal(err); capacity || errors.Is(err, journal.ErrStaleFill) || errors.Is(err, journal.ErrJournalReadOnly) {
@@ -156,4 +153,5 @@ func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, of
 	} else {
 		e.d.Logger.Error("fill failed", "share", b.share.ID, "file", f, "off", off, "len", len(p), "err", err)
 	}
+	return err
 }

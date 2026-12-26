@@ -3,7 +3,9 @@ package engine
 import (
 	"container/list"
 	"encoding/binary"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -20,11 +22,35 @@ const readShards = fileShards
 const readShardFiles = readStateFiles / readShards
 
 // readState is one file's reads as the speculator sees them: where the last
-// read ended, and the bytes of the sequential scan it continued.
+// read ended, the bytes of the sequential scan it continued, the read-ahead
+// window in blocks, the file offset its hints reach, and the generation its
+// hints are queued under, which a reset moves on, so a hint of an older one
+// is cancelled.
 type readState struct {
-	f    entity.FileID
-	end  int64
-	scan int64
+	f        entity.FileID
+	share    entity.ShareID // the share the file was last read in, whose queue holds its hints
+	end      int64
+	scan     int64
+	window   int64
+	frontier int64
+	gen      uint64
+}
+
+// seen is what the read table answers of one read: whether it continues
+// where the file's last read ended and the bytes of the scan it continues,
+// its own included, zero when it continues none; the bytes it newly reads
+// ahead, empty for none, under the file's hint generation gen; cancel, that
+// it reset a window whose hints, of generation gen and older, may still be
+// queued; and the file the table dropped to make room, with its share and
+// its last generation, nil when none was dropped.
+type seen struct {
+	continues bool
+	scan      int64
+	ahead     entity.Extent
+	gen       uint64
+	cancel    bool
+	dropped   *readState
+	limit     int64 // where the scan crosses the cap: no byte at or past it is read ahead
 }
 
 // readTable is the speculator's per-file read state, kept apart from the file
@@ -38,16 +64,23 @@ type readState struct {
 // other's scan, and neither is read sequentially. Each shard drops its least
 // recently read file once full, so the table is LRU per shard, not across the
 // whole engine, and is engine-wide, so one share's churn of files can drop
-// another share's state; a dropped file relearns its scan. Keep a few streams
-// per file, each matched by where a read continues, if concurrent readers of
-// one file show; take the cap from RFC 24's memory budget once it sets one.
+// another share's state; a dropped file relearns its scan and window, and its
+// queued hints are cancelled with it. A client with several reads of one
+// file in flight can deliver them out of order, and each such read resets
+// the window too. Keep a few streams per file, each matched by where a read
+// continues, or count a read within the window's reach as continuing, if
+// concurrent readers of one file or reordered reads show; take the cap from
+// RFC 24's memory budget once it sets one.
+//
 // A read is recorded at the end it asks for, before it answers, so a short
 // or failed read records more than it read and the next read from where it
 // stopped does not continue it; record the answered end once a broken scan
-// costs more than one fetch's shape. A dropped file's state is simply
-// deleted, which is all it holds until queued hints join it.
+// costs more than one fetch's shape.
 type readTable struct {
 	shards [readShards]readShard
+	// gens draws every generation, so none repeats: a file dropped and read
+	// again never takes back the one its old hints were queued under.
+	gens atomic.Uint64
 }
 
 type readShard struct {
@@ -56,32 +89,126 @@ type readShard struct {
 	lru list.List                       // front is the most recently read
 }
 
-// touch records a read of n bytes of f at off and reports whether it
-// continues where f's previous read ended, and if so the bytes of the scan it
-// continues, its own included.
-func (t *readTable) touch(f entity.FileID, off, n int64) (continues bool, scan int64) {
-	sh := &t.shards[binary.LittleEndian.Uint64(f[:8])%readShards]
+// touch records a read of n bytes of f at off, of share, the share's window cap
+// being capBytes, and answers what it saw. A read that continues the last opens
+// the window at one block, or doubles it, up to capBytes' whole blocks, and
+// reads ahead to the window's end past the read, each byte once; a scan past
+// capBytes reads nothing more ahead, as fill would decline its bytes. A read
+// that does not continue resets the window and moves the generation on.
+func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.ShareID) seen {
+	sh := t.shard(f)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if el, ok := sh.m[f]; ok {
-		sh.lru.MoveToFront(el)
-		st := el.Value.(*readState)
-		continues := st.end == off
-		if !continues {
-			st.scan = 0
+	el, ok := sh.m[f]
+	if !ok {
+		var s seen
+		if sh.m == nil {
+			sh.m = map[entity.FileID]*list.Element{}
 		}
-		st.end, st.scan = off+n, st.scan+n
-		if !continues {
-			return false, 0
+		if sh.lru.Len() >= readShardFiles {
+			s.dropped = sh.lru.Remove(sh.lru.Back()).(*readState)
+			delete(sh.m, s.dropped.f)
 		}
-		return true, st.scan
+		sh.m[f] = sh.lru.PushFront(&readState{f: f, share: share, end: off + n, scan: n, gen: t.gens.Add(1)})
+		return s
 	}
-	if sh.m == nil {
-		sh.m = map[entity.FileID]*list.Element{}
+	sh.lru.MoveToFront(el)
+	st := el.Value.(*readState)
+	st.share = share
+	if st.end != off {
+		s := seen{cancel: st.frontier > 0, gen: st.gen}
+		st.end, st.scan = off+n, n
+		t.restart(st)
+		return s
 	}
-	if sh.lru.Len() >= readShardFiles {
-		delete(sh.m, sh.lru.Remove(sh.lru.Back()).(*readState).f)
+	st.end, st.scan = off+n, st.scan+n
+	s := seen{continues: true, scan: st.scan, gen: st.gen}
+	// decision: the window is measured from the read's end, and a frontier
+	// keeps each byte hinted once, so a read hints only the blocks its window
+	// newly reaches (1, then 2, 3, 5, ... new blocks), never the 1, 2, 4 new
+	// blocks of RFC 8's example, whose frontier would run past the window
+	// once capped. A cap below one block opens no window: read-ahead is off
+	// while fill's scan rule still takes scans up to the cap. Withdrawn if
+	// the RFC's example is ruled to bind over the window's bound.
+	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock)
+	if st.window == 0 {
+		return s
 	}
-	sh.m[f] = sh.lru.PushFront(&readState{f: f, end: off + n, scan: n})
-	return false, 0
+	want := st.end + min(st.window*readaheadBlock, math.MaxInt64-st.end) // the window's end
+	if want <= st.frontier {
+		return s
+	}
+	// The frontier moves in whole blocks of the file, so each hint but the
+	// first of a scan starts and ends on a block's edge, whatever the reads'
+	// size: a chunk is never cut between two hints but at a block's edge.
+	// Rounding down keeps it within the window.
+	want -= want % readaheadBlock
+	// Nothing past where the scan crosses the cap is hinted: fill declines
+	// a scan's bytes past it, so a hint would keep what a demand read may not.
+	s.limit = math.MaxInt64
+	if start := st.end - st.scan; capBytes <= math.MaxInt64-start {
+		s.limit = start + capBytes
+		want = min(want, s.limit)
+	}
+	lo := max(st.frontier, st.end)
+	if want <= lo {
+		return s
+	}
+	s.ahead = entity.Extent{Offset: lo, Length: want - lo}
+	st.frontier = want
+	return s
+}
+
+// reset resets f's window and moves its generation on, when gen is still
+// its generation: a speculative fill refused as stale stops the file being
+// read ahead until a read continues it again.
+func (t *readTable) reset(f entity.FileID, gen uint64) {
+	sh := t.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el, ok := sh.m[f]; ok && el.Value.(*readState).gen == gen {
+		t.restart(el.Value.(*readState))
+	}
+}
+
+// restart shuts st's window and moves its generation on, so the hints queued
+// under the old one are not issued.
+func (t *readTable) restart(st *readState) {
+	st.window, st.frontier = 0, 0
+	st.gen = t.gens.Add(1)
+}
+
+// atEnd stops f's window planning hints, when gen is still its generation:
+// a hint of it found the end of the file, so every byte past it is past the
+// end too. A read that resets the window plans again.
+//
+// ponytail: a file appended while read sequentially is not read ahead past
+// its end as it was when a hint found it, until its window resets. Let a
+// continuing read past that end plan again if tailing readers show.
+func (t *readTable) atEnd(f entity.FileID, gen uint64) {
+	sh := t.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el, ok := sh.m[f]; ok && el.Value.(*readState).gen == gen {
+		el.Value.(*readState).frontier = math.MaxInt64
+	}
+}
+
+// wanted reports whether a hint of f queued under generation gen and
+// reaching to end is still wanted: f is remembered under gen, and its reader
+// has not already read past end, which demand reads fetched.
+func (t *readTable) wanted(f entity.FileID, gen uint64, end int64) bool {
+	sh := t.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[f]
+	if !ok {
+		return false
+	}
+	st := el.Value.(*readState)
+	return st.gen == gen && st.end < end
+}
+
+func (t *readTable) shard(f entity.FileID) *readShard {
+	return &t.shards[binary.LittleEndian.Uint64(f[:8])%readShards]
 }

@@ -117,7 +117,33 @@ type blockFetch struct {
 	parts   []int
 	want    []remote.ChunkRange
 	byHash  map[entity.ChunkHash][]int // the parts each chunk fills
-	decline string                     // why fill declines the read's spans in the block, empty when it takes them
+}
+
+// blocksOf groups carved parts, in file order, by the block carrying their
+// chunks, in the order the blocks are first met.
+func blocksOf(carved []part) []*blockFetch {
+	var blocks []*blockFetch
+	of := map[entity.BlockName]*blockFetch{}
+	for i, p := range carved {
+		loc := p.sp.Loc
+		g := of[loc.Block]
+		if g == nil {
+			g = &blockFetch{name: loc.Block, census: censusOf(loc.Encodings), size: loc.BlockSize, byHash: map[entity.ChunkHash][]int{}}
+			of[loc.Block] = g
+			blocks = append(blocks, g)
+		}
+		h := p.sp.Ref.Chunk
+		if _, ok := g.byHash[h]; !ok {
+			g.want = append(g.want, remote.ChunkRange{Hash: h, Range: remote.Range{Off: loc.Position, Len: loc.Length}})
+			g.missing += loc.Length
+		}
+		g.byHash[h] = append(g.byHash[h], i)
+		g.parts = append(g.parts, i)
+	}
+	for _, g := range blocks {
+		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
+	}
+	return blocks
 }
 
 // fetch reads carved parts, in file order, from the remote into dst, which
@@ -157,29 +183,8 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 		}
 		return int(p.off - off), false, fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
-	var blocks []*blockFetch
-	of := map[entity.BlockName]*blockFetch{}
-	for i, p := range carved {
-		loc := p.sp.Loc
-		g := of[loc.Block]
-		if g == nil {
-			g = &blockFetch{name: loc.Block, census: censusOf(loc.Encodings), size: loc.BlockSize, byHash: map[entity.ChunkHash][]int{}}
-			of[loc.Block] = g
-			blocks = append(blocks, g)
-		}
-		h := p.sp.Ref.Chunk
-		if _, ok := g.byHash[h]; !ok {
-			g.want = append(g.want, remote.ChunkRange{Hash: h, Range: remote.Range{Off: loc.Position, Len: loc.Length}})
-			g.missing += loc.Length
-		}
-		g.byHash[h] = append(g.byHash[h], i)
-		g.parts = append(g.parts, i)
-	}
-	js := r.fillStats() // one read of the journal's capacity serves every block
-	for _, g := range blocks {
-		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
-		g.decline = r.declines(g, js)
-	}
+	blocks := blocksOf(carved)
+	r.decline = r.declines(r.fillStats())
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
 	errs := make([]error, len(carved))
@@ -301,7 +306,7 @@ var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 // what a fill of another read left meanwhile. Ask the journal first if
 // second fetches are measured whose chunks a fill had already placed.
 func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, errs []error, off int64, dst []byte) {
-	fills := g.decline == ""
+	fills := r.decline == ""
 	sh := blockShape(g.missing, g.size, false, r.continues, fills)
 	// The lookup of the byte before runs only when its answer can turn the
 	// chunks into the block: they are few, the read continues nothing, and
@@ -424,10 +429,10 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			span := dst[ref.Offset-off : ref.End()-off]
 			copy(span, c.Bytes[ref.Skip:ref.Skip+ref.Length])
 			errs[i] = nil
-			if g.decline == "" { // the part's verified bytes fill beside the reply
+			if r.decline == "" { // the part's verified bytes fill beside the reply
 				r.handOff(ctx, ref, span)
 			} else {
-				r.e.fillSeries.decline(g.decline)
+				r.e.fillSeries.decline(r.decline)
 			}
 		}
 	}

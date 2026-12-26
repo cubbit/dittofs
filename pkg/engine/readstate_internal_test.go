@@ -2,8 +2,11 @@ package engine
 
 import (
 	"encoding/binary"
+	"math"
+	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -70,8 +73,8 @@ func TestReadTableTouch(t *testing.T) {
 		if s.continues {
 			wantScan = s.scan
 		}
-		if got, scan := rt.touch(f, s.off, s.n); got != s.continues || scan != wantScan {
-			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got, scan, s.continues, wantScan)
+		if got := rt.touch(f, s.off, s.n, 0, entity.ShareID{}); got.continues != s.continues || got.scan != wantScan {
+			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got.continues, got.scan, s.continues, wantScan)
 		}
 		st := rt.shards[0].m[f].Value.(*readState)
 		if st.end != s.off+s.n || st.scan != s.scan {
@@ -86,12 +89,12 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 	var rt readTable
 	for i := range readShardFiles {
 		for sh := range readShards {
-			rt.touch(fileIn(sh, i), 0, 1)
+			rt.touch(fileIn(sh, i), 0, 1, 0, entity.ShareID{})
 		}
 	}
-	rt.touch(fileIn(0, 0), 1, 1) // file 0 of shard 0 read again, so file 1 is its oldest
+	rt.touch(fileIn(0, 0), 1, 1, 0, entity.ShareID{}) // file 0 of shard 0 read again, so file 1 is its oldest
 	for sh := range readShards {
-		rt.touch(fileIn(sh, readShardFiles), 0, 1)
+		rt.touch(fileIn(sh, readShardFiles), 0, 1, 0, entity.ShareID{})
 	}
 	total := 0
 	for sh := range readShards {
@@ -111,7 +114,224 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 			t.Errorf("shard %d file %d: kept %v, want %v", c.sh, c.i, ok, c.kept)
 		}
 	}
-	if continues, _ := rt.touch(fileIn(0, 0), 2, 1); !continues {
+	if !rt.touch(fileIn(0, 0), 2, 1, 0, entity.ShareID{}).continues {
 		t.Error("the file read again lost its state")
+	}
+}
+
+// windowStep is one read of a replay over the read table, in blocks, and
+// what the table answers: the window after it, the blocks it reads ahead,
+// and whether it cancels queued hints.
+type windowStep struct {
+	off, n    int64 // blocks
+	window    int64
+	ahead     [2]int64 // [from, to) in blocks; equal for none
+	cancelled bool
+}
+
+// replayReads runs steps over a fresh table for one file, the window capped at
+// capBlocks blocks, and checks each answer.
+func replayReads(t *testing.T, name string, capBlocks int64, steps []windowStep) {
+	t.Helper()
+	var rt readTable
+	f := fileIn(0, 0)
+	for _, s := range steps {
+		got := rt.touch(f, s.off*readaheadBlock, s.n*readaheadBlock, capBlocks*readaheadBlock, entity.ShareID{})
+		want := entity.Extent{Offset: s.ahead[0] * readaheadBlock, Length: (s.ahead[1] - s.ahead[0]) * readaheadBlock}
+		if s.ahead[0] == s.ahead[1] {
+			want = entity.Extent{}
+		}
+		st := rt.shards[0].m[f].Value.(*readState)
+		if got.ahead != want || got.cancel != s.cancelled || st.window != s.window {
+			t.Errorf("%s: read of blocks [%d, %d): ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
+				name, s.off, s.off+s.n, got.ahead, got.cancel, st.window, want, s.cancelled, s.window)
+		}
+	}
+}
+
+// The window opens at one block on the first read that continues the last,
+// doubles on each further one up to its cap, and reads ahead to its end past
+// the read, each block once; a read that does not continue resets it and
+// cancels the hints it queued, and a read continuing that one opens it again.
+// A random or strided replay never opens it, and has nothing to cancel.
+func TestReadTableWindow(t *testing.T) {
+	replayReads(t, "sequential", 8, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
+		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
+		{off: 3, n: 1, window: 4, ahead: [2]int64{5, 8}},
+		{off: 4, n: 1, window: 8}, // the scan's cap ends at block 8: nothing past it
+		{off: 5, n: 1, window: 8}, // capped: the window stays at 8
+		{off: 900, n: 1, cancelled: true},
+		{off: 901, n: 1, window: 1, ahead: [2]int64{902, 903}},
+	})
+	replayReads(t, "random", 8, []windowStep{
+		{off: 5, n: 1}, {off: 1, n: 1}, {off: 7, n: 1}, {off: 3, n: 1},
+	})
+	replayReads(t, "strided", 8, []windowStep{
+		{off: 0, n: 1}, {off: 2, n: 1}, {off: 4, n: 1}, {off: 6, n: 1},
+	})
+	replayReads(t, "a scan past the cap", 3, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}}, // the cap's 3 blocks end the scan's hints
+		{off: 2, n: 1, window: 2},
+		{off: 3, n: 1, window: 3}, // the scan is 4 blocks, past the cap's 3: nothing more read ahead
+	})
+	replayReads(t, "a cap below one block", 0, []windowStep{
+		{off: 0, n: 1}, {off: 1, n: 1}, {off: 2, n: 1},
+	})
+}
+
+// A reset moves the file's generation on only while the hint asking it is
+// of the current one, so a stale hint of an older window resets nothing; a
+// file dropped from the table and read again never takes back a generation.
+func TestReadTableResetAndWanted(t *testing.T) {
+	var rt readTable
+	f := fileIn(0, 0)
+	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
+	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
+	if !rt.wantedAny(f, s.gen) {
+		t.Fatal("the hint of the open window is not wanted")
+	}
+	rt.reset(f, s.gen)
+	if rt.wantedAny(f, s.gen) {
+		t.Fatal("after a reset the old generation is still wanted")
+	}
+	fresh := rt.shards[0].m[f].Value.(*readState).gen
+	rt.reset(f, s.gen)
+	if !rt.wantedAny(f, fresh) {
+		t.Error("a reset under the old generation moved the new one on, so it is not wanted")
+	}
+	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
+		t.Errorf("after a reset: window %d, frontier %d; want 0, 0", st.window, st.frontier)
+	}
+	if again := rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{}); !again.continues || again.ahead.Length == 0 {
+		t.Errorf("a read continuing after a reset = %+v, want it to read ahead again", again)
+	}
+	g := fileIn(1, 0)
+	rt.touch(g, 0, 1, 0, entity.ShareID{})
+	old := rt.shards[1].m[g].Value.(*readState).gen
+	delete(rt.shards[1].m, g)
+	rt.shards[1].lru.Init()
+	rt.touch(g, 0, 1, 0, entity.ShareID{})
+	if rt.wantedAny(g, old) {
+		t.Error("a file dropped and read again took back an old generation")
+	}
+}
+
+// missingIn cuts what the journal holds out of the wanted extent, whatever
+// the held extents' overlap with it and with each other.
+func TestMissingIn(t *testing.T) {
+	want := entity.Extent{Offset: 10, Length: 20} // [10, 30)
+	ext := func(off, n int64) journal.Extent { return journal.Extent{Off: off, Len: n} }
+	for _, c := range []struct {
+		name string
+		held []journal.Extent
+		out  []journal.Extent
+	}{
+		{"nothing held", nil, []journal.Extent{ext(10, 20)}},
+		{"all held", []journal.Extent{ext(0, 40)}, nil},
+		{"before and after only", []journal.Extent{ext(0, 10), ext(30, 5)}, []journal.Extent{ext(10, 20)}},
+		{"straddling the start", []journal.Extent{ext(5, 10)}, []journal.Extent{ext(15, 15)}},
+		{"straddling the end", []journal.Extent{ext(25, 10)}, []journal.Extent{ext(10, 15)}},
+		{"inside", []journal.Extent{ext(15, 5)}, []journal.Extent{ext(10, 5), ext(20, 10)}},
+		{"overlapping each other", []journal.Extent{ext(12, 8), ext(14, 2), ext(22, 2)}, []journal.Extent{ext(10, 2), ext(20, 2), ext(24, 6)}},
+	} {
+		if got := missingIn(c.held, want); !slices.Equal(got, c.out) {
+			t.Errorf("%s: missingIn(%v, [10, 30)) = %v, want %v", c.name, c.held, got, c.out)
+		}
+	}
+}
+
+// aheadBlocks cuts the bytes read ahead at the file's block multiples.
+func TestAheadBlocks(t *testing.T) {
+	const b = readaheadBlock
+	x := func(off, n int64) entity.Extent { return entity.Extent{Offset: off, Length: n} }
+	for _, c := range []struct {
+		in  entity.Extent
+		out []entity.Extent
+	}{
+		{x(0, 0), nil},
+		{x(0, b), []entity.Extent{x(0, b)}},
+		{x(b/2, b), []entity.Extent{x(b/2, b/2), x(b, b/2)}},
+		{x(b-1, 2*b+2), []entity.Extent{x(b-1, 1), x(b, b), x(2*b, b), x(3*b, 1)}},
+	} {
+		if got := aheadBlocks(c.in); !slices.Equal(got, c.out) {
+			t.Errorf("aheadBlocks(%+v) = %+v, want %+v", c.in, got, c.out)
+		}
+	}
+}
+
+// cancel discards a file's hints of the generation it names and older ones,
+// and keeps a newer generation's and other files'.
+func TestHintsCancelKeepsNewerGenerations(t *testing.T) {
+	f, g := fileIn(0, 0), fileIn(0, 1)
+	q := hints{q: []hint{{f: f, gen: 1}, {f: f, gen: 2}, {f: f, gen: 3}, {f: g, gen: 1}}}
+	q.cancel(f, 2)
+	want := []hint{{f: f, gen: 3}, {f: g, gen: 1}}
+	if !slices.Equal(q.q, want) {
+		t.Errorf("queue after cancel(f, 2) = %+v, want %+v", q.q, want)
+	}
+}
+
+// Reads smaller than a block move the frontier in whole blocks: every hint
+// ends on a block's edge, none past where the scan crosses the cap, and a
+// read whose window reaches no new block plans none.
+func TestReadTableFrontierMovesInBlocks(t *testing.T) {
+	const b, half = readaheadBlock, readaheadBlock / 2
+	var rt readTable
+	f := fileIn(0, 0)
+	for i, want := range [][2]int64{
+		{}, {b, 2 * b}, {2 * b, 3 * b}, {3 * b, 6 * b}, {6 * b, 8 * b}, {}, {}, // the cap ends the scan's hints at 8 blocks
+	} {
+		s := rt.touch(f, int64(i)*half, half, 8*b, entity.ShareID{})
+		if got := [2]int64{s.ahead.Offset, s.ahead.End()}; s.ahead.Length == 0 && want != ([2]int64{}) || s.ahead.Length > 0 && got != want {
+			t.Errorf("read %d at %d: ahead %+v, want [%d, %d)", i, int64(i)*half, s.ahead, want[0], want[1])
+		}
+	}
+}
+
+// observe discards the queued hints of the file the table drops to make
+// room, on the queue of the share that read it, and keeps other files'.
+func TestObserveCancelsADroppedFilesHints(t *testing.T) {
+	var a, b binding
+	a.share.ID, b.share.ID = entity.ShareID{1}, entity.ShareID{2}
+	a.settings.Store(&ShareSettings{})
+	b.settings.Store(&ShareSettings{})
+	e := &Engine{}
+	e.shares.Store(&bindings{a.share.ID: &a, b.share.ID: &b})
+	s := speculator{e: e}
+	old, kept := fileIn(0, 0), fileIn(0, 1)
+	for i := range readShardFiles {
+		s.observe(&a, fileIn(0, i), 0, 1)
+	}
+	st := s.reads.shards[0].m[old].Value.(*readState)
+	st.frontier = readaheadBlock // as a file read ahead
+	gen := st.gen
+	a.hints.q = []hint{{f: old, gen: gen}, {f: kept, gen: gen}}
+	b.hints.q = []hint{{f: kept, gen: gen}}
+	s.observe(&b, fileIn(0, readShardFiles), 0, 1) // another share's read drops the file
+	if want := []hint{{f: kept, gen: gen}}; !slices.Equal(a.hints.q, want) || !slices.Equal(b.hints.q, want) {
+		t.Errorf("queues after share %v's read dropped file %v: %v's %+v, %v's %+v; want each %+v", b.share.ID, old, a.share.ID, a.hints.q, b.share.ID, b.hints.q, want)
+	}
+}
+
+// wantedAny is wanted for a hint reaching the end of the file space.
+func (t *readTable) wantedAny(f entity.FileID, gen uint64) bool {
+	return t.wanted(f, gen, math.MaxInt64)
+}
+
+// A hint whose bytes the file's reader has read past is no longer wanted.
+func TestReadTableWantsNoHintTheReaderPassed(t *testing.T) {
+	var rt readTable
+	f := fileIn(0, 0)
+	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
+	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
+	if !rt.wanted(f, s.gen, 3*readaheadBlock) {
+		t.Fatal("a hint past the reader's end is not wanted")
+	}
+	rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
+	if rt.wanted(f, s.gen, 3*readaheadBlock) {
+		t.Error("a hint ending where the reader's last read ended is still wanted")
 	}
 }

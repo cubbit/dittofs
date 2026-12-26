@@ -8,9 +8,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 )
 
-// FillFaults is a handle whose Fill fails or is held on cue, the real
-// journal's handle or the in-memory one's alike; every other call passes
-// through to the handle it wraps unchanged.
+// FillFaults is a handle whose Fill fails or is held on cue, and whose
+// ReadAt fails on cue, the real journal's handle or the in-memory one's
+// alike; every other call passes through to the handle it wraps unchanged.
 type FillFaults struct {
 	engine.Handle
 
@@ -20,6 +20,7 @@ type FillFaults struct {
 	fired   chan struct{} // closed once that Fill has failed
 	arrived chan struct{} // Hold's: one value per Fill that reaches the hold
 	release chan struct{} // Hold's: closed to let the held Fills through
+	readErr error         // FailNextReadAt's error, until a ReadAt takes it
 }
 
 // NewFillFaults wraps h with no fault set.
@@ -89,4 +90,24 @@ func (f *FillFaults) Fill(ctx context.Context, id journal.FileID, off int64, p [
 		}
 	}
 	return f.Handle.Fill(ctx, id, off, p, asOf, v)
+}
+
+// FailNextReadAt makes the next ReadAt fail with err without reaching the
+// handle, answering nothing read.
+func (f *FillFaults) FailNextReadAt(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readErr = err
+}
+
+// ReadAt fails if FailNextReadAt armed it, and passes through otherwise.
+func (f *FillFaults) ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {
+	f.mu.Lock()
+	err := f.readErr
+	f.readErr = nil
+	f.mu.Unlock()
+	if err != nil {
+		return 0, nil, nil, journal.Version{}, err
+	}
+	return f.Handle.ReadAt(ctx, id, off, p)
 }
