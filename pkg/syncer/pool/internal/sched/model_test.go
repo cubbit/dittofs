@@ -132,8 +132,8 @@ import (
 //     refused past it as QueueFull, outside the waiter bound, and no join
 //     displaces or evicts; no entry a caller joined is displaced or evicted
 //     (the decision: at evictable). An entry whose first admitted join found
-//     it queued fresh is converted: its starter's waiter becomes a joined
-//     caller of its flow, leaving the bound, and a requeue of it adds none. Any other
+//     it queued fresh is converted: its starter's waiter leaves the bound,
+//     the starter counted nowhere, and a requeue of it adds none. Any other
 //     entry holds its starter's waiter whenever queued, which a requeue adds
 //     and a re-home moves. A re-home moves a joined queued entry to another
 //     flow's demand queue, a requeued one behind that queue's released
@@ -1731,7 +1731,7 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) error {
 		return sched.Closed
 	}
 
-	if fl.fc[c].joined >= m.cfg.QueueLen {
+	if fl.fc[c].joined >= m.cfg.QueueLen { // one queue length
 		m.capJoins++
 
 		return sched.QueueFull
@@ -1741,8 +1741,7 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) error {
 	if !me.joined {
 		me.joined = true
 		if me.state == waiting && !me.kept {
-			me.fc.joined++ // its starter's waiter, now a joined caller's
-			me.converted = true
+			me.converted = true // its starter's waiter leaves the bound
 			me.fc.f.waiters--
 			m.waiters--
 		}
@@ -2762,7 +2761,7 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 	r.ents = append(r.ents, e)
 	r.logf("Add(%s)", r.name(e))
 
-	pre := r.admission(f, c, nil)
+	pre := r.admission(f, c)
 	gotV, gotErr := r.s.Add(e)
 	reasons := refusals(gotV)
 	wantV, wantErr := r.m.add(e)
@@ -3134,7 +3133,6 @@ func (m *model) storeWaits(x *mStore, c sched.Class) bool {
 }
 
 type admission struct {
-	to         *sched.Entry // the entry a join joins, nil for an Add
 	joined     map[*sched.Entry]bool
 	full       bool // the caller's own queue was full
 	atBound    bool
@@ -3144,19 +3142,19 @@ type admission struct {
 	holders    int
 	// fullest is the most waiters a flow other than the caller's, at its
 	// share, holding an entry of the call's class or lower that is neither
-	// requeued, joined nor to, holds: 0 when no such flow can be displaced
+	// requeued nor joined, holds: 0 when no such flow can be displaced
 	// from.
 	fullest int
 }
 
-// admission reads, before a call of class c on flow f, or a join to to, what
-// checkAdmission judges it against.
-func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admission {
+// admission reads, before a call of class c on flow f, what checkAdmission
+// judges it against.
+func (r *run) admission(f sched.FlowKey, c sched.Class) admission {
 	m := r.m
-	a := admission{to: to, atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
+	a := admission{atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
 
 	for _, me := range m.spec {
-		if !me.joined && me.e != to {
+		if !me.joined {
 			a.spec++
 		}
 	}
@@ -3172,7 +3170,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 		return a
 	}
 
-	a.full = to == nil && len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
+	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
@@ -3183,7 +3181,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 		}
 
 		for k := int(c); k < nClasses; k++ {
-			if slices.ContainsFunc(o.fc[k].queue, func(me *mEntry) bool { return displaceable(me) && me.e != to }) {
+			if slices.ContainsFunc(o.fc[k].queue, displaceable) {
 				a.fullest = max(a.fullest, o.fresh())
 			}
 		}
@@ -3192,12 +3190,11 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 	return a
 }
 
-// checkAdmission holds, over one call, an Add or a Join of class c on flow
-// f, that a full queue or a full waiter bound refuses or displaces, that a
-// flow below its share of the bound is refused for it only when nothing can
-// be displaced, and the displacement and eviction rules: a join is never
-// refused as QueueFull, and nothing refused in a call's place is the entry it
-// joins or an entry a caller joined, but an evicted speculation.
+// checkAdmission holds, over one Add of class c on flow f, that a full queue
+// or a full waiter bound refuses or displaces, that a flow below its share of
+// the bound is refused for it only when nothing can be displaced, and the
+// displacement and eviction rules: nothing refused in a call's place is an
+// entry a caller joined.
 func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admission, victims []*sched.Entry, err error) {
 	m := r.m
 
@@ -3225,10 +3222,6 @@ func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admi
 	}
 
 	for _, v := range victims {
-		if v == a.to {
-			r.failf("S20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
-		}
-
 		if a.joined[v] {
 			r.failf("S20: %s refused %s, which a caller joined, as %v", call, r.name(v), v.Refused)
 		}

@@ -158,7 +158,12 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 		return 0, nil
 	}
 	f, e := cr.flow, &fl.cl.e
-	_, err := h.gate(f, func() ([]*sched.Entry, error) { return nil, h.s.Join(sched.FlowKey(f.id), cr.class, e) })
+	err := h.gate(f)
+	if err == nil {
+		if err = h.s.Join(sched.FlowKey(f.id), cr.class, e); err != nil {
+			err = h.refused(f, err)
+		}
+	}
 	if err != nil {
 		fl.mu.Unlock()
 		return 0, err
@@ -170,8 +175,8 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	fl.callers = append(fl.callers, cr)
 	fl.mu.Unlock()
 
-	// A join that converts the entry turns its starter's waiter into a
-	// joined caller of the same flow and class, so the starter's flow's
+	// A join that converts the entry leaves its starter among its flow's
+	// callers waiting, in the entry's class, so the starter's flow's
 	// waiters stay as they were.
 	f.halves[h.i].waiters[cr.class].Add(1)
 	f.store.halves[h.i].joined.Add(1)

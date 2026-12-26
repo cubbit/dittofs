@@ -24,7 +24,7 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 	}
 }
 
-// admit decides a call of class c on fl before it is queued or joined, full
+// admit decides a call of class c on fl before it is queued, full
 // when it finds its queue full: a nil error to take its waiter, with the
 // entry refused in its place if any, or the call's own refusal.
 //
@@ -80,9 +80,7 @@ func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 // evictable returns the youngest queued speculation no caller joined, or nil.
 //
 // decision: eviction passes over an entry a caller joined, as displacement
-// does: refusing it refuses its joined callers, counted on their own flows,
-// and a converted one frees no slot of the bound for the demand that takes
-// its place. A demand finding only
+// does: refusing it refuses its joined callers. A demand finding only
 // joined speculation queued is then refused, as the RFC states. This
 // holds while a demand join re-homes a queued speculation at once, so only
 // speculative callers share one; revisit if WaitersFull demands are seen

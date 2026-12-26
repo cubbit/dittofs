@@ -88,7 +88,8 @@ verification re-get (T6.7); the Group A rows (T6.8).
   tail): E4's T4.7, which this epic moves onto the flight (D2) and extends with the resume and the
   re-get.
 - The class order, the queues, eviction and displacement of queued entries: E3. This epic adds
-  joined callers to E3's waiter count and its model.
+  joined callers to E3's scheduler and its model, capped per flow outside the waiter count (D4,
+  amended 2026-12-26).
 - The refusal of an unhealthy direction: E5's, at E3's `admit`, which a join passes like a call.
 - The memory bound, which counts this epic's buffers, and the fault sweep: E7.
 - The codec's verification, its merging of adjacent ranges and its whole-block name check: RFC 4
@@ -140,7 +141,7 @@ title and not copied.
 | rule 7, v2 ignores v1 | all | Nothing here imports beyond `pkg/syncer`, `pkg/remote`, `internal/sched` and the standard library, which E1's import test holds; T6.1's change lives in RFC 4's packages and follows that plan's import test. Nothing reads v1 |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T6.1, T6.8 | The codec, the in-memory store and E2's wrapper are real. What they cannot fail like, a byte flipped on a real connection, is RFC 8 offload plan epic 21's run of T6.8's rows over the S3 store. Nothing needs a disk: the syncer persists nothing |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T6.1 to T6.7 | RFC 3 §2.4's `decision:` on re-gets outside the budget is at E4's budget site already; this epic adds its three fixed values under RFC 3 §2.10's note in `fixed.go` (D10), and the `decision:` and `ponytail:` markers each §4 decision names |
-| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | Each §7.2 row names the wrong design it catches and is checked by building it: one get per caller, a fetch cancelled with its first caller, a failure remembered, a reused buffer under a detached caller, a joiner left at speculative priority, a retry from the first chunk. The model is checked by planting a join that skips the waiter count |
+| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | Each §7.2 row names the wrong design it catches and is checked by building it: one get per caller, a fetch cancelled with its first caller, a failure remembered, a reused buffer under a detached caller, a joiner left at speculative priority, a retry from the first chunk. The model is checked by planting a join past its flow's cap |
 | rule 11, a symbol is exported only if the RFC's interface uses it | all | Nothing is added to `pkg/syncer` or `pool`'s exports: E1's frozen-exports test still passes. `internal/sched` gains only what `pool` calls. `syncertest` gains rows, which are unexported. T6.1 adds a field to each of RFC 4's `remote.Chunk` and `remote.Meter`, as the user decided (D1) |
 | rule 12, each subtask creates only what it declares | all | `Keep` and `Index` land with T6.1, consumed by T6.5 and T6.7. Each fixed value lands with the subtask that reads it, in E3's `fixed.go`. Joins enter `sched` with T6.3, whose consumer is T6.4 |
 
@@ -182,7 +183,7 @@ cite them. Sections are RFC 3's unless named.
 | R17 | One caller leaving does not cancel a joined fetch, which runs while any caller still waits on it; the first reader's timeout never fails the others | MUST NOT | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R19 | A demand joining a speculative fetch, queued or running, promotes it, and from then on it is a demand: a reader never waits at speculative priority because a guess got there first | MUST NOT | §4.3; §4.4; §7.2, "§4.3 joining" | T6.3, T6.4, T6.6 |
-| R20 | Joined callers count toward the half's waiter bound together with queued transfers, per flow, so the bound holds whatever the joins; a joined caller is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
+| R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
 
 **Holding back and detaching**
 
@@ -322,16 +323,15 @@ T4.7), which this epic runs on the flight unchanged.
   joined speculation queued is refused. An entry stays joined after its joiners leave, since
   `Leave(f, c)` names no entry. The rules on joined entries in this
   item were decided on 2026-12-17. On an entry's first admitted join, an entry queued and not
-  dispatched since its last `Add` is **converted**: its starter's waiter becomes a joined caller
-  of the starter's flow and class, leaving the bound, and the entry holds no waiter of its own,
-  now or on any later requeue; the starter is counted past the cap, as its waiter only changes
-  kind. A starter that leaves a converted entry others still wait on drops its joined caller with
-  `Leave` and the entry stays queued; `Remove` is for the last caller only. Any other entry keeps
-  its starter's waiter whenever it is queued, a requeue included.
+  dispatched since its last `Add` is **converted**: its starter's waiter leaves the bound, the
+  starter counted nowhere from then on, and the entry holds no waiter of its own, now or on any
+  later requeue. A starter that leaves a converted entry others still wait on calls no `Leave`,
+  and the entry stays queued; `Remove` is for the last caller only. Any other entry keeps its
+  starter's waiter whenever it is queued, a requeue included.
   The starter of an entry joined after its dispatch therefore cannot leave early: it stays counted
   whenever the entry is queued, until the entry is done, removed or refused, one waiter too many
   and never too few. The scheduler checks only that the flow holds a joined caller of the class,
-  so a wrong `Leave` from such a starter, while its flow holds another, drops that caller's waiter
+  so a wrong `Leave` from a starter, while its flow holds another, drops that caller's count
   unseen: the pool alone keeps this rule. `Join` does not return whether it converted: the pool
   reads `Entry.Converted`. The pool never
   `Add`s an entry again while callers are joined to it, since `Add` clears its join marks: a retry
@@ -607,12 +607,13 @@ pkg/syncer/
     background entry and the background deficit.
   - One join's operations, from E3's counter, are the same at 1, 10, 100 and 1,000 waiting flows.
 - **Tests:** at `Join`, `Rehome` and `Next`, as tables (no double). Each criterion, with the wrong
-  design it catches: a join that skips the waiter count (a thousand joins pass the bound, R20), a
+  design it catches: a join past its flow's cap, or one counted against the waiter bound (R20), a
   re-home left in the speculation class (the demand waits behind a guess, R16, R19), a join that
   evicts its own target, a promotion whose `Done` corrects the speculation deficit it no longer
   holds, a re-home that moves a converted entry's waiter (the demanding flow counted twice, R20), a
-  displacement that takes a joined entry (a joined caller refused for the bound, R20). The model's property test and the fuzz seeds over the new steps, checked by
-  planting a `Join` that does not count and watching them fail (rule 10).
+  displacement that takes a joined entry (a joined caller refused for the bound, R20). The model's
+  property test and the fuzz seeds over the new steps, checked by planting a `Join` past its cap
+  and watching them fail (rule 10).
 
 ### T6.4 Single flight and joining
 

@@ -1596,8 +1596,10 @@ Each half runs its own scheduler over its own pool:
   under the bound: each flow holds at most a queue length of joined callers
   per class, and a join past that is refused as `queue_full`. So one flow's
   joins never cause another flow's call to be refused as `waiters_full`. A
-  transfer whose first join found it queued counts its starter as a joined
-  caller from then on, not as a waiter. Waiting
+  transfer whose first join found it queued holds no waiter from then on: its
+  starter waits as its caller, counted by neither. So the half's joined
+  callers are bounded by its flows times the queue length per class, outside
+  the waiter bound; like a queue, they bound bookkeeping, not memory. Waiting
   outside the queue would be an unbounded queue under another name
   ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). The refusal travels back to whoever opened the flow — for a share's
   flow, that share's journal — and no other flow's work is refused because of
@@ -1680,7 +1682,7 @@ setting:
 | per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting, nor does a flow parked in debt or whose head waits out a throttled try's backoff *(added 2026-12-17, after the user's acceptance)* ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
-| per-flow queue length | four times the pool, per class | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), so the length bounds bookkeeping, not memory |
+| per-flow queue length | four times the pool, per class; also each flow's joined callers per class *(amended 2026-12-26)* | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), and a joined caller holds none, so the length bounds bookkeeping, not memory |
 | waiter bound | eight times the pool per half, queued transfers, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
 | header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
@@ -1999,7 +2001,7 @@ Joining requires each of the following:
   its bytes stay valid until it iterates, and the fetch goes on in a new buffer.
   Reusing the buffer under a caller still reading it would hand it the next
   chunk's bytes under the old hash. The buffers so held are the detached term of
-  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the waiter bound.
+  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the detached-buffer cap.
 - **A late caller gets what is still to come.** It receives the chunks not yet
   delivered when it joined. If the chunk it needs has already gone past, it
   starts a new fetch rather than waiting for one that will never bring it.
@@ -2082,7 +2084,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class and is neither parked in debt nor waiting, at its head, on a throttled try's backoff *(added 2026-12-17, after the user's acceptance)*; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
 | S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt, or an estimate rising during the round lifted its charge past the quantum that round holds, when it waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)*. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
-| S20 | Waiters per half — queued transfers — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
+| S20 | Waiters per half — queued transfers, less those a join converted — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
 | S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |

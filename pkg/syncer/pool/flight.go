@@ -341,10 +341,12 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 	}
 	last := i >= 0 && len(fl.callers) == 0
 	fl.mu.Unlock()
-	// A joiner holds a joined caller's waiter, and so does a starter whose
-	// entry a join converted.
-	if i >= 0 && (c != fl.starter || fl.cl.e.Converted()) {
+	// A joiner is a joined caller in the scheduler; it and a starter whose
+	// entry a join converted are callers waiting in the stats.
+	if i >= 0 && c != fl.starter {
 		h.s.Leave(sched.FlowKey(c.flow.id), c.class)
+	}
+	if i >= 0 && (c != fl.starter || fl.cl.e.Converted()) {
 		c.flow.halves[h.i].waiters[c.class].Add(-1)
 	}
 	if last {

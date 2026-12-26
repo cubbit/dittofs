@@ -94,7 +94,7 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // waiter only once its backoff ended would not hold that: each returned worker
 // takes another flow's entry, which can be throttled in turn, so a pool of 4
 // could leave dozens in backoff to rejoin past a full bound. A converted entry
-// adds none: its starter is a joined caller already (the decision: at
+// adds none: its join took its starter out of the bound (the decision: at
 // join.go).
 //
 // decision: the throttled try's worker-time is not corrected: the flow keeps
@@ -123,7 +123,7 @@ func (s *Sched) Requeue(e *Entry) {
 	fc.kept++
 	e.state, e.kept = backoff, true
 
-	// A converted entry's starter is a joined caller already.
+	// A converted entry's starter holds no waiter.
 	if !e.converted {
 		s.wait(fc.f, 1, true)
 	}

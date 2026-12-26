@@ -244,10 +244,10 @@ type storeHalf struct {
 	shownUnhealthy   atomic.Int64 // the most Stats has shown of the time unhealthy, so it never steps back
 }
 
-// flowHalf is one flow's queue depth in one half and its waiters as the
-// scheduler counts them against the waiter bound, by class: its queued calls,
-// less those whose entry a join converted, and its joined callers, a
-// converted entry's starter among them.
+// flowHalf is one flow's queue depth in one half and its callers waiting, by
+// class: its queued calls whose entry no join converted, which the scheduler
+// counts against the waiter bound, and its joined callers, a converted
+// entry's starter among them.
 type flowHalf struct {
 	depth, waiters [classes]atomic.Int64
 }
@@ -350,9 +350,12 @@ func (h *half) admit(cl *call) error {
 
 // admitLocked is admit with the lock held.
 func (h *half) admitLocked(cl *call) error {
-	victims, err := h.gate(cl.f, func() ([]*sched.Entry, error) { return h.s.Add(&cl.e) })
-	if err != nil {
+	if err := h.gate(cl.f); err != nil {
 		return err
+	}
+	victims, err := h.s.Add(&cl.e)
+	if err != nil {
+		return h.refused(cl.f, err)
 	}
 	cl.since = h.clock.Elapsed()
 	h.waiting[&cl.e] = cl
@@ -368,26 +371,27 @@ func (h *half) admitLocked(cl *call) error {
 	return nil
 }
 
-// gate admits a call or a join of flow f: it refuses it on a closed flow or
-// syncer, in an unhealthy direction with its Flow.Health error, or as the
-// scheduler's add says, counting each refusal, and returns add's victims.
-// The caller holds the lock.
-func (h *half) gate(f *flow, add func() ([]*sched.Entry, error)) ([]*sched.Entry, error) {
+// gate refuses a call or a join of flow f before the scheduler sees it: on a
+// closed flow or syncer, or in an unhealthy direction with its Flow.Health
+// error, counting the refusal. The caller holds the lock.
+func (h *half) gate(f *flow) error {
 	sh := &f.store.halves[h.i]
 	if f.closed.Load() {
 		sh.refused[sched.Closed].Add(1)
-		return nil, sched.Closed
+		return sched.Closed
 	}
 	if err := f.store.healthErr(h.i); err != nil {
 		sh.refusedUnhealthy.Add(1)
-		return nil, err
+		return err
 	}
-	victims, err := add()
-	if err != nil {
-		sh.refused[err.(sched.Reason)].Add(1)
-		return nil, err
-	}
-	return victims, nil
+	return nil
+}
+
+// refused counts err, the scheduler's refusal of a call or a join of flow f,
+// and returns it.
+func (h *half) refused(f *flow, err error) error {
+	f.store.halves[h.i].refused[err.(sched.Reason)].Add(1)
+	return err
 }
 
 // wait returns nil once the call is dispatched, its refusal once it is

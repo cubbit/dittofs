@@ -91,10 +91,9 @@ type Entry struct {
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
 	// joined reports that a caller joined it (Join), and converted that its
-	// first admitted join found it queued fresh and turned its starter's
-	// waiter into a joined caller. Queued, it holds a waiter of its own unless
-	// converted; its joined callers count on their own flows, outside the
-	// waiter bound.
+	// first admitted join found it queued fresh and took its starter's waiter
+	// out of the bound. Queued, it holds a waiter of its own unless converted;
+	// its joined callers count on their own flows, outside the waiter bound.
 	joined, converted bool
 }
 
@@ -149,8 +148,9 @@ type Sched struct {
 	cls      [classes]class
 	inflight int
 
-	// waiters is the half's queued entries not converted, holding the flows holding any, m their count, spec the queued
-	// speculation, oldest first, and lastVictim the flow last displaced from.
+	// waiters is the half's queued entries not converted, holding the flows
+	// holding any, m their count, spec the queued speculation, oldest first,
+	// and lastVictim the flow last displaced from.
 	waiters    int
 	holding    node[*flow]
 	m          int
@@ -400,9 +400,8 @@ func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 // neither takes no join.
 func (e *Entry) Busy() bool { return e.state != idle }
 
-// Converted reports whether a join converted e since its last Add: its
-// starter's waiter is then a joined caller, which the starter drops with
-// Leave, and e holds no waiter of its own.
+// Converted reports whether a join converted e since its last Add: e then
+// holds no waiter of its own, and its starter calls no Leave.
 func (e *Entry) Converted() bool { return e.converted }
 
 // Charge is the worker-time e was charged at its dispatch.
@@ -577,8 +576,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // reports true. For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
 // Done(e, 0). It frees the waiter e holds unless its first join converted
-// it, never a joined caller's, which go only through Leave (the decision: at
-// join.go).
+// it; joined callers go only through Leave (the decision: at join.go).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,

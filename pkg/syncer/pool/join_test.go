@@ -62,7 +62,7 @@ func noWaiters(t *testing.T, s syncer.Syncer) {
 func TestCallsOfOneChunkMakeOneGet(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e := newFetchEnv(t, 2) // a flow's cap of joined callers, 8, holds the 7
+		e := newFetchEnv(t, 2) // a flow's cap of joined callers, QueueMultiple times the pool, holds them
 		name, cs, ranges := e.putBlock(t, 1)
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
 		want := []remote.ChunkRange{ranges[2]}
