@@ -161,6 +161,17 @@ type files struct {
 	// taken inside a file's lock, with a shard's never held, nothing is
 	// acquired under it, and its readers hold nothing else.
 	invMu sync.Mutex
+
+	// shadowed holds, per file, the pieces of records the rebuild found under
+	// a copy of the same version and a higher sequence number in another
+	// place: a source no loss record withdraws over those pieces.
+	// TakeShadowed hands them to the open once.
+	//
+	// decision: shadowMu is a leaf: replayFile takes it under a file's lock
+	// to append, TakeShadowed with nothing else held, and nothing is
+	// acquired under it.
+	shadowMu sync.Mutex
+	shadowed map[core.FileID][]Piece
 }
 
 // invAdd enters id under seg in the registry.

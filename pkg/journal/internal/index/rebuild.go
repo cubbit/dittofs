@@ -642,12 +642,40 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs, noteRecs []bufRec,
 	}
 
 	// B, C and D: one fold, in precedence order.
-	_, err := f.fold(recs)
-	return err
+	shadow, err := f.fold(recs)
+	if err != nil || len(shadow) == 0 {
+		return err
+	}
+	b.fs.shadowMu.Lock()
+	defer b.fs.shadowMu.Unlock()
+	if b.fs.shadowed == nil {
+		b.fs.shadowed = map[core.FileID][]Piece{}
+	}
+	b.fs.shadowed[id] = append(b.fs.shadowed[id], shadow...)
+	return nil
 }
 
-// fold applies recs to f, in place, and answers the records it kept after
-// the equal-numbers collapse, with the first error a removal raised: one
+// TakeShadowed answers, once, the pieces of records the rebuild found under
+// same-version copies of them with higher sequence numbers, per file: each
+// record is still on disk, withdrawn by no loss record over those pieces,
+// and a drop of a copy alone would let the next open serve the record's
+// piece again, so the open hands them to the cut guard (SeedShadowed), whose
+// drop names each with a loss clipped to that piece (RFC 1 section 7.2). A
+// record shadowed only in part is answered over its shadowed pieces alone;
+// the rest it still serves, and the clip leaves that rest alone. A second
+// call answers nothing.
+func (ix *Index) TakeShadowed() map[core.FileID][]Piece {
+	ix.fs.shadowMu.Lock()
+	defer ix.fs.shadowMu.Unlock()
+	out := ix.fs.shadowed
+	ix.fs.shadowed = nil
+	return out
+}
+
+// fold applies recs to f, in place, and answers the pieces a write or fill
+// cut that carry its own version under a lower sequence number from another
+// place — a source a repack copy shadows — with the first error a removal
+// raised: one
 // pass of placings, cuts and removals in precedence order, then one pass of
 // marks in sequence order, over the whole file: a write replays as the
 // client write it is, its supersede runs noted and its write time taken; a
@@ -681,7 +709,7 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs, noteRecs []bufRec,
 // piece, as the running journal's unmark does not. Overturned by a mark
 // that names several versions of one retained byte, which would need the
 // range its record cannot carry.
-func (f *file) fold(recs []bufRec) ([]bufRec, error) {
+func (f *file) fold(recs []bufRec) ([]Piece, error) {
 	// B. Precedence order, a total order, so the replay below never
 	// depends on the feed order.
 	slices.SortFunc(recs, compareBufRec)
@@ -703,9 +731,18 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 	// "this record outranks it", and anything applied later outranks it:
 	// last applied wins is exactly precedence.
 	marks := make([]bufRec, 0, len(recs))
+	var shadow []Piece
 	for _, r := range recs {
 		e := reachOf(r.kind, r.off, r.n)
 		at := RecordAt{Segment: r.seg, Offset: r.at}
+		if r.kind == RecWrite || r.kind == RecFill {
+			f.held.visit(e, func(p Piece) bool {
+				if p.Record != at && p.Version.Compare(r.numbers.Version) == 0 && p.Seq < r.numbers.Seq {
+					shadow = append(shadow, clip(p, e))
+				}
+				return true
+			})
+		}
 		switch r.kind {
 		case RecWrite:
 			// decision: a rebuilt write retains only what a live hold
@@ -817,7 +854,7 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 	// A kept piece whose offload commit a record reported leaves, as the
 	// report's marking dropped it at run time.
 	f.retained.drop(whole, func(r Retained) bool { return r.KeptBySnapshot && !r.Reconcile && r.Offloaded }, nil)
-	return recs, nil
+	return shadow, nil
 }
 
 // compareBufRec orders two buffered records by precedence, then by where

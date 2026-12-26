@@ -29,9 +29,9 @@ type RepointMove struct {
 // nothing. Every segment a move places pieces in joins the file's segments
 // and with them the registry, as a record noted there would. It returns the
 // number of pieces moved.
-func (ix *Index) RepointFile(id core.FileID, moves []RepointMove) (moved int, hd HeldDelta, err error) {
+func (ix *Index) RepointFile(id core.FileID, moves []RepointMove) (moved int, hd HeldDelta) {
 	if len(moves) == 0 {
-		return 0, HeldDelta{}, nil
+		return 0, HeldDelta{}
 	}
 	var any bool
 	if !ix.fs.view(id, func(f *file) {
@@ -42,9 +42,10 @@ func (ix *Index) RepointFile(id core.FileID, moves []RepointMove) (moved int, hd
 			}
 		}
 	}) || !any {
-		return 0, HeldDelta{}, nil
+		return 0, HeldDelta{}
 	}
-	hd, err = ix.fs.update(id, func(f *file) error {
+	// The moves refuse nothing, so the update answers no error to return.
+	hd, _ = ix.fs.update(id, func(f *file) error {
 		for _, m := range moves {
 			n := f.held.repoint(m.Window, m.From, m.To, m.Skip, m.Seq)
 			n += f.retained.repoint(m.Window, m.From, m.To, m.Skip, m.Seq)
@@ -55,7 +56,7 @@ func (ix *Index) RepointFile(id core.FileID, moves []RepointMove) (moved int, hd
 		}
 		return nil
 	})
-	return moved, hd, err
+	return moved, hd
 }
 
 // RepointRecord moves every held and retained piece of id that sits at record

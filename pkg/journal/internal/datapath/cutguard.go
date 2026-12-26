@@ -141,11 +141,11 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 // withholdMoved appends, for each placement the guard's ledger holds of p —
 // the placements a repack moved a wanted piece away from, whatever wait the
 // drop sat out or failed inside — whose record is not among now and whose
-// segment is still in the set, a loss record naming that source, of reason
-// acknowledged and synced, as lossPlacement's does. Sources still holding
-// the piece (nothing moved them) and retired ones leave the ledger; named
-// ones leave it too, so a retry after a failed loss consults only what no
-// record names.
+// segment is still in the set, a loss record naming that source over its
+// overlap with p, of reason acknowledged and synced, as lossPlacement's
+// does. Sources still holding the piece (nothing moved them) and retired
+// ones leave the ledger; named ones leave it too, so a retry after a failed
+// loss consults only what no record names.
 func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range c.cutGuard.MovedFrom(id, p.Extent, p.Version) {
@@ -165,9 +165,40 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		}
 		// Not listed: the repack moved the piece to a copy, and the cut
 		// takes and lists that copy over the same bytes.
+		// The record names only the overlap with p, what the drop covers:
+		// it still withholds the source whole at the next open, by its
+		// sequence number, so the clip changes what it reports, never what
+		// reads.
+		off := max(p.Extent.Off, q.Extent.Off)
+		end := min(p.Extent.Off+p.Extent.Len, q.Extent.Off+q.Extent.Len)
+		if _, err := c.dur.Lose(ctx, durability.Loss{
+			Share: tag, File: id, Extent: core.Extent{Off: off, Len: end - off}, Version: q.Version, Seq: q.Seq,
+			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
+		}); err != nil {
+			return err // the entry stays, for the retry to name
+		}
+		c.cutGuard.ForgetMoved(id, q)
+	}
+	// A piece the open found shadowed is named over the overlap with a
+	// synced superseded loss, not an acknowledged one: the next open clips
+	// the named record over that piece alone, where an acknowledged loss
+	// would withhold it whole and take the pieces it alone still serves.
+	for _, q := range c.cutGuard.ShadowedFrom(id, p.Extent, p.Version) {
+		if inPieces(now, q.Record) {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		if _, err := c.set.State(q.Record.Segment); err != nil {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		tag := q.Tag
+		if tag == 0 {
+			tag = owner
+		}
 		if _, err := c.dur.Lose(ctx, durability.Loss{
 			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
-			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
+			Reason: core.LossSuperseded, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 		}); err != nil {
 			return err // the entry stays, for the retry to name
 		}

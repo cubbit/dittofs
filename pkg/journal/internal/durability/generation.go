@@ -372,6 +372,14 @@ func (s *dirState) named(k piece) bool {
 	return ok && !c.unplaced && (c.placed || !c.r.claimsDead() || c.r.claimServed(c.ev))
 }
 
+// holds reports whether any claim, placed or not, holds k.
+func (s *dirState) holds(k piece) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.pieces[k]
+	return ok
+}
+
 // release hands back a piece a live take claimed: the loss record it names
 // never landed, and the next open owes that record — the failed list the
 // same failure appended holds the claim it retries under. A stopped
