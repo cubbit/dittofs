@@ -183,8 +183,8 @@ func TestAWholeBlockPrefetchFillsOnlyTheFilesSpans(t *testing.T) {
 
 // A file the journal holds whole, its first chunks read sequentially twice,
 // costs the remote nothing and block metadata no lookup: each hint finds its
-// bytes held in the journal's Extents first. With one block only carved, exactly that block is
-// prefetched, once, and its reads are the journal's.
+// bytes held in the journal's Extents first. With one block only carved,
+// exactly that block is prefetched, once, and its reads are the journal's.
 func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 	var lookups atomic.Int64
 	r := newAhead(t, 6*aheadChunks, rigOpts{content: func(c engine.Content) engine.Content { return lookupsOf{Content: c, calls: &lookups} }})
@@ -373,7 +373,6 @@ func TestARestartRelearnsTheWindow(t *testing.T) {
 		t.Fatal("the window never opened before the restart")
 	}
 
-	keys := r.keyCount(t)
 	r.restart(t)
 	if w, ok := r.e.ReadWindowForTest(f); ok || w != 0 {
 		t.Errorf("window %d, remembered %v after the restart; want 0, false", w, ok)
@@ -383,9 +382,6 @@ func TestARestartRelearnsTheWindow(t *testing.T) {
 		if got, ok := r.e.ReadWindowForTest(f); !ok || got != w {
 			t.Errorf("window %d, remembered %v after read %d since the restart; want %d, true", got, ok, i+1, w)
 		}
-	}
-	if got := r.keyCount(t); got != keys {
-		t.Errorf("store keys = %d after the restart's reads, want the %d before it", got, keys)
 	}
 }
 

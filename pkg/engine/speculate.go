@@ -94,13 +94,13 @@ func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
 // consumers up to hintConsumers to issue them. A read of held bytes plans
 // hints too: the consumer, not the read, asks the journal what it holds.
 //
-// decision: a hint asks the journal's Extents before the covering lookup, so
-// a block the journal holds whole costs no lookup and no fetch, and asks for
-// a block it holds in part as blockShape answers a read that continues
-// nothing and starts no block: its chunks, or the whole block. A hint whose
-// bytes fill would decline as a scan is never planned (the read table stops at the window's
-// cap), so a long scan past it is served by demand reads, each asking only
-// its chunks, and fetches each byte once. Withdrawn if long scans are
+// decision: a hint asks the journal's Extents before the covering lookup, so a
+// block the journal holds whole costs no lookup and no fetch, and asks for a
+// block it holds in part as blockShape answers a read that continues nothing
+// and starts no block: its chunks, or the whole block. A hint whose bytes fill
+// would decline as a scan is never planned (the read table stops at the
+// window's cap), so a long scan past it is served by demand reads, each asking
+// only its chunks, and fetches each byte once. Withdrawn if long scans are
 // measured needing read-ahead held in memory, or their extra round trips
 // costing more than the egress saved.
 func (s *speculator) readAhead(b *binding, f entity.FileID, sn seen, asOf entity.JournalVersion) {
@@ -176,7 +176,8 @@ func (s *speculator) startConsumer(b *binding) {
 	}()
 	go func() {
 		// The filling gate is left first, so a consumer gone from the share's
-		// gate, which Unbind waits on, holds no gate at all.
+		// gate, which Unbind waits on, holds no gate at all. Only a race in the
+		// Unbind test shows the order swapped.
 		defer b.gate.leave()
 		defer s.e.filling.leave()
 		defer cancel()
@@ -227,12 +228,13 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // was reset since it was queued, or whose bytes its reader has read past,
 // is not issued. Nothing it meets fails a read.
 //
-// decision: the checks that a hint is still wanted before its lookup and
-// before each block's prefetch, and the eager cancels of a file's queued
-// hints on a stale refusal or at the file's end, only save work: a hint they
-// skip would find its bytes held, past the end, or refused as stale, so no
-// test observes them. Withdrawn if one comes to guard
-// correctness, which then needs its own test.
+// decision: the checks that a hint is still wanted before its lookup and before
+// each block's prefetch, and the eager cancels of a file's queued hints on a
+// stale refusal or at the file's end, and the stop between blocks on a quiesced
+// share, only save work: a hint they skip would find its bytes held, past the
+// end, or refused as stale, or would be a fetch a quiesce lets finish anyway,
+// so no test observes them. Withdrawn if one comes to guard correctness, which
+// then needs its own test.
 //
 // ponytail: each hint asks Extents for the whole file, so a file held in many
 // pieces costs that many extents per hint. Ask the journal for one range's
@@ -284,6 +286,7 @@ resolving:
 		// read's start of a block makes: the hint resolved every byte it reads
 		// ahead, so a block held in part costs its missing chunks only.
 		sh := blockShape(g.missing, g.size, false, false, true)
+		// The tail joins a whole block only, so the shape is chosen first.
 		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
 			carved = s.blockTail(ctx, b, h, g, carved, ops)
 		}
@@ -312,8 +315,7 @@ resolving:
 // leaves the rest to the next hint. Take one file's hints in order on one
 // consumer if duplicate prefetches show in the speculation bytes. The tail
 // joins g's parts only, not its asked chunks or missing bytes, as g is
-// fetched whole: a fetch of g's chunks instead would ask none of the tail,
-// so a shape that downgrades g to chunks is chosen before the tail is added.
+// fetched whole: a fetch of g's chunks instead would ask none of the tail.
 func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
 	end := h.ahead.End()
 	n := min(int64(readaheadBlock), h.limit-end) // limit is at most MaxInt64: end+n never overflows
