@@ -527,6 +527,13 @@ func TestUnbindEndsAConsumerMidStream(t *testing.T) {
 	if err := within(t, "Unbind waited on the held get", unbound); err != nil {
 		t.Errorf("Unbind = %v, want nil", err)
 	}
+	if !r.e.FillingIdleForTest() {
+		t.Error("a read-ahead consumer still runs once Unbind returned")
+	}
+	ext, err := r.h.Extents(journal.NewFileID(f))
+	if got, _ := r.fills(); err != nil || got["done"] != 0 || len(ext) == 0 || ext[len(ext)-1].Off+ext[len(ext)-1].Len != aheadChunks*aheadChunk {
+		t.Errorf("fills %v, the journal holds %v, %v; want none done and only the held block", got, ext, err)
+	}
 }
 
 // Unbind waits for the consumers held at their fills, and discards the
@@ -550,6 +557,9 @@ func TestUnbindWaitsForConsumersAtTheirFills(t *testing.T) {
 	}
 	if got := len(r.flow.prefetched()); got != engine.HintConsumers {
 		t.Errorf("prefetches = %d after Unbind, want %d: the queued hints discarded unissued", got, engine.HintConsumers)
+	}
+	if got, _ := r.fills(); got["done"] > engine.HintConsumers {
+		t.Errorf("fills %v after Unbind, want at most %d done: each consumer's held fill, none after it", got, engine.HintConsumers)
 	}
 }
 
@@ -609,6 +619,30 @@ func TestAWholeBlockFillsNoTailPastTheCap(t *testing.T) {
 	}
 }
 
+// A hint asks for a block's chunks only when it misses a quarter of the
+// block or less, even where its bytes start the file's run in the block: the
+// hint resolved every byte it reads ahead, and the block's other chunks are
+// no span's of the file.
+func TestAHintAsksAPartlyNeededBlockForItsChunks(t *testing.T) {
+	r := newAhead(t, 2*aheadChunks+aheadChunks, rigOpts{})
+	f := r.x.Create(t, "one chunk")
+	size := int64(2*aheadChunks) * aheadChunk
+	held := payload(int(size)-aheadChunk, 1)
+	chunks := make([][]byte, aheadChunks)
+	for i := range chunks {
+		chunks[i] = payload(aheadChunk, byte(10+i))
+	}
+	r.exist(t, r.share.ID, f, 0, size)
+	last := aheadChunks - 1
+	block, _ := r.carve(t, r.share.ID, f, chunks, cref{off: size - aheadChunk, n: aheadChunk, c: last}) // only the block's last chunk is the file's
+	r.write(t, f, 0, held)
+	r.readChunks(t, f, held, 0, 3) // the third read's window reaches the carved chunk
+	names, whole := r.prefetchedBlocks()
+	if !slices.Equal(names, []entity.BlockName{block}) || whole[0] {
+		t.Errorf("prefetches %v, whole %v; want one prefetch of block %v asking the file's chunk only", names, whole, block)
+	}
+}
+
 // getOrder records the block of every get that reaches the store, in order,
 // and passes each through.
 type getOrder struct {
@@ -649,7 +683,7 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 	}
 	demand, _, _, _ := r.carvedFile(t, "demand", payload(4*kib, 100))
 
-	order := &getOrder{got: make(chan struct{}, 16)}
+	order := &getOrder{got: make(chan struct{}, aheadFiles+1)} // the most gets that reach the store
 	r.w.Inject(memory.Rule{Op: "get", When: order.record}, memory.Hold(0, closedChan()))
 	releases := map[remote.Name]chan struct{}{}
 	for _, b := range blocks {

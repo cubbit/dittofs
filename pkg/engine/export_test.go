@@ -55,6 +55,10 @@ func (e *Engine) SpeculationIdleForTest(s entity.ShareID) bool {
 	return len(b.hints.q) == 0 && b.hints.running == 0 && e.filling.st.Load()&^shutBit == 0
 }
 
+// FillingIdleForTest reports whether no fill and no read-ahead consumer runs
+// in the engine.
+func (e *Engine) FillingIdleForTest() bool { return e.filling.st.Load()&^shutBit == 0 }
+
 // ReadWindowForTest is file f's read-ahead window in blocks, and whether the
 // read table remembers f.
 func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
