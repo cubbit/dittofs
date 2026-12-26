@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -137,6 +139,19 @@ var users = []struct {
 	{"carol", "carol", 20003},
 }
 
+// Servers are the addresses of the two Samba servers, and this host's on their network.
+type Servers struct{ Ref, Ref2, Host netip.Addr }
+
+// UpServers brings up the domain controller and the two Samba servers alone, for the wire tests:
+// it mounts nothing and writes no env.json, and ref.sh sets the servers as RFC 22 has DittoFS.
+// Down removes them.
+func UpServers(ctx context.Context, c Config) (Servers, error) {
+	if _, _, err := c.servers(ctx, "-e", "WIRE=1"); err != nil {
+		return Servers{}, err
+	}
+	return Servers{netip.MustParseAddr(refIP), netip.MustParseAddr(ref2IP), netip.MustParseAddr(gatewayIP)}, nil
+}
+
 // Up builds everything and writes env.json.
 func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	// A file from an earlier run would let `run` read a reason or mounts
@@ -145,18 +160,30 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	if c.Dut != "ref" {
 		return nil, errors.New("the SMB fixture runs only a reference against a reference until dt serves SMB")
 	}
-	if err := stateDir(c.State, true); err != nil {
+	accounts, domSID, err := c.servers(ctx)
+	if err != nil {
 		return nil, err
+	}
+
+	return c.mounted(ctx, accounts, domSID)
+}
+
+// servers makes the state directory and brings up the domain controller and the two Samba
+// servers, whose containers docker runs with args too. It returns every account's SID and the
+// domain's.
+func (c Config) servers(ctx context.Context, args ...string) (map[string]string, string, error) {
+	if err := stateDir(c.State, true); err != nil {
+		return nil, "", err
 	}
 	// A keytab or ready marker left by an earlier domain would be taken for
 	// this one's: the DC entrypoint exports a keytab only when none exists.
 	_ = os.RemoveAll(c.keytabs())
 	if err := os.MkdirAll(c.keytabs(), 0o755); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	c.logf("building the AD-DC image")
 	if _, err := run(ctx, "docker", "build", "-q", "-t", dcImage, filepath.Join(c.Repo, "test/integration/ad-dc")); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	_, _ = run(ctx, "docker", "network", "create", "--subnet", subnet, "--gateway", gatewayIP, network)
 
@@ -164,51 +191,56 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	_, _ = run(ctx, "docker", "rm", "-f", dcName)
 	if _, err := run(ctx, "docker", "run", "-d", "--privileged", "--name", dcName, "--hostname", "dc",
 		"--network", network, "--ip", dcIP, "-v", c.keytabs()+":/keytabs", dcImage); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := waitFor(ctx, 5*time.Minute, func() bool {
 		_, err := os.Stat(filepath.Join(c.keytabs(), ".ready"))
 		return err == nil
 	}); err != nil {
-		return nil, fmt.Errorf("domain controller never became ready: %w", err)
+		return nil, "", fmt.Errorf("domain controller never became ready: %w", err)
 	}
 	accounts, domSID, err := c.populate(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	c.logf("building and starting the Samba reference")
 	if _, err := run(ctx, "docker", "build", "-q", "-t", refImage, "-f",
 		filepath.Join(c.Repo, "test/fsfuzz/fixture/smb/Dockerfile.ref"), filepath.Join(c.Repo, "test/fsfuzz/fixture/smb")); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	_, _ = run(ctx, "docker", "rm", "-f", refName)
-	if _, err := run(ctx, "docker", "run", "-d", "--privileged", "--name", refName, "--hostname", "ref",
-		"--network", network, "--ip", refIP, "-e", "DC_IP="+dcIP, refImage); err != nil {
-		return nil, err
+	if _, err := run(ctx, "docker", slices.Concat([]string{"run", "-d", "--privileged", "--name", refName, "--hostname", "ref",
+		"--network", network, "--ip", refIP, "-e", "DC_IP=" + dcIP}, args, []string{refImage})...); err != nil {
+		return nil, "", err
 	}
 	if err := waitFor(ctx, 3*time.Minute, func() bool {
 		_, err := dexec(ctx, refName, "test", "-f", "/srv/.ready")
 		return err == nil
 	}); err != nil {
 		logs, _ := run(ctx, "docker", "logs", "--tail", "40", refName)
-		return nil, fmt.Errorf("the Samba reference never became ready: %w\n%s", err, logs)
+		return nil, "", fmt.Errorf("the Samba reference never became ready: %w\n%s", err, logs)
 	}
 
 	c.logf("starting the second Samba reference")
 	_, _ = run(ctx, "docker", "rm", "-f", ref2Name)
-	if _, err := run(ctx, "docker", "run", "-d", "--privileged", "--name", ref2Name, "--hostname", "ref2",
-		"--network", network, "--ip", ref2IP, "-e", "DC_IP="+dcIP, "-e", "NETBIOS_NAME=REF2", refImage); err != nil {
-		return nil, err
+	if _, err := run(ctx, "docker", slices.Concat([]string{"run", "-d", "--privileged", "--name", ref2Name, "--hostname", "ref2",
+		"--network", network, "--ip", ref2IP, "-e", "DC_IP=" + dcIP, "-e", "NETBIOS_NAME=REF2"}, args, []string{refImage})...); err != nil {
+		return nil, "", err
 	}
 	if err := waitFor(ctx, 3*time.Minute, func() bool {
 		_, err := dexec(ctx, ref2Name, "test", "-f", "/srv/.ready")
 		return err == nil
 	}); err != nil {
 		logs, _ := run(ctx, "docker", "logs", "--tail", "40", ref2Name)
-		return nil, fmt.Errorf("the second Samba reference never became ready: %w\n%s", err, logs)
+		return nil, "", fmt.Errorf("the second Samba reference never became ready: %w\n%s", err, logs)
 	}
 
+	return accounts, domSID, nil
+}
+
+// mounted mounts both shares and writes env.json.
+func (c Config) mounted(ctx context.Context, accounts map[string]string, domSID string) (*fuzz.Env, error) {
 	c.logf("mounting both shares")
 	if err := c.mount(ctx, nil); err != nil {
 		return nil, err

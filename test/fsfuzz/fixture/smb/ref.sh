@@ -40,6 +40,18 @@ if ! mountpoint -q /srv/fuzz; then
 fi
 chmod 0777 /srv/fuzz
 
+# The wire tests compare this server with DittoFS byte by byte, so what is a
+# setting of the whole server is set as RFC 22 has it: signing required (§4.1)
+# and no DFS (§3.1). Without the last two Samba grants no durable handle beside
+# `kernel oplocks = no` (smb.conf(5), "durable handles").
+wire=""
+if [ "${WIRE:-}" = 1 ]; then
+    wire="server signing = mandatory
+    host msdfs = no
+    kernel share modes = no
+    posix locking = no"
+fi
+
 # Every setting below is the documented Windows-ACL-only share. A setting
 # added for a divergence says which one beside it (DESIGN.md §3.2).
 rm -f /etc/samba/smb.conf
@@ -71,6 +83,7 @@ cat > /etc/samba/smb.conf <<EOF
     log level = 1
     dedicated keytab file = /etc/krb5.keytab
     kerberos method = secrets and keytab
+    $wire
 
 [profiles]
     path = /srv/fuzz
