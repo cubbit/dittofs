@@ -149,8 +149,12 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // ponytail: the context has no deadline, so a remote that hangs, or demand
 // that starves the speculation class, holds the share's consumers while its
 // reads keep queueing hints, and the queue has no bound but the files the
-// read table keeps. Bound the queue with the speculation budget, and give a
-// prefetch a deadline, if the queue's length shows in a profile.
+// read table keeps. The window has no bound but the share's read-ahead
+// cap, which Bind checks only for being positive, so one read of a share with
+// a cap of many blocks queues a hint per block it newly reaches, and a random
+// read's cancel walks that queue under its lock. Bound the queue with the
+// speculation budget, and give a prefetch a deadline, if the queue's length
+// shows in a profile.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true) // gives back the count readAhead took for it
@@ -273,7 +277,7 @@ resolving:
 		}
 	}
 	for _, g := range blocksOf(carved) {
-		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
+		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || ShareState(b.state.Load()) == Quiesced {
 			return
 		}
 		// No guess that later reads want the rest of the block, as a demand
