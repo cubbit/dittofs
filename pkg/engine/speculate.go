@@ -175,16 +175,17 @@ func (s *speculator) startConsumer(b *binding) {
 		cancel()
 	}()
 	go func() {
-		// The filling gate is left first, so a consumer gone from the share's
-		// gate, which Unbind waits on, holds no gate at all. Only a race in the
-		// Unbind test shows the order swapped.
+		// decision: the filling gate is left first, so a consumer gone from the
+		// share's gate, which Unbind waits on, holds no gate at all. No test
+		// observes the order reliably: swapped, only a rare interleaving fails
+		// TestUnbindEndsAConsumerMidStream.
 		defer b.gate.leave()
 		defer s.e.filling.leave()
 		defer cancel()
 		for {
 			// A quiesced share admits nothing new, a remote fetch of its
 			// hints included: its queue is discarded.
-			h, ok := b.hints.next(ctx.Err() != nil || b.state.Load() == uint32(Quiesced))
+			h, ok := b.hints.next(ctx.Err() != nil || b.quiesced())
 			if !ok {
 				return
 			}
@@ -279,14 +280,13 @@ resolving:
 		}
 	}
 	for _, g := range blocksOf(carved) {
-		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.state.Load() == uint32(Quiesced) {
+		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.quiesced() {
 			return
 		}
 		// No guess that later reads want the rest of the block, as a demand
 		// read's start of a block makes: the hint resolved every byte it reads
 		// ahead, so a block held in part costs its missing chunks only.
 		sh := blockShape(g.missing, g.size, false, false, true)
-		// The tail joins a whole block only, so the shape is chosen first.
 		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
 			carved = s.blockTail(ctx, b, h, g, carved, ops)
 		}

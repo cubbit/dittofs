@@ -53,6 +53,9 @@ type binding struct {
 	hints hints
 }
 
+// quiesced answers whether the share is quiesced.
+func (b *binding) quiesced() bool { return b.state.Load() == uint32(Quiesced) }
+
 // holdsNoJournal reports whether b, which may be nil, is no share the engine
 // serves: a share with no binding, or a removed one that holds only its tag,
 // which the journal waiting for a retried open still has to forget (RFC 8
@@ -80,7 +83,7 @@ func (e *Engine) bindingOf(s entity.ShareID) (*binding, error) {
 		return nil, err
 	}
 
-	if ShareState(b.state.Load()) == Quiesced {
+	if b.quiesced() {
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
 	}
 
