@@ -50,6 +50,9 @@ var allowed = map[string][]string{
 	// tests fail a read with a storage fault under the real journal.
 	module + "pkg/journal/journaltest":     {"enginetest", internalTests, unitTests},
 	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
+	// The fixture plants a segment recovery rebuilds a file from under a
+	// second tag, which no journal call writes.
+	module + "pkg/journal/journaltest/raw": {"enginetest"},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
 	// A salvage export syncs its directory the way each platform can.
@@ -179,6 +182,7 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "internal/vfs", false},
 		{module + "pkg/journal/journaltest", false},
 		{module + "pkg/journal/journaltest/kit", false},
+		{module + "pkg/journal/journaltest/raw", false},
 		{module + "internal/keyfile", false},
 		{module + "pkg/transform/keys/provider", false},
 		{module + "pkg/journal", true},

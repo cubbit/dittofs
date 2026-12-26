@@ -78,10 +78,10 @@ func (e *Engine) salvageLoop() {
 
 	ctx := e.retrying.ctx
 	s := salvager{seal: e.d.Salvage, fsys: e.salvageFS}
-	swept := false
+	swept := map[journal.JournalID]bool{}
 
 	for {
-		e.salvageRound(ctx, s, &swept)
+		e.salvageRound(ctx, s, swept)
 
 		select {
 		case <-e.d.Clock.After(salvageRetry):
@@ -95,8 +95,9 @@ func (e *Engine) salvageLoop() {
 // export is durable (RFC 1 §3). A refusal of the path kept from Start fails
 // every export, except that one which may since have cleared is checked
 // again first. The first round whose path is taken removes the .tmp- files a
-// crash left in the open journals' directories under it, and sets swept.
-func (e *Engine) salvageRound(ctx context.Context, s salvager, swept *bool) {
+// crash left in the directories of the open journals not yet in swept, and
+// adds them to it, so a journal that opens later is swept in its first round.
+func (e *Engine) salvageRound(ctx context.Context, s salvager, swept map[journal.JournalID]bool) {
 	now := e.d.Clock.Elapsed()
 
 	e.mu.Lock()
@@ -131,9 +132,12 @@ func (e *Engine) salvageRound(ctx context.Context, s salvager, swept *bool) {
 		e.mu.Unlock()
 	}
 
-	if refused == nil && !*swept {
+	if refused == nil {
+		ids = slices.DeleteFunc(ids, func(id journal.JournalID) bool { return swept[id] })
 		e.sweepSalvage(ids)
-		*swept = true
+		for _, id := range ids {
+			swept[id] = true
+		}
 	}
 
 	slices.SortFunc(jobs, func(a, b salvageJob) int {
@@ -153,7 +157,21 @@ func (e *Engine) salvageRound(ctx context.Context, s salvager, swept *bool) {
 // failing with refused, the path's refusal, when that is set. A tag that no
 // longer holds anything needs neither.
 func (e *Engine) salvageTag(ctx context.Context, s salvager, jb salvageJob, refused error) error {
-	if _, held := jb.j.Stats().Shares[jb.tag]; !held {
+	st := jb.j.Stats()
+
+	// The export walks the files the journal lists under the tag, and a file
+	// recovery found under two tags is listed under its first alone, so the
+	// other tag's export would miss it and its Forget drop it (RFC 1 §3).
+	//
+	// ponytail: holds both tags of such a file until an operator forgets one.
+	// Export the file under both tags if conflicts are seen in practice.
+	for _, c := range st.TagConflicts {
+		if slices.Contains(c.Tags[:], jb.tag) {
+			return fmt.Errorf("engine: salvage tag %d: file %x is held under tags %d and %d, so an export would miss it: the tag stays held until an operator forgets one of the two", jb.tag, c.File.Bytes(), c.Tags[0], c.Tags[1])
+		}
+	}
+
+	if _, held := st.Shares[jb.tag]; !held {
 		e.d.Logger.Debug("stranded tag holds nothing: no salvage", "journal", hex.EncodeToString(jb.id[:]), "tag", jb.tag)
 		return nil
 	}
@@ -284,3 +302,11 @@ func strandedConditions(failed []strandedFailure, st journal.Stats, node entity.
 
 	return out
 }
+
+// Salvages reports whether the engine runs the salvage rounds: whether the
+// root passed it a Salvage.
+//
+// decision: reachable only from tests, so the node's test can pin that a
+// default node, offload off, runs no salvage; no interface pins it. Drop it
+// once Stats shows whether the rounds run.
+func (e *Engine) Salvages() bool { return e.d.Salvage != nil }

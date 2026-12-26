@@ -447,7 +447,10 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 - **D14, one background loop exports and re-asks every 30 s.** After serving starts, one goroutine
   per engine, beside the first part's `retryUnsuitable`, runs each round: each journal's stranded
   tags in turn, then every destroyed material still unknown or errored (D10). A tag whose export
-  fails raises `stranded_export_failed` and is tried again at the next round; one whose export is
+  fails raises `stranded_export_failed` and is tried again after a wait that starts at 30 s and
+  doubles with each failure in a row, to 8 minutes. A tag one of the journal's `TagConflicts`
+  names is refused, never exported or forgotten, since its export would miss the file recovery
+  lists under the other tag (RFC 1 §3). One whose export is
   complete but whose `Forget` failed (`ErrHandleOpen`, the headroom refused, the journal read-only)
   is retried with `Forget` alone, the condition standing, its cause the `Forget` error. The
   condition is raised only while its tag is still in the journal's `Stats().Shares`. A tag stranded
@@ -636,8 +639,8 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     that does not read each raise
     `stranded_export_failed` naming the tag, never fail a request, and are retried; the tag's held
     bytes stay in `Stats().Shares` until the export succeeds.
-  - Fixed while serving, the next round exports, forgets, and the condition is gone at the next
-    `Stats` with no restart; a `Forget` refused after a complete export is retried alone.
+  - Fixed while serving, the tag's next try, at most 8 minutes later, exports, forgets, and the
+    condition is gone at the next `Stats` with no restart; a `Forget` refused after a complete export is retried alone.
   - An installation whose only master key lives in a key service exports, its salvage key wrapped
     under that key; a client key the secret provider refuses to unseal fails the export, never
     moving it to another store.
@@ -657,7 +660,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     seam's fault rule, the same, `Forget` not called while it stands (catches a tag forgotten with
     a gap, R23).
   - A `Forget` refused once by a fault wrapper around the journal (kind 3): one export written,
-    `Forget` retried alone at the next round.
+    `Forget` retried alone at the tag's next try.
   - Over the first part's real journal on a real directory: a crash after the rename and before
     `Forget`, then a restart, strands and exports the tag again and forgets it, and a `.tmp-` file
     left by a crash is gone after the first round (catches a tag lost or forgotten unexported across

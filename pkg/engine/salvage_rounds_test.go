@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,12 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
@@ -40,10 +43,11 @@ const (
 // it: fault injection around the content wiring's own seal.
 type faultSalvage struct {
 	engine.Salvage
-	mu      sync.Mutex
-	fail    error
-	hold    chan struct{}
-	entered func()
+	mu        sync.Mutex
+	fail      error
+	hold      chan struct{}
+	entered   func()
+	cancelled func() // run when a held seal sees its context end
 }
 
 func (s *faultSalvage) set(fail error) {
@@ -64,6 +68,12 @@ func (s *faultSalvage) NewSeal(ctx context.Context, j journal.JournalID, tag jou
 		select {
 		case <-hold:
 		case <-ctx.Done():
+			s.mu.Lock()
+			cancelled := s.cancelled
+			s.mu.Unlock()
+			if cancelled != nil {
+				cancelled()
+			}
 			return nil, ctx.Err()
 		}
 	}
@@ -270,6 +280,7 @@ func TestSalvageFailedExportRaisesAndRetries(t *testing.T) {
 	errFull := fmt.Errorf("an injected full device: %w", syscall.ENOSPC)
 	errNoKey := fmt.Errorf("an injected missing master key: %w", keys.ErrMaterialUnavailable)
 	errUnchecked := errors.New("an injected refusal: the path cannot be checked")
+	errSync := fmt.Errorf("an injected failed directory sync: %w", syscall.EIO)
 	for _, c := range []struct {
 		name  string
 		cause error
@@ -289,6 +300,26 @@ func TestSalvageFailedExportRaisesAndRetries(t *testing.T) {
 			}
 		}},
 		{"no master key", errNoKey, func(r *salvageRig, err error) { r.salvage.set(err) }},
+		// A crash between the rename and the directory sync leaves a file the
+		// sync never made durable: the export fails and removes it.
+		{"directory sync after the rename", errSync, func(r *salvageRig, err error) {
+			if err == nil {
+				r.rec.Fail = nil
+				return
+			}
+			renamed := false // latched: every later directory sync fails until the fix
+			r.rec.Fail = func(call ...string) error {
+				switch call[0] {
+				case "rename":
+					renamed = true
+				case "syncdir":
+					if renamed {
+						return err
+					}
+				}
+				return nil
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newSalvageRig(t)
@@ -466,7 +497,12 @@ func TestNoSalvageLeavesStrandedTagsHeld(t *testing.T) {
 func TestCloseCancelsAHeldExport(t *testing.T) {
 	r := newSalvageRig(t)
 	entered := make(chan struct{})
+	var closedFirst, sawCancel atomic.Bool
 	r.salvage.hold, r.salvage.entered = make(chan struct{}), func() { close(entered) }
+	r.salvage.cancelled = func() {
+		sawCancel.Store(true)
+		closedFirst.Store(r.j.called("close journal"))
+	}
 	if err := r.start(t); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -481,7 +517,93 @@ func TestCloseCancelsAHeldExport(t *testing.T) {
 	if err := r.e.Close(ctx); err != nil {
 		t.Fatalf("Close with an export held: %v, want the export cancelled and joined", err)
 	}
+	if !sawCancel.Load() {
+		t.Error("the held export never saw its context end, want Close to cancel it")
+	}
+	if closedFirst.Load() {
+		t.Error("the journal closed before the held export saw its cancel, want the loop joined first")
+	}
 	if r.j.called(fmt.Sprintf("forget %d", leftTag)) {
 		t.Error("Forget reached the journal after Close cancelled the export")
+	}
+}
+
+// A journal whose open is retried: its tags reach the rounds once it
+// attaches, a tag whose export fails holds back no other, and what a crash
+// left in its directory is swept in its first round, though the rounds began
+// before it opened. A sweep marked done for every journal at the first
+// round, a late attach that hands the rounds no tags, or a round that stops
+// at the first failed tag, fails here.
+func TestSalvageOfALateJournalTriesEveryTag(t *testing.T) {
+	o := &openScript{answers: []error{unsuitable()}}
+	r := newSalvageRig(t, func(d *engine.Deps) {
+		inner := d.Open
+		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+			if err := o.next(); err != nil {
+				return nil, err
+			}
+			return inner(ctx, dir, floor, expect, marks)
+		}
+	})
+	r.leaveTag(t, leftTag-1, leftHeld, 0)
+	r.leaveTag(t, leftTag+1, leftHeld, 0)
+	r.rec.Fail = func(call ...string) error {
+		if call[0] == "rename" && strings.Contains(call[2], fmt.Sprintf("tag-%d-", leftTag)) {
+			return syscall.ENOSPC
+		}
+		return nil
+	}
+	tmp := filepath.Join(r.dir, hex.EncodeToString(r.id[:]), ".tmp-cut-short")
+	if err := errors.Join(os.Mkdir(filepath.Dir(tmp), 0o700), os.WriteFile(tmp, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.start(t); err != nil {
+		t.Fatal(err)
+	}
+	r.closeAtEnd(t)
+	eventually(t, "the other two tags exported and forgotten", func() bool {
+		r.clock.Advance(engine.SalvageRetry)
+		sh := r.j.FakeJournal.Stats().Shares
+		return sh[leftTag-1].HeldBytes == 0 && sh[leftTag+1].HeldBytes == 0
+	})
+	if _, ok := r.raised(); !ok || r.held() != leftHeld {
+		t.Errorf("tag %d: raised %v, holds %d bytes; want its failed export raised and its bytes held", leftTag, ok, r.held())
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the temporary file a crash left: stat %v, want it removed once its journal opened", err)
+	}
+}
+
+// The sweep waits for an accepted path, and then takes only this node's
+// journals' directories: a .tmp- file left while the path is refused is
+// removed by the first round that accepts it, and one under another
+// journal's directory, an export of another node in flight, stays. A sweep
+// marked done by a refused round, or one over every directory under the
+// path, fails here.
+func TestSalvageSweepsOnlyItsJournalsOnceThePathIsTaken(t *testing.T) {
+	r := newSalvageRig(t)
+	r.setCheck(errors.New("an injected refusal: the path cannot be checked"))
+	own := filepath.Join(r.dir, hex.EncodeToString(r.id[:]), ".tmp-cut-short")
+	other := filepath.Join(r.dir, hex.EncodeToString([]byte("another journal!")), ".tmp-in-flight")
+	for _, name := range []string{own, other} {
+		if err := errors.Join(os.Mkdir(filepath.Dir(name), 0o700), os.WriteFile(name, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.begin(t)
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("the temporary file while the path is refused: stat %v, want it left", err)
+	}
+
+	r.setCheck(nil)
+	eventually(t, "the tag exported once the path is taken", func() bool {
+		r.clock.Advance(engine.SalvageRetry)
+		return r.held() == 0
+	})
+	if _, err := os.Stat(own); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("this journal's temporary file once the path is taken: stat %v, want it removed", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another journal's temporary file: stat %v, want it left", err)
 	}
 }
