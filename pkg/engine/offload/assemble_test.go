@@ -280,9 +280,10 @@ func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
 }
 
 // RFC 6 §5.2, RFC 8 §6.3 O5, O6: a refusal is its plan's files' alone, and
-// the plans after it go on. The first file's blocks of several chunks pass
-// K; the second is one chunk of Max bytes, a block target, which fills a
-// block by itself and fits K, and is planned after the refusals. A refusal
+// the plans after it go on. The first file passes the block target, so its
+// block of several chunks closes before the second file's and passes K; the
+// second is one chunk of Max bytes, which fills a block by itself, fits K,
+// and is planned after the refusal. A refusal
 // handed to every file of the pass fails the second file's check; one that
 // stops the plans after it fails the plan check.
 func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
@@ -290,7 +291,7 @@ func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	_, fits := f.File("fits")
 	_, over := f.File("over")
 	write(t, f, fits, 0, slices.Repeat([]byte{1}, maxChunk))
-	write(t, f, over, 0, random(41, 1<<20+9))
+	write(t, f, over, 0, random(41, carver.MinBlockTarget+9))
 
 	c := newCarving(t, f, 0, over, fits)
 	c.d.Carver = faultyFold{}
@@ -306,12 +307,12 @@ func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 		t.Fatalf("no plan handed on, want the fitting file's after the refusals")
 	}
 	if pl := (*plans)[n-1]; len(pl.Refs) != 1 || pl.Refs[0].File != fits {
-		t.Fatalf("the last plan handed on holds %d refs, the first of file %v; want the fitting file %v's one chunk", len(pl.Refs), pl.Refs[0].File, fits)
+		t.Fatalf("the last plan handed on holds refs %v, want the fitting file %v's one chunk", pl.Refs, fits)
 	}
 	if rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || !strings.Contains(rs[0].Err.Error(), "keys, over K") {
 		t.Errorf("the file whose plans pass K: %v, %v; want Retry with the over-K refusal", rs[0].Outcome, rs[0].Err)
 	}
-	if rs[1].Err != nil {
-		t.Errorf("the file whose plan fits K: %v, want no refusal", rs[1].Err)
+	if rs[1].Outcome != workqueue.Retry || rs[1].Err != nil {
+		t.Errorf("the file whose plan fits K: %v, %v; want Retry with no refusal", rs[1].Outcome, rs[1].Err)
 	}
 }
