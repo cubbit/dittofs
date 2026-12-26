@@ -2,6 +2,7 @@ package offload_test
 
 import (
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
@@ -217,16 +219,32 @@ func TestAssembleEndsThePassOnARefusedFold(t *testing.T) {
 	}
 }
 
+// slowCutter is the real carver whose every Cut first takes cutTime on the
+// test clock.
+type slowCutter struct {
+	cutter
+	clock *sim.TestClock
+}
+
+// cutTime is how long each Cut of a slowCutter takes.
+const cutTime = time.Millisecond
+
+func (s slowCutter) Cut(r io.Reader, base int64, set carver.Settings, buf []byte, realEnd bool, emit func(carver.Chunk, []byte) error) (int64, error) {
+	s.clock.Advance(cutTime)
+	return s.cutter.Cut(r, base, set, buf, realEnd, emit)
+}
+
 // RFC 2 §2.3: carver_duration_seconds times Cut, not the fold and what
-// follows it inside emit. Each plan handed on moves the test clock a second
-// and Cut moves it not at all, so the carve's time stays zero; timing emit
-// with Cut counts every second.
+// follows it inside emit. Each Cut takes cutTime and each plan handed on a
+// second, so the sum is cutTime a stretch; timing emit with Cut counts the
+// seconds, and timing nothing counts zero.
 func TestAssembleTimeIsNotCarveTime(t *testing.T) {
 	f := enginetest.New(t)
 	_, id := f.File("a")
 	write(t, f, id, 0, random(60, 3<<20))
 
 	c := newCarving(t, f, 0, id)
+	c.d.Carver = slowCutter{clock: f.Clock}
 	plans := 0
 	offload.OnPlanned(&c.p, func(carver.BlockPlan) error {
 		plans++
@@ -238,8 +256,9 @@ func TestAssembleTimeIsNotCarveTime(t *testing.T) {
 	if plans < 2 {
 		t.Fatalf("%d plans handed on inside Cut, want at least 2", plans)
 	}
-	if got := c.carver().Duration; got != 0 {
-		t.Errorf("carver_duration_seconds sum %v, want 0: %d seconds were spent handing plans on", got, plans)
+	st := c.carver()
+	if want := time.Duration(st.Stretches) * cutTime; st.Duration != want {
+		t.Errorf("carver_duration_seconds sum %v, want %v for %d Cuts: %d seconds were spent handing plans on", st.Duration, want, st.Stretches, plans)
 	}
 }
 
