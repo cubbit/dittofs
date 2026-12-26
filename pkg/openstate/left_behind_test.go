@@ -103,6 +103,52 @@ func TestALeftRecordWaitsForItsShards(t *testing.T) {
 	}
 }
 
+// A left record that holds a restored open is released at the sweep after that open
+// closes, though no Timeout's close releases it: another client's create took the
+// open's app instance over, or the store refused the release at the Timeout. Catches
+// a record let go of while it held something, which nothing looks at again.
+func TestALeftRecordGoesOnceItsOpenCloses(t *testing.T) {
+	const timeout = time.Hour
+	instance := func(r OpenRequest, version uint64) OpenRequest {
+		r.Durable.Instance, r.MaxRead = AppInstance{ID: [16]byte{9}, Version: [2]uint64{1, version}}, true
+		return r
+	}
+	for name, closes := range map[string]func(*testing.T, *fixture, *failing, FileKey, OpenRequest){
+		"taken over": func(t *testing.T, g *fixture, _ *failing, file FileKey, r OpenRequest) {
+			other := g.caller(t, smbMachine("other"))
+			g.mustOpen(t, other, file, instance(keep(r, entity.DurabilityPersistent, s1, timeout, 2), 6))
+		},
+		"timed out, the release refused": func(t *testing.T, g *fixture, st *failing, _ FileKey, _ OpenRequest) {
+			leaveReachHook = func() { st.fail.Store(true) }
+			defer func() { leaveReachHook = nil }()
+			g.idle(timeout)
+			if !st.fail.Swap(false) {
+				t.Fatal("no release was tried at the Timeout")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, st := failingFS(t)
+			f := reopen(t, fs, &fakeClock{})
+			pc := f.caller(t, smbMachine("pc"))
+			file, r := f.fileIn(t, "disk")
+			r.Access = rd
+			f.mustOpen(t, pc, file, instance(keep(r, entity.DurabilityPersistent, s1, timeout, 1), 5))
+			g := f.restart(t)
+			g.idle(leasePeriod) // past grace, inside the open's Timeout
+			g.releaseLeftBehind(ctx)
+			closes(t, g, st, file, r)
+			if !g.recorded(t, pc) {
+				t.Fatal("the record is gone before the sweep that follows")
+			}
+			g.releaseLeftBehind(ctx)
+			if g.recorded(t, pc) {
+				t.Error("the record is kept with its last open closed, want it released at the next sweep")
+			}
+		})
+	}
+}
+
 // A session listed between the check of a left record and its release keeps it.
 // Catches a connected client's record deleted under it.
 func TestAConnectKeepsALeftRecord(t *testing.T) {

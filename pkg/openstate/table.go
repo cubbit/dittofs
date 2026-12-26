@@ -407,10 +407,6 @@ func (t *Table) nextSweep(since time.Duration) time.Duration {
 // asked for, which may be never: a record leaked, never state or a name. Arm
 // a lease here for every NFSv4 record this node owns, which needs a store
 // call listing a node's client records, if such records are seen to pile up.
-// An SMB record whose sessions ended with the process that held them leaks
-// the same way: it holds only older-epoch entries and no state, which RFC
-// 14 §2.1 counts as released, but nothing reads it again unless its client
-// connects. Release such records at Start, with that same listing.
 func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 	if sink == nil || order == nil {
 		return errors.New("openstate: Start needs a Sink and an Order")

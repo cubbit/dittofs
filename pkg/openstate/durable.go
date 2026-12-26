@@ -338,7 +338,8 @@ func (t *Table) releaseIfIdle(ctx context.Context, c entity.ClientID) bool {
 }
 
 // leftBehind is the records of clients that reconnect or never recover, as the
-// first sweep found them, but those it has looked at with all their shards served.
+// first sweep found them. One stays until a pass finds every shard it marks served
+// and nothing held.
 type leftBehind struct {
 	mu   sync.Mutex // held through a pass
 	read bool       // recs has been read
@@ -349,12 +350,12 @@ type leftBehind struct {
 // was listed in: it ended with no Disconnect, and the client may never come back to
 // name one. The first sweep lists every record a last session's end releases, and
 // each is released once every shard it marks is served, with its durable opens
-// installed, unless it holds one of those, whose close then releases it, or a
-// session of this process is listed in it, whose end does (RFC 14 §2.1).
+// installed, and it holds nothing, however the last of them closed. One that a
+// session of this process is listed in is left to that session's end (RFC 14 §2.1).
 //
-// ponytail: each release scans every reference, as heldBy does. Take the clients
-// that hold state in one scan a pass if a start with many records left behind is
-// seen to hold up the sweep.
+// ponytail: each release scans every reference again, under the client step. Count
+// what each client holds if a start with many records left behind is seen to hold
+// up the sweep.
 //
 // ponytail: a record that marks a shard this node never serves is kept until a
 // start that serves it. Read the record again before each look if a share is
@@ -378,9 +379,24 @@ func (t *Table) releaseLeftBehind(ctx context.Context) {
 		}
 		l.read = true
 	}
+	if len(l.recs) == 0 {
+		return
+	}
+	holds := t.holders()
 	l.recs = slices.DeleteFunc(l.recs, func(rec entity.ClientRecord) bool {
-		return ctx.Err() == nil && t.servesAll(rec.Shards) && t.releaseIfIdle(ctx, rec.ID)
+		return ctx.Err() == nil && t.servesAll(rec.Shards) && !holds[rec.ID] && t.releaseIfIdle(ctx, rec.ID)
 	})
+}
+
+// holders is the clients that hold state, as holdsAny tells it of one.
+func (t *Table) holders() map[entity.ClientID]bool {
+	t.idx.Lock()
+	defer t.idx.Unlock()
+	holds := make(map[entity.ClientID]bool)
+	for _, h := range t.refs {
+		holds[h.client] = true
+	}
+	return holds
 }
 
 // servesAll reports whether every shard in marks is served here.
