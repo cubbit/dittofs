@@ -86,16 +86,23 @@ func TestRefuseText(t *testing.T) {
 // WithoutReadahead hands every start both of the fixture's shares with a
 // read-ahead cap below one block; without it both keep the node's cap.
 func TestWithoutReadaheadBindsEveryShareWithReadaheadOff(t *testing.T) {
-	f := New(t, WithoutReadahead())
-	for _, s := range []engine.Share{f.Share, f.Second} {
-		if s.Settings.ReadaheadBytes != noReadaheadBytes {
-			t.Errorf("share %v bound with readahead.max_bytes %d, want %d", s.ID, s.Settings.ReadaheadBytes, noReadaheadBytes)
-		}
-	}
-	g := New(t)
-	for _, s := range []engine.Share{g.Share, g.Second} {
-		if s.Settings.ReadaheadBytes != ShareSettings.ReadaheadBytes {
-			t.Errorf("share %v without the option bound with readahead.max_bytes %d, want the node's %d", s.ID, s.Settings.ReadaheadBytes, ShareSettings.ReadaheadBytes)
-		}
+	// Each fixture runs in its own subtest, so one's profiler watch ends
+	// before the next begins.
+	for _, c := range []struct {
+		name string
+		opts []Option
+		want int64
+	}{
+		{"with the option", []Option{WithoutReadahead()}, noReadaheadBytes},
+		{"without it", nil, ShareSettings.ReadaheadBytes},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := New(t, c.opts...)
+			for _, s := range []engine.Share{f.Share, f.Second} {
+				if s.Settings.ReadaheadBytes != c.want {
+					t.Errorf("share %v bound with readahead.max_bytes %d, want %d", s.ID, s.Settings.ReadaheadBytes, c.want)
+				}
+			}
+		})
 	}
 }

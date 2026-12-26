@@ -232,6 +232,7 @@ func New(d Deps) (*Engine, error) {
 		block:      cmp.Or(d.VersionBlock, defaultVersionBlock),
 	}
 	e.uploadWorkers = defaultUploadWorkers
+	e.spec.e = e
 	if e.d.FreeSpace == nil {
 		e.d.FreeSpace = freeSpace
 	}

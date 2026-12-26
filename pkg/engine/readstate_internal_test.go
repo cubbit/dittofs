@@ -2,8 +2,10 @@ package engine
 
 import (
 	"encoding/binary"
+	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -202,12 +204,56 @@ func TestReadTableResetAndCurrent(t *testing.T) {
 	if again := rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock); !again.continues || again.ahead.Length == 0 {
 		t.Errorf("a read continuing after a reset = %+v, want it to read ahead again", again)
 	}
-	old := rt.touch(fileIn(1, 0), 0, 1, 0).gen
-	rt.touch(fileIn(1, 0), 0, 1, 0) // a read that does not continue: the generation moves on
-	delete(rt.shards[1].m, fileIn(1, 0))
+	g := fileIn(1, 0)
+	rt.touch(g, 0, 1, 0)
+	old := rt.shards[1].m[g].Value.(*readState).gen
+	delete(rt.shards[1].m, g)
 	rt.shards[1].lru.Init()
-	rt.touch(fileIn(1, 0), 0, 1, 0)
-	if rt.current(fileIn(1, 0), old) {
+	rt.touch(g, 0, 1, 0)
+	if rt.current(g, old) {
 		t.Error("a file dropped and read again took back an old generation")
+	}
+}
+
+// missingIn cuts what the journal holds out of the wanted extent, whatever
+// the held extents' overlap with it and with each other.
+func TestMissingIn(t *testing.T) {
+	want := entity.Extent{Offset: 10, Length: 20} // [10, 30)
+	ext := func(off, n int64) journal.Extent { return journal.Extent{Off: off, Len: n} }
+	for _, c := range []struct {
+		name string
+		held []journal.Extent
+		out  []journal.Extent
+	}{
+		{"nothing held", nil, []journal.Extent{ext(10, 20)}},
+		{"all held", []journal.Extent{ext(0, 40)}, nil},
+		{"before and after only", []journal.Extent{ext(0, 10), ext(30, 5)}, []journal.Extent{ext(10, 20)}},
+		{"straddling the start", []journal.Extent{ext(5, 10)}, []journal.Extent{ext(15, 15)}},
+		{"straddling the end", []journal.Extent{ext(25, 10)}, []journal.Extent{ext(10, 15)}},
+		{"inside", []journal.Extent{ext(15, 5)}, []journal.Extent{ext(10, 5), ext(20, 10)}},
+		{"overlapping each other", []journal.Extent{ext(12, 8), ext(14, 2), ext(22, 2)}, []journal.Extent{ext(10, 2), ext(20, 2), ext(24, 6)}},
+	} {
+		if got := missingIn(c.held, want); !slices.Equal(got, c.out) {
+			t.Errorf("%s: missingIn(%v, [10, 30)) = %v, want %v", c.name, c.held, got, c.out)
+		}
+	}
+}
+
+// aheadBlocks cuts the bytes read ahead at the file's block multiples.
+func TestAheadBlocks(t *testing.T) {
+	const b = readaheadBlock
+	x := func(off, n int64) entity.Extent { return entity.Extent{Offset: off, Length: n} }
+	for _, c := range []struct {
+		in  entity.Extent
+		out []entity.Extent
+	}{
+		{x(0, 0), nil},
+		{x(0, b), []entity.Extent{x(0, b)}},
+		{x(b/2, b), []entity.Extent{x(b/2, b/2), x(b, b/2)}},
+		{x(b-1, 2*b+2), []entity.Extent{x(b-1, 1), x(b, b), x(2*b, b), x(3*b, 1)}},
+	} {
+		if got := aheadBlocks(c.in); !slices.Equal(got, c.out) {
+			t.Errorf("aheadBlocks(%+v) = %+v, want %+v", c.in, got, c.out)
+		}
 	}
 }

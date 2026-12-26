@@ -82,6 +82,7 @@ type remoteRig struct {
 	// fillFaults is each handle the fake journal opened, in order, the
 	// rig's share's first, under a fault wrapper of its Fill.
 	fillFaults []*enginetest.FillFaults
+	deps       engine.Deps // the engine's, as New was handed them
 }
 
 // rigOpts is what a test asks of newRemote.
@@ -111,6 +112,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		if o.content != nil {
 			d.Content = o.content(d.Content)
 		}
+		r.deps = *d
 	}}
 	wrap := func(h engine.Handle) engine.Handle {
 		ff := enginetest.NewFillFaults(h)
