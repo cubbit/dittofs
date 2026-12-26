@@ -294,21 +294,23 @@ func TestReadTableFrontierMovesInBlocks(t *testing.T) {
 // observe discards the queued hints of the file the table drops to make
 // room, on the queue of the share that read it, and keeps other files'.
 func TestObserveCancelsADroppedFilesHints(t *testing.T) {
-	var b binding
-	b.share.ID = entity.ShareID{1}
+	var a, b binding
+	a.share.ID, b.share.ID = entity.ShareID{1}, entity.ShareID{2}
+	a.settings.Store(&ShareSettings{})
 	b.settings.Store(&ShareSettings{})
 	e := &Engine{}
-	e.shares.Store(&bindings{b.share.ID: &b})
+	e.shares.Store(&bindings{a.share.ID: &a, b.share.ID: &b})
 	s := speculator{e: e}
 	old, kept := fileIn(0, 0), fileIn(0, 1)
 	for i := range readShardFiles {
-		s.observe(&b, fileIn(0, i), 0, 1)
+		s.observe(&a, fileIn(0, i), 0, 1)
 	}
 	gen := s.reads.shards[0].m[old].Value.(*readState).gen
-	b.hints.q = []hint{{f: old, gen: gen}, {f: kept, gen: gen}}
-	s.observe(&b, fileIn(0, readShardFiles), 0, 1)
-	if want := []hint{{f: kept, gen: gen}}; !slices.Equal(b.hints.q, want) {
-		t.Errorf("queue after the table dropped file %v = %+v, want %+v", old, b.hints.q, want)
+	a.hints.q = []hint{{f: old, gen: gen}, {f: kept, gen: gen}}
+	b.hints.q = []hint{{f: kept, gen: gen}}
+	s.observe(&b, fileIn(0, readShardFiles), 0, 1) // another share's read drops the file
+	if want := []hint{{f: kept, gen: gen}}; !slices.Equal(a.hints.q, want) || !slices.Equal(b.hints.q, want) {
+		t.Errorf("queues after share %v's read dropped file %v: %v's %+v, %v's %+v; want each %+v", b.share.ID, old, a.share.ID, a.hints.q, b.share.ID, b.hints.q, want)
 	}
 }
 

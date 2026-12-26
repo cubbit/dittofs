@@ -265,6 +265,9 @@ func TestACapBelowOneBlockReadsNothingAhead(t *testing.T) {
 	if pre := r.flow.prefetched(); len(pre) != 0 {
 		t.Errorf("prefetches %v under a cap below one block, want none", pre)
 	}
+	if w, ok := r.e.ReadWindowForTest(f); !ok || w != 0 {
+		t.Errorf("window %d, remembered %v under a cap below one block; want 0, true", w, ok)
+	}
 }
 
 // holdConsumers reads the held chunks of a file laid out as two held blocks
@@ -389,8 +392,8 @@ func TestAnEmptyReadOpensNoWindow(t *testing.T) {
 	f, want, _ := r.layout(t, "empty", 1, seg{held: true, chunks: aheadChunks})
 	r.readChunks(t, f, want, 0, 1)
 	r.read(t, f, aheadChunk, nil)
-	if w, _ := r.e.ReadWindowForTest(f); w != 0 {
-		t.Errorf("window %d after an empty read at the last read's end, want 0", w)
+	if w, ok := r.e.ReadWindowForTest(f); !ok || w != 0 {
+		t.Errorf("window %d, remembered %v after an empty read at the last read's end; want 0, true", w, ok)
 	}
 }
 
@@ -582,6 +585,27 @@ func TestAWholeBlockFillsItsTailPastTheHint(t *testing.T) {
 	ext, err := r.h.Extents(journal.NewFileID(f))
 	if size := int64(held+carved) * aheadChunk; err != nil || len(ext) == 0 || ext[len(ext)-1].Off+ext[len(ext)-1].Len != size {
 		t.Errorf("the journal holds %v, %v of the file; want it to reach the file's end, %d", ext, err, size)
+	}
+}
+
+// A whole block's tail is not filled past where the scan crosses the cap,
+// though the hint ends on a block's edge: fill would decline those bytes.
+func TestAWholeBlockFillsNoTailPastTheCap(t *testing.T) {
+	const held, carved = aheadChunks + aheadChunks/2, aheadChunks // the block straddles the cap's edge
+	r := newAhead(t, held+carved, rigOpts{})
+	share := r.share
+	share.Settings.ReadaheadBlocks = 2 // the cap's edge is the second block's end
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	f, want, blocks := r.layout(t, "cap edge", 1, seg{held: true, chunks: held}, seg{chunks: carved})
+	r.readChunks(t, f, want, 0, held)
+	if names, _ := r.prefetchedBlocks(); !slices.Equal(names, blocks) {
+		t.Fatalf("prefetches %v, want block %v", names, blocks)
+	}
+	ext, err := r.h.Extents(journal.NewFileID(f))
+	if limit := int64(2 * engine.ReadaheadBlock); err != nil || len(ext) == 0 || ext[len(ext)-1].Off+ext[len(ext)-1].Len != limit {
+		t.Errorf("the journal holds %v, %v of the file; want it to end at the cap's edge, %d", ext, err, limit)
 	}
 }
 

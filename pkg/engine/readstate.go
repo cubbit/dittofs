@@ -50,6 +50,7 @@ type seen struct {
 	gen       uint64
 	cancel    bool
 	dropped   *readState
+	limit     int64 // where the scan crosses the cap: no byte at or past it is read ahead
 }
 
 // readTable is the speculator's per-file read state, kept apart from the file
@@ -142,8 +143,10 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.
 	want -= want % readaheadBlock
 	// Nothing past where the scan crosses the cap is hinted: fill declines
 	// a scan's bytes past it, so a hint would keep what a demand read may not.
+	s.limit = math.MaxInt64
 	if start := st.end - st.scan; capBytes <= math.MaxInt64-start {
-		want = min(want, start+capBytes)
+		s.limit = start + capBytes
+		want = min(want, s.limit)
 	}
 	lo := max(st.frontier, st.end)
 	if want <= lo {
