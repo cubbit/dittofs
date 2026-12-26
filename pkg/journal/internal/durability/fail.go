@@ -298,10 +298,10 @@ func (d *Durability) loseRecord(e entry, dropped []index.Piece, ro bool) {
 		}
 		named = true
 		l.Extent, l.Offloaded = p.Extent, p.Offloaded
-		_, _ = d.loseMoved(context.Background(), l, moved)
+		_, _, _ = d.loseMoved(context.Background(), l, moved, false)
 	}
 	if !named {
-		_, _ = d.loseMoved(context.Background(), l, moved)
+		_, _, _ = d.loseMoved(context.Background(), l, moved, false)
 	}
 }
 

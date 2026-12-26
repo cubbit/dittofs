@@ -322,6 +322,7 @@ type Core struct {
 	dirtyFiles    dirtyList
 	shares        shareLedger
 	clock         core.Clock     // the injected clock, read for the write time a dirty write carries
+	log           *slog.Logger   // the core's logger, discarding when none was wired
 	identity      core.JournalID // the journal identity the records' headers verify against
 	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
@@ -364,6 +365,10 @@ type Core struct {
 	// path holds the claim of, woken when that retirement's directory sync
 	// answers, or when the core closes.
 	ackWaits retiredWaits
+	// classWaits are the acknowledgements waiting for a class-mate's
+	// in-flight retirement or its class marks, kept apart from ackWaits so
+	// an acknowledgement releasing its own marks never wakes itself.
+	classWaits retiredWaits
 	// ackParked, when set, runs as an acknowledgement starts its wait on
 	// another path's retirement of a segment: a test seam, nil in
 	// production.
@@ -688,7 +693,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	log := deps.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	c := &Core{clock: deps.Clock, log: log, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.dirtyFiles.openedAt = deps.Clock.Now()
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
@@ -1091,9 +1100,27 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
 			c.ackWaits.done(ret.ID, retiredDurable)
+			c.classWaits.done(ret.ID, retiredDurable)
 		},
 		Undurable: func(ret segment.Retirement) {
 			c.ackWaits.done(ret.ID, retiredNotDurable)
+			c.classWaits.done(ret.ID, retiredNotDurable)
+		},
+		QueuedGate: tr.GateQueuedHandover,
+		OwnedGate:  tr.ValidateDirectHandover,
+		Failed: func(id core.SegmentID, moved bool) {
+			if moved {
+				// The segment's files moved: keep its class marks until a
+				// retry completes, give the worker's token back, wake a
+				// retirement waiter to look again, and answer class-mate
+				// waiters with an error instead of parking on the marks.
+				tr.MarkRetirementFailed(id)
+				tr.ReleaseQueuedClassesInFlight(id)
+				c.ackWaits.done(id, retiredReleased)
+				c.classWaits.done(id, retiredFailed)
+				return
+			}
+			tr.ReleaseQueuedClassesInFlight(id)
 		},
 		Log: deps.Log,
 	})
@@ -1129,6 +1156,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		_, err := state.Set.State(id)
 		return err == nil
 	})
+	// Marks cleared without a retirement or a claim release wake an
+	// acknowledgement parked on the class-mate's flight to look again.
+	tr.SetClassMarksReleased(func(id core.SegmentID) {
+		c.classWaits.done(id, retiredReleased)
+	})
 	state.Set.OnSeal(tr.SealObserved)
 	// A claim released without a retirement wakes the acknowledgement parked
 	// on it: the segment may be retirable now, or held and owed a repack.
@@ -1158,39 +1190,47 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pins := reclaim.NewPins()
 	c.offerPins = newOfferPins(pins, tr)
 	c.selector = reclaim.NewSelector(state.Set, state.Index, pun, d, pins)
+	cop := reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
+		func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
+			out, err := d.Corrupt(ctx, durability.Corruption{
+				Share: bad.Tag, File: bad.File, Record: bad.Record,
+				Seq: bad.Seq, Version: bad.Version, Extent: bad.Extent, DomainHeld: true,
+			})
+			if err != nil {
+				return 0, err
+			}
+			switch out.Kind {
+			case durability.CorruptDropped:
+				return reclaim.CorruptDropped, nil
+			case durability.CorruptUseCopy:
+				return reclaim.CorruptUseCopy, nil
+			}
+			return 0, fmt.Errorf("datapath: the durability layer answered corrupt with an outcome %d no mapping names", out.Kind)
+		},
+		deps.Clock, deps.Log,
+		func(seg core.SegmentID) []reclaim.DeferredLoss {
+			var out []reclaim.DeferredLoss
+			for _, l := range d.DeferredAgainst(seg) {
+				out = append(out, deferredLossOf(l))
+			}
+			return out
+		},
+		func(seg core.SegmentID, seq core.Seq, ext core.Extent) (reclaim.DeferredLoss, bool) {
+			l, ok := d.DeferredLoss(seg, seq, ext)
+			if !ok {
+				return reclaim.DeferredLoss{}, false
+			}
+			return deferredLossOf(l), true
+		},
+		c.headroom.Admit, c.headroom.Drawn,
+		// A copy's roll refused for want of a reserve spare waits the
+		// pool's own settle once — the refill racing the unit — before
+		// the refusal is the caller's: the model's repack-and-forget
+		// mix drew the flake this closes.
+		c.pool.WaitReserveSpare)
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
-		Selector: c.selector,
-		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
-			func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
-				out, err := d.Corrupt(ctx, durability.Corruption{
-					Share: bad.Tag, File: bad.File, Record: bad.Record,
-					Seq: bad.Seq, Version: bad.Version, Extent: bad.Extent, DomainHeld: true,
-				})
-				if err != nil {
-					return 0, err
-				}
-				switch out.Kind {
-				case durability.CorruptDropped:
-					return reclaim.CorruptDropped, nil
-				case durability.CorruptUseCopy:
-					return reclaim.CorruptUseCopy, nil
-				}
-				return 0, fmt.Errorf("datapath: the durability layer answered corrupt with an outcome %d no mapping names", out.Kind)
-			},
-			deps.Clock, deps.Log,
-			func(seg core.SegmentID) []reclaim.DeferredLoss {
-				var out []reclaim.DeferredLoss
-				for _, l := range d.DeferredAgainst(seg) {
-					out = append(out, deferredLossOf(l))
-				}
-				return out
-			},
-			c.headroom.Admit, c.headroom.Drawn,
-			// A copy's roll refused for want of a reserve spare waits the
-			// pool's own settle once — the refill racing the unit — before
-			// the refusal is the caller's: the model's repack-and-forget
-			// mix drew the flake this closes.
-			c.pool.WaitReserveSpare),
+		Selector:   c.selector,
+		Copier:     cop,
 		Tracker:    tr,
 		Index:      state.Index,
 		Set:        state.Set,
@@ -1198,12 +1238,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable:    d,
 		Retirer:    c.retirer,
 		EndDeferral: func(seg core.SegmentID, e reclaim.DeferredLoss) bool {
-			for _, l := range d.DeferredAgainst(seg) {
-				if deferredLossOf(l) == e {
-					return d.EndDeferral(seg, l)
-				}
+			l, ok := d.DeferredLoss(seg, e.Seq, e.Extent)
+			if !ok || deferredLossOf(l) != e {
+				return false
 			}
-			return false
+			return d.EndDeferral(seg, l)
 		},
 		Account: c.Account,
 		Reserve: reclaim.Reserve{

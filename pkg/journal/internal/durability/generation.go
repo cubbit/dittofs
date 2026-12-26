@@ -2,6 +2,7 @@ package durability
 
 import (
 	"cmp"
+	"container/list"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -108,6 +109,12 @@ type dirState struct {
 	// once a later Lose of it takes it back to append.
 	unsynced map[piece]struct{}
 
+	// seqPieces indexes each taken piece's extents by its dropped sequence
+	// number, so a Place and Named can see whether earlier reported losses of
+	// the same record cover a piece or split settlement's remainder. Guarded
+	// by mu, like pieces.
+	seqPieces map[core.Seq][]core.Extent
+
 	// deferred holds, per segment, the losses a Lose deferred against it —
 	// one entry per deferred piece taken, the entry the copy that retires
 	// the segment builds its loss record from. It lives here and not on a
@@ -117,7 +124,14 @@ type dirState struct {
 	// segment reaches the entry through whichever instance — or through the
 	// registry reader below, before any instance is built. An entry leaves
 	// on EndDeferral alone.
-	deferred map[core.SegmentID][]Loss
+	deferred map[core.SegmentID]*deferredLosses
+}
+
+// deferredLosses holds one segment's deferred losses in the order they
+// deferred, with O(1) lookup, replacement and removal by piece.
+type deferredLosses struct {
+	order   *list.List
+	byPiece map[piece]*list.Element
 }
 
 // ForgetProcess drops the registry's state for dir and id, as a process
@@ -198,6 +212,30 @@ type claim struct {
 	// published no event of its own: a reported loss, whose report another
 	// of the instance's events already carried.
 	ev uint64
+	// placement marks the claim of a loss an acknowledgement's cut named
+	// before waiting out a repack unit: the record on disk withholds the
+	// placement, and the cut reports the loss when it settles, with the
+	// offloaded bit read then.
+	placement bool
+	// reported says the placement claim's loss was published (an event
+	// pushed, found at open, or settled), so an unreported claim bars no
+	// other reporter: no reader was answered for it.
+	reported bool
+	// offloaded is the offloaded bit the loss record on disk carries for a
+	// placement claim, so a settle whose bit differs appends a corrected
+	// record and reports it.
+	offloaded bool
+	// settling marks a placement claim one Lose call has taken to report
+	// and not yet marked reported: a concurrent settle finds the claim
+	// taken and reports nothing, and a failed report clears it for a retry.
+	settling bool
+	// withholding marks a Withhold call's claim while its record is being
+	// placed and settling marks a placement claim one Lose call is
+	// reporting; ready closes when that call places, reports or hands the
+	// claim back: a concurrent Lose or Withhold waits on ready before it
+	// settles or cuts.
+	withholding bool
+	ready       chan struct{}
 }
 
 // heldLocked answers whether the claim on k still bars d from taking it:
@@ -239,9 +277,101 @@ func (s *dirState) heldLocked(k piece, d *Durability) bool {
 	if c.r != r && c.unplaced {
 		return false
 	}
+	// A settle in progress holds the piece for every taker while its
+	// instance lives; a stopped one lets the open take over.
+	if c.placement && c.settling && !c.r.claimsDead() {
+		return true
+	}
+	// An unreported placement loss was never answered by a reader, so only
+	// its own instance's second take (a repeated withhold) is held: another
+	// instance or the open that finds the record on disk reports it.
+	if c.placement && !c.reported {
+		return c.r == r
+	}
 	// The same-instance arm holds placed or not, live or stopped: the
 	// earlier take is this instance's own report.
 	return c.r == r || !c.r.claimsDead() || c.r.claimServed(c.ev)
+}
+
+// finishInFlightLocked ends an in-flight placement or withhold wait under rm:
+// ready is closed once and the claim stops answering as in flight. The
+// caller holds mu.
+func finishInFlightLocked(c *claim) {
+	if c.ready != nil {
+		close(c.ready)
+		c.ready = nil
+	}
+	c.withholding = false
+	c.settling = false
+}
+
+// placementToReport answers the placement claim on k that a Lose call reports
+// with l: an unreported one, from this instance or a stopped one, or one
+// already reported whose offloaded bit differs from l's. A stopped claim is
+// taken over by the caller, for no reader was answered for it.
+func (s *dirState) placementToReport(k piece, d *Durability, offloaded bool) (claim, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.pieces[k]
+	if !ok || !c.placement {
+		return claim{}, false
+	}
+	if !c.reported || c.offloaded != offloaded {
+		if c.settling && !c.r.claimsDead() {
+			return claim{}, false
+		}
+		if c.r != d.reach && !c.r.claimsDead() {
+			return claim{}, false
+		}
+		c.r = d.reach
+		c.settling = true
+		if c.ready == nil {
+			c.ready = make(chan struct{})
+		}
+		s.pieces[k] = c
+		return c, true
+	}
+	return claim{}, false
+}
+
+// unsettlePlacement clears the settle mark of the placement claim d holds on
+// k after a report that failed before publishing, leaving it for the retry.
+func (s *dirState) unsettlePlacement(k piece, d *Durability) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach && c.settling {
+		finishInFlightLocked(&c)
+		s.pieces[k] = c
+	}
+}
+
+// markPlacement marks the claim d holds on k as a placement record's, with
+// bit the offloaded bit the record on disk carries and the loss still to be
+// reported by the cut's settle.
+func (s *dirState) markPlacement(k piece, d *Durability, bit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		finishInFlightLocked(&c)
+		c.placement, c.placed, c.reported, c.offloaded, c.settling = true, true, false, bit, false
+		s.pieces[k] = c
+	}
+}
+
+// markReported records that the placement claim d holds on k reported its
+// loss with bit, ending its pending state and making a later settle whose bit
+// differs a correction.
+func (s *dirState) markReported(k piece, d *Durability, bit bool, ev uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		finishInFlightLocked(&c)
+		c.placed, c.reported, c.offloaded = true, true, bit
+		if ev != 0 {
+			c.ev = ev
+		}
+		s.pieces[k] = c
+	}
 }
 
 // setClaimEvent records that the claim d holds on k published ev into d's
@@ -282,6 +412,14 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 	if !c.placed {
 		delete(s.unsynced, k)
 	}
+	if old, ok := s.pieces[k]; ok {
+		finishInFlightLocked(&old)
+	} else {
+		if s.seqPieces == nil {
+			s.seqPieces = map[core.Seq][]core.Extent{}
+		}
+		s.seqPieces[k.seq] = append(s.seqPieces[k.seq], k.ext)
+	}
 	s.pieces[k] = c
 }
 
@@ -304,19 +442,28 @@ func (s *dirState) takeoverLocked(k piece, c claim) {
 // unsynced record — a debt the caller's own append now pays, so a failure
 // of that append re-holds the piece, never releasing it as though nothing
 // named the loss.
-func (s *dirState) take(k piece, d *Durability) (took, takeover, unsyncedDebt bool) {
+func (s *dirState) take(k piece, d *Durability, withholding bool) (took, takeover, unsyncedDebt bool, wait chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.ready != nil && !c.r.claimsDead() {
+		// A Withhold or settle of the piece is in flight: answer its wait
+		// channel under the same lock so the caller waits and retries.
+		return false, false, false, c.ready
+	}
 	if s.heldLocked(k, d) {
-		return false, false, false
+		return false, false, false, nil
 	}
 	c, had := s.pieces[k]
 	_, unsyncedDebt = s.unsynced[k]
-	s.takeoverLocked(k, claim{r: d.reach})
+	fresh := claim{r: d.reach, withholding: withholding}
+	if withholding {
+		fresh.ready = make(chan struct{})
+	}
+	s.takeoverLocked(k, fresh)
 	// A claim that reaches the take published its report unread, kept
 	// unplaced ones with rings still served beyond it among them: their
 	// word is the suppression the caller's Reported already carries.
-	return true, had && !c.r.claimServed(c.ev), unsyncedDebt
+	return true, had && !c.r.claimServed(c.ev), unsyncedDebt, nil
 }
 
 // takePiece takes the piece of the loss record an open's Place found on
@@ -333,14 +480,31 @@ func (s *dirState) take(k piece, d *Durability) (took, takeover, unsyncedDebt bo
 // at open again. The unsynced hold the dead claim carried stays: the
 // record it named never landed durable, so the open's pass still owes the
 // append, which clears the hold when its own Lose retakes the piece.
-func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent) bool {
+func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent, offloaded bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := piece{dropped, ext}
 	if s.heldLocked(k, d) {
 		return false
 	}
-	s.takeoverLocked(k, claim{r: d.reach, placed: true})
+	// decision: containment is checked against one covering earlier extent,
+	// not the union of adjacent reported pieces: a remainder covered by two
+	// pieces is republished on reopen, a duplicate report, never a lost loss.
+	// Extend to coverage of a union if duplicate open events after split
+	// settlements show in a profile.
+	for _, oldExt := range s.seqPieces[dropped] {
+		if oldExt.Len < ext.Len || oldExt.Off > ext.Off || oldExt.Off+oldExt.Len < ext.Off+ext.Len {
+			continue
+		}
+		oldKey := piece{dropped, oldExt}
+		c, ok := s.pieces[oldKey]
+		if ok && c.placed && c.offloaded == offloaded && s.heldLocked(oldKey, d) {
+			return false
+		}
+	}
+	old := s.pieces[k]
+	s.takeoverLocked(k, claim{r: d.reach, placed: true, reported: true,
+		placement: old.placement, offloaded: offloaded})
 	return true
 }
 
@@ -368,8 +532,73 @@ func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent) b
 func (s *dirState) named(k piece) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.pieces[k]
-	return ok && !c.unplaced && (c.placed || !c.r.claimsDead() || c.r.claimServed(c.ev))
+	return s.namedLocked(k)
+}
+
+// namedLocked answers named under mu. The caller holds mu.
+func (s *dirState) namedLocked(k piece) bool {
+	if c, ok := s.pieces[k]; ok && s.namedClaimLocked(c) {
+		return true
+	}
+	if k.ext.Len <= 0 {
+		return false
+	}
+	end := k.ext.Off + k.ext.Len
+	var cover []core.Extent
+	for _, oldExt := range s.seqPieces[k.seq] {
+		if oldExt == k.ext {
+			continue
+		}
+		c, ok := s.pieces[piece{k.seq, oldExt}]
+		if !ok || !s.namedClaimLocked(c) {
+			continue
+		}
+		lo, hi := max(k.ext.Off, oldExt.Off), min(end, oldExt.Off+oldExt.Len)
+		if lo < hi {
+			cover = append(cover, core.Extent{Off: lo, Len: hi - lo})
+		}
+	}
+	if len(cover) == 0 {
+		return false
+	}
+	slices.SortFunc(cover, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	cursor := k.ext.Off
+	for _, e := range cover {
+		if e.Off > cursor {
+			return false
+		}
+		if e.Off+e.Len > cursor {
+			cursor = e.Off + e.Len
+		}
+		if cursor >= end {
+			return true
+		}
+	}
+	return cursor >= end
+}
+
+// namePiece records that a record on disk names k without publishing an
+// event, keeping any existing claim and the offloaded bit it carries.
+func (s *dirState) namePiece(d *Durability, dropped core.Seq, ext core.Extent, offloaded bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := piece{dropped, ext}
+	if s.namedLocked(k) {
+		return
+	}
+	if old, ok := s.pieces[k]; ok {
+		old.unplaced = false
+		old.placed = true
+		s.pieces[k] = old
+		return
+	}
+	s.takeoverLocked(k, claim{r: d.reach, placed: true, reported: true, offloaded: offloaded})
+}
+
+// namedClaimLocked reports whether claim c names its piece for the planner.
+// The caller holds mu.
+func (s *dirState) namedClaimLocked(c claim) bool {
+	return !c.unplaced && (c.placed || !c.r.claimsDead() || c.r.claimServed(c.ev))
 }
 
 // release hands back a piece a live take claimed: the loss record it names
@@ -379,10 +608,26 @@ func (s *dirState) named(k piece) bool {
 // is what carries the report it never answered to the open that takes
 // the piece over. Pieces of losses whose record is on disk are never
 // released: the take is what stops a second record for them.
-func (s *dirState) release(k piece) {
+func (s *dirState) release(k piece, d *Durability) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.pieces, k)
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		finishInFlightLocked(&c)
+		delete(s.pieces, k)
+		if exts := s.seqPieces[k.seq]; exts != nil {
+			for i, e := range exts {
+				if e == k.ext {
+					exts = slices.Delete(exts, i, i+1)
+					break
+				}
+			}
+			if len(exts) == 0 {
+				delete(s.seqPieces, k.seq)
+			} else {
+				s.seqPieces[k.seq] = exts
+			}
+		}
+	}
 }
 
 // holdUnsynced marks the taken piece k as held by a loss record that placed
@@ -561,20 +806,27 @@ func (s *dirState) failedSeqs() []core.Seq {
 // deferAgainst stores one deferred loss against seg, the segment holding the
 // dropped record its loss record is owed to the copy that retires. One entry
 // per piece: a loss re-planned after the deferring instance's ring died
-// unread reaches the same piece against the same segment, and the retiring
-// copy writes one record per piece however many passes deferred it.
+// unread or a settlement whose offloaded bit changed reaches the same piece
+// against the same segment, replacing the entry with its latest flags, and
+// the retiring copy writes one record per piece however many passes deferred
+// it.
 func (s *dirState) deferAgainst(seg core.SegmentID, l Loss) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, e := range s.deferred[seg] {
-		if e.Seq == l.Seq && e.Extent == l.Extent {
-			return
+	p := piece{l.Seq, l.Extent}
+	dl := s.deferred[seg]
+	if dl == nil {
+		if s.deferred == nil {
+			s.deferred = map[core.SegmentID]*deferredLosses{}
 		}
+		dl = &deferredLosses{order: list.New(), byPiece: map[piece]*list.Element{}}
+		s.deferred[seg] = dl
 	}
-	if s.deferred == nil {
-		s.deferred = map[core.SegmentID][]Loss{}
+	if el, ok := dl.byPiece[p]; ok {
+		el.Value = l
+		return
 	}
-	s.deferred[seg] = append(s.deferred[seg], l)
+	dl.byPiece[p] = dl.order.PushBack(l)
 }
 
 // deferredOfTag answers the losses stored against any segment whose dropped
@@ -589,8 +841,9 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[core.SegmentID][]Loss)
-	for seg, es := range s.deferred {
-		for _, l := range es {
+	for seg, dl := range s.deferred {
+		for el := dl.order.Front(); el != nil; el = el.Next() {
+			l := el.Value.(Loss)
 			if l.Share != tag {
 				continue
 			}
@@ -600,12 +853,36 @@ func (s *dirState) deferredOfTag(tag core.ShareTag) map[core.SegmentID][]Loss {
 	return out
 }
 
+// deferredOne returns the loss stored against seg for the piece seq over
+// ext, without copying the segment's list.
+func (s *dirState) deferredOne(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dl := s.deferred[seg]
+	if dl == nil {
+		return Loss{}, false
+	}
+	el, ok := dl.byPiece[piece{seq, ext}]
+	if !ok {
+		return Loss{}, false
+	}
+	return el.Value.(Loss), true
+}
+
 // deferredAgainst returns a copy of the losses stored against seg, in the
 // order they deferred.
 func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Loss(nil), s.deferred[seg]...)
+	dl := s.deferred[seg]
+	if dl == nil {
+		return nil
+	}
+	out := make([]Loss, 0, dl.order.Len())
+	for el := dl.order.Front(); el != nil; el = el.Next() {
+		out = append(out, el.Value.(Loss))
+	}
+	return out
 }
 
 // endDeferral ends one deferred loss of seg: the copy that retires it has the
@@ -616,20 +893,21 @@ func (s *dirState) deferredAgainst(seg core.SegmentID) []Loss {
 func (s *dirState) endDeferral(seg core.SegmentID, l Loss) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	es := s.deferred[seg]
-	for i, e := range es {
-		if e != l {
-			continue
-		}
-		es = append(es[:i], es[i+1:]...)
-		if len(es) == 0 {
-			delete(s.deferred, seg)
-		} else {
-			s.deferred[seg] = es
-		}
-		return true
+	dl := s.deferred[seg]
+	if dl == nil {
+		return false
 	}
-	return false
+	p := piece{l.Seq, l.Extent}
+	el, ok := dl.byPiece[p]
+	if !ok || el.Value.(Loss) != l {
+		return false
+	}
+	dl.order.Remove(el)
+	delete(dl.byPiece, p)
+	if len(dl.byPiece) == 0 {
+		delete(s.deferred, seg)
+	}
+	return true
 }
 
 // DeferredFor returns the deferred losses of the journal the open names by
@@ -654,8 +932,12 @@ func DeferredFor(dir string, id core.JournalID) (map[core.SegmentID][]Loss, erro
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	out := make(map[core.SegmentID][]Loss, len(st.deferred))
-	for seg, ls := range st.deferred {
-		out[seg] = append([]Loss(nil), ls...)
+	for seg, dl := range st.deferred {
+		ls := make([]Loss, 0, dl.order.Len())
+		for el := dl.order.Front(); el != nil; el = el.Next() {
+			ls = append(ls, el.Value.(Loss))
+		}
+		out[seg] = ls
 	}
 	return out, nil
 }

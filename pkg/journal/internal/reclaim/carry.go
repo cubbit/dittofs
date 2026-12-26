@@ -202,6 +202,14 @@ func (c *Copier) Carry(ctx context.Context, seg core.SegmentID, res Result) (Car
 // the deferral. This ends nothing: EndDeferral, and the SetDeferred that
 // lowers the source with it, are the durable-waiting caller's.
 func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entry DeferredLoss, out *CarryResult) error {
+	// A settlement may have replaced the entry's offloaded bit since the
+	// walk snapshot it: build the record from the current entry.
+	if c.deferredOne != nil {
+		if cur, ok := c.deferredOne(seg, entry.Seq, entry.Extent); ok &&
+			cur.File == entry.File && cur.Version == entry.Version {
+			entry = cur
+		}
+	}
 	if c.admit == nil {
 		return fmt.Errorf("reclaim: carrying segment %d: a deferred loss of file %v seq %d arrived with no admission wired", seg, entry.File, entry.Seq)
 	}

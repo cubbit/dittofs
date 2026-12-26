@@ -34,6 +34,7 @@ type Durable interface {
 // segment's retirement in the pass's own goroutine.
 type Retirer interface {
 	Retire(id core.SegmentID, reason segment.Reason) (segment.Retirement, error)
+	RetireOwned(id core.SegmentID, reason segment.Reason, onFailed func(bool)) (segment.Retirement, error)
 }
 
 // Outcome is what one pass did: how many units it ran, the bytes its units
@@ -546,29 +547,31 @@ func (p *Pass) unit(
 	// Held re-read cannot miss a re-hold a sweep of this unit's classes
 	// committed — the registry lock orders the raise before it — and a
 	// held answer is a swept survivor the marks this consult took come
-	// back off, as the worker's own re-read takes them. The residual
-	// ceiling is the worker's own: a retire that answers claimed or gone
-	// after the consult leaves the marks standing, and mates stay refused
-	// until the claiming retirement's sweep ends — reclaimable storage
-	// retained, never a record lost.
+	// back off, as the worker's own re-read takes them. The hand-over's
+	// token is released once the retire answers: a claimant that was not a
+	// retirement leaves no mark standing, a failure that moved storage marks
+	// the segment failed so its marks stay for a retry, and another
+	// retirement of the same segment keeps its own token's marks until its
+	// sweep ends.
 	//
 	// decision: the open's emptying of a recovery-ended segment, the other
 	// gate-free hand-over the worker's section names, goes ungated here:
 	// it runs alone, no pass beside it, so no two retires of one class can
 	// overlap through it. Overturned by an emptying that can ever run
 	// beside a pass.
-	if p.tr.markClassesInFlight(seg) {
+	busy, release := p.tr.markClassesInFlightOwned(seg)
+	if busy {
 		return bytes, 0, true, nil
 	}
 	if p.tr.Held(seg) {
-		p.tr.unmarkClassesInFlight(seg)
+		release()
 		return bytes, 0, true, nil
 	}
 	// The claim is released before the hand-over: the retirer takes the
 	// ledger's own claim itself, and a segment handed over still claimed
 	// would come back refused for ever (Done's own decision).
 	p.sel.Done(seg)
-	ret, terr := p.ret.Retire(seg, reason)
+	ret, terr := p.ret.RetireOwned(seg, reason, func(bool) { release() })
 	if terr != nil {
 		// decision: a claim on the segment that another holder took in the
 		// gap between the claim's release above and Retire's own claim — the
@@ -585,7 +588,7 @@ func (p *Pass) unit(
 		// retiring stalls this segment's reclamation until it releases — the
 		// worker's tick scan then offers the segment for retirement — as the
 		// queue's own ErrClaimed retry does.
-		if errors.Is(terr, segment.ErrClaimed) {
+		if errors.Is(terr, segment.ErrClaimed) || errors.Is(terr, segment.ErrClassInFlight) || errors.Is(terr, segment.ErrHeld) {
 			refused[seg] = struct{}{}
 			return bytes, 0, false, nil
 		}

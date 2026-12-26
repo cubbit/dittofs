@@ -325,7 +325,7 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// A placement record the cut wrote before a wait took its bytes,
 		// but the offloaded bit it read may change during the wait: the
 		// cut lists those bytes from its own read once it settles, and a
-		// placement only with the bit read before the wait where the wait
+		// placement only with the bit the held entries carry when the wait
 		// or the cut failed, or the cut found nothing left to take there.
 		var took []index.Piece
 		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(q index.Piece) { took = append(took, q) })
@@ -334,13 +334,23 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 			cut, err = a.dropHeld(ctx, id, cur, took)
 			release()
 		}
-		cut = coalesce(cut)
-		for _, q := range took {
-			for _, e := range subtract(cut, q.Extent) {
-				a.list(id, e, q.Offloaded)
+		// decision: a failed wait still reports and lists its bytes after the
+		// call's context is cancelled, so the loss and generation land before
+		// the error returns. The ceiling is a concurrent claim or stalled sync
+		// that keeps that report blocked past the caller's cancellation.
+		rctx := ctx
+		if err != nil {
+			rctx = context.WithoutCancel(ctx)
+		}
+		if rerr := a.listTook(rctx, id, took, coalesce(cut)); rerr != nil {
+			if err == nil {
+				err = rerr
+			} else {
+				err = errors.Join(err, rerr)
 			}
 		}
 		if err != nil {
+			c.cutGuard.KeepWant(id, p.Extent, p.Version)
 			return err
 		}
 		// The cut has named and taken the piece: nothing a repack can copy
@@ -352,14 +362,29 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 
 // dropHeld drops each of pieces, whose records the caller holds dropping
 // against the repack's copies, as drop describes, and answers the extents it
-// listed. took are the placements the cut's own loss records took before it
-// waited: a piece over one of them is listed even when its loss answers the
-// already-taken no-op, for the cut's record took it.
+// listed. took are the placements the cut's own loss records placed before it
+// waited: a piece over one of them is reported and listed with the bit read
+// now, and the marker that placement's record left covers it.
 func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece, took []index.Piece) ([]core.Extent, error) {
 	var listed []core.Extent
 	c := a.c
 	marks := c.index.HoldMarks(id)
 	owner, _ := c.index.Owner(id)
+	// decision: the held pieces and their offloaded bits are read again after
+	// the cut's withheld records and held hook, before any loss record is
+	// built; a bit changed during a record's own sync is reported as read
+	// here. Overturned by a loss that re-reads the index after its sync.
+	var fresh []index.Piece
+	for _, p := range pieces {
+		parts := c.heldAs(id, p)
+		if len(parts) == 0 {
+			// Another cut took the piece since it was read: it reports and
+			// lists the loss, not this call.
+			continue
+		}
+		fresh = append(fresh, parts...)
+	}
+	pieces = fresh
 	for _, p := range pieces {
 		if slices.ContainsFunc(marks, func(m index.HoldMark) bool { return p.Version.Compare(m.Version) <= 0 }) {
 			a.holdFiles[id] = true
@@ -368,6 +393,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		if tag == 0 {
 			tag = owner
 		}
+		reported := c.cutGuard.MovedReported(id, p)
 		l := durability.Loss{
 			Share:     tag,
 			File:      id,
@@ -378,6 +404,12 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			Offloaded: p.Offloaded,
 			Synced:    true,
 			AtOpen:    a.atOpen,
+			Marked: reported || slices.ContainsFunc(took, func(q index.Piece) bool {
+				return q.Version == p.Version && q.Extent.Off <= p.Extent.Off &&
+					p.Extent.Off+p.Extent.Len <= q.Extent.Off+q.Extent.Len
+			}),
+			Reported: reported,
+			Raised:   reported,
 		}
 		counted := false
 		if a.atOpen && !c.takeOpenReserve() {
@@ -425,14 +457,11 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			}
 			return listed, err
 		}
-		// A published event says this call took the piece: its loss record
-		// is synced, or deferred to the retiring copy, so the extent is
-		// gone whether or not the cut below succeeds. The zero event is a
-		// piece already taken: by this cut's own placement record before a
-		// repack unit it waited out abandoned — listed here, with the bit
-		// read now, as the record's and the counter's own — or by an earlier
-		// call — a corrupt read, or this acknowledgement's own first try on
-		// this journal before a failed cut — which reported it.
+		// A published event says this call reported the piece: its loss record
+		// is synced, or deferred to the retiring copy, so the extent is gone
+		// whether or not the cut below succeeds. The zero event is a piece an
+		// earlier call already took and reported — a corrupt read, or this
+		// acknowledgement's own first try on this journal — which listed it.
 		if ev.SeqNum != 0 || slices.ContainsFunc(took, func(q index.Piece) bool { return extentOverlaps(q.Extent, p.Extent) }) {
 			a.list(id, p.Extent, p.Offloaded)
 			listed = append(listed, p.Extent)
@@ -463,13 +492,80 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 	return listed, nil
 }
 
+// listTook reports and lists the bytes of the placements' extents that cut
+// did not cover, each by the held bit it carries now: a placement whose wait
+// or cut failed is reported and listed with the bit the held entries carry at
+// that point, and a piece the cut took after moving is left to the cut's own
+// report and list.
+func (a *ackRun) listTook(ctx context.Context, id core.FileID, took []index.Piece, cut []core.Extent) error {
+	var firstErr error
+	owner, _ := a.c.index.Owner(id)
+	for _, q := range took {
+		for _, e := range subtract(cut, q.Extent) {
+			held := a.c.heldBits(id, e, q.Version)
+			if len(held) == 0 {
+				a.c.log.Debug("journal: a withheld placement covers no held bytes left to report",
+					"file", id, "seq", q.Seq, "extent", e)
+			}
+			for _, part := range held {
+				for _, rest := range subtract(cut, part.Extent) {
+					tag := q.Tag
+					if tag == 0 {
+						tag = owner
+					}
+					reported := a.c.cutGuard.MovedReported(id, index.Piece{
+						Extent: rest, Version: q.Version, Offloaded: part.Offloaded,
+					})
+					if _, err := a.c.dur.Lose(ctx, durability.Loss{
+						Share: tag, File: id, Extent: rest, Version: q.Version, Seq: q.Seq,
+						Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
+						AtOpen: a.atOpen, Marked: true, Reported: reported, Raised: reported,
+					}); err != nil {
+						if firstErr == nil {
+							firstErr = err
+						}
+					} else {
+						a.c.cutGuard.MarkMovedReported(id, index.Piece{Extent: rest, Version: q.Version}, part.Offloaded)
+					}
+					a.list(id, rest, part.Offloaded)
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
+// heldBits returns the runs of extent e at version v carried by a held entry
+// still in the index, each with that entry's offloaded bit, clipped to e and
+// in offset order. Bytes no held entry covers answer nothing: their loss
+// belongs to whichever cut took them.
+func (c *Core) heldBits(id core.FileID, e core.Extent, v core.Version) []index.Piece {
+	placed, _ := c.index.Span(id, e)
+	var out []index.Piece
+	end := e.Off + e.Len
+	for _, q := range placed {
+		if q.Version != v {
+			continue
+		}
+		qEnd := q.Extent.Off + q.Extent.Len
+		for _, h := range c.index.HeldAt(id, q.Record) {
+			lo, hi := max(h.Extent.Off, q.Extent.Off), min(h.Extent.Off+h.Extent.Len, qEnd)
+			lo, hi = max(lo, e.Off), min(hi, end)
+			if lo >= hi {
+				continue
+			}
+			out = append(out, index.Piece{Extent: core.Extent{Off: lo, Len: hi - lo}, Offloaded: h.Offloaded})
+		}
+	}
+	return out
+}
+
 // deferredAlready reports whether the directory's registry already holds the
 // deferral of l's piece against its segment: an entry an earlier journal of
 // this process raised and never carried, which the open counted already.
 func (c *Core) deferredAlready(l durability.Loss) bool {
-	return slices.ContainsFunc(c.dur.DeferredAgainst(l.Seg), func(e durability.Loss) bool {
-		return e.File == l.File && e.Seq == l.Seq && e.Extent == l.Extent
-	})
+	e, ok := c.dur.DeferredLoss(l.Seg, l.Seq, l.Extent)
+	return ok && e.File == l.File
 }
 
 // SetOpenReserveLeft seeds the open reserve's records the open's own loss
@@ -631,24 +727,17 @@ func extentOverlaps(a, b core.Extent) bool {
 // own wait for the pending records, which covers the frozen tail. The
 // worker's other refusals stay silent, for this call checks none of them: an
 // offered location not yet durable, an ended segment's open window or
-// reclaim block, the prompt-only tick and an identity class already in
-// flight; each normally ends with a later pass of the worker's own, whose
-// retirement answers the call. The exception is a class-mate whose unlink
-// keeps failing: its mark stands, and only the context, the core's close or
-// the read-only switch ends the wait. A read-only journal retries
+// reclaim block and the prompt-only tick; each ends with a later pass of the
+// worker's own, whose retirement answers the call. A class already in
+// flight cannot refuse the worker's hand-over of this segment while the call
+// holds its marks; before it takes them the call waits out a refusal itself
+// (waitClassMates). A read-only journal retries
 // nothing, so the switch ends the wait whoever holds the claim. The ceiling
 // is a retirement already past its read-only check, which unlinks after the
 // call answered: the operation stays running and its resume finds the
 // segment gone (ErrNotInSet answers nil).
 // Overturned by a retirer that signals every refusal it or its worker gives,
 // which would let the call answer the refusal at once.
-//
-// decision: the call takes no in-flight class mark before it unlinks, which
-// the worker and the pass both take, so a record standing in this segment and
-// a class-mate whose retirement is in flight can lose both placements. The
-// ceiling is that race, an acknowledgement beside a class-mate's retirement.
-// Overturned by the call taking the marks and waiting out a refusal, as the
-// pass does.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	// One registration for the whole call, so every retirement answer for
 	// seg from here until the call returns reaches it (retiredWaits).
@@ -741,11 +830,30 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			continue
 		}
+		// One retirement per identity class at a time, as the retirement
+		// worker and the reclaim pass take the marks before they hand a
+		// segment over: a record standing in this segment and in a class-mate
+		// holds neither, so two overlapping retirements could unlink both
+		// before either sweep re-holds the survivor.
+		busy, release := c.liveness.MarkClassesInFlight(seg)
+		if busy != nil {
+			if err := c.waitClassMates(ctx, seg); err != nil {
+				return err
+			}
+			continue
+		}
+		if c.liveness.Held(seg) {
+			// The class-mate's sweep re-held this segment as its class's
+			// survivor: this hand-over's token goes, and the looked-again
+			// segment is repacked like any held one.
+			release()
+			continue
+		}
 		reason := segment.NotHeld
 		if st == segment.Ended {
 			reason = segment.ReasonEnded
 		}
-		// decision: the retirement goes through RetireIfPresent, so a segment
+		// decision: the retirement goes through RetireIfPresentOwned, so a segment
 		// another path retired between the look above and this call answers
 		// ErrNotInSet uncounted and the call's registration takes that
 		// retirement's answer. The quiet claim is held by the segment tier's
@@ -756,7 +864,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// promise. Overturned by a hook settable on a running journal, which
 		// would let a row retire the segment from the other path at exactly
 		// that point.
-		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
+		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, func(bool) { release() })
 		switch {
 		case rerr == nil:
 			// The call's own retirement: its answer reaches gone too, and
@@ -766,8 +874,9 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return nil
 		case errors.Is(rerr, segment.ErrClaimed), errors.Is(rerr, segment.ErrNotInSet):
-			// Another path's retirement holds the segment, or took it since
-			// the look above: its sync's answer reaches gone.
+			// Another path's retirement or hold keeps the segment, or another
+			// path retired it since the look above: any other retirement's
+			// marks stay, and its sync's answer reaches gone.
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
@@ -778,7 +887,17 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 				continue
 			}
 			return werr
+		case errors.Is(rerr, segment.ErrClassInFlight):
+			if err := c.waitClassMates(ctx, seg); err != nil {
+				return err
+			}
+			continue
+		case errors.Is(rerr, segment.ErrHeld):
+			continue
 		default:
+			// A retirement that claimed and failed released this call's
+			// hand-over token before its claim release: the marks stand when
+			// the failure moved storage, or are cleared when nothing moved.
 			return rerr
 		}
 	}
@@ -819,6 +938,72 @@ func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan re
 			seg,
 			c.dur.Admit(),
 		)
+	}
+}
+
+// waitClassMates waits until no identity class registered in seg is in
+// flight under another segment, parking on a busy segment's retirement
+// answer and looking again once it ends or the marks are released. A
+// retirement that took its claim and failed, or a hand-over giving back the
+// last marks naming the segment, clears them and wakes the wait; a
+// class-mate re-held on the other side of its class's sweep answers the next
+// look's Held read. A read-only journal runs no retirement, so the wait
+// answers its refusal.
+func (c *Core) waitClassMates(ctx context.Context, seg core.SegmentID) error {
+	for {
+		busy := c.liveness.ClassesInFlight(seg)
+		if len(busy) == 0 {
+			return nil
+		}
+		b := busy[0]
+		failedMate := func() error {
+			return fmt.Errorf(
+				"journal: the acknowledged segment %d cannot retire: the class-mate %d failed after removing storage",
+				seg, b,
+			)
+		}
+		if c.liveness.RetirementFailed(b) {
+			return failedMate()
+		}
+		done := c.classWaits.wait(b)
+		if c.liveness.RetirementFailed(b) {
+			c.classWaits.cancel(b, done)
+			return failedMate()
+		}
+		if !slices.Contains(c.liveness.ClassesInFlight(seg), b) {
+			c.classWaits.cancel(b, done)
+			continue
+		}
+		if c.ackParked != nil {
+			c.ackParked(b)
+		}
+		select {
+		case r := <-done:
+			c.classWaits.cancel(b, done)
+			if r == retiredClosed {
+				return core.ErrClosed
+			}
+			if r == retiredFailed {
+				return failedMate()
+			}
+		case <-ctx.Done():
+			c.classWaits.cancel(b, done)
+			return ctx.Err()
+		case <-c.dur.ReadOnlyCh():
+			select {
+			case r := <-done:
+				if r == retiredClosed {
+					return core.ErrClosed
+				}
+			default:
+			}
+			c.classWaits.cancel(b, done)
+			return fmt.Errorf(
+				"journal: the acknowledged segment %d cannot retire in a read-only journal: %w",
+				seg,
+				c.dur.Admit(),
+			)
+		}
 	}
 }
 
@@ -891,6 +1076,10 @@ const (
 	retiredNotDurable
 	// retiredReleased is a claim released without a retirement: look again.
 	retiredReleased
+	// retiredFailed is a class-mate's retirement that failed after removing
+	// or renaming storage: its class marks stay for the retry, and a
+	// class-mate waiter answers an error rather than waiting on them.
+	retiredFailed
 )
 
 // retiredWaits hands each waiter of a segment its retirement's answer.

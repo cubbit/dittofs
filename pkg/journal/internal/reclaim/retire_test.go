@@ -975,6 +975,181 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	}
 }
 
+// TestReleaseClassesInFlightGivesBackOnlyItsOwnShare: two hand-overs holding
+// marks naming one segment share them; the release of one leaves the other's
+// marks refusing a class-mate, and only the last release clears them.
+func TestReleaseClassesInFlightGivesBackOnlyItsOwnShare(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	busy, releaseFirst := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	if busy, releaseSecond := tr.MarkClassesInFlight(seg); busy != nil {
+		t.Fatalf("second MarkClassesInFlight(seg) = %v, want nil", busy)
+	} else {
+		releaseFirst()
+		if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+			t.Fatalf("MarkClassesInFlight(mate) = %v after one release, want the segment busy", busy)
+		}
+		releaseSecond()
+	}
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after both releases, want nil", busy)
+	} else {
+		release()
+	}
+}
+
+// TestReleaseQueuedClassesInFlightKeepsADirectToken: a failed queued worker
+// retirement releases the worker's token alone while a direct hand-over's
+// marks stay standing until its own release.
+func TestReleaseQueuedClassesInFlightKeepsADirectToken(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	busy, _ := tr.markClassesInFlightQueued(seg)
+	if busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	busySegs, releaseDirect := tr.MarkClassesInFlight(seg)
+	if busySegs != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busySegs)
+	}
+	tr.ReleaseQueuedClassesInFlight(seg)
+	if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the queued token released, want the segment busy from the direct token", busy)
+	}
+	releaseDirect()
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the direct release, want nil", busy)
+	} else {
+		release()
+	}
+}
+
+// TestValidateDirectHandoverMarksALateClass pins the under-claim direct
+// gate: a class registered after the caller's pre-claim mark is marked under
+// the standing token, while the token stays the caller's to release, and a
+// segment held again refuses with ErrHeld.
+func TestValidateDirectHandoverMarksALateClass(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	busy, release := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	late := func(s core.SegmentID) Rec {
+		r := oneRec(s)
+		r.File = fid(4)
+		r.Pair = index.Numbers{Version: ver(3), Seq: 2}
+		r.Seq = 2
+		return r
+	}
+	tr.Register(late(seg))
+	tr.Register(late(mate))
+	if err := tr.ValidateDirectHandover(seg); err != nil {
+		t.Fatalf("ValidateDirectHandover(seg) = %v, want nil", err)
+	}
+	if busy, r := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v, want segment %d busy through the late class", busy, seg)
+	} else {
+		r()
+	}
+	release()
+	if busy, r := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the direct token released, want nil", busy)
+	} else {
+		r()
+	}
+
+	heldSeg := f.takeIn(t)
+	if busy, releaseHeld := tr.MarkClassesInFlight(heldSeg); busy != nil {
+		t.Fatalf("MarkClassesInFlight(heldSeg) = %v, want nil", busy)
+	} else {
+		held := late(heldSeg)
+		held.File = fid(5)
+		held.Pair = index.Numbers{Version: ver(4), Seq: 3}
+		held.Seq = 3
+		tr.Register(held)
+		if err := tr.ValidateDirectHandover(heldSeg); !errors.Is(err, segment.ErrHeld) {
+			t.Fatalf("ValidateDirectHandover over a segment held again = %v, want %v", err, segment.ErrHeld)
+		}
+		releaseHeld()
+	}
+}
+
+// TestFailedClassMarksStayAcrossAnUnmovedRetry pins that a segment whose
+// retirement failed after moving storage keeps its class marks even when a
+// retry fails without moving anything and gives back the last hand-over
+// token; only the segment's own sweep clears them.
+func TestFailedClassMarksStayAcrossAnUnmovedRetry(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	tr.MarkRetirementFailed(seg)
+	tr.ReleaseQueuedClassesInFlight(seg)
+	if !tr.RetirementFailed(seg) {
+		t.Fatal("RetirementFailed = false after an unmoved failure released the token, want true")
+	}
+	if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after an unmoved retry failed, want segment %d still busy", busy, seg)
+	}
+	tr.SegmentUnlinked(seg)
+	if tr.RetirementFailed(seg) {
+		t.Fatal("RetirementFailed = true after the segment's own sweep cleared the marks, want false")
+	}
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the sweep, want nil", busy)
+	} else {
+		release()
+	}
+}
+
+// TestGateQueuedHandoverMarksAClassRegisteredAfterTheWorkerToken pins that
+// the queued retirement's gate walks the segment's current classes: a repack
+// may have re-registered a class in the segment after the worker took its
+// marks, and that class must hold the segment through a class-mate's flight.
+func TestGateQueuedHandoverMarksAClassRegisteredAfterTheWorkerToken(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	dummy := f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(dummy))
+	if busy, _ := tr.markClassesInFlightQueued(seg); busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	late := func(s core.SegmentID) Rec {
+		r := oneRec(s)
+		r.File = fid(4)
+		r.Pair = index.Numbers{Version: ver(3), Seq: 2}
+		r.Seq = 2
+		return r
+	}
+	tr.Register(late(seg))
+	tr.Register(late(mate))
+	if err := tr.GateQueuedHandover(seg); err != nil {
+		t.Fatalf("GateQueuedHandover(seg) = %v, want nil", err)
+	}
+	if busy, release := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v, want segment %d busy through the class registered after the worker token", busy, seg)
+	} else {
+		release()
+	}
+}
+
 // TestPruneClassesInFlightNeedsBothVanishedAndSwept: the janitor behind the
 // in-flight class gate clears a mark only when both of the hand-over's ends
 // lie behind it — the retiring segment answers gone from the set, and the
@@ -1265,5 +1440,41 @@ func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the segment was never retired after its record read: the guard did not answer the name")
+	}
+}
+
+// TestClassMarksReleasedWakesOnLastRelease pins the class gate's release
+// wake: releasing one of two hand-over tokens wakes nobody, and the last
+// release reports the segment ready for a waiter to look again.
+func TestClassMarksReleasedWakesOnLastRelease(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	woke := make(chan core.SegmentID, 2)
+	tr.SetClassMarksReleased(func(id core.SegmentID) { woke <- id })
+	busy, first := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	if busy, second := tr.MarkClassesInFlight(seg); busy != nil {
+		t.Fatalf("second MarkClassesInFlight(seg) = %v, want nil", busy)
+	} else {
+		first()
+		select {
+		case id := <-woke:
+			t.Fatalf("the first release woke on segment %d, want no wake while a token remains", id)
+		default:
+		}
+		second()
+	}
+	select {
+	case id := <-woke:
+		if id != seg {
+			t.Fatalf("the last release woke on segment %d, want %d", id, seg)
+		}
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the last release woke nobody")
 	}
 }

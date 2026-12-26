@@ -335,7 +335,13 @@ func (p *ackPlant) opts(set func(*Settings)) []Option {
 // open opens the planted journal through the fault, its share 1 attached.
 func (p *ackPlant) open(t *testing.T) (*Journal, *Handle) {
 	t.Helper()
-	opts := p.opts(nil)
+	return p.openWith(t)
+}
+
+// openWith is open with options appended to the planted journal's own.
+func (p *ackPlant) openWith(t *testing.T, extra ...Option) (*Journal, *Handle) {
+	t.Helper()
+	opts := append(p.opts(nil), extra...)
 	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
 	if err != nil {
 		t.Fatalf("open the planted journal: %v", err)

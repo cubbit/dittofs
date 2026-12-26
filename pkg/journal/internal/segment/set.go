@@ -90,6 +90,14 @@ var (
 	// ErrClaimed is the refusal of a retirement of a segment another
 	// retirement or a repack holds the claim of.
 	ErrClaimed = errors.New("segment: claimed by another retirement")
+	// ErrHeld is the refusal of a queued retirement whose segment is held
+	// again when its retry runs; the queue drops it back to the worker,
+	// whose scan re-offers it once nothing holds it.
+	ErrHeld = errors.New("segment: held again")
+	// ErrClassInFlight is the refusal of a queued retirement whose segment
+	// shares an identity class with a class-mate's in-flight retirement; the
+	// queue keeps it for a later pass once that flight's sweep ends.
+	ErrClassInFlight = errors.New("segment: an identity class is in flight")
 )
 
 // Counters are the ledger's counters, read without a walk: the writing side

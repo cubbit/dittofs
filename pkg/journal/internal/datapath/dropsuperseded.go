@@ -3,6 +3,7 @@ package datapath
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -103,7 +104,37 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			unwant()
 		}
 	}
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		byVersion := map[core.Version][]index.Piece{}
+		for _, ps := range c.superseded(id, extents, through) {
+			for _, q := range ps {
+				byVersion[q.Version] = append(byVersion[q.Version], q)
+			}
+		}
+		for k := range wanted {
+			keep := slices.ContainsFunc(byVersion[k.v], func(q index.Piece) bool {
+				return extentOverlaps(q.Extent, k.e)
+			})
+			if keep {
+				c.cutGuard.KeepWant(id, k.e, k.v)
+			} else {
+				wanted[k]()
+			}
+		}
+	}()
 	limit := 0
+	var withheldAll []index.Piece
+	addWithheld := func(ps []index.Piece) {
+		for _, p := range ps {
+			if !slices.Contains(withheldAll, p) {
+				withheldAll = append(withheldAll, p)
+			}
+		}
+	}
 	for round := 0; ; round++ {
 		bySeg := c.superseded(id, extents, through)
 		for _, ps := range bySeg {
@@ -131,7 +162,12 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			pending := pendingOf(bySeg, owed)
 			c.unread.SetPending(id, len(pending) > 0)
 			if len(pending) == 0 {
+				done = true
 				unwantAll()
+			} else if held := pendingOf(bySeg, nil); len(held) > 0 {
+				if err := c.reportWithheld(ctx, id, withheldAll, held); err != nil {
+					return pending, err
+				}
 			}
 			return pending, nil
 		}
@@ -140,8 +176,10 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			continue
 		}
 		var err error
+		var withheld []index.Piece
 		if len(bySeg[next]) > 0 {
-			err = c.dropSegment(ctx, id, next, extents, through)
+			withheld, err = c.dropSegment(ctx, id, next, extents, through)
+			addWithheld(withheld)
 		} else {
 			// A loss an earlier call registered and no repack carried yet:
 			// its segment retires now, the repack writing the record.
@@ -152,7 +190,17 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		}
 		if err != nil {
 			c.unread.SetPending(id, true)
-			return pendingOf(c.superseded(id, extents, through), c.owed(s.Tag, id, extents)), err
+			bySegNow := c.superseded(id, extents, through)
+			pending := pendingOf(bySegNow, c.owed(s.Tag, id, extents))
+			if len(pending) > 0 {
+				// decision: the failure still reports its withheld bytes after
+				// cancellation; the ceiling is a concurrent claim or stalled sync
+				// that keeps that report blocked past the caller's cancellation.
+				if rerr := c.reportWithheld(context.WithoutCancel(ctx), id, withheldAll, pendingOf(bySegNow, nil)); rerr != nil {
+					return pending, errors.Join(err, rerr)
+				}
+			}
+			return pending, err
 		}
 	}
 }
@@ -252,11 +300,11 @@ func (c *Core) offloadedAt(id core.FileID, p index.Placed) bool {
 // loss record is synced: the cut may leave it holding nothing, and an
 // unlink before the loss records would leave no record on disk naming the
 // drop.
-func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) error {
+func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, error) {
 	owner, _ := c.index.Owner(id)
-	pieces, release, err := c.holdSegment(ctx, id, seg, extents, through)
+	pieces, withheld, release, err := c.holdSegment(ctx, id, seg, extents, through)
 	if err != nil {
-		return err
+		return withheld, err
 	}
 	err = func() error {
 		defer release()
@@ -265,10 +313,11 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 			if tag == 0 {
 				tag = owner
 			}
+			reported := c.cutGuard.MovedReported(id, p)
 			l := durability.Loss{
 				Share: tag, File: id, Extent: p.Extent, Version: p.Version, Seq: p.Seq,
 				Reason: core.LossAcknowledged, Offloaded: p.Offloaded, Synced: true,
-				Deferred: true, Seg: seg,
+				Deferred: true, Seg: seg, Reported: reported, Raised: reported, Marked: reported,
 			}
 			// One count per registry entry, as the acknowledgement's drop
 			// counts (deferredAlready): an entry a journal of this process
@@ -294,12 +343,12 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 		return nil
 	}()
 	if err != nil || len(pieces) == 0 {
-		return err
+		return withheld, err
 	}
 	if c.dropCut != nil {
 		c.dropCut()
 	}
-	return c.retireAcked(ctx, seg)
+	return withheld, c.retireAcked(ctx, seg)
 }
 
 // holdSegment holds, under the file's domain, the pieces of id in seg that
@@ -310,8 +359,10 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 // repointed after it would hold the dropped bytes under a sequence number no
 // loss record names. After the wait the pieces sit in the copy's segment,
 // this one holds none of them, and the sources the copies left standing are
-// withheld (withholdSources): it answers no piece, for the next round.
-func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, func(), error) {
+// withheld (withholdMoved) and answered beside the pieces: it answers no
+// piece to cut, for the next round, and a call that answers pending reports
+// the withheld sources still pending before it answers.
+func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, []index.Piece, func(), error) {
 	unlock := c.domains.Lock(id)
 	// The pieces are read again under the domain: a write, a repack's
 	// repoint or another drop may have moved them since the caller's look.
@@ -332,25 +383,28 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 			rel()
 		}
 	}
+	var withheld []index.Piece
 	if wait == nil {
 		// Every placement a repack moved a piece away from while the drop
 		// wanted it — across this call's rounds, inside a wait or between
-		// a failed call and its repeat — is named before the cut, as the
-		// acknowledgement's cut names them (withholdMoved).
+		// a failed call and its repeat — is withheld before the cut, as
+		// the acknowledgement's cut withholds them (withholdMoved).
 		for _, p := range pieces {
-			if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
+			named, err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false)
+			withheld = append(withheld, named...)
+			if err != nil {
 				release()
-				return nil, func() {}, err
+				return nil, withheld, func() {}, err
 			}
 		}
 		if len(pieces) > 0 && c.cutHeld != nil {
 			c.cutHeld()
 		}
-		return pieces, release, nil
+		return pieces, withheld, release, nil
 	}
 	release()
 	if err := c.waitFlight(ctx, wait); err != nil {
-		return nil, func() {}, err
+		return nil, withheld, func() {}, err
 	}
 	// The flight moved the pieces to its copies, where the next round drops
 	// them, and recorded each source it displaced in the guard's ledger; the
@@ -362,11 +416,47 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 	// never hold these pieces — their copy's segment set aside as pinned, the
 	// call ended — and the displaced source would then stay nameless.
 	for _, p := range pieces {
-		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
-			return nil, func() {}, err
+		named, err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false)
+		withheld = append(withheld, named...)
+		if err != nil {
+			return nil, withheld, func() {}, err
 		}
 	}
-	return nil, func() {}, nil
+	return nil, withheld, func() {}, nil
+}
+
+// reportWithheld reports the withheld moved sources whose extents still have
+// held copy pieces: no round reaches those copies before the call answers,
+// so the loss is reported here with each part's held bit instead of waiting
+// for a copy settle that may never come in this call. A source whose copy
+// already dropped reported its own loss already and overlaps nothing held.
+func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []index.Piece, pending []core.Extent) error {
+	owner, _ := c.index.Owner(id)
+	for _, q := range withheld {
+		for _, part := range c.heldBits(id, q.Extent, q.Version) {
+			if !slices.ContainsFunc(pending, func(e core.Extent) bool {
+				return part.Extent.Off < e.Off+e.Len && e.Off < part.Extent.Off+part.Extent.Len
+			}) {
+				continue
+			}
+			tag := q.Tag
+			if tag == 0 {
+				tag = owner
+			}
+			reported := c.cutGuard.MovedReported(id, index.Piece{
+				Extent: part.Extent, Version: q.Version, Offloaded: part.Offloaded,
+			})
+			if _, err := c.dur.Lose(ctx, durability.Loss{
+				Share: tag, File: id, Extent: part.Extent, Version: q.Version, Seq: q.Seq,
+				Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
+				Reported: reported, Raised: reported, Marked: reported,
+			}); err != nil {
+				return err
+			}
+			c.cutGuard.MarkMovedReported(id, index.Piece{Extent: part.Extent, Version: q.Version}, part.Offloaded)
+		}
+	}
+	return nil
 }
 
 // sortExtents orders es by offset, for an answer that reads the same whatever

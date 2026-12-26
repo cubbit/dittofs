@@ -407,6 +407,9 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	for _, lo := range st.Kinds.Losses {
 		d.Place(lo.Ev, lo.Dropped)
 	}
+	for _, lo := range st.Kinds.LossNames {
+		d.Name(lo.Ev, lo.Dropped)
+	}
 
 	// The open reserve: the records this pass may append before the journal
 	// serves. The planner draws on it whole: the failed leg's records first
