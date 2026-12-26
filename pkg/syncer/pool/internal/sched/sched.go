@@ -369,9 +369,8 @@ func (s *Sched) Has(st StoreKey) bool {
 // only one with work.
 //
 // decision: only pool's tests call it and Quantum, to hold the pool to
-// fairness in worker-time credited rather than held; pool itself asks only
-// Charge, for a throttled try's overrun. Drop them if those tests read the
-// figure another way.
+// fairness in worker-time credited rather than held. Drop Credit and Quantum
+// if those tests read the figure another way.
 func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 	fl, ok := s.flows[f]
 	if !ok {

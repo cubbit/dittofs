@@ -495,19 +495,15 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 		return false, nil
 	}
 	cl.wake = make(chan struct{})
-	// A get that yielded held its worker in its callers' loop bodies, which
-	// its flow pays for (RFC 3 §2.9): what the try held past its charge is
-	// owed until the transfer is done.
+	// The worker-time held past the dispatch charge, a get's callers' loop
+	// bodies included, is the flow's (RFC 3 §2.9): owed until the transfer
+	// is done, and never refunded below the charge.
 	//
-	// decision: only a try that yielded owes its overrun, so a throttled put,
-	// or a get refused before its first chunk, pays its charge alone, as the
-	// scheduler's Requeue leaves it. A transfer that ends during its backoff
-	// is never done, so what it owed is not paid, at most one hold per
-	// transfer; carry it to the end of the backoff if flows are seen to run
-	// ahead after throttled gets that end there.
-	if l.lastTry.yielded {
-		cl.owed += max(h.clock.Elapsed()-cl.start-cl.e.Charge(), 0)
-	}
+	// decision: a transfer that ends during a backoff is never done, so what
+	// its throttled tries owed is not paid. Pay it where the backoff ends
+	// the transfer if flows are seen to run ahead after throttled gets that
+	// end there.
+	cl.owed += max(h.clock.Elapsed()-cl.start-cl.e.Charge(), 0)
 	h.s.Requeue(&cl.e)
 	h.hold(cl, -1)
 	l.holding = false

@@ -1076,9 +1076,9 @@ leave every healthy store's occasional transient failure reported instead of
 retried. Each
 retry waits a backoff with **full jitter** — a uniform draw between zero and an
 exponentially growing ceiling — so transfers that failed together do not retry
-together. A verification re-get (below) waits none: a byte flipped in transit
-says nothing about the store's load, and the re-get is bounded at one per fetch
-transfer (amended 2026-12-26).
+together. *(Amended 2026-12-26.)* A verification re-get (below) waits none: a
+byte flipped in transit says nothing about the store's load, and the re-get is
+bounded at one per fetch transfer.
 
 > decision: slow-tail retries and verification re-gets are outside the retry
 > budget. The budget exists to stop retries piling onto a failing store;
