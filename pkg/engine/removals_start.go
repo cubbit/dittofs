@@ -219,6 +219,8 @@ func (e *Engine) strandUnclaimed(o *opened) error {
 			return fmt.Errorf("engine: start: strand tag %d: %w", tag, err)
 		}
 
+		o.stranded = append(o.stranded, tag)
+
 		e.d.Logger.Warn(
 			"unclaimed tag stranded",
 			"tag", tag,

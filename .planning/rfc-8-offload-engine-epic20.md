@@ -276,16 +276,16 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   wiring refuses only when no such configuration has a master key (D8). A store configuration no
   namespace names is not a candidate, since nothing lists the stores without a scan of every
   setting; and nothing records which journal serves a share, so every share counts as served by
-  the journal. Until the node unseals `remote.kmip_client_key` (T20.3), a configuration whose
-  master key lives in a key service counts as holding none and is passed over, the export refused
-  as key-service-only when no other has one; any other configuration's failure fails the export,
-  so a failed read never moves it under another configuration's key. RFC 5 epic
+  the journal. A configuration whose master key lives in a key service wraps through it, its
+  `remote.kmip_client_key` unsealed for the one export (T20.3; T20.2 passed such a configuration
+  over until then); any configuration's failure, a client key that does not unseal among them,
+  fails the export, so a failed read never moves it under another configuration's key. RFC 5 epic
   6's D13 then reads "the configuration the content wiring names for the stranded tag's journal".
   This needs no new setting and keeps the export readable by whoever holds that journal's shares'
   key, or the installation's. Rejected: an installation-level salvage configuration named once in the bootstrap,
   explicit but a setting an operator must get right before any loss, which RFC 13 Appendix C would
   gain. Taking `journal` and `tag` keeps the choice in the wiring, so a later change rewrites one
-  adapter, not the engine. `decision:` markers at the wiring's choice and at the key-service skip.
+  adapter, not the engine. A `decision:` marker at the wiring's choice.
   Prior art: a KMS envelope encryption client, which hands the caller an encryptor and never the
   data key (from memory).
 - **D6, the salvage path check compares device, mount source and what shares free space, on each

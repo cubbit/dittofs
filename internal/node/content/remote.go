@@ -34,7 +34,9 @@ import (
 const (
 	keyTransforms = "remote.transforms"
 	keyMaterials  = "remote.materials"
-	keyEscrowed   = "remote.escrowed"
+	// keyKMIPClientKey names the sealed KMIP client key, and owns it.
+	keyKMIPClientKey = "remote.kmip_client_key"
+	keyEscrowed      = "remote.escrowed"
 )
 
 // transformSettings is the transform chain's and the material provider's part

@@ -49,7 +49,7 @@ func TestNewRefusesEachMissingMemberByName(t *testing.T) {
 	typ := reflect.TypeFor[Deps]()
 	for i := range typ.NumField() {
 		name := typ.Field(i).Name
-		if name == "VersionBlock" || name == "FreeSpace" || name == "SalvagePath" || name == "JournalPerDevice" { // optional: zero is the default
+		if name == "VersionBlock" || name == "FreeSpace" || name == "SalvagePath" || name == "JournalPerDevice" || name == "Salvage" || name == "SalvageCheck" { // optional: zero is the default
 			continue
 		}
 		t.Run(name, func(t *testing.T) {

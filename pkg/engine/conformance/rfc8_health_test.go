@@ -323,7 +323,7 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatalf("write the regular file the salvage path runs under: %v", err)
 	}
-	f.LeaveTag(tag, stranded)
+	f.LeaveTag(tag, pattern(stranded, 43))
 	f.SalvageTo(dir)
 	f.Restart()
 
@@ -353,6 +353,81 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 	})
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) == 0 {
 		t.Errorf("the salvage directory holds %d entries, %v, once the condition cleared, want the tag's export", len(entries), err)
+	}
+}
+
+// RFC 1 §3 stranded tag salvaged after serving, its single-node legs without
+// the recovery import (RFC 8 §2.5 step 5): with salvage.path unset the
+// export fails, stranded_export_failed names the tag, its bytes stay held and
+// the share serves; with a path set, the share serves while the export is
+// held, and once it runs the tag is exported sealed, with no byte of it in
+// plaintext, and only then forgotten, the condition gone.
+func TestRFC8A_StrandedTagSalvagedAfterServing(t *testing.T) {
+	f := enginetest.New(t)
+	const tag journal.ShareTag = 0xfee2 // no share record names it
+	left := pattern(stranded, 47)
+	f.LeaveTag(tag, left)
+
+	f.SalvageTo("")
+	f.Restart()
+	settled(t, "stranded_export_failed raised naming the tag while salvage.path is unset", func() bool {
+		return healthNamedNumber(f, "stranded_export_failed", uint64(tag))
+	})
+	if got := heldBy(f, tag); got != stranded {
+		t.Errorf("tag %d holds %d bytes while its export fails, want %d", tag, got, stranded)
+	}
+	served(t, f, "unset")
+
+	dir := t.TempDir()
+	f.SalvageTo(dir)
+	entered, release := f.HoldNextSalvage()
+	f.Restart()
+	select {
+	case <-entered:
+	case <-time.After(backstop):
+		t.Fatalf("the stranded tag's export did not begin within %v of serving", backstop)
+	}
+	served(t, f, "held")
+	if got := heldBy(f, tag); got != stranded {
+		t.Errorf("tag %d holds %d bytes while its export is held, want %d", tag, got, stranded)
+	}
+	release()
+	settled(t, "the tag forgotten once exported, and stranded_export_failed clear", func() bool {
+		return heldBy(f, tag) == 0 && !healthNamedNumber(f, "stranded_export_failed", uint64(tag))
+	})
+
+	exports, err := filepath.Glob(filepath.Join(dir, "*", fmt.Sprintf("tag-%d-*.salvage", tag)))
+	if err != nil || len(exports) != 1 {
+		t.Fatalf("the salvage path holds the exports %v (%v), want one of tag %d", exports, err, tag)
+	}
+	b, err := os.ReadFile(exports[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) <= stranded || bytes.Contains(b, left[:pageSize]) {
+		t.Errorf("the export of %d bytes holds the tag's bytes in plaintext, or fewer bytes than the tag's %d", len(b), stranded)
+	}
+}
+
+// heldBy is the bytes tag holds in the fixture's journal, 0 when it holds
+// none.
+func heldBy(f *enginetest.Fixture, tag journal.ShareTag) int64 {
+	st := f.E.Stats().Journals[f.Dir].Stats
+	if st == nil {
+		return 0
+	}
+	return st.Shares[tag].HeldBytes
+}
+
+// served writes a file of the share and reads it back, failing the test,
+// labelled by when, if the share does not serve it.
+func served(t *testing.T, f *enginetest.Fixture, when string) {
+	t.Helper()
+	_, id := f.File("served-" + when)
+	p := pattern(healthFile, 59)
+	offWrite(t, f, id, 0, p)
+	if got := offRead(t, f, id, 0, healthFile); !bytes.Equal(got, p) {
+		t.Errorf("the share reads other than what was written while the export is %s", when)
 	}
 }
 

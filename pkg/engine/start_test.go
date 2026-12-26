@@ -599,6 +599,7 @@ type logJournal struct {
 	limitGate atomic.Pointer[gate]
 	held      atomic.Pointer[chan struct{}]          // while set, WriteAt, Truncate and Reserve wait on it
 	onStrand  func(journal.ShareTag)                 // a test's hook: run at each Strand call
+	onForget  func(journal.ShareTag)                 // a test's hook: run at each Forget call, before the journal's
 	onSync    atomic.Pointer[func([]journal.FileID)] // a test's hook: run at each Sync on a handle, before the journal's
 
 	mu     sync.Mutex
@@ -697,6 +698,10 @@ func (j *logJournal) Share(
 }
 
 func (j *logJournal) Forget(ctx context.Context, tag journal.ShareTag) error {
+	if f := j.onForget; f != nil {
+		f(tag)
+	}
+
 	if err := j.add(fmt.Sprintf("forget %d", tag)); err != nil {
 		return err
 	}
