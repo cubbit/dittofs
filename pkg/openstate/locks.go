@@ -53,9 +53,9 @@ type Locks interface {
 	// reclaim is answered with the lock state holding every range asked.
 	Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (LockResult, error)
 	// CancelLock drops o's waiter on f for r, or reports that its lock was
-	// granted first. A stacking owner's wait that ended with no lock is not
-	// granted, though o held a lock over r before it, unless a grant of r since,
-	// or one whose answer is outstanding, covers it.
+	// granted first. A stacking owner's last wait, if it ended with no lock, is
+	// not granted, though o held a lock over r before it, unless a grant since
+	// covers r.
 	CancelLock(ctx context.Context, who Caller, f FileKey, o LockOwner, r ByteRange) (granted bool, err error)
 	// WaitAnswered takes the client's answer to a LockWaitOver grant: a
 	// refusal releases the lock as an unlock would, but for the parts the
@@ -111,12 +111,11 @@ type lockState struct {
 }
 
 // endedUnmet is whether the owner's last wait here was for r and ended with no
-// lock. A callback grant of r whose answer is outstanding wins over it: the
-// cancel may be that one's, and a lock reported not granted is one its client
-// never releases.
+// lock. An earlier grant of r whose answer is outstanding does not count: the
+// adapter ends and answers an open's wait before it asks for the next, so the
+// cancel is the last one's.
 func (ls *lockState) endedUnmet(r ByteRange) bool {
-	return ls.unmet != nil && *ls.unmet == r &&
-		!slices.ContainsFunc(ls.offers, func(o offer) bool { return o.asked.ByteRange == r })
+	return ls.unmet != nil && *ls.unmet == r
 }
 
 // met forgets a wait that ended with no lock, once a grant of r covers it.

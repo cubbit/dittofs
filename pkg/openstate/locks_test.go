@@ -2043,6 +2043,36 @@ func TestACancelIsNotAnsweredByAnEarlierLock(t *testing.T) {
 			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, rg); g || err != nil {
 				t.Fatalf("the cancel of the next wait: granted %v, %v; want not granted", g, err)
 			}
+		}, false},
+		{"granted, its answer outstanding, then refused past the client's ranges", func(t *testing.T, s sides) {
+			s.drop()
+			s.bar()
+			if res := s.f.mustLock(t, s.a, s.file, s.ask); !res.Waiting {
+				t.Fatalf("a's next request behind z's wait: %+v, want it waiting", res)
+			}
+			s.f.sink.takeWaits()
+			s.f.lower(cappedRanges, 2)
+			s.drop()
+			if ws := s.f.sink.takeWaits(); len(ws) != 1 || ws[0].granted {
+				t.Fatalf("a's next wait: %+v, want it reported not granted", ws)
+			}
+		}, false},
+		{"granted and answered, then another range waited for in vain", func(t *testing.T, s sides) {
+			s.drop()
+			ws := s.f.sink.takeWaits()
+			if len(ws) != 1 || !ws[0].granted {
+				t.Fatalf("a's wait: %+v, want it granted", ws)
+			}
+			if err := s.f.Locks().WaitAnswered(ctx, s.a, ws[0].w, false); err != nil {
+				t.Fatal(err)
+			}
+			s.bar()
+			next := s.ask
+			next.Ranges = []LockRange{sh(0, 5)}
+			s.f.mustLock(t, s.a, s.file, next)
+			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, br(0, 5)); g || err != nil {
+				t.Fatalf("the cancel of [0,5): granted %v, %v; want not granted", g, err)
+			}
 		}, true},
 		{"cancelled, then asked again, granted and answered", func(t *testing.T, s sides) {
 			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, rg); g || err != nil {

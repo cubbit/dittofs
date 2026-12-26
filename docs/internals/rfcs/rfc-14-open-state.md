@@ -1401,10 +1401,10 @@ the waiter, so no lock is granted for it afterwards, or reports that the lock wa
 granted first, and the adapter then answers the request as granted. Without the
 order, a lock is granted after its request was answered as failed: a lock no
 client knows it holds, which refuses every other client until its owner's state
-ends. A wait that ended with no lock is reported not granted, though its owner, one
-whose locks stack, held a lock over the range before it; only a grant since, or one
-whose answer is outstanding, is reported granted. A wait that `Revoked` ended
-needs no `CancelLock`: its waiter is already gone.
+ends. An owner's last wait, if it ended with no lock, is reported not granted,
+though the owner, one whose locks stack, held a lock over the range before it; only
+a grant since is reported granted. A wait that `Revoked` ended needs no
+`CancelLock`: its waiter is already gone.
 
 ### 2.11 State references
 
