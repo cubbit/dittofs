@@ -3,6 +3,7 @@ package metadatatest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -286,6 +287,40 @@ func testClientShards(t *testing.T, kvo Opener) {
 	}
 	if !slices.Equal(got, []entity.ClientID{other.ID}) {
 		t.Errorf("ByShard after a drop and a delete mid-scan = %v, want %v", got, []entity.ClientID{other.ID})
+	}
+}
+
+// All lists each client once, with its marks: one with none, one with several
+// and more than one page of them, and not one deleted before it is read. Catches a
+// record missed, one listed again for each mark, and a mark's row read as a record.
+func testClientsAll(t *testing.T, kvo Opener) {
+	s, _ := newStore(t, kvo)
+	cs := s.Clients()
+	var want []entity.ClientRecord
+	for i := range 300 {
+		cl := entity.ClientRecord{ID: clientID(t, s), Protocol: entity.ProtocolSMB, Name: fmt.Appendf(nil, "pc-%d", i)}
+		must(t, cs.Create(ctx, cl))
+		for m := range i % 3 {
+			mark := entity.ShardMark{Shard: entity.ShardID(m), Done: 1}
+			must(t, cs.MarkShard(ctx, cl.ID, mark))
+			cl.Shards = append(cl.Shards, mark)
+		}
+		want = append(want, cl)
+	}
+	gone := want[len(want)-1]
+	want = want[:len(want)-1]
+	var got []entity.ClientRecord
+	for rec, err := range cs.All(ctx) {
+		must(t, err)
+		if len(got) == 0 {
+			must(t, cs.Delete(ctx, gone.ID))
+		}
+		got = append(got, rec)
+	}
+	if !slices.EqualFunc(got, want, func(a, b entity.ClientRecord) bool {
+		return a.ID == b.ID && bytes.Equal(a.Name, b.Name) && slices.Equal(a.Shards, b.Shards)
+	}) {
+		t.Errorf("All lists %d records %v, want the %d left %v", len(got), got, len(want), want)
 	}
 }
 

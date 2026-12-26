@@ -358,6 +358,29 @@ func TestCodecs(t *testing.T) {
 	}
 }
 
+// Each SMB flag keeps the bit a stored policy holds it in, so a record
+// written with the first three alone reads with guest access and access-based
+// enumeration off.
+func TestPolicySMBFlagBits(t *testing.T) {
+	for _, c := range []struct {
+		stored uint8
+		want   entity.SMBShareFlags
+	}{
+		{0x00, 0},
+		{0x01, entity.SMBEncrypt},
+		{0x02, entity.SMBHidden},
+		{0x04, entity.SMBContinuouslyAvailable},
+		{0x07, entity.SMBEncrypt | entity.SMBHidden | entity.SMBContinuouslyAvailable},
+		{0x08, entity.SMBGuest},
+		{0x10, entity.SMBAccessBasedEnumeration},
+	} {
+		got, err := decodePolicy(sid, encodePolicy(entity.ExportPolicy{SMB: entity.SMBShareFlags(c.stored)}))
+		if err != nil || got.SMB != c.want {
+			t.Errorf("a policy stored with SMB flags %#02x reads flags %#02x, %v; want %#02x", c.stored, got.SMB, err, c.want)
+		}
+	}
+}
+
 func TestPolicyUnknownMatchTag(t *testing.T) {
 	b := codec.NewWriter(v1).Len(0).Uint8(0).Uint8(0).Bool(false).Len(1).Uint8(9).Encode()
 	if _, err := decodePolicy(sid, b); !errors.Is(err, errMalformed) {

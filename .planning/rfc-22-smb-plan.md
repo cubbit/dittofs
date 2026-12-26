@@ -1051,8 +1051,8 @@ lsarpc.
   ceiling rows over loopback.
 - T6.4 srvsvc and wkssvc: `NetShareEnumAll`, `NetShareGetInfo` at its five levels, `NetSrvGetInfo`,
   `NetWkstaGetInfo`; `ListShares` from these files alone; hidden shares omitted.
-- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`,
-  `LookupNames3/4` and `Close` through `Spell` and `Find`, one `Find` per name outside the
+- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`,
+  `LookupNames3` and `Close` through `Spell` and `Find`, one `Find` per name outside the
   one-call rule (A5), names in RFC 18 §4.6's qualified spelling (plan gap 16).
 
 ### Epic 7 - Opens and the data path
@@ -1599,9 +1599,8 @@ settled keeps its number, with what settled it.
     service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
     `ShareInfo`; RFC 16's `ExportPolicy.SMB`). Settled: RFC 16's `ExportPolicy.SMB` and RFC 17
-    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds only `Encrypt`, `Hidden` and
-    `ContinuouslyAvailable`, so T6.1 adds both fields, to `pkg/vfs` and `memory.New` too, before
-    S4. Epic 6.
+    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds all five flags since T6.1a, in
+    `pkg/vfs` and `memory.New` too. Epic 6.
 20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
     §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
     The service's half is Epic 8's.
@@ -1680,7 +1679,7 @@ settled keeps its number, with what settled it.
 31. **A reply larger than the client's buffer** (RFC 22 §9, §10, §11). RFC 22 names no
     `STATUS_BUFFER_TOO_SMALL` or `STATUS_BUFFER_OVERFLOW` for `QUERY_INFO`, a security descriptor
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
-    with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
+    with a small buffer. Settled for `QUERY_ALLOCATED_RANGES` by RFC 22 §16.5. Proposed for the RFC pull request: each of those commands' answer, as
     MS-SMB2 gives it. Epics 8, 12 and 13.
 32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
     bind and its status.

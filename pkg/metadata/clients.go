@@ -262,14 +262,27 @@ func (c Clients) DeleteUnreached(ctx context.Context, id entity.ClientID) (cur e
 // shard-first index, CLS‖shard‖clientID, written and deleted with each mark,
 // if a profile of a shard beginning grace shows the scan.
 func (c Clients) ByShard(ctx context.Context, s entity.ShardID) iter.Seq2[entity.ClientRecord, error] {
-	mark := keys.Uint64([]byte{keys.CLSh}, uint64(s))
+	return c.having(ctx, keys.Uint64([]byte{keys.CLSh}, uint64(s)), func(cl entity.ClientRecord) bool {
+		return slices.ContainsFunc(cl.Shards, func(m entity.ShardMark) bool { return m.Shard == s })
+	})
+}
+
+// All lists every client record, its marks included. A record created or
+// deleted during the listing may be missed or skipped.
+func (c Clients) All(ctx context.Context) iter.Seq2[entity.ClientRecord, error] {
+	return c.having(ctx, nil, func(entity.ClientRecord) bool { return true })
+}
+
+// having lists the clients with a key that ends in rest after their ID, nil for
+// the record's own, and whose record, read after that key was, still passes.
+func (c Clients) having(ctx context.Context, rest []byte, passes func(entity.ClientRecord) bool) iter.Seq2[entity.ClientRecord, error] {
 	ids := pages(ctx, c.s.kv, []byte{keys.KindCL}, nil, func(_ kv.Reader, row kv.KeyValue) (entity.ClientID, error) {
-		id, rest, err := keys.ReadUint64(row.Key[1:])
+		id, after, err := keys.ReadUint64(row.Key[1:])
 		if err != nil {
 			return 0, fmt.Errorf("%w: client key", errMalformed)
 		}
-		if !bytes.Equal(rest, mark) {
-			return 0, nil // the record itself, or a mark in another shard
+		if !bytes.Equal(after, rest) {
+			return 0, nil
 		}
 		return entity.ClientID(id), nil
 	})
@@ -283,7 +296,7 @@ func (c Clients) ByShard(ctx context.Context, s entity.ShardID) iter.Seq2[entity
 				continue
 			}
 			cl, err := c.Get(ctx, id)
-			if merrs.IsNotFoundError(err) || err == nil && !slices.ContainsFunc(cl.Shards, func(m entity.ShardMark) bool { return m.Shard == s }) {
+			if merrs.IsNotFoundError(err) || err == nil && !passes(cl) {
 				continue
 			}
 			if !yield(cl, err) || err != nil {

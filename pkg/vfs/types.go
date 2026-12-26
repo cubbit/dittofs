@@ -84,6 +84,16 @@ const (
 	FlagSystem   = entity.FlagSystem
 	FlagArchive  = entity.FlagArchive
 	FlagReadOnly = entity.FlagReadOnly
+	FlagSparse   = entity.FlagSparse
+)
+
+// The flags a ShareInfo's SMB holds, each the store's, so an adapter names
+// them from here. A share hidden from enumeration is ShareInfo.Hidden.
+const (
+	SMBEncrypt                = entity.SMBEncrypt
+	SMBContinuouslyAvailable  = entity.SMBContinuouslyAvailable
+	SMBGuest                  = entity.SMBGuest
+	SMBAccessBasedEnumeration = entity.SMBAccessBasedEnumeration
 )
 
 // The rights an Access mask holds that an adapter asks for by name, each the
@@ -370,9 +380,10 @@ type Page struct {
 // file's ctime still equals it. Suspend and Resume are set only through an
 // open. ModeMask, when set, makes Attrs' mode apply only to the bits it
 // names, the stored mode keeping the rest, as a chmod of those bits: a zero
-// mask changes none. ACL, when set, is an ACL set by its parts, applied with
-// the attributes in one transaction: a set naming the access list is stored
-// as sent, and only setuid, setgid and sticky are then taken from the mode.
+// mask changes none; Attrs' own FlagMask does the same for its flags. ACL,
+// when set, is an ACL set by its parts, applied with the attributes in one
+// transaction: a set naming the access list is stored as sent, and only
+// setuid, setgid and sticky are then taken from the mode.
 type AttrChange struct {
 	Attrs
 	Owners          Owners
@@ -430,7 +441,7 @@ type ShareInfo struct {
 	Hidden        bool
 	Clients       []ClientRule // the share's client rules, which MOUNT's EXPORT lists as its groups
 	MaximalAccess Access       // the caller's at the share's root, as an open's is: without what only privilege grants unless the call states PrivilegeOnEveryCall
-	SMB           SMBFlags     // encrypt, continuously available
+	SMB           SMBFlags     // encrypt, continuously available, guest, access-based enumeration
 }
 
 // FilesystemInfo is what a share reports about itself.

@@ -101,6 +101,19 @@ func (s *Service) ReadOnly(t *testing.T, share vfs.ShareID) {
 	must(t, err)
 }
 
+// SMBFlags replaces the SMB flags of share's export policy with flags, none
+// when zero, and keeps the rest of it.
+func (s *Service) SMBFlags(t *testing.T, share vfs.ShareID, flags vfs.SMBFlags) {
+	t.Helper()
+	cp := s.Store.Store.ControlPlane()
+	ep, err := cp.ExportPolicy(t.Context(), share)
+	must(t, err)
+	expect := ep.Version
+	ep.SMB = flags
+	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
+	must(t, err)
+}
+
 // SquashRoot sets whether share's export policy squashes a root caller to
 // the share's anonymous principal, as a new share's does, and keeps the rest
 // of it.

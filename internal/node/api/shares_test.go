@@ -20,14 +20,14 @@ import (
 var policy = apiv1.ExportPolicySpec{
 	Flavors: []string{"kerberos", "sys"}, MinProof: "claimed", MinProtection: "none",
 	Clients: []apiv1.ClientRule{{CIDR: "10.0.0.0/8", Access: "read-write"}, {Netgroup: "labs", Access: "read"}},
-	Squash:  "root", SMB: apiv1.SMBShare{Encrypt: true, Hidden: true, ContinuouslyAvailable: true},
+	Squash:  "root", SMB: apiv1.SMBShare{Encrypt: true, Hidden: true, ContinuouslyAvailable: true, Guest: true, AccessBasedEnumeration: true},
 }
 
 // stored is policy as the store holds it for share.
 func stored(share entity.ShareID) entity.ExportPolicy {
 	return entity.ExportPolicy{Share: share, Flavors: []entity.AuthFlavor{entity.FlavorKerberos, entity.FlavorSys},
 		MinProof: entity.ProofClaimed, MinProtection: entity.ProtectionNone, Squash: entity.SquashRoot,
-		Anonymous: entity.AnonymousPrincipal, SMB: entity.SMBEncrypt | entity.SMBHidden | entity.SMBContinuouslyAvailable,
+		Anonymous: entity.AnonymousPrincipal, SMB: entity.SMBEncrypt | entity.SMBHidden | entity.SMBContinuouslyAvailable | entity.SMBGuest | entity.SMBAccessBasedEnumeration,
 		Clients: []entity.ClientRule{
 			{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}, Access: entity.AccessReadWrite},
 			{Match: entity.ClientMatch{Netgroup: "labs"}, Access: entity.AccessRead}}}
@@ -559,7 +559,7 @@ func TestExportPolicySMBFlags(t *testing.T) {
 	_, loc := s.createShare(t, "builds", s.namespace(t))
 	path := loc + "/export-policy"
 	tag := s.do(t, http.MethodGet, path, "").header.Get("ETag")
-	for _, smb := range []apiv1.SMBShare{{Encrypt: true}, {Hidden: true}, {ContinuouslyAvailable: true}} {
+	for _, smb := range []apiv1.SMBShare{{Encrypt: true}, {Hidden: true}, {ContinuouslyAvailable: true}, {Guest: true}, {AccessBasedEnumeration: true}} {
 		spec := policy
 		spec.SMB = smb
 		put := s.do(t, http.MethodPut, path, jsonOf(t, map[string]any{"spec": spec}), "If-Match", tag)
@@ -575,7 +575,7 @@ func TestExportPolicySMBFlags(t *testing.T) {
 }
 
 // A share with no export policy stored reads the default one at version 0,
-// which a PUT naming "0" replaces.
+// every SMB flag off, which a PUT naming "0" replaces.
 func TestExportPolicyDefault(t *testing.T) {
 	s := serve(t, as(entity.RoleOperator, false))
 	ns, err := entity.ParseShareID(s.namespace(t))
@@ -590,8 +590,8 @@ func TestExportPolicyDefault(t *testing.T) {
 	path := "/api/v1/shares/" + id.String() + "/export-policy"
 	r := s.do(t, http.MethodGet, path, "")
 	var got apiv1.ExportPolicy
-	if err := json.Unmarshal(r.body, &got); err != nil || r.header.Get("ETag") != `"0"` || got.Spec.Squash != "root" || len(got.Spec.Flavors) != 0 {
-		t.Errorf("GET the default policy: ETag %s %s, decode err %v, want \"0\", squash root and no flavour", r.header.Get("ETag"), r.body, err)
+	if err := json.Unmarshal(r.body, &got); err != nil || r.header.Get("ETag") != `"0"` || got.Spec.Squash != "root" || len(got.Spec.Flavors) != 0 || got.Spec.SMB != (apiv1.SMBShare{}) {
+		t.Errorf("GET the default policy: ETag %s %s, decode err %v, want \"0\", squash root, no flavour and no SMB flag", r.header.Get("ETag"), r.body, err)
 	}
 	put := s.do(t, http.MethodPut, path, jsonOf(t, map[string]any{"spec": policy}), "If-Match", `"0"`)
 	if _, p := s.share(t, id); put.status != http.StatusOK || !slices.Equal(p.Flavors, []entity.AuthFlavor{entity.FlavorKerberos, entity.FlavorSys}) {
