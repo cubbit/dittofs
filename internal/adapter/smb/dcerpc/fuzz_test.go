@@ -71,6 +71,9 @@ func FuzzPDU(f *testing.F) {
 		f.Add(p, uint16(20))
 		f.Add(slices.Concat(seeds[1], p), uint16(130))
 	}
+	for _, p := range [][]byte{call(whole, 5, 0, opCaller, nil), call(whole, 5, 0, opFill, u32(1<<32-1))} {
+		f.Add(slices.Concat(seeds[1], p), uint16(130))
+	}
 	f.Fuzz(func(t *testing.T, b []byte, cut uint16) {
 		roundTrip(t, b)
 		at := min(int(cut), len(b))
@@ -125,13 +128,15 @@ func decodePDU(b []byte) (header, any, error) {
 // a bind that names none is given, which is made up.
 func answered(t *testing.T, writes ...[]byte) []byte {
 	p := open(t)
+	delete(p.iface.Table.Ops, opCaller) // it reaches a service, and this pipe has none
+	delete(p.iface.Table.Ops, opPast)   // each call of it builds 1 MiB and is refused
 	for _, w := range writes {
 		if err := p.Write(t.Context(), as(0), w); err != nil && !errors.Is(err, ErrLimit) && !errors.Is(err, ErrBroken) {
 			t.Fatalf("a write is refused %v", err)
 		}
 	}
-	if len(p.out) > maxReply {
-		t.Fatalf("%d bytes of replies held, past %d", len(p.out), maxReply)
+	if n := len(p.out) - p.read; n > maxReply {
+		t.Fatalf("%d bytes of replies held, past %d", n, maxReply)
 	}
 	if p.call != nil && len(p.call.stub) > maxRequest {
 		t.Fatalf("%d bytes of a request held, past %d", len(p.call.stub), maxRequest)

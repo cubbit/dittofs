@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -316,7 +317,7 @@ func TestFaultsLeaveTheBinding(t *testing.T) {
 		{"arguments cut short", opEcho, echo([]byte("cut"))[:6], whole | didNotExecute, 0x000006F7},
 		{"a call's own error", opFail, u32(0), ran, testStatus},
 		{"an error no row maps", opFail, u32(1), ran, 0x1C000012},
-		{"a reply past its room", opFill, u32(1 << 20), ran, 0x1C010013},
+		{"a reply past its room", opPast, nil, ran, 0x1C010013},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := bound(t, 4280)
@@ -344,6 +345,7 @@ func TestProtocolErrors(t *testing.T) {
 		{"a request inside another", [][]byte{call(first, 5, 0, opEcho, nil), call(first, 6, 0, opEcho, nil), call(last, 6, 0, opEcho, nil)}, unordered(6)},
 		{"a request inside itself", [][]byte{call(first, 5, 0, opEcho, nil), call(first, 5, 0, opEcho, nil), call(last, 5, 0, opEcho, nil)}, unordered(5)},
 		{"a rejected context's fragments", [][]byte{call(first, 5, 9, opEcho, nil), call(0, 5, 9, opEcho, nil), call(last, 5, 9, opEcho, nil)}, fault(whole|didNotExecute, 5, 9, 0x1C010003)},
+		{"a refused request whose last fragment never comes", [][]byte{call(first, 5, 9, opEcho, nil)}, fault(whole|didNotExecute, 5, 9, 0x1C010003)},
 		{"a request with authentication", [][]byte{authenticated(call(whole, 5, 0, opEcho, echo(nil)))}, fault(whole|didNotExecute, 5, 0, 0x00000005)},
 		{"a request shorter than its fields", [][]byte{pdu(typeRequest, whole, 5, make([]byte, 7))}, unordered(5)},
 		{"a server's PDU", [][]byte{pdu(typeResponse, whole, 5, make([]byte, 8))}, unordered(5)},
@@ -355,7 +357,7 @@ func TestProtocolErrors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p := bound(t, 4280)
 			want(t, c.name, p.send(c.sent...), c.want)
-			response(t, p.send(call(whole, 7, 0, opEcho, echo(nil))), 7, 4280)
+			response(t, p.send(call(first, 7, 0, opEcho, nil), call(last, 7, 0, opEcho, echo(nil))), 7, 4280)
 		})
 	}
 
@@ -475,16 +477,19 @@ func TestReplyBound(t *testing.T) {
 	if got := svc.Disarm(); len(got) != 1 {
 		t.Error("a call with no room for its answer reached the service")
 	}
-	b := make([]byte, bound1M)
+	b := make([]byte, bound1M+faultSize)
 	n, left := p.Read(b[:100])
 	if n != 100 || left != bound1M-100 {
 		t.Errorf("a read of 100 bytes answers %d and leaves %d, want 100 and %d", n, left, bound1M-100)
+	}
+	if err := write(call(whole, 7, 0, opNone, nil)); err != nil {
+		t.Errorf("a fault in the room a read made: %v", err)
 	}
 	n, left = p.Read(b[100:])
 	if left != 0 {
 		t.Errorf("a read of the rest leaves %d bytes, want none", left)
 	}
-	if got := response(t, b[:100+n], 6, frag); !bytes.Equal(got, pattern(room)) {
+	if got := response(t, b[:100+n-faultSize], 6, frag); !bytes.Equal(got, pattern(room)) {
 		t.Errorf("the reply that filled the pipe is %d bytes others than sent", len(got))
 	}
 	response(t, p.send(call(whole, 8, 0, opEcho, echo(nil))), 8, frag)
@@ -696,17 +701,68 @@ func TestStatedLengthsAllocateNothing(t *testing.T) {
 		{"an array of 4 GiB", call(whole, 5, 0, opEcho, u32(1<<32-1))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := bound(t, 4280)
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			err := p.Write(t.Context(), as(0), c.sent)
-			runtime.ReadMemStats(&after)
+			n, err := allocs(func() pipe { return bound(t, 4280) }, c.sent)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if n := after.TotalAlloc - before.TotalAlloc; n > slack {
+			if n > slack {
 				t.Errorf("%d bytes sent allocate %d, want at most %d", len(c.sent), n, slack)
 			}
 		})
 	}
+}
+
+// Of the answers refused for want of room, only the first may copy the replies
+// held before them: the rest cost what they take themselves.
+func TestRefusedRepliesCopyNothingHeld(t *testing.T) {
+	const bound1M, pdus = 1 << 20, 4096
+	full := func() pipe {
+		p := bound(t, 4280)
+		unknown := call(whole, 1, 9, opEcho, nil)
+		if err := p.Write(t.Context(), as(0), bytes.Repeat(unknown, bound1M/faultSize)); err != nil {
+			t.Fatal(err)
+		}
+		p.out = slices.Clip(p.out) // no room to spare, as replies of some sizes leave it
+		return p
+	}
+	n, err := allocs(full, bytes.Repeat(pdu(typeAuth3, whole, 5, nil), pdus))
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("PDUs with no room for their answers: %v, want %v", err, ErrLimit)
+	}
+	if n > 4*bound1M {
+		t.Errorf("%d refused answers beside %d bytes held allocate %d, want at most %d", pdus, bound1M, n, 4*bound1M)
+	}
+}
+
+// A read lets go of what was read: a few bytes left hold no buffer the size of
+// the replies before them.
+func TestReadLetsGoOfItsBytes(t *testing.T) {
+	const reply, left = 256 << 10, 100
+	p := bound(t, 4280)
+	if err := p.Write(t.Context(), as(0), call(whole, 5, 0, opFill, u32(reply))); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, len(p.out)-left)
+	if n, l := p.Read(b); n != len(b) || l != left {
+		t.Fatalf("a read of %d bytes answers %d and leaves %d, want %d left", len(b), n, l, left)
+	}
+	if n := p.held(); n > 2*left {
+		t.Errorf("%d bytes left unread hold %d, want at most %d", left, n, 2*left)
+	}
+}
+
+// allocs is what writing sent to a pipe open makes allocates, in bytes, and
+// what the write answers: the least of three writes, since the count is the
+// whole process's.
+func allocs(open func() pipe, sent []byte) (least uint64, err error) {
+	least = math.MaxUint64
+	for range 3 {
+		p := open()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err = p.Write(p.t.Context(), as(0), sent)
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least, err
 }

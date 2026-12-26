@@ -77,8 +77,9 @@ type Endpoint struct {
 	skipping bool     // a refused request's fragments are dropped up to its last
 	broken   bool
 
-	mu  sync.Mutex
-	out []byte // replies not read yet; only the Write holding the turn adds
+	mu   sync.Mutex
+	out  []byte // replies; only the Write holding the turn adds
+	read int    // how many of out's bytes were read, always under half
 }
 
 // binding is what a client's bind and alter_contexts settled.
@@ -106,11 +107,16 @@ func NewEndpoint(i Interface) *Endpoint {
 func (e *Endpoint) Read(p []byte) (n, left int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	n = copy(p, e.out)
-	if e.out = e.out[n:]; len(e.out) == 0 {
-		e.out = nil
+	n = copy(p, e.out[e.read:])
+	e.read += n
+	left = len(e.out) - e.read
+	if e.read >= left {
+		// What is left moves to a buffer of its own, which lets go of the
+		// bytes read. It is never more than they were, so the moves together
+		// copy no more than the reads did.
+		e.out, e.read = append([]byte(nil), e.out[e.read:]...), 0
 	}
-	return n, len(e.out)
+	return n, left
 }
 
 // Write takes a client's bytes, cut anywhere, and answers each request they
@@ -314,7 +320,7 @@ func (e *Endpoint) request(ctx context.Context, c vfs.Call, h header, r *Reader)
 // run runs a whole request as its row and holds its reply.
 func (e *Endpoint) run(ctx context.Context, c vfs.Call, h header, q request) error {
 	e.mu.Lock()
-	room := maxReply - len(e.out)
+	room := maxReply - (len(e.out) - e.read)
 	e.mu.Unlock()
 	if room < faultLen {
 		return ErrLimit // whatever the call answered could not be held
@@ -383,7 +389,8 @@ func (e *Endpoint) reply(write func(*resources.Buf)) error {
 	defer e.mu.Unlock()
 	out := resources.Buf{B: e.out}
 	write(&out)
-	if len(out.B) > maxReply {
+	if len(out.B)-e.read > maxReply {
+		e.out = out.B[:len(e.out)] // with the space it grew, so refusing the next copies nothing
 		return ErrLimit
 	}
 	e.out = out.B

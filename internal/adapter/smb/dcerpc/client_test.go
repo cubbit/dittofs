@@ -180,10 +180,11 @@ func response(t testing.TB, p []byte, callID uint32, frag int) []byte {
 const (
 	opEcho   = 0 // answers its bytes
 	opCaller = 1 // lists the shares, then answers its caller's uid
-	opFill   = 2 // answers as many bytes as asked
+	opFill   = 2 // answers as many bytes as asked, and is not called for more than its room
 	opRoom   = 3 // answers the room its reply had
 	opFail   = 4 // fails with errTest
 	opNone   = 5 // no call has it
+	opPast   = 6 // answers past any room
 )
 
 // errTest is an error of the test interface, with a status of its own, and
@@ -265,6 +266,12 @@ func testInterface(name string, svc vfs.Service) Interface {
 			}),
 			core.Row(opFill, "Fill", core.NeedsNothing, func(_ context.Context, _ *core.Request, q number) (raw, error) {
 				return raw{pattern(int(q.n))}, nil
+			},
+				core.Hooks[number]{Bound: func(_ *core.Request, q *number, room int) (int, bool) {
+					return int(q.n), int64(q.n) <= int64(room)
+				}}),
+			core.Row(opPast, "Past", core.NeedsNothing, func(context.Context, *core.Request, raws) (raw, error) {
+				return raw{pattern(maxReply)}, nil
 			}),
 			core.Row(opRoom, "Room", core.NeedsNothing, func(_ context.Context, _ *core.Request, q number) (number, error) { return q, nil },
 				core.Hooks[number]{Bound: func(_ *core.Request, q *number, room int) (int, bool) {
@@ -312,7 +319,7 @@ func (p pipe) send(b ...[]byte) []byte {
 }
 
 func (p pipe) drain() []byte {
-	b := make([]byte, len(p.out))
+	b := make([]byte, len(p.out)-p.read)
 	n, left := p.Read(b)
 	if left != 0 {
 		p.t.Fatalf("a read of %d bytes left %d", n, left)
