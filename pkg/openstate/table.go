@@ -105,6 +105,7 @@ type Table struct {
 	order Order          // set by Start, before the timer runs
 	timer sync.WaitGroup // the timer and the steps it starts
 	later sync.WaitGroup // the serving each CloneClose leaves to run after its clone is answered
+	left  leftBehind
 }
 
 // capped is a kind of state each client holds a bounded count of here.

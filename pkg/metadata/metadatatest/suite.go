@@ -176,6 +176,7 @@ func Run(t *testing.T, open Opener) {
 		{"ClientAddSession", testClientAddSession},
 		{"ClientDeleteUnreached", testClientDeleteUnreached},
 		{"ClientShards", testClientShards},
+		{"ClientsAll", testClientsAll},
 		{"ClientReboot", testClientReboot},
 		{"ClientNameRace", testClientNameRace},
 		{"DurableOpens", testDurableOpens},
