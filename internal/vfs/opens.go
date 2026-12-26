@@ -389,6 +389,14 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need); err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
+		if req.DeleteOnClose && via != nil {
+			// Decided as the unlink it defers will be, so a sticky directory
+			// refuses the open, not the close, which could tell no client.
+			g := entity.OpenGrant{File: f.ID, Granted: access, Privileged: req.Backup && cp.Privileged, Via: via}
+			if err := fs.authz.DecideThrough(ctx, cp, vfs.OpOpen, g, h, via, req.Name); err != nil {
+				return vfs.OpenResult{}, nil, storeErr(err)
+			}
+		}
 	}
 	if req.DeleteOnClose && f.IsReadOnly() {
 		// The read-only marker refuses a delete-on-close mark where it is
@@ -947,16 +955,13 @@ func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, 
 		return &entity.OpenGrant{File: f, Granted: d.Access, Privileged: d.Privileged, Via: dir.H, IgnoreReadOnly: true}, false, nil
 	}
 	for {
-		seen, err := fs.entry(ctx, a, dir.H, d.Name)
-		switch {
-		case errors.Is(err, vfs.ErrNotFound):
-			return nil, nil
-		case err != nil:
+		// The name is the mark's, so it is looked up whatever rights the
+		// principal has left on the directory.
+		seen, err := fs.named(ctx, dir.H, d.Name)
+		if err != nil || seen == nil || seen.ID != f {
 			return nil, err
-		case seen.ID != f:
-			return nil, nil
 		}
-		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, seen, vfs.OpUnlink, grant)
+		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, *seen, vfs.OpUnlink, grant)
 		if !again {
 			return &r, err
 		}
@@ -990,10 +995,9 @@ func (fs *Filesystem) marker(ctx context.Context, c vfs.Call, share entity.Share
 		return nil, err
 	}
 	a.caller.Mapped = r.Mapped
-	// The entry is looked up whatever rights the principal has left on the
-	// directory: its name is the mark's. Privilege decides nothing else, as
-	// the marking open's grant decides the unlink.
-	a.caller.Privileged = true
+	// Privileged only when the marking open was: unless privilege counts on
+	// every call, an admin's open without backup intent was decided without it.
+	a.caller.Privileged = d.Privileged
 	return a, nil
 }
 

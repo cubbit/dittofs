@@ -76,6 +76,8 @@ func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == 
 // decides them.
 func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte) error {
 	var err error
+	// The store refuses these two as well: asked here first, the refusal is
+	// audited without reading it.
 	if !Holds(g, entity.Delete) || !bytes.Equal(g.Via, via) {
 		err = merrs.NewAccessDeniedError("the open's grant does not hold the removal asked")
 	} else {

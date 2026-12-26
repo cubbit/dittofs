@@ -255,8 +255,8 @@ func TestADeleteAtOnceIsRefusedAsADispositionIs(t *testing.T) {
 
 // A file's own ACL grants an open delete in another's sticky directory, and
 // nothing asked through that open removes the name: not a disposition, a delete
-// at once, an unlink, nor a delete on close set at the open. The file's owner
-// removes it.
+// at once nor an unlink. An open asking delete on close is refused itself, as
+// its close could tell no client. The file's owner removes it.
 func TestAStickyDirectoryKeepsAnothersFile(t *testing.T) {
 	for _, own := range []bool{false, true} {
 		for _, tc := range []struct {
@@ -286,6 +286,12 @@ func TestAStickyDirectoryKeepsAnothersFile(t *testing.T) {
 			req := byName(d.dir, "f", vfs.OpenExisting, entity.Delete)
 			req.DeleteOnClose = tc.ask == nil
 			r, err := d.Open(ctx, d.pc, req)
+			if tc.ask == nil && !own {
+				if !errors.Is(err, vfs.ErrAccess) || !d.named(t, "f") {
+					t.Errorf("an open asking %s: %v, f there %v; want %v and f kept", tc.name, err, d.named(t, "f"), vfs.ErrAccess)
+				}
+				continue
+			}
 			d.must(t, err)
 			if tc.ask != nil {
 				if err := tc.ask(d, r.Ref); own && err != nil || !own && !errors.Is(err, vfs.ErrAccess) {

@@ -395,8 +395,9 @@ func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, 
 }
 
 // unlinkLocked is one attempt of unlinkAt, holding the steps of dir and of
-// seen, the file name named when looked up; again is set when name no
-// longer names it. grant is asked under the steps for the grant of the open
+// seen, the file name named when looked up, which decided traverse where it had
+// to be: under the steps the name is only confirmed. again is set when name no
+// longer names seen. grant is asked under the steps for the grant of the open
 // the unlink comes through, which then decides it: nil for none, the caller's
 // own rights deciding, or again when that open's entry has moved.
 func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call, dir vfs.Target, name []byte, seen vfs.File, op vfs.Op, grant func() (*entity.OpenGrant, bool, error)) (_ vfs.UnlinkResult, again bool, _ error) {
@@ -406,10 +407,16 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.UnlinkResult{}, false, errContended
 	}
 	defer unlock()
-	f, err := fs.entry(ctx, a, dir.H, name)
-	if err != nil || f.ID != seen.ID {
-		return vfs.UnlinkResult{}, err == nil, err
+	now, err := fs.named(ctx, dir.H, name)
+	switch {
+	case err != nil:
+		return vfs.UnlinkResult{}, false, err
+	case now == nil:
+		return vfs.UnlinkResult{}, false, vfs.ErrNotFound
+	case now.ID != seen.ID:
+		return vfs.UnlinkResult{}, true, nil
 	}
+	f := *now
 	if op == vfs.OpRmdir && !f.IsDir() {
 		return vfs.UnlinkResult{}, false, vfs.ErrNotDir
 	}
@@ -797,7 +804,7 @@ func (fs *Filesystem) entryIf(ctx context.Context, a *admitted, dir vfs.Handle, 
 
 // named is entryIf without the traverse decision or dir's read: the file
 // name names in dir, nil where it names nothing, for a caller that looked
-// the name up through entryIf already.
+// the name up through entryIf already, or has it from an open or its mark.
 func (fs *Filesystem) named(ctx context.Context, dir vfs.Handle, name []byte) (*vfs.File, error) {
 	f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
 	switch err = storeErr(err); {

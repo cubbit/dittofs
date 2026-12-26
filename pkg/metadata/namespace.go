@@ -146,8 +146,9 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 // decision: Named decides no access, so a caller that already looked the
 // name up through Lookup, holding the locks that keep the name, can confirm
 // what it names without deciding traverse on dir again. A caller holding no
-// such earlier answer looks up through Lookup. Overturned if a caller ever
-// reaches it with a name no Lookup answered.
+// such earlier answer looks up through Lookup. An open's recorded name is such
+// an answer, whatever rights its caller has left on dir. Overturned if a
+// caller ever reaches it with a name no Lookup answered.
 func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_ entity.File, found bool, err error) {
 	defer opError(&err, "named", dir, name)
 	share, dirID, err := dir.Parse()

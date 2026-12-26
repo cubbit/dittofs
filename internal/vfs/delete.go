@@ -39,12 +39,8 @@ func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, c
 	}
 	defer release()
 	ref := openstate.OpenRef{Kind: openstate.RefOpened, Open: t.Open.Open, Handle: t.H}
-	// The entry's name comes from the open, not the caller, so it is looked up
-	// whatever rights the caller has left on the directory.
-	as := *a
-	as.caller.Privileged = true
 	for {
-		g, name, seen, err := fs.openEntry(ctx, &as, t.H, ref)
+		g, name, seen, err := fs.openEntry(ctx, a, t.H, ref)
 		if err != nil {
 			return vfs.WCC{}, err
 		}
@@ -59,7 +55,7 @@ func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, c
 			now.IgnoreReadOnly = ignoresReadOnly(ch, now)
 			return &now, !bytes.Equal(now.Via, g.Via) || !bytes.Equal(at, name), nil
 		}
-		_, again, err := fs.unlinkLocked(ctx, &as, c, vfs.Target{H: g.Via, Open: &ref}, name, *seen, vfs.OpSetAttr, grant)
+		_, again, err := fs.unlinkLocked(ctx, a, c, vfs.Target{H: g.Via, Open: &ref}, name, *seen, vfs.OpSetAttr, grant)
 		if again || errors.Is(err, vfs.ErrNotFound) {
 			continue // the entry moved, or went, since it was looked up
 		}
@@ -73,7 +69,8 @@ func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, c
 
 // openEntry is the grant of the open ref names on h's file, refused without
 // delete, and the file its entry names, nil when the entry is gone or names
-// another file. It holds the file's admission lock, under which a rename moves
+// another file. The name comes from the open, not the caller, so it is looked
+// up whatever rights the caller has left on the directory. It holds the file's admission lock, under which a rename moves
 // both the entry and the open's name, so the two agree.
 func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, ref openstate.OpenRef) (g entity.OpenGrant, name []byte, seen *vfs.File, err error) {
 	unlock, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(h))}})
@@ -99,7 +96,7 @@ func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, 
 		}
 		return g, nil, nil, nil
 	}
-	if seen, err = fs.entryIf(ctx, a, g.Via, name); err != nil || seen == nil || seen.ID != g.File {
+	if seen, err = fs.named(ctx, g.Via, name); err != nil || seen == nil || seen.ID != g.File {
 		return g, nil, nil, err
 	}
 	return g, name, seen, nil
