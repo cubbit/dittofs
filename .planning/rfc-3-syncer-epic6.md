@@ -751,9 +751,12 @@ pkg/syncer/
   `flight.go`), and the shared loop asks it through a `more` hook beside `attempt`. A whole-block
   fetch resumed from its index is a ranged get, so its later chunks decode under the block record's
   census alone, not narrowed by the header's census as a whole read is (a `decision:` at
-  `keepIndex`); keeping the narrowing would need the header's census carried past the frozen
-  `remote.Meter`. Open for the user. A whole-block header or name refusal is `ErrCorrupt`, so it is
-  re-got once like a chunk (D9).
+  `keepIndex`). Since that refusal is `ErrCorrupt`, its re-get, ranged, decodes the body the whole
+  read refused; and a byte flipped in transit in the index's last length, which only the tiling
+  check reads, is kept and asked for again, failing the re-get. Re-getting a whole-block fetch's
+  failed verification as a whole-block get that skips the chunks handed closes both, at the cost of
+  the block's prefix on that path, against §2.4's "resuming as above". Open for the user. A
+  whole-block header or name refusal is `ErrCorrupt`, so it is re-got once like a chunk (D9).
 
 ### T6.8 The Group A rows
 
