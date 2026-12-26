@@ -173,7 +173,7 @@ test/wire/                    test files only
     pdml/                     pieces of E2's captures, as tshark prints them, and
                               the script that cuts them                              T14.1
     divergences.yaml          the SMB divergence list                                T14.7
-test/fsfuzz/fixture/smb/      the mode for the wire tests                            T14.2
+test/fsfuzz/fixture/smb/      the mode for the wire tests; its shares                T14.2; T14.3
 test/suites.yaml              the suite smb-wire                                     T14.7
 .github/workflows/tests.yml   smb-wire in the plan job's selection                   T14.7
 docs/internals/testing.md     regenerated, and how to run one script                 T14.7
@@ -224,7 +224,7 @@ Rules: 7, 9, 10.
 **Deliverables:**
 
 - a script: its name, its connections and its steps, each with a name, its request, the status Samba answers, and whether it waits, expects a break or has no reply; used by T14.3 to T14.6;
-- the fixture's mode of D10, brought up and down by `TestMain`;
+- the fixture's mode of D10, brought up and down by `TestMain`. Its three shares come with T14.3, whose scripts are the first to open one;
 - the capture, on the interface that holds the fixture network's gateway address, of the runner's own ports. `tshark` reads it from standard input, since Ubuntu's AppArmor profile limits the files it may open;
 - `TestWire/<script>/samba`, the control: the script runs against `ref` and `ref2`, and the two transcripts are equal. Each step is a subtest of its own;
 - the script `negotiate`: each dialect alone and all together; every capability asked for and none; each negotiate context, and one the server does not know; no cipher in common; only 2.0.2; SMB1 with and without an SMB2 dialect; a second `NEGOTIATE`.
@@ -247,11 +247,11 @@ Rules: 1, 7, 9, 12.
 - **Track:** B. **Depends on:** T14.2.
 - **Covers:** R4, R6, R20.
 
-**Deliverables:** three scripts, each run by the control:
+**Deliverables:** the three shares of D10, and three scripts, each run by the control:
 
 | Script | Steps |
 | --- | --- |
-| `session` | NTLM; a wrong password; a null session; an unsigned and a tampered request; a `SessionId` never issued; re-authentication as the same user; a second connection bound, then used; `PreviousSessionId`; `LOGOFF` and a request after it |
+| `session` | NTLM; a wrong password; a null session; an unsigned and a tampered request; a `SessionId` never issued; re-authentication as the same user; `PreviousSessionId`; `LOGOFF` and a request after it. A second connection bound, then used, comes with epic 5's T5.6, which gives the client its binding |
 | `sealed` | a sign-in, a chain, and a request that waits, all encrypted; an unencrypted request on the session |
 | `tree` | a data share and `IPC$`; a share that does not exist; a user with no access; a read-only share; a request on a tree already disconnected |
 
