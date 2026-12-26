@@ -912,7 +912,8 @@ A suggestion only: one pull request per subtask works as well.
   no pass runs or when its target is above the `BlockTarget` of the pool serving it. If the pool is
   sized at the format's largest target, `carver.MaxBlockTarget`, neither target check can fail, so
   one test replaces them, failing when the `Config`'s `BlockTarget` is below it, and the raise test,
-  raising a store's target above its own starting one, keeps only its failure when no pass runs.
+  raising a store's target from the default, fails when no pass runs or when the pass's target is
+  not the raised one.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
