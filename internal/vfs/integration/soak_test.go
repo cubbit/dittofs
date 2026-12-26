@@ -350,8 +350,6 @@ type soakRun struct {
 	// own stream so a call's wait never changes the calls that follow.
 	clock      *sim.TestClock
 	clockSteps *rand.Rand
-	// idle returns once the engine's loops wait with nothing due (move).
-	idle func(context.Context) error
 
 	resends int // the resends a Commit acknowledged
 
@@ -399,15 +397,6 @@ func runSoak(t *testing.T, seed uint64, list *listCounts, heap bool) {
 	}
 
 	r.clock = r.c.Clock
-	r.idle = func(ctx context.Context) error {
-		// A share the engine refused has no loops to wait for; only a wait
-		// its context ended is an error.
-		if err := r.c.E.Idle(ctx, r.c.Share.ID); err != nil && ctx.Err() != nil {
-			return err
-		}
-
-		return nil
-	}
 
 	t.Cleanup(func() {
 		r.t.Logf("seed %d slowest call: %s took %v", seed, r.slowestDesc, r.slowest)
@@ -941,15 +930,19 @@ func (r *soakRun) step() {
 	r.mustMove(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
 }
 
-// move moves the test clock by d once the engine's group commit and removal
-// loop wait with nothing due, and returns once they do again. The
-// self-fence times a write transaction on the same clock, so one in flight
-// across a move reads as outstanding that long with no commit, and the fenced
-// node answers every Write and Commit retry-later until one lands: a seed's
-// Commit after a failed window then never sees the changed verifier. The
-// wait before keeps every transaction of the loops out of the move; the wait
-// after runs what the move made due, a failed commit's retry among them,
-// before the next call reads the fence.
+// move advances the clock by d between two waits for the engine's group
+// commit and removal loop to go idle. The self-fence times a store write
+// transaction on this clock, so one in flight across a move reads as
+// outstanding that long and fences the node, which answers every Write and
+// Commit retry-later. The wait after runs what the move made due, a failed
+// commit's retry among them, before the next call reads the fence.
+//
+// decision: a call that waiting runs beside a move can still start a
+// transaction between the first wait and the move, or make one itself. It
+// read the fence at its entry, and the wait after drains a loop's batch, so
+// only a later gate of the same call could see it. The lifecycle raises are
+// not waited on either (Engine.Idle). Wait on the fence's own count if a soak
+// call is seen fenced with no store fault behind it.
 func (r *soakRun) move(ctx context.Context, d time.Duration) error {
 	if err := r.idle(ctx); err != nil {
 		return err
@@ -960,14 +953,30 @@ func (r *soakRun) move(ctx context.Context, d time.Duration) error {
 	return r.idle(ctx)
 }
 
-// mustMove is move between two calls, where a loop that never goes idle is a
-// wedge.
+// idle returns once the engine's loops wait with nothing due. A share the
+// engine does not serve now, unbound or quiesced, has none to wait for, nor
+// has a run with no composition.
+func (r *soakRun) idle(ctx context.Context) error {
+	if r.c == nil {
+		return nil
+	}
+
+	err := r.c.E.Idle(ctx, r.c.Share.ID)
+	if errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}) {
+		return nil
+	}
+
+	return err
+}
+
+// mustMove is move on the test goroutine, under a call's bound: a loop that
+// never goes idle is a wedge.
 func (r *soakRun) mustMove(d time.Duration) {
 	ctx, cancel := r.bounded()
 	defer cancel()
 
 	if err := r.move(ctx, d); err != nil {
-		r.fail("process %d, after call %d: the engine's loops did not go idle around a clock move: %v", r.proc, r.calls, err)
+		r.fail("process %d, after call %d: the engine's loops did not go idle around a clock move of %v: %v", r.proc, r.calls, d, err)
 	}
 }
 
@@ -1207,6 +1216,9 @@ func (r *soakRun) waiting(call func()) {
 	call()
 	cancel()
 	<-moved
+	// A move the mover made as the call returned is drained before the next
+	// call, which may follow at once (resend).
+	r.mustMove(0)
 }
 
 // check reads every file back after a restart: its size and modify time
@@ -1690,7 +1702,7 @@ func TestSoakWaitingMovesTheClock(t *testing.T) {
 		clock:      sim.NewTestClock(time.Unix(1000, 0)),
 		clockSteps: rand.New(rand.NewPCG(1, 1)),
 		rng:        rand.New(rand.NewPCG(1, 0)),
-		idle:       func(context.Context) error { return nil },
+		t:          t,
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), soakCallBound)

@@ -604,11 +604,11 @@ func (g *groupCommit) park(seen uint64, timer <-chan struct{}) {
 // decision: the group commit is checked again after the removal loop, since
 // a removal step that ended between the two checks may have noted a file.
 //
-// decision: exported for tests only, the soak among them, which move a test
-// clock only while no write transaction of these loops is in flight, since
-// the self-fence times one on the same clock. It holds only over a clock
-// whose After closes its channel, as sim.TestClock's does (idleOrPark), so
-// nothing in production may call it; drop it once no test does.
+// decision: exported for tests outside the package, the soak among them. It
+// waits on two owners of the self-fence's write transactions only, not on
+// the lifecycle raises, a clone or a caller's own store write, and it needs
+// a clock whose After closes its channel (idleOrPark), which Clock does not
+// require. Drop it once no test calls it.
 func (e *Engine) Idle(ctx context.Context, s entity.ShareID) error {
 	b, err := e.bindingOf(s)
 	if err != nil {
