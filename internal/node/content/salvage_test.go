@@ -6,9 +6,12 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -18,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -211,29 +215,98 @@ func TestSalvageWrapperChoosesTheSharesStoreFirst(t *testing.T) {
 	}
 }
 
-// A store whose master key lives in a key service, which no salvage key is
-// wrapped under yet, is passed over for the next store that holds a key file,
-// though it is a share's store with a lower ID; with no other, the export is
-// refused naming the key service. A wrapper that stops at the key-service
-// store fails here.
-func TestSalvageWrapperPassesOverAKeyServiceStore(t *testing.T) {
-	k, _, _ := keysOver(t)
-	service, file := [16]byte{0x01}, [16]byte{0x02}
-	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: service}, Key: keyMaterials,
-		Value: []byte(`{"kmip":{"endpoint":"kms:5696","key":"master"}}`)}
-	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
+// A share's store whose master key lives in a key service, with its client
+// key unset, sealed for another owner, or with no unsealer, fails the
+// export, though a later store holds a key file: a choice that passes over
+// the key-service store, or falls through to the key file, seals under
+// another store's key and fails here.
+func TestSalvageWrapperFailsOnAKeyServiceStoreWhoseClientKeyDoesNotUnseal(t *testing.T) {
+	const ref = "remote.kmip_client_key"
+	for _, c := range []struct {
+		name   string
+		sealed bool // the row names a secret sealed for another store
+		unseal bool // the node unseals client keys
+	}{
+		{"client key unset", false, true},
+		{"client key of another owner", true, true},
+		{"no unsealer", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k, _, _ := keysOver(t)
+			cp := k.Settings.(metadata.ControlPlane)
+			service, file := [16]byte{0x01}, [16]byte{0x02}
+			put := func(key, value string) {
+				t.Helper()
+				row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: service}, Key: key, Value: []byte(value)}
+				if _, err := cp.PutSetting(t.Context(), row, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(keyMaterials, `{"kmip":{"endpoint":"kms:5696","key":"master"}}`)
+			p := secretsOver(t, cp)
+			if c.unseal {
+				k.Secrets = p
+			}
+			if c.sealed {
+				other := entity.SecretOwner{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: file}, Key: ref}
+				id := sealSecret(t, cp, p, other, []byte("a client key"))
+				v, err := json.Marshal(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(ref, string(v))
+			}
+			namespaceOn(t, k, service, true)
+			keyedStore(t, k, file)
+			namespaceOn(t, k, file, true)
+			if got, err := wrappedUnder(t, k); !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(fmt.Sprint(err), ref) {
+				t.Errorf("past a share's key-service store: wrapped under %x, %v; want the export refused naming %s, ErrMaterialUnavailable", got, err, ref)
+			}
+		})
+	}
+}
+
+// secretsOver is a secret provider over cp with a fresh storage key, as the
+// node's opens.
+func secretsOver(t *testing.T, cp metadata.ControlPlane) *secrets.Provider {
+	t.Helper()
+	const pass = "the storage key's passphrase"
+	t.Setenv(keyprovider.PassphraseEnv, pass)
+	raw, err := keyprovider.GenerateWeakKeyFile(pass)
+	if err != nil {
 		t.Fatal(err)
 	}
-	namespaceOn(t, k, service, true)
-	if _, err := wrappedUnder(t, k); !errors.Is(err, errKeyServiceOnly) {
-		t.Fatalf("with only a key-service store: %v, want errKeyServiceOnly", err)
+	path := filepath.Join(t.TempDir(), "storage.key")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	kp, err := keyprovider.NewProvider(t.Context(), keyprovider.Config{Kind: keyprovider.KindLocal, File: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = kp.Close() })
+	p, err := secrets.New(cp, map[secrets.Role]keyprovider.KeyProvider{secrets.Storage: kp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
-	want := keyedStore(t, k, file)
-	namespaceOn(t, k, file, false)
-	if got, err := wrappedUnder(t, k); err != nil || !bytes.Equal(got, want) {
-		t.Errorf("past a share's key-service store: wrapped under %x, %v; want the key-file store's %x", got, err, want)
+// sealSecret seals value as a new KMIP client key owned by owner, stores it,
+// and returns its reference.
+func sealSecret(t *testing.T, cp metadata.ControlPlane, p *secrets.Provider, owner entity.SecretOwner, value []byte) entity.SecretRef {
+	t.Helper()
+	ref := entity.SecretRef(uuid.New())
+	sec, err := p.Seal(t.Context(), secrets.Storage, entity.SecretKey, owner, ref, value, secrets.Meta{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		return tx.PutSecret(sec, sec.Version-1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return ref
 }
 
 // A share's store whose key file or materials do not read fails the export,
@@ -257,7 +330,7 @@ func TestSalvageWrapperFailsOnAStoreThatDoesNotRead(t *testing.T) {
 			namespaceOn(t, k, broken, true)
 			keyedStore(t, k, good)
 			namespaceOn(t, k, good, true)
-			if got, err := wrappedUnder(t, k); err == nil || errors.Is(err, errKeyServiceOnly) || errors.Is(err, errNoMasterKey) {
+			if got, err := wrappedUnder(t, k); err == nil || errors.Is(err, errNoMasterKey) {
 				t.Errorf("past a share's store that does not read: wrapped under %x, %v; want the export refused with the store's own error", got, err)
 			}
 		})

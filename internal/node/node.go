@@ -397,6 +397,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		return nil, err
 	}
 	n.secrets = p
+	// A store's KMIP client key, which a salvage wrap under its key service
+	// unseals for the one export.
+	keys.Secrets = p
 	dial := in.directory
 	if dial == nil {
 		dial = directory.DialTLS

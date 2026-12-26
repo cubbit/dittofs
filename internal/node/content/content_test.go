@@ -128,6 +128,17 @@ func composedWith(t *testing.T, tr trace.Tracer) wiring {
 	return wiring{fs: fs, table: table, deps: d, e: e, id: id, dir: dir}
 }
 
+// The composition hands the engine no Salvage and no salvage.path, so a
+// default node, offload off, runs no salvage round: its stranded tags stay
+// held as before, nothing is exported and no stranded_export_failed is
+// raised. A composition that turns salvage on fails here.
+func TestComposeRunsNoSalvage(t *testing.T) {
+	d := composed(t).deps
+	if d.Salvage != nil || d.SalvagePath != "" || d.SalvageCheck != nil {
+		t.Errorf("composed Deps: Salvage %v, SalvagePath %q, SalvageCheck set %v; want none, salvage off until offload is on", d.Salvage, d.SalvagePath, d.SalvageCheck != nil)
+	}
+}
+
 // node is the node composed builds for.
 var node = entity.NodeID{1}
 
