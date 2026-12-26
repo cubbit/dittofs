@@ -1770,3 +1770,72 @@ func TestADropAfterACrashBeforeASourceRetiredKeepsTheRest(t *testing.T) {
 		t.Errorf("after the restart the kept [8,16) read %x missing %v, want S's bytes", got, missing)
 	}
 }
+
+// The same disk, with the drop's superseded record over S refused once: a
+// write to file 1 first opens its segment, so the next segment write is that
+// record. The refused drop answers its pending extent, and its retry appends
+// the record the refusal owed, so [0,8) stays dropped after the next open.
+func TestADropAfterACrashBeforeASourceRetiredRetriesARefusedRecord(t *testing.T) {
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	c := rawRecordWrite(402, 5, 16, 0x33)
+	p := plantAck(t, []raw.Record{e0}, []raw.Record{s, y}, 1, []raw.Record{c})
+	p.fault.Store(false)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	const farOff = 64 // past S's extent, so the write leaves [0,16) as it was
+	writeAtReady(t, h, fileOf(1), farOff, []byte{0x77})
+	p.writes.Store(true) // the drop's superseded record over S is refused
+	pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5})
+	p.writes.Store(false)
+	if err == nil || len(pending) == 0 {
+		t.Fatalf("DropSuperseded whose record the device refused = pending %v, err %v, want the extent pending and the refusal", pending, err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded's retry of [0,8) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x33}) || bytes.Contains(got, []byte{0x10}) {
+		t.Errorf("after the restart the dropped [0,8) read %x missing %v, want neither S's bytes nor E0's", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x33}, 8)) {
+		t.Errorf("after the restart the kept [8,16) read %x missing %v, want S's bytes", got, missing)
+	}
+}
+
+// The same disk with S a fill, which a repack copies as it copies a write: a
+// drop of [0,8) stays dropped after the next open, and the kept [8,16) still
+// reads S's bytes from its copy.
+func TestADropAfterACrashBeforeAFillsSourceRetiredKeepsTheRest(t *testing.T) {
+	fill := func(seq uint64) raw.Record {
+		r := rawRecordWrite(seq, 5, 16, 0x33)
+		r.Kind, r.Fill, r.Write = uint8(format.KindFill), &raw.FillBody{Payload: r.Write.Payload}, nil
+		return r
+	}
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	p := plantAck(t, nil, []raw.Record{fill(299), y}, 1, []raw.Record{fill(402)})
+	p.fault.Store(false)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [0,8) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x33}) {
+		t.Errorf("after the restart the dropped [0,8) read %x missing %v, want never S's bytes", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x33}, 8)) {
+		t.Errorf("after the restart the kept [8,16) read %x missing %v, want S's bytes", got, missing)
+	}
+}

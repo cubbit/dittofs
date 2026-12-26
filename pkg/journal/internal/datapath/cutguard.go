@@ -196,7 +196,10 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		if tag == 0 {
 			tag = owner
 		}
-		if _, err := c.dur.Lose(ctx, durability.Loss{
+		// A refused superseded record goes on no failed list, so NameCopy hands
+		// its piece back: the retry's take then appends the record, where a
+		// piece left taken would answer it done with nothing on disk.
+		if err := c.dur.NameCopy(ctx, durability.Loss{
 			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 			Reason: core.LossSuperseded, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 		}); err != nil {

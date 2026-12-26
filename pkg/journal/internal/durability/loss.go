@@ -674,9 +674,10 @@ func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file c
 	})
 }
 
-// NameCopy appends and syncs l, a superseded loss naming a repack copy an
-// abandoned unit left on disk, and hands its piece back if the record is
-// refused. A refused superseded loss otherwise keeps its piece taken
+// NameCopy appends and syncs l, a superseded loss naming a record the index
+// no longer points at — a repack copy an abandoned unit left on disk, or a
+// source an open found shadowed by its copy — and hands its piece back if
+// the record is refused. A refused superseded loss otherwise keeps its piece taken
 // (Lose), and the record the caller then owes — a drop's retry, or a later
 // drop naming the copy — would be answered as the piece's already-taken
 // no-op and append nothing, so the copy would serve again at the next open.
