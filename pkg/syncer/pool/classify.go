@@ -120,11 +120,11 @@ func (t *tries) next(k retryKind) bool {
 	return false
 }
 
-// backoff is the wait before an error, throttled or slow-tail retry: a
-// full-jitter draw in [0, min(5 s, 100 ms × 2^attempt)], attempt counting from
-// one the error attempts for an error or slow-tail retry, which share them,
-// and the throttled attempts for a throttled one; an attempt below zero is
-// read as zero.
+// backoff is the wait before an error, throttled, slow-tail or verification
+// retry: a full-jitter draw in [0, min(5 s, 100 ms × 2^attempt)], attempt
+// counting from one the error attempts for an error, slow-tail or
+// verification retry, which share them, and the throttled attempts for a
+// throttled one; an attempt below zero is read as zero.
 //
 // decision: the draw is FNV-1a 64 over the store, the block name, the retry
 // kind and the attempt, with no random source, so the same inputs wait the

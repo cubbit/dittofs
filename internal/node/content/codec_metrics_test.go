@@ -399,8 +399,8 @@ func TestVerifyAlertSelectsExportedSeries(t *testing.T) {
 	// ponytail: the snapshot is built by hand as Stats documents it, a
 	// store's Name being the name Register got, though the syncer's Register
 	// and its count of verify re-gets both exist. Register the two
-	// codec.Stores with the real syncer and read its Stats if the hand-built
-	// snapshot and the syncer's are seen to drift apart.
+	// codec.Stores with the real syncer and read its Stats when Stats gains
+	// a field this snapshot does not set.
 	m.Registry().MustRegister(SyncerSeries(func() (syncer.Stats, bool) {
 		return syncer.Stats{Upload: half, Fetch: half}, true
 	}))
