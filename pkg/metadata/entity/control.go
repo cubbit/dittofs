@@ -383,6 +383,8 @@ const (
 	SMBEncrypt SMBShareFlags = 1 << iota
 	SMBHidden                // left out of share enumeration
 	SMBContinuouslyAvailable
+	SMBGuest                  // a guest session may connect; no effect on a share that encrypts
+	SMBAccessBasedEnumeration // a listing leaves out the entries the caller cannot read
 )
 
 // ClientRule admits or refuses clients by address range or netgroup, and may
