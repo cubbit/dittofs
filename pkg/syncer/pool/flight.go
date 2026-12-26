@@ -215,12 +215,13 @@ func (fl *flight) rest() []remote.ChunkRange {
 // whole-block read is. A body naming material only the record lists is
 // refused by the whole read as corrupt, which is re-got as a failed
 // verification, so its ranged re-get decodes it and the refusal reaches no
-// caller while the re-get is allowed. And the index's ranges are checked only to tile the
-// block, so a byte flipped in transit in the last range's length is kept and
-// asked for again, failing the re-get as corrupt or past the end although
-// the stored block is whole. The chunk hashes still come from the header
-// whose name was checked, so no unverified byte is yielded either way.
-// Re-get a whole-block fetch's failed verification as a whole-block get
+// caller while the re-get is allowed; once it was spent, the refusal names
+// a whole chunk as corrupt. And the index's ranges are checked only to tile
+// the block, so a byte flipped in transit in the last range's length is kept
+// and asked for again, failing the re-get as corrupt or past the end
+// although the stored block is whole. The chunk hashes still come from the
+// header whose name was checked, so no unverified byte is yielded either
+// way. Re-get a whole-block fetch's failed verification as a whole-block get
 // that skips the chunks handed, if the census rule must hold on every read
 // of a block or such flips are seen.
 func (fl *flight) keepIndex(rs []remote.ChunkRange) { fl.index = slices.Clone(rs) }
