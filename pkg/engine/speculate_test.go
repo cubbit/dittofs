@@ -195,8 +195,8 @@ func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 	if w, _ := r.e.ReadWindowForTest(f); w == 0 {
 		t.Fatal("the window never opened: no hint was planned")
 	}
-	if n, pre := lookups.Load(), r.flow.prefetched(); n != 0 || len(pre) != 0 {
-		t.Errorf("a held file read sequentially twice: %d covering lookups, prefetches %v; want none", n, pre)
+	if n, pre, got := lookups.Load(), r.flow.prefetched(), r.fetches(); n != 0 || len(pre) != 0 || got != 0 {
+		t.Errorf("a held file read sequentially twice: %d covering lookups, prefetches %v, %d fetches; want none", n, pre, got)
 	}
 
 	g, want, blocks := r.layout(t, "one carved", 20, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks}, seg{held: true, chunks: aheadChunks})
@@ -282,7 +282,7 @@ func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []b
 		t.Fatal(err)
 	}
 	segs := []seg{{held: true, chunks: 2 * aheadChunks}}
-	for range 6 {
+	for range carvedBlocks {
 		segs = append(segs, seg{chunks: aheadChunks})
 	}
 	f, want, _ := r.layout(t, name, 1, segs...)
@@ -297,8 +297,12 @@ func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []b
 	return f, want, release
 }
 
-// queuedHints is how many hints holdConsumers leaves queued.
-const queuedHints = 2
+// The carved blocks of holdConsumers' file, and how many of their hints it
+// leaves queued: one per block, the cap ending them at the file's end.
+const (
+	carvedBlocks = 6
+	queuedHints  = carvedBlocks - engine.HintConsumers
+)
 
 // A hint held between its covering lookup and its fill while the file is
 // written fills nothing: its fill counts refused, the file's queued hints are
@@ -326,7 +330,7 @@ func TestAStaleSpeculativeFillResetsTheWindow(t *testing.T) {
 }
 
 // A read that continues nothing discards its file's queued hints at once,
-// unissued, and the hints the consumers hold are still issued.
+// unissued.
 func TestARandomReadCancelsQueuedHints(t *testing.T) {
 	r := newAhead(t, 8*aheadChunks, rigOpts{})
 	f, want, release := r.holdConsumers(t, "random")
@@ -416,8 +420,8 @@ func TestAFailedReadsHints(t *testing.T) {
 			t.Fatal("the read whose block's get fails answered no error")
 		}
 		r.settle(t)
-		if names, _ := r.prefetchedBlocks(); !slices.Contains(names, blocks[1]) {
-			t.Errorf("prefetches %v after a read failed past the journal, want block %v among them", names, blocks[1])
+		if names, _ := r.prefetchedBlocks(); !slices.Contains(names, blocks[0]) {
+			t.Errorf("prefetches %v after a read failed past the journal, want its window's block %v among them", names, blocks[0])
 		}
 	})
 	t.Run("never answered", func(t *testing.T) {
@@ -510,7 +514,7 @@ func TestUnbindEndsAConsumerMidStream(t *testing.T) {
 	f, want, blocks := r.layout(t, "unbind", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks})
 	held, releaseGet := r.holdGet(remote.Name(blocks[0]))
 	t.Cleanup(func() { close(releaseGet) })
-	for i := range 2 {
+	for i := range 3 { // the third read's window reaches the carved block
 		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
 	}
 	within(t, "the prefetch never reached the store", held)
@@ -543,6 +547,23 @@ func TestUnbindWaitsForConsumersAtTheirFills(t *testing.T) {
 	}
 	if got := len(r.flow.prefetched()); got != engine.HintConsumers {
 		t.Errorf("prefetches = %d after Unbind, want %d: the queued hints discarded unissued", got, engine.HintConsumers)
+	}
+}
+
+// A quiesced share issues none of its queued hints: once the held fills are
+// released, only the held consumers' prefetches were made.
+func TestAQuiescedShareIssuesNoHint(t *testing.T) {
+	r := newAhead(t, 8*aheadChunks, rigOpts{})
+	_, _, release := r.holdConsumers(t, "quiesced")
+	share := r.share
+	share.State = engine.Quiesced
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.settle(t)
+	if got := len(r.flow.prefetched()); got != engine.HintConsumers {
+		t.Errorf("prefetches = %d after the share quiesced, want %d: its queued hints never issued", got, engine.HintConsumers)
 	}
 }
 
@@ -593,12 +614,12 @@ func (o *getOrder) list() []remote.Name {
 // with prefetches and more prefetches waiting in the syncer, the next get to
 // reach the store once one worker frees is the demand read's.
 func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
-	const workers = 2
+	const workers, aheadFiles = 2, 4 // aheadFiles files each read ahead past the workers
 	r := newAhead(t, 5*(aheadChunks+2), rigOpts{fetchWorkers: workers})
 	var files []entity.FileID
 	var wants [][]byte
 	var blocks []entity.BlockName
-	for i := range 4 {
+	for i := range aheadFiles {
 		f, want, bs := r.layout(t, "ahead"+string(rune('a'+i)), byte(1+i*8), seg{held: true, chunks: 2}, seg{chunks: aheadChunks})
 		files, wants, blocks = append(files, f), append(wants, want), append(blocks, bs[0])
 	}
@@ -631,9 +652,9 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 	for range workers {
 		within(t, "a prefetch never reached the store", order.got)
 	}
-	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= 4-workers }) // whatever class they queue as
+	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= aheadFiles-workers }) // whatever class they queue as
 	answered := r.readAsync(t, demand, 0, make([]byte, 4*kib))
-	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= 4-workers+1 })
+	r.waitQueued(t, func(st queueDepth) bool { return st.demand+st.speculation >= aheadFiles-workers+1 })
 
 	first := order.list()[0]
 	close(releases[first])

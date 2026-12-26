@@ -69,12 +69,14 @@ type hints struct {
 // so the replays need no clock. Take it once a rule ages a window out.
 func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
 	ss := b.settings.Load()
-	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock), &b.hints)
+	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock), b.share.ID)
 	if sn.cancel {
 		b.hints.cancel(f, sn.gen)
 	}
 	if d := sn.dropped; d != nil {
-		d.q.cancel(d.f, d.gen)
+		if db := s.e.table()[d.share]; db != nil { // a share since removed queues nothing
+			db.hints.cancel(d.f, d.gen)
+		}
 	}
 	return sn
 }
@@ -101,6 +103,9 @@ func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
 // measured needing read-ahead held in memory, or their extra round trips
 // costing more than the egress saved.
 func (s *speculator) readAhead(b *binding, f entity.FileID, sn seen, asOf entity.JournalVersion) {
+	if !s.reads.wanted(f, sn.gen, sn.ahead.End()) {
+		return // a read reset the window while this one ran: its cancel has passed
+	}
 	b.hints.mu.Lock()
 	for _, x := range aheadBlocks(sn.ahead) {
 		b.hints.q = append(b.hints.q, hint{f: f, ahead: x, asOf: asOf, gen: sn.gen})
@@ -133,7 +138,8 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // share's gate or the engine's shuts, so Unbind and Close wait for a
 // consumer to notice, never for a remote that is slow, retrying or queued
 // behind demand: a speculative fetch is worth nothing to a share going away.
-// Its fills are not cancelled, as they wait on the local journal only.
+// A fill already started finishes, as it waits on the local journal only;
+// the parts of a prefetch not yet filled are dropped once the gate shuts.
 //
 // ponytail: the context has no deadline, so a remote that hangs, or demand
 // that starves the speculation class, holds the share's consumers while its
@@ -164,7 +170,9 @@ func (s *speculator) startConsumer(b *binding) {
 		defer b.gate.leave()
 		defer cancel()
 		for {
-			h, ok := b.hints.next(ctx.Err() != nil)
+			// A quiesced share admits nothing new, a remote fetch of its
+			// hints included: its queue is discarded.
+			h, ok := b.hints.next(ctx.Err() != nil || ShareState(b.state.Load()) == Quiesced)
 			if !ok {
 				return
 			}
@@ -208,6 +216,12 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // was reset since it was queued, or whose bytes its reader has read past,
 // is not issued. Nothing it meets fails a read.
 //
+// decision: the checks that a hint is still wanted before its lookup and
+// before each block's prefetch, and the cancel at the file's end, only save
+// work: a hint they skip would find its bytes held, past the end, or refused
+// as stale, so no test observes them. Withdrawn if one comes to guard
+// correctness, which then needs its own test.
+//
 // ponytail: each hint asks Extents for the whole file, so a file held in many
 // pieces costs that many extents per hint. Ask the journal for one range's
 // extents if the call shows in a sequential read's profile.
@@ -228,6 +242,7 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 	asOf := journal.VersionFromBytes(h.asOf)
 	ops := e.files.opsAt(h.f, asOf)
 	var carved []part
+missing:
 	for _, m := range missing {
 		parts, err := e.resolve(ctx, b.share.ID, h.f, m, ops, h.asOf)
 		if err != nil {
@@ -245,19 +260,21 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 			if p.res == resEOF { // nothing past it is planned or issued
 				s.reads.atEnd(h.f, h.gen)
 				b.hints.cancel(h.f, h.gen)
+				break missing
 			}
 		}
 	}
-	r := reader{e: e, b: b, s: b.share.ID, f: h.f} // for startsBlock, which reads no more of a reader
 	for _, g := range blocksOf(carved) {
 		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
 			return
 		}
 		sh := blockShape(g.missing, g.size, false, false, true)
-		if sh == shapeChunks && r.startsBlock(ctx, g.name, carved[g.parts[0]]) {
+		if sh == shapeChunks && e.startsBlock(ctx, b.share.ID, h.f, g.name, carved[g.parts[0]]) {
 			sh = shapeBlock
 		}
-		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
+		// A hint the cap or the file's end cut short ends off a block's edge,
+		// and takes no tail: past the cap is what fill would decline.
+		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() && h.ahead.End()%readaheadBlock == 0 {
 			carved = s.blockTail(ctx, b, h, g, carved, ops)
 		}
 		if !s.prefetch(ctx, b, h, g, sh, carved, asOf) {
@@ -272,7 +289,7 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 // readaheadBlock: the whole block brings their chunks too, so they fill now
 // rather than the next hint fetching the block again for them. It may fill
 // up to one block past the window's end, bytes the whole block brought
-// anyway.
+// anyway, never past where the scan crosses the cap.
 //
 // ponytail: one read can queue several hints of a file at once, as its
 // window opens or doubles, and consumers take them side by side, so the next
