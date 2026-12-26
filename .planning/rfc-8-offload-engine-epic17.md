@@ -325,7 +325,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   all cleared when the window resets, in a table sharded by file like the file table, each shard's lock held for the
   update only, never across I/O. The table holds at most 10⁴ files; the least recently read is
   dropped first, and its queued hints are cancelled with it. A binding's hint queue holds only the
-  queued hints of files in the table, each at most `maxWindowBlocks` blocks ahead of its reader; a
+  queued hints of files in the table, each hint at most `maxWindowBlocks` blocks ahead of its reader; a
   hint its reader has passed stays queued until a consumer takes and skips it. That meets §1.1 (keyed
   by file) and §3.3 (memory). The engine sees no open (NFSv3 has none), so it keeps this state per
   file, as RFC 8 §7.4 now says (amended 2026-12-26, the user's choice): two readers

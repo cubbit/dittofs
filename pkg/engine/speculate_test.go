@@ -21,8 +21,12 @@ import (
 
 // The figures of the read-ahead rows.
 const (
-	aheadChunk  = 1 << 20                            // a chunk of the rows: the syncer's Max
-	aheadChunks = engine.ReadaheadBlock / aheadChunk // the chunks one block of them carries
+	// minAheadSlack is prof's default heap slack, room for the runtime's and
+	// the testing package's own allocations: a rig of few chunks never sets
+	// less.
+	minAheadSlack = 16 << 20
+	aheadChunk    = 1 << 20                            // a chunk of the rows: the syncer's Max
+	aheadChunks   = engine.ReadaheadBlock / aheadChunk // the chunks one block of them carries
 )
 
 // newAhead is a remote rig whose fetched bytes fill the journal and whose
@@ -31,7 +35,7 @@ const (
 func newAhead(t *testing.T, chunks int, o rigOpts) *remoteRig {
 	t.Helper()
 	o.fills, o.maxChunk = true, aheadChunk
-	o.heapSlack = uint64(heapCopies * chunks * aheadChunk)
+	o.heapSlack = uint64(max(heapCopies*chunks*aheadChunk, minAheadSlack))
 	return newRemote(t, o)
 }
 
@@ -445,10 +449,7 @@ func TestAFailedReadsHints(t *testing.T) {
 // continuing read whose scan passes its own block's size but not one
 // read-ahead block fills.
 func TestFillsScanCapCountsInReadaheadBlocks(t *testing.T) {
-	// The test's want, the store's blocks and the journal's fills each keep
-	// both chunks live, which leaves heapCopies no margin: the rig is sized for
-	// three chunks, one more than the file holds, for the collector.
-	r := newAhead(t, 3, rigOpts{})
+	r := newAhead(t, 2, rigOpts{})
 	share := r.share
 	share.Settings.ReadaheadBlocks, share.Settings.ReadaheadBytes = 1, 1<<30
 	if err := r.e.Bind(t.Context(), share); err != nil {
