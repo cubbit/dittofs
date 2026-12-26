@@ -766,7 +766,10 @@ one gateway node's memory; a client that loses the node signs in again.
   challenge or a Kerberos exchange, on the connection that set it up and
   nowhere else. A connection holds at most **64** sessions in setup: a first
   `SESSION_SETUP` that would start one more is answered
-  `STATUS_INSUFFICIENT_RESOURCES`. A session in setup whose next leg does not
+  `STATUS_INSUFFICIENT_RESOURCES`. So is one that would take what its client
+  address's sessions hold, set up or not, past a quarter of the connection-state
+  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
+  A session in setup whose next leg does not
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
   `STATUS_USER_SESSION_DELETED`. A re-authentication's and a binding's

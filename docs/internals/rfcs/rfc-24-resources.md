@@ -309,7 +309,7 @@ sixteenth. It is not reserved by anyone and nothing waits for it.
 | **receive** | request buffers from frame until the call returns, writes' payloads included (§3.2) | 1/16 | 16 MiB | the connection's reader waits; the socket is not read, and TCP pushes back on the client |
 | **reply** | reply buffers from before the call until the writer has sent them (§3.3) | 1/16 | 16 MiB | the call waits, within its deadline; at the deadline `ErrDelay` with `DelayResources` |
 | **hold** | held requests' bytes past their connection's floor ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)) | 1/16 | none | the adapter answers a request whose hold starts on an error the service returned at once, holding nothing: `STATUS_INSUFFICIENT_RESOURCES` over SMB (§4.3); a call still in the service is not refused while it runs |
-| **connection state** | each connection's fixed cost; sessions and their reply caches (§4.4, §4.5); SMB sign-ins waiting for their next leg (§4.4); SMB sessions' trees (§4.5) and the bytes SMB's named pipes hold (§5.1); RPCSEC_GSS contexts (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | 1/16 | 4 MiB | new connections closed at accept; a new session refused retry-later or granted fewer slots; an SMB sign-in refused `STATUS_INSUFFICIENT_RESOURCES` (§4.4), and an SMB tree connect (§4.5) and a named pipe's request or reply (§5.1) likewise; a new RPCSEC_GSS context refused `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
+| **connection state** | each connection's fixed cost; sessions and their reply caches (§4.4, §4.5); SMB sign-ins waiting for their next leg (§4.4); SMB sessions' trees (§4.5) and the bytes SMB's named pipes hold (§5.1); RPCSEC_GSS contexts (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | 1/16 | 4 MiB | new connections closed at accept; a new session refused retry-later or granted fewer slots; an SMB sign-in refused `STATUS_INSUFFICIENT_RESOURCES` (§4.4), and an SMB tree connect (§4.5) and a named pipe's request or reply (§5.1) likewise; one address's sessions stop at a quarter of it (§4.5); a new RPCSEC_GSS context refused `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | **open state** | opens, byte-range locks, lock waiters, caching grants, quota reservations; **(cluster)** the routed-request dedup table (§4.6) | 1/16 | 4 MiB | new state refused with `ErrDelay` and `DelayResources`; no caching grant offered; never a close or unlock; a reclaim only past its allowance |
 | **metadata store** | the store's in-process memory: caches, write buffers, compaction (§7.3) | 3/16 | 64 MiB | the store evicts; it never refuses |
 | **journal index** | the placement index of every journal ([RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes)) (§7.1) | 1/8 | none | the index's own refusal ([RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes)), answered as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s table does |
@@ -407,6 +407,9 @@ package resources // pkg/resources
 type Budget struct{ /* name, ceiling, reserved */ }
 func NewBudget(name string, ceiling int64) *Budget
 func (b *Budget) Reserve(n int64) (Reservation, error) // refuses at once past the ceiling
+// ReserveFor is Reserve for a session of addr (§4.5): it also refuses, with ErrAddrQuarter,
+// what would take addr's charges past a quarter of the ceiling.
+func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error)
 // Reclaim charges n past the ceiling, refusing only past twice it; a durable one never refuses (§4.6).
 func (b *Budget) Reclaim(n int64, durable bool) (Reservation, error)
 func (b *Budget) Reserved() int64 // for gauges and the leak check (§2.7)
@@ -426,8 +429,8 @@ func (b *WaitBudget) Reserved() int64
 var ErrTooLarge = errors.New("resources: charge past the ceiling")
 
 // Reservation is a value from either, so taking one allocates nothing; it is moved,
-// never copied. Release returns its bytes to its budget, and to its key's count on a
-// WaitBudget, then zeroes the Reservation, so a second Release does nothing.
+// never copied. Release returns its bytes to its budget, and to the count of the key or
+// address it was charged for, then zeroes the Reservation, so a second Release does nothing.
 type Reservation struct{ /* unexported: the budget it came from, the key, the bytes */ }
 func (r *Reservation) Release()
 // Shrink lowers the Reservation to n bytes and returns the rest to its
@@ -465,6 +468,7 @@ func (l *ConnLimit) SetLimit(limit int)
 var (
 	ErrConnLimit   = errors.New("resources: at the connection limit")
 	ErrConnQuarter = errors.New("resources: address at its quarter of the connection limit")
+	ErrAddrQuarter = errors.New("resources: address's sessions at their quarter of the pool") // ReserveFor's
 )
 
 func NewBufPool(b *WaitBudget) *BufPool // RFC 20 §6.8's buffers in §3.1's classes, each reserved from b, its Get keyed as Reserve is
@@ -1243,6 +1247,28 @@ M2, so a session at its bound of 1,024 trees (§5.1) holds 512 KiB of the pool,
 as much as an NFSv4.1 session's largest reply cache. Where the pool cannot charge it, the `TREE_CONNECT` is answered
 `STATUS_INSUFFICIENT_RESOURCES` and makes no tree.
 
+**One address's sessions hold at most a quarter of the connection-state pool.**
+Everything this section charges for an address's sessions counts together,
+whatever the protocol, and so does what §4.4 charges for its SMB sign-ins that
+wait for their next leg. A session **MUST** be refused where it would take its
+address past a quarter of the pool's ceiling, as the pool itself refuses it:
+`CREATE_SESSION` is granted fewer slots, then answered `NFS4ERR_DELAY`, and
+`SESSION_SETUP` is answered `STATUS_INSUFFICIENT_RESOURCES`. The address is the
+one of the connection that set the session up, and the charge counts for it
+until the session ends. A session already set up is never ended for this.
+
+> decision: a quarter of the pool per address, as of the connection limit
+> (§4.4). With no such bound, one client that keeps setting up sessions fills
+> the pool, and the node then closes every other client's new connection at
+> accept. It is a share and not a count, because one address may be a host with
+> hundreds of users, each with an SMB session of their own: on an 8 GiB node a
+> quarter is 128 MiB, 32,768 SMB sessions, or about 240 NFSv4.1 ones with every
+> slot and the largest reply cache. With its connections, one address then
+> holds at most three eighths of the pool. The ceiling: a NAT with more
+> NFSv4.1 clients behind it than that has its later sessions granted fewer
+> slots. Raise the share when a named deployment needs more of one node; never
+> remove it.
+
 ### 4.6 Open state
 
 Opens, byte-range locks, lock waiters, caching grants, watches and quota
@@ -1300,6 +1326,7 @@ from here. The inventory, from the socket down:
 | --- | --- | --- | --- |
 | listen backlog | the system's maximum | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | the kernel refuses |
 | connections | `connection_limit`, a quarter per address | §4.4 | closed at accept |
+| sessions, NFSv4.1's and SMB's | the connection-state pool, and a quarter of it per address | §4.5 | `CREATE_SESSION` granted fewer slots, then `NFS4ERR_DELAY`; `SESSION_SETUP` `STATUS_INSUFFICIENT_RESOURCES` |
 | RPCSEC_GSS contexts | 10,000 per node, each charged to the connection-state pool, at an upper bound trimmed to the lesser of the bound and its size once built (§2.5) | [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS) | the same principal's least recently used context is evicted, else the least recently used overall; an `INIT` the pool refuses is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` |
 | SMB sessions in setup | 64 a connection, outside them one re-authentication or binding a session on each connection, each 60 s between legs and charged to the connection-state pool (§4.4) | [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in) | a first `SESSION_SETUP` past 64, or a sign-in the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
 | an SMB session's trees | 1,024, `IPC$` included, each charged to the connection-state pool (§4.5) | [RFC 22 §5.1](rfc-22-smb.md#5.1%20Share%20flags) | a `TREE_CONNECT` past them, or one the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
@@ -1594,6 +1621,7 @@ once cannot fill a pool.
 | R12 | No held request, blocked lock, queued transfer, work item or waiting reader has a goroutine of its own. | Covered by R2's assertion that the goroutine count stays within §6.1's bounds. |
 | R13 | Background CPU work holds at most three quarters of the runtime's parallelism at once; request-path CPU takes no token. | Offload compressible data with 128 workers on four cores while a client sends `GETATTR`: assert the tokens' high-water mark, kept in test builds, is at most three. On the reference box, the `GETATTR` p99 stays within twice its idle figure. |
 | R14 | A configured worker count or index bound that does not fit its pool is refused at start, never reduced silently. | Set `upload_workers` to 4096 under a 1 GiB *L*, and an `ExtentLimit` past the index pool: assert each start is refused, naming the pool and the figure. |
+| R15 | No address's sessions, its SMB sign-ins that wait for their next leg among them, hold more than a quarter of the connection-state pool. | One address signs in over SMB in a loop, on as many connections as it needs: assert it is answered `STATUS_INSUFFICIENT_RESOURCES` once it holds a quarter, another address still connects and signs in, and one `LOGOFF` lets the first set up one session more. The same with first legs alone, never finished, and with `CREATE_SESSION`, which is granted fewer slots before it is answered `NFS4ERR_DELAY`. |
 
 **Suites.** §9's rows run in `unit` on the composed single-node harness, with a
 real journal and a remote it slows and stops; R1's memory-limited server and
@@ -1612,7 +1640,7 @@ labels and histogram buckets follow
 | What limit is the node running under, and where did it come from? | `memory_limit_bytes{source}` — `source` one of `runtime`, `container`, `host` | gauge |
 | How full is each pool, against its ceiling? | `memory_pool_reserved_bytes{pool}`, `memory_pool_ceiling_bytes{pool}` | gauge, gauge |
 | How often, and how long, does a reservation wait? | `memory_pool_wait_seconds{pool}` | histogram (`request`) |
-| How often is a call refused for memory, and why? | `memory_pool_refusals_total{pool, reason}` — `reason` one of `share_cap`, `ceiling`, `deadline`, `reclaim_allowance`, every series exported from start at zero | counter |
+| How often is a call refused for memory, and why? | `memory_pool_refusals_total{pool, reason}` — `reason` one of `share_cap`, `ceiling`, `per_address`, `deadline`, `reclaim_allowance`, every series exported from start at zero | counter |
 | Is background work dropping hints for want of room? | `engine_work_items_dropped_total{source}` ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)) | counter |
 | Is background work waiting for CPU? | `cpu_background_tokens_in_use`, `cpu_background_waits_total` | gauge, counter |
 
@@ -1625,9 +1653,9 @@ descriptors are the stock process collectors'
 ([RFC 25 §2.1](rfc-25-observability.md#2.1%20Names)).
 
 No metric carries a share or client label. A share refused by its cap, and an
-address at its connection quarter, are named in a log line at warning, at most
-once a minute each, so the noisy share or client is found without a label per
-share.
+address at its quarter of the connections or of the sessions' pool, are named in
+a log line at warning, at most once a minute each, so the noisy share or client
+is found without a label per share.
 
 Health conditions: `memory_limit_below_floors`, when the ceilings' sum passes
 three quarters of *L* (§2.4), `fd_limit_low` (§6.3),
@@ -1695,7 +1723,7 @@ outside the pools has grown, and is a bug.
 | §3.4 | a fixed cap of 64 | `max_requests_per_connection`, 100 by default, for both protocols, SMB included alongside its credits |
 | §4.1, §4.2 | turns across addresses, a cap per share | no node-wide in-flight bound and no fairness across clients or shares above the block layer |
 | §4.4 | a derived connection limit, a quarter per address | NFS `max_connections` 1024, SMB unlimited by default with a live-settings check at accept; no per-address bound |
-| §4.5 | sessions charged their reply cache | SMB `max_sessions` exists as a setting; NFSv4.1 sessions are not charged |
+| §4.5 | sessions charged their reply cache, a quarter of the pool per address | SMB `max_sessions` exists as a setting; NFSv4.1 sessions are not charged; no per-address bound |
 | §4.6 | open state charged, new state refused at the ceiling | no bound on opens or locks; RFC 14's grant budget not implemented |
 | §6.2 | the runtime's default parallelism, background CPU tokens | `GOMAXPROCS` is the runtime's default (Go 1.26, container-aware, updated while running), as §6.2 asks; no background CPU limit; fetch parallelism defaults to the larger of 8 and twice the CPU count |
 | §7.2 | two fixed worker pools within the transfers pool | upload concurrency is adaptive — a goodput controller resizing a semaphore — not a fixed pool; the read buffer runs four prefetch workers per share with a 64-entry request channel |

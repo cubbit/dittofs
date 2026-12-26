@@ -1428,6 +1428,7 @@ host's file, so a value valid in one place is valid in all:
 | client and share caps on the receive and reply pools | RFC 24 §4.1, §4.2 | — | fixed | three quarters of a pool per client key while another waits; three quarters per share while the pool is more than half full |
 | `connection_limit`: client connections one node accepts | RFC 24 §4.4 | node | live, for connections accepted afterwards | derived: the least of the connection-state pool's ceiling over twice the connection cost and half the open-file limit; `Validate` checks the shape only, an integer of 1 or more, and the node refuses a value above the bound of the host that runs it, at start and on each change ([§6](#6.%20Validation)) |
 | connections per address | RFC 24 §4.4 | — | fixed | a quarter of `connection_limit`, rounded down and at least one |
+| connection-state pool one address's sessions may hold | RFC 24 §4.5 | — | fixed | a quarter of the pool's ceiling |
 | requests in flight per connection, for protocols without flow control | RFC 24 §3.4 | — | fixed | proposed: 64, one NFSv4.1 session's fore channel; settled by: RFC 24 §8's M7 |
 | background CPU: work holding a CPU token at once | RFC 24 §6.2 | — | fixed | proposed: three quarters of the language runtime's parallelism, at least one; settled by: RFC 24 §8's M5 |
 | open-file limit split: journal segments, client connections, the rest | RFC 24 §6.3 | — | fixed | a quarter; a half; a quarter, of the soft limit raised to the hard limit |

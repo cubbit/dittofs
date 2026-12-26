@@ -461,9 +461,9 @@ a channel is how many requests may be in flight on it at once.
 
 - The fore channel offers at most **64 slots**. The call that opens a session
   (`CREATE_SESSION`) grants the lesser of what the client asks and that, and
-  fewer where the node cannot charge the session's reply cache: the slots it
-  can charge, at least one; where it cannot charge one, `CREATE_SESSION` is
-  answered `NFS4ERR_DELAY`
+  fewer where the node cannot charge the session's reply cache, or the client's
+  address would pass its quarter of the pool: the slots it can charge, at least
+  one; where it cannot charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`
   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 - The back channel echoes what the client offers: `CREATE_SESSION` returns its
   `ca_maxrequests` and `ca_maxoperations` unchanged, because the server

@@ -1538,10 +1538,13 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
   - (b) Accept it over any flavor, with a `decision:` marker at `EXCHANGE_ID` naming that over
     `AUTH_SYS` the protection is only as good as the uid the client asserts; R15's and R55's tests
     stay here on two `AUTH_SYS` uids.
-- **Q6. Sessions per client** (R21, R22). Nothing caps them: one `AUTH_SYS` client looping
+- **Q6. Sessions per client** (R21, R22). **Decided** as a share per source address, neither (a)
+  nor (b) below: RFC 24 §4.5 has one address's sessions, NFS's and SMB's together, hold at most a
+  quarter of the connection-state pool. A count as low as 16 would refuse an SMB host with a session
+  for each of its users. The question was: nothing caps them, so one `AUTH_SYS` client looping
   `CREATE_SESSION` can fill the connection-state pool and send every other client to
-  `NFS4ERR_DELAY`; RFC 21 §3.1 and RFC 24 §4.5 bound the node, not the client.
-  - (a) **Recommended:** no cap now, a `ponytail:` at `Create` naming the pool as the only bound
+  `NFS4ERR_DELAY`; RFC 21 §3.1 and RFC 24 §4.5 bounded the node, not the client.
+  - (a) No cap now, a `ponytail:` at `Create` naming the pool as the only bound
     and a cap per source address (16 sessions per source address per node, answered `NFS4ERR_DELAY`), as RFC 14 §2.9
     caps proposals per source, as the upgrade once the pool is seen exhausted by one host; a cap
     per client would not stop an `AUTH_SYS` host that mints owner names for free. RFC 24 §4.5 says
@@ -1637,7 +1640,7 @@ Gaps and assumptions, not questions:
   RFC 14 change. The §13 row, the §3.5 gap above (R66; R67's text was already in §3.5), §11.4's
   two `Pending.Confirm` rows and §14's rows for §1.2's two counters are in batch two's one RFC 21
   pull request, with E10's and E12's RFC 21 text, and so is Q5's RFC 21 §3.3 sentence. Q6's RFC 24
-  §4.5 one waits for Q6, which is still pending.
+  §4.5 text comes with SMB's, which shares the pool.
 - **The node epoch** in a `SessionRef`, and RFC 21 §11.4's re-listing at each new node epoch, are
   (cluster), the deferral ledger's row "RFC 21's (cluster) parts"; on one node both are zero.
 - **The metric series** named in §1.2 wait for the RFC 21 implementation plan's §6.1, point 4.
