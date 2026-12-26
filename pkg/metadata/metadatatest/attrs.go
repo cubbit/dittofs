@@ -1232,6 +1232,32 @@ func testFlagMask(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §11.1: an empty mask changes no flag and is still a change of the
+// flags: it moves Change and the version, clears the exclusive-create verifier
+// and asks what any change of flags asks. A create ignores flags and mask.
+func testEmptyFlagMask(t *testing.T, kvo Opener) {
+	const hidden = entity.FlagHidden
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, before := f.create(alice, pub, "x", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Verifier: []byte("v1"),
+		Attrs: entity.Attrs{}.WithFlagsIn(hidden, hidden)})
+	if before.Flags != 0 || len(before.CreateVerifier) == 0 {
+		t.Fatalf("an exclusive create naming hidden under a mask: flags %b, verifier %q; want no flag and a verifier", before.Flags, before.CreateVerifier)
+	}
+	empty := entity.Attrs{}.WithFlagsIn(hidden, 0)
+	if _, err := files.SetAttrs(ctx, bob, h, empty, nil, nil); !isPerm(err) {
+		t.Errorf("an empty flag mask from a non-owner who may write: %v, want permission denied", err)
+	}
+	got, err := files.SetAttrs(ctx, alice, h, empty, nil, nil)
+	must(t, err)
+	if got.Flags != 0 || !got.Change.After(before.Change) || got.Version == before.Version || len(got.CreateVerifier) != 0 {
+		t.Errorf("an empty flag mask: flags %b, Change %v, version %v, verifier %q; want no flag, both past %v and %v, no verifier",
+			got.Flags, got.Change, got.Version, got.CreateVerifier, before.Change, before.Version)
+	}
+}
+
 // RFC 7 §2.1, §7.8: a masked change is judged on the flags it leaves, as an
 // unmasked one is. Only a privileged caller turns immutable or append-only,
 // and a file holding either accepts no other change.

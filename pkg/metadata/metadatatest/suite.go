@@ -41,6 +41,7 @@ func Run(t *testing.T, open Opener) {
 		{"ModeWithACL", testModeWithACL},
 		{"ModeMask", testModeMask},
 		{"FlagMask", testFlagMask},
+		{"EmptyFlagMask", testEmptyFlagMask},
 		{"FlagMaskJudged", testFlagMaskJudged},
 		{"SparseOnADirectory", testSparseOnADirectory},
 		{"FlagMaskRace", testFlagMaskRace},
