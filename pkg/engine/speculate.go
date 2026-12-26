@@ -97,8 +97,8 @@ func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
 // decision: a hint asks the journal's Extents before the covering lookup, so
 // a block the journal holds whole costs no lookup and no fetch, and asks for
 // a block it holds in part as blockShape answers a read that continues
-// nothing and starts no block: its chunks, or the whole block. A hint whose bytes fill would
-// decline as a scan is never planned (the read table stops at the window's
+// nothing and starts no block: its chunks, or the whole block. A hint whose
+// bytes fill would decline as a scan is never planned (the read table stops at the window's
 // cap), so a long scan past it is served by demand reads, each asking only
 // its chunks, and fetches each byte once. Withdrawn if long scans are
 // measured needing read-ahead held in memory, or their extra round trips
@@ -223,8 +223,9 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 //
 // decision: the checks that a hint is still wanted before its lookup and
 // before each block's prefetch, and the eager cancels of a file's queued
-// hints on a stale refusal or at the file's end, only save work: a hint they skip would find its bytes held, past the end, or refused
-// as stale, so no test observes them. Withdrawn if one comes to guard
+// hints on a stale refusal or at the file's end, only save work: a hint they
+// skip would find its bytes held, past the end, or refused as stale, so no
+// test observes them. Withdrawn if one comes to guard
 // correctness, which then needs its own test.
 //
 // ponytail: each hint asks Extents for the whole file, so a file held in many
@@ -305,7 +306,8 @@ resolving:
 // leaves the rest to the next hint. Take one file's hints in order on one
 // consumer if duplicate prefetches show in the speculation bytes. The tail
 // joins g's parts only, not its asked chunks or missing bytes, as g is
-// fetched whole: a fetch of g's chunks instead would ask none of the tail.
+// fetched whole: a fetch of g's chunks instead would ask none of the tail,
+// so a shape that downgrades g to chunks is chosen before the tail is added.
 func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
 	end := h.ahead.End()
 	n := min(int64(readaheadBlock), h.limit-end) // limit is at most MaxInt64: end+n never overflows
@@ -365,8 +367,8 @@ type specFill struct {
 // its own chunk, and once the stream has ended fills them at asOf and each
 // part's ref's Newest. A fill refused as stale resets the file's window and
 // discards its queued hints of h's generation, and answers false: the file
-// changed since asOf, so nothing more of h can fill. A failed prefetch fails nothing, and the
-// chunks it verified before failing still fill.
+// changed since asOf, so nothing more of h can fill. A failed prefetch fails
+// nothing, and the chunks it verified before failing still fill.
 //
 // decision: a speculative fill does not ask fill's rules: the scan rule
 // holds already, as no hint reaches past where the scan crosses the cap, but
