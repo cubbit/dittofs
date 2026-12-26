@@ -68,8 +68,15 @@ type Engine struct {
 	started  bool                        // a Start succeeded
 	health   Stats                       // the shares refused at start, except the match's in unmatched, and the conditions raised
 	// salvageRefused is why the last Start refused Deps.SalvagePath, nil when
-	// it took it: every stranded tag's export fails with it (RFC 1 §3).
+	// it took it: every stranded tag's export fails with it (RFC 1 §3). A
+	// salvage round that checks the path again replaces it.
 	salvageRefused error
+	// stranded is each device's stranded tags not yet exported and
+	// forgotten, which the salvage rounds work through.
+	stranded map[string]map[journal.ShareTag]*strandedTag
+	// salvageFS is the filesystem the salvage exports write through: the
+	// os, or a test's recorder around it.
+	salvageFS salvageFS
 
 	// unmatched is each share the journal match refused, at Start, at a Bind
 	// or at a retried open, with the refusal: held back until the next start,
@@ -163,8 +170,8 @@ type Engine struct {
 	passing sharePasses
 
 	// retrying is the retried opens of the journals refused as unsuitable,
-	// one per device (RFC 8 §2.5): the context Close cancels, and the group
-	// that joins them.
+	// one per device (RFC 8 §2.5), and the salvage loop: the context Close
+	// cancels, and the group that joins them.
 	retrying struct {
 		ctx    context.Context
 		cancel context.CancelFunc
@@ -227,6 +234,8 @@ func New(d Deps) (*Engine, error) {
 		unmatched:  map[entity.ShareID]error{},
 		unsuitable: map[string]bool{},
 		owed:       map[string]bool{},
+		stranded:   map[string]map[journal.ShareTag]*strandedTag{},
+		salvageFS:  osFS{},
 		ended:      make(chan struct{}),
 		stopping:   make(chan struct{}),
 		block:      cmp.Or(d.VersionBlock, defaultVersionBlock),
@@ -326,7 +335,7 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	// salvage.path on a hung network mount holds Start until the mount
 	// answers. Bound the check, a timeout counting as a refusal, once a node
 	// is found salvaging onto one.
-	salvage := checkSalvagePath(e.d.SalvagePath, e.d.Devices, salvagePathID)
+	salvage := e.checkSalvage()
 	// decision: an unset path reads nothing and logs only at Debug, so a node
 	// that sets no salvage.path, the default while offload is off, starts as
 	// it did before the check. A set path is checked whatever offload's state.
@@ -397,6 +406,16 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 		}
 	}
 
+	// decision: the salvage rounds start once Start has published the
+	// shares, so an export never holds back service (RFC 1 §3, RFC 8 §2.5
+	// step 5): a stranded tag no share record names serves nothing, and its
+	// bytes stay held until the export is done.
+	if e.d.Salvage != nil {
+		e.retrying.wg.Add(1)
+
+		go e.salvageLoop()
+	}
+
 	return nil
 }
 
@@ -436,6 +455,15 @@ func (e *Engine) publishOpened(o *opened) {
 	}
 
 	e.publishHealth(o)
+
+	// A device's open strands its tags anew, so its list replaces the last.
+	if o.journal != nil {
+		m := map[journal.ShareTag]*strandedTag{}
+		for _, tag := range o.stranded {
+			m[tag] = &strandedTag{}
+		}
+		e.stranded[o.dir] = m
+	}
 
 	if o.owed {
 		e.owed[o.dir] = true
@@ -574,6 +602,7 @@ func (e *Engine) Stats() Stats {
 		sh.Conditions = append(sh.Conditions, unmatchedCondition(id, err))
 		s.Shares[id] = sh
 	}
+	failed := e.salvageFailures()
 	e.mu.Unlock()
 
 	table := e.table()
@@ -615,6 +644,7 @@ func (e *Engine) Stats() Stats {
 				js.Conditions = append(js.Conditions, c)
 			}
 		}
+		s.Node.Conditions = append(s.Node.Conditions, strandedConditions(failed[dir], st, e.d.Node, id)...)
 		for _, c := range conds {
 			if c.Subject.Scope == ScopeJournal && c.Subject.Name == dir {
 				c.Subject.ID = hex.EncodeToString(id[:])

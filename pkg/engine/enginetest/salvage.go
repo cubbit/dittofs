@@ -1,19 +1,94 @@
 package enginetest
 
-import "github.com/cubbit/dittofs/pkg/journal"
+import (
+	"context"
 
-// SalvageTo sets the engine's salvage.path to dir, live, so the next export
-// of a stranded tag writes there, and a retried one too. It refuses by name
-// until the engine exports stranded tags.
+	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// SalvageTo turns the salvage rounds on from the next start, exporting
+// stranded tags under dir, "" leaving salvage.path unset. Each export is
+// sealed by the content wiring's Salvage over one in-memory key provider for
+// the fixture's life. The path's check against the journal is skipped, since
+// the fixture's journal and a test's directories share one disk; an export
+// still fails on a directory that refuses it.
 func (f *Fixture) SalvageTo(dir string) {
 	f.t.Helper()
-	f.t.Fatal(refuse("the salvage export"))
+	if f.seal == nil {
+		mem := keystest.NewMemory()
+		f.seal = content.NewSalvage(func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+			return mem, func() {}, nil
+		})
+	}
+	f.salvage = &dir
 }
 
-// LeaveTag writes n bytes on the real journal under tag, which no share
-// record names, so the next restart finds the tag stranded. It refuses by
-// name until the engine exports stranded tags.
-func (f *Fixture) LeaveTag(tag journal.ShareTag, n int64) {
+// salvageDeps is d with the salvage SalvageTo asked for, if any.
+func (f *Fixture) salvageDeps(d *engine.Deps) {
+	if f.salvage == nil {
+		return
+	}
+	d.SalvagePath = *f.salvage
+	d.Salvage = heldSalvage{f.seal, f}
+	d.SalvageCheck = func(string, []string) error { return nil }
+}
+
+// heldSalvage is the fixture's Salvage, whose NewSeal waits at the gate
+// HoldNextSalvage sets.
+type heldSalvage struct {
+	engine.Salvage
+	f *Fixture
+}
+
+func (s heldSalvage) NewSeal(ctx context.Context, j journal.JournalID, tag journal.ShareTag, export []byte) (engine.Seal, error) {
+	if err := pass(ctx, &s.f.salvageGate); err != nil {
+		return nil, err
+	}
+	return s.Salvage.NewSeal(ctx, j, tag, export)
+}
+
+// HoldNextSalvage holds the next salvage export as it draws its key, until
+// release is called; entered is closed once it reaches the hold.
+func (f *Fixture) HoldNextSalvage() (entered <-chan struct{}, release func()) {
+	return f.holdNext(&f.salvageGate)
+}
+
+// FailForget makes every Forget of the running journal, and of one a later
+// start opens, fail with err in the journal's place, nil ending the fault.
+func (f *Fixture) FailForget(err error) {
+	if err == nil {
+		f.forgetFault.Store(nil)
+		return
+	}
+	f.forgetFault.Store(&err)
+}
+
+// LeaveTag writes p at offset 0 of a new file on the real journal under tag,
+// which no share record names, and syncs it, so the next start finds the tag
+// stranded holding p.
+func (f *Fixture) LeaveTag(tag journal.ShareTag, p []byte) {
 	f.t.Helper()
-	f.t.Fatal(refuse("the stranded-tag writer"))
+	j := f.opened.Load()
+	if j == nil {
+		f.t.Fatal("fixture: leave a tag: no journal is open")
+	}
+	h, err := (*j).Share(tag, 0, journal.Version{})
+	if err != nil {
+		f.t.Fatalf("fixture: leave tag %d: attach: %v", tag, err)
+	}
+	id := journal.NewFileID(entity.NewFileID())
+	if _, err := h.WriteAt(f.t.Context(), id, 0, p, 0); err != nil {
+		f.t.Fatalf("fixture: leave tag %d: write: %v", tag, err)
+	}
+	if _, err := h.Sync(f.t.Context(), id); err != nil {
+		f.t.Fatalf("fixture: leave tag %d: sync: %v", tag, err)
+	}
+	if err := h.Close(); err != nil {
+		f.t.Fatalf("fixture: leave tag %d: close: %v", tag, err)
+	}
 }

@@ -183,13 +183,21 @@ type Fixture struct {
 	// applied version.
 	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
-	startGate  atomic.Pointer[gate]
-	handles    sync.Map                          // journal.ShareTag → the handle the running engine opened on it
-	shareOpens sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
-	opened     atomic.Pointer[engine.Journal]    // the journal the running engine opened
-	sink       atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
-	closes     bool                              // WithCloseReports: the table's Sink records its closes
-	handedIn   atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
+	startGate atomic.Pointer[gate]
+	// salvageGate, once set by HoldNextSalvage, holds the next salvage export.
+	salvageGate atomic.Pointer[gate]
+	// salvage is the salvage.path SalvageTo set, nil while the salvage rounds
+	// are off; seal seals their exports.
+	salvage *string
+	seal    engine.Salvage
+	// forgetFault, once set by FailForget, fails every Forget of the journal.
+	forgetFault atomic.Pointer[error]
+	handles     sync.Map                          // journal.ShareTag → the handle the running engine opened on it
+	shareOpens  sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
+	opened      atomic.Pointer[engine.Journal]    // the journal the running engine opened
+	sink        atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes      bool                              // WithCloseReports: the table's Sink records its closes
+	handedIn    atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
@@ -1382,6 +1390,7 @@ func (f *Fixture) startOrErr() error {
 	f.composeOffload(ctx)
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
+	f.salvageDeps(&d)
 	open := d.Open
 	crashed := f.crashed
 	// decision: the refuse branch answers without the composed opener, as
@@ -1434,6 +1443,7 @@ func (f *Fixture) startOrErr() error {
 		}
 
 		wj := wrapJournal(j, crashed, f.openedHandle, f.synced)
+		wj.(*wrappedJournal).forgetFault = &f.forgetFault
 		f.opened.Store(&wj)
 		return wj, nil
 	}

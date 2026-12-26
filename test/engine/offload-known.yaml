@@ -350,14 +350,6 @@
   reason: 'RFC 8 section 11.1 journal_range_unreadable while serving, the reads only: with a file''s records unread, its offloaded extent reads from the remote store, with a get reaching it, and its journal-only extent fails, and once a record above its applied version is unread every read of the file fails, the offloaded extent included (RFC 28 section 3.3). Waits on the fixture composing the syncer with the offload pass (epic 16), and on the read path resolving an unread offloaded extent as Remote (epic 17), which owns the green state: today the journal refuses every read of a file holding a live unread content record that is not offloaded, whatever its version, so the remote leg fails until a read resolves the offloaded extent past that refusal. The change that turns it green must break each remote leg once and watch the test fail on its assertion, since no run has seen those legs fail.'
   issue: '#6459'
 
-- test: TestRFC8B_StrandedExportFailed
-  message: 'fixture: the stranded-tag writer is not built'
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'RFC 8 section 11.1 stranded_export_failed: a stranded tag''s salvage export refused by its directory names the tag while service continues, and clears once a retry succeeds with no restart. Waits on the salvage export with its stranded-tag and salvage-path controls (epic 20), which turns it green.'
-  issue: '#6212'
-
 - test: TestRFC8B_DrainNamesItsBlocker
   message: 'fixture: the syncer is not composed'
   status: fail
