@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"log/slog"
@@ -173,25 +174,42 @@ func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 	})
 }
 
-// A ranged get cut after one chunk on every try yields a chunk per try, each
-// once, until its retries run out, then the transient error once with no
-// chunk's hash, though its last try yielded: an error retried for the store's
-// sake is the transfer's, not the chunk the cut fell on.
+// cutNaming is a fault: each get yields its first chunk, then fails with
+// remote.ErrTransient and the next chunk's hash, as a store naming the chunk
+// it was reading when the connection dropped.
+type cutNaming struct{ syncer.Store }
+
+func (c cutNaming) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	return func(yield func(remote.Chunk, error) bool) {
+		first := true
+		for ch, err := range c.Store.Get(ctx, name, want, census, m) {
+			if err == nil && !first {
+				err = fmt.Errorf("connection dropped: %w", remote.ErrTransient)
+			}
+			if err != nil {
+				yield(remote.Chunk{Hash: ch.Hash}, err)
+				return
+			}
+			first = false
+			if !yield(ch, nil) {
+				return
+			}
+		}
+	}
+}
+
+// A get whose every try yields a chunk, then fails transient naming the next
+// chunk, yields each chunk once until its retries run out, then the error once
+// with no chunk's hash, though its last try yielded: an error retried for the
+// store's sake is the transfer's, not the chunk it fell on.
 func TestFetchRetriedOutAfterYieldingComesWithNoChunksHash(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		const (
-			chunks = 6
-			chunk  = 1000 // under the env's chunk cap
-		)
 		e := newEnv(t, 1, 1, smallMax)
-		cs := chunksOfSize(1, chunks, chunk)
+		cs := blockChunks(1)
 		name, ranges, census := e.putStored(t, cs)
-		_, f, id := e.recorded(t)
-		// Every chunk encodes to the same length, so each try's body is cut
-		// after its first chunk.
-		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[0].Range.Len, 0)
-		defer undo()
+		id := registerStore(t, e.s, "cut", cutNaming{e.codec})
+		f := openFlow(t, e.s, id)
 		var got []remote.Chunk
 		var errs []error
 		var at [][32]byte
@@ -203,12 +221,12 @@ func TestFetchRetriedOutAfterYieldingComesWithNoChunksHash(t *testing.T) {
 			got = append(got, remote.Chunk{Hash: c.Hash, Bytes: bytes.Clone(c.Bytes)})
 		}
 		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
-			t.Fatalf("Fetch cut after a chunk on every try yielded errors %v, want one wrapping remote.ErrTransient", errs)
+			t.Fatalf("Fetch failing after a chunk on every try yielded errors %v, want one wrapping remote.ErrTransient", errs)
 		}
 		if at[0] != ([32]byte{}) {
 			t.Errorf("the retried-out error came with hash %x, want none: it is the transfer's, not a chunk's", at[0])
 		}
-		if len(got) < 2 || len(got) >= chunks || !sameChunks(got, cs[:len(got)]) {
+		if len(got) < 2 || len(got) >= len(cs) || !sameChunks(got, cs[:len(got)]) {
 			t.Errorf("Fetch yielded chunks %x, want a prefix of the block's, each once, past the first try's one chunk", hashes(got))
 		}
 		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != uint64(len(got)-1) {
