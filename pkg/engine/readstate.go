@@ -13,6 +13,18 @@ import (
 // readStateFiles is the most files the read table remembers.
 const readStateFiles = 10_000
 
+// maxWindowBlocks is the most blocks a file's window reaches, whatever the
+// share's read-ahead cap: 256 MiB of readaheadBlock blocks, four times RFC
+// 8's proposed 64 MiB cap, so a read of one block queues at most 33 hints:
+// the 64-block window less the 32-block one, and the block the read moved on.
+//
+// decision: the window clamps at maxWindowBlocks rather than Bind refusing a
+// larger cap: a cap is a share setting a node without read-ahead binds too,
+// and refusing it there would change what a node with no flow serves; fill's
+// scan rule still reads the share's whole cap. Withdrawn if a larger cap is
+// ruled to be a configuration error.
+const maxWindowBlocks = 64
+
 // readShards is the count of shards the read table is split into, as the
 // file table is, each remembering at most its share of readStateFiles.
 const readShards = fileShards
@@ -91,7 +103,8 @@ type readShard struct {
 
 // touch records a read of n bytes of f at off, of share, the share's window cap
 // being capBytes, and answers what it saw. A read that continues the last opens
-// the window at one block, or doubles it, up to capBytes' whole blocks, and
+// the window at one block, or doubles it, up to capBytes' whole blocks or
+// maxWindowBlocks, and
 // reads ahead to the window's end past the read, each byte once; a scan past
 // capBytes reads nothing more ahead, as fill would decline its bytes. A read
 // that does not continue resets the window and moves the generation on.
@@ -127,7 +140,7 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.
 	// byte hinted once, so a read hints only the blocks its window newly
 	// reaches. A cap below one block opens no window: read-ahead is off while
 	// fill's scan rule still takes scans up to the cap.
-	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock)
+	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock, maxWindowBlocks)
 	if st.window == 0 {
 		return s
 	}

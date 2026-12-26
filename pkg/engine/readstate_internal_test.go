@@ -180,6 +180,18 @@ func TestReadTableWindow(t *testing.T) {
 	replayReads(t, "a cap below one block", 0, []windowStep{
 		{off: 0, n: 1}, {off: 1, n: 1}, {off: 2, n: 1},
 	})
+	const hugeCap = 1 << 20 // blocks: a share's cap far past the window's maximum
+	replayReads(t, "a cap past the window's maximum", hugeCap, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
+		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
+		{off: 3, n: 1, window: 4, ahead: [2]int64{5, 8}},
+		{off: 4, n: 1, window: 8, ahead: [2]int64{8, 13}},
+		{off: 5, n: 1, window: 16, ahead: [2]int64{13, 22}},
+		{off: 6, n: 1, window: 32, ahead: [2]int64{22, 39}},
+		{off: 7, n: 1, window: maxWindowBlocks, ahead: [2]int64{39, 8 + maxWindowBlocks}}, // 33 hints, the most one read queues
+		{off: 8, n: 1, window: maxWindowBlocks, ahead: [2]int64{8 + maxWindowBlocks, 9 + maxWindowBlocks}},
+	})
 }
 
 // A reset moves the file's generation on only while the hint asking it is
