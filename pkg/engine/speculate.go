@@ -183,7 +183,7 @@ func (s *speculator) startConsumer(b *binding) {
 		for {
 			// A quiesced share admits nothing new, a remote fetch of its
 			// hints included: its queue is discarded.
-			h, ok := b.hints.next(ctx.Err() != nil || ShareState(b.state.Load()) == Quiesced)
+			h, ok := b.hints.next(ctx.Err() != nil || b.state.Load() == uint32(Quiesced))
 			if !ok {
 				return
 			}
@@ -277,7 +277,7 @@ resolving:
 		}
 	}
 	for _, g := range blocksOf(carved) {
-		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || ShareState(b.state.Load()) == Quiesced {
+		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.state.Load() == uint32(Quiesced) {
 			return
 		}
 		// No guess that later reads want the rest of the block, as a demand
