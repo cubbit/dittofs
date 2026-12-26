@@ -429,8 +429,8 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		e, o := getEnv(t, 4)
 		var tripMu sync.Mutex
 		var tripAt time.Time // when the trickle's try was handed its failure
+		// Chained after getEnv's hook, which records every outcome in o.
 		pool.SetOutcomeHook(e.s, pool.FetchHalf, func(x pool.Outcome) {
-			o.hook(x)
 			tripMu.Lock()
 			if !x.OK && tripAt.IsZero() {
 				tripAt = time.Now()
@@ -500,12 +500,11 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 			t.Errorf("the trickle tripped %v after the caller resumed, want about the floor's window, %v", after, pool.FloorWindow)
 		}
 		// The in-memory store's Link charges a whole read before returning
-		// it, so the resumed ranged try's first byte comes a chunk's time
-		// late and the slow-tail rule may cut it once; a real body read is
-		// not late so.
-		st := e.storeStats(t)
-		if r := st.Retries; r.Trickle != 1 || r.SlowTail > 1 || r != (syncer.Retries{Trickle: 1, SlowTail: r.SlowTail}) {
-			t.Errorf("retries = %+v, want the trickle's, at most one slow tail and nothing else: the resumed tries end before their window fills", r)
+		// it, and the codec reads a ranged get's first chunk in one read, so
+		// the resumed try's first byte comes a chunk's time late and the
+		// slow-tail rule cuts it once, handing no outcome.
+		if st := e.storeStats(t); st.Retries != (syncer.Retries{Trickle: 1, SlowTail: 1}) {
+			t.Errorf("retries = %+v, want the trickle's and the resumed try's slow tail: the resumed tries end before their window fills", st.Retries)
 		}
 		var failed []pool.Outcome
 		for _, x := range o.list() {
@@ -513,9 +512,8 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 				failed = append(failed, x)
 			}
 		}
-		uncounted := !slices.ContainsFunc(failed, func(x pool.Outcome) bool { return x.Counts })
-		if want := 1 + int(st.Retries.SlowTail); len(failed) != want || !uncounted {
-			t.Errorf("failed outcomes = %+v, want %d, uncounted: neither a trickle nor a slow tail counts", failed, want)
+		if len(failed) != 1 || failed[0].Counts {
+			t.Errorf("failed outcomes = %+v, want one, uncounted: a trickle never counts", failed)
 		}
 	})
 }
