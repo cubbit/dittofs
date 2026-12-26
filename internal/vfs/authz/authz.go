@@ -69,6 +69,18 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 // Holds reports whether an open's grant g holds every right of want.
 func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == want }
 
+// DecideMarking decides an open doing want to the file h, resolved as the
+// entry name of via, that asks delete on close: as Decide does, and then as
+// the unlink its close will run through its grant g, which the sticky rule can
+// still refuse. It is one decision, and one event.
+func (a Authz) DecideMarking(ctx context.Context, c Caller, g entity.OpenGrant, h, via vfs.Handle, name []byte, want vfs.Access) error {
+	err := a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	if err == nil {
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
+	}
+	return a.decided(ctx, c, vfs.OpOpen, h, name, want, err)
+}
+
 // DecideThrough decides the removal of the file h from the directory via, as
 // the entry name, through an open whose grant is g: g stands for the rights
 // Decide would walk, only on the file and the directory it names. What g does

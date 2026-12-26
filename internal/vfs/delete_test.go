@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,7 +34,11 @@ type deleter struct {
 
 func newDeleter(t *testing.T) *deleter {
 	t.Helper()
-	n := newNames(t)
+	return deleterOver(t, newNames(t))
+}
+
+func deleterOver(t *testing.T, n *names) *deleter {
+	t.Helper()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	dir, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
 	return &deleter{names: n, alice: alice, pc: n.smbClient(t, "alice-pc", alice.Principal), dir: dir}
@@ -479,5 +484,84 @@ func TestABackupOpensDeleteOnCloseInAStickyDirectory(t *testing.T) {
 	d.must(t, err)
 	if _, err := d.Close(ctx, pc, r.Ref, vfs.Seqs{}); err != nil || d.named(t, "f") {
 		t.Errorf("a backup open's delete on close in a sticky directory: %v, f there %v; want f gone", err, d.named(t, "f"))
+	}
+}
+
+// An open asking delete on close in another's sticky directory is refused for
+// the reason that comes first, a file's read-only marker, and not at all for a
+// directory that holds an entry, which its close does not mark. Refused or
+// granted, it is one decision in the audit.
+func TestAnOpenAskingDeleteOnCloseIsOneDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		dir, readOnly bool
+		entry         bool // the directory opened holds one
+		want          error
+	}{
+		{name: "a file", want: vfs.ErrAccess},
+		{name: "a read-only file", readOnly: true, want: vfs.ErrAccess},
+		{name: "an empty directory", dir: true, want: vfs.ErrAccess},
+		{name: "a directory that holds an entry", dir: true, entry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			n := namesOver(t, newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll }))
+			d := deleterOver(t, n)
+			ctx := t.Context()
+			nf := metadata.Regular(0o644)
+			if tc.dir {
+				nf = metadata.Dir(0o755)
+			}
+			h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", nf)
+			if tc.entry {
+				d.fs.Create(t, d.fs.Admin, h, "in", metadata.Regular(0o644))
+			}
+			_, err := d.fs.Store.Files().SetACL(ctx, d.fs.Admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.Delete, Who: entity.Everyone}}})
+			d.must(t, err)
+			if tc.readOnly {
+				d.set(t, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+			}
+			d.set(t, d.dir, entity.Attrs{}.WithMode(entity.ModeSticky|0o777))
+			req := byName(d.dir, "f", vfs.OpenExisting, entity.Delete)
+			req.DeleteOnClose = true
+			_, err = d.Open(ctx, d.pc, req)
+			var cause *vfs.AccessError
+			if marker := errors.As(err, &cause) && cause.Cause == vfs.AccessReadOnly; !errors.Is(err, tc.want) || marker != tc.readOnly {
+				t.Errorf("the open: %v, for the read-only marker %v; want %v and %v", err, marker, tc.want, tc.readOnly)
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			var events []bool
+			for _, e := range rec.got {
+				if e.Op == vfs.OpOpen {
+					events = append(events, e.Allowed)
+				}
+			}
+			// The marker's refusal is no access decision: the one before it allowed.
+			if want := tc.want == nil || tc.readOnly; !slices.Equal(events, []bool{want}) {
+				t.Errorf("the open's events, allowed or not: %v, want one %v", events, want)
+			}
+		})
+	}
+}
+
+// An unlink through no open whose directory is removed while it waits for its
+// locks finds its handle stale, not the name missing.
+func TestAnUnlinkFindsItsDirectoryGone(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	set := lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(d.dir))}}
+	unlock, err := d.locks.Take(ctx, set)
+	d.must(t, err)
+	done := make(chan error, 1)
+	go func() { done <- errOf(d.Unlink(ctx, d.pc, vfs.Target{H: d.dir}, []byte("f"))) }()
+	until(t, "the unlink waiting for its directory", func() bool { return d.locks.Waiters(set) > 0 })
+	ns := d.fs.Store.Namespace()
+	d.must(t, errOf(ns.Unlink(ctx, d.fs.Admin, d.dir, []byte("f"), nil)))
+	d.must(t, errOf(ns.Unlink(ctx, d.fs.Admin, d.fs.Root, []byte("d"), nil)))
+	unlock()
+	if err := <-done; !errors.Is(err, vfs.ErrStale) {
+		t.Errorf("the unlink: %v, want %v", err, vfs.ErrStale)
 	}
 }

@@ -2009,7 +2009,8 @@ delete-on-close or a rename through that handle uses the open's grant: it is
 not re-checked against the directory, the sticky rule aside, since the file's
 own ACL can grant an open **delete** whatever the directory's mode. An open
 that asks delete on close where the sticky rule refuses the removal is refused
-itself, since its close could tell no client; one that asks **delete** alone is
+itself, since its close could tell no client, unless it is of a directory that
+holds an entry, which is not marked at its close; one that asks **delete** alone is
 granted, as a rename needs it. `Rename` takes the
 open reference that carries the grant ([§11.1](#11.1%20Interface)). Without the parent, a group member of a 0775 directory cannot delete
 or rename even her own file through such a protocol, since no mode bit implies **delete**

@@ -2516,7 +2516,8 @@ it fails against handles nobody is using.
 
 **Delete on close is a mark and a deferred unlink.** An open sets or clears the
 mark with `SetAttr`, `AttrChange.DeleteOnClose`, through the open, or at create
-(`OpenRequest.DeleteOnClose`); the shard records it with open state's
+(`OpenRequest.DeleteOnClose`), where the open is also decided as the unlink it
+defers ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)); the shard records it with open state's
 `Opens.Update` ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)).
 When the file's last open closes, `Close` runs the deferred unlink of the
 recorded entry once it has released the file's open-state step: as §5.4's

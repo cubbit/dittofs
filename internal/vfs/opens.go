@@ -386,16 +386,26 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		if overwrite {
 			need |= entity.WriteData
 		}
-		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need); err != nil {
-			return vfs.OpenResult{}, nil, storeErr(err)
-		}
-		if req.DeleteOnClose && via != nil {
-			// Decided as the unlink it defers will be, so a sticky directory
-			// refuses the open, not the close, which could tell no client.
-			g := entity.OpenGrant{File: f.ID, Granted: access, Privileged: req.Backup && cp.Privileged, Via: via}
-			if err := fs.authz.DecideThrough(ctx, cp, vfs.OpOpen, g, h, via, req.Name); err != nil {
+		// Asking delete on close is decided as the unlink it defers too, so a
+		// sticky directory refuses the open, not the close, which could tell no
+		// client. The read-only marker has its own refusal below, and a
+		// directory that holds an entry is not marked at its close.
+		marks := req.DeleteOnClose && via != nil && !f.IsReadOnly()
+		if marks && f.IsDir() {
+			held, err := fs.meta.Namespace().HasEntries(ctx, f.Share, f.ID)
+			if err != nil {
 				return vfs.OpenResult{}, nil, storeErr(err)
 			}
+			marks = !held
+		}
+		if marks {
+			g := entity.OpenGrant{File: f.ID, Granted: access, Privileged: req.Backup && cp.Privileged, Via: via}
+			err = fs.authz.DecideMarking(ctx, cp, g, h, via, req.Name, need)
+		} else {
+			err = fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need)
+		}
+		if err != nil {
+			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
 	if req.DeleteOnClose && f.IsReadOnly() {
@@ -995,8 +1005,8 @@ func (fs *Filesystem) marker(ctx context.Context, c vfs.Call, share entity.Share
 		return nil, err
 	}
 	a.caller.Mapped = r.Mapped
-	// Privileged only when the marking open was: unless privilege counts on
-	// every call, an admin's open without backup intent was decided without it.
+	// Privileged only when the marking open's record is: an admin's open
+	// without backup intent marks as anyone's does.
 	a.caller.Privileged = d.Privileged
 	return a, nil
 }

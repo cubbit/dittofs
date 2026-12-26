@@ -395,11 +395,11 @@ func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, 
 }
 
 // unlinkLocked is one attempt of unlinkAt, holding the steps of dir and of
-// seen, the file name named when looked up, which decided traverse where it had
-// to be: under the steps the name is only confirmed. again is set when name no
-// longer names seen. grant is asked under the steps for the grant of the open
-// the unlink comes through, which then decides it: nil for none, the caller's
-// own rights deciding, or again when that open's entry has moved.
+// seen, the file name named when looked up. again is set when name names
+// another file by then. grant is asked under the steps for the grant of the open
+// the unlink comes through, which then decides it, whatever rights the caller
+// has left on dir: nil for none, the caller's own rights deciding, traverse of
+// dir included, or again when that open's entry has moved.
 func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call, dir vfs.Target, name []byte, seen vfs.File, op vfs.Op, grant func() (*entity.OpenGrant, bool, error)) (_ vfs.UnlinkResult, again bool, _ error) {
 	d, k := lockorder.Key(fileOf(dir.H)), lockorder.Key(seen.ID)
 	unlock, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{d, k}, Enter: []lockorder.Key{d}, Accept: []lockorder.Key{d, k}})
@@ -407,24 +407,28 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.UnlinkResult{}, false, errContended
 	}
 	defer unlock()
-	now, err := fs.named(ctx, dir.H, name)
-	switch {
-	case err != nil:
-		return vfs.UnlinkResult{}, false, err
-	case now == nil:
-		return vfs.UnlinkResult{}, false, vfs.ErrNotFound
-	case now.ID != seen.ID:
-		return vfs.UnlinkResult{}, true, nil
-	}
-	f := *now
-	if op == vfs.OpRmdir && !f.IsDir() {
-		return vfs.UnlinkResult{}, false, vfs.ErrNotDir
-	}
-	h := entity.NewHandle(a.share.ID, f.ID)
 	g, again, err := grant()
 	if err != nil || again {
 		return vfs.UnlinkResult{}, again, err
 	}
+	var f vfs.File
+	if g == nil {
+		f, err = fs.entry(ctx, a, dir.H, name)
+	} else if now, nerr := fs.named(ctx, dir.H, name); now != nil {
+		f = *now
+	} else if err = nerr; err == nil {
+		err = vfs.ErrNotFound
+	}
+	if err != nil {
+		return vfs.UnlinkResult{}, false, err
+	}
+	if f.ID != seen.ID {
+		return vfs.UnlinkResult{}, true, nil
+	}
+	if op == vfs.OpRmdir && !f.IsDir() {
+		return vfs.UnlinkResult{}, false, vfs.ErrNotDir
+	}
+	h := entity.NewHandle(a.share.ID, f.ID)
 	if g != nil {
 		err = fs.authz.DecideThrough(ctx, a.caller, op, *g, h, dir.H, name)
 	} else {
