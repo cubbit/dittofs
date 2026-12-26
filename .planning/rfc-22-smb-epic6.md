@@ -103,7 +103,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 8, Translate, never decide | all | Admission is `Root`'s. The keyless confinement is the one refusal RFC 22 §4.1 gives the adapter. |
 | rule 9, Code comment conventions | all | The markers §4 names sit at their code sites ([Code comments](../CLAUDE.md#code-comments)). |
 | rule 10, A test must be able to fail | all | Each test in §6 names its defect ([Verifying a change](../CLAUDE.md#verifying-a-change)). |
-| rule 11, A symbol is exported only if an interface uses it | T6.1b, T6.2 | `protocol.Trees` for `ops` and the stages; `dcerpc` exports its endpoint alone. |
+| rule 11, A symbol is exported only if an interface uses it | T6.1b, T6.2 | `protocol.Trees` for `ops` and the stages; `dcerpc` exports its endpoint, what an interface is declared with, and the NDR reader and writer its services use. |
 | rule 12, Each subtask creates only what it declares | all | `smb/dcerpc` arrives with T6.2, each service's package with its calls. |
 | rule 13, Nothing deferred is lost | all | §1.2 and §9 name each owner. |
 

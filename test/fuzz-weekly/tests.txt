@@ -1,7 +1,7 @@
 # The weekly fuzz campaign's targets for dt (test/suites.yaml, fuzz-weekly), an hour each: a
 # line per Go fuzz target, its package directory and name, then owner=, who triages what it
 # finds, a limit of its own where it runs longer, and after -- its own go test flags. It holds
-# every target of the nightly fuzz suite and two it leaves out, so it is where each one's owner
+# every target of the nightly fuzz suite and four it leaves out, so it is where each one's owner
 # is kept. An owner is the package's main author in its git history; a new owner joins the
 # suite's owner axis too.
 #
@@ -39,6 +39,9 @@ internal/adapter/smb/wire/FuzzCodec owner=llucian-iws
 internal/adapter/translate/FuzzDescriptor owner=rif
 internal/adapter/smb/wire/FuzzMultiProtocolNegotiate owner=llucian-iws
 internal/adapter/smb/ops/FuzzCodec owner=llucian-iws
+# DCE/RPC over the named pipes, here only, as the nightly's cell has no minutes left.
+internal/adapter/smb/dcerpc/FuzzPDU owner=rif
+internal/adapter/smb/dcerpc/FuzzNDR owner=rif
 # The mapping between stored names and the names SMB shows.
 internal/adapter/translate/FuzzSMBNames owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
