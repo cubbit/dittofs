@@ -901,14 +901,15 @@ A suggestion only: one pull request per subtask works as well.
   is missing, where `keys.go` skips a missing row), how it reaches the binding, and the test at the
   pass that shows it arrived. The same read feeds `pkg/syncer/pool`'s `Config.BlockTarget`, the
   largest target of the namespaces served (a namespace's target is its store's), for its memory
-  figure and read charges, so no pass's target exceeds the pool's; `Config` is fixed at
-  `pool.New` while the setting is `next write`, so the owner also decides what a target raised
-  after start does: rebuild the pool, hold the raise until restart, or size the pool at the format's
-  largest target (about twelve times the memory at the defaults), which overturns the `decision:`
-  above `LargestBlock` that its figure is not the put limit. The owner names two tests over the `Config` the node will
-  build for `pool.New`: two stores at different targets, failing when its `BlockTarget` is the
-  smaller; and a target raised after start, failing when a pass runs at a target above the
-  `BlockTarget` of the `Config` of the pool serving it, the rebuilt one if the pool is rebuilt.
+  figure and read charges, so no pass's target exceeds the pool's; `Config` is fixed at `pool.New`
+  while the setting is `next write`, so the owner also decides what a target raised after start
+  does: rebuild the pool, hold the raise until restart, or size the pool at the format's largest
+  target (about twelve times the memory at the defaults), which overturns the `decision:` above
+  `LargestBlock` that its figure is not the put limit. The owner names two tests over the `Config`
+  the node builds for each `pool.New`: two stores at different targets, both above the default,
+  failing when the `Config`'s `BlockTarget` is below the larger; and a target raised after start,
+  then a pass run, failing when no pass runs or when its target is above the `BlockTarget` of the
+  pool serving it.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
