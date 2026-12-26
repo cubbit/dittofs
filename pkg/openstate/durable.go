@@ -3,6 +3,7 @@ package openstate
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -264,10 +265,6 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 	return t.leaveReach(ctx, c, nodeOf(s), end.Gen)
 }
 
-// leaveReachHook, set only by tests, runs in leaveReach between its Reach
-// write and its delete, where a listing outside the client step can land.
-var leaveReachHook func()
-
 // leaveReach takes node's entry at gen, and every entry under an earlier
 // epoch, out of c's Reach.Sessions, under the client step; an entry at
 // another Gen was listed again since, and stays, and its Gen is returned.
@@ -307,8 +304,8 @@ func (t *Table) leaveReach(ctx context.Context, c entity.ClientID, node entity.N
 	// keeps the record too. A session listed since, which its listing does
 	// outside the client step, keeps it as well, and the Gen it listed this
 	// node at is returned.
-	if leaveReachHook != nil {
-		leaveReachHook()
+	if t.leaving != nil {
+		t.leaving()
 	}
 	if cur, err := t.d.Clients.DeleteUnreached(ctx, c); errors.Is(err, ErrRecordChanged) {
 		return cur.Reach.GenOf(node), nil
@@ -325,9 +322,8 @@ func (t *Table) leaveReach(ctx context.Context, c entity.ClientID, node entity.N
 }
 
 // releaseIfIdle releases SMB client c's record if it now holds no state and
-// no live node lists it, as a last Disconnect's release does: after a
-// durable open's Timeout closed its last state, no Disconnect comes to end
-// it (RFC 14 §2.1). Gen zero names no entry, so a listed node keeps it. It is
+// no live node lists it, as a last Disconnect's release does (RFC 14 §2.1).
+// Gen zero names no entry, so a listed node keeps it. It is
 // false where the store failed, which leaves the record to be looked at again.
 func (t *Table) releaseIfIdle(ctx context.Context, c entity.ClientID) bool {
 	if _, err := t.leaveReach(ctx, c, entity.NodeID{}, 0); err != nil && !errors.Is(err, ErrStaleClient) {
@@ -337,21 +333,23 @@ func (t *Table) releaseIfIdle(ctx context.Context, c entity.ClientID) bool {
 	return true
 }
 
-// leftBehind is the records of clients that reconnect or never recover, as the
-// first sweep found them. One stays until a pass finds every shard it marks served
-// and nothing held.
+// leftBehind is the client records no Disconnect may come to release, as they were
+// read. One stays until a pass finds every shard it marks served.
 type leftBehind struct {
 	mu   sync.Mutex // held through a pass
-	read bool       // recs has been read
-	recs []entity.ClientRecord
+	read bool       // the records an earlier process left are read
+	recs map[entity.ClientID]entity.ClientRecord
 }
 
-// releaseLeftBehind releases the client records an earlier process of this node
-// was listed in: it ended with no Disconnect, and the client may never come back to
-// name one. The first sweep lists every record a last session's end releases, and
-// each is released once every shard it marks is served, with its durable opens
-// installed, and it holds nothing, however the last of them closed. One that a
-// session of this process is listed in is left to that session's end (RFC 14 §2.1).
+// releaseLeftBehind releases the client records that nothing else would. Those an
+// earlier process of this node was listed in: it ended with no Disconnect, and the
+// client may never come back to name one, so the first sweep lists every record a
+// last session's end releases. And those of the clients whose disconnected open
+// ended since the last pass, by its Timeout, another client's open or its share's
+// removal. Each is released once every shard it marks is served, with its durable
+// opens installed, if it holds nothing. One that holds a durable open is let go of,
+// as that open's end has it looked at again; one that a session of this process is
+// listed in is left to that session's end (RFC 14 §2.1).
 //
 // ponytail: each release scans every reference again, under the client step. Count
 // what each client holds if a start with many records left behind is seen to hold
@@ -367,24 +365,40 @@ func (t *Table) releaseLeftBehind(ctx context.Context) {
 	}
 	defer l.mu.Unlock()
 	if !l.read {
-		l.recs = nil
+		l.recs = map[entity.ClientID]entity.ClientRecord{}
 		for rec, err := range t.d.Clients.All(ctx) {
 			if err != nil {
 				t.d.Logger.Warn("openstate: listing the clients left behind failed, retried at the next sweep", "err", err)
 				return
 			}
 			if rec.Recovery.EndsWithSessions() {
-				l.recs = append(l.recs, rec)
+				l.recs[rec.ID] = rec
 			}
 		}
 		l.read = true
+	}
+	t.idx.Lock()
+	ended := t.unparked
+	t.unparked = map[entity.ClientID]struct{}{}
+	t.idx.Unlock()
+	for c := range ended {
+		rec, err := t.d.Clients.Get(ctx, c)
+		switch {
+		case err == nil:
+			l.recs[c] = rec
+		case !merrs.IsNotFoundError(err):
+			t.d.Logger.Warn("openstate: reading an idle client failed, retried at the next sweep", "client", c, "err", err)
+			t.idx.Lock()
+			t.unparked[c] = struct{}{}
+			t.idx.Unlock()
+		}
 	}
 	if len(l.recs) == 0 {
 		return
 	}
 	holds := t.holders()
-	l.recs = slices.DeleteFunc(l.recs, func(rec entity.ClientRecord) bool {
-		return ctx.Err() == nil && t.servesAll(rec.Shards) && !holds[rec.ID] && t.releaseIfIdle(ctx, rec.ID)
+	maps.DeleteFunc(l.recs, func(c entity.ClientID, rec entity.ClientRecord) bool {
+		return ctx.Err() == nil && t.servesAll(rec.Shards) && (holds[c] || t.releaseIfIdle(ctx, c))
 	})
 }
 
@@ -540,9 +554,7 @@ func (t *Table) timeouts(ctx context.Context, e *entry, out *outbox) {
 			// record and sessions are kept. Raise a signal that only drops
 			// the status an adapter keeps between renewals if a protocol with
 			// an owned client record asks for persistent opens.
-			if t.closeByTable(ctx, e, o, out) {
-				out.idle = append(out.idle, o.Client)
-			} else {
+			if !t.closeByTable(ctx, e, o, out) {
 				kept = true
 			}
 		default:
