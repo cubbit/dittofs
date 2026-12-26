@@ -345,22 +345,22 @@ func refuses(port uint16) bool {
 	return false
 }
 
-// negotiate sends an SMB2 NEGOTIATE under message ID id on c and returns nil
+// negotiate sends an SMB2 NEGOTIATE on c, its first message, and returns nil
 // once an SMB2 response to it is read. Its body is written field by field from
 // MS-SMB2 2.2.3, offering dialect 2.1. A connection negotiates once: a second
 // NEGOTIATE closes it (3.3.5.4), so echo asks whether it is still served.
-func negotiate(c net.Conn, id uint64) error {
+func negotiate(c net.Conn) error {
 	body := make([]byte, 36+2)
 	binary.LittleEndian.PutUint16(body, 36)          // StructureSize
 	binary.LittleEndian.PutUint16(body[2:], 1)       // DialectCount
 	binary.LittleEndian.PutUint16(body[36:], 0x0210) // Dialects[0]
-	return smb2(c, 0, id, body)
+	return smb2(c, 0, 0, body)
 }
 
-// echo sends an SMB2 ECHO (MS-SMB2 2.2.28) under message ID id on c, which has
-// negotiated, and returns nil once an SMB2 response to it, of any status, is
+// echo sends an SMB2 ECHO (MS-SMB2 2.2.28) on c, the first message after its
+// NEGOTIATE, and returns nil once an SMB2 response to it, of any status, is
 // read.
-func echo(c net.Conn, id uint64) error { return smb2(c, 13, id, []byte{4, 0, 0, 0}) }
+func echo(c net.Conn) error { return smb2(c, 13, 1, []byte{4, 0, 0, 0}) }
 
 // smb2 sends one SMB2 request on c and returns nil once an SMB2 response to it
 // is read. The header is written field by field from MS-SMB2 2.2.1.2, in a
@@ -455,7 +455,7 @@ func TestAnEnabledAdapterServesAndAgainDoesNothing(t *testing.T) {
 	if !rg.advertises("smb", rg.smb.running) {
 		t.Errorf("the sidecar holds %v, want smb's %v", rg.side.holding(), rg.smb.running.Addrs())
 	}
-	if err := negotiate(dial(t, port), 1); err != nil {
+	if err := negotiate(dial(t, port)); err != nil {
 		t.Errorf("a NEGOTIATE on port %d: %v", port, err)
 	}
 
@@ -492,7 +492,7 @@ func TestADisabledAdapterStopsAndServesAnewWhenEnabled(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(0)); r != nil {
 		t.Fatalf("enable smb again: refused %s", r.rec.Error)
 	}
-	if err := negotiate(dial(t, portOf(t, rg.smb.running, "smb")), 1); err != nil {
+	if err := negotiate(dial(t, portOf(t, rg.smb.running, "smb"))); err != nil {
 		t.Errorf("a NEGOTIATE after the second enable: %v", err)
 	}
 }
@@ -575,7 +575,7 @@ func TestAPortChangeRebuildsThatAdapterAlone(t *testing.T) {
 		t.Errorf("nfs's status names port %d, want %d, the one it serves on", got, want)
 	}
 	c := dial(t, port)
-	if err := negotiate(c, 1); err != nil {
+	if err := negotiate(c); err != nil {
 		t.Errorf("a NEGOTIATE on the new port: %v", err)
 	}
 	if !refuses(old) {
@@ -590,7 +590,7 @@ func TestAPortChangeRebuildsThatAdapterAlone(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(port)); r != nil {
 		t.Fatalf("smb at port %d again: refused %s", port, r.rec.Error)
 	}
-	if err := echo(c, 2); err != nil {
+	if err := echo(c); err != nil {
 		t.Errorf("an ECHO after the change applied again, on the connection opened before: %v", err)
 	}
 }
@@ -619,7 +619,7 @@ func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
 		t.Errorf("after the refusal smb serves at port %d, want %d", got, port)
 	}
 	c := dial(t, port)
-	if err := negotiate(c, 1); err != nil {
+	if err := negotiate(c); err != nil {
 		t.Errorf("a NEGOTIATE on the port smb served on: %v", err)
 	}
 	if !rg.advertises("smb", rg.smb.running) {
@@ -633,7 +633,7 @@ func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
 	if failed := rg.runner.Failed(); len(failed) != 0 {
 		t.Errorf("the held port again synced the sidecar: %v failed, want none", failed)
 	}
-	if err := echo(c, 2); err != nil {
+	if err := echo(c); err != nil {
 		t.Errorf("an ECHO after the held port again: %v", err)
 	}
 	rg.side.cue.Store(false)
@@ -727,7 +727,7 @@ func TestAnEnableOnAHeldPortIsRetried(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(held)); r != nil {
 		t.Fatalf("the retry once port %d is freed: %s, want applied", held, describe(r))
 	}
-	if err := negotiate(dial(t, held), 1); err != nil {
+	if err := negotiate(dial(t, held)); err != nil {
 		t.Errorf("a NEGOTIATE on port %d: %v", held, err)
 	}
 }
@@ -783,7 +783,7 @@ func TestARefusedNewLeavesTheOldAdapterServing(t *testing.T) {
 		t.Fatalf("enable smb: refused %s", r.rec.Error)
 	}
 	c := dial(t, port)
-	if err := negotiate(c, 1); err != nil {
+	if err := negotiate(c); err != nil {
 		t.Fatalf("a NEGOTIATE before the change: %v", err)
 	}
 	next := smbAt(freePort(t))
@@ -795,7 +795,7 @@ func TestARefusedNewLeavesTheOldAdapterServing(t *testing.T) {
 	if got := portOf(t, rg.smb.running, "smb"); got != port {
 		t.Errorf("after the refusal smb serves at port %d, want %d", got, port)
 	}
-	if err := echo(c, 2); err != nil {
+	if err := echo(c); err != nil {
 		t.Errorf("an ECHO on the connection opened before: %v", err)
 	}
 }
@@ -817,7 +817,7 @@ func TestTheAPIsPortIsRefused(t *testing.T) {
 	if got := portOf(t, rg.smb.running, "smb"); got != port {
 		t.Errorf("after the refusal smb serves at port %d, want %d", got, port)
 	}
-	if err := negotiate(c, 1); err != nil {
+	if err := negotiate(c); err != nil {
 		t.Errorf("a NEGOTIATE on the connection opened before: %v", err)
 	}
 	if !refuses(api) {
@@ -833,7 +833,7 @@ func TestPortZeroIsNeverTaken(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(0)); r != nil {
 		t.Fatalf("enable smb at port 0 beside a listener at port 0: %s, want applied", describe(r))
 	}
-	if err := negotiate(dial(t, portOf(t, rg.smb.running, "smb")), 1); err != nil {
+	if err := negotiate(dial(t, portOf(t, rg.smb.running, "smb"))); err != nil {
 		t.Errorf("a NEGOTIATE: %v", err)
 	}
 }
@@ -919,7 +919,7 @@ func TestAnAdapterReportsThroughTheNode(t *testing.T) {
 			t.Fatalf("enable smb: refused %s", r.rec.Error)
 		}
 		c := dial(t, portOf(t, rg.smb.running, "smb"))
-		if err := negotiate(c, 1); err != nil {
+		if err := negotiate(c); err != nil {
 			t.Fatalf("a NEGOTIATE: %v", err)
 		}
 		_ = c.Close()

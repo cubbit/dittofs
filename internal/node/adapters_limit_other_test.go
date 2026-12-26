@@ -45,8 +45,8 @@ func TestLimitRowRefusesASecondAddress(t *testing.T) {
 	path := connectionsPath(h.NodeID())
 
 	var open []net.Conn
-	for i, from := range limitSources {
-		open = append(open, connected(t, uint64(i)+1, from.local, from.target, port))
+	for _, from := range limitSources {
+		open = append(open, connected(t, from.local, from.target, port))
 	}
 
 	for _, c := range open {
@@ -64,7 +64,7 @@ func TestLimitRowRefusesASecondAddress(t *testing.T) {
 	for i, from := range limitSources {
 		c := dialFrom(t, from.local, from.target, port)
 
-		err := node.Negotiate(c, uint64(i)+10)
+		err := node.Negotiate(c)
 		if i == 0 && err != nil {
 			t.Errorf("the connection from %s at the limit 1: %v, want it answered", from.local, err)
 		}
@@ -94,7 +94,7 @@ func TestLimitRowSetBeforeStart(t *testing.T) {
 	for i, from := range limitSources {
 		c := dialFrom(t, from.local, from.target, port)
 
-		err := node.Negotiate(c, uint64(i)+1)
+		err := node.Negotiate(c)
 		if i == 0 && err != nil {
 			t.Errorf("the connection from %s at the limit the row set: %v, want it answered",
 				from.local, err)

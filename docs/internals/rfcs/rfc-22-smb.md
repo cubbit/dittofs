@@ -492,13 +492,17 @@ flight.
 - Each connection targets **512** credits outstanding, counting those the client holds and
   those a withheld interim's final response still owes. A synchronous response,
   and the interim response of a request held pending, grants what the client
-  asks, at least 1, up to the target, but for one exception: an interim that
+  asks, at least 1, up to the target, but for two exceptions. An interim that
   withholds its request's credits (below) grants only what keeps the client's
-  balance at one, which is 0 while it holds more. The final response of a
-  request answered asynchronously grants 0, since its interim response already
-  granted them; where the interim withheld them, the final response grants the
-  rest. The server never grants past the target but for the one credit that
-  keeps the client's balance at one, and never revokes credits already granted.
+  balance at one, which is 0 while it holds more. And no response grants a
+  message ID 1024 or more, twice the target, past the lowest one the client has
+  not used: a client that leaves an ID unused and goes on with later ones is
+  granted less, down to 0, until it uses that one, whose credit it still holds
+  (MS-SMB2 3.3.1.1). The final response of a request answered asynchronously
+  grants 0, since its interim response already granted them; where the interim
+  withheld them, the final response grants the rest. The server never grants
+  past the target but for the one credit that keeps the client's balance at one,
+  and never revokes credits already granted.
 - Sequence windows, credits and outstanding requests are per connection, in the
   memory of the gateway node.
 - **A held request's credits are granted in its interim response.** A request
@@ -628,9 +632,12 @@ one gateway node's memory; a client that loses the node signs in again.
   take the nonce of the target's own reply: one whose signature fails closes the
   connection with no response. One neither signed nor encrypted, naming a
   session that requires signing, is refused as any unsigned request is, under a
-  zero signature. A message that fails decryption,
-  and a second `NEGOTIATE` on a connection, are not answered: the connection
-  is closed (MS-SMB2 3.3.5.2.1.1, 3.3.5.4; RFC 20 §4.7's `Conn.Close`). An
+  zero signature. A malformed header takes its message ID first, as any other
+  request's does, and is then `STATUS_INVALID_PARAMETER` (§16.5); a malformed
+  `CANCEL`, which takes none, closes the connection with no response. A message
+  that fails decryption, and a second `NEGOTIATE` on a connection, are not
+  answered: the connection is closed (MS-SMB2 3.3.5.2.1.1, 3.3.5.4;
+  RFC 20 §4.7's `Conn.Close`). An
   encrypted message's inner headers are checked at unwrap: a malformed one is
   `STATUS_INVALID_PARAMETER`, encrypted, and the connection stays open; one too
   short to be a header, misaligned, or, for an unrelated member, naming another
@@ -3503,7 +3510,8 @@ Any other, a `StructureSize`
 other than 64, or a `NextCommand` that is not a multiple of 8, is non-zero and
 below 64, the header's size, or leaves no room for a header before the
 message's end, is answered `STATUS_INVALID_PARAMETER` from the
-row for `ErrDecode` (MS-SMB2 3.3.5.2.6): `NextCommand` is the offset "to the
+row for `ErrDecode` (MS-SMB2 3.3.5.2.6), once its message ID is taken
+([§4.1](#4.1%20Signing%20in)): `NextCommand` is the offset "to the
 start of the subsequent 8-byte aligned SMB2 header" (2.2.1.2), and one below
 64 points inside the header it ends. A `NextCommand` so refused ends the chain
 there, and the connection closes once the replies before it are sent
