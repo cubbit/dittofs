@@ -667,23 +667,28 @@ func (p *Pass) count(seg core.SegmentID, res Result, carry CarryResult) {
 // process names it with a loss record of its own before it answers, and fails
 // while it cannot. A refusal for spent headroom therefore fails every later
 // drop of that piece closed until the headroom returns: an availability cost
-// taken over a served drop. A restart before any drop rebuilds the copy held,
-// where a drop finds it in the index. It holds because the drop's own record
-// is on disk before its answer, so no restart can lose the record while a
-// drop answered over it; overturned by a drop that answers before its record
-// is durable.
+// taken over a served drop. A restart before any drop rebuilds the copy held
+// above its source, which the rebuild then finds shadowed — the source's
+// pieces under a same-version copy of a higher sequence number — and hands
+// to the cut guard (Index.TakeShadowed), so a drop there names the source's
+// piece as well as the copy. It holds because the
+// drop's own record is on disk before its answer, so no restart can lose the
+// record while a drop answered over it; overturned by a drop that answers
+// before its record is durable.
 //
 // ponytail: one appended and synced loss record per copy, in turn. Upgrade to
 // appending them all and syncing each stream once when an abandon's latency
 // shows up in a repack reading.
 func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied, deferred []DeferredCopy, err error) error {
 	errs := []error{fmt.Errorf("reclaim: the unit over segment %d: %w", seg, err)}
-	for _, cp := range copies {
+	kept := keptCopies(copies, deferred)
+	withdrawn := map[core.Seq]bool{}
+	for i, cp := range copies {
 		if nerr := p.ix.NotePlaced(cp.Tag, cp.File, cp.Loc.Segment, cp.Extent, index.Numbers{Version: cp.Version, Seq: cp.Seq}); nerr != nil {
 			errs = append(errs, fmt.Errorf("reclaim: noting the copy %d of file %v: %w", cp.Seq, cp.File, nerr))
 		}
-		if keepsDeferredPart(cp, deferred) {
-			p.publishKept(cp)
+		if kept[i] {
+			errs = append(errs, p.publishKept(ctx, cp, deferred, withdrawn)...)
 			continue
 		}
 		if werr := p.wait.WithdrawCopy(ctx, cp.Tag, cp.File, cp.Extent, cp.Version, cp.Seq); werr != nil {
@@ -706,24 +711,52 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 // its dropped record whole at the next open, so cp holds the record's kept
 // part there, and withdrawing it would leave the kept part reading from
 // nowhere.
-//
-// decision: such a copy is published instead of withdrawn (publishKept),
-// whether or not its deferred loss record became durable — appended, it may
-// be — and the whole copy is published, the pieces of any other source record
-// it coalesced with the kept part included: every source piece it covers is
-// still live in the index, so publishing it serves the same bytes from the
-// copy. Overturned by a unit that, once a deferred loss record is placed,
-// finishes its whole repoint instead of abandoning.
 func keepsDeferredPart(cp Copied, deferred []DeferredCopy) bool {
-	for _, dc := range deferred {
-		if dc.Loss.File != cp.File {
-			continue
-		}
-		if slices.ContainsFunc(cp.Sources, func(sc index.Piece) bool { return sc.Seq == dc.Loss.Seq }) {
-			return true
+	return slices.ContainsFunc(cp.Sources, func(sc index.Piece) bool { return namedByDeferred(cp.File, sc, deferred) })
+}
+
+func namedByDeferred(file core.FileID, sc index.Piece, deferred []DeferredCopy) bool {
+	return slices.ContainsFunc(deferred, func(dc DeferredCopy) bool { return dc.Loss.File == file && dc.Loss.Seq == sc.Seq })
+}
+
+// keptCopies marks the copies an abandoned unit publishes: each that keeps a
+// deferred loss's kept part, and each that shares a source record with a
+// marked one, until none is added. A published copy covers the whole of its
+// pieces of every source record, and each such record is withheld whole at
+// the next open (publishKept), so every held piece of it must sit in a
+// published copy: a copy left to its withdrawal would leave that piece
+// reading from nowhere.
+//
+// decision: the whole copy is published, the pieces of any other source
+// record it coalesced with the kept part included, and those records are
+// withdrawn rather than left standing under it: a copy cannot be published
+// over part of its extent, since its record is withdrawn or rebuilt whole at
+// the next open. Overturned by a unit that, once a deferred loss record is
+// placed, finishes its whole repoint instead of abandoning.
+func keptCopies(copies []Copied, deferred []DeferredCopy) []bool {
+	kept := make([]bool, len(copies))
+	recs := map[index.RecordAt]bool{}
+	mark := func(i int) {
+		kept[i] = true
+		for _, sc := range copies[i].Sources {
+			recs[sc.Record] = true
 		}
 	}
-	return false
+	for i, cp := range copies {
+		if keepsDeferredPart(cp, deferred) {
+			mark(i)
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for i, cp := range copies {
+			if !kept[i] && slices.ContainsFunc(cp.Sources, func(sc index.Piece) bool { return recs[sc.Record] }) {
+				mark(i)
+				grew = true
+			}
+		}
+	}
+	return kept
 }
 
 // unwithdrawnPiece is cp's placement as a drop names it: the copy's own
@@ -742,9 +775,30 @@ func unwithdrawnPiece(cp Copied) index.Piece {
 // record, so a read serves the kept part from it, a drop names it over what
 // the drop covers, and a repack of its segment carries it forward. Its
 // sources go into the cut guard's ledger first, as the repoint's do, for a
-// drop that read their placements before the move. The ledger then holds
-// these sources as it holds a repoint's, so the drop that later reads them
-// names them through the same path a repoint's displaced sources take.
+// drop that read their placements before the move.
+//
+// A source record no deferred loss names still stands in the segment the
+// unit leaves, under the copy and nowhere in the index, so a drop of the
+// copy alone would let the next open serve it again. Each is withdrawn
+// first, once per unit (withdrawn), as a repack copy is: a loss record of its
+// sequence number, synced, that withholds it whole at the next open and
+// reports nothing, for its every held piece sits in a published copy
+// (keptCopies). A refused withdrawal joins the unit's error and leaves every
+// piece of the source the unit's kept copies cover in the cut guard as
+// unwithdrawn, so a drop in this process names it before it answers; after a
+// restart the rebuild finds the source's pieces shadowed by the copies and
+// seeds the guard with them (Index.TakeShadowed).
+//
+// decision: the withdrawal names the source's piece the copy covers. A drop
+// that wanted the source at publication names it through the moved ledger
+// over its own overlap with that piece, so only a drop covering the piece
+// exactly finds it already taken and appends nothing for the source; any
+// other appends one more acknowledged record and event for the source, over
+// bytes the drop's cut of the copy already reports, as an ordinary repoint's
+// displaced source does. Nothing reads wrong: the withdrawal withholds the
+// source whole at the next open. The cost is a duplicate report and its
+// record's headroom. Overturned by a reader that counts a drop's events per
+// placement rather than per extent.
 //
 // decision: this publishes before the unit's carried and deferred records
 // are proven durable, against the unit's own rule that every place it wrote
@@ -752,16 +806,34 @@ func unwithdrawnPiece(cp Copied) index.Piece {
 // names a record not yet on disk; here the copy itself is durable and holds
 // the same bytes as the pieces it takes over, so a read serves nothing new.
 // The record whose durability is open is the deferred loss that withholds
-// the source, and nothing answers an operation over the copy before that
-// loss is durable: it was appended earlier on the file's stream, so any loss
-// record that answers such an operation syncs the stream past it, and the
-// failures that abandon after the carry turn the journal read-only.
-// Overturned by an operation over the copy that answers without a sync of
-// the copy's file's stream.
-func (p *Pass) publishKept(cp Copied) {
+// the source, and a crash before it lands takes back only the drop that
+// placed it, which never answered: its unit's abandon is its error, and the
+// next open rebuilds the source with the copy above it, holding the same
+// bytes. Overturned by a drop that answers before its deferred loss record
+// is durable.
+func (p *Pass) publishKept(ctx context.Context, cp Copied, deferred []DeferredCopy, withdrawn map[core.Seq]bool) []error {
+	// withdrawn holds, per source sequence number the unit tried, whether
+	// its withdrawal was refused.
+	var errs []error
 	var moves []index.RepointMove
 	for _, sc := range cp.Sources {
 		p.cop.guard.noteMoved(cp.File, sc)
+		if !namedByDeferred(cp.File, sc, deferred) {
+			refused, tried := withdrawn[sc.Seq]
+			if !tried {
+				werr := p.wait.WithdrawCopy(ctx, cp.Tag, cp.File, sc.Extent, sc.Version, sc.Seq)
+				refused = werr != nil
+				withdrawn[sc.Seq] = refused
+				if refused {
+					errs = append(errs, fmt.Errorf("reclaim: withdrawing the source %d of file %v under its kept copy: %w", sc.Seq, cp.File, werr))
+				}
+			}
+			if refused {
+				// Every piece of a refused source, in this copy or a later
+				// one, so a drop over any of them names it.
+				p.cop.guard.noteUnwithdrawn(cp.File, sc)
+			}
+		}
 		if slices.ContainsFunc(moves, func(m index.RepointMove) bool { return m.From == sc.Record }) {
 			continue
 		}
@@ -771,11 +843,12 @@ func (p *Pass) publishKept(cp Copied) {
 	if p.acct != nil {
 		p.acct(hd)
 	}
+	return errs
 }
 
 // SetAfterCopies installs f, run as a unit holds its copies durable and has
 // appended no carried or deferred loss record yet, so a test can crash
-// between the two. It must be installed before any pass runs.
+// between the two. It must be set only while no pass runs.
 //
 // decision: an exported setter with no production caller, because the row
 // that crashes there plants its records through the journal package's own
@@ -786,7 +859,7 @@ func (p *Pass) SetAfterCopies(f func(core.SegmentID)) { p.afterCopies = f }
 // SetAfterCarry installs f, run as a unit's carry has appended its carried
 // and deferred loss records and before it waits for them; an error f answers
 // abandons the unit there, so a test can abandon one that already placed a
-// deferred loss record. It must be installed before any pass runs.
+// deferred loss record. It must be set only while no pass runs.
 //
 // decision: an exported setter with no production caller, for the reason
 // SetAfterCopies gives, and a seam that answers an error rather than a fault

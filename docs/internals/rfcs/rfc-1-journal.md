@@ -3088,14 +3088,24 @@ number over its extent with the synced bit clear, so an open withholds the copy
 whole and cuts nothing else, and the source keeps serving
 ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). A copy of a record that a deferred loss
 record the unit already placed names is kept: that record withholds its dropped record whole, so the
-copy holds the kept part. The pass **MUST** publish such a copy instead, before the unit ends, as
-the unit's repoint would have: the source pieces it covers move to it in the index, and their
-places join the drop's ledger of moved placements, as a repoint's do. From then on it is an ordinary
+copy holds the kept part, and so is every copy holding a piece of a record such a copy holds. The
+pass **MUST** publish such a copy instead, before the unit ends, as the unit's repoint would have:
+the source pieces it covers move to it in the index, and their places join the drop's ledger of
+moved placements, as a repoint's do. A source record it covers that no deferred loss record names
+still stands in the segment the unit leaves, under the copy, so the pass **MUST** first withdraw it
+as it withdraws a copy, by its own sequence number, synced: the open then withholds it whole, which
+takes nothing kept, since its every held piece sits in a published copy. A refused withdrawal of
+such a source is owed as a refused copy withdrawal is, every piece of it the unit's copies cover. From then on it is an ordinary
 placement, which reads serve and which drops, acknowledgements and repacks all reach, so a repack
 of its segment carries it forward like any record. A refused withdrawal is owed instead: a later
 drop of the copy's piece names the copy over the part the drop covers, with a loss record of its
 own, before it answers, and fails while it cannot; that record withholds the copy whole at the next
-open, since its source still holds every byte. A drop waiting on the unit answers only after the
+open, since its source still holds every byte. The debt survives a restart: the open **MUST** treat
+each piece of a record that a same-version record of a higher sequence number took over, in another
+place, as owed over that piece, whether or not the record still serves a piece of its own, so a drop
+of the piece there names that record over it too, with a synced `superseded` loss record clipped to
+the piece: the next open cuts the record over that piece alone and keeps the rest it serves, held
+or retained for a snapshot. A drop waiting on the unit answers only after the
 withdrawals and the publication. The copy's place joins its file's
 drop ranges before the withdrawal appends, so the withdrawal stays live while the copy is on disk.
 The record reports no write lost: it raises no generation and publishes no loss event, in the

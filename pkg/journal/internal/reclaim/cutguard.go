@@ -45,16 +45,18 @@ type CutGuard struct {
 	// findable for the retry.
 	wants map[pieceKey][]wantedExtent
 	moved map[pieceKey][]index.Piece
-	// unwithdrawn holds, per file and version, the copies abandoned units
-	// left on disk and could not withdraw, whatever any drop wanted: the
-	// drop that cuts a piece they overlap names them as it names moved's
+	// unwithdrawn holds, per file and version, the records on disk that no
+	// index entry points at and no loss record withdraws, whatever any drop
+	// wanted: a copy an abandoned unit could not withdraw, and a source a
+	// published kept copy took over whose withdrawal was refused. The drop
+	// that cuts a piece they overlap names them as it names moved's
 	// placements.
 	//
 	// decision: the two sets share the drop's reading (MovedFrom) and its
 	// exit (ForgetMoved): an entry leaves once a loss record names it or
 	// its segment leaves the set, the rules both need. The third exit, a
 	// placement the drop's cut takes itself, never meets an unwithdrawn
-	// copy, which no index entry points at. Overturned by an entry of
+	// entry, which no index entry points at. Overturned by an entry of
 	// either set that needs an exit the other must not take.
 	//
 	// decision: an entry leaves only when a drop of the same file and
@@ -69,6 +71,21 @@ type CutGuard struct {
 	// writes. Overturned by refusals common enough to grow the guard: then
 	// the retirement of a segment forgets its entries.
 	unwithdrawn map[pieceKey][]index.Piece
+	// shadowed holds, per file and version, the pieces of records the open's
+	// rebuild found under same-version copies of higher sequence numbers
+	// (SeedShadowed): an unwithdrawn copy or source a restart left, or a
+	// source a unit crashed before retiring. A drop names each over what it
+	// covers with a synced superseded loss, which the next open clips at
+	// feed over that piece alone, so a record that still serves a piece of
+	// its own, held or kept for a snapshot, keeps it. It shares the other
+	// sets' exits (ForgetMoved).
+	//
+	// decision: an entry leaves on the unwithdrawn set's terms, so one per
+	// shadowed piece found at open can stay as long as the journal is open;
+	// a crash between a unit's repoint and its source's retirement is the
+	// common way to leave one. Overturned by such crashes common enough to
+	// grow the guard: then the retirement of a segment forgets its entries.
+	shadowed map[pieceKey][]index.Piece
 }
 
 // pieceKey is the identity a drop names its piece by: the file whose content
@@ -102,7 +119,7 @@ type dropKey struct {
 func NewCutGuard() *CutGuard {
 	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{},
 		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{},
-		unwithdrawn: map[pieceKey][]index.Piece{}}
+		unwithdrawn: map[pieceKey][]index.Piece{}, shadowed: map[pieceKey][]index.Piece{}}
 }
 
 // begin opens the flight of seg for file, before the copier appends a copy
@@ -277,17 +294,59 @@ func (g *CutGuard) noteUnwithdrawn(file core.FileID, p index.Piece) {
 	addLocked(g.unwithdrawn, file, p)
 }
 
+// SeedShadowed records ps, the pieces of records of file the open's rebuild
+// found under same-version copies of them (Index.TakeShadowed): each record
+// is on disk, its piece in no index entry, withdrawn by no loss record — a
+// withdrawal refused before the restart, a unit that crashed or never
+// retired its source — so a drop of a piece they overlap names them.
+func (g *CutGuard) SeedShadowed(file core.FileID, ps []index.Piece) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range ps {
+		addLocked(g.shadowed, file, p)
+	}
+}
+
+// ShadowedFrom answers every seeded shadowed piece of file at version v
+// overlapping e, clipped to e. The answer is a copy, so the caller owns it.
+func (g *CutGuard) ShadowedFrom(file core.FileID, e core.Extent, v core.Version) []index.Piece {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return clippedLocked(g.shadowed[pieceKey{file, v}], e)
+}
+
+// clippedLocked answers the pieces of set overlapping e, each clipped to e.
+// The caller holds mu.
+func clippedLocked(set []index.Piece, e core.Extent) []index.Piece {
+	var out []index.Piece
+	for _, q := range set {
+		if piecesOverlap(q.Extent.Off, q.Extent.Len, e.Off, e.Len) {
+			off := max(q.Extent.Off, e.Off)
+			end := min(q.Extent.Off+q.Extent.Len, e.Off+e.Len)
+			q.Extent = core.Extent{Off: off, Len: end - off}
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // MovedFrom answers every recorded placement a repack moved a piece of file
 // at version v, overlapping extent e, away from — the sources its copies
 // displaced while some drop wanted the piece — in the order the units moved
-// them, then every unwithdrawn copy of the piece overlapping e, clipped to
+// them, then every unwithdrawn entry of the piece overlapping e, clipped to
 // e. The answer is a copy, so the caller owns it.
 //
-// An unwithdrawn copy is answered over its overlap with e alone, so the loss
+// An unwithdrawn entry is answered over its overlap with e alone, so the loss
 // record the drop appends for it names only what the drop covers: the record
-// still withholds the copy whole at the next open, by its sequence number,
-// and its source holds every byte, so the clip changes what the record
-// reports, never what reads. A clipped answer is forgotten (ForgetMoved)
+// still withholds the entry whole at the next open, by its sequence number,
+// and whatever the index serves in its place holds every byte, so the clip
+// changes what the record reports, never what reads. A clipped answer is forgotten (ForgetMoved)
 // only when it is the whole entry, so a later drop over the copy's other
 // part names that part too.
 func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []index.Piece {
@@ -303,15 +362,7 @@ func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []
 			out = append(out, q)
 		}
 	}
-	for _, q := range g.unwithdrawn[k] {
-		if piecesOverlap(q.Extent.Off, q.Extent.Len, e.Off, e.Len) {
-			off := max(q.Extent.Off, e.Off)
-			end := min(q.Extent.Off+q.Extent.Len, e.Off+e.Len)
-			q.Extent = core.Extent{Off: off, Len: end - off}
-			out = append(out, q)
-		}
-	}
-	return out
+	return append(out, clippedLocked(g.unwithdrawn[k], e)...)
 }
 
 // ForgetMoved drops the recorded placement p of file, from whichever set holds
@@ -328,6 +379,7 @@ func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
 	k := pieceKey{file, p.Version}
 	g.moved[k] = slices.DeleteFunc(g.moved[k], func(q index.Piece) bool { return q == p })
 	g.unwithdrawn[k] = slices.DeleteFunc(g.unwithdrawn[k], func(q index.Piece) bool { return q == p })
+	g.shadowed[k] = slices.DeleteFunc(g.shadowed[k], func(q index.Piece) bool { return q == p })
 }
 
 func piecesOverlap(aOff, aLen, bOff, bLen int64) bool {

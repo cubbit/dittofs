@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"sync"
 	"syscall"
@@ -1307,6 +1308,7 @@ func TestADropWaitingOnAnAbandonedUnitReportsOnlyItsPart(t *testing.T) {
 		select {
 		case <-waiting: // the drop of [0,8) waits on this unit
 		case <-time.After(time.Minute): // backstop only
+			t.Error("the drop of [0,8) never waited on the abandoning unit")
 		}
 		return injected
 	})
@@ -1342,5 +1344,429 @@ func assertKeptNotLost(t *testing.T, j *Journal, h *Handle, when string) {
 	}
 	if got, missing := readBytes(t, h, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
 		t.Errorf("%s: the kept [8,16) read %x missing %v, want E's bytes", when, got, missing)
+	}
+}
+
+// plantTwoSources plants segment 2 with two records of file 1 at version 5,
+// S over [0,16) and E over [16,48), beside plantDrop's E0 under them and its
+// other files.
+func plantTwoSources(t *testing.T) *ackPlant {
+	t.Helper()
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	e := rawRecordWrite(300, 5, 32, 0x55)
+	e.Offset = 16
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	p := plantAck(t, []raw.Record{e0}, []raw.Record{s, e, y}, 1, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	p.fault.Store(false)
+	return p
+}
+
+// abandonAcrossTwoSources drops [40,48) of E with the retiring unit abandoned
+// past its carry, so the unit publishes its copy [0,40), which covers S as
+// well as E's kept part, and segment 2 stays standing.
+func abandonAcrossTwoSources(t *testing.T, p *ackPlant) (*Journal, *Handle) {
+	t.Helper()
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 40, Len: 8}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded of [40,48) with its unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	return j, h
+}
+
+// dropS drops [0,16) of file 1 at version 5 and checks it answers done and
+// reads missing, never S's bytes.
+func dropS(t *testing.T, h *Handle, when string) {
+	t.Helper()
+	pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 16}}, Version{Counter: 5})
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("%s: DropSuperseded of [0,16) = pending %v, err %v, want done", when, pending, err)
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 1 || bytes.Contains(got, []byte{0x33}) {
+		t.Fatalf("%s: the dropped [0,16) read %x missing %v, want it missing, never S's bytes", when, got, missing)
+	}
+}
+
+// wantSGone fails if file 1's dropped [0,16) reads S's or E0's bytes, or E's
+// kept [16,40) reads anything but E's bytes.
+func wantSGone(t *testing.T, h *Handle, when string) {
+	t.Helper()
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); bytes.Contains(got, []byte{0x33}) || bytes.Contains(got, []byte{0x10}) {
+		t.Errorf("%s: the dropped [0,16) read %x missing %v, want neither S's bytes nor E0's", when, got, missing)
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 16, 24); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 24)) {
+		t.Errorf("%s: E's kept [16,40) read %x missing %v, want E's bytes", when, got, missing)
+	}
+}
+
+// A drop of S, a second source record the published kept copy [0,40) covers
+// beside E's kept part, keeps S's bytes from coming back after a restart:
+// the copy is an ordinary placement every drop reaches, and S still stands
+// in segment 2.
+func TestADropOfASecondSourceOfAKeptCopyOutlivesARestart(t *testing.T) {
+	p := plantTwoSources(t)
+	j, h := abandonAcrossTwoSources(t, p)
+	dropS(t, h, "in process")
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	wantSGone(t, h2, "after the restart")
+}
+
+// The same drop run after a restart between the abandon and the drop: the
+// reopened journal still holds S standing in segment 2 under the copy.
+func TestADropOfASecondSourceOfAKeptCopyAfterARestartOutlivesTheNext(t *testing.T) {
+	p := plantTwoSources(t)
+	j, _ := abandonAcrossTwoSources(t, p)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	j2, h2 := p.open(t)
+	dropS(t, h2, "after the first restart")
+	if err := j2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h3 := p.open(t)
+	wantSGone(t, h3, "after the second restart")
+}
+
+// With no older record under S and E: segment 2 holds S over [0,16) and E
+// over [16,48) of file 1 at version 5, a drop of [40,48) abandons past its
+// carry and publishes one copy of S and E's kept part, and a drop of all or
+// half of S then answers done. After a crash and reopen the dropped part
+// reads missing, never S's bytes, and what no drop covered still reads.
+func TestADropOfASecondRecordAKeptCopyCoversStaysDropped(t *testing.T) {
+	for _, n := range []int{16, 8} {
+		t.Run(fmt.Sprintf("drop [0,%d)", n), func(t *testing.T) {
+			s, e := rawRecordWrite(300, 5, 16, 0x44), rawRecordWrite(301, 5, 32, 0x55)
+			e.Offset = 16
+			y := rawRecordWriteOf(302, 6, 16, 0x66, fileOf(2))
+			p := plantAck(t, nil, []raw.Record{s, e, y}, 2, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+			p.fault.Store(false)
+			j, h := abandonAcrossTwoSources(t, p)
+			if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: int64(n)}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+				t.Fatalf("DropSuperseded of [0,%d) = pending %v, err %v, want done", n, pending, err)
+			}
+			_, h2 := restartAckPlant(t, p, j)
+			if got, missing := readBytes(t, h2, fileOf(1), 0, n); len(missing) != 1 || bytes.Contains(got, []byte{0x44}) {
+				t.Errorf("after the restart the dropped [0,%d) read %x missing %v, want it missing, never S's bytes", n, got, missing)
+			}
+			want := append(bytes.Repeat([]byte{0x44}, 16-n), bytes.Repeat([]byte{0x55}, 24)...)
+			if got, missing := readBytes(t, h2, fileOf(1), int64(n), 40-n); len(missing) != 0 || !bytes.Equal(got, want) {
+				t.Errorf("after the restart the kept [%d,40) read %x missing %v, want %x", n, got, missing, want)
+			}
+		})
+	}
+}
+
+// failNextWriteOnFileOne schedules one EIO on the write to file 1's stream's
+// open segment, so the next record appended there is refused, and returns
+// that segment.
+func failNextWriteOnFileOne(t *testing.T, p *ackPlant, j *Journal) core.SegmentID {
+	t.Helper()
+	open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+	if !ok {
+		t.Fatal("no open segment on file 1's stream")
+	}
+	if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	return open
+}
+
+// waitWindowResolved waits until the failed window a refused write opened on
+// seg resolves: until then no repack takes seg, and a drop that must retire
+// it answers its pieces pending.
+func waitWindowResolved(t *testing.T, j *Journal, seg core.SegmentID) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute) // backstop only
+	for j.core.Durability().WindowOpen(seg) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the failed window of segment %d is still open, want it resolved", seg)
+		}
+		time.Sleep(time.Millisecond) // a polling loop's pause
+	}
+}
+
+// S's withdrawal under its published kept copy is refused, the journal
+// restarts before any drop, and a drop of [0,16) then answers done: the next
+// open reads neither S's bytes nor E0's there, for the open found S shadowed
+// by the copy and the drop named it.
+func TestARefusedSourceWithdrawalSurvivesARestart(t *testing.T) {
+	p := plantTwoSources(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			failNextWriteOnFileOne(t, p, j)
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 40, Len: 8}}, Version{Counter: 5}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("DropSuperseded of [40,48) with S's withdrawal refused = %v, want the refused write among its errors", err)
+	}
+	j.core.SetAfterCarry(nil)
+	j2, h2 := restartAckPlant(t, p, j)
+	dropS(t, h2, "after the restart")
+	if err := j2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h3 := p.open(t)
+	wantSGone(t, h3, "after the second open")
+}
+
+// A copy whose withdrawal was refused, with the restart before any drop: a
+// drop of [16,48) then answers done, and the next open reports only that
+// part lost and reads none of E's bytes there.
+func TestARefusedCopyWithdrawalSurvivesARestart(t *testing.T) {
+	p := plantDrop(t)
+	j, _ := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 2 {
+			close(held)
+			<-resume
+		}
+	})
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 2 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 2 never held its copies")
+	}
+	failNextWriteOnFileOne(t, p, j)
+	rcancel()
+	close(resume)
+	if err := <-repacked; !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Repack with its copy's withdrawal refused = %v, want the refused write among its errors", err)
+	}
+	j.core.SetAfterCopies(nil)
+	j2, h2 := restartAckPlant(t, p, j)
+	if pending, err := h2.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [16,48) after the restart = pending %v, err %v, want done", pending, err)
+	}
+	if err := j2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	j3, h3 := p.open(t)
+	assertOnlyTheDroppedPartLost(t, j3, h3, "after the second open")
+}
+
+// plantSplitSource is plantTwoSources with a later write W over [4,8) in
+// segment 3, so a repack of segment 2 copies S in two runs, [0,4) alone and
+// [8,16) beside E.
+func plantSplitSource(t *testing.T) *ackPlant {
+	t.Helper()
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	e := rawRecordWrite(300, 5, 32, 0x55)
+	e.Offset = 16
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	w := rawRecordWrite(401, 8, 4, 0x44)
+	w.Offset = 4
+	p := plantAck(t, []raw.Record{e0}, []raw.Record{s, e, y}, 1, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3)), w})
+	p.fault.Store(false)
+	return p
+}
+
+// An abandoned unit whose copies split S in two around W — S's [0,4) alone
+// in one copy, S's [8,16) beside E's kept part in the other — publishes both
+// copies: S is withdrawn whole under them, so after a restart [0,4) and
+// [8,16) read S's bytes, [4,8) W's and [16,40) E's.
+func TestAKeptCopyPublishesEveryCopyOfASplitSource(t *testing.T) {
+	p := plantSplitSource(t)
+	j, _ := abandonAcrossTwoSources(t, p)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h := p.open(t)
+	for _, c := range []struct {
+		off  int64
+		n    int
+		want byte
+		what string
+	}{{0, 4, 0x33, "S's"}, {4, 4, 0x44, "W's"}, {8, 8, 0x33, "S's"}, {16, 24, 0x55, "E's"}} {
+		if got, missing := readBytes(t, h, fileOf(1), c.off, c.n); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{c.want}, c.n)) {
+			t.Errorf("after the restart [%d,%d) read %x missing %v, want %s bytes", c.off, c.off+int64(c.n), got, missing, c.what)
+		}
+	}
+}
+
+// S split across two published copies has its withdrawal refused; a drop of
+// [8,16), S's piece in the second copy, in the same process names S, so the
+// next open reads neither S's bytes nor E0's there.
+func TestARefusedWithdrawalOfASplitSourceNamesEveryPiece(t *testing.T) {
+	p := plantSplitSource(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	var failed core.SegmentID
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			failed = failNextWriteOnFileOne(t, p, j)
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 40, Len: 8}}, Version{Counter: 5}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("DropSuperseded of [40,48) with S's withdrawal refused = %v, want the refused write among its errors", err)
+	}
+	j.core.SetAfterCarry(nil)
+	// The second copy sits in the segment the refused write failed, which
+	// the drop must repack once that window resolves.
+	waitWindowResolved(t, j, failed)
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 8, Len: 8}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [8,16) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); bytes.Contains(got, []byte{0x33}) || bytes.Contains(got, []byte{0x10}) {
+		t.Errorf("after the restart the dropped [8,16) read %x missing %v, want neither S's bytes nor E0's", got, missing)
+	}
+}
+
+// plantPartlyCopied plants the disk a unit leaves when it crashed with one of
+// its two copies of a split source durable: S [0,16)@5 in segment 2, split
+// by W [4,8)@8, and C1, S's [0,4) at a higher sequence number in segment 3;
+// the copy of S's [8,16) never landed, so S still serves it.
+func plantPartlyCopied(t *testing.T) *ackPlant {
+	t.Helper()
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	w := rawRecordWrite(401, 8, 4, 0x44)
+	w.Offset = 4
+	c1 := rawRecordWrite(402, 5, 4, 0x33)
+	p := plantAck(t, []raw.Record{e0}, []raw.Record{s, y}, 1, []raw.Record{w, c1})
+	p.fault.Store(false)
+	return p
+}
+
+// A drop of [0,4), the piece of S that C1 alone holds in the index, names S
+// over that piece: after the next open [0,4) reads neither S's bytes nor
+// E0's, and S's [8,16), which no copy took over, still reads S's bytes.
+func TestADropOfAPartlyCopiedSourceStaysDroppedAfterARestart(t *testing.T) {
+	p := plantPartlyCopied(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 4}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [0,4) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 4); bytes.Contains(got, []byte{0x33}) || bytes.Contains(got, []byte{0x10}) {
+		t.Errorf("after the restart the dropped [0,4) read %x missing %v, want neither S's bytes nor E0's", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x33}, 8)) {
+		t.Errorf("after the restart S's [8,16) read %x missing %v, want S's bytes", got, missing)
+	}
+}
+
+// S [0,16)@5 under a hold mark at v5; W [0,8)@8 supersedes S's [0,8), which
+// the mark keeps retained, the snapshot's only copy; a copy C1 of S's held
+// [8,16) landed before a crash. A drop of [8,16) names S over that piece
+// alone, so the next open still retains S's [0,8) for the snapshot.
+func TestADropOverAShadowedSourceKeepsItsRetainedPiece(t *testing.T) {
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	hold := raw.Record{Kind: uint8(format.KindHold), FileID: fileOf(1).Bytes(), Seq: 300, Version: raw.Version{Counter: 5}, Tag: 1, Cut: &raw.CutBody{Cut: 1}}
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	w := rawRecordWrite(401, 8, 8, 0x44)
+	c1 := rawRecordWrite(402, 5, 8, 0x33)
+	c1.Offset = 8
+	p := plantAck(t, nil, []raw.Record{s, hold, y}, 2, []raw.Record{w, c1})
+	p.fault.Store(false)
+	retainedS := func(j *Journal) bool {
+		for _, r := range j.core.Index().Retained(fileOf(1)) {
+			if r.Extent == (Extent{Off: 0, Len: 8}) && r.Version.Counter == 5 {
+				return true
+			}
+		}
+		return false
+	}
+	j, h := p.open(t)
+	if !retainedS(j) {
+		t.Fatalf("at open the retained pieces = %+v, want S's [0,8) at v5", j.core.Index().Retained(fileOf(1)))
+	}
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 8, Len: 8}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [8,16) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	j2, h2 := p.open(t)
+	if !retainedS(j2) {
+		t.Errorf("after the restart the retained pieces = %+v, want the snapshot's S [0,8) at v5", j2.core.Index().Retained(fileOf(1)))
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); bytes.Contains(got, []byte{0x33}) {
+		t.Errorf("after the restart the dropped [8,16) read %x missing %v, want never S's bytes", got, missing)
+	}
+}
+
+// The disk a crash between a repack's repoint and its source's retirement
+// leaves: S [0,16)@5 in segment 2 and its copy C [0,16)@5 at a higher
+// sequence number in segment 3. A drop of [0,8) leaves [0,8) unread after
+// the next open, and the kept [8,16) still reads S's bytes from C.
+func TestADropAfterACrashBeforeASourceRetiredKeepsTheRest(t *testing.T) {
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	s := rawRecordWrite(299, 5, 16, 0x33)
+	y := rawRecordWriteOf(301, 6, 16, 0x66, fileOf(2))
+	c := rawRecordWrite(402, 5, 16, 0x33)
+	p := plantAck(t, []raw.Record{e0}, []raw.Record{s, y}, 1, []raw.Record{c})
+	p.fault.Store(false)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [0,8) = pending %v, err %v, want done", pending, err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x33}) || bytes.Contains(got, []byte{0x10}) {
+		t.Errorf("after the restart the dropped [0,8) read %x missing %v, want neither S's bytes nor E0's", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x33}, 8)) {
+		t.Errorf("after the restart the kept [8,16) read %x missing %v, want S's bytes", got, missing)
 	}
 }

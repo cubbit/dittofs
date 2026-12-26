@@ -179,6 +179,31 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		}
 		c.cutGuard.ForgetMoved(id, q)
 	}
+	// A piece the open found shadowed is named over the overlap with a
+	// synced superseded loss, not an acknowledged one: the next open clips
+	// the named record over that piece alone, where an acknowledged loss
+	// would withhold it whole and take the pieces it alone still serves.
+	for _, q := range c.cutGuard.ShadowedFrom(id, p.Extent, p.Version) {
+		if inPieces(now, q.Record) {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		if _, err := c.set.State(q.Record.Segment); err != nil {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		tag := q.Tag
+		if tag == 0 {
+			tag = owner
+		}
+		if _, err := c.dur.Lose(ctx, durability.Loss{
+			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+			Reason: core.LossSuperseded, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
+		}); err != nil {
+			return err // the entry stays, for the retry to name
+		}
+		c.cutGuard.ForgetMoved(id, q)
+	}
 	return nil
 }
 

@@ -72,7 +72,8 @@ type Loss struct {
 	Reported bool
 
 	// Withdrawal says the loss withdraws a repack copy an abandoned unit
-	// left on disk (WithdrawCopy): superseded with the synced bit clear,
+	// left on disk, or a source its published kept copy took over
+	// (WithdrawCopy): superseded with the synced bit clear,
 	// it counts nothing and publishes no event, and the open that finds
 	// its record publishes none either (core.Withdrawal).
 	Withdrawal bool
@@ -640,14 +641,16 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 	d.dir.setClaimEvent(piece{dropped, ev.Extent}, d, published.SeqNum)
 }
 
-// WithdrawCopy appends and syncs the loss record that withdraws a repack copy
-// its unit abandoned: the copy is on disk, or may yet land there, at the
-// version of the record it copied, under its own sequence number seq, and is
-// published in no index, so without the record the next open rebuilds it and
-// serves it, even over a drop of the record it copied. The record is
-// superseded, over the copy's extent: it raises no generation, leaves no
-// marker, counts nothing and publishes no event (core.Withdrawal), for the
-// copied record still holds the bytes. It runs even when ctx is done, since an abandoned unit is often a
+// WithdrawCopy appends and syncs the loss record that withdraws a record the
+// index no longer points at: a repack copy its unit abandoned — on disk, or
+// yet to land there, at the version of the record it copied, under its own
+// sequence number seq, published in no index — or a source record a
+// published kept copy took over, left standing in its segment. Without the
+// record the next open rebuilds it and serves it, even over a drop of what
+// now holds its bytes. The record is superseded, over ext: it raises no
+// generation, leaves no marker, counts nothing and publishes no event
+// (core.Withdrawal), for the copied record, or the published copy, still
+// holds the bytes. It runs even when ctx is done, since an abandoned unit is often a
 // cancelled one: only the layer's own refusals stop it. A refused withdrawal
 // hands the copy's piece back, so a later loss naming the copy appends its
 // record.
@@ -655,9 +658,10 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 // decision: the record says the copy was dropped unsynced, whether or not its
 // sync completed, because that is the rule the withdrawal needs: an open
 // withholds the named record whole, by its sequence number, and cuts nothing
-// else, and the record stays live while a range of the copy's file below its
-// numbers stands in another segment — the copy's own, which the caller notes
-// before it withdraws. A synced superseded loss would instead cut the copy's extent
+// else, and the record stays live while a range of the named record's file
+// below its numbers stands in another segment — a copy's own, which the
+// caller notes before it withdraws, or a source's, registered in its
+// segment since it was appended. A synced superseded loss would instead cut the copy's extent
 // after the open fed it, and the copy — the same version as its source under
 // a higher number — had already displaced its source there, so the cut would
 // leave a hole where the source still serves. The copy was never published,
@@ -683,10 +687,16 @@ func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file c
 // holds stays with it, so a call refused before its take — a done context,
 // say — never frees another loss's claim for a second record.
 //
-// ponytail: whether this call took the piece is read before the call, so a
-// concurrent Lose of the same piece between the two reads would have its
-// claim handed back. Answer the take from Lose itself if two callers ever
-// name one copy's piece at once; today the cut guard serializes them.
+// ponytail: whether this call took the piece is read before the call, and
+// nothing serializes it with a drop naming the same piece: a drop's naming of
+// a source runs while the abandoning unit's flight is still open, beside the
+// unit's withdrawal of that source. A Lose that takes the piece between the
+// two reads has its claim handed back; and a drop that finds the piece held
+// by this call answers it named, though this call's refusal then hands it
+// back with no record on disk, so with both refused the source can serve
+// again at the next open. Answer the take from Lose itself, and keep a
+// refused withdrawal's piece for the caller's retry, if spent headroom ever
+// refuses a withdrawal beside a drop of the same piece.
 func (d *Durability) NameCopy(ctx context.Context, l Loss) error {
 	k := piece{l.Seq, l.Extent}
 	heldBefore := d.dir.holds(k)

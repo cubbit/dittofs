@@ -68,11 +68,13 @@ const (
 )
 
 // Withdrawal reports whether a loss record of reason r with synced bit synced,
-// found at open, is the withdrawal of a repack copy an abandoned unit left on
-// disk: superseded with the synced bit clear, a pair no other record the
-// journal writes carries, for the reconcile's drop always sets the bit. A
-// withdrawal drops the named copy whole at open and publishes no loss event,
-// for it reports nothing lost: the copy's source still holds the bytes.
+// found at open, is a withdrawal: of a repack copy an abandoned unit left on
+// disk, or of a source record a published kept copy took over. It is
+// superseded with the synced bit clear, a pair no other record the journal
+// writes carries, for the reconcile's drop always sets the bit. A withdrawal
+// drops the named record whole at open and publishes no loss event, for it
+// reports nothing lost: a withdrawn copy's source, or a withdrawn source's
+// published copy, still holds the bytes.
 //
 // decision: the pair is the withdrawal's mark on disk rather than a reason of
 // its own, which would change the loss record's format. Overturned by any
