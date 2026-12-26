@@ -65,9 +65,6 @@ type hints struct {
 // table dropped to make room has its queued hints discarded too, on the
 // share that last read it. A file read through two shares can leave hints on
 // the other's queue, which its consumers skip once the file's window resets.
-//
-// decision: the read's time is not taken: no rule of the window reads it,
-// so the replays need no clock. Take it once a rule ages a window out.
 func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
 	ss := b.settings.Load()
 	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock), b.share.ID)
@@ -328,11 +325,9 @@ func (s *speculator) stillMissing(b *binding, f entity.FileID, g *blockFetch, ca
 // readaheadBlock: the whole block brings their chunks too, so they fill now
 // rather than the next hint fetching the block again for them.
 //
-// decision: the tail fills up to one readaheadBlock past the window's end,
-// beyond the bound read-ahead keeps to its window, as the whole-block fetch
-// the window admitted brought those bytes anyway; never past where the scan
-// crosses the cap. Withdrawn if the window is ruled to bound fills, not only
-// fetches.
+// The tail fills up to one readaheadBlock past the window's end, as RFC 8
+// §7.4 S3 allows a whole block fetched inside the window, and never past
+// where the scan crosses the cap.
 //
 // ponytail: one read can queue several hints of a file at once, as its
 // window opens or doubles, and consumers take them side by side, so the next

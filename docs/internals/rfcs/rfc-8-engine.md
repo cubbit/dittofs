@@ -2957,7 +2957,7 @@ reader it has seen go sequentially, and pre-warm of a set of files an operator
 names. It plans; the syncer's fetcher executes ([RFC 3 §4.5](rfc-3-syncer.md#4.5%20Speculation%20is%20executed%20here%20and%20decided%20elsewhere)); `fill`
 still decides whether each fetched extent fills ([§7.3](#7.3%20Filling%20is%20a%20decision)).
 
-**Inputs:** each read's `(file, off, len, time)`; pre-warm pages, each one
+**Inputs:** each read's `(file, off, len)`; pre-warm pages, each one
 `PreWarm` call's list of files, which the node enumerated from a share or a
 subtree and pages ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)); the share's speculation budget; the journal's
 free capacity and the write low-water mark. **Output:** fetch hints —
@@ -2965,7 +2965,7 @@ free capacity and the write low-water mark. **Output:** fetch hints —
 issued.
 
 The speculator is an unexported struct. It takes each read's
-`(file, off, len, time)` and a pre-warm's file list, and yields fetch hints
+`(file, off, len)` and a pre-warm's file list, and yields fetch hints
 labelled speculation, and cancellations, to the syncer's `Prefetch`.
 
 **Rules.**
@@ -2978,7 +2978,9 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   a write meets capacity pressure.
 - **S3 — it is bounded.** Bytes of speculation in flight per share **MUST** stay
   within the share's speculation budget, and read-ahead ahead of one reader within
-  its window. A speculative fetch's bytes count until its fills have returned.
+  its window. A whole block fetched inside the window may also fill the file's
+  bytes it carries past the window, up to one more block. A speculative fetch's
+  bytes count until its fills have returned.
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
   the node counts the pages done.
@@ -2996,13 +2998,16 @@ a window.
 > opens a window of one block ahead; each further read that continues where the
 > last ended doubles the window, up to its cap: the read-ahead cap settings
 > `readahead.max_blocks` and `readahead.max_bytes` ([RFC 13](rfc-13-configuration.md); proposal: 8 blocks or
-> 64 MiB, whichever is smaller). A read at 900 MiB does not continue, and resets
-> the window to zero; a second read continuing from 900 MiB opens it again.
+> 64 MiB, whichever is smaller). Each read hints from where the last hint ended
+> to the window's end past the read, rounded down to a block edge, so each byte
+> is hinted once and no hint passes the window. A read at 900 MiB does not
+> continue, and resets the window to zero; a second read continuing from 900 MiB
+> opens it again. With 4 MiB blocks:
 >
 >     read [0,1)    → window 0            (nothing known yet)
->     read [1,2)    → window 1 block      → hint block 1
->     read [2,3)    → window 2 blocks     → hint blocks 2, 3
->     read [3,4)    → window 4 blocks     → hint blocks 4–7
+>     read [1,2)    → window 1 block      → hint [2, 4) MiB
+>     read [2,3)    → window 2 blocks     → hint [4, 8) MiB
+>     read [3,4)    → window 4 blocks     → hint [8, 20) MiB
 >     read [900,901)→ window 0            → cancel queued hints for f
 
 **Pre-warm.** An explicit request over a set of files, run on a flow of its own so

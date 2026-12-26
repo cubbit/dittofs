@@ -196,7 +196,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R30 | The speculator is an unexported struct: it takes each read's `(file, off, len, time)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
+| R30 | The speculator is an unexported struct: it takes each read's `(file, off, len)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
 | R31 | §7.4 S1: every hint is issued through `Prefetch`, and the engine sets no other priority | MUST | RFC 8 §7.4, E25; RFC 3 §4.4 | T17.6 |
 | R32 | §7.4 S2: speculative fills stop while free capacity is below the low-water mark, and queued hints are cancelled when a write meets capacity pressure | invariant | RFC 8 §7.4, E25 | T17.7 |
 | R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window | MUST | RFC 8 §7.4 | T17.6, T17.7 |
@@ -727,7 +727,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Track:** B. **Depends on:** T17.5.
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
-  each read's `(file, off, len, time)` updates the window as R36 says, the only work on `Read`'s
+  each read's `(file, off, len)` updates the window as R36 says, the only work on `Read`'s
   goroutine; each hint is a `(binding, file, block)` carrying the triggering read's step-1 `asOf` (R28),
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
@@ -773,10 +773,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   arrival order and passes each call through, with more hints queued behind them; a demand read of
   another file is issued, one held prefetch released, and the next get to reach the store is the
   demand read's, not a queued hint's (catches a hint issued through `Fetch`, which would queue as
-  demand ahead of it, R31, R45); `Unbind` of a share with a consumer held mid-stream, returning only
-  after its release (catches a consumer outliving its share, E13); the agreement test for
+  demand ahead of it, R31, R45); `Unbind` of a share with a consumer held mid-stream, returning while the get is still held,
+  with no consumer left running (catches a consumer outliving its share, E13); the agreement test for
   `Extents`; a sequential read under `WithoutReadahead`, no prefetch issued (catches a control that
-  leaves read-ahead on). The replays use the injected clock for `time`.
+  leaves read-ahead on).
 
 ### T17.7 Speculation budget, cancellation and its counters
 

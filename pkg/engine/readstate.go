@@ -123,13 +123,10 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.
 	}
 	st.end, st.scan = off+n, st.scan+n
 	s := seen{continues: true, scan: st.scan, gen: st.gen}
-	// decision: the window is measured from the read's end, and a frontier
-	// keeps each byte hinted once, so a read hints only the blocks its window
-	// newly reaches (1, then 2, 3, 5, ... new blocks), never the 1, 2, 4 new
-	// blocks of RFC 8's example, whose frontier would run past the window
-	// once capped. A cap below one block opens no window: read-ahead is off
-	// while fill's scan rule still takes scans up to the cap. Withdrawn if
-	// the RFC's example is ruled to bind over the window's bound.
+	// The window is measured from the read's end, and a frontier keeps each
+	// byte hinted once, so a read hints only the blocks its window newly
+	// reaches. A cap below one block opens no window: read-ahead is off while
+	// fill's scan rule still takes scans up to the cap.
 	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock)
 	if st.window == 0 {
 		return s
