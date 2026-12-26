@@ -388,12 +388,12 @@ rows of RFC 20's deferral ledger.
 | E11 | Byte-range locks and change notification | `LOCK`, waiting locks, `CHANGE_NOTIFY` | 5 | 14 | C | E16 |
 | E12 | Security descriptors and quotas | the descriptor codec, `translate`'s descriptor functions, principals by SID, security and quota classes | 5 | 12.5 | B | E16 |
 | E13 | Control codes and Previous Versions | the `ioctl/` codes of Appendix F, server-side copy; snapshots parked (§6.5) | 4 | 9 | C | E16 |
-| E14 🔀 | Wire tests against Samba | the differential runner, SMB scripts per area, the divergence list | 4 | 13 | B | E16 |
+| E14 🔀 | Wire tests against Samba | the ordered comparison and its runner, SMB scripts per area, the divergence list, the nightly suite | 7 | 18 | B | E16 |
 | E15 🔀 | Integration with the node | settings, the SMB suites turned on | none | planned after S7 | team | E16 (partly) |
 | E16 🔀 | E2E green | in-process rows, every SMB suite burned down to green, e2e, Windows and system rows, cross-protocol rows, benchmarks, pins | 7 | 22.5 | team | none |
-| | **Total** | | **87** | **230.75** | | |
+| | **Total** | | **90** | **235.75** | | |
 
-**Plan estimate: 87 subtasks, 230.75 man-days, not counting epic 15.**
+**Plan estimate: 90 subtasks, 235.75 man-days, not counting epic 15.**
 
 Nor T16.3, the SMB suites' burn-down, which is planned after E15 as E15 is (§6.2, point 12), nor
 the two rows parked in §6.5's deferral ledger: T13.4's Previous Versions and T16.1's remote outage
@@ -556,7 +556,7 @@ holds its S4 and its epic 7.
   (S4), a guest's,
   waits for no sign-in but for T6.1's guest flag (plan gap 19), and its signed one (S4b) for RFC
   18's plan's S2 (S6a). E9 needs E7's `CREATE` and E6's `TREE_CONNECT`, which tracks C and B finish
-  well before. At 70 man-days this is the longest track and the workload's critical path.
+  well before. At 70 man-days this is the workload's critical path, and as long as track B.
 - **Track B: E2's T2.4, E4 but T4.3, E6's T6.1 to T6.4, T4.3, T6.5, E12, E14, and T2.5 as soon
   as S2b lands.** The amendments below the adapter, then authentication, then trees and the RPC
   services, then security descriptors, then the wire tests.
@@ -567,8 +567,8 @@ holds its S4 and its epic 7.
   Kerberos, and T4.3's rows wait for S6b anyway. T2.4 and E4 but T4.3, 16.25 man-days, end inside
   E3's 24, so E5 starts no later. In E6, `TREE_CONNECT` comes first because every file
   request needs a tree. E14's runner and scripts are built against Samba alone and its DittoFS side
-  waits for S5. At 65.25 man-days the track ends about 5 man-days before track A; it then takes E16's
-  in-process rows (T16.1, T16.2) as S5 and their epics allow.
+  waits for S5. At 70.25 man-days the track ends with track A; it then takes E16's in-process rows
+  (T16.1, T16.2) as S5 and their epics allow.
 - **Track C: E7, E8, E13, E11.** The data path, then file information and names, then control codes,
   then locks and notification, all on the open E7 resolves. E13 goes before E11 because E11 waits
   partly on E9 (track A, about man-day 57 of the tracks, which start at S2) and E13, with
@@ -579,7 +579,7 @@ holds its S4 and its epic 7.
   and streams. At 66 man-days.
 - **The team.** E1 and E2 but T2.4 and T2.5 before the tracks, which start at S2 without them; E15
   at S7; E16 after the tracks. E1, E2 but T2.4 and T2.5, and E16, 29.5 man-days, are the
-  difference between the tracks' 201.25 and the plan's 230.75.
+  difference between the tracks' 206.25 and the plan's 235.75.
 - **The FSLogix workload.** One VHDX of 10 to 30 GB per user, held open through one handle all
   session, overwritten at random in 64 KiB pieces, and truncated at sign-out. It can first run at
   three points, each as early as the dependencies allow:
@@ -1330,7 +1330,7 @@ RFC 17 §5.2, §5.9; RFC 12 §2.5, §2.10.
 
 ### Epic 14 - Wire tests against Samba 🔀
 
-**Epic 14 estimate: 4 subtasks, 13 man-days.**
+**Epic 14 estimate: 7 subtasks, 18 man-days.**
 
 The differential runs of RFC 20 §8 for SMB: one script sent to Samba and to DittoFS, both
 captured, normalised field by field and compared, every difference that survives a bug or a
@@ -1340,15 +1340,17 @@ fixture; the DittoFS side waits for S5.
 
 RFC sections: RFC 20 §8, Appendix C; RFC 22 §18's wire-test paragraph (the SMB divergence list).
 
-- T14.1 The differential runner: scripts through the scripted client, capture, field decoding,
-  normalisation by named field, the matcher, and a divergence list whose entry names one field of
-  one script and fails once it no longer differs.
-- T14.2 SMB scripts for negotiation and security setup (one with signing and sealing on), opens and
-  caching grants, and locks.
-- T14.3 SMB scripts for listings at buffer edges, information queries, every status the error table
-  produces, and the commands answered not supported.
-- T14.4 The divergence list from RFC 22's rules (SMB1 refused, no 8.3 names, no compression, …);
-  no suite is registered while plan gap 12 is open.
+- T14.1 The comparison: both captures decoded field by field, normalised by named field, and
+  compared request by request, in order.
+- T14.2 The runner: scripts through the scripted client, the captures, the script `negotiate`, and
+  the control, which compares the fixture's two Samba servers.
+- T14.3 The scripts for sessions, one of them sealed, and trees.
+- T14.4 The scripts for opens, leases, durable handles, locks and notifications.
+- T14.5 The scripts for listings at buffer edges and information queries.
+- T14.6 The scripts for the error table's statuses and the commands answered not supported, with a
+  check that every status has a step or a reason it can't be provoked.
+- T14.7 The DittoFS side: the divergence list from RFC 22's rules (SMB1 refused, no 8.3 names, no
+  compression, ...), the known failures, and the nightly suite `smb-wire`, which blocks nothing.
 
 ### Epic 15 - Integration with the node 🔀
 
@@ -1552,9 +1554,9 @@ settled keeps its number, with what settled it.
     RFC 22 Appendix G: no call turns an existing empty file into a symlink, so
     `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are `STATUS_NOT_SUPPORTED` until one does.
     Epic 8.
-12. **The wire tests' suite** (RFC 22 §18's suites paragraph). It says no suite runs the wire tests
-    yet, and this plan registers none: until the paragraph names one, E14's differential runs are
-    run by hand and fail no pull request. Epic 14.
+12. **The wire tests' suite** (RFC 22 §18's suites paragraph). Settled: they run nightly, in the
+    suite `smb-wire`, and block nothing. T14.7 registers it and names it in the paragraph, which
+    until then says that no suite runs them. Epic 14.
 13. **The durable-handles listing** (RFC 20's plan's ledger; RFC 23). Settled by the deferral
     ledger (§6.5): RFC 23 defines no endpoint for it, so the row is unowned there and this plan
     builds none.
@@ -1786,8 +1788,7 @@ thread is named.
 3. **Points outside the plan.** S5 waits for RFC 20's epic 7 on #4050's S2 (§6.2, point 3); S6a
    and S6b are RFC 18's plan's (#4058), which has not merged. If its S2 comes after E5, S4b and
    the loopback rows that need it wait for it; if S5, S6a or S6b come late, E14's DittoFS side
-   and E16's in-process rows wait, and track B, which ends first, has nothing to fill with but
-   E16's rows.
+   and E16's in-process rows wait, and track B has nothing to fill with but E16's rows.
 4. **Lifted code.** The Kerberos, SPNEGO and NTLM mechanism code comes from `develop`'s history
    (RFC 20 Appendix B); it is re-tested against published vectors and captures, since v1's tests ran
    on real stores.
@@ -1855,6 +1856,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
 | T13.4, Previous Versions, with §18's §15 rows (E13; §6.2, point 9) | `Snapshots` answers an empty list until RFC 12's store view, which #3119 leaves for later; kept in E13, it would stall track C on RFC 12 | the stage that builds RFC 12's store view, running T13.4 as written here | RFC 12's store view answers `Snapshots` |
 | T16.1's remote outage on reads on the composed node, §18's §16.5 row (E16; §7) | a journal-only node has no remote tier to fail; the row's `memory.New` half, through `vfstest.Faults`, stands in T7.6 and T9.5 | RFC 8's second part, the remote tier (stage 3 of #3119, planned separately) | a composed node with a remote tier |
+| Wire scripts for the RPC services on `IPC$`, quotas, the control codes RFC 22 serves and a Kerberos sign-in (E14, §1.2 of its document) | RFC 20 §8.5 names no script for the first three, which E6, E12 and E13 test; Kerberos needs Samba and the node in one domain (S6b) | unowned | a client depends on one of these replies where Samba's differs, or a test's node can join the fixture's domain |
 | `internal/mfsymlink`, Minshall+French symlinks, which RFC 20's plan's ledger gives this plan (§6.4) | RFC 22 names no Minshall+French symlink, so no epic builds it | unowned | RFC 22 states them, or a recorded decision drops them |
 | the v1 SMB switches and settings RFC 13's rows do not carry: the signing, encryption and guest switches, and the sizes and credits knobs (RFC 20's epic 1, its §9) | v1 behaviour a first customer's SMB setup may rely on; nothing on this branch reads them | this plan | claimed or dropped before the cutover (stage 7) |
 
