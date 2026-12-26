@@ -933,9 +933,9 @@ func (r *soakRun) step() {
 // move advances the clock by d between two waits for the engine's group
 // commit and removal loop to go idle. The self-fence times a store write
 // transaction on this clock, so one in flight across a move reads as
-// outstanding that long and fences the node, which answers every Write and
-// Commit retry-later. The wait after runs what the move made due, a failed
-// commit's retry among them, before the next call reads the fence.
+// outstanding that long and fences the node. The wait after runs what the
+// move made due, a failed commit's retry among them, before the next call
+// reads the fence.
 //
 // decision: a call that waiting runs beside a move can still start a
 // transaction between the first wait and the move, or make one itself. It
@@ -953,9 +953,9 @@ func (r *soakRun) move(ctx context.Context, d time.Duration) error {
 	return r.idle(ctx)
 }
 
-// idle returns once the engine's loops wait with nothing due. A share the
-// engine does not serve now, unbound or quiesced, has none to wait for, nor
-// has a run with no composition.
+// idle returns once the engine's loops wait with nothing due. Idle cannot
+// reach the loops of a share the engine does not serve now, unbound or
+// quiesced, and a run with no composition has none.
 func (r *soakRun) idle(ctx context.Context) error {
 	if r.c == nil {
 		return nil
@@ -1188,10 +1188,10 @@ func truncateGrows(size int64, reported vfs.File) bool {
 
 // waiting runs call, a client call, and moves the test clock while it waits:
 // every soakTick of real time, through move, by a step the seed's clock
-// stream draws, up to twice ExistenceAge as between calls. A call waiting on the engine's timers,
-// such as an existence commit it retries after the store failed it, gets them
-// as it would on a running clock; a call waiting on anything else still meets
-// its own deadline.
+// stream draws, up to twice ExistenceAge as between calls. A call waiting on
+// the engine's timers, such as an existence commit it retries after the store
+// failed it, gets them as it would on a running clock; a call waiting on
+// anything else still meets its own deadline.
 func (r *soakRun) waiting(call func()) {
 	// Ended when the call returns, or at the call's own backstop.
 	ctx, cancel := context.WithTimeout(context.Background(), soakCallBound)
@@ -1206,6 +1206,8 @@ func (r *soakRun) waiting(call func()) {
 				return
 			case <-time.After(soakTick):
 				d := time.Duration(r.clockSteps.Int64N(int64(2 * enginetest.Settings.ExistenceAge)))
+				// Ended by the call's return or backstop, or by an Idle
+				// error, which mustMove below meets again and reports.
 				if r.move(ctx, d) != nil {
 					return
 				}
