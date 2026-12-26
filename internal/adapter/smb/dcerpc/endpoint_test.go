@@ -101,6 +101,7 @@ func TestBindAnswersEachContext(t *testing.T) {
 		{"NDR64 before NDR in one context", [][]byte{proposal(0, srvsvc, ndr64, ndr)}, [][]byte{accepted}},
 		{"NDR64 alone", [][]byte{proposal(0, srvsvc, ndr64)}, [][]byte{noTransfer}},
 		{"another interface", [][]byte{proposal(0, wkssvc, ndr), proposal(1, srvsvc, ndr)}, [][]byte{noAbstract, accepted}},
+		{"another interface at this one's version", [][]byte{proposal(0, version(wkssvc, 3, 0), ndr)}, [][]byte{noAbstract}},
 		{"another major version", [][]byte{proposal(0, version(srvsvc, 2, 0), ndr)}, [][]byte{noAbstract}},
 		{"a later minor version", [][]byte{proposal(0, version(srvsvc, 3, 1), ndr)}, [][]byte{noAbstract}},
 		{"another version of NDR", [][]byte{proposal(0, srvsvc, version(ndr, 1, 0))}, [][]byte{noTransfer}},
@@ -341,6 +342,7 @@ func TestProtocolErrors(t *testing.T) {
 		{"a fragment of no request", [][]byte{call(last, 5, 0, opEcho, nil)}, unordered(5)},
 		{"a fragment of another call", [][]byte{call(first, 5, 0, opEcho, nil), call(last, 6, 0, opEcho, nil)}, unordered(6)},
 		{"a request inside another", [][]byte{call(first, 5, 0, opEcho, nil), call(first, 6, 0, opEcho, nil), call(last, 6, 0, opEcho, nil)}, unordered(6)},
+		{"a request inside itself", [][]byte{call(first, 5, 0, opEcho, nil), call(first, 5, 0, opEcho, nil), call(last, 5, 0, opEcho, nil)}, unordered(5)},
 		{"a rejected context's fragments", [][]byte{call(first, 5, 9, opEcho, nil), call(0, 5, 9, opEcho, nil), call(last, 5, 9, opEcho, nil)}, fault(whole|didNotExecute, 5, 9, 0x1C010003)},
 		{"a request with authentication", [][]byte{authenticated(call(whole, 5, 0, opEcho, echo(nil)))}, fault(whole|didNotExecute, 5, 0, 0x00000005)},
 		{"a request shorter than its fields", [][]byte{pdu(typeRequest, whole, 5, make([]byte, 7))}, unordered(5)},
@@ -445,7 +447,9 @@ func TestReplyFragments(t *testing.T) {
 // a reply that fills it is held, and past it nothing runs until they are read.
 func TestReplyBound(t *testing.T) {
 	const bound1M, frag, full = 1 << 20, 4280, 4280 - 24
-	p := bound(t, frag)
+	svc := vfstest.Faults(memory.New(t))
+	p := pipe{t, NewEndpoint(testInterface("test", svc))}
+	p.bindTo(frag)
 	room := int(le.Uint32(response(t, p.send(call(whole, 5, 0, opRoom, u32(0))), 5, frag)))
 	if want := bound1M/frag*full + bound1M%frag - 24; room != want {
 		t.Fatalf("a call on an empty pipe has room for %d bytes, want %d", room, want)
@@ -455,14 +459,18 @@ func TestReplyBound(t *testing.T) {
 	if err := write(call(whole, 6, 0, opFill, u32(uint32(room)))); err != nil {
 		t.Fatalf("a reply of %d bytes, the room there is: %v", room, err)
 	}
+	svc.Fail(vfs.OpListShares, errTest) // fires on a call that reaches the service
 	for _, b := range [][]byte{
-		call(whole, 7, 0, opEcho, echo(nil)),
+		call(whole, 7, 0, opCaller, nil),
 		call(whole, 7, 0, opNone, nil),
 		pdu(typeAlter, whole, 7, bindBody(frag, proposal(0, srvsvc, ndr))),
 	} {
 		if err := write(b); !errors.Is(err, ErrLimit) {
 			t.Errorf("a PDU of type %d with no room for its answer: %v, want %v", b[2], err, ErrLimit)
 		}
+	}
+	if got := svc.Disarm(); len(got) != 1 {
+		t.Error("a call with no room for its answer reached the service")
 	}
 	b := make([]byte, bound1M)
 	n, left := p.Read(b[:100])
@@ -491,8 +499,39 @@ func TestReplyBound(t *testing.T) {
 	want(t, "a call whose reply does not fit", pdus[len(pdus)-1], fault(whole, 10, 0, 0x1C010013))
 }
 
-// A held call keeps the pipe from nobody who reads it, and from the next
-// request until it has answered; each is run as its own caller.
+// A read while a call runs in the service finds the pipe empty at once.
+func TestReadDoesNotWaitForACall(t *testing.T) {
+	svc := vfstest.Faults(memory.New(t))
+	p := pipe{t, NewEndpoint(testInterface("test", svc))}
+	p.bindTo(4280)
+	hold := svc.Hold(vfs.OpListShares)
+	wrote := make(chan error, 1)
+	go func() { wrote <- p.Write(t.Context(), as(1001), call(whole, 5, 0, opCaller, nil)) }()
+	<-hold.Reached()
+	read := make(chan [2]int, 1)
+	go func() {
+		n, left := p.Read(make([]byte, 100))
+		read <- [2]int{n, left}
+	}()
+	select {
+	case got := <-read:
+		if got != [2]int{} {
+			t.Errorf("a read while a call runs answers %d bytes and leaves %d, want none", got[0], got[1])
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a read waits for the call that is running")
+	}
+	hold.Release()
+	if err := <-wrote; err != nil {
+		t.Errorf("the write: %v", err)
+	}
+	if got := response(t, p.drain(), 5, 4280); !bytes.Equal(got, u32(1001)) {
+		t.Errorf("the call answers %x, want its caller, %x", got, u32(1001))
+	}
+}
+
+// A request waits for the call before it to answer, or for its own deadline;
+// each is run as its own caller.
 func TestCallsTakeTurns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := vfstest.Faults(memory.New(t))
@@ -508,20 +547,24 @@ func TestCallsTakeTurns(t *testing.T) {
 		go write(t.Context(), 1002, 6)
 		synctest.Wait() // the second waits for its turn
 
-		if n, left := p.Read(make([]byte, 100)); n != 0 || left != 0 {
-			t.Errorf("a read while the first call runs answers %d bytes and leaves %d, want none", n, left)
-		}
-		select {
-		case err := <-wrote:
-			t.Errorf("a write returned %v while the first call runs", err)
-		default:
+		if len(wrote) != 0 {
+			t.Error("a write returned while the first call runs")
 		}
 
 		// A third gives up at its own deadline, with nothing run.
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		if err := p.Write(ctx, as(1003), call(whole, 7, 0, opCaller, nil)); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("a write whose turn does not come: %v, want %v", err, context.DeadlineExceeded)
+		third := make(chan error, 1)
+		go func() { third <- p.Write(ctx, as(1003), call(whole, 7, 0, opCaller, nil)) }()
+		<-ctx.Done()
+		synctest.Wait()
+		select {
+		case err := <-third:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("a write whose turn does not come: %v, want %v", err, context.DeadlineExceeded)
+			}
+		default:
+			t.Error("a write waits for its turn past its deadline")
 		}
 
 		hold.Release()
