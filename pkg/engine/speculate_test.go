@@ -445,7 +445,7 @@ func TestAFailedReadsHints(t *testing.T) {
 // continuing read whose scan passes its own block's size but not one
 // read-ahead block fills.
 func TestFillsScanCapCountsInReadaheadBlocks(t *testing.T) {
-	r := newAhead(t, 2, rigOpts{})
+	r := newAhead(t, 3, rigOpts{})
 	share := r.share
 	share.Settings.ReadaheadBlocks, share.Settings.ReadaheadBytes = 1, 1<<30
 	if err := r.e.Bind(t.Context(), share); err != nil {
@@ -772,4 +772,127 @@ func (r *remoteRig) keyCount(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// A hint asks for no block the journal came to hold whole while the hint's
+// earlier block streamed. The reader passes three of the hint's four blocks
+// by demand, and their fills land, while its first prefetch is held at the
+// store.
+func TestAHintSkipsABlockFilledSinceItResolved(t *testing.T) {
+	r := newAhead(t, 2*aheadChunks, rigOpts{})
+	share := r.share
+	share.Settings.ReadaheadBlocks = 2 // the cap's edge is the file's end: one hint of carved bytes
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	f, want, blocks := r.layout(t, "filled since", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: 1}, seg{chunks: 1}, seg{chunks: 1}, seg{chunks: 1})
+	arrived, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	first := sync.OnceFunc(func() { close(arrived) })
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blocks[0]), Count: 1, When: func(memory.Match) bool { first(); return true }}, memory.Hold(0, hold))
+
+	const reached = 3 // the third read's window reaches the carved blocks
+	for i := range 2*aheadChunks - 1 {
+		if i == reached {
+			within(t, "the hint's first prefetch never reached the store", arrived)
+		}
+		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
+	}
+	r.waitFills(t, 3, 0) // the journal holds every block of the hint but the last
+	release()
+	r.settle(t)
+	if names, _ := r.prefetchedBlocks(); !slices.Equal(names, []entity.BlockName{blocks[0], blocks[3]}) {
+		t.Errorf("prefetches %v, want only the first and the last of the hint's blocks %v: the journal held the others whole", names, blocks)
+	}
+}
+
+// A hint's fill is refused when its file changed after the journal answered
+// the read that queued it, though the change lands after the hint's covering
+// lookup and outside its extent: the fill names that read's asOf, never one
+// read after the lookup.
+func TestAHintFillsAtTheAsOfBeforeItsLookup(t *testing.T) {
+	var r *remoteRig
+	var f entity.FileID
+	wrote := make(chan error, 1) // the hook runs on a consumer's goroutine
+	r = newAhead(t, 2*aheadChunks, rigOpts{content: func(inner engine.Content) engine.Content {
+		return &afterCovering{Content: inner, hook: func() {
+			_, err := r.e.Write(context.Background(), r.share.ID, f, 0, []byte("after"), engine.WriteOpts{})
+			wrote <- err
+		}}
+	}})
+	var want []byte
+	f, want, _ = r.layout(t, "asof", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks})
+	for i := range 3 { // held bytes, so the first lookup is the hint the third read queues
+		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
+	}
+	if err := within(t, "the hint never looked its block up", wrote); err != nil {
+		t.Fatalf("the write after the lookup = %v, want nil", err)
+	}
+	r.settle(t)
+	if got, _ := r.fills(); got["done"] != 0 || got["refused"] != 1 {
+		t.Errorf("fills %v, want none done and 1 refused: the file changed after the read's asOf", got)
+	}
+}
+
+// A hint applies the file's pending operations as a read does: a carved block
+// under a deallocate the store has not committed yet is a hole, so its old
+// bytes are neither fetched nor filled over it.
+func TestAHintSeesAPendingDeallocate(t *testing.T) {
+	const carved = aheadChunks * aheadChunk // the carved block's offset, and its length
+	r := newAhead(t, 2*aheadChunks, rigOpts{})
+	f, want, _ := r.layout(t, "pending", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks})
+	v, err := r.h.Deallocate(t.Context(), journal.NewFileID(f), journal.Extent{Off: carved, Len: carved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.e.AddOp(f, v.Counter, false, carved, carved)
+	r.readChunks(t, f, want, 0, aheadChunks)
+	if pre := r.flow.prefetched(); len(pre) != 0 {
+		t.Errorf("prefetches %v of a deallocated block, want none", pre)
+	}
+	r.read(t, f, carved, make([]byte, aheadChunk))
+}
+
+// A hint fills a ref that starts inside its chunk from that byte on, as an
+// overwrite of a chunk's first half leaves it: never from the chunk's start.
+func TestAHintFillsFromInsideAChunk(t *testing.T) {
+	const half = aheadChunk / 2
+	r := newAhead(t, 4, rigOpts{})
+	f := r.x.Create(t, "inside")
+	held, c := slices.Concat(payload(aheadChunk, 1), payload(aheadChunk, 2)), slices.Concat(payload(half, 3), payload(half, 4))
+	r.exist(t, r.share.ID, f, 0, 2*aheadChunk+half)
+	r.carve(t, r.share.ID, f, [][]byte{c}, cref{off: 2 * aheadChunk, n: half, skip: half})
+	r.write(t, f, 0, held)
+
+	r.readChunks(t, f, held, 0, 2)
+	if got, _ := r.fills(); got["done"] != 1 {
+		t.Fatalf("fills %v, want the hint's one done", got)
+	}
+	r.read(t, f, 2*aheadChunk, c[half:])
+	if n := r.fetches(); n != 0 {
+		t.Errorf("demand fetches = %d, want 0: the hint filled the bytes read", n)
+	}
+}
+
+// Close does not wait on the remote for a consumer held mid-stream: it ends
+// the consumer's prefetch, and returns while the store still holds its get.
+func TestCloseEndsAConsumerMidStream(t *testing.T) {
+	r := newAhead(t, 2*aheadChunks, rigOpts{})
+	f, want, blocks := r.layout(t, "close", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks})
+	held, releaseGet := r.holdGet(remote.Name(blocks[0]))
+	t.Cleanup(func() { close(releaseGet) })
+	for i := range 3 { // the third read's window reaches the carved block
+		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
+	}
+	within(t, "the prefetch never reached the store", held)
+
+	closed := make(chan error, 1)
+	go func() { closed <- r.e.Close(context.Background()) }()
+	if err := within(t, "Close waited on the held get", closed); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+	if !r.e.FillingIdleForTest() {
+		t.Error("a read-ahead consumer still runs once Close returned")
+	}
 }

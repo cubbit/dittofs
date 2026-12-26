@@ -185,7 +185,7 @@ func (s *speculator) startConsumer(b *binding) {
 		for {
 			// A quiesced share admits nothing new, a remote fetch of its
 			// hints included: its queue is discarded.
-			h, ok := b.hints.next(ctx.Err() != nil || b.quiesced())
+			h, ok := b.hints.next(s.ended(ctx, b) || b.quiesced())
 			if !ok {
 				return
 			}
@@ -235,7 +235,9 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // share, only save work: a hint they skip would find its bytes held, past the
 // end, or refused as stale, or would be a fetch a quiesce lets finish anyway,
 // so no test observes them. Withdrawn if one comes to guard correctness, which
-// then needs its own test.
+// then needs its own test. The journal's Extents asked again before each block
+// after the first is not one of them: it keeps a hint from fetching a block
+// the journal came to hold whole while the hint's earlier blocks streamed.
 //
 // ponytail: each hint asks Extents for the whole file, so a file held in many
 // pieces costs that many extents per hint. Ask the journal for one range's
@@ -279,9 +281,12 @@ resolving:
 			}
 		}
 	}
-	for _, g := range blocksOf(carved) {
+	for n, g := range blocksOf(carved) {
 		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.quiesced() {
 			return
+		}
+		if n > 0 && !s.stillMissing(b, h.f, g, carved) {
+			continue // filled while the hint's earlier blocks streamed
 		}
 		// No guess that later reads want the rest of the block, as a demand
 		// read's start of a block makes: the hint resolved every byte it reads
@@ -294,6 +299,27 @@ resolving:
 			return
 		}
 	}
+}
+
+// ended answers whether a consumer's work must stop: its context ended, or its
+// share's gate or the engine's fill gate shut, read from the gates themselves
+// so no fill starts in the moment before the context's watcher wakes.
+func (s *speculator) ended(ctx context.Context, b *binding) bool {
+	return ctx.Err() != nil || b.gate.isShut() || s.e.filling.isShut()
+}
+
+// stillMissing answers whether the journal still lacks a byte of block g's
+// parts of file f. An Extents error answers true: the prefetch is then
+// issued as before, and a fill over held bytes changes nothing.
+func (s *speculator) stillMissing(b *binding, f entity.FileID, g *blockFetch, carved []part) bool {
+	held, err := b.h.Extents(fileID(f))
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(g.parts, func(i int) bool {
+		p := carved[i]
+		return len(missingIn(held, entity.Extent{Offset: p.off, Length: p.end - p.off})) > 0
+	})
 }
 
 // blockTail adds to carved, and to block g, which is fetched whole and whose
@@ -432,7 +458,7 @@ func (s *speculator) prefetch(ctx context.Context, b *binding, h hint, g *blockF
 		}
 	}
 	for _, f := range fills {
-		if ctx.Err() != nil {
+		if s.ended(ctx, b) {
 			return false
 		}
 		if err := s.e.fillExtent(context.WithoutCancel(ctx), b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
