@@ -135,20 +135,21 @@ func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 		defer e.filling.leave()
 		defer sb.gate.leave()
 		defer sb.fillBound.give(n)
-		e.fillExtent(fctx, sb, f, ref.Offset, p, asOf, v)
+		_ = e.fillExtent(fctx, sb, f, ref.Offset, p, asOf, v) // counted and logged there
 	}()
 }
 
 // fillExtent places p at off of file f of share b's journal, fetched at
-// content version v under the read's asOf, and counts the fill done or
-// refused. Every fill goes through it. A refusal, the file changed since asOf,
+// content version v under the read's asOf, counts the fill done or refused,
+// and answers Fill's error, for a caller that acts on a stale refusal. Every
+// fill goes through it. A refusal, the file changed since asOf,
 // the journal out of room or read-only, is no error of anyone's: the bytes
 // are still the remote's. Any other failure is logged, and answered to no one.
-func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) {
+func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, off int64, p []byte, asOf, v journal.Version) error {
 	err := b.h.Fill(ctx, fileID(f), off, p, asOf, v)
 	if err == nil {
 		e.fillSeries.done.Add(1)
-		return
+		return nil
 	}
 	e.fillSeries.refused.Add(1)
 	if _, capacity := capacityRefusal(err); capacity || errors.Is(err, journal.ErrStaleFill) || errors.Is(err, journal.ErrJournalReadOnly) {
@@ -156,4 +157,5 @@ func (e *Engine) fillExtent(ctx context.Context, b *binding, f entity.FileID, of
 	} else {
 		e.d.Logger.Error("fill failed", "share", b.share.ID, "file", f, "off", off, "len", len(p), "err", err)
 	}
+	return err
 }

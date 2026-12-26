@@ -70,8 +70,8 @@ func TestReadTableTouch(t *testing.T) {
 		if s.continues {
 			wantScan = s.scan
 		}
-		if got, scan := rt.touch(f, s.off, s.n); got != s.continues || scan != wantScan {
-			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got, scan, s.continues, wantScan)
+		if got := rt.touch(f, s.off, s.n, 0); got.continues != s.continues || got.scan != wantScan {
+			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got.continues, got.scan, s.continues, wantScan)
 		}
 		st := rt.shards[0].m[f].Value.(*readState)
 		if st.end != s.off+s.n || st.scan != s.scan {
@@ -86,12 +86,12 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 	var rt readTable
 	for i := range readShardFiles {
 		for sh := range readShards {
-			rt.touch(fileIn(sh, i), 0, 1)
+			rt.touch(fileIn(sh, i), 0, 1, 0)
 		}
 	}
-	rt.touch(fileIn(0, 0), 1, 1) // file 0 of shard 0 read again, so file 1 is its oldest
+	rt.touch(fileIn(0, 0), 1, 1, 0) // file 0 of shard 0 read again, so file 1 is its oldest
 	for sh := range readShards {
-		rt.touch(fileIn(sh, readShardFiles), 0, 1)
+		rt.touch(fileIn(sh, readShardFiles), 0, 1, 0)
 	}
 	total := 0
 	for sh := range readShards {
@@ -111,7 +111,103 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 			t.Errorf("shard %d file %d: kept %v, want %v", c.sh, c.i, ok, c.kept)
 		}
 	}
-	if continues, _ := rt.touch(fileIn(0, 0), 2, 1); !continues {
+	if !rt.touch(fileIn(0, 0), 2, 1, 0).continues {
 		t.Error("the file read again lost its state")
+	}
+}
+
+// windowStep is one read of a replay over the read table, in blocks, and
+// what the table answers: the window after it, the blocks it reads ahead,
+// and whether it cancels queued hints.
+type windowStep struct {
+	off, n    int64 // blocks
+	window    int64
+	ahead     [2]int64 // [from, to) in blocks; equal for none
+	cancelled bool
+}
+
+// replayReads runs steps over a fresh table for one file, the window capped at
+// capBlocks blocks, and checks each answer.
+func replayReads(t *testing.T, name string, capBlocks int64, steps []windowStep) {
+	t.Helper()
+	var rt readTable
+	f := fileIn(0, 0)
+	for _, s := range steps {
+		got := rt.touch(f, s.off*readaheadBlock, s.n*readaheadBlock, capBlocks*readaheadBlock)
+		want := entity.Extent{Offset: s.ahead[0] * readaheadBlock, Length: (s.ahead[1] - s.ahead[0]) * readaheadBlock}
+		if s.ahead[0] == s.ahead[1] {
+			want = entity.Extent{}
+		}
+		st := rt.shards[0].m[f].Value.(*readState)
+		if got.ahead != want || got.cancel != s.cancelled || st.window != s.window {
+			t.Errorf("%s: read of blocks [%d, %d): ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
+				name, s.off, s.off+s.n, got.ahead, got.cancel, st.window, want, s.cancelled, s.window)
+		}
+	}
+}
+
+// The window opens at one block on the first read that continues the last,
+// doubles on each further one up to its cap, and reads ahead to its end past
+// the read, each block once; a read that does not continue resets it and
+// cancels the hints it queued, and a read continuing that one opens it again.
+// A random or strided replay never opens it, and has nothing to cancel.
+func TestReadTableWindow(t *testing.T) {
+	replayReads(t, "sequential", 8, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
+		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
+		{off: 3, n: 1, window: 4, ahead: [2]int64{5, 8}},
+		{off: 4, n: 1, window: 8, ahead: [2]int64{8, 13}},
+		{off: 5, n: 1, window: 8, ahead: [2]int64{13, 14}}, // capped: the window stays at 8
+		{off: 900, n: 1, cancelled: true},
+		{off: 901, n: 1, window: 1, ahead: [2]int64{902, 903}},
+	})
+	replayReads(t, "random", 8, []windowStep{
+		{off: 5, n: 1}, {off: 1, n: 1}, {off: 7, n: 1}, {off: 3, n: 1},
+	})
+	replayReads(t, "strided", 8, []windowStep{
+		{off: 0, n: 1}, {off: 2, n: 1}, {off: 4, n: 1}, {off: 6, n: 1},
+	})
+	replayReads(t, "a scan past the cap", 2, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
+		{off: 2, n: 1, window: 2}, // the scan is 3 blocks, past the cap's 2: nothing more read ahead
+		{off: 3, n: 1, window: 2},
+	})
+	replayReads(t, "a cap below one block", 0, []windowStep{
+		{off: 0, n: 1}, {off: 1, n: 1}, {off: 2, n: 1},
+	})
+}
+
+// A reset moves the file's generation on only while the hint asking it is
+// of the current one, so a stale hint of an older window resets nothing; a
+// file dropped from the table and read again never takes back a generation.
+func TestReadTableResetAndCurrent(t *testing.T) {
+	var rt readTable
+	f := fileIn(0, 0)
+	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock)
+	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock)
+	if !rt.current(f, s.gen) {
+		t.Fatal("the hint of the open window is not current")
+	}
+	if !rt.reset(f, s.gen) {
+		t.Fatal("reset of the current generation reset nothing")
+	}
+	if rt.current(f, s.gen) || rt.reset(f, s.gen) {
+		t.Error("after a reset the old generation is still current, or resets again")
+	}
+	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
+		t.Errorf("after a reset: window %d, frontier %d; want 0, 0", st.window, st.frontier)
+	}
+	if again := rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock); !again.continues || again.ahead.Length == 0 {
+		t.Errorf("a read continuing after a reset = %+v, want it to read ahead again", again)
+	}
+	old := rt.touch(fileIn(1, 0), 0, 1, 0).gen
+	rt.touch(fileIn(1, 0), 0, 1, 0) // a read that does not continue: the generation moves on
+	delete(rt.shards[1].m, fileIn(1, 0))
+	rt.shards[1].lru.Init()
+	rt.touch(fileIn(1, 0), 0, 1, 0)
+	if rt.current(fileIn(1, 0), old) {
+		t.Error("a file dropped and read again took back an old generation")
 	}
 }

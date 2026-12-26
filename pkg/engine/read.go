@@ -61,10 +61,19 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	// no read's latency. Count it once RFC 8 §14 names a series for refusals.
 	start := e.d.Clock.Elapsed()
 	r := reader{e: e, b: b, s: s, f: f}
-	if b.flow != nil { // only a share that can fetch keeps read state
-		r.continues, r.scan = e.readState.touch(f, off, int64(len(dst)))
+	var sn seen
+	if b.flow != nil { // only a share that can fetch keeps read state and reads ahead
+		ss := b.settings.Load()
+		sn = e.spec.reads.touch(f, off, int64(len(dst)), windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock))
+		r.continues, r.scan = sn.continues, sn.scan
+		if sn.cancel {
+			b.hints.cancel(f)
+		}
 	}
 	n, err := r.window(ctx, off, dst)
+	if err == nil && sn.ahead.Length > 0 {
+		e.readAhead(ctx, b, f, sn, r.asOf)
+	}
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
 	}
@@ -126,10 +135,11 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	if err != nil {
 		return 0, false, r.e.journalReadErr(r.b.dev, err)
 	}
+	r.asOf = entity.JournalVersion(asOf.Bytes()) // read ahead at it, whatever the journal held
 	if len(missing) == 0 {
 		return len(dst), false, nil
 	}
-	r.ops, r.asOf = r.e.files.opsAt(r.f, asOf), entity.JournalVersion(asOf.Bytes())
+	r.ops = r.e.files.opsAt(r.f, asOf)
 	n = len(dst) // where the read stops before any fetch, and err why
 	var carved []part
 resolving:

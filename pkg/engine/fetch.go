@@ -120,6 +120,33 @@ type blockFetch struct {
 	decline string                     // why fill declines the read's spans in the block, empty when it takes them
 }
 
+// blocksOf groups carved parts, in file order, by the block carrying their
+// chunks, in the order the blocks are first met.
+func blocksOf(carved []part) []*blockFetch {
+	var blocks []*blockFetch
+	of := map[entity.BlockName]*blockFetch{}
+	for i, p := range carved {
+		loc := p.sp.Loc
+		g := of[loc.Block]
+		if g == nil {
+			g = &blockFetch{name: loc.Block, census: censusOf(loc.Encodings), size: loc.BlockSize, byHash: map[entity.ChunkHash][]int{}}
+			of[loc.Block] = g
+			blocks = append(blocks, g)
+		}
+		h := p.sp.Ref.Chunk
+		if _, ok := g.byHash[h]; !ok {
+			g.want = append(g.want, remote.ChunkRange{Hash: h, Range: remote.Range{Off: loc.Position, Len: loc.Length}})
+			g.missing += loc.Length
+		}
+		g.byHash[h] = append(g.byHash[h], i)
+		g.parts = append(g.parts, i)
+	}
+	for _, g := range blocks {
+		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
+	}
+	return blocks
+}
+
 // fetch reads carved parts, in file order, from the remote into dst, which
 // holds the read from off: one fetch per block, all at once, each joined
 // before it returns. A part whose block is absent is re-resolved by reread,
@@ -157,27 +184,9 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 		}
 		return int(p.off - off), false, fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
-	var blocks []*blockFetch
-	of := map[entity.BlockName]*blockFetch{}
-	for i, p := range carved {
-		loc := p.sp.Loc
-		g := of[loc.Block]
-		if g == nil {
-			g = &blockFetch{name: loc.Block, census: censusOf(loc.Encodings), size: loc.BlockSize, byHash: map[entity.ChunkHash][]int{}}
-			of[loc.Block] = g
-			blocks = append(blocks, g)
-		}
-		h := p.sp.Ref.Chunk
-		if _, ok := g.byHash[h]; !ok {
-			g.want = append(g.want, remote.ChunkRange{Hash: h, Range: remote.Range{Off: loc.Position, Len: loc.Length}})
-			g.missing += loc.Length
-		}
-		g.byHash[h] = append(g.byHash[h], i)
-		g.parts = append(g.parts, i)
-	}
+	blocks := blocksOf(carved)
 	js := r.fillStats() // one read of the journal's capacity serves every block
 	for _, g := range blocks {
-		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
 		g.decline = r.declines(g, js)
 	}
 	// Each block's fetch writes only its own parts' entries and its own
