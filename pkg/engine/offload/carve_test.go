@@ -761,39 +761,48 @@ func TestCarveWidensOnlyToRetileARef(t *testing.T) {
 // adjoins at run: once spans name their records, it widens to [s, 3s).
 func TestCarveCountsEachRecordOfAChunk(t *testing.T) {
 	const s = maxChunk // one record's length
-	f := enginetest.New(t)
-	_, id := f.File("a")
-	content := random(9, 3*s)
-	write(t, f, id, 0, content)
-	markOffloaded(t, f, id, 0, 3*s)
-	recs := []entity.ChunkRef{{Offset: 0, Length: s}, {Offset: s, Length: s, Skip: s}, {Offset: 2 * s, Length: s, Skip: 2 * s}}
-	zeroRecords(t, f, id, recs...)
-	fresh := random(10, 3*s/2)
-	write(t, f, id, 3*s/2, fresh)
-	copy(content[3*s/2:], fresh)
-
-	p := newCarving(t, f, 0, id)
-	p.p.Widen = 3 * s
-	f.Clock.Advance(maxAge)
-	p.run(t)
-	tile(t, p.chunks, p.p.Settings, content, 3*s/2, 3*s)
-	b := p.d.Store.Budget()
-	across := false
-	for _, c := range p.chunks {
-		end := c.Offset + int64(c.Length)
-		n := 0
-		for _, r := range recs {
-			if r.Offset < end && c.Offset < r.End() {
-				n++
+	// split: a second write of the same bytes over the third record alone, so the
+	// two records meet where two overwrite records do.
+	for _, split := range []bool{false, true} {
+		t.Run(fmt.Sprintf("split %t", split), func(t *testing.T) {
+			f := enginetest.New(t)
+			_, id := f.File("a")
+			content := random(9, 3*s)
+			write(t, f, id, 0, content)
+			markOffloaded(t, f, id, 0, 3*s)
+			recs := []entity.ChunkRef{{Offset: 0, Length: s}, {Offset: s, Length: s, Skip: s}, {Offset: 2 * s, Length: s, Skip: 2 * s}}
+			zeroRecords(t, f, id, recs...)
+			fresh := random(10, 3*s/2)
+			write(t, f, id, 3*s/2, fresh)
+			if split {
+				write(t, f, id, 2*s, fresh[s/2:])
 			}
-		}
-		across = across || n == 2
-		if want := b.NewRef + n*b.Replaced; c.Keys != want {
-			t.Errorf("chunk [%d, %d) Keys %d, want %d for the %d records it overlaps", c.Offset, end, c.Keys, want, n)
-		}
-	}
-	if !across {
-		t.Errorf("chunks %v: none crosses the seam at %d, so two records under one chunk go unchecked", extents(p.chunks), 2*s)
+			copy(content[3*s/2:], fresh)
+
+			p := newCarving(t, f, 0, id)
+			p.p.Widen = 3 * s
+			f.Clock.Advance(maxAge)
+			p.run(t)
+			tile(t, p.chunks, p.p.Settings, content, 3*s/2, 3*s)
+			b := p.d.Store.Budget()
+			across := false
+			for _, c := range p.chunks {
+				end := c.Offset + int64(c.Length)
+				n := 0
+				for _, r := range recs {
+					if r.Offset < end && c.Offset < r.End() {
+						n++
+					}
+				}
+				across = across || n == 2
+				if want := b.NewRef + n*b.Replaced; c.Keys != want {
+					t.Errorf("chunk [%d, %d) Keys %d, want %d for the %d records it overlaps", c.Offset, end, c.Keys, want, n)
+				}
+			}
+			if !across {
+				t.Errorf("chunks %v: none crosses the seam at %d, so two records under one chunk go unchecked", extents(p.chunks), 2*s)
+			}
+		})
 	}
 }
 
