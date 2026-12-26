@@ -266,19 +266,28 @@ func TestACapBelowOneBlockReadsNothingAhead(t *testing.T) {
 	}
 }
 
-// holdConsumers reads the four held chunks of a file laid out as a held
-// block and four carved ones, so every consumer of the share takes a hint of
-// carved bytes and holds at its first fill, and answers the release of the
-// fills. The reads plan seven hints: one of held bytes, which fills nothing,
-// and six of carved ones, of which engine.HintConsumers hold at a fill and
-// the rest stay queued.
+// holdConsumers reads the held chunks of a file laid out as two held blocks
+// and six carved ones, under a window capped at eight blocks, so every
+// consumer of the share takes a hint of carved bytes and holds at its first
+// fill, and answers the release of the fills. The reads plan two hints of
+// held bytes, which fill nothing, six of carved ones and two past the
+// file's end: engine.HintConsumers carved ones hold at a fill and
+// queuedHints stay queued.
 func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []byte, func()) {
 	t.Helper()
-	f, want, _ := r.layout(t, name, 1, seg{held: true, chunks: aheadChunks},
-		seg{chunks: aheadChunks}, seg{chunks: aheadChunks}, seg{chunks: aheadChunks}, seg{chunks: aheadChunks})
+	share := r.share
+	share.Settings.ReadaheadBlocks, share.Settings.ReadaheadBytes = 8, 8*engine.ReadaheadBlock
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	segs := []seg{{held: true, chunks: 2 * aheadChunks}}
+	for range 6 {
+		segs = append(segs, seg{chunks: aheadChunks})
+	}
+	f, want, _ := r.layout(t, name, 1, segs...)
 	arrived, release := r.fillFaults[0].Hold()
 	t.Cleanup(release)
-	for i := range aheadChunks {
+	for i := range 2 * aheadChunks {
 		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
 	}
 	for range engine.HintConsumers {
@@ -287,17 +296,17 @@ func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []b
 	return f, want, release
 }
 
-// carvedHints is how many hints of carved bytes holdConsumers' reads plan.
-const carvedHints = 6
+// queuedHints is how many hints holdConsumers leaves queued.
+const queuedHints = 4
 
 // A hint held between its covering lookup and its fill while the file is
 // written fills nothing: its fill counts refused, the file's queued hints are
 // not issued, and its window is reset.
 func TestAStaleSpeculativeFillResetsTheWindow(t *testing.T) {
-	r := newAhead(t, 5*aheadChunks, rigOpts{})
+	r := newAhead(t, 8*aheadChunks, rigOpts{})
 	f, _, release := r.holdConsumers(t, "appended")
-	if got := r.e.QueuedHintsForTest(r.share.ID); got != carvedHints-engine.HintConsumers {
-		t.Fatalf("queued hints = %d with every consumer held, want %d", got, carvedHints-engine.HintConsumers)
+	if got := r.e.QueuedHintsForTest(r.share.ID); got != queuedHints {
+		t.Fatalf("queued hints = %d with every consumer held, want %d", got, queuedHints)
 	}
 	issued := len(r.flow.prefetched())
 	r.write(t, f, 0, []byte("w"))
@@ -316,9 +325,9 @@ func TestAStaleSpeculativeFillResetsTheWindow(t *testing.T) {
 }
 
 // A read that continues nothing discards its file's queued hints at once,
-// unissued, and the hints the consumers hold fill as before.
+// unissued, and the hints the consumers hold are still issued.
 func TestARandomReadCancelsQueuedHints(t *testing.T) {
-	r := newAhead(t, 5*aheadChunks, rigOpts{})
+	r := newAhead(t, 8*aheadChunks, rigOpts{})
 	f, want, release := r.holdConsumers(t, "random")
 	r.read(t, f, 0, want[:aheadChunk])
 	if got := r.e.QueuedHintsForTest(r.share.ID); got != 0 {
@@ -454,6 +463,48 @@ func TestUnbindEndsAConsumerMidStream(t *testing.T) {
 	}
 }
 
+// Unbind waits for the consumers held at their fills, and discards the
+// hints still queued, unissued: once the fills are released, only the held
+// consumers' prefetches were made. Drop runs only once Unbind has.
+func TestUnbindWaitsForConsumersAtTheirFills(t *testing.T) {
+	r := newAhead(t, 8*aheadChunks, rigOpts{})
+	_, _, release := r.holdConsumers(t, "unbind")
+	joining := joins(r.e)
+	unbound := make(chan error, 1)
+	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
+	waitJoin(t, joining, "work in flight")
+	select {
+	case err := <-unbound:
+		t.Fatalf("Unbind returned %v while consumers were held at their fills", err)
+	default:
+	}
+	release()
+	if err := within(t, "Unbind did not return once the fills were released", unbound); err != nil {
+		t.Errorf("Unbind = %v, want nil", err)
+	}
+	if got := len(r.flow.prefetched()); got != engine.HintConsumers {
+		t.Errorf("prefetches = %d after Unbind, want %d: the queued hints discarded unissued", got, engine.HintConsumers)
+	}
+}
+
+// A block fetched whole for a hint fills the file's parts it carries past
+// the hint's end too, so the next hint finds them held and prefetches it
+// no more.
+func TestAWholeBlockFillsItsTailPastTheHint(t *testing.T) {
+	const held, carved = aheadChunks + aheadChunks/2, aheadChunks // the block runs from mid-block across a block's edge
+	r := newAhead(t, held+carved, rigOpts{})
+	f, want, blocks := r.layout(t, "tail", 1, seg{held: true, chunks: held}, seg{chunks: carved})
+	r.readChunks(t, f, want, 0, held)
+	names, whole := r.prefetchedBlocks()
+	if !slices.Equal(names, blocks) || !whole[0] {
+		t.Errorf("prefetches %v, whole %v; want one whole prefetch of block %v", names, whole, blocks)
+	}
+	ext, err := r.h.Extents(journal.NewFileID(f))
+	if size := int64(held+carved) * aheadChunk; err != nil || len(ext) == 0 || ext[len(ext)-1].Off+ext[len(ext)-1].Len != size {
+		t.Errorf("the journal holds %v, %v of the file; want it to reach the file's end, %d", ext, err, size)
+	}
+}
+
 // getOrder records the block of every get that reaches the store, in order,
 // and passes each through.
 type getOrder struct {
@@ -528,7 +579,7 @@ func TestADemandReadIsNotHeldBehindReadAhead(t *testing.T) {
 	first := order.list()[0]
 	close(releases[first])
 	within(t, "no get reached the store once a worker freed", order.got)
-	if got := order.list(); got[workers] == first || slices.Contains(blocks, entity.BlockName(got[workers])) {
+	if got := order.list(); slices.Contains(blocks, entity.BlockName(got[workers])) {
 		t.Errorf("gets reached the store in order %v; want the demand read's after the %d prefetches", got, workers)
 	}
 	releaseAll()

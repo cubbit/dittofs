@@ -192,11 +192,14 @@ func TestReadTableResetAndCurrent(t *testing.T) {
 	if !rt.current(f, s.gen) {
 		t.Fatal("the hint of the open window is not current")
 	}
-	if !rt.reset(f, s.gen) {
-		t.Fatal("reset of the current generation reset nothing")
+	rt.reset(f, s.gen)
+	if rt.current(f, s.gen) {
+		t.Fatal("after a reset the old generation is still current")
 	}
-	if rt.current(f, s.gen) || rt.reset(f, s.gen) {
-		t.Error("after a reset the old generation is still current, or resets again")
+	fresh := rt.shards[0].m[f].Value.(*readState).gen
+	rt.reset(f, s.gen)
+	if !rt.current(f, fresh) {
+		t.Error("a reset under the old generation moved the new one on")
 	}
 	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
 		t.Errorf("after a reset: window %d, frontier %d; want 0, 0", st.window, st.frontier)
@@ -254,6 +257,35 @@ func TestAheadBlocks(t *testing.T) {
 	} {
 		if got := aheadBlocks(c.in); !slices.Equal(got, c.out) {
 			t.Errorf("aheadBlocks(%+v) = %+v, want %+v", c.in, got, c.out)
+		}
+	}
+}
+
+// cancel discards a file's hints of the generation it names and older ones,
+// and keeps a newer generation's and other files'.
+func TestHintsCancelKeepsNewerGenerations(t *testing.T) {
+	f, g := fileIn(0, 0), fileIn(0, 1)
+	q := hints{q: []hint{{f: f, gen: 1}, {f: f, gen: 2}, {f: f, gen: 3}, {f: g, gen: 1}}}
+	q.cancel(f, 2)
+	want := []hint{{f: f, gen: 3}, {f: g, gen: 1}}
+	if !slices.Equal(q.q, want) {
+		t.Errorf("queue after cancel(f, 2) = %+v, want %+v", q.q, want)
+	}
+}
+
+// Reads smaller than a block move the frontier in whole blocks: every hint
+// ends on a block's edge, and a read whose window reaches no new block
+// plans none.
+func TestReadTableFrontierMovesInBlocks(t *testing.T) {
+	const b, half = readaheadBlock, readaheadBlock / 2
+	var rt readTable
+	f := fileIn(0, 0)
+	for i, want := range [][2]int64{
+		{}, {b, 2 * b}, {2 * b, 4 * b}, {4 * b, 6 * b}, {6 * b, 11 * b}, {}, {11 * b, 12 * b},
+	} {
+		s := rt.touch(f, int64(i)*half, half, 8*b)
+		if got := [2]int64{s.ahead.Offset, s.ahead.End()}; s.ahead.Length == 0 && want != ([2]int64{}) || s.ahead.Length > 0 && got != want {
+			t.Errorf("read %d at %d: ahead %+v, want [%d, %d)", i, int64(i)*half, s.ahead, want[0], want[1])
 		}
 	}
 }
