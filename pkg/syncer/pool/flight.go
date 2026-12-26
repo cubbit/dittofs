@@ -139,7 +139,7 @@ func (fl *flight) end(err error) {
 // and have the get wait only when no caller is attached: a joiner that came
 // after the round would otherwise never be cancelled. A retry resumes past
 // handed, the flight's count, so a joiner must also be refused once a chunk
-// was handed, or be served the prefix it missed apart.
+// was handed, or be served the prefix it missed separately.
 func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	c.Keep = nil
 	fl.mu.Lock()
@@ -214,8 +214,8 @@ func (fl *flight) rest() []remote.ChunkRange {
 // as every ranged read does, not narrowed by the header's census as a
 // whole-block read is. A body naming material only the record lists is
 // refused by the whole read as corrupt, which is re-got as a failed
-// verification, so its ranged re-get decodes it and the refusal never
-// reaches a caller. And the index's ranges are checked only to tile the
+// verification, so its ranged re-get decodes it and the refusal reaches no
+// caller while the re-get is allowed. And the index's ranges are checked only to tile the
 // block, so a byte flipped in transit in the last range's length is kept and
 // asked for again, failing the re-get as corrupt or past the end although
 // the stored block is whole. The chunk hashes still come from the header

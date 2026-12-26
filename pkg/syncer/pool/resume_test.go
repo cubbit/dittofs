@@ -174,9 +174,9 @@ func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 	})
 }
 
-// cutNaming is a fault: each get yields its first chunk, then fails with
-// remote.ErrTransient and the next chunk's hash, as a store naming the chunk
-// it was reading when the connection dropped.
+// cutNaming is a fault: each get yields the first chunk it was asked for,
+// then fails with remote.ErrTransient and the next chunk's hash, as a store
+// naming the chunk it was reading when the connection dropped.
 type cutNaming struct{ syncer.Store }
 
 func (c cutNaming) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
@@ -199,10 +199,11 @@ func (c cutNaming) Get(ctx context.Context, name remote.Name, want []remote.Chun
 }
 
 // A get whose every try yields a chunk, then fails transient naming the next
-// chunk, yields each chunk once until its retries run out, then the error once
-// with no chunk's hash, though its last try yielded: an error retried for the
-// store's sake is the transfer's, not the chunk it fell on.
-func TestFetchRetriedOutAfterYieldingComesWithNoChunksHash(t *testing.T) {
+// chunk, yields each chunk once until the store's budget has no token left,
+// then the error once with no chunk's hash, though its last try yielded: an
+// error retried for the store's sake is the transfer's, not the chunk it fell
+// on.
+func TestFetchTransientAfterYieldingComesWithNoChunksHash(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, 1, 1, smallMax)
@@ -226,11 +227,13 @@ func TestFetchRetriedOutAfterYieldingComesWithNoChunksHash(t *testing.T) {
 		if at[0] != ([32]byte{}) {
 			t.Errorf("the retried-out error came with hash %x, want none: it is the transfer's, not a chunk's", at[0])
 		}
-		if len(got) < 2 || len(got) >= len(cs) || !sameChunks(got, cs[:len(got)]) {
-			t.Errorf("Fetch yielded chunks %x, want a prefix of the block's, each once, past the first try's one chunk", hashes(got))
+		// The pool of one worker holds one budget token: one retry, then the
+		// budget ends the transfer after the retry yielded its chunk.
+		if !sameChunks(got, cs[:2]) {
+			t.Errorf("Fetch yielded chunks %x, want the first two once each, one per try, %x", hashes(got), hashes(cs[:2]))
 		}
-		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != uint64(len(got)-1) {
-			t.Errorf("transient retries = %d, want %d: one per try after the first, each yielding a chunk", st.Retries.Transient, len(got)-1)
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != 1 {
+			t.Errorf("transient retries = %d, want 1, the budget's one token", st.Retries.Transient)
 		}
 	})
 }
