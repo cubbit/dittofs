@@ -175,7 +175,7 @@ func (f faultyFold) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 func TestAssembleRefusesAPlanOverK(t *testing.T) {
 	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
 	_, id := f.File("a")
-	write(t, f, id, 0, random(40, 1<<20+9))
+	write(t, f, id, 0, random(40, carver.MinBlockTarget+9))
 
 	c := newCarving(t, f, 0, id)
 	c.d.Carver = faultyFold{}
@@ -280,12 +280,13 @@ func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
 }
 
 // RFC 6 §5.2, RFC 8 §6.3 O5, O6: a refusal is its plan's files' alone, and
-// the plans after it go on. The first file passes the block target, so its
-// block of several chunks closes before the second file's and passes K; the
-// second is one chunk of Max bytes, which fills a block by itself, fits K,
-// and is planned after the refusal. A refusal
-// handed to every file of the pass fails the second file's check; one that
-// stops the plans after it fails the plan check.
+// the plans after it go on. The first file, listed first, passes the block
+// target, so its block of several chunks closes before the second file's
+// and passes K; the second is one chunk of Max bytes, which fills a block by
+// itself, fits K, and is planned after the refusal. Nothing is put yet, so
+// the second file ends Retry with no error. A refusal handed to every file
+// of the pass fails the second file's check; one that stops the plans after
+// it fails the plan check.
 func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
 	_, fits := f.File("fits")
@@ -304,7 +305,7 @@ func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	}
 	n := len(*plans)
 	if n == 0 {
-		t.Fatalf("no plan handed on, want the fitting file's after the refusals")
+		t.Fatalf("no plan handed on, want the fitting file's after the refusal")
 	}
 	if pl := (*plans)[n-1]; len(pl.Refs) != 1 || pl.Refs[0].File != fits {
 		t.Fatalf("the last plan handed on holds refs %v, want the fitting file %v's one chunk", pl.Refs, fits)
