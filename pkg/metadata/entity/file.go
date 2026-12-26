@@ -250,14 +250,23 @@ type Attrs struct {
 func (a Attrs) WithOwner(p Principal) Attrs  { a.Owner, a.Mask = p, a.Mask|AttrOwner; return a }
 func (a Attrs) WithGroup(p Principal) Attrs  { a.Group, a.Mask = p, a.Mask|AttrGroup; return a }
 func (a Attrs) WithMode(m uint32) Attrs      { a.Mode, a.Mask = m, a.Mask|AttrMode; return a }
-func (a Attrs) WithFlags(f FileFlags) Attrs  { a.Flags, a.Mask = f, a.Mask|AttrFlags; return a }
 func (a Attrs) WithBirth(t time.Time) Attrs  { a.Birth, a.Mask = t, a.Mask|AttrBirth; return a }
 func (a Attrs) WithAccess(t time.Time) Attrs { a.Access, a.Mask = t, a.Mask|AttrAccess; return a }
 func (a Attrs) WithModify(t time.Time) Attrs { a.Modify, a.Mask = t, a.Mask|AttrModify; return a }
 func (a Attrs) WithSize(n int64) Attrs       { a.Size, a.Mask = n, a.Mask|AttrSize; return a }
 
-// WithFlagsIn changes only the flags mask names, to what f holds of them.
-func (a Attrs) WithFlagsIn(f, mask FileFlags) Attrs { a.FlagMask = &mask; return a.WithFlags(f) }
+// WithFlags replaces every flag with f, and WithFlagsIn changes only the flags
+// mask names, to what f holds of them.
+func (a Attrs) WithFlags(f FileFlags) Attrs {
+	a.Flags, a.FlagMask, a.Mask = f, nil, a.Mask|AttrFlags
+	return a
+}
+
+func (a Attrs) WithFlagsIn(f, mask FileFlags) Attrs {
+	a = a.WithFlags(f)
+	a.FlagMask = &mask
+	return a
+}
 
 // WithAccessNow and WithModifyNow set the time to the server's, which Apply
 // draws from the store's clock.
@@ -277,6 +286,20 @@ func (a Attrs) FlagsOver(stored FileFlags) FileFlags {
 		return stored&^*a.FlagMask | a.Flags&*a.FlagMask
 	}
 	return a.Flags
+}
+
+// Names reports whether a names flag x: in its mask, set or clear, or, with
+// no mask, set.
+//
+// decision: a change of every flag that leaves x clear does not name it, since
+// a caller that knows nothing of x sends the same. Overturned by a caller that
+// must be told a file cannot hold x when it clears x with no mask.
+func (a Attrs) Names(x FileFlags) bool {
+	named := a.Flags
+	if a.FlagMask != nil {
+		named = *a.FlagMask
+	}
+	return a.Changes(AttrFlags) && named&x != 0
 }
 
 // OnlyServerTimes reports whether a changes nothing but the access or modify

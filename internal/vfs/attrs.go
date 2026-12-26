@@ -389,6 +389,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, err
 		}
 	}
+	if f.IsDir() && ch.Names(entity.FlagSparse) {
+		// The store refuses it too; refused here, the change recalls and marks
+		// nothing first.
+		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
+	}
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open or
 	// a lock state taken under one, which open state admits only on a grant
@@ -406,14 +411,14 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	onOpen := t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
-	// before the store's ownership rules, and its refusal of the sparse
-	// marker on a directory, judge the change's values, so a change the
-	// store then refuses has still recalled other clients' grants, and a
-	// delete-on-close sent with it stays marked though the call answers the
-	// refusal. The recall costs a later grant only; no protocol sends a
-	// disposition with an owner or a flag change in one call. Judge the values first, through a read-only owner check the
+	// before the store's ownership rules judge the change's values, so a
+	// chown or chgrp the store then refuses has still recalled other
+	// clients' grants, and a delete-on-close sent with it stays marked
+	// though the call answers the refusal. The recall costs a later grant
+	// only; no protocol sends a disposition with an owner change in one
+	// call. Judge the values first, through a read-only owner check the
 	// store exposes, once a client is seen sending both together or a
-	// recall storm is traced to refused changes.
+	// recall storm is traced to refused chowns.
 	if what := changeIn(ch); what != 0 {
 		if !onOpen {
 			what &^= openstate.ChangeTimes
@@ -499,10 +504,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL); err != nil {
 			undo()
-			if err = storeErr(err); errors.Is(err, vfs.ErrIsDir) {
-				err = typeErr(vfs.ErrIsDir, f) // the change names a flag a directory cannot hold
-			}
-			return vfs.WCC{}, err
+			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true
 	}

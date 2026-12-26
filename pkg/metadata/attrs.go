@@ -104,7 +104,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			if err := mayChange(tx, id, file, a); err != nil {
 				return err
 			}
-			if file.IsDir() && namesFlag(a, entity.FlagSparse) {
+			if file.IsDir() && a.Names(entity.FlagSparse) {
 				return merrs.NewIsDirectoryError(file.ID.String())
 			}
 		}
@@ -258,20 +258,6 @@ func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
 		return merrs.NewPermissionDeniedError("change group")
 	}
 	return nil
-}
-
-// namesFlag reports whether a names flag x: in its mask, set or clear, or,
-// with no mask, set.
-//
-// decision: a change of every flag that leaves x clear does not name it, since
-// a caller that knows nothing of x sends the same. Overturned by a caller that
-// must be told a file cannot hold x when it clears x with no mask.
-func namesFlag(a entity.Attrs, x entity.FileFlags) bool {
-	named := a.Flags
-	if a.FlagMask != nil {
-		named = *a.FlagMask
-	}
-	return a.Changes(entity.AttrFlags) && named&x != 0
 }
 
 // mayChange decides whether the caller may make the attribute change a.

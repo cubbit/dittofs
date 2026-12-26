@@ -152,3 +152,14 @@ func TestStoredFlagBits(t *testing.T) {
 		}
 	}
 }
+
+// The last builder of the flags decides whether a mask applies.
+func TestFlagBuildersReplaceTheMask(t *testing.T) {
+	masked := Attrs{}.WithFlagsIn(FlagSparse, FlagSparse)
+	if got := masked.WithFlags(FlagHidden).FlagsOver(FlagSystem); got != FlagHidden {
+		t.Errorf("every flag replaced after a masked change: %b, want %b", got, FlagHidden)
+	}
+	if got := masked.WithFlagsIn(FlagHidden, FlagHidden).FlagsOver(FlagSystem); got != FlagSystem|FlagHidden {
+		t.Errorf("one mask after another: %b, want %b", got, FlagSystem|FlagHidden)
+	}
+}
