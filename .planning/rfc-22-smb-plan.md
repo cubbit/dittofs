@@ -1599,9 +1599,8 @@ settled keeps its number, with what settled it.
     service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
     `ShareInfo`; RFC 16's `ExportPolicy.SMB`). Settled: RFC 16's `ExportPolicy.SMB` and RFC 17
-    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds only `Encrypt`, `Hidden` and
-    `ContinuouslyAvailable`, so T6.1 adds both fields, to `pkg/vfs` and `memory.New` too, before
-    S4. Epic 6.
+    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds all five flags since T6.1a, in
+    `pkg/vfs` and `memory.New` too. Epic 6.
 20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
     §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
     The service's half is Epic 8's.

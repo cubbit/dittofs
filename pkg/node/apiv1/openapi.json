@@ -1344,9 +1344,7 @@
         "required": [
           "encrypt",
           "hidden",
-          "continuously_available",
-          "guest",
-          "access_based_enumeration"
+          "continuously_available"
         ],
         "type": "object"
       },

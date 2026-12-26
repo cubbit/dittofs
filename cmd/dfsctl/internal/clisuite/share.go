@@ -253,6 +253,11 @@ func shareRows() []row {
 			if got := policy(); !reflect.DeepEqual(got, want) {
 				t.Errorf("share export-policy update: the server holds %+v, want %+v", got, want)
 			}
+			mustRun(t, run, "share", "export-policy", "update", sh.Spec.Name, "--smb-guest=false")
+			want.SMB.Guest = false
+			if got := policy(); !reflect.DeepEqual(got, want) {
+				t.Errorf("share export-policy update --smb-guest=false: the server holds %+v, want %+v", got, want)
+			}
 			// set takes every field its flags do not name back to its default,
 			// read-only, the SMB flags and manage-gids among them.
 			mustRun(t, run, "share", "export-policy", "set", sh.Spec.Name, "--flavor", "sys", "--client", "192.168.0.0/16=read", "--squash", "all")
