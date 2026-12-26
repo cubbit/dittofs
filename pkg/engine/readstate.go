@@ -65,11 +65,12 @@ type seen struct {
 // recently read file once full, so the table is LRU per shard, not across the
 // whole engine, and is engine-wide, so one share's churn of files can drop
 // another share's state; a dropped file relearns its scan and window, and its
-// queued hints are cancelled with it. A client with several reads of one file in flight can deliver
-// them out of order, and each such read resets the window too. Keep a few
-// streams per file, each matched by where a read continues, or count a read
-// within the window's reach as continuing, if concurrent readers of one file
-// or reordered reads show; take the cap from RFC 24's memory budget once it sets one.
+// queued hints are cancelled with it. A client with several reads of one
+// file in flight can deliver them out of order, and each such read resets
+// the window too. Keep a few streams per file, each matched by where a read
+// continues, or count a read within the window's reach as continuing, if
+// concurrent readers of one file or reordered reads show; take the cap from
+// RFC 24's memory budget once it sets one.
 // A read is recorded at the end it asks for, before it answers, so a short
 // or failed read records more than it read and the next read from where it
 // stopped does not continue it; record the answered end once a broken scan

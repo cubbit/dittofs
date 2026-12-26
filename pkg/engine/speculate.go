@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -65,7 +64,7 @@ type hints struct {
 // and keeps those a read continuing it may have queued since; the file the
 // table dropped to make room has its queued hints discarded too, on the
 // share that last read it. A file read through two shares can leave hints on
-// the other's queue, which its consumers skip.
+// the other's queue, which its consumers skip once the file's window resets.
 //
 // decision: the read's time is not taken: no rule of the window reads it,
 // so the replays need no clock. Take it once a rule ages a window out.
@@ -75,7 +74,7 @@ func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
 	if sn.cancel {
 		b.hints.cancel(f, sn.gen)
 	}
-	if d := sn.dropped; d != nil {
+	if d := sn.dropped; d != nil && d.frontier > 0 { // a file that read nothing ahead queued nothing
 		if db := s.e.table()[d.share]; db != nil { // a share since removed queues nothing
 			db.hints.cancel(d.f, d.gen)
 		}
@@ -98,7 +97,7 @@ func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
 // decision: a hint asks the journal's Extents before the covering lookup, so
 // a block the journal holds whole costs no lookup and no fetch, and asks for
 // a block it holds in part as blockShape answers a read that continues
-// nothing: its chunks, or the whole block. A hint whose bytes fill would
+// nothing and starts no block: its chunks, or the whole block. A hint whose bytes fill would
 // decline as a scan is never planned (the read table stops at the window's
 // cap), so a long scan past it is served by demand reads, each asking only
 // its chunks, and fetches each byte once. Withdrawn if long scans are
@@ -124,6 +123,8 @@ func (s *speculator) readAhead(b *binding, f entity.FileID, sn seen, asOf entity
 
 // aheadBlocks cuts ahead at the file's multiples of readaheadBlock, so the
 // hints of one read and the next never share a block's worth of the file.
+// A hint is a range of the file, not a remote block: which blocks carry it
+// is known only once its consumer resolves it.
 func aheadBlocks(ahead entity.Extent) []entity.Extent {
 	var out []entity.Extent
 	for lo, end := ahead.Offset, ahead.End(); lo < end; {
@@ -221,8 +222,8 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // is not issued. Nothing it meets fails a read.
 //
 // decision: the checks that a hint is still wanted before its lookup and
-// before each block's prefetch, and the cancel at the file's end, only save
-// work: a hint they skip would find its bytes held, past the end, or refused
+// before each block's prefetch, and the eager cancels of a file's queued
+// hints on a stale refusal or at the file's end, only save work: a hint they skip would find its bytes held, past the end, or refused
 // as stale, so no test observes them. Withdrawn if one comes to guard
 // correctness, which then needs its own test.
 //
@@ -246,7 +247,7 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 	asOf := journal.VersionFromBytes(h.asOf)
 	ops := e.files.opsAt(h.f, asOf)
 	var carved []part
-missing:
+resolving:
 	for _, m := range missing {
 		parts, err := e.resolve(ctx, b.share.ID, h.f, m, ops, h.asOf)
 		if err != nil {
@@ -258,13 +259,13 @@ missing:
 				s.retire(b, h.f, h.gen)
 				return
 			}
-			if p.res == resCarved && partErr(p) == nil {
+			switch {
+			case p.res == resCarved && partErr(p) == nil:
 				carved = append(carved, p)
-			}
-			if p.res == resEOF { // nothing past it is planned or issued
+			case p.res == resEOF: // nothing past it is planned or issued
 				s.reads.atEnd(h.f, h.gen)
 				b.hints.cancel(h.f, h.gen)
-				break missing
+				break resolving
 			}
 		}
 	}
@@ -272,10 +273,10 @@ missing:
 		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
 			return
 		}
+		// No guess that later reads want the rest of the block, as a demand
+		// read's start of a block makes: the hint resolved every byte it reads
+		// ahead, so a block held in part costs its missing chunks only.
 		sh := blockShape(g.missing, g.size, false, false, true)
-		if sh == shapeChunks && e.startsBlock(ctx, b.share.ID, h.f, g.name, carved[g.parts[0]]) {
-			sh = shapeBlock
-		}
 		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
 			carved = s.blockTail(ctx, b, h, g, carved, ops)
 		}
@@ -289,9 +290,13 @@ missing:
 // parts reach the end of h's extent, the carved parts of h's file past that
 // end that g carries, up to the next part it does not, within one more
 // readaheadBlock: the whole block brings their chunks too, so they fill now
-// rather than the next hint fetching the block again for them. It may fill
-// up to one block past the window's end, bytes the whole block brought
-// anyway, never past where the scan crosses the cap.
+// rather than the next hint fetching the block again for them.
+//
+// decision: the tail fills up to one readaheadBlock past the window's end,
+// beyond the bound read-ahead keeps to its window, as the whole-block fetch
+// the window admitted brought those bytes anyway; never past where the scan
+// crosses the cap. Withdrawn if the window is ruled to bound fills, not only
+// fetches.
 //
 // ponytail: one read can queue several hints of a file at once, as its
 // window opens or doubles, and consumers take them side by side, so the next
@@ -300,10 +305,10 @@ missing:
 // leaves the rest to the next hint. Take one file's hints in order on one
 // consumer if duplicate prefetches show in the speculation bytes. The tail
 // joins g's parts only, not its asked chunks or missing bytes, as g is
-// fetched whole: a fallback to its chunks drops the tail first.
+// fetched whole: a fetch of g's chunks instead would ask none of the tail.
 func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
 	end := h.ahead.End()
-	n := min(int64(readaheadBlock), math.MaxInt64-end, h.limit-end)
+	n := min(int64(readaheadBlock), h.limit-end) // limit is at most MaxInt64: end+n never overflows
 	if n <= 0 {
 		return carved // the scan crosses the cap here: fill would decline the tail
 	}

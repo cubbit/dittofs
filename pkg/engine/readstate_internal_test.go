@@ -185,22 +185,22 @@ func TestReadTableWindow(t *testing.T) {
 // A reset moves the file's generation on only while the hint asking it is
 // of the current one, so a stale hint of an older window resets nothing; a
 // file dropped from the table and read again never takes back a generation.
-func TestReadTableResetAndCurrent(t *testing.T) {
+func TestReadTableResetAndWanted(t *testing.T) {
 	var rt readTable
 	f := fileIn(0, 0)
 	rt.touch(f, 0, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
 	s := rt.touch(f, readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
 	if !rt.wantedAny(f, s.gen) {
-		t.Fatal("the hint of the open window is not current")
+		t.Fatal("the hint of the open window is not wanted")
 	}
 	rt.reset(f, s.gen)
 	if rt.wantedAny(f, s.gen) {
-		t.Fatal("after a reset the old generation is still current")
+		t.Fatal("after a reset the old generation is still wanted")
 	}
 	fresh := rt.shards[0].m[f].Value.(*readState).gen
 	rt.reset(f, s.gen)
 	if !rt.wantedAny(f, fresh) {
-		t.Error("a reset under the old generation moved the new one on")
+		t.Error("a reset under the old generation moved the new one on, so it is not wanted")
 	}
 	if st := rt.shards[0].m[f].Value.(*readState); st.window != 0 || st.frontier != 0 {
 		t.Errorf("after a reset: window %d, frontier %d; want 0, 0", st.window, st.frontier)
@@ -305,7 +305,9 @@ func TestObserveCancelsADroppedFilesHints(t *testing.T) {
 	for i := range readShardFiles {
 		s.observe(&a, fileIn(0, i), 0, 1)
 	}
-	gen := s.reads.shards[0].m[old].Value.(*readState).gen
+	st := s.reads.shards[0].m[old].Value.(*readState)
+	st.frontier = readaheadBlock // as a file read ahead
+	gen := st.gen
 	a.hints.q = []hint{{f: old, gen: gen}, {f: kept, gen: gen}}
 	b.hints.q = []hint{{f: kept, gen: gen}}
 	s.observe(&b, fileIn(0, readShardFiles), 0, 1) // another share's read drops the file
