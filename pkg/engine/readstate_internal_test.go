@@ -123,14 +123,15 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 // what the table answers: the window after it, the blocks it reads ahead,
 // and whether it cancels queued hints.
 type windowStep struct {
-	off, n    int64 // blocks
-	window    int64
-	ahead     [2]int64 // [from, to) in blocks; equal for none
+	off, n    int64    // in the replay's unit
+	window    int64    // in blocks
+	ahead     [2]int64 // [from, to) in the replay's unit; equal for none
 	cancelled bool
 }
 
-// replayReads runs steps over a fresh table for one file, the window capped at
-// capBlocks blocks, and checks each answer.
+// replayReads runs steps over a fresh table for one file, their offsets and
+// hints counted in unit bytes, the cap in capBlocks read-ahead blocks, and
+// checks each answer.
 func replayReads(t *testing.T, name string, unit, capBlocks int64, steps []windowStep) {
 	t.Helper()
 	var rt readTable

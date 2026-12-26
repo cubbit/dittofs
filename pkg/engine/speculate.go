@@ -96,7 +96,7 @@ func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
 // block it holds in part as blockShape answers a read that continues nothing
 // and starts no block: its chunks, or the whole block. A hint whose bytes fill
 // would decline as a scan is never planned (the read table stops at the
-// window's cap), so a long scan past it is served by demand reads, each asking
+// read-ahead cap), so a long scan past it is served by demand reads, each asking
 // only its chunks, and fetches each byte once. Withdrawn if long scans are
 // measured needing read-ahead held in memory, or their extra round trips
 // costing more than the egress saved.

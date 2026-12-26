@@ -77,7 +77,7 @@ func (r *reader) fillStats() journalStats {
 
 // declines is why fill declines the read's spans, empty when it takes them:
 // one question per read, as every block of it is asked with the same scan,
-// journal and window cap, the cap counted in readaheadBlock as the
+// journal and read-ahead cap, the cap counted in readaheadBlock as the
 // speculator's is, so a scan whose fills are declined is one it no longer
 // reads ahead.
 func (r *reader) declines(s journalStats) string {

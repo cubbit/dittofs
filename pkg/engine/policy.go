@@ -65,7 +65,7 @@ func fill(r readInfo, s journalStats) (fills bool, declined string) {
 	return true, ""
 }
 
-// windowCap is the read-ahead window's cap: blocks blocks of blockSize bytes,
+// windowCap is the share's read-ahead cap: blocks blocks of blockSize bytes,
 // or bytes when that is smaller. The product is never formed past bytes, so
 // it cannot overflow.
 func windowCap(blocks int, bytes, blockSize int64) int64 {

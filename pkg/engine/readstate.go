@@ -101,13 +101,12 @@ type readShard struct {
 	lru list.List                       // front is the most recently read
 }
 
-// touch records a read of n bytes of f at off, of share, the share's window cap
-// being capBytes, and answers what it saw. A read that continues the last opens
-// the window at one block, or doubles it, up to capBytes' whole blocks or
-// maxWindowBlocks, and
-// reads ahead to the window's end past the read, each byte once; a scan past
-// capBytes reads nothing more ahead, as fill would decline its bytes. A read
-// that does not continue resets the window and moves the generation on.
+// touch records a read of n bytes of f at off, of share, the share's read-ahead
+// cap being capBytes, and answers what it saw. A read that continues the last
+// opens the window at one block, or doubles it, up to capBytes' whole blocks or
+// maxWindowBlocks, and reads ahead to the window's end past the read, each
+// byte once; a scan past capBytes reads nothing more ahead, as fill would
+// decline its bytes. A read that does not continue resets the window and moves the generation on.
 func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.ShareID) seen {
 	sh := t.shard(f)
 	sh.mu.Lock()

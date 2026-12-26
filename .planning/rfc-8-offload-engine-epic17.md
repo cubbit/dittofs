@@ -698,7 +698,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - An 8 MiB cold read of 1 MiB chunks, its fills held, fills four spans, whichever reach the
     semaphore first, and declines the other four; a 16 MiB chunk fills alone.
   - A share unbound while one of its fills is held returns only once the fill has.
-  - Below the low-water mark, or in a sequential scan past the window's cap, the fill is `declined`,
+  - Below the low-water mark, or in a sequential scan past the read-ahead cap, the fill is `declined`,
     with `reason` `low_water` or `scan`; one the semaphore has no room for, with `reason` `bound`.
 - **Tests:** `fill` by table over free capacity at and either side of the mark and scan lengths
   either side of the cap (each row catches one inverted rule, R26), and at `Read` one cold read
@@ -754,14 +754,14 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - A held file read sequentially twice issues no prefetch; with one block never written to the
     journal, only that block's chunks are prefetched.
   - After a restart the window starts at zero and opens on the first read that continues the last.
-  - A scan longer than the window's cap issues no further hint.
+  - A scan longer than the read-ahead cap issues no further hint.
 - **Tests:** RFC 8 §7.4's checks, `unit`, over RFC 3's syncer and RFC 4's in-memory store: §7.4 S3's
   window row, a sequential, a random and a strided replay with the hints asserted per read (catches
   a window opened for a stride or not reset, R36, R47); §7.4 S5's read leg over a file whose
   blocks the journal holds but one, which is only carved, with the fetch and speculation counters 0
   and `kv`'s counting wrapper seeing no read from a hint on the held reads, then exactly that
   block's chunks (catches a whole-block refetch of a held file, or a covering lookup run before
-  `Extents`, R35, R49); a sequential scan past the window's cap, `Stats.SpeculationBytes` unchanged
+  `Extents`, R35, R49); a sequential scan past the read-ahead cap, `Stats.SpeculationBytes` unchanged
   by the reads after it (catches hints whose chunks `fill` declines, D7), and its `FetchBytes`
   asserted equal to the scanned blocks' chunk bytes, each fetched once, and `Fetches` by shape all
   `chunks` (catches a declined read that still asks for the whole block, the multiplier D7 removes,
