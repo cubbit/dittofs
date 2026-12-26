@@ -81,6 +81,15 @@ const (
 	FlagReadOnly = entity.FlagReadOnly
 )
 
+// The flags a ShareInfo's SMB holds, each the store's, so an adapter names
+// them from here. A share hidden from enumeration is ShareInfo.Hidden.
+const (
+	SMBEncrypt                = entity.SMBEncrypt
+	SMBContinuouslyAvailable  = entity.SMBContinuouslyAvailable
+	SMBGuest                  = entity.SMBGuest
+	SMBAccessBasedEnumeration = entity.SMBAccessBasedEnumeration
+)
+
 // The rights an Access mask holds that an adapter asks for by name, each the
 // store's, so an adapter names them from here. A directory's are the same
 // bits under their directory names.
@@ -425,7 +434,7 @@ type ShareInfo struct {
 	Hidden        bool
 	Clients       []ClientRule // the share's client rules, which MOUNT's EXPORT lists as its groups
 	MaximalAccess Access       // the caller's at the share's root, as an open's is: without what only privilege grants unless the call states PrivilegeOnEveryCall
-	SMB           SMBFlags     // encrypt, continuously available
+	SMB           SMBFlags     // encrypt, continuously available, guest, access-based enumeration
 }
 
 // FilesystemInfo is what a share reports about itself.

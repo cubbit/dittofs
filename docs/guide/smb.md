@@ -253,6 +253,8 @@ checked against it, whichever protocol carried it. Change it with
 | `--client` | `CIDR=access` or `@netgroup=access` | Which client addresses may connect. The first rule that matches decides; no match refuses. |
 | `--smb-encrypt` | (flag) | Encrypt every message on this share. |
 | `--smb-hidden` | (flag) | Leave the share out of the share list clients browse. |
+| `--smb-guest` | (flag) | Let guest sessions connect. Off by default, and of no effect on a share that encrypts. |
+| `--smb-access-based-enumeration` | (flag) | Leave files and folders the caller cannot read out of directory listings. Off by default. |
 
 ```bash
 # Kerberos only, and encrypted

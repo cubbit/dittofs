@@ -21,6 +21,8 @@ func policyFlags(cmd *cobra.Command) {
 	f.Bool("smb-encrypt", false, "Seal every SMB message")
 	f.Bool("smb-hidden", false, "Leave the share out of SMB share enumeration")
 	f.Bool("smb-continuously-available", false, "Make the share's SMB handles continuously available")
+	f.Bool("smb-guest", false, "Let SMB guest sessions connect to the share, unless it encrypts")
+	f.Bool("smb-access-based-enumeration", false, "Leave out of SMB directory listings what the caller cannot read")
 	f.Bool("manage-gids", false, "Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user")
 }
 
@@ -34,7 +36,8 @@ func applyPolicy(cmd *cobra.Command, p *apiv1.ExportPolicySpec) error {
 		}
 	}
 	for flag, into := range map[string]*bool{"read-only": &p.ReadOnly, "smb-encrypt": &p.SMB.Encrypt,
-		"smb-hidden": &p.SMB.Hidden, "smb-continuously-available": &p.SMB.ContinuouslyAvailable, "manage-gids": &p.ManageGIDs} {
+		"smb-hidden": &p.SMB.Hidden, "smb-continuously-available": &p.SMB.ContinuouslyAvailable,
+		"smb-guest": &p.SMB.Guest, "smb-access-based-enumeration": &p.SMB.AccessBasedEnumeration, "manage-gids": &p.ManageGIDs} {
 		if f.Changed(flag) {
 			*into, _ = f.GetBool(flag)
 		}
@@ -167,7 +170,7 @@ func newPolicyWriteCmd(env cmdutil.Env, verb, short string, whole bool) *cobra.C
 		requirePolicy(cmd)
 	} else {
 		cmd.MarkFlagsOneRequired("flavor", "min-proof", "min-protection", "read-only", "client", "squash",
-			"smb-encrypt", "smb-hidden", "smb-continuously-available", "manage-gids")
+			"smb-encrypt", "smb-hidden", "smb-continuously-available", "smb-guest", "smb-access-based-enumeration", "manage-gids")
 	}
 	return cmd
 }

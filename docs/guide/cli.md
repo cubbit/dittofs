@@ -2460,22 +2460,24 @@ dfsctl share create <name> [flags]
 Flags:
 
 ```
-      --case-insensitive[=true|false]             Fold the case of names; bound when the share is created
-      --client stringArray                        A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
-      --flavor strings                            The flavours SECINFO answers, in preference order: none, sys or kerberos
-      --group string                              The name of the share's root's group
-      --manage-gids[=true|false]                  Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
-      --min-proof string                          The proof every caller gives: none, claimed, secret or ticket
-      --min-protection string                     The protection messages need: none, integrity or privacy
-      --mode string                               The share's root's mode in octal, such as 2775
-      --namespace string                          The ID of the namespace the share's content is counted in
-      --owner string                              The name of the user that owns the share's root
-      --path string                               The share's path in the NFS namespace
-      --read-only[=true|false]                    Hold every caller to read-only
-      --smb-continuously-available[=true|false]   Make the share's SMB handles continuously available
-      --smb-encrypt[=true|false]                  Seal every SMB message
-      --smb-hidden[=true|false]                   Leave the share out of SMB share enumeration
-      --squash string                             Whose identity is squashed: none, root or all
+      --case-insensitive[=true|false]               Fold the case of names; bound when the share is created
+      --client stringArray                          A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
+      --flavor strings                              The flavours SECINFO answers, in preference order: none, sys or kerberos
+      --group string                                The name of the share's root's group
+      --manage-gids[=true|false]                    Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
+      --min-proof string                            The proof every caller gives: none, claimed, secret or ticket
+      --min-protection string                       The protection messages need: none, integrity or privacy
+      --mode string                                 The share's root's mode in octal, such as 2775
+      --namespace string                            The ID of the namespace the share's content is counted in
+      --owner string                                The name of the user that owns the share's root
+      --path string                                 The share's path in the NFS namespace
+      --read-only[=true|false]                      Hold every caller to read-only
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
+      --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
+      --smb-encrypt[=true|false]                    Seal every SMB message
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
+      --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
+      --squash string                               Whose identity is squashed: none, root or all
 ```
 
 Global flags:
@@ -2578,17 +2580,19 @@ dfsctl share export-policy set [share] [flags]
 Flags:
 
 ```
-      --client stringArray                        A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
-      --flavor strings                            The flavours SECINFO answers, in preference order: none, sys or kerberos
-      --id string                                 The share's ID, in place of its name
-      --manage-gids[=true|false]                  Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
-      --min-proof string                          The proof every caller gives: none, claimed, secret or ticket
-      --min-protection string                     The protection messages need: none, integrity or privacy
-      --read-only[=true|false]                    Hold every caller to read-only
-      --smb-continuously-available[=true|false]   Make the share's SMB handles continuously available
-      --smb-encrypt[=true|false]                  Seal every SMB message
-      --smb-hidden[=true|false]                   Leave the share out of SMB share enumeration
-      --squash string                             Whose identity is squashed: none, root or all
+      --client stringArray                          A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
+      --flavor strings                              The flavours SECINFO answers, in preference order: none, sys or kerberos
+      --id string                                   The share's ID, in place of its name
+      --manage-gids[=true|false]                    Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
+      --min-proof string                            The proof every caller gives: none, claimed, secret or ticket
+      --min-protection string                       The protection messages need: none, integrity or privacy
+      --read-only[=true|false]                      Hold every caller to read-only
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
+      --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
+      --smb-encrypt[=true|false]                    Seal every SMB message
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
+      --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
+      --squash string                               Whose identity is squashed: none, root or all
 ```
 
 Global flags:
@@ -2610,17 +2614,19 @@ dfsctl share export-policy update [share] [flags]
 Flags:
 
 ```
-      --client stringArray                        A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
-      --flavor strings                            The flavours SECINFO answers, in preference order: none, sys or kerberos
-      --id string                                 The share's ID, in place of its name
-      --manage-gids[=true|false]                  Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
-      --min-proof string                          The proof every caller gives: none, claimed, secret or ticket
-      --min-protection string                     The protection messages need: none, integrity or privacy
-      --read-only[=true|false]                    Hold every caller to read-only
-      --smb-continuously-available[=true|false]   Make the share's SMB handles continuously available
-      --smb-encrypt[=true|false]                  Seal every SMB message
-      --smb-hidden[=true|false]                   Leave the share out of SMB share enumeration
-      --squash string                             Whose identity is squashed: none, root or all
+      --client stringArray                          A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
+      --flavor strings                              The flavours SECINFO answers, in preference order: none, sys or kerberos
+      --id string                                   The share's ID, in place of its name
+      --manage-gids[=true|false]                    Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
+      --min-proof string                            The proof every caller gives: none, claimed, secret or ticket
+      --min-protection string                       The protection messages need: none, integrity or privacy
+      --read-only[=true|false]                      Hold every caller to read-only
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
+      --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
+      --smb-encrypt[=true|false]                    Seal every SMB message
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
+      --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
+      --squash string                               Whose identity is squashed: none, root or all
 ```
 
 Global flags:

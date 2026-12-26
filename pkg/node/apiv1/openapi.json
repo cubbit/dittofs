@@ -1325,10 +1325,16 @@
       },
       "SMBShare": {
         "properties": {
+          "access_based_enumeration": {
+            "type": "boolean"
+          },
           "continuously_available": {
             "type": "boolean"
           },
           "encrypt": {
+            "type": "boolean"
+          },
+          "guest": {
             "type": "boolean"
           },
           "hidden": {
@@ -1338,13 +1344,21 @@
         "required": [
           "encrypt",
           "hidden",
-          "continuously_available"
+          "continuously_available",
+          "guest",
+          "access_based_enumeration"
         ],
         "type": "object"
       },
       "SMBSharePatch": {
         "additionalProperties": false,
         "properties": {
+          "access_based_enumeration": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "continuously_available": {
             "type": [
               "boolean",
@@ -1352,6 +1366,12 @@
             ]
           },
           "encrypt": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "guest": {
             "type": [
               "boolean",
               "null"
@@ -1372,10 +1392,16 @@
       "SMBShareRequest": {
         "additionalProperties": false,
         "properties": {
+          "access_based_enumeration": {
+            "type": "boolean"
+          },
           "continuously_available": {
             "type": "boolean"
           },
           "encrypt": {
+            "type": "boolean"
+          },
+          "guest": {
             "type": "boolean"
           },
           "hidden": {
