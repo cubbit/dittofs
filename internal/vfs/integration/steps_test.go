@@ -67,8 +67,9 @@ import (
 // commit, whose journal sync, in syncAndCommit, is in no step, and whose
 // existence commit is span-engine-existence-commit: that step runs inside the
 // wait, so it lies inside engine-commit less those two as well. Badger's sync is
-// inside store-update-commit, for an Update that succeeds, and
-// store-view-wait; the sync of an Update that fails is in store-update only.
+// inside store-update-commit, for an Update that succeeds, and, only after a
+// round that failed, store-view-wait; the sync of an Update that fails is in
+// store-update only.
 // Time them alone through a span or a store metric once a p99 needs them
 // apart.
 type stepRecorder struct {
@@ -262,8 +263,8 @@ func (a stepTotals) report(r metricReporter) {
 // View: store-update and store-view from the call to its return;
 // store-update-commit, for an Update that succeeds, from the last run of fn to
 // the return, the Badger commit and the wait for the sync after it;
-// store-view-wait from the call to the first run of fn, the wait for the sync
-// of what the view reads.
+// store-view-wait from the call to the first run of fn, which holds a wait for
+// a sync only after a sync round failed.
 type timedKV struct {
 	kv.KV
 

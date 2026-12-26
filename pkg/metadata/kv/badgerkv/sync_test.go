@@ -232,6 +232,7 @@ func version(s *Store, k string) (uint64, error) {
 func TestViewCoveredByRoundInFlightWaitsOneRound(t *testing.T) {
 	h := newHoldRounds()
 	s := openQuiet(t, h)
+	s.sync.publish(nil) // as a failed round leaves it: a View then waits for a sync
 	before := s.sync.syncs.Load()
 
 	h.hold()
@@ -353,6 +354,7 @@ func TestSyncedReadStartsNoRound(t *testing.T) {
 func TestCallNotCoveredWaitsForNextRound(t *testing.T) {
 	h := newHoldRounds()
 	s := openQuiet(t, h)
+	s.sync.publish(nil) // as a failed round leaves it: a View then waits for a sync
 	before := s.sync.syncs.Load()
 
 	h.hold()
@@ -430,6 +432,7 @@ func TestCallNotCoveredWaitsForNextRound(t *testing.T) {
 func TestFailedRoundReleasesNoCoveredRead(t *testing.T) {
 	h := newHoldRounds()
 	s := openQuiet(t, h)
+	s.sync.publish(nil) // as a failed round leaves it: a View then waits for a sync
 	was := s.sync.synced.Load()
 
 	h.hold()

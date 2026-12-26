@@ -60,16 +60,21 @@ type Options struct {
 // Store is a kv.KV on Badger. Unless Options.Unsynced is set, every commit is
 // synced to the device before Update returns, and concurrent commits share
 // one sync (syncer): Badger's own sync is off, because it syncs its memtable WAL once per transaction even
-// when it writes several in one batch. No snapshot sees a commit before it is
-// durable either: a View, or an Update that returns having read one, waits for
-// its sync.
+// when it writes several in one batch. No result rests on a commit before it is
+// durable either: a View reads the last synced snapshot, and an Update that
+// returns having read a newer commit waits for its sync.
 type Store struct {
 	db     *badger.DB
-	sync   *syncer // nil in memory
+	sync   *syncer // nil in memory and when unsynced
 	clk    []byte  // this node's clock-ceiling key
 	time   *backend.Clock
 	limits kv.TxnLimits
 	room   *room // nil in memory
+
+	// ended is a discarded transaction. A reader is given it when its View
+	// returns, so a later use of it fails instead of reading a snapshot that
+	// other Views share.
+	ended *badger.Txn
 
 	// commitMu orders every commit's conflict check, so a range guard's
 	// check and the commit it admits see no other commit between them.
@@ -162,7 +167,9 @@ func Open(opts Options) (*Store, error) {
 		clk:    append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
+		ended:  db.NewTransaction(false),
 	}
+	s.ended.Discard()
 
 	// A start resumes from the stored ceiling, so a clock stepped back across
 	// a restart cannot carry Now backward.
@@ -267,12 +274,44 @@ func (s *Store) view(fn func(kv.Reader) error) error {
 		return err
 	}
 	defer s.leave()
+
+	if s.sync != nil {
+		if p := s.sync.acquire(); p != nil {
+			return s.viewShared(p, fn)
+		}
+	}
+
 	r := s.db.NewTransaction(false)
 	defer r.Discard()
 	if err := s.durable(r.ReadTs()); err != nil {
 		return err
 	}
 	return fn(&reader{snap: r})
+}
+
+// errScanOpen is a View that returned with one of its scans still open, which
+// only an iter.Pull never stopped can do.
+var errScanOpen = errors.New("badgerkv: view returned with a scan still open")
+
+// viewShared runs fn on p and drops it. Under an open scan p is kept instead,
+// and never discarded: Badger panics on a discard under an open iterator, and
+// the last to drop p may be another View or the syncer.
+func (s *Store) viewShared(p *snapshot, fn func(kv.Reader) error) (err error) {
+	r := &reader{snap: p.txn}
+
+	defer func() {
+		r.snap = s.ended
+
+		if r.scans != 0 {
+			err = errors.Join(err, errScanOpen)
+
+			return
+		}
+
+		s.sync.drop(p)
+	}()
+
+	return fn(r)
 }
 
 func (s *Store) attempt(fn func(kv.Txn) error) error {
@@ -338,7 +377,11 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 		if errors.Is(err, badger.ErrConflict) {
 			return kv.ErrConflict
 		}
-		return err
+		// This commit may be written all the same: Badger gives every commit
+		// of a write batch the batch's one error. So the error waits for a
+		// round, or a View after it could miss a commit that a later round
+		// makes durable, and mark clean a directory the commit changed.
+		return errors.Join(err, s.durable(math.MaxUint64))
 	}
 	if t.count == 0 {
 		return s.durable(t.snap.ReadTs())
@@ -426,8 +469,9 @@ func readCeiling(t *badger.Txn, key []byte) (time.Time, error) {
 
 // reader reads one snapshot.
 type reader struct {
-	snap *badger.Txn
-	own  backend.Overlay // the transaction's own writes; nil in a View
+	snap  *badger.Txn
+	own   backend.Overlay // the transaction's own writes; nil in a View
+	scans int             // scans open now
 }
 
 func (r *reader) Get(key []byte) ([]byte, error) {
@@ -477,7 +521,14 @@ func (r *reader) Scan(prefix, after []byte) iter.Seq2[kv.KeyValue, error] {
 		opts.Prefix = prefix
 		opts.PrefetchValues = false
 		it := r.snap.NewIterator(opts)
-		defer it.Close()
+		r.scans++
+
+		defer func() {
+			it.Close()
+
+			r.scans--
+		}()
+
 		start := prefix
 		if bytes.Compare(after, prefix) > 0 {
 			start = after
