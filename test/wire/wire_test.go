@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,11 +95,10 @@ func TestARedStep(t *testing.T) {
 	s.steps[0].answer = closed
 
 	// The second server is asked for another dialect than the first.
-	other := s.steps[2].message
-	first := s.steps[1].message
-	s.steps[1].message = func(id uint64) []byte {
-		defer func() { first = other }()
-		return first(id)
+	first, then := s.steps[1].do, s.steps[2].do
+	s.steps[1].do = func(ctx context.Context, r *client, c *smbclient.Client) (uint64, error) {
+		defer func() { first = then }()
+		return first(ctx, r, c)
 	}
 
 	dir := t.TempDir()
@@ -119,6 +118,25 @@ func TestARedStep(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, f)); err != nil || !strings.Contains(string(b), holds) {
 			t.Errorf("%s does not hold %q: %v", f, holds, err)
 		}
+	}
+}
+
+// An encrypted run read with another key than its own is an error. Catches one whose messages are
+// passed over, so that it compares nothing.
+func TestAWrongKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "sealed.pcap")
+
+	p, err := sealed().play(t.Context(), file, servers.Host, server(servers.Ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range p.keys {
+		key[0] ^= 1
+	}
+
+	if _, err := p.dissect(t.Context(), file); err == nil || !strings.Contains(err.Error(), "left encrypted") {
+		t.Errorf("with a wrong key: %v, want an error for a message left encrypted", err)
 	}
 }
 
@@ -174,97 +192,106 @@ func (s script) compare(ctx context.Context, dir string, host netip.Addr, refere
 // record is the transcript of a run of s against the server at addr, whose capture it leaves in
 // file. A reply the client read that is not in the capture makes it a bad one.
 func (s script) record(ctx context.Context, file string, host netip.Addr, addr netip.AddrPort) (transcript, error) {
-	stop, err := tap(ctx, file, host, addr)
+	p, err := s.play(ctx, file, host, addr)
 	if err != nil {
 		return nil, err
 	}
 
-	steps, answered, err := s.run(ctx, addr)
-	if err := errors.Join(err, stop()); err != nil {
-		return nil, err
-	}
-
-	t, err := dissect(ctx, file, steps)
+	t, err := p.dissect(ctx, file)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := t.holds(answered); err != nil {
+	if err := t.holds(p.answered); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 
 	return t, nil
 }
 
-// run sends the requests of s to the server at addr, each once the one before is answered. It
-// answers its steps as they were sent, and the names of those whose reply the client read.
-func (s script) run(ctx context.Context, addr netip.AddrPort) (steps []step, answered []string, err error) {
-	var conns []*smbclient.Client // nil once over
+// played is what the client of one run knows.
+type played struct {
+	steps    []step            // as they were sent
+	answered []string          // those whose final response it read
+	keys     map[uint64][]byte // of its sessions, by ID
+}
+
+// play runs s against the server at addr, with the capture of it in file.
+func (s script) play(ctx context.Context, file string, host netip.Addr, addr netip.AddrPort) (played, error) {
+	stop, err := tap(ctx, file, host, addr)
+	if err != nil {
+		return played{}, err
+	}
+
+	p, err := s.run(ctx, addr)
+
+	return p, errors.Join(err, stop())
+}
+
+func newClient(domain, password string) *client {
+	return &client{
+		domain: domain, password: password,
+		got:      map[request]smbclient.Message{},
+		signing:  map[string]signing{},
+		sessions: map[string]*smbclient.Session{},
+		keys:     map[uint64][]byte{},
+		trees:    map[string]uint32{},
+		files:    map[string][]byte{},
+	}
+}
+
+// run does the steps of s against the server at addr, one after the other.
+func (s script) run(ctx context.Context, addr netip.AddrPort) (played, error) {
+	var conns []*smbclient.Client
 
 	defer func() {
 		for _, c := range conns {
-			if c != nil {
-				_ = c.Close()
-			}
+			_ = c.Close()
 		}
 	}()
+
+	r := newClient(servers.Domain, servers.Password)
+	done, over := played{keys: r.keys}, map[int]bool{}
 
 	for _, p := range s.steps {
 		if p.conn == len(conns) {
 			c, err := smbclient.Dial(ctx, addr)
 			if err != nil {
-				return nil, nil, err
+				return played{}, err
 			}
 
 			conns = append(conns, c)
 		}
 
-		c := conns[p.conn]
-		if c == nil {
+		switch {
+		case p.do == nil:
+			before := done.steps[len(done.steps)-1]
+			p.id, p.unsent = before.id+1, before.unsent
+		case over[p.conn]:
 			p.unsent = true
-			steps = append(steps, p.step)
+		default:
+			within, cancel := context.WithTimeout(ctx, answerWithin)
+			id, err := p.do(within, r, conns[p.conn])
 
-			continue
-		}
+			cancel()
 
-		p.id = c.NextID
-		c.NextID++
-		steps = append(steps, p.step)
-
-		if err := ask(ctx, c, p.id, p.message(p.id)); err != nil {
+			p.id, p.unsent = id, errors.Is(err, errUnmet)
 			// Closed by the server, silent for too long or not in SMB2: whichever it is, the
 			// capture says, and the connection is of no more use.
-			_ = c.Close()
-			conns[p.conn] = nil
-
-			continue
+			over[p.conn] = err != nil && !p.unsent
 		}
 
-		answered = append(answered, p.name)
+		done.steps = append(done.steps, p.step)
 	}
 
-	return steps, answered, nil
-}
-
-// ask sends msg on c and reads up to the final reply to id.
-func ask(ctx context.Context, c *smbclient.Client, id uint64, msg []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, answerWithin)
-	defer cancel()
-
-	if err := c.Send(msg); err != nil {
-		return err
-	}
-
-	for {
-		ms, err := c.Read(ctx)
-		if err != nil {
-			return err
-		}
-
-		if slices.ContainsFunc(ms, func(m smbclient.Message) bool { return m.ID == id && m.Status != statusPending }) {
-			return nil
+	for i, p := range done.steps {
+		m, ok := r.got[request{conns[p.conn], p.id}]
+		if ok && m.Status != statusPending && !p.unsent && s.steps[i].answer != absent {
+			done.answered = append(done.answered, p.name)
 		}
 	}
+
+	return done, nil
 }
 
 // tap has tcpdump write to file what this host, at address host, and the server at addr say
@@ -368,8 +395,9 @@ func interfaceOf(a netip.Addr) (string, error) {
 	return "", fmt.Errorf("no interface holds %s", a)
 }
 
-// dissect is the transcript of the run by steps whose capture is in file, as tshark reads it.
-func dissect(ctx context.Context, file string, steps []step) (transcript, error) {
+// dissect is the transcript of the run whose capture is in file, as tshark reads it, what is
+// encrypted included.
+func (p played) dissect(ctx context.Context, file string) (transcript, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -379,8 +407,12 @@ func dissect(ctx context.Context, file string, steps []step) (transcript, error)
 
 	var said strings.Builder
 
-	cmd := exec.CommandContext(ctx, "tshark", "-r", "-", "-Y", "smb || smb2 || tcp.flags.fin == 1 || tcp.flags.reset == 1",
-		"-T", "pdml", "-J", "tcp smb smb2")
+	args := []string{"-r", "-", "-Y", "smb || smb2 || tcp.flags.fin == 1 || tcp.flags.reset == 1", "-T", "pdml", "-J", "tcp smb smb2"}
+	for id, key := range p.keys {
+		args = append(args, "-o", fmt.Sprintf(`uat:smb2_seskey_list:%x,%x,"",""`, binary.LittleEndian.AppendUint64(nil, id), key))
+	}
+
+	cmd := exec.CommandContext(ctx, "tshark", args...)
 	cmd.Env = append(os.Environ(), "TZ=UTC")
 	cmd.Stdin, cmd.Stderr = struct{ io.Reader }{f}, &said // a pipe, as tcpdump's
 
@@ -393,7 +425,7 @@ func dissect(ctx context.Context, file string, steps []step) (transcript, error)
 		return nil, err
 	}
 
-	t, err := read(pdml, steps)
+	t, err := read(pdml, p.steps)
 	_, _ = io.Copy(io.Discard, pdml)
 
 	if failed := cmd.Wait(); failed != nil {

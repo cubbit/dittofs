@@ -44,12 +44,14 @@ chmod 0777 /srv/fuzz
 # setting of the whole server is set as RFC 22 has it: signing required (§4.1)
 # and no DFS (§3.1). Without the last two Samba grants no durable handle beside
 # `kernel oplocks = no` (smb.conf(5), "durable handles").
-wire=""
+# Their shares are one to write to, one to read, and one only alice enters.
+wire="" shares=""
 if [ "${WIRE:-}" = 1 ]; then
     wire="server signing = mandatory
     host msdfs = no
     kernel share modes = no
     posix locking = no"
+    shares="wire wire-read wire-alice"
 fi
 
 # Every setting below is the documented Windows-ACL-only share. A setting
@@ -92,6 +94,25 @@ cat > /etc/samba/smb.conf <<EOF
     acl_xattr:ignore system acls = yes
     acl_xattr:default acl style = windows
 EOF
+for share in $shares; do
+    read_only=no valid_users=""
+    case $share in
+        wire-read) read_only=yes ;;
+        wire-alice) valid_users="$DOMAIN\\alice" ;;
+    esac
+    mkdir -p "/srv/fuzz/$share"
+    chmod 0777 "/srv/fuzz/$share"
+    cat >> /etc/samba/smb.conf <<EOF
+
+[$share]
+    path = /srv/fuzz/$share
+    read only = $read_only
+    valid users = $valid_users
+    vfs objects = acl_xattr
+    acl_xattr:ignore system acls = yes
+    acl_xattr:default acl style = windows
+EOF
+done
 
 log "joining $REALM"
 for _ in 1 2 3 4 5; do
@@ -115,6 +136,9 @@ net sam rights grant "$DOMAIN\\Administrator" SeSecurityPrivilege
 # directory the admin creates. Without a stored one Samba synthesizes one from
 # the Unix mode, which grants the domain admin nothing.
 samba-tool ntacl set "O:BAG:DUD:PAI(A;OICI;0x1f01ff;;;WD)" /srv/fuzz --service=profiles
+for share in $shares; do
+    samba-tool ntacl set "O:BAG:DUD:PAI(A;OICI;0x1f01ff;;;WD)" "/srv/fuzz/$share" --service="$share"
+done
 touch /srv/.ready
 log "ready"
 exec tail -f /var/log/samba/log.smbd

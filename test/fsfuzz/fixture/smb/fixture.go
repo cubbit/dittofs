@@ -139,8 +139,12 @@ var users = []struct {
 	{"carol", "carol", 20003},
 }
 
-// Servers are the addresses of the two Samba servers, and this host's on their network.
-type Servers struct{ Ref, Ref2, Host netip.Addr }
+// Servers are the two Samba servers and this host, by their addresses on one network, and the
+// domain of the accounts alice, bob and carol with the password each has.
+type Servers struct {
+	Ref, Ref2, Host  netip.Addr
+	Domain, Password string
+}
 
 // UpServers brings up the domain controller and the two Samba servers alone, for the wire tests:
 // it mounts nothing and writes no env.json, and ref.sh sets the servers as RFC 22 has DittoFS.
@@ -149,7 +153,10 @@ func UpServers(ctx context.Context, c Config) (Servers, error) {
 	if _, _, err := c.servers(ctx, "-e", "WIRE=1"); err != nil {
 		return Servers{}, err
 	}
-	return Servers{netip.MustParseAddr(refIP), netip.MustParseAddr(ref2IP), netip.MustParseAddr(gatewayIP)}, nil
+	return Servers{
+		Ref: netip.MustParseAddr(refIP), Ref2: netip.MustParseAddr(ref2IP), Host: netip.MustParseAddr(gatewayIP),
+		Domain: domain, Password: userPass,
+	}, nil
 }
 
 // Up builds everything and writes env.json.
