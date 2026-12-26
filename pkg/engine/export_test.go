@@ -583,8 +583,10 @@ func (e *Engine) GuardHeld(f entity.FileID) bool {
 }
 
 // OffloadPass is an offload pass over share s's files, at limit, as the
-// engine hands one to offload.Run: its Offers the share's handle and its
-// Capture the engine's own. Register and Removed are the caller's.
+// engine hands one to offload.Run: its Offers the share's handle, its Store
+// the engine's content view, its Capture the engine's own, and its files
+// each as old as the zero time, so every tail is cut. Register, Removed, the
+// carver and its settings are the caller's.
 //
 // ponytail: the engine's half of a pass is built here, in test code, until
 // the offload source builds it; move it into the engine then, and point this
@@ -594,9 +596,17 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 	if err != nil {
 		return offload.Deps{}, offload.Pass{}, err
 	}
-	return offload.Deps{Offers: b.h}, offload.Pass{
-		Files: files,
-		Limit: limit,
+	pf := make([]offload.File, len(files))
+	for i, f := range files {
+		pf[i] = offload.File{ID: f}
+	}
+	return offload.Deps{Offers: b.h, Store: e.d.Content, Clock: e.d.Clock}, offload.Pass{
+		Share:     s,
+		Files:     pf,
+		Limit:     limit,
+		Namespace: b.share.Namespace,
+		MaxAge:    b.settings.Load().MaxAge,
+		Stats:     offload.NewStats(),
 		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
 			return e.offerCapture(ctx, b, files)
 		},

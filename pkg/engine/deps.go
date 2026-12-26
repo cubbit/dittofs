@@ -18,10 +18,11 @@ import (
 // the whole interface, never nil.
 //
 // decision: Deps holds no carver, chain, puts or material yet, and New
-// refuses none: each joins Deps, refused nil by name at New, with the port
-// of the pipeline that first calls it, so no interface holds a method
-// nothing calls. A default node composes none of the offload path. Add them
-// when the pipeline cuts, pins or puts a block.
+// refuses none, though the pipeline cuts through its Carver port: offload is
+// off by default, so a refusal at New would make every default node compose
+// keys for a path it never runs. Each joins Deps with the binding's offload
+// source, its first caller in the engine, refused nil by name at New only
+// where offload is on.
 type Deps struct {
 	// Node is this node's identity, from its bootstrap; JournalID looks up its
 	// devices under it.
@@ -173,9 +174,11 @@ type Existence interface {
 	CloneFree(ctx context.Context, op entity.CloneOp) error
 }
 
-// Content is block metadata's content view, as the engine calls it.
+// Content is block metadata's content view, as the engine calls it, and as
+// the offload pipeline calls it.
 type Content interface {
 	Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
+	offload.Store
 	// Resume runs the file's removal from its cursor. advanced reports that a
 	// batch committed and the cursor moved, whether or not err is set.
 	Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error)

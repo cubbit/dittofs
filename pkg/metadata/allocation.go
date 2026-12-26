@@ -27,7 +27,7 @@ func (e Existence) Allocation(ctx context.Context, share entity.ShareID, file en
 		run, hole = entity.Extent{Offset: off}, false
 		at, first := off, true
 		for w := int64(allocationWindow); at < stop; w = min(w*2, entity.EndOfFile/2) {
-			spans, err := covering(r, share, file, entity.Extent{Offset: at, Length: min(w, stop-at)})
+			spans, err := covering(r, share, file, entity.Extent{Offset: at, Length: min(w, stop-at)}, false)
 			if err != nil || len(spans) == 0 {
 				return err
 			}

@@ -385,8 +385,10 @@ type Span struct {
 	Class          Class          // Hole, Uncarved or Carved (§3.2)
 	Ref            ChunkRef       // the covering ref, when Carved
 	Overwrite      JournalVersion // when an overwrite record made it Uncarved, that record's version (§8.1)
+	Hidden         []ChunkRef     // CoveringRecords only: when an overwrite record made it Uncarved, each ref the record hides, clipped to the span, in offset order, one per stored record (§8.1)
+	Continues      bool           // CoveringRecords only: the span's first ref goes on in the stored record the span before it ended in (§8.1)
 	Applied        JournalVersion // the file's applied when the lookup read it, on every Span (§8.1)
-	Loc            Location       // when Carved, but a zero ref: where the chunk Ref names is; zero when its record is gone, names a deleted block or a block with no record; set by the covering lookup only, never by Allocation or SnapshotCovering (§8.1)
+	Loc            Location       // when Carved, but a zero ref: where the chunk Ref names is; zero when its record is gone, names a deleted block or a block with no record; set by Covering and CoveringRecords only, never by Allocation or SnapshotCovering (§8.1)
 }
 
 // Location: where a chunk's body is, as a covering lookup joins it (§8.1): its
@@ -2495,6 +2497,16 @@ object absent runs the lookup again and compares the location it names
 between the two, and a reader holding the ref alone could not ask for the chunk
 at all.
 
+**An offload plan asks a lookup of its own.** `CoveringRecords` answers as `Covering` does,
+locations included, and adds what a plan counts its commit's keys by. A carved run, and each
+ref an overwrite record hides, **MUST** be one stored record's: two records that adjoin are two, as their
+commit cuts two. An uncarved run an overwrite record made **MUST** carry, in `Hidden`, each ref the
+record hides, clipped to the run, and a run whose first ref goes on in the record the run before
+it ended in **MUST** say so in `Continues`, so one ref under overwrite records of several versions is
+counted once, as its commit cuts it once. A ref a pending removal masks whole is in no run, so
+no plan counts it. `Covering`, the read path's lookup, carries neither field and joins
+adjoining records as before.
+
 It applies the file's removals that are not done ([§6.2](#6.2%20Truncation%20and%20deallocation)): a ref inside such a
 removal's extent whose `newest` is below its version is absent, and so is an
 overwrite record there below its version; a straddler is clipped at the extent's
@@ -2729,6 +2741,7 @@ type Content interface {
     Resume(ctx context.Context, file FileID, epoch uint64) error
     PruneRemovals(ctx context.Context, file FileID, atOrBelow JournalVersion) error      // §6.2
     Covering(ctx context.Context, file FileID, off, n int64) iter.Seq2[Span, error] // §8.1
+    CoveringRecords(ctx context.Context, file FileID, off, n int64) iter.Seq2[Span, error] // §8.1, an offload plan's
     SnapshotCovering(ctx context.Context, file FileID, cut SnapshotCut, off, n int64) iter.Seq2[Span, error] // §6.5
     Offloaded(ctx context.Context, hash ChunkHash) (ChunkAt, bool, error)              // §8.2; deferred with deduplication
     // Clone applies phase 1 of a clone the engine admitted and whose copies it synced
