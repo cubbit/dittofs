@@ -892,7 +892,8 @@ A suggestion only: one pull request per subtask works as well.
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
   (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
   more this epic fills: `Pass.BlockTarget`, which the binding sets from the remote settings'
-  `block_target` (`RemoteSettings.BlockTarget`), since the fold refuses one under
+  `block_target` (the unexported `remoteSettings.BlockTarget` in
+  `internal/node/content/remote_settings.go`, which the content wiring reads and hands the binding), since the fold refuses one under
   `carver.MinBlockTarget`; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
   in T16.1, over `assembler.New`.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds

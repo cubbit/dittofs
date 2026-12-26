@@ -447,7 +447,7 @@ whether a chunk was already stored is the engine's ([§1.1](#1.1%20Non-goals)).
 | `carver_held_bytes_total` | counter | bytes left uncut at an artificial end ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)); against bytes, how much each offer re-reads |
 | `carver_stretches_total` | counter | `Cut` calls; bytes per stretch is the caller's lever on dedup ([§2.1](#2.1%20One%20unbroken%20stretch%20per%20call)) |
 | `carver_errors_total` | counter | calls that ended in an error, labelled `source` = `reader` or `emit` ([§7](#7.%20Errors)) |
-| `carver_duration_seconds` | histogram | time per `Cut` call; with bytes, carve throughput |
+| `carver_duration_seconds` | histogram | time per `Cut` call, less the time its `emit` took; with bytes, carve throughput |
 
 The size histogram is the one that matters most: a wrong average costs sizing
 and dedup, never correctness, so nothing downstream notices it.
