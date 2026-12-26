@@ -581,7 +581,7 @@ Two families of unit. The **bytes** units say where content is; the
 | --- | --- | --- |
 | **bootstrap** | the few facts a host must hold to reach the control plane, and nothing else | [RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap) |
 | **scope** | what a setting must be the same across: the installation, a node, a namespace, a remote store or a share | [RFC 13 §3](rfc-13-configuration.md#3.%20Scopes) |
-| **fixed** | a quantity that is not a setting, because no operator can name a workload its value is wrong for | [RFC 13 §4.1](rfc-13-configuration.md#4.1%20Fixed%20by%20default) |
+| **fixed** | a quantity that is not a setting, because no operator can name a workload its value is wrong for and no protocol the server implements requires it to be configurable | [RFC 13 §4.1](rfc-13-configuration.md#4.1%20Fixed%20by%20default) |
 | **binding class** | what a setting's change does: live, restart, next write, or bound (refused while content exists) | [RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes) |
 | **secret reference** | the name of a secret sealed under the wrapping key for its kind; configuration never holds the value | [RFC 13 §7](rfc-13-configuration.md#7.%20Secrets) |
 | **provisioning file** | an optional file of records, applied through the API, which then refuses to edit what it declares | [RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) |

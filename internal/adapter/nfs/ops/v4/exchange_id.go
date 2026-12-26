@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -87,11 +88,21 @@ type nfsTime struct {
 	NSeconds uint32
 }
 
-// serverImpl is the nfs_impl_id4 every EXCHANGE_ID reply carries (RFC 8881
-// section 18.35.3): this server's domain and name, which identify the
-// implementation to a client's logs. It carries no version and a zero date,
-// since the build has no release date to tell.
-var serverImpl = implID{Domain: "dittofs.io", Name: "DittoFS"}
+// serverImpl is the nfs_impl_id4 r's reply carries: the one the settings of
+// its connection give, or the default where r has no connection (RFC 8881
+// section 18.35.3; RFC 21 section 3.3).
+func serverImpl(r *core.Request) implID {
+	id := settings.DefaultNFS().ImplID
+	if r.Conn != nil {
+		id = r.Conn.Settings().(settings.NFS).ImplID
+	}
+
+	return implID{
+		Domain: id.Domain,
+		Name:   id.Name,
+		Date:   nfsTime{Seconds: id.Date.Seconds, NSeconds: id.Date.NSeconds},
+	}
+}
 
 // serverOwner is server_owner4.
 type serverOwner struct {
@@ -260,7 +271,8 @@ func (h *Handlers) ExchangeID(
 		if err != nil {
 			return exchangeIDRes{}, err
 		}
-		return h.propose(lease, info, proposal, confirm, a)
+
+		return h.propose(r, lease, info, proposal, confirm, a)
 	case err != nil:
 		return exchangeIDRes{}, err
 	}
@@ -303,6 +315,7 @@ func provesMachine(id vfs.Identity) bool {
 // propose holds a new owner's proposal for lease and answers its client ID,
 // with the sequence ID the confirm's CREATE_SESSION must carry.
 func (h *Handlers) propose(
+	r *core.Request,
 	lease time.Duration,
 	info vfs.ClientInfo,
 	proposal vfs.Proposal,
@@ -320,7 +333,7 @@ func (h *Handlers) propose(
 		return exchangeIDRes{}, err
 	}
 
-	return h.reply(uint64(proposal.Client), initialSequence, flagUseNonPNFS, a), nil
+	return h.reply(r, uint64(proposal.Client), initialSequence, flagUseNonPNFS, a), nil
 }
 
 // confirmed answers an owner the service confirmed already, from its record:
@@ -337,7 +350,7 @@ func (h *Handlers) confirmed(
 
 	flags := uint32(flagConfirmedR | flagUseNonPNFS)
 
-	return h.reply(uint64(stored.ID), rec.NFS4.SessionSeq+1, flags, a), nil
+	return h.reply(r, uint64(stored.ID), rec.NFS4.SessionSeq+1, flags, a), nil
 }
 
 // withOp returns the bitmap with the bit of operation op set, without changing
@@ -371,7 +384,12 @@ func minorID(node [16]byte) uint64 {
 // reply is EXCHANGE_ID4resok: the client ID and sequence ID, the protection
 // echoed, and the server owner and scope every node of the installation
 // answers alike, the node's own minor ID apart (RFC 21 section 3.3).
-func (h *Handlers) reply(id uint64, seq, flags uint32, a exchangeIDArgs) exchangeIDRes {
+func (h *Handlers) reply(
+	r *core.Request,
+	id uint64,
+	seq, flags uint32,
+	a exchangeIDArgs,
+) exchangeIDRes {
 	installation := h.Server.Installation[:]
 	protect := stateProtectR{How: a.Protect.How}
 
@@ -404,6 +422,6 @@ func (h *Handlers) reply(id uint64, seq, flags uint32, a exchangeIDArgs) exchang
 		Protect:    protect,
 		Owner:      serverOwner{MinorID: minorID(h.Server.Node), MajorID: installation},
 		Scope:      installation,
-		ImplID:     []implID{serverImpl},
+		ImplID:     []implID{serverImpl(r)},
 	}}
 }

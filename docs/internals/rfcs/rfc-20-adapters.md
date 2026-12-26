@@ -1414,10 +1414,27 @@ type VersionRange struct {
 	Max string `json:"max"`
 }
 
+// ImplID is the nfs_impl_id4 every EXCHANGE_ID reply carries (RFC 21 §3.3).
+// Domain and Name hold at most 1024 bytes of UTF-8 and no control character;
+// an empty one is sent empty.
+type ImplID struct {
+	Domain string   `json:"domain"`
+	Name   string   `json:"name"`
+	Date   ImplDate `json:"date"`
+}
+
+// ImplDate is an nfstime4: seconds since 1970, below zero for a date before
+// it, and at most 999,999,999 nanoseconds.
+type ImplDate struct {
+	Seconds  int64  `json:"seconds"`
+	NSeconds uint32 `json:"nseconds"`
+}
+
 type NFS struct {
 	Adapter
 	TLS      TLS          `json:"tls" class:"live"`
 	Versions VersionRange `json:"versions" class:"live"` // "3", "4.0", "4.1", "4.2"; 3 to 4.2. "3" is NFSv3 with MOUNT v3, NLM v4 and NSM v1
+	ImplID   ImplID       `json:"impl_id" class:"live"`  // "dittofs.io", "DittoFS" and a zero date
 }
 
 type SMB struct {
