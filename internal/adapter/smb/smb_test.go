@@ -167,7 +167,7 @@ func recv(t *testing.T, c net.Conn) []reply {
 	t.Helper()
 	var hdr [4]byte
 	if _, err := io.ReadFull(c, hdr[:]); err != nil {
-		t.Fatalf("reading a record's Direct TCP header: %v", err)
+		t.Fatalf("reading a record's Direct TCP header: %v; a message ID not granted, or taken before, closes the connection, and a CANCEL takes none", err)
 	}
 	if hdr[0] != 0 {
 		t.Fatalf("a Direct TCP header whose first byte is %#x, want 0", hdr[0])
