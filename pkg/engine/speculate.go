@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -185,10 +186,47 @@ func (e *Engine) speculate(ctx context.Context, b *binding, h hint) {
 		if sh == shapeChunks && r.startsBlock(ctx, g.name, carved[g.parts[0]]) {
 			sh = shapeBlock
 		}
+		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
+			carved = e.blockTail(ctx, b, h, g, carved, ops)
+		}
 		if !e.prefetch(ctx, b, h, g, sh, carved, asOf) {
 			return
 		}
 	}
+}
+
+// blockTail adds to carved, and to block g, which is fetched whole and whose
+// parts reach the end of h's extent, the carved parts of h's file past that
+// end that g carries, up to the next part it does not, within one more
+// readaheadBlock: the whole block brings their chunks too, so they fill now
+// rather than the next hint fetching the block again for them.
+//
+// ponytail: the next hint can be taken by another consumer before this one
+// fills the block's tail, and then fetches the tail again; and a block whose
+// file bytes run past one more readaheadBlock leaves the rest to the next
+// hint. Take one file's hints in order on one consumer if duplicate
+// prefetches show in the speculation bytes.
+func (e *Engine) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
+	end := h.ahead.End()
+	n := min(int64(readaheadBlock), math.MaxInt64-end)
+	if n == 0 {
+		return carved
+	}
+	parts, err := e.resolve(ctx, b.share.ID, h.f, journal.Extent{Off: end, Len: n}, ops, h.asOf)
+	if err != nil {
+		return carved // the hint's own parts still fill; the tail waits for the next hint
+	}
+	for _, p := range parts {
+		if p.off != end || p.res != resCarved || partErr(p) != nil || p.sp.Loc.Block != g.name {
+			break
+		}
+		i := len(carved)
+		carved = append(carved, p)
+		g.parts = append(g.parts, i)
+		g.byHash[p.sp.Ref.Chunk] = append(g.byHash[p.sp.Ref.Chunk], i)
+		end = p.end
+	}
+	return carved
 }
 
 // missingIn is the parts of want that held, extents in offset order, does

@@ -46,6 +46,31 @@ func (e *Engine) ReadStateFilesForTest() int {
 	return n
 }
 
+// SpeculationIdleForTest reports whether share s has no read-ahead hint
+// queued and no consumer running, and the engine no fill in flight.
+func (e *Engine) SpeculationIdleForTest(s entity.ShareID) bool {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q) == 0 && b.hints.running == 0 && e.filling.st.Load()&^shutBit == 0
+}
+
+// ReadWindowForTest is file f's read-ahead window in blocks, and whether the
+// read table remembers f.
+func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
+	sh := e.spec.reads.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[f]
+	if !ok {
+		return 0, false
+	}
+	return el.Value.(*readState).window, true
+}
+
+// ReadaheadBlock is the block the read-ahead window counts in.
+const ReadaheadBlock = readaheadBlock
+
 // Quarter is how much of its block a read may miss, 1/Quarter of it, and
 // still ask for only its chunks.
 const Quarter = quarter

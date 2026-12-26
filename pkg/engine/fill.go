@@ -75,18 +75,14 @@ func (r *reader) fillStats() journalStats {
 	return journalStats{Free: free, FillLowWater: r.e.settings.Load().FillLowWater}
 }
 
-// declines is why fill declines the read's spans in block g, empty when it
-// takes them. Every block of one read is asked with the same scan and
-// journal, so it answers as one question per demanded extent would, but for
-// the window, which counts in each block's size.
-//
-// ponytail: the window's cap counts readahead.max_blocks in the block's
-// encoded size, standing in for the block size the share's carver targets,
-// which the engine does not know. Use the carver's block target once the
-// share's chunking settings reach the engine.
-func (r *reader) declines(g *blockFetch, s journalStats) string {
+// declines is why fill declines the read's spans, empty when it takes them:
+// one question per read, as every block of it is asked with the same scan,
+// journal and window cap, the cap counted in readaheadBlock as the
+// speculator's is, so a scan whose fills are declined is one it no longer
+// reads ahead.
+func (r *reader) declines(s journalStats) string {
 	ss := r.b.settings.Load()
-	_, declined := fill(readInfo{Scan: r.scan, Window: windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, g.size)}, s)
+	_, declined := fill(readInfo{Scan: r.scan, Window: windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock)}, s)
 	return declined
 }
 
