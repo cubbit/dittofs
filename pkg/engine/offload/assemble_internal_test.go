@@ -3,7 +3,6 @@ package offload
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +32,9 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 		{"a carried chunk at K + 1", carver.BlockPlan{Carried: []carver.ChunkInfo{ref(a, 16, false)}, Refs: []carver.ChunkInfo{ref(a, 16, false)}}, 21, false},
 		{"zero refs at K, no block keys", carver.BlockPlan{Refs: []carver.ChunkInfo{ref(a, 9, true), ref(a, 9, true)}}, 20, true},
 		{"zero refs at K + 1", carver.BlockPlan{Refs: []carver.ChunkInfo{ref(a, 9, true), ref(a, 10, true)}}, 21, false},
+		{"two files at K + 1, both refused", carver.BlockPlan{
+			Carried: []carver.ChunkInfo{ref(a, 4, false), ref(c, 5, false)},
+			Refs:    []carver.ChunkInfo{ref(a, 5, false), ref(a, 4, true), ref(c, 5, false)}}, 21, false},
 		{"two files, each file's keys once", carver.BlockPlan{
 			Carried: []carver.ChunkInfo{ref(a, 4, false), ref(c, 5, false)},
 			Refs:    []carver.ChunkInfo{ref(a, 4, false), ref(a, 4, true), ref(c, 5, false)}}, 20, true},
@@ -57,8 +59,8 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 			if r.taken {
 				want = 2
 			}
-			if len(handed) != want || !slices.ContainsFunc(handed, func(pl carver.BlockPlan) bool { return pl.Refs[0].Keys == 1 }) {
-				t.Fatalf("%d plans handed on, want %d, the next plan of the same file among them", len(handed), want)
+			if len(handed) != want || handed[len(handed)-1].Refs[0] != next.Refs[0] {
+				t.Fatalf("%d plans handed on, want %d, the next plan of the same file last", len(handed), want)
 			}
 			err := as.refused[a]
 			switch {
@@ -68,6 +70,11 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 				t.Errorf("file's refusal %v, want errOverK", err)
 			case !r.taken && !strings.Contains(fmt.Sprint(err), fmt.Sprintf("%d keys, over K %d", r.keys, b.K)):
 				t.Errorf("refusal %q, want it to name %d keys and K %d", err, r.keys, b.K)
+			}
+			for _, ref := range r.plan.Refs {
+				if !r.taken && !errors.Is(as.refused[ref.File], errOverK) {
+					t.Errorf("file %s of the refused plan: %v, want errOverK", ref.File, as.refused[ref.File])
+				}
 			}
 		})
 	}

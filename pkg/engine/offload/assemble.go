@@ -16,8 +16,8 @@ import (
 // tier's codec, which hold it, are implementations the pipeline may not
 // import, and the carver's contract does not export it. It changes only with
 // a block format version that raises it. A test holds it equal to the
-// assembler's: a value above it fails every pass, one below it fills blocks
-// short without a word.
+// assembler's, not the codec's: a value above it fails every pass, one below
+// it fills blocks short without a word.
 const maxBlockChunks = 1024
 
 // errOverK refuses a plan whose commit could write more keys than K.
