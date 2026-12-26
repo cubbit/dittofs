@@ -800,8 +800,10 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   registers `pkg/carver/section`; epic 12's `SetNamespaceTarget(ns, target)` in
   `enginetest/space.go` made real, writing the namespace's chunking record underneath the engine.
   `TestRFC8C_SettingsPoolHalf` corrected to the row D11 amends
-  if it differs, and its `known.yaml` entry removed. Consumed by T16.3, which hands each pass the
-  binding's settings.
+  if it differs, and its `known.yaml` entry removed. The store's `remote.block_target`, or
+  `remoteDefault.BlockTarget` when its row is missing, kept with the settings for `Pass.BlockTarget`
+  (§9); it is of class `next write`, so read at `Bind` it carries a `decision:` marker, or it is read
+  per pass. Consumed by T16.3, which hands each pass the binding's settings.
 - **Acceptance criteria:**
   - A `Bind` of a share whose namespace's `Target` the carver refuses is refused with
     `carver.ErrInvalidSettings`, whether its record holds another `Target` or none, and a served
@@ -892,11 +894,12 @@ A suggestion only: one pull request per subtask works as well.
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
   (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
   more this epic fills: `Pass.BlockTarget`, which the binding will set from the store's remote
-  settings' `block_target`, since the fold refuses one under `carver.MinBlockTarget`. Nothing reads
-  it at run time yet: its field is the unexported `remoteSettings.BlockTarget` in
-  `internal/node/content/remote_settings.go`, so T16.1 reads it from the settings at `ScopeRemote`
-  in the content wiring, as `keys.go` reads that scope, and hands it to the binding beside the
-  carver settings; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
+  settings' `block_target`, since the fold refuses one under `carver.MinBlockTarget`. Nothing hands
+  it to a pass yet, and only `Validate` reads it: its field is the unexported
+  `remoteSettings.BlockTarget` in `internal/node/content/remote_settings.go`. T16.9 reads the
+  `remote.block_target` row at `ScopeRemote` in the content wiring, as `keys.go` reads that scope,
+  but falls back to `remoteDefault.BlockTarget` when the row is missing, where `keys.go` skips it;
+  a 0 would refuse every pass. T16.3 hands it to each pass with the binding's settings; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
   in T16.1, over `assembler.New`.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
