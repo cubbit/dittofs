@@ -637,7 +637,7 @@ func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name   string
-		faults []fault // on the held fetch's requests, from its second
+		faults []fault // on the held block's gets, from the get each fires on, counting from 1
 	}{
 		{"answered", nil},
 		{"throttled", []fault{{2, remote.ErrThrottled}}},
@@ -676,7 +676,9 @@ func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
 			}
 			close(goOn)
 
-			<-slow
+			if res := <-slow; len(res.errs) != 0 || len(res.cs) != len(apart) {
+				t.Errorf("%s: the held fetch yielded %d chunks and %v, want %d and no error", c.name, len(res.cs), res.errs, len(apart))
+			}
 			for i, ch := range queued {
 				if res := <-ch; len(res.errs) != 0 || len(res.cs) != chunksPerBlock {
 					t.Errorf("%s: fetch of block %d yielded %d chunks and %v, want %d and no error", c.name, i+1, len(res.cs), res.errs, chunksPerBlock)
