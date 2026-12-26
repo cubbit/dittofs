@@ -16,10 +16,9 @@ import (
 // Done. A capture, an offer, a carve, a refused fold or a plan that fails to
 // be handed on reported nothing, so each file is Retry with its error; a file
 // of a plan refused over K is Retry with the refusal (RFC 8 §6.3). The
-// pipeline retries nothing across passes
-// itself. Every state after the capture runs inside the offer's callback,
-// since the offered bytes are readable only there; the registry's release
-// runs when Run returns.
+// pipeline retries nothing across passes itself. Every state after the capture
+// runs inside the offer's callback, since the offered bytes are readable only
+// there; the registry's release runs when Run returns.
 //
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.

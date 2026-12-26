@@ -181,7 +181,8 @@ func TestAssembleRefusesAPlanOverK(t *testing.T) {
 		t.Fatalf("results %v, want the file Retry with the over-K refusal naming its key count", rs)
 	}
 	// A plan of one chunk fits K at its floor and may be handed on; none
-	// over K may.
+	// over K may. The recount holds for this row's one file of no zeros:
+	// its keys once, and the block's.
 	b := c.d.Store.Budget()
 	for i, pl := range *plans {
 		n := b.File + b.Block
