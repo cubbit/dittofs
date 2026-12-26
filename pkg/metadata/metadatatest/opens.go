@@ -40,7 +40,7 @@ func testDurableOpens(t *testing.T, kvo Opener) {
 	a, b := f.newOpen(file.ID), f.newOpen(file.ID)
 
 	// Not the last entry: nothing is written.
-	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("a"), a, b); err != nil {
+	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("a"), nil, a, b); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := opens.Of(ctx, f.share.ID, file.ID); err != nil || len(got) != 0 {
@@ -48,7 +48,7 @@ func testDurableOpens(t *testing.T, kvo Opener) {
 	}
 
 	// The last entry: both become durable, with their index entries.
-	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("b"), a, b)
+	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("b"), nil, a, b)
 	must(t, err)
 	if o.File != file.ID {
 		t.Fatalf("unlink of the last name: %+v", o)
@@ -114,7 +114,7 @@ func testOpenRacesRelease(t *testing.T, kvo Opener) {
 		s, h := heldStore(t, kvo.backends()[0])
 		f := setupFS(t, s, nil, entity.FoldIdentity)
 		_, file := f.create(f.admin, f.root, "a", regular(0o644))
-		_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("a"))
+		_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("a"), nil)
 		must(t, err)
 		op := f.newOpen(file.ID)
 		put := func() error { return f.s.Opens().Put(ctx, f.share.ID, op) }
@@ -142,7 +142,7 @@ func testLastClosesRace(t *testing.T, kvo Opener) {
 	_, file := f.create(f.admin, f.root, "a", regular(0o644))
 	a, b := f.newOpen(file.ID), f.newOpen(file.ID)
 	a.Durability, b.Durability = entity.DurabilityPersistent, entity.DurabilityPersistent
-	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("a"), a, b)
+	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("a"), nil, a, b)
 	must(t, err)
 	var oa, ob metadata.Orphaned
 	ea, eb := race(h,
@@ -396,12 +396,12 @@ func testDeletePending(t *testing.T, kvo Opener) {
 	if got, ok, err := opens.DeletePending(ctx, f.share.ID, file.ID); err != nil || !ok || string(got.Name) != "a" || got.By != dp.By {
 		t.Fatalf("delete pending %+v, %v, %v", got, ok, err)
 	}
-	_, err = ns.Unlink(ctx, f.admin, f.root, []byte("b"))
+	_, err = ns.Unlink(ctx, f.admin, f.root, []byte("b"), nil)
 	must(t, err)
 	if _, ok, err := opens.DeletePending(ctx, f.share.ID, file.ID); err != nil || !ok {
 		t.Errorf("the unlink of another name dropped it: %v, %v", ok, err)
 	}
-	_, err = ns.Unlink(ctx, f.admin, f.root, []byte("a"))
+	_, err = ns.Unlink(ctx, f.admin, f.root, []byte("a"), nil)
 	must(t, err)
 	if _, ok, err := opens.DeletePending(ctx, f.share.ID, file.ID); err != nil || ok {
 		t.Errorf("the unlink of its entry kept it: %v, %v", ok, err)

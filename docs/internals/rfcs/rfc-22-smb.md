@@ -2769,7 +2769,9 @@ open inside it.
   at the last close, run by the service's `Close`, carries the open that set
   it (§11), so it is
   authorised by that open's grant — the `DELETE` granted through the parent,
-  or an intent handle's privilege — never re-checked without them. A deferred
+  or an intent handle's privilege — never re-checked without them, the sticky
+  rule aside ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)), by which a
+  `CREATE` with `FILE_DELETE_ON_CLOSE` is refused itself. A deferred
   unlink still refused at the close is logged and counted
   ([RFC 17 §7](rfc-17-vfs.md#7.%20Observability)'s
   `vfs_deferred_unlink_refusals_total`) and the file stays: the client

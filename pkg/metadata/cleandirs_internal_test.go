@@ -160,7 +160,7 @@ func TestCleanDirectoryGetSeesAConcurrentWrite(t *testing.T) {
 			return ns.Link(ctx, id, d, []byte("linked"), x)
 		},
 		"unlink": func(ctx context.Context, ns Namespace, id entity.Identity, d, _, _ entity.Handle) error {
-			_, err := ns.Unlink(ctx, id, d, []byte("early"))
+			_, err := ns.Unlink(ctx, id, d, []byte("early"), nil)
 			return err
 		},
 		"rename into": func(ctx context.Context, ns Namespace, id entity.Identity, d, o, _ entity.Handle) error {

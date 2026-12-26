@@ -293,8 +293,8 @@ func (t *Table) throughGrant(who Caller, ref OpenRef, write bool, fn func(e *ent
 // renamer never opened the target. Narrow either if a client is seen relying
 // on a rename these refuse.
 //
-// A rename through a named stream's open is ErrInvalid: the stream has no
-// entry of its own, and the rename would move its base file's.
+// A remove or rename through a named stream's open is ErrInvalid: the stream
+// has no entry of its own, and the change would take its base file's.
 //
 // ChangeTimes through via names a time set made on via's grant, and is
 // refused ErrAccess unless that grant holds write attributes, and always
@@ -335,7 +335,7 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 				if err := t.active(who); err != nil {
 					return err
 				}
-				if what&ChangeRename != 0 && !o.Stream.IsZero() {
+				if what&(ChangeRemove|ChangeRename) != 0 && !o.Stream.IsZero() {
 					return ErrInvalid
 				}
 				through = o

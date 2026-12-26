@@ -446,8 +446,8 @@ ACL.
 Five kinds of call take a different path through the sequence:
 
 - **A call through an open** replaces steps 3–7 with the open's stored grant
-  (§3.4): `G` is that grant, less what step 8's flags refuse, within the `C` of
-  this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
+  (§3.4), step 7's sticky rule aside, which an open asking delete on close is held to as well: `G` is that grant, less what step 8's
+  flags refuse, within the `C` of this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
   the open, or a narrowing to read-only, takes effect at the next call.
 - **A data access the client checked at its open, which the server cannot tie
   to one** — NFSv3's `READ`, `WRITE` and a size `SETATTR`, I/O through a
@@ -1244,7 +1244,7 @@ server.
 | §3.1 through an open | Remove bob's grant, then write through his existing open: assert refused over both protocols. A close and an unlock through that open: assert they succeed. |
 | §3.1 creating open | `open(O_CREAT\|O_WRONLY, 0444)` over NFS: assert the file created and the write through the open allowed. Over SMB, a `CREATE` with a `SecD` withholding write from the creator: assert the open granted its request. In a directory without add a file for the caller: assert the create refused. |
 | §3.1 order | An immutable file in a directory granting bob delete a child: assert bob's delete refused. |
-| §3.1 sticky | On a 1777 directory, store an ACL (written back unchanged over SMB, or one entry appended over NFSv4). As bob, remove alice's file in it over NFS and by delete on close over SMB: assert both refused, and alice's own removal succeeds. |
+| §3.1 sticky | On a 1777 directory, store an ACL (written back unchanged over SMB, or one entry appended over NFSv4). As bob, remove alice's file in it over NFS and by delete on close over SMB: assert both refused, the second at its open, and alice's own removal succeeds. |
 | §3.1 traverse | In a 0720 directory, a group member's `REMOVE` and `CREATE` over NFS and delete on close over SMB: refused. In 0730: allowed. |
 | §3.1 `via` | `Granted` with a `via` that grants delete a child but holds no entry for the file: `DELETE` not granted. With a hard link in `via`: granted. |
 | §3.4 maximal access | A maximal request alone where nothing is granted: refused. With write data named where only read is granted: refused. With nothing named and read granted: granted read. Run the same descriptors against a Windows server and assert the same answers. |

@@ -332,7 +332,7 @@ func testGetAndGrant(t *testing.T, kvo Opener) {
 // still answers the store's error checks.
 func testOpError(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
-	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("missing"))
+	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("missing"), nil)
 	var oe *metadata.OpError
 	if !errors.As(err, &oe) || oe.Op != "unlink" || string(oe.Name) != "missing" || !bytes.Equal(oe.Dir, f.root) {
 		t.Fatalf("unlink of a missing name: %#v", err)

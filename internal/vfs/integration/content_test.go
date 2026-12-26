@@ -37,7 +37,7 @@ func TestContentSuite(t *testing.T) {
 				// Created, then its only name unlinked, so Delete may release it.
 				name := fmt.Sprintf("f%d", n.Add(1))
 				f := u.Create(t, name)
-				if _, err := u.FS.Store.Namespace().Unlink(t.Context(), u.FS.Admin, u.FS.Root, []byte(name)); err != nil {
+				if _, err := u.FS.Store.Namespace().Unlink(t.Context(), u.FS.Admin, u.FS.Root, []byte(name), nil); err != nil {
 					t.Fatal(err)
 				}
 				return f

@@ -152,6 +152,7 @@ func Run(t *testing.T, open Opener) {
 		{"Subdirs", testSubdirs},
 		{"RemoveDirectoryRacesCreate", testRemoveDirectoryRacesCreate},
 		{"RemovalRights", testRemovalRights},
+		{"RemovalThroughAnOpen", testRemovalThroughAnOpen},
 		{"WriteWithoutSearch", testWriteWithoutSearch},
 		{"NlinkIsExactlyItsEntries", testNlinkIsExactlyItsEntries},
 		{"ConcurrentNamespace", testConcurrentNamespace},

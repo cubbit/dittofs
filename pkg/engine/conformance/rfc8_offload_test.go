@@ -465,7 +465,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 		}},
 		{"release", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID, name string) error {
 			// The store refuses to release a file that keeps a name.
-			if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name)); err != nil {
+			if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name), nil); err != nil {
 				return fmt.Errorf("unlink: %w", err)
 			}
 			retry, err := f.E.Delete(t.Context(), f.Share.ID, id)

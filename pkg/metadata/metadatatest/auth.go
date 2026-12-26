@@ -34,7 +34,7 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 		}
 	}
 	for name, who := range map[string]entity.Identity{"owner": alice, "privileged": f.admin} {
-		if _, e := ns.Unlink(ctx, who, pub, []byte("x")); !isPerm(e) {
+		if _, e := ns.Unlink(ctx, who, pub, []byte("x"), nil); !isPerm(e) {
 			t.Errorf("unlink by the %s: %v", name, e)
 		}
 		if _, e := ns.Rename(ctx, who, pub, []byte("x"), pub, []byte("z")); !isPerm(e) {
@@ -57,7 +57,7 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	if e := files.Authorize(ctx, alice, h, nil, nil, entity.WriteData); !isPerm(e) {
 		t.Errorf("overwrite of an append-only file: %v", e)
 	}
-	if _, e := ns.Unlink(ctx, alice, pub, []byte("x")); !isPerm(e) {
+	if _, e := ns.Unlink(ctx, alice, pub, []byte("x"), nil); !isPerm(e) {
 		t.Errorf("unlink of an append-only file: %v", e)
 	}
 
@@ -72,7 +72,7 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	f.create(alice, logs, "l1", regular(0o644))
 	must(t, errOf(files.SetAttrs(ctx, f.admin, logs, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)))
 	f.create(alice, logs, "l2", regular(0o644))
-	if _, e := ns.Unlink(ctx, alice, logs, []byte("l1")); !isPerm(e) {
+	if _, e := ns.Unlink(ctx, alice, logs, []byte("l1"), nil); !isPerm(e) {
 		t.Errorf("unlink out of an append-only directory: %v", e)
 	}
 }
@@ -139,7 +139,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 			t.Errorf("%s: delete granted through its directory on a marked file: %#x", c.name, got)
 		}
 
-		if _, e := ns.Unlink(ctx, who, dir, []byte("x")); !markerRefused(e) {
+		if _, e := ns.Unlink(ctx, who, dir, []byte("x"), nil); !markerRefused(e) {
 			t.Errorf("%s: unlink of a marked file: %v, want access denied caused by the marker", c.name, e)
 		}
 		f.create(alice, dir, "o", regular(0o644))
@@ -177,10 +177,10 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 		}
 		if _, _, e := ns.Create(ctx, who, empty, []byte("n"), regular(0o644)); e != nil {
 			t.Errorf("%s: create in a marked directory: %v", c.name, e)
-		} else if _, e := ns.Unlink(ctx, who, empty, []byte("n")); e != nil {
+		} else if _, e := ns.Unlink(ctx, who, empty, []byte("n"), nil); e != nil {
 			t.Errorf("%s: unlink of an unmarked file from a marked directory: %v", c.name, e)
 		}
-		if _, e := ns.Unlink(ctx, who, dir, []byte("e")); !markerRefused(e) {
+		if _, e := ns.Unlink(ctx, who, dir, []byte("e"), nil); !markerRefused(e) {
 			t.Errorf("%s: unlink of a marked directory: %v, want access denied caused by the marker", c.name, e)
 		}
 		f.create(alice, dir, "e2", directory(0o755))
@@ -202,7 +202,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	h, _ := f.create(alice, dir, "x", regular(0o644))
 	mark(h, entity.FlagReadOnly)
 	f.create(bob, pub, "b", regular(0o644))
-	if _, e := ns.Unlink(ctx, bob, dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+	if _, e := ns.Unlink(ctx, bob, dir, []byte("x"), nil); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 		t.Errorf("bob's unlink of a marked file he may not remove: %v, want access denied with no cause", e)
 	}
 	if _, e := ns.Rename(ctx, bob, pub, []byte("b"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
@@ -211,7 +211,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	fixed, _ := f.create(alice, dir, "i", regular(0o644))
 	mark(fixed, entity.FlagReadOnly|entity.FlagImmutable)
 	f.create(alice, dir, "o", regular(0o644))
-	if _, e := ns.Unlink(ctx, alice, dir, []byte("i")); !isPerm(e) {
+	if _, e := ns.Unlink(ctx, alice, dir, []byte("i"), nil); !isPerm(e) {
 		t.Errorf("unlink of an immutable marked file: %v, want not permitted", e)
 	}
 	if _, e := ns.Rename(ctx, alice, dir, []byte("o"), dir, []byte("i")); !isPerm(e) {
@@ -267,7 +267,7 @@ func testStoredACLDecides(t *testing.T, kvo Opener) {
 	}
 	// RFC 7 §12.1's removal rights: delete on the file, no right on the
 	// directory, is enough.
-	if _, e := ns.Unlink(ctx, carol, pub, []byte("doc")); e != nil {
+	if _, e := ns.Unlink(ctx, carol, pub, []byte("doc"), nil); e != nil {
 		t.Errorf("unlink with delete on the file only: %v", e)
 	}
 }
@@ -755,7 +755,7 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 	}
 	// A removed directory keeps its record, and its parent, until released;
 	// the directory it was removed from no longer holds it.
-	if _, err := f.s.Namespace().Unlink(ctx, bob, dir, []byte("drafts")); err != nil {
+	if _, err := f.s.Namespace().Unlink(ctx, bob, dir, []byte("drafts"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := files.Authorize(ctx, bob, sub, dir, []byte("drafts"), entity.Delete); !isDenied(err) {

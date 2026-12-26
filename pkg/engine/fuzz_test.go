@@ -1362,7 +1362,7 @@ func engineDelete(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 	}
 
 	name := fmt.Appendf(nil, "f%d", file)
-	_, err := w.fix.FS.Store.Namespace().Unlink(env.T.Context(), w.fix.FS.Admin, w.fix.FS.Root, name)
+	_, err := w.fix.FS.Store.Namespace().Unlink(env.T.Context(), w.fix.FS.Admin, w.fix.FS.Root, name, nil)
 
 	if w.faults.armed {
 		w.fix.FailUpdatesAfter(0)

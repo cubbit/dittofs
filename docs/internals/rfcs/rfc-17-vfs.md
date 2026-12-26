@@ -1951,7 +1951,8 @@ err = open.CheckIO(ctx, keyOf(f), ref, r, want)   // or CheckChange: deny modes,
   for it) and the directory it resolved through
   ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface),
   [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) — and are evaluated against
-  it, not re-checked against the directory or the file afresh, so a rename
+  it, not re-checked against the directory or the file afresh, the sticky rule
+  aside, so a rename
   through a handle opened with `DELETE` needs no new delete-child decision. A
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
@@ -2515,7 +2516,8 @@ it fails against handles nobody is using.
 
 **Delete on close is a mark and a deferred unlink.** An open sets or clears the
 mark with `SetAttr`, `AttrChange.DeleteOnClose`, through the open, or at create
-(`OpenRequest.DeleteOnClose`); the shard records it with open state's
+(`OpenRequest.DeleteOnClose`), where the open is also decided as the unlink it
+defers ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)); the shard records it with open state's
 `Opens.Update` ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)).
 When the file's last open closes, `Close` runs the deferred unlink of the
 recorded entry once it has released the file's open-state step: as §5.4's
@@ -2542,7 +2544,7 @@ it.
   The service decides it when the mark is set, and open state is not told.
 - `DeleteNow`: the delete runs in this call and sets no mark. The service
   unlinks the entry the open was made through, as renames have moved it
-  (`Opens.Entry`), by §5.4's unlink with the open as its `Target.Open`: the
+  (`Opens.OpenGrant`), by §5.4's unlink with the open as its `Target.Open`: the
   same steps in the same order, the entry read again under them, the same
   refusals and the same release. So it is refused `ErrAccess` when the open
   holds no delete, `ErrAccess` with the cause `ReadOnly` on a read-only file

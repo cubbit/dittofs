@@ -281,6 +281,12 @@ func later(a, b time.Time) time.Time {
 // once Authorize takes an open's grant in place of the walk and SetAttrs
 // takes the open.
 func (fs *Filesystem) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch vfs.AttrChange) (w vfs.WCC, err error) {
+	if (ch.IgnoreReadOnly || ch.DeleteNow) && (ch.DeleteOnClose == nil || !*ch.DeleteOnClose) {
+		return vfs.WCC{}, vfs.ErrInvalid
+	}
+	if ch.DeleteNow {
+		return fs.deleteNow(ctx, c, t, ch)
+	}
 	err = fs.held(ctx, []entity.FileID{fileOf(t.H)}, func(ctx context.Context) error {
 		w, err = fs.setAttr(ctx, c, t, ch)
 		return err
@@ -477,10 +483,26 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}()
 	}
 	if viaOpen {
-		if ch.DeleteOnClose != nil && *ch.DeleteOnClose && f.IsReadOnly() {
+		// The open must be one of f, the file judged here, since open state
+		// changes the file of the open its ID names.
+		g, name, err := fs.opens.OpenGrant(ctx, who, openstate.OpenRef{Kind: openstate.RefOpened, Open: t.Open.Open, Handle: t.H})
+		if err != nil {
+			return vfs.WCC{}, openErr(err)
+		}
+		if ch.DeleteOnClose != nil && *ch.DeleteOnClose {
+			// Decided as the unlink it defers will be, so a mark that unlink
+			// would refuse is refused here. A stream's open and one whose
+			// entry is gone are left to open state.
+			if g.File == f.ID && g.Via != nil {
+				if err := fs.authz.DecideThrough(ctx, a.caller, vfs.OpSetAttr, g, t.H, g.Via, name); err != nil {
+					return vfs.WCC{}, storeErr(err)
+				}
+			}
 			// The read-only marker refuses a delete-on-close mark where it
-			// is set, as it refuses the delete the mark defers (RFC 7 §7.9).
-			return vfs.WCC{}, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+			// is set, not at the unlink the mark defers (RFC 7 §7.9).
+			if f.IsReadOnly() && !ignoresReadOnly(ch, g) {
+				return vfs.WCC{}, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+			}
 		}
 		u := openstate.OpenUpdate{Delete: ch.DeleteOnClose, Suspend: ch.Suspend, Resume: ch.Resume}
 		if err := fs.opens.Update(ctx, who, t.Open.Open, u); err != nil {

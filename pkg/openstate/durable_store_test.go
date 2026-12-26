@@ -327,7 +327,7 @@ func TestUnlinkKeepsALaterAcknowledgement(t *testing.T) {
 	if err := f.ack(a, res.Grant, to); err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("doc"), recs...)
+	o, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("doc"), nil, recs...)
 	commit(err == nil && o.File == file.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -592,7 +592,7 @@ func TestUnlinkWritesTheLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("doc"), recs...)
+	u, err := f.fs.Store.Namespace().Unlink(ctx, f.fs.Admin, f.fs.Root, []byte("doc"), nil, recs...)
 	if err != nil {
 		t.Fatal(err)
 	}

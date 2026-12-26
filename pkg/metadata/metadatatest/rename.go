@@ -229,7 +229,7 @@ func testSubdirs(t *testing.T, kvo Opener) {
 	_, err = ns.Rename(ctx, f.admin, b, []byte("c"), b, []byte("d"))
 	must(t, err)
 	want("renamed over an empty directory", b, 3)
-	_, err = ns.Unlink(ctx, f.admin, b, []byte("d"))
+	_, err = ns.Unlink(ctx, f.admin, b, []byte("d"), nil)
 	must(t, err)
 	want("removed", b, 2)
 	for _, h := range []entity.Handle{f.root, a, b} {

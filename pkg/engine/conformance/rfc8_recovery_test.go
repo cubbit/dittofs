@@ -293,7 +293,7 @@ func TestRFC8A_ReleaseLeftMidRetryFinishedByRestart(t *testing.T) {
 
 	ns := f.FS.Store.Namespace()
 
-	if _, err := ns.Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("a")); err != nil {
+	if _, err := ns.Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("a"), nil); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
 
@@ -444,7 +444,7 @@ func TestRFC8A_RemovalDoneNotPrunedIsPrunedAtRestart(t *testing.T) {
 
 	ns := f.FS.Store.Namespace()
 
-	if _, err := ns.Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("a")); err != nil {
+	if _, err := ns.Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("a"), nil); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
 

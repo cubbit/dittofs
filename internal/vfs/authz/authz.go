@@ -1,11 +1,12 @@
 // Package authz is the filesystem's one caller of the metadata store's
 // authorisation chokepoint: every Authorize and Granted the filesystem makes
-// is made here, through Decide and Rights, and here the filesystem builds the
+// is made here, through Decide, DecideThrough and Rights, and here the filesystem builds the
 // access event the share's audit policy selects, since the chokepoint emits
 // nothing.
 package authz
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -62,6 +63,44 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 	} else {
 		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
 	}
+	return a.decided(ctx, c, op, h, name, want, err)
+}
+
+// Holds reports whether an open's grant g holds every right of want.
+func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == want }
+
+// DecideMarking decides an open doing want to the file h, resolved as the
+// entry name of via, that asks delete on close: as Decide does, and then as
+// the unlink its close will run through its grant g, which the sticky rule can
+// still refuse. It is one decision, and one event.
+func (a Authz) DecideMarking(ctx context.Context, c Caller, g entity.OpenGrant, h, via vfs.Handle, name []byte, want vfs.Access) error {
+	err := a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	if err == nil {
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
+	}
+	return a.decided(ctx, c, vfs.OpOpen, h, name, want, err)
+}
+
+// DecideThrough decides the removal of the file h from the directory via, as
+// the entry name, through an open whose grant is g: g stands for the rights
+// Decide would walk, only on the file and the directory it names. What g does
+// not outlive, and the sticky rule, are still decided, as the store's unlink
+// decides them.
+func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte) error {
+	var err error
+	// The store refuses these two as well: asked here first, the refusal is
+	// audited without reading it.
+	if !Holds(g, entity.Delete) || !bytes.Equal(g.Via, via) {
+		err = merrs.NewAccessDeniedError("the open's grant does not hold the removal asked")
+	} else {
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
+	}
+	return a.decided(ctx, c, op, h, name, entity.Delete, err)
+}
+
+// decided answers err, a decision's outcome, once the event the share's
+// policy selects for it is emitted.
+func (a Authz) decided(ctx context.Context, c Caller, op vfs.Op, h vfs.Handle, name []byte, want vfs.Access, err error) error {
 	allowed := err == nil
 	if !allowed && !Refused(err) {
 		return err

@@ -66,7 +66,7 @@ func TestNodeFoldsTheDeltas(t *testing.T) {
 		}
 	}
 	for i := 0; i < files; i += 2 {
-		if _, err := ns.Unlink(t.Context(), anAdmin, root, fmt.Appendf(nil, "f%d", i)); err != nil {
+		if _, err := ns.Unlink(t.Context(), anAdmin, root, fmt.Appendf(nil, "f%d", i), nil); err != nil {
 			t.Fatalf("unlink f%d: %v", i, err)
 		}
 	}

@@ -3036,7 +3036,7 @@ A delete with POSIX semantics (`FILE_DISPOSITION_POSIX_SEMANTICS`) is not
 delete pending: it unlinks the name at once, and the opens keep the file alive
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), exactly as an NFS
 `REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). The service runs it as an
-unlink of the entry `Opens.Entry` answers, through the asking open
+unlink of the entry `Opens.OpenGrant` answers, through the asking open
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)): open state is asked `CheckChange` and told
 `Renamed`, as for any unlink, and `Opens.Update` is not called, so no mark is
 set. `CheckChange` for a remove refuses a stream's open `ErrInvalid`, as
@@ -3493,6 +3493,7 @@ type Opens interface {
 	Releasing(ctx, f FileKey) (done func(released bool), err error)          // §9.1: under the file's admission lock, marks f releasing; ErrFileOpen if an open exists, ErrReleasing if already marked; done(false) clears the mark
 	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte) error // §9.4: after a rename commits, moves the Via and Name of f's opens made through the old entry; a nil toName and zero toDir, after an unlink or a rename over f, clears them and, for a directory, ends its watches (§2.5)
 	Entry(ctx, who Caller, f FileKey, o OpenRef) (dir FileID, name []byte, err error) // the Via and Name of the open o names, a lock state's open's for a Locked one, as renames have moved them; zero and nil for one made by handle, one whose entry was removed, or an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §3.5 reports a change to f's attributes or data there
+	OpenGrant(ctx, who Caller, o OpenRef) (g OpenGrant, name []byte, err error) // the grant of the open o names, as the store takes it (RFC 7 §11.1): its file, a named stream's id for a stream's open, its access, its privilege and the Via and name of its entry, as renames have moved them, both nil for one made by handle or whose entry was removed; answered only to a caller that may use the open; changes nothing. RFC 17 §5.3 decides a delete through the open by it
 	Suspended(ctx, who Caller, f FileKey, o OpenRef) (TimeMask, error)     // the times the open o names leaves alone, a lock state's open's for a Locked one; zero for an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §5.1 passes them with the write (§2.2)
 	Privileged(ctx, who Caller, f FileKey, o OpenRef) (bool, error)        // whether the open o names, a lock state's open's for a Locked one, was granted privileged, as a backup-intent open by a privileged caller is; false for an anonymous or delegated reference; changes nothing
 	Holder(ctx, who Caller, o OpenRef) (ClientID, error)                   // the client a call presenting o is judged as: o's holder for a call judged by the holder (Caller.ByHolder), who's own client otherwise; a reference resolve refuses answers its refusal; changes nothing. The service names it in such a call's access events (RFC 17 §3.0)

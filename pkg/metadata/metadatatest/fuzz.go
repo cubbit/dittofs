@@ -150,7 +150,7 @@ func runNamespaceOps(t *testing.T, open Opener, ops []byte) {
 			case e.dir && len(e.entries) > 0:
 				want = merrs.ErrNotEmpty
 			}
-			_, err = ns.Unlink(ctx, fx.admin, d.h, []byte(name))
+			_, err = ns.Unlink(ctx, fx.admin, d.h, []byte(name), nil)
 			if err == nil && want == 0 {
 				delete(d.entries, name)
 				drop(e)
@@ -315,7 +315,7 @@ func testConcurrentNamespace(t *testing.T, kvo Opener) {
 						err = ns.Link(ctx, fx.admin, d, name, target)
 					}
 				case 3:
-					_, err = ns.Unlink(ctx, fx.admin, d, name)
+					_, err = ns.Unlink(ctx, fx.admin, d, name, nil)
 				case 4:
 					to := []byte(opNames[rng.IntN(len(opNames))])
 					_, err = ns.Rename(ctx, fx.admin, d, name, pick(rng, &dirs), to)

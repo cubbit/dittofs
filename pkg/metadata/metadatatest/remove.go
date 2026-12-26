@@ -39,13 +39,13 @@ func testUnlinkAndLink(t *testing.T, kvo Opener) {
 	if got, _ := files.Get(ctx, f.admin, h); got.Nlink != 2 {
 		t.Fatalf("Nlink after link = %d", got.Nlink)
 	}
-	if o, err := ns.Unlink(ctx, f.admin, f.root, []byte("a")); err != nil || o.File != (entity.FileID{}) {
+	if o, err := ns.Unlink(ctx, f.admin, f.root, []byte("a"), nil); err != nil || o.File != (entity.FileID{}) {
 		t.Fatalf("unlink of one of two names: %v, %v", o, err)
 	}
 	if len(pending(t, f)) != 0 {
 		t.Error("a file with a name left has a pending release")
 	}
-	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("b"))
+	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("b"), nil)
 	if err != nil || o.File != file.ID {
 		t.Fatalf("unlink of the last name: %v, %v", o, err)
 	}
@@ -61,7 +61,7 @@ func testUnlinkAndLink(t *testing.T, kvo Opener) {
 	}
 	// The name is free again at once.
 	f.create(f.admin, f.root, "b", regular(0o644))
-	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("nope")); !merrs.IsNotFoundError(err) {
+	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("nope"), nil); !merrs.IsNotFoundError(err) {
 		t.Errorf("unlink of a missing name: %v", err)
 	}
 	d, _ := f.create(f.admin, f.root, "d", directory(0o755))
@@ -95,13 +95,13 @@ func testRemoveDirectory(t *testing.T, kvo Opener) {
 		t.Errorf("HasEntries whose scan failed: %v, want %v", err, failed)
 	}
 	faults.SetFault(nil)
-	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d")); !isNotEmpty(err) {
+	if _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"), nil); !isNotEmpty(err) {
 		t.Fatalf("removing a non-empty directory: %v", err)
 	}
-	_, err = ns.Unlink(ctx, f.admin, d, []byte("x"))
+	_, err = ns.Unlink(ctx, f.admin, d, []byte("x"), nil)
 	must(t, err)
 	holds("emptied", false)
-	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"))
+	o, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"), nil)
 	if err != nil || o.File != made.ID {
 		t.Fatalf("removing the empty directory: %v, %v", o, err)
 	}
@@ -124,7 +124,7 @@ func testRemoveDirectoryRacesCreate(t *testing.T, kvo Opener) {
 				f, h := newHeldFS(t, b, entity.FoldIdentity)
 				ns := f.s.Namespace()
 				d, _ := f.create(f.admin, f.root, "d", directory(0o755))
-				remove := func() error { _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d")); return err }
+				remove := func() error { _, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"), nil); return err }
 				create := func() error { _, _, err := ns.Create(ctx, f.admin, d, []byte("x"), regular(0o644)); return err }
 				var removeErr, createErr error
 				if removalHeld {
@@ -153,22 +153,22 @@ func testRemovalRights(t *testing.T, kvo Opener) {
 	// alice's 0600 file he has no right on.
 	open, _ := f.create(f.admin, f.root, "open", directory(0o777))
 	f.create(alice, open, "a", regular(0o600))
-	if _, err := ns.Unlink(ctx, bob, open, []byte("a")); err != nil {
+	if _, err := ns.Unlink(ctx, bob, open, []byte("a"), nil); err != nil {
 		t.Errorf("delete-a-child on the directory: %v", err)
 	}
 	// A 0755 directory of alice's: bob has no right to remove from it.
 	mine, _ := f.create(alice, open, "mine", directory(0o755))
 	f.create(alice, mine, "b", regular(0o666))
-	if _, err := ns.Unlink(ctx, bob, mine, []byte("b")); !isDenied(err) {
+	if _, err := ns.Unlink(ctx, bob, mine, []byte("b"), nil); !isDenied(err) {
 		t.Errorf("neither right: %v", err)
 	}
 	// A sticky 1777 directory of admin's: bob may not remove alice's file.
 	tmp, _ := f.create(f.admin, f.root, "tmp", directory(0o1777))
 	f.create(alice, tmp, "c", regular(0o666))
-	if _, err := ns.Unlink(ctx, bob, tmp, []byte("c")); !isDenied(err) {
+	if _, err := ns.Unlink(ctx, bob, tmp, []byte("c"), nil); !isDenied(err) {
 		t.Errorf("another's file in another's sticky directory: %v", err)
 	}
-	if _, err := ns.Unlink(ctx, alice, tmp, []byte("c")); err != nil {
+	if _, err := ns.Unlink(ctx, alice, tmp, []byte("c"), nil); err != nil {
 		t.Errorf("the owner in a sticky directory: %v", err)
 	}
 }
@@ -198,7 +198,7 @@ func testNlinkIsExactlyItsEntries(t *testing.T, kvo Opener) {
 				_ = ns.Link(ctx, f.admin, dir, name, handles[rng.IntN(len(handles))])
 			}
 		case 2:
-			_, _ = ns.Unlink(ctx, f.admin, dir, name)
+			_, _ = ns.Unlink(ctx, f.admin, dir, name, nil)
 		}
 		names := map[entity.FileID]uint32{}
 		for _, d := range dirs {
@@ -237,7 +237,7 @@ func testWriteWithoutSearch(t *testing.T, kvo Opener) {
 	if _, _, err := ns.Create(ctx, alice, d, []byte("new"), regular(0o644)); !isDenied(err) {
 		t.Errorf("create in a directory with w but no x: %v", err)
 	}
-	if _, err := ns.Unlink(ctx, alice, d, []byte("victim")); !isDenied(err) {
+	if _, err := ns.Unlink(ctx, alice, d, []byte("victim"), nil); !isDenied(err) {
 		t.Errorf("unlink in a directory with w but no x: %v", err)
 	}
 	if _, err := ns.Rename(ctx, alice, d, []byte("mv"), d, []byte("mv2")); !isDenied(err) {
@@ -257,7 +257,77 @@ func testWriteWithoutSearch(t *testing.T, kvo Opener) {
 	if _, _, err := ns.Create(ctx, alice, d, []byte("new"), regular(0o644)); err != nil {
 		t.Errorf("create with w and x: %v", err)
 	}
-	if _, err := ns.Unlink(ctx, alice, d, []byte("victim")); err != nil {
+	if _, err := ns.Unlink(ctx, alice, d, []byte("victim"), nil); err != nil {
 		t.Errorf("unlink with w and x: %v", err)
+	}
+}
+
+// RFC 7 §7.2, §7.7 and §7.9: an unlink through an open is decided by that
+// open's grant, on the file and in the directory it names, in place of the
+// caller's rights there; the caller's access to the share, the flags, and the
+// read-only marker unless the grant ignores it, still refuse it.
+func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	bob, stranger := f.member("bob", entity.Principal{}), entity.Identity{Principal: entity.NewUser()}
+	narrowed := bob
+	narrowed.ReadOnly = entity.NarrowedByShare
+	raised := bob
+	raised.Privileged = true
+	dir, _ := f.create(f.admin, f.root, "d", directory(0o700))
+	other, _ := f.create(f.admin, f.root, "other", directory(0o700))
+	_, elsewhere := f.create(f.admin, dir, "elsewhere", regular(0o600))
+	for _, c := range []struct {
+		name    string
+		who     entity.Identity
+		flags   entity.FileFlags
+		sticky  bool // the directory is
+		grant   func(g *entity.OpenGrant)
+		refused func(error) bool // nil: the name goes
+	}{
+		{name: "delete granted", who: bob},
+		{name: "delete not granted, by a privileged caller", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) {
+			g.Granted, g.Privileged = entity.EntryRights&^entity.Delete, true
+		}},
+		{name: "granted on another file", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) { g.File = elsewhere.ID }},
+		{name: "resolved through another directory", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) { g.Via = other }},
+		{name: "resolved through none", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) { g.Via = nil }},
+		{name: "no access to the share", who: stranger, refused: isDenied},
+		{name: "a read-only share", who: narrowed, refused: func(err error) bool { return isCode(err, merrs.ErrReadOnly) }},
+		{name: "an immutable file", who: bob, flags: entity.FlagImmutable, refused: isPerm},
+		{name: "another's file in another's sticky directory", who: bob, sticky: true, refused: isDenied},
+		{name: "a sticky directory, the caller privileged and its open not", who: raised, sticky: true, refused: isDenied},
+		{name: "a sticky directory, through a privileged open", who: bob, sticky: true, grant: func(g *entity.OpenGrant) { g.Privileged = true }},
+		{name: "a marked file", who: bob, flags: entity.FlagReadOnly, refused: markerRefused},
+		{name: "a marked file, the marker ignored", who: bob, flags: entity.FlagReadOnly, grant: func(g *entity.OpenGrant) { g.IgnoreReadOnly = true }},
+	} {
+		h, file := f.create(f.admin, dir, "x", regular(0o600))
+		_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
+		must(t, err)
+		mode := uint32(0o700)
+		if c.sticky {
+			mode |= entity.ModeSticky
+		}
+		_, err = files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(mode), nil, nil)
+		must(t, err)
+		g := entity.OpenGrant{File: file.ID, Granted: entity.Delete, Via: dir}
+		if c.grant != nil {
+			c.grant(&g)
+		}
+		_, err = ns.Unlink(ctx, c.who, dir, []byte("x"), &g)
+		_, _, gone := ns.Lookup(ctx, f.admin, dir, []byte("x"))
+		if c.refused == nil {
+			if err != nil || !merrs.IsNotFoundError(gone) {
+				t.Errorf("%s: %v, then the lookup %v; want the name gone", c.name, err, gone)
+			}
+			continue
+		}
+		if !c.refused(err) || gone != nil {
+			t.Errorf("%s: %v, then the lookup %v; want it refused and the name kept", c.name, err, gone)
+		}
+		_, err = files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil)
+		must(t, err)
+		_, err = ns.Unlink(ctx, f.admin, dir, []byte("x"), nil)
+		must(t, err)
 	}
 }
