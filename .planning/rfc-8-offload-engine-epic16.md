@@ -893,13 +893,15 @@ A suggestion only: one pull request per subtask works as well.
   (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
   more this epic fills: `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut` in
   T16.1, over `assembler.New`; and `Pass.BlockTarget`, the store's `remote.block_target`. That
-  setting is the unexported `remoteSettings.BlockTarget` in
+  setting is the `BlockTarget` field of the unexported `remoteSettings` in
   `internal/node/content/remote_settings.go`, of class `next write`, defaulting to
   `remoteDefault.BlockTarget`; only `Validate` reads it today. No subtask here reads it yet, and the
   fold refuses a target under `carver.MinBlockTarget`, so a pass left at 0 is refused: before T16.3
   runs passes, this epic names the subtask that reads it (falling back to the default when the row
   is missing, where `keys.go` skips a missing row), how it reaches the binding, and the test at the
-  pass that shows it arrived.
+  pass that shows it arrived. The same read feeds `pkg/syncer/pool`'s `Config.BlockTarget`, the
+  largest target of the stores served, which its memory figure and read charges use, so the pool and
+  the pass never hold different figures.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
