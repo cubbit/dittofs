@@ -1,0 +1,262 @@
+package pool
+
+import (
+	"context"
+	"slices"
+
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
+)
+
+// Single flight (RFC 3 §4.3): a call joins a fetch in flight that will bring
+// the chunks it wants rather than start another get.
+//
+// decision: a call reads its want for each chunk's hash, beyond the lengths
+// RFC 3 §1.3 lets it sum, since joining is keyed by chunk: a chunk is matched
+// to a flight's by its hash alone, the bytes a hash names being one, wherever
+// in the block the call found it.
+
+// flightKey names the flights of one block on one store: one name can exist
+// on two stores.
+type flightKey struct {
+	store syncer.StoreID
+	name  remote.Name
+}
+
+// fetch serves a call of class c on f, of name and want: it walks want in
+// order as runs, each joined to one flight that will still bring all of it or
+// fetched as one get of its own, served one after the other. A run whose
+// flight ended whole without every chunk it wanted, or with an error that is
+// not the run's (see foreign), goes on from the first missing one, fetched
+// on its own; any other error or refusal is yielded once and ends the call.
+//
+// ponytail: a call spanning several flights pays one latency per run, each
+// run looked up only once the run before it ended, so a flight may pass a
+// later run's chunks meanwhile and that run is fetched again. Attach every
+// run at call time if a profile of mixed reads shows it.
+func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Name, want []remote.ChunkRange, census remote.Census, yield func(remote.Chunk, error) bool) {
+	own := false
+	for {
+		cr := &caller{flow: f, class: c, ch: make(chan remote.Chunk), next: make(chan struct{}), gone: make(chan struct{})}
+		fl, run, err := h.attach(ctx, cr, name, want, census, own)
+		if err != nil {
+			yield(remote.Chunk{}, err)
+			return
+		}
+		if !fl.stream(ctx, cr, yield) {
+			return
+		}
+		switch {
+		case cr.again:
+			// The flight's error was not this run's: what it was not
+			// handed is fetched on its own, a whole block from its start.
+			want, own = want[cr.got:], true
+			continue
+		case len(want) == 0:
+			return
+		case cr.wants == nil:
+			// Its own flight, ended whole: the run is served.
+			want = want[run:]
+		default:
+			want = want[cr.got:]
+		}
+		if len(want) == 0 {
+			return
+		}
+		// A joined run that got nothing is fetched on its own, so a flight
+		// that never brings its chunk is not joined again and again.
+		own = cr.wants != nil && cr.got == 0
+	}
+}
+
+// attach joins cr to a flight of the block that will bring want's first
+// chunks, unless own, or starts one for the longest run no flight brings,
+// and returns it with the length of the run cr is attached for. An empty
+// want joins only a whole-block flight that has handed nothing yet.
+//
+// decision: a joiner's census is dropped, the flight reading the starter's,
+// since a block's census is the same for every caller. Carry the joiner's if
+// one block's census can ever differ between callers.
+func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []remote.ChunkRange, census remote.Census, own bool) (*flight, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	key := flightKey{store: cr.flow.store.id, name: name}
+	run := len(want)
+	// One critical section from the search to the new flight's listing, so
+	// calls arriving together on one block make one get.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !own {
+		for _, fl := range h.flights[key] {
+			n, err := h.join(fl, cr, want)
+			if err != nil {
+				return nil, 0, cr.flow.refusal(err)
+			}
+			if n > 0 {
+				return fl, n, nil
+			}
+		}
+		// Its own run stops at the first chunk a flight brings.
+		for k := 1; k < run; k++ {
+			if slices.ContainsFunc(h.flights[key], func(fl *flight) bool {
+				if !h.joinable(fl, cr.class) {
+					return false
+				}
+				fl.mu.Lock()
+				defer fl.mu.Unlock()
+				return fl.brings(want[k:k+1]) > 0
+			}) {
+				run = k
+			}
+		}
+	}
+	if h.startHook != nil {
+		h.startHook()
+	}
+	fl, err := h.startFlight(ctx, cr, name, want[:run], census)
+	return fl, run, err
+}
+
+// joinable reports whether a caller of class c may join fl at all: its entry
+// is queued or holds a worker, and a background caller never joins a queued
+// guess. The caller holds the lock.
+//
+// decision: only a demand re-homes or promotes, so a background caller
+// joining a queued speculative fetch would wait in the speculation class: it
+// queues its own fetch instead. It joins a running one, which is not
+// promoted. RFC 3 §4.3 names the demand alone, and background is
+// deferrable (§2.9). Let background re-home too if relocation reads are seen
+// waiting behind guesses of the blocks they copy.
+func (h *half) joinable(fl *flight, c sched.Class) bool {
+	e := &fl.cl.e
+	if !e.Busy() {
+		return false
+	}
+	_, queued := h.waiting[e]
+	return c != sched.Background || e.Class != sched.Speculation || !queued
+}
+
+// join attaches cr to fl for the chunks of want fl will still bring, and
+// returns how many of want's first chunks that is, zero when fl brings none
+// or cr may not join it. A join passes admission as a call does, the flow
+// closed and the direction's health first, then its flow's cap of joined
+// callers per class, the queue length, outside the half's waiter bound, so
+// no flow's joins refuse another flow's call (RFC 3 §2.9); its refusal is
+// returned with nothing attached. A demand joining a queued speculative or
+// background entry re-homes it to its own flow in the demand class, and one
+// joining a running one promotes it. The caller holds the lock.
+func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, error) {
+	if !h.joinable(fl, cr.class) {
+		return 0, nil
+	}
+	fl.mu.Lock()
+	n := fl.brings(want)
+	if n == 0 {
+		fl.mu.Unlock()
+		return 0, nil
+	}
+	f, e := cr.flow, &fl.cl.e
+	err := h.gate(f)
+	if err == nil {
+		if err = h.s.Join(sched.FlowKey(f.id), cr.class, e); err != nil {
+			err = h.refused(f, err)
+		}
+	}
+	if err != nil {
+		fl.mu.Unlock()
+		return 0, err
+	}
+	if len(want) > 0 {
+		cr.wants = want[:n]
+	}
+	cr.base = fl.handed
+	fl.callers = append(fl.callers, cr)
+	fl.mu.Unlock()
+
+	// A join that converts the entry leaves its starter among its flow's
+	// callers waiting, in the entry's class, so the starter's flow's
+	// waiters stay as they were.
+	f.halves[h.i].waiters[cr.class].Add(1)
+	f.store.halves[h.i].joined.Add(1)
+	if cr.class == sched.Demand && e.Class != sched.Demand {
+		if _, queued := h.waiting[e]; queued {
+			h.rehome(fl.cl, f)
+		} else {
+			h.s.Promote(e)
+		}
+		// A requeued entry is woken, not dispatched afresh, so its loop's
+		// class is set here, as for a running one.
+		fl.l.demand = e.Class == sched.Demand
+	}
+	h.dispatch()
+	return n, nil
+}
+
+// rehome moves cl, queued, to flow f's demand queue, its queue depth and
+// any waiter of its own with it. The caller holds the lock.
+//
+// decision: its flow stays the starter's for its refusals and its retries'
+// backoff, which read the same store, budget and health, so a close of the
+// starter's flow still ends it, not only one of f, and each caller of another
+// flow then fetches on its own (see foreign): one more get, at most, against
+// a fetch that moves whole to f (RFC 3 §4.3). Move the flow with the entry if
+// starters closing under re-homed fetches show in the get count.
+func (h *half) rehome(cl *call, f *flow) {
+	h.queued(cl, -1)
+	h.s.Rehome(&cl.e, sched.FlowKey(f.id))
+	cl.fh = &f.halves[h.i]
+	h.queued(cl, 1)
+	cl.sh.rehomed.Add(1)
+}
+
+// brings returns how many of want's first chunks fl will still bring, in
+// order, matched by hash against the positions it has not handed yet. A
+// whole-block flight brings every chunk until it hands its first, and is the
+// only flight an empty want joins, which this reports as 1. A flight with no
+// caller left brings nothing: it is being cancelled. The caller holds fl.mu.
+//
+// ponytail: a whole-block flight is joined only before it hands a chunk,
+// since nothing says which chunks it passed before its index is known, and
+// a chunk is matched by a scan of the flight's positions, O(n) for the
+// format's cap of chunks. Join a whole-block flight past its start by its
+// index once a whole-block get reports it, and index positions by hash if a
+// profile of a read storm on one block shows the scan.
+func (fl *flight) brings(want []remote.ChunkRange) int {
+	if len(fl.callers) == 0 {
+		return 0
+	}
+	if len(fl.want) == 0 {
+		if fl.handed > 0 {
+			return 0
+		}
+		return max(len(want), 1)
+	}
+	n := 0
+	for i := fl.handed; n < len(want); i++ {
+		for i < len(fl.want) && fl.want[i].Hash != want[n].Hash {
+			i++
+		}
+		if i == len(fl.want) {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// unlist takes fl out of the half's flights, so no call joins it from here
+// on. The caller holds the lock.
+func (h *half) unlist(fl *flight) {
+	fs := h.flights[fl.key]
+	i := slices.Index(fs, fl)
+	if i < 0 {
+		return
+	}
+	if fs = slices.Delete(fs, i, i+1); len(fs) == 0 {
+		delete(h.flights, fl.key)
+	} else {
+		h.flights[fl.key] = fs
+	}
+}

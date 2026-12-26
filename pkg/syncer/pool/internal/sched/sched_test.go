@@ -1370,7 +1370,9 @@ func panicOf(f func()) (msg string) {
 // Each misuse the scheduler's caller can make panics with its own message: a
 // store removed with a flow open, even an idle one, a cap under half the
 // pool, no queue length or waiter bound, an entry added while busy or with no such class, and a flow added on
-// a removed store or under a key already open.
+// a removed store or under a key already open or closed, a join to an idle
+// entry or with no such class, and a re-home of an entry not joined, not
+// queued, or to a flow on another store.
 func TestPanics(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1412,6 +1414,33 @@ func TestPanics(t *testing.T) {
 			r.s.AddStore(1, rate)
 		}, "sched: store 1 added while already registered"},
 		{"AddFlow under an open key", func(r *rig) { r.store(1, 1); r.s.AddFlow(1, 1) }, "sched: flow 1 added while already open"},
+		{"AddFlow under a closed key", func(r *rig) { r.store(1, 1); r.s.CloseFlow(1); r.s.AddFlow(1, 1) }, "sched: flow 1 added after it was closed"},
+		{"Join of an idle entry", func(r *rig) {
+			r.store(1, 1)
+			_ = r.s.Join(1, Demand, &Entry{Flow: 1, Class: Demand})
+		}, "sched: Join of class 0, to an entry in state 0"},
+		{"Join with no such class", func(r *rig) {
+			r.store(1, 1)
+			_ = r.s.Join(1, classes, r.add(1, Demand, block, 1)[0])
+		}, "sched: Join of class 3, to an entry in state 1"},
+		{"Rehome of an entry not joined", func(r *rig) {
+			r.store(1, 1, 2)
+			r.s.Rehome(r.add(1, Speculation, block, 1)[0], 2)
+		}, "sched: Rehome of an entry in state 1, joined false"},
+		{"Rehome of a running entry", func(r *rig) {
+			r.store(1, 1, 2)
+			e := r.add(1, Speculation, block, 1)[0]
+			r.join(2, Demand, e)
+			r.next()
+			r.s.Rehome(e, 2)
+		}, "sched: Rehome of an entry in state 2, joined true"},
+		{"Rehome to a flow on another store", func(r *rig) {
+			r.store(1, 1)
+			r.store(2, 2)
+			e := r.add(1, Speculation, block, 1)[0]
+			r.join(1, Demand, e)
+			r.s.Rehome(e, 2)
+		}, "sched: Rehome to flow 2, not open on the entry's store"},
 	}
 
 	for _, tc := range cases {

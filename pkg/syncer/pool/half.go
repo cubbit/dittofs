@@ -56,9 +56,10 @@ type half struct {
 	// before its get loop; handHook, as it is about to hand a chunk to the
 	// callers attached; handedHook, once each of them moved past it or
 	// left, before the next pull; endHook, once the store's stream has ended
-	// whole, before the flight gives its worker back. Only tests set them,
-	// before any call.
-	flightHook, handHook, handedHook, endHook func()
+	// whole, before the flight gives its worker back; startHook, under the
+	// lock as a call that found no flight to join starts its own. Only tests
+	// set them, before any call.
+	flightHook, handHook, handedHook, endHook, startHook func()
 
 	// onOutcome is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock: New sets it to the pool's
@@ -69,7 +70,8 @@ type half struct {
 
 	mu      sync.Mutex
 	s       *sched.Sched
-	waiting map[*sched.Entry]*call // the queued calls, by entry
+	waiting map[*sched.Entry]*call  // the queued calls, by entry
+	flights map[flightKey][]*flight // the fetches a call may join, by block, from admission to end
 
 	// The watchdog's state: the tries in flight, its stop while it runs, the
 	// stores a tick folds, kept for reuse, and when it last ticked.
@@ -87,11 +89,12 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
-			QueueLen: queueMultiple * workers,
+			QueueLen: queueMultiple * workers, // and each flow's joined callers per class
 			Waiters:  waiterMultiple * workers,
 			MaxBlock: maxBlock,
 		}),
 		waiting: make(map[*sched.Entry]*call),
+		flights: make(map[flightKey][]*flight),
 		running: make(map[*try]struct{}),
 	}
 }
@@ -221,6 +224,10 @@ type storeHalf struct {
 	throttled  atomic.Int64 // nanoseconds
 	throughput atomic.Int64
 
+	// The fetch series: the callers that joined a fetch in flight, and the
+	// queued fetches a demand re-homed.
+	joined, rehomed atomic.Uint64
+
 	// Health (RFC 3 §2.8): the direction's state, which only step changes,
 	// and the schedule of its own probes, under hmu; the snapshot step
 	// publishes from it, which admit and Flow.Health load; the probes'
@@ -237,9 +244,12 @@ type storeHalf struct {
 	shownUnhealthy   atomic.Int64 // the most Stats has shown of the time unhealthy, so it never steps back
 }
 
-// flowHalf is one flow's queue depth in one half, by class.
+// flowHalf is one flow's queue depth in one half and its callers waiting, by
+// class: its queued calls whose entry no join converted, which the scheduler
+// counts against the waiter bound, and its joined callers, a converted
+// entry's starter among them.
 type flowHalf struct {
-	depth [classes]atomic.Int64
+	depth, waiters [classes]atomic.Int64
 }
 
 // meanWeight is the running means' weight: a transfer folded moves each by
@@ -335,27 +345,53 @@ func (h *half) closeFlow(f *flow) {
 func (h *half) admit(cl *call) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if cl.f.closed.Load() {
-		cl.sh.refused[sched.Closed].Add(1)
-		return sched.Closed
-	}
-	if err := cl.f.store.healthErr(h.i); err != nil {
-		cl.sh.refusedUnhealthy.Add(1)
+	return h.admitLocked(cl)
+}
+
+// admitLocked is admit with the lock held.
+func (h *half) admitLocked(cl *call) error {
+	if err := h.gate(cl.f); err != nil {
 		return err
 	}
 	victims, err := h.s.Add(&cl.e)
 	if err != nil {
-		cl.sh.refused[err.(sched.Reason)].Add(1)
-		return err
+		return h.refused(cl.f, err)
 	}
 	cl.since = h.clock.Elapsed()
 	h.waiting[&cl.e] = cl
-	cl.fh.depth[cl.e.Class].Add(1)
+	h.queued(cl, 1)
+	if fl := cl.fl; fl != nil {
+		// Listed while queued, before any dispatch can end it.
+		h.flights[fl.key] = append(h.flights[fl.key], fl)
+	}
 	for _, v := range victims {
 		h.refuse(v)
 	}
 	h.dispatch()
 	return nil
+}
+
+// gate refuses a call or a join of flow f before the scheduler sees it: on a
+// closed flow or syncer, or in an unhealthy direction with its Flow.Health
+// error, counting the refusal. The caller holds the lock.
+func (h *half) gate(f *flow) error {
+	sh := &f.store.halves[h.i]
+	if f.closed.Load() {
+		sh.refused[sched.Closed].Add(1)
+		return sched.Closed
+	}
+	if err := f.store.healthErr(h.i); err != nil {
+		sh.refusedUnhealthy.Add(1)
+		return err
+	}
+	return nil
+}
+
+// refused counts err, the scheduler's refusal of a call or a join of flow f,
+// and returns it.
+func (h *half) refused(f *flow, err error) error {
+	f.store.halves[h.i].refused[err.(sched.Reason)].Add(1)
+	return err
 }
 
 // wait returns nil once the call is dispatched, its refusal once it is
@@ -444,6 +480,10 @@ func (h *half) dispatch() {
 			// leaver is ever proved to wait.
 			cl.fl = nil
 			cl.f.p.enterHeld()
+			// Only a demand spends the budget's reserve (RFC 3 §2.4), read
+			// from the class the entry is dispatched in, not the one it
+			// queued in, and under the lock, as a promotion sets it.
+			fl.l.demand = e.Class == sched.Demand
 			go fl.run()
 			continue
 		}
@@ -475,7 +515,7 @@ func (h *half) refuse(e *sched.Entry) {
 	cl.sh.refused[e.Refused].Add(1)
 	if fl := cl.fl; fl != nil {
 		cl.fl = nil
-		fl.end(cl.f.refusal(e.Refused))
+		fl.endLocked(cl.f.refusal(e.Refused))
 		return
 	}
 	close(cl.wake)
@@ -484,7 +524,18 @@ func (h *half) refuse(e *sched.Entry) {
 // unqueue forgets a call that left its queue. The caller holds the lock.
 func (h *half) unqueue(cl *call) {
 	delete(h.waiting, &cl.e)
-	cl.fh.depth[cl.e.Class].Add(-1)
+	h.queued(cl, -1)
+}
+
+// queued moves cl's flow's queue depth in its entry's class by delta, a call
+// queued or leaving its queue, and its waiters with it unless a join
+// converted the entry, which then holds no waiter of its own. The caller
+// holds the lock.
+func (h *half) queued(cl *call, delta int64) {
+	cl.fh.depth[cl.e.Class].Add(delta)
+	if !cl.e.Converted() {
+		cl.fh.waiters[cl.e.Class].Add(delta)
+	}
 }
 
 // refusal is the error a call refused with reason r returns: a closed syncer

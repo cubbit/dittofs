@@ -127,12 +127,13 @@ import (
 //     parks at it, or leaves the ring mid-turn (the decision: at
 //     unringFlow); the checks exempt it by name.
 //
-//   - A join is a waiter on the joining caller's flow, never an entry: it is
-//     admitted against the waiter bound as a call is, never as QueueFull, and
-//     no entry a caller joined, the one it joins included, is displaced or
-//     evicted (the decision: at evictable). An entry whose first admitted
-//     join found it queued fresh is converted: its starter's waiter becomes a
-//     joined caller of its flow, and a requeue of it adds none. Any other
+//   - A join is a joined caller on the joining caller's flow, never an entry
+//     nor a waiter: a flow holds at most the queue length of them per class,
+//     refused past it as QueueFull, outside the waiter bound, and no join
+//     displaces or evicts; no entry a caller joined is displaced or evicted
+//     (the decision: at evictable). An entry whose first admitted join found
+//     it queued fresh is converted: its starter's waiter leaves the bound,
+//     the starter counted nowhere, and a requeue of it adds none. Any other
 //     entry holds its starter's waiter whenever queued, which a requeue adds
 //     and a re-home moves. A re-home moves a joined queued entry to another
 //     flow's demand queue, a requeued one behind that queue's released
@@ -174,12 +175,12 @@ type model struct {
 	// overHeld counts the turns that ended on the ring not in debt, a
 	// SetRate since their round held its quantum making the head cost more.
 	overHeld int
-	// boundJoins counts the joins that met a full bound: refused, or
-	// admitted in another entry's place; convertedRequeues the requeues of a
+	// capJoins counts the joins refused at their flow's cap of joined
+	// callers; convertedRequeues the requeues of a
 	// converted entry, unconvertedRequeues those of an entry joined after its
 	// dispatch, keptRehomes the re-homes of a requeued one, and
 	// evictSkips the evictions that passed over joined speculation.
-	boundJoins, convertedRequeues, unconvertedRequeues, keptRehomes, evictSkips int
+	capJoins, convertedRequeues, unconvertedRequeues, keptRehomes, evictSkips int
 	// releasedRehomes counts the re-homes of a released requeued entry to
 	// the head of a flow on its ring, which judge it again.
 	releasedRehomes int
@@ -227,8 +228,8 @@ type mEntry struct {
 	kept   bool   // requeued and queued
 	burst  uint32 // its store's halvings when it was dispatched
 	joined bool   // a caller joined it
-	// converted reports that its first join found it queued fresh and made
-	// its starter's waiter a joined caller: queued, it holds no waiter then.
+	// converted reports that its first join found it queued fresh and took
+	// its starter's waiter out of the bound: queued, it holds no waiter then.
 	converted bool
 }
 
@@ -610,8 +611,6 @@ func (m *model) closeFlow(f sched.FlowKey) []*sched.Entry {
 		}
 
 		m.emptied(fc)
-		fl.waiters -= fc.joined
-		m.waiters -= fc.joined
 		fc.joined = 0
 	}
 
@@ -1724,50 +1723,38 @@ func (m *model) adjust(fc *mFC, d int64) {
 
 // Joins.
 
-// join counts a caller of f and class c joined to e, as admit decides.
-func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.Entry, error) {
+// join counts a caller of f and class c joined to e, up to the queue
+// length of joined callers per flow and class, outside the waiter bound.
+func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) error {
 	fl, ok := m.flows[f]
 	if !ok {
-		return nil, sched.Closed
+		return sched.Closed
+	}
+
+	if fl.fc[c].joined >= sched.JoinsPerQueue*m.cfg.QueueLen {
+		m.capJoins++
+
+		return sched.QueueFull
 	}
 
 	me := m.entries[e]
-	queued := me.state == waiting && !me.kept
-	first := !me.joined
-	me.joined = true
-
-	v, err := m.admit(fl, c, false)
-	if err != nil || v != nil {
-		m.boundJoins++
-	}
-
-	if err != nil {
-		me.joined = !first
-
-		return nil, err
-	}
-
-	if first && queued {
-		me.fc.joined++ // its starter's waiter, now a joined caller's
-		me.converted = true
+	if !me.joined {
+		me.joined = true
+		if me.state == waiting && !me.kept {
+			me.converted = true // its starter's waiter leaves the bound
+			me.fc.f.waiters--
+			m.waiters--
+		}
 	}
 
 	fl.fc[c].joined++
-	fl.waiters++
-	m.waiters++
 
-	if v != nil {
-		return []*sched.Entry{v.e}, nil
-	}
-
-	return nil, nil
+	return nil
 }
 
 func (m *model) leave(f sched.FlowKey, c sched.Class) {
 	if fl, ok := m.flows[f]; ok {
 		fl.fc[c].joined--
-		fl.waiters--
-		m.waiters--
 	}
 }
 
@@ -2413,19 +2400,19 @@ func (r *run) doJoin(f sched.FlowKey, c sched.Class, to *sched.Entry) {
 	r.record(op{opJoin, int64(f), int64(c), int64(slices.Index(r.ents, to))})
 	r.logf("Join(%d, %s, %s)", f, className(c), r.name(to))
 
-	pre := r.admission(f, c, to)
-	gotV, gotErr := r.s.Join(f, c, to)
-	reasons := refusals(gotV)
-	wantV, wantErr := r.m.join(f, c, to)
+	waiters := r.m.waiters
+	gotErr := r.s.Join(f, c, to)
+	wantErr := r.m.join(f, c, to)
 
-	if gotErr != wantErr || !slices.Equal(gotV, wantV) {
-		r.failf("Join(%d, %s, %s) = %s, %v; the model %s, %v", f, className(c), r.name(to), r.names(gotV), gotErr, r.names(wantV), wantErr)
+	if gotErr != wantErr {
+		r.failf("Join(%d, %s, %s) = %v; the model %v", f, className(c), r.name(to), gotErr, wantErr)
 
 		return
 	}
 
-	r.checkRefusals("Join", reasons, wantV)
-	r.checkAdmission(fmt.Sprintf("Join(%d, %s, %s)", f, className(c), r.name(to)), f, c, pre, wantV, wantErr)
+	if r.m.waiters > waiters {
+		r.failf("§2.9: Join(%d, %s, %s) raised the half's waiters from %d to %d, want joins outside the bound", f, className(c), r.name(to), waiters, r.m.waiters)
+	}
 }
 
 // leave draws one joined caller of an open flow to leave.
@@ -2774,7 +2761,7 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 	r.ents = append(r.ents, e)
 	r.logf("Add(%s)", r.name(e))
 
-	pre := r.admission(f, c, nil)
+	pre := r.admission(f, c)
 	gotV, gotErr := r.s.Add(e)
 	reasons := refusals(gotV)
 	wantV, wantErr := r.m.add(e)
@@ -3146,7 +3133,6 @@ func (m *model) storeWaits(x *mStore, c sched.Class) bool {
 }
 
 type admission struct {
-	to         *sched.Entry // the entry a join joins, nil for an Add
 	joined     map[*sched.Entry]bool
 	full       bool // the caller's own queue was full
 	atBound    bool
@@ -3156,19 +3142,19 @@ type admission struct {
 	holders    int
 	// fullest is the most waiters a flow other than the caller's, at its
 	// share, holding an entry of the call's class or lower that is neither
-	// requeued, joined nor to, holds: 0 when no such flow can be displaced
+	// requeued nor joined, holds: 0 when no such flow can be displaced
 	// from.
 	fullest int
 }
 
-// admission reads, before a call of class c on flow f, or a join to to, what
-// checkAdmission judges it against.
-func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admission {
+// admission reads, before a call of class c on flow f, what checkAdmission
+// judges it against.
+func (r *run) admission(f sched.FlowKey, c sched.Class) admission {
 	m := r.m
-	a := admission{to: to, atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
+	a := admission{atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
 
 	for _, me := range m.spec {
-		if !me.joined && me.e != to {
+		if !me.joined {
 			a.spec++
 		}
 	}
@@ -3184,7 +3170,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 		return a
 	}
 
-	a.full = to == nil && len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
+	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
@@ -3195,7 +3181,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 		}
 
 		for k := int(c); k < nClasses; k++ {
-			if slices.ContainsFunc(o.fc[k].queue, func(me *mEntry) bool { return displaceable(me) && me.e != to }) {
+			if slices.ContainsFunc(o.fc[k].queue, displaceable) {
 				a.fullest = max(a.fullest, o.fresh())
 			}
 		}
@@ -3204,12 +3190,11 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 	return a
 }
 
-// checkAdmission holds, over one call, an Add or a Join of class c on flow
-// f, that a full queue or a full waiter bound refuses or displaces, that a
-// flow below its share of the bound is refused for it only when nothing can
-// be displaced, and the displacement and eviction rules: a join is never
-// refused as QueueFull, and nothing refused in a call's place is the entry it
-// joins or an entry a caller joined, but an evicted speculation.
+// checkAdmission holds, over one Add of class c on flow f, that a full queue
+// or a full waiter bound refuses or displaces, that a flow below its share of
+// the bound is refused for it only when nothing can be displaced, and the
+// displacement and eviction rules: nothing refused in a call's place is an
+// entry a caller joined.
 func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admission, victims []*sched.Entry, err error) {
 	m := r.m
 
@@ -3237,10 +3222,6 @@ func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admi
 	}
 
 	for _, v := range victims {
-		if v == a.to {
-			r.failf("S20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
-		}
-
 		if a.joined[v] {
 			r.failf("S20: %s refused %s, which a caller joined, as %v", call, r.name(v), v.Refused)
 		}
@@ -3585,8 +3566,8 @@ func (r *run) check() {
 	// within the bound beside at most one requeued throttled transfer per
 	// worker, since it allows at most the pool past the bound, and fewer
 	// while transfers run.
-	// A running converted entry is left out of the second: its starter is a
-	// joined caller already, and a Requeue of it adds none.
+	// A running converted entry is left out of the second: its join took its
+	// starter out of the bound, and a Requeue of it adds none.
 	kept, alone := 0, 0
 	for _, me := range m.entries {
 		if me.kept && !me.converted {
@@ -3679,8 +3660,8 @@ func (r *run) check() {
 	}
 }
 
-// checkWaiters recounts each flow's waiters from its queues and its joined
-// callers, a queued entry counting one while it holds a waiter of its own,
+// checkWaiters recounts each flow's waiters from its queues, a queued entry
+// counting one while it holds a waiter of its own, joined callers outside,
 // and holds the model's counts and the scheduler's to them.
 func (r *run) checkWaiters() {
 	m := r.m
@@ -3689,7 +3670,6 @@ func (r *run) checkWaiters() {
 	for _, fl := range m.flows {
 		n := 0
 		for _, fc := range fl.fc {
-			n += fc.joined
 			for _, me := range fc.queue {
 				if !me.converted {
 					n++
@@ -3896,7 +3876,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 				drawn[o.kind]++
 			}
 
-			bound, requeues = bound+r.m.boundJoins, requeues+r.m.convertedRequeues
+			bound, requeues = bound+r.m.capJoins, requeues+r.m.convertedRequeues
 			unconverted += r.m.unconvertedRequeues
 			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
 			released += r.m.releasedRehomes
@@ -3916,7 +3896,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins at a full bound", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
+	}{{"joins refused at their flow's cap", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}

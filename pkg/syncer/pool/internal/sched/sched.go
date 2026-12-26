@@ -91,9 +91,9 @@ type Entry struct {
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
 	// joined reports that a caller joined it (Join), and converted that its
-	// first admitted join found it queued fresh and turned its starter's
-	// waiter into a joined caller. Queued, it holds a waiter of its own unless
-	// converted; its joined callers are waiters on their own flows.
+	// first admitted join found it queued fresh and took its starter's waiter
+	// out of the bound. Queued, it holds a waiter of its own unless converted;
+	// its joined callers count on their own flows, outside the waiter bound.
 	joined, converted bool
 }
 
@@ -148,9 +148,9 @@ type Sched struct {
 	cls      [classes]class
 	inflight int
 
-	// waiters is the half's queued entries, holding the flows holding any,
-	// m their count, spec the queued speculation, oldest first, and
-	// lastVictim the flow last displaced from.
+	// waiters is the half's queued entries not converted, holding the flows
+	// holding any, m their count, spec the queued speculation, oldest first,
+	// and lastVictim the flow last displaced from.
 	waiters    int
 	holding    node[*flow]
 	m          int
@@ -160,6 +160,14 @@ type Sched struct {
 	// ops counts each operation on a queue, ring or wheel, cursor steps
 	// included: the scheduler's own output, read by its tests.
 	ops uint64
+
+	// closed is every flow key CloseFlow closed: AddFlow refuses one, so
+	// Leave can take a closed key's callers as dropped.
+	//
+	// ponytail: a key closed stays here for the scheduler's life, one map
+	// entry each. Require rising keys instead, as the pool mints them, if a
+	// half is seen closing millions of flows.
+	closed map[FlowKey]struct{}
 }
 
 type store struct {
@@ -183,8 +191,8 @@ type flow struct {
 	// kept so a cap check reads one field rather than summing its classes'
 	// running counts.
 	held    int
-	waiters int         // queued entries, across classes
-	kept    int         // requeued entries among them, left out of its share
+	waiters int         // queued entries not converted, across classes
+	kept    int         // requeued entries among them, converted ones left out; not in its share
 	wn      node[*flow] // its link in the list of flows holding waiters
 	closed  bool
 	fc      [classes]flowClass
@@ -289,9 +297,10 @@ type flowClass struct {
 	// quantum, kept to pay its next debt at a correction and never a turn's
 	// credit; it is dropped with its credit when its queue empties.
 	bank int64
-	// joined is the flow's callers of this class joined to an entry, each a
-	// waiter (Join); shared the queued entries a caller joined, requeued ones
-	// left out, which displacement passes over as it passes requeued ones.
+	// joined is the flow's callers of this class joined to an entry, at most
+	// joinsPerQueue queue lengths (Join); shared the queued entries a caller
+	// joined, requeued ones left out, which displacement passes over as it
+	// passes requeued ones.
 	joined, shared int
 }
 
@@ -309,7 +318,7 @@ func New(c Config) *Sched {
 		panic(fmt.Sprintf("sched: invalid Config %+v", c))
 	}
 
-	s := &Sched{cfg: c, stores: map[StoreKey]*store{}, flows: map[FlowKey]*flow{}}
+	s := &Sched{cfg: c, stores: map[StoreKey]*store{}, flows: map[FlowKey]*flow{}, closed: map[FlowKey]struct{}{}}
 	s.holding.self()
 	s.spec.self()
 	for i := range s.cls {
@@ -388,6 +397,14 @@ func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 	return credit
 }
 
+// Busy reports whether e is queued or holds a worker: an entry that is
+// neither takes no join.
+func (e *Entry) Busy() bool { return e.state != idle }
+
+// Converted reports whether a join converted e since its last Add: e then
+// holds no waiter of its own, and its starter calls no Leave.
+func (e *Entry) Converted() bool { return e.converted }
+
 // Charge is the worker-time e was charged at its dispatch.
 func (e *Entry) Charge() time.Duration { return time.Duration(e.charge) }
 
@@ -452,7 +469,7 @@ func (s *Sched) setRate(x *store, rate int64) {
 	}
 }
 
-// AddFlow opens f on st, which must be registered.
+// AddFlow opens f on st, which must be registered, under a key never closed.
 func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 	x, ok := s.stores[st]
 	if !ok || x.removed {
@@ -461,6 +478,10 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 
 	if _, ok := s.flows[f]; ok {
 		panic(fmt.Sprintf("sched: flow %d added while already open", f))
+	}
+
+	if _, ok := s.closed[f]; ok {
+		panic(fmt.Sprintf("sched: flow %d added after it was closed", f))
 	}
 
 	fl := &flow{key: f, st: x}
@@ -477,9 +498,9 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 }
 
 // CloseFlow takes f out of the scheduler and returns its queued entries,
-// each refused as Closed, and drops its joined callers' waiters. Its running
+// each refused as Closed, and drops its joined callers. Its running
 // entries' Done return their workers and correct nothing. Callers of other
-// flows joined to an entry it returns stay waiters on their flows until each
+// flows joined to an entry it returns stay counted on their flows until each
 // leaves with Leave.
 func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	fl, ok := s.flows[f]
@@ -488,6 +509,7 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	}
 
 	delete(s.flows, f)
+	s.closed[f] = struct{}{}
 	fl.closed = true
 	fl.st.flows--
 
@@ -503,11 +525,6 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 		}
 
 		s.emptied(fc)
-
-		// The pool detaches its joined callers: their waiters go here, and a
-		// later Leave on f does nothing.
-		s.wait(fl, -fc.joined, false)
-		fc.joined = 0
 	}
 
 	return out
@@ -556,8 +573,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // reports true. For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
 // Done(e, 0). It frees the waiter e holds unless its first join converted
-// it, never a joined caller's, which go only through Leave (the decision: at
-// join.go).
+// it; joined callers go only through Leave (the decision: at join.go).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,

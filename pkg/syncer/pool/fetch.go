@@ -9,7 +9,8 @@ import (
 )
 
 // Fetch waits in the flow's demand queue of the fetch half, or its background
-// queue on a background flow, then streams one Store.Get of name and want.
+// queue on a background flow, then streams one Store.Get of name and want,
+// joining a fetch in flight for the chunks it will bring (RFC 3 §4.3).
 //
 // ponytail: a fetch holds its worker until its flight ends, its last caller
 // gone, so a Fetch or Prefetch started inside another fetch's loop body waits
@@ -45,7 +46,8 @@ func (f *flow) Prefetch(ctx context.Context, name remote.Name, want []remote.Chu
 // The call is counted inside the syncer from the first pull to its return,
 // and the flight from its dispatch to its end, so Close waits for both. The
 // time in the store, each pull of Get to the chunk it gives, is what the
-// store's rate is folded from; the time a caller holds a chunk is not.
+// store's rate is folded from; the time a caller holds a chunk is not. A
+// call joins fetches in flight as the half's fetch says.
 func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		if err := f.p.enter(); err != nil {
@@ -53,13 +55,7 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 			return
 		}
 		defer f.p.leave()
-		cr := &caller{flow: f, class: c, ch: make(chan remote.Chunk), next: make(chan struct{}), gone: make(chan struct{})}
-		fl, err := f.p.halves[fetchHalf].startFlight(ctx, cr, name, want, census)
-		if err != nil {
-			yield(remote.Chunk{}, err)
-			return
-		}
-		fl.stream(ctx, cr, yield)
+		f.p.halves[fetchHalf].fetch(ctx, f, c, name, want, census, yield)
 	}
 }
 

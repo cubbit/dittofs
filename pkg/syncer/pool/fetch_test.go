@@ -290,32 +290,38 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
-		name, _, ranges := e.putBlock(t, 1)
+		// Each fetch reads a block of its own, so none joins another.
+		var names [6]remote.Name
+		var ranges [6][]remote.ChunkRange
+		for i := range names {
+			names[i], _, ranges[i] = e.putBlock(t, i)
+		}
 		largest, err := pool.LargestBlock(e.cfg)
 		if err != nil {
 			t.Fatalf("LargestBlock(the rig's config) = %v, want nil", err)
 		}
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), names[0], nil, nil))
 		synctest.Wait()
 
-		huge := remote.ChunkRange{Hash: ranges[0].Hash, Range: remote.Range{Off: 0, Len: largest - 1}}
-		two := []remote.ChunkRange{ranges[0], ranges[2]}
+		huge := func(i int) remote.ChunkRange {
+			return remote.ChunkRange{Hash: ranges[i][0].Hash, Range: remote.Range{Off: 0, Len: largest - 1}}
+		}
 		negative := remote.ChunkRange{Range: remote.Range{Len: -largest}}
 		past := remote.ChunkRange{Range: remote.Range{Len: math.MaxInt64}}
 		// A flow's queue holds four on a pool of one, so the last two rows
 		// queue on a second flow.
 		other := openFlow(t, e.s, e.id)
 		queued := []<-chan result{
-			fetchAsync(e.f.Fetch(t.Context(), name, nil, nil)),
-			fetchAsync(e.f.Fetch(t.Context(), name, two, nil)),
-			fetchAsync(e.f.Fetch(t.Context(), name, []remote.ChunkRange{huge, huge}, nil)),
-			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{ranges[0], negative}, nil)),
-			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{huge, past}, nil)),
+			fetchAsync(e.f.Fetch(t.Context(), names[1], nil, nil)),
+			fetchAsync(e.f.Fetch(t.Context(), names[2], []remote.ChunkRange{ranges[2][0], ranges[2][2]}, nil)),
+			fetchAsync(e.f.Fetch(t.Context(), names[3], []remote.ChunkRange{huge(3), huge(3)}, nil)),
+			fetchAsync(other.Fetch(t.Context(), names[4], []remote.ChunkRange{ranges[4][0], negative}, nil)),
+			fetchAsync(other.Fetch(t.Context(), names[5], []remote.ChunkRange{huge(5), past}, nil)),
 		}
 		synctest.Wait()
 
-		want := []int64{ranges[0].Range.Len, ranges[0].Range.Len + ranges[2].Range.Len, largest, largest, largest}
+		want := []int64{ranges[4][0].Range.Len, ranges[2][0].Range.Len + ranges[2][2].Range.Len, largest, largest, largest}
 		if got := pool.QueuedSizes(e.s, pool.FetchHalf); !slices.Equal(got, want) {
 			t.Errorf("queued fetch sizes = %v, want chunk 0's length beside a negative one, the two ranges' sum, and the largest block for a whole block, a range twice and a length past the largest int, %v", got, want)
 		}
@@ -488,8 +494,9 @@ func TestFetchCancelledWhileQueuedYieldsItsErrorOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		name, _, _ := e.putBlock(t, 1)
+		held, _, _ := e.putBlock(t, 2) // another block, so the Fetch queues rather than joins
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
 
 		ctx, cancel := context.WithCancel(t.Context())

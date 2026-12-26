@@ -24,7 +24,7 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 	}
 }
 
-// admit decides a call of class c on fl before it is queued or joined, full
+// admit decides a call of class c on fl before it is queued, full
 // when it finds its queue full: a nil error to take its waiter, with the
 // entry refused in its place if any, or the call's own refusal.
 //
@@ -80,16 +80,15 @@ func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 // evictable returns the youngest queued speculation no caller joined, or nil.
 //
 // decision: eviction passes over an entry a caller joined, as displacement
-// does: its callers' waiters are counted on their own flows, so refusing it
-// frees no slot of the bound for the demand that takes its place, and the
-// bound would pass by one until each caller left. A demand finding only
+// does: refusing it refuses its joined callers. A demand finding only
 // joined speculation queued is then refused, as the RFC states. This
 // holds while a demand join re-homes a queued speculation at once, so only
 // speculative callers share one; revisit if WaitersFull demands are seen
 // beside joined speculation.
 //
 // ponytail: the walk passes every queued speculation a caller joined, at
-// most every queued speculation, and runs only at a full bound. Keep the
+// most every queued speculation, and runs only for a demand that finds the
+// bound or its own queue full. Keep the
 // unjoined speculation on a list of its own when a profile of a full half
 // holding joined speculation shows it.
 func (s *Sched) evictable() *Entry {
@@ -137,8 +136,8 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // decision: a victim comes only from a flow at or above its share, which the
 // caller's never is, so no flow below its share is ever refused for the bound;
 // with no entry requeued the fullest flow is always one, since the caller is
-// below its share and the bound is full, though its waiters may all be joined
-// callers or the joined entries' own, which nothing displaces: the call is
+// below its share and the bound is full, though its waiters may all be the
+// joined entries' own, which nothing displaces: the call is
 // then refused, as the RFC allows when no waiter can be displaced. Among them
 // the fullest holding an entry of class c or a lower one is chosen, ties going
 // to the first flow key after the last victim's, wrapping, so no one flow is
