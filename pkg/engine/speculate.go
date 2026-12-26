@@ -14,7 +14,9 @@ import (
 )
 
 // readaheadBlock is the block the read-ahead window counts in, and the file
-// bytes one hint reads ahead: RFC 2's default block target.
+// bytes one hint reads ahead at most: RFC 2's default block target. Hints
+// end on its multiples in the file, so the hints of one read and the next
+// meet there.
 //
 // ponytail: the window counts in the default block target, not the block
 // target of the share's carver, which the engine does not know, so a share
@@ -24,13 +26,15 @@ import (
 const readaheadBlock = 4 << 20
 
 // hintConsumers is the most consumers one share runs at once, each issuing
-// one hint's prefetch at a time.
+// one hint at a time.
 const hintConsumers = 4
 
 // speculator plans the fetches nobody asked for yet: it keeps each file's
-// reads in its table, and reads ahead of a file read sequentially through its
-// share's flow's Prefetch, off the read's goroutine.
+// reads in its table, and reads ahead of a file read sequentially through
+// its share's flow's Prefetch, off the read's goroutine. Each share queues
+// its own hints, on its binding, and runs its own consumers.
 type speculator struct {
+	e     *Engine
 	reads readTable
 	bytes atomic.Int64 // engine_speculation_bytes_total: the encoded bytes prefetches carried
 }
@@ -53,58 +57,104 @@ type hints struct {
 	running int
 }
 
-// readAhead queues one hint per block of the bytes a read of f newly reads
-// ahead, at the read's asOf, and starts consumers up to hintConsumers to
-// issue them. A read of held bytes plans hints too: the consumer, not the
-// read, asks the journal what it holds.
+// observe records a read of n bytes of f at off of share b, before the read
+// runs, and answers what the read table saw. A read that resets its file's
+// window discards the file's queued hints, unissued.
+//
+// decision: the read's time is not taken: no rule of the window reads it,
+// so the replays need no clock. Take it once a rule ages a window out.
+//
+// ponytail: a file the table drops to make room keeps its queued hints until
+// a consumer takes each and finds its generation gone, so stalled consumers
+// let a share's queue grow with files read once. Cancel a dropped file's
+// hints on its share's queue if the queue's length shows in a profile.
+func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
+	ss := b.settings.Load()
+	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock))
+	if sn.cancel {
+		b.hints.cancel(f)
+	}
+	return sn
+}
+
+// readAhead queues the hints of the bytes a read of f newly reads ahead, one
+// per readaheadBlock of the file they touch, at the read's asOf, and starts
+// consumers up to hintConsumers to issue them. A read of held bytes plans
+// hints too: the consumer, not the read, asks the journal what it holds.
 //
 // decision: a hint asks the journal's Extents before the covering lookup, so
 // a block the journal holds whole costs no lookup and no fetch, and asks for
 // a block it holds in part as blockShape answers a read that continues
-// nothing: its chunks, or the whole block. A hint whose bytes fill would decline
-// as a scan is never planned (the read table stops at the window's cap), so
-// a long scan past it is served by demand reads, each asking only its
-// chunks, and fetches each byte once. Withdrawn if long scans are measured
-// needing read-ahead held in memory, or their extra round trips costing more
-// than the egress saved.
-func (e *Engine) readAhead(ctx context.Context, b *binding, f entity.FileID, s seen, asOf entity.JournalVersion) {
+// nothing: its chunks, or the whole block. A hint whose bytes fill would
+// decline as a scan is never planned (the read table stops at the window's
+// cap), so a long scan past it is served by demand reads, each asking only
+// its chunks, and fetches each byte once. Withdrawn if long scans are
+// measured needing read-ahead held in memory, or their extra round trips
+// costing more than the egress saved.
+func (s *speculator) readAhead(b *binding, f entity.FileID, sn seen, asOf entity.JournalVersion) {
 	b.hints.mu.Lock()
-	for lo, end := s.ahead.Offset, s.ahead.End(); lo < end; {
-		n := min(readaheadBlock, end-lo)
-		b.hints.q = append(b.hints.q, hint{f: f, ahead: entity.Extent{Offset: lo, Length: n}, asOf: asOf, gen: s.gen})
-		lo += n
+	for _, x := range aheadBlocks(sn.ahead) {
+		b.hints.q = append(b.hints.q, hint{f: f, ahead: x, asOf: asOf, gen: sn.gen})
 	}
 	start := min(hintConsumers-b.hints.running, len(b.hints.q))
 	b.hints.running += start
 	b.hints.mu.Unlock()
-	cctx := context.WithoutCancel(ctx) // the consumer outlives the read
 	for range start {
-		e.startConsumer(cctx, b)
+		s.startConsumer(b)
 	}
+}
+
+// aheadBlocks cuts ahead at the file's multiples of readaheadBlock, so the
+// hints of one read and the next never share a block's worth of the file.
+func aheadBlocks(ahead entity.Extent) []entity.Extent {
+	var out []entity.Extent
+	for lo, end := ahead.Offset, ahead.End(); lo < end; {
+		n := min(readaheadBlock-lo%readaheadBlock, end-lo)
+		out = append(out, entity.Extent{Offset: lo, Length: n})
+		lo += n
+	}
+	return out
 }
 
 // startConsumer starts one consumer of b's hints, inside b's gate and the
 // engine's, so Unbind, Drop and Close wait for it; a shut gate starts none
 // and discards the queued hints, unissued.
-func (e *Engine) startConsumer(ctx context.Context, b *binding) {
+//
+// decision: a consumer's calls run under a context that ends once its
+// share's gate or the engine's shuts, so Unbind and Close wait for a
+// consumer to notice, never for a remote that is slow, retrying or queued
+// behind demand: a speculative fetch is worth nothing to a share going away.
+// A demand read's fill is not cancelled, as it waits on the local journal
+// only.
+func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true)
 		return
 	}
-	if !e.filling.enter() {
+	if !s.e.filling.enter() {
 		b.gate.leave()
 		b.hints.next(true)
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		defer e.filling.leave()
+		select {
+		case <-b.gate.shutdown():
+		case <-s.e.filling.shutdown():
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	go func() {
+		defer s.e.filling.leave()
 		defer b.gate.leave()
+		defer cancel()
 		for {
-			h, ok := b.hints.next(b.gate.isShut() || e.filling.isShut())
+			h, ok := b.hints.next(ctx.Err() != nil)
 			if !ok {
 				return
 			}
-			e.speculate(ctx, b, h)
+			s.speculate(ctx, b, h)
 		}
 	}()
 }
@@ -139,8 +189,13 @@ func (q *hints) cancel(f entity.FileID) {
 // hold, at h's asOf; then one Prefetch per block carrying a carved part,
 // whose chunks fill the journal at that asOf. A hint whose file's window
 // was reset since it was queued is not issued. Nothing it meets fails a read.
-func (e *Engine) speculate(ctx context.Context, b *binding, h hint) {
-	if !e.spec.reads.current(h.f, h.gen) {
+//
+// ponytail: each hint asks Extents for the whole file, so a file held in many
+// pieces costs that many extents per hint. Ask the journal for one range's
+// extents if the call shows in a sequential read's profile.
+func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
+	e := s.e
+	if !s.reads.current(h.f, h.gen) {
 		return
 	}
 	held, err := b.h.Extents(fileID(h.f))
@@ -169,7 +224,7 @@ func (e *Engine) speculate(ctx context.Context, b *binding, h hint) {
 	}
 	r := reader{e: e, b: b, s: b.share.ID, f: h.f}
 	for _, g := range blocksOf(carved) {
-		if !e.spec.reads.current(h.f, h.gen) {
+		if !s.reads.current(h.f, h.gen) {
 			return
 		}
 		sh := blockShape(g.missing, g.size, false, false, true)
@@ -177,9 +232,9 @@ func (e *Engine) speculate(ctx context.Context, b *binding, h hint) {
 			sh = shapeBlock
 		}
 		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
-			carved = e.blockTail(ctx, b, h, g, carved, ops)
+			carved = s.blockTail(ctx, b, h, g, carved, ops)
 		}
-		if !e.prefetch(ctx, b, h, g, sh, carved, asOf) {
+		if !s.prefetch(ctx, b, h, g, sh, carved, asOf) {
 			return
 		}
 	}
@@ -189,20 +244,23 @@ func (e *Engine) speculate(ctx context.Context, b *binding, h hint) {
 // parts reach the end of h's extent, the carved parts of h's file past that
 // end that g carries, up to the next part it does not, within one more
 // readaheadBlock: the whole block brings their chunks too, so they fill now
-// rather than the next hint fetching the block again for them.
+// rather than the next hint fetching the block again for them. It may fill
+// up to one block past the window's end, bytes the whole block brought
+// anyway.
 //
-// ponytail: the next hint can be taken by another consumer before this one
-// fills the block's tail, and then fetches the tail again; and a block whose
-// file bytes run past one more readaheadBlock leaves the rest to the next
-// hint. Take one file's hints in order on one consumer if duplicate
-// prefetches show in the speculation bytes.
-func (e *Engine) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
+// ponytail: one read can queue several hints of a file at once, as its
+// window opens or doubles, and consumers take them side by side, so the next
+// hint often reaches the block before this one fills its tail, and fetches
+// the tail again; a block whose file bytes run past one more readaheadBlock
+// leaves the rest to the next hint. Take one file's hints in order on one
+// consumer if duplicate prefetches show in the speculation bytes.
+func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
 	end := h.ahead.End()
 	n := min(int64(readaheadBlock), math.MaxInt64-end)
 	if n == 0 {
 		return carved
 	}
-	parts, err := e.resolve(ctx, b.share.ID, h.f, journal.Extent{Off: end, Len: n}, ops, h.asOf)
+	parts, err := s.e.resolve(ctx, b.share.ID, h.f, journal.Extent{Off: end, Len: n}, ops, h.asOf)
 	if err != nil {
 		return carved // the hint's own parts still fill; the tail waits for the next hint
 	}
@@ -242,47 +300,70 @@ func missingIn(held []journal.Extent, want entity.Extent) []journal.Extent {
 	return out
 }
 
+// specFill is one carved part's copy of its chunk's bytes, to fill at off
+// with content version v once the prefetch's stream has ended.
+type specFill struct {
+	off int64
+	p   []byte
+	v   journal.Version
+}
+
 // prefetch prefetches block g, its chunks or the whole of it as sh says,
-// through b's flow, and fills each carved part of h's file it carries with
-// its own chunk's bytes, at asOf and the part's ref's Newest, while the
-// stream lends them. A fill refused as stale resets the file's window and
-// cancels its queued hints, and answers false: the file changed since asOf,
-// so nothing more of h can fill. A failed prefetch fails nothing.
-func (e *Engine) prefetch(ctx context.Context, b *binding, h hint, g *blockFetch, sh shape, carved []part, asOf journal.Version) bool {
+// through b's flow, copies each carved part of h's file it carries out of
+// its own chunk, and once the stream has ended fills them at asOf and each
+// part's ref's Newest. A fill refused as stale resets the file's window, so
+// its queued hints are not issued, and answers false: the file changed since
+// asOf, so nothing more of h can fill. A failed prefetch fails nothing, and the
+// chunks it verified before failing still fill.
+//
+// decision: the parts are copied and filled after the stream ends, never
+// inside it, so no journal write holds a fetch worker the store's demand
+// reads share, and a lock taken at fillExtent never stalls a stream. The
+// copies are at most one block, and its tail, per consumer. Withdrawn if
+// the copies show in a profile before the speculation budget bounds them.
+//
+// ponytail: a file changed after asOf is still fetched, and found stale only
+// at its first fill, so a file appended while read sequentially costs a
+// prefetch per read that continues it. Ask the journal for the file's change
+// version before the prefetch if such files show in the speculation bytes.
+func (s *speculator) prefetch(ctx context.Context, b *binding, h hint, g *blockFetch, sh shape, carved []part, asOf journal.Version) bool {
 	ask := g.want
 	if sh == shapeBlock {
 		ask = nil
 	}
+	var fills []specFill
 	counted := false // a whole block's bytes are counted at its first chunk, none if it yields none
 	for c, err := range b.flow.Prefetch(ctx, remote.Name(g.name), ask, g.census) {
 		if err != nil {
-			e.d.Logger.Debug("prefetch failed", "share", b.share.ID, "file", h.f, "block", g.name, "err", err)
-			return true
+			s.e.d.Logger.Debug("prefetch failed", "share", b.share.ID, "file", h.f, "block", g.name, "err", err)
+			break
 		}
 		if sh == shapeBlock && !counted {
 			counted = true
-			e.spec.bytes.Add(g.size)
+			s.bytes.Add(g.size)
 		}
-		hash := entity.ChunkHash(c.Hash)
-		idx, asked := g.byHash[hash]
+		idx, asked := g.byHash[entity.ChunkHash(c.Hash)]
 		if !asked {
 			continue
 		}
 		if sh == shapeChunks {
-			e.spec.bytes.Add(carved[idx[0]].sp.Loc.Length)
+			s.bytes.Add(carved[idx[0]].sp.Loc.Length)
 		}
 		for _, i := range idx {
 			ref := carved[i].sp.Ref
 			if ref.Skip > int64(len(c.Bytes))-ref.Length {
 				continue // a short chunk: the demand read that reaches it fails it corrupt
 			}
-			err := e.fillExtent(ctx, b, h.f, ref.Offset, c.Bytes[ref.Skip:ref.Skip+ref.Length], asOf, journal.VersionFromBytes(ref.Newest))
-			if errors.Is(err, journal.ErrStaleFill) {
-				if e.spec.reads.reset(h.f, h.gen) {
-					b.hints.cancel(h.f)
-				}
-				return false
-			}
+			fills = append(fills, specFill{off: ref.Offset, p: slices.Clone(c.Bytes[ref.Skip : ref.Skip+ref.Length]), v: journal.VersionFromBytes(ref.Newest)})
+		}
+	}
+	for _, f := range fills {
+		if ctx.Err() != nil {
+			return false
+		}
+		if err := s.e.fillExtent(ctx, b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
+			s.reads.reset(h.f, h.gen)
+			return false
 		}
 	}
 	return true

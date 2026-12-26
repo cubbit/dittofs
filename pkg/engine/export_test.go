@@ -68,8 +68,19 @@ func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
 	return el.Value.(*readState).window, true
 }
 
+// QueuedHintsForTest is how many read-ahead hints share s has queued.
+func (e *Engine) QueuedHintsForTest(s entity.ShareID) int {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q)
+}
+
 // ReadaheadBlock is the block the read-ahead window counts in.
 const ReadaheadBlock = readaheadBlock
+
+// HintConsumers is the most read-ahead consumers one share runs at once.
+const HintConsumers = hintConsumers
 
 // Quarter is how much of its block a read may miss, 1/Quarter of it, and
 // still ask for only its chunks.

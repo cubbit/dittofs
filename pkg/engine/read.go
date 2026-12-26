@@ -62,17 +62,15 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	start := e.d.Clock.Elapsed()
 	r := reader{e: e, b: b, s: s, f: f}
 	var sn seen
-	if b.flow != nil { // only a share that can fetch keeps read state and reads ahead
-		ss := b.settings.Load()
-		sn = e.spec.reads.touch(f, off, int64(len(dst)), windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock))
+	if b.flow != nil && len(dst) > 0 { // only a share that can fetch keeps read state and reads ahead
+		sn = e.spec.observe(b, f, off, int64(len(dst)))
 		r.continues, r.scan = sn.continues, sn.scan
-		if sn.cancel {
-			b.hints.cancel(f)
-		}
 	}
 	n, err := r.window(ctx, off, dst)
-	if err == nil && sn.ahead.Length > 0 {
-		e.readAhead(ctx, b, f, sn, r.asOf)
+	// A read that failed still reads ahead: a hint fails no read, and the
+	// read table has moved past its bytes already.
+	if sn.ahead.Length > 0 && r.asOf != (entity.JournalVersion{}) {
+		e.spec.readAhead(b, f, sn, r.asOf)
 	}
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
