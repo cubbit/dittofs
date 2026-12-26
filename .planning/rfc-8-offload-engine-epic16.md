@@ -891,10 +891,12 @@ A suggestion only: one pull request per subtask works as well.
   `OffloadMany`'s callback before the guards are released (R17); `Removed func() bool`, called once
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
   (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
-  more this epic fills: `Pass.BlockTarget`, which the binding sets from the remote settings'
-  `block_target` (the unexported `remoteSettings.BlockTarget` in
-  `internal/node/content/remote_settings.go`, which the content wiring reads and hands the binding), since the fold refuses one under
-  `carver.MinBlockTarget`; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
+  more this epic fills: `Pass.BlockTarget`, which the binding will set from the store's remote
+  settings' `block_target`, since the fold refuses one under `carver.MinBlockTarget`. Nothing reads
+  it at run time yet: its field is the unexported `remoteSettings.BlockTarget` in
+  `internal/node/content/remote_settings.go`, so T16.1 reads it from the settings at `ScopeRemote`
+  in the content wiring, as `keys.go` reads that scope, and hands it to the binding beside the
+  carver settings; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
   in T16.1, over `assembler.New`.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
