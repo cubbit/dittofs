@@ -305,3 +305,9 @@ func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].ha
 // store's stream has ended whole, before the flight gives its worker back.
 // Call it before any transfer.
 func SetEndHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].endHook = hook }
+
+// VerifyBackoff is the backoff a fetch's verification re-get of block name on
+// store id waits after its attempt'th error attempt.
+func VerifyBackoff(id syncer.StoreID, name remote.Name, attempt int) time.Duration {
+	return backoff(id, name, verifyRetry, attempt)
+}

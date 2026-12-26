@@ -365,12 +365,15 @@ func (l *loop) run(ctx context.Context) error {
 				return l.ended(ctx, err)
 			}
 		case verifyRetry:
-			// The re-get waits no backoff: a byte flipped in transit says
-			// nothing about the store, so there is no load to back off from.
-			if !l.t.next(verifyRetry) {
+			// The re-get takes no budget token, but waits its backoff, as
+			// every retry does (RFC 3 §2.4).
+			if ctx.Err() != nil || !l.t.next(verifyRetry) {
 				return l.ended(ctx, err)
 			}
 			l.cl.sh.retries[retryVerify].Add(1)
+			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, verifyRetry, l.t.errors)) {
+				return l.ended(ctx, err)
+			}
 		case throttledRetry:
 			if ok, rerr := l.requeue(ctx); !ok {
 				if rerr != nil {
@@ -492,6 +495,10 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 		return false, nil
 	}
 	cl.wake = make(chan struct{})
+	// A get that yielded held its worker in its callers' loop bodies, which
+	// its flow pays for (RFC 3 §2.9): what the try held past its charge is
+	// owed until the transfer is done.
+	cl.owed += max(h.clock.Elapsed()-cl.start-cl.e.Charge(), 0)
 	h.s.Requeue(&cl.e)
 	h.hold(cl, -1)
 	l.holding = false

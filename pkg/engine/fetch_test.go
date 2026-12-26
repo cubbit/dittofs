@@ -1000,9 +1000,10 @@ func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T)
 	}
 }
 
-// A chunk that fails verification is final: when the fetch then ends
-// transient, the second fetch asks for the chunk it did not yield alone, and
-// the read fails corrupt at the first chunk.
+// A chunk that fails verification on every get is final once the syncer's
+// one re-get of it fails too: when the fetch then ends transient, the second
+// fetch asks for the chunk it did not yield alone, and the read fails corrupt
+// at the first chunk.
 func TestACorruptChunkIsNotFetchedAgain(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.carvedFile(t, "corrupt-cut", payload(4*kib, 17), payload(4*kib, 18))

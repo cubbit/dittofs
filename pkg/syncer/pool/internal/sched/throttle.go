@@ -97,11 +97,15 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // adds none: its starter is a joined caller already (the decision: at
 // join.go).
 //
-// decision: the throttled try's worker-time is not corrected: the flow keeps
-// paying the charge it was dispatched at, and is charged again when e is
-// dispatched again. A throttled try is the store's refusal, not work done, so
-// a refund would let a throttling store's flows pay for nothing; revisit if
-// flows on a throttling store are seen held below their share once it stops.
+// decision: the throttled try's worker-time is not corrected here: the flow
+// keeps paying the charge it was dispatched at, and is charged again when e
+// is dispatched again. A throttled try that did no work is the store's
+// refusal, so a refund would let a throttling store's flows pay for nothing;
+// revisit if flows on a throttling store are seen held below their share once
+// it stops. A get that yielded before the throttle did work, held in its
+// callers' loop bodies: the caller carries what it held past its charge to
+// the transfer's Done, so a transfer that ends during its backoff, never
+// dispatched again, still does not pay it.
 func (s *Sched) Requeue(e *Entry) {
 	if e.state != granted {
 		return

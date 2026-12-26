@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -234,6 +235,116 @@ func TestFetchTransientAfterYieldingComesWithNoChunksHash(t *testing.T) {
 		}
 		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != 1 {
 			t.Errorf("transient retries = %d, want 1, the budget's one token", st.Retries.Transient)
+		}
+	})
+}
+
+// A get the store throttles after it yielded a chunk is requeued and resumes:
+// chunks 0, 2 and 3 are asked for, the request for 2 and 3 is throttled once,
+// and the next try asks for those two only, so each chunk is yielded once.
+func TestFetchThrottledAfterAChunkResumes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, 1, 1, smallMax)
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		rec, f, id := e.recorded(t)
+		// Chunk 0 is not next to chunk 2, so each gets a request of its own.
+		want := []remote.ChunkRange{ranges[0], ranges[2], ranges[3]}
+		defer e.w.Inject(memory.Rule{Op: "get", From: 2, Count: 1}, memory.Fail(remote.ErrThrottled))()
+		got, errs := drain(f.Fetch(t.Context(), name, want, census))
+		if wantChunks := []remote.Chunk{cs[0], cs[2], cs[3]}; len(errs) != 0 || !sameChunks(got, wantChunks) {
+			t.Errorf("Fetch throttled after a chunk yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(wantChunks))
+		}
+		if asked, wantAsked := rec.asked(), [][]remote.ChunkRange{want, want[1:]}; !askedAre(asked, wantAsked) {
+			t.Errorf("Fetch throttled after a chunk asked the store for %v, want %v", asked, wantAsked)
+		}
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{Throttled: 1}) {
+			t.Errorf("retries = %+v, want one throttled retry alone", st.Retries)
+		}
+	})
+}
+
+// lentIndex is a fault: its whole-block get clears the index it hands to
+// Meter.Index once that call returns, as a codec reusing the slice may, since
+// Meter.Index lends it only for the call.
+type lentIndex struct{ syncer.Store }
+
+func (l lentIndex) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	if keep := m.Index; keep != nil {
+		m.Index = func(rs []remote.ChunkRange) {
+			keep(rs)
+			clear(rs)
+		}
+	}
+	return l.Store.Get(ctx, name, want, census, m)
+}
+
+// A whole-block get cut after its first chunk resumes from its own copy of
+// the index: a store that reuses the slice it lent leaves the resume asking
+// for the chunks it named.
+func TestFetchResumesFromItsOwnCopyOfTheIndex(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, 1, 1, smallMax)
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		rec := &wantsRecorder{Store: lentIndex{e.codec}}
+		f := openFlow(t, e.s, registerStore(t, e.s, "lent", rec))
+		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1)
+		defer undo()
+		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+		if len(errs) != 0 || !sameChunks(got, cs) {
+			t.Errorf("Fetch over a store reusing its lent index yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
+		}
+		if asked, want := rec.asked(), [][]remote.ChunkRange{nil, ranges[1:]}; !askedAre(asked, want) {
+			t.Errorf("Fetch asked the store for %v, want %v: the resume asks by its own copy of the index", asked, want)
+		}
+	})
+}
+
+// timedGets passes each get through to its store and records when it came,
+// since when a re-get reaches the store is the requirement.
+type timedGets struct {
+	syncer.Store
+	mu sync.Mutex
+	at []time.Time
+}
+
+func (g *timedGets) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	g.mu.Lock()
+	g.at = append(g.at, time.Now())
+	g.mu.Unlock()
+	return g.Store.Get(ctx, name, want, census, m)
+}
+
+// A chunk that failed verification is re-got after its backoff, drawn as
+// every retry's is (RFC 3 §2.4): the re-get reaches the store that long after
+// the first get, on a store whose gets take no time.
+func TestFetchReGetWaitsItsBackoff(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const bad = 2 // the chunk flipped
+		e := newEnv(t, 1, 1, smallMax)
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		g := &timedGets{Store: e.codec}
+		id := registerStore(t, e.s, "timed", g)
+		f := openFlow(t, e.s, id)
+		undo, _ := e.faults(t).Flip(ranges[bad].Range.Off+ranges[bad].Range.Len-1, 1)
+		defer undo()
+		wait := pool.VerifyBackoff(id, name, 1) // after the first error attempt
+		if wait <= 0 {
+			t.Fatalf("the re-get's backoff = %v, want above zero for the check to tell a wait from none", wait)
+		}
+		if got, errs := drain(f.Fetch(t.Context(), name, nil, census)); len(errs) != 0 || !sameChunks(got, cs) {
+			t.Fatalf("Fetch with chunk %d flipped once yielded chunks %x and errors %v, want each of %x once", bad, hashes(got), errs, hashes(cs))
+		}
+		g.mu.Lock()
+		at := slices.Clone(g.at)
+		g.mu.Unlock()
+		if len(at) != 2 || at[1].Sub(at[0]) != wait {
+			t.Errorf("gets reached the store at %v, want two, %v apart: the re-get waits its backoff", at, wait)
 		}
 	})
 }

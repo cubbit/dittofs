@@ -623,3 +623,58 @@ func TestFetchSlowLoopBodyCorrectsItsFlowByTheWholeHold(t *testing.T) {
 		})
 	}
 }
+
+// A flow whose fetch held its worker in the caller's loop body pays for that
+// hold though the store throttled the fetch after it: the other flow's two
+// fetches, queued last, run before the flow's own next one, as they do when
+// the fetch is answered.
+func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const otherBody = time.Second // the other flow's wait after each chunk, so one fetch owes less than body
+	for _, throttled := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			e := newFetchEnv(t, 1)
+			var names [4]remote.Name
+			var ranges [4][]remote.ChunkRange
+			for i := range names {
+				names[i], _, ranges[i] = e.putBlock(t, i)
+			}
+			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
+			if throttled {
+				e.w.Inject(memory.Rule{Op: "get", Name: names[0], From: 2, Count: 1}, memory.Fail(remote.ErrThrottled))
+			}
+			other := openFlow(t, e.s, e.id)
+
+			// Chunks 0 and 2 are not adjacent, so chunk 2 is a second request.
+			apart := []remote.ChunkRange{ranges[0][0], ranges[0][2]}
+			held := false
+			first, goOn, slow := pausedFetch(e.f.Fetch(t.Context(), names[0], apart, nil), func() {
+				if !held {
+					held = true
+					<-e.clock.After(body)
+				}
+			})
+			<-first
+			queued := []<-chan result{fetchAsync(e.f.Fetch(t.Context(), names[1], nil, nil))}
+			synctest.Wait()
+			for _, n := range names[2:] {
+				_, run, done := pausedFetch(other.Fetch(t.Context(), n, nil, nil), func() { <-e.clock.After(otherBody) })
+				close(run)
+				queued = append(queued, done)
+				synctest.Wait() // each queues before the next
+			}
+			close(goOn)
+
+			<-slow
+			for i, ch := range queued {
+				if res := <-ch; len(res.errs) != 0 || len(res.cs) != chunksPerBlock {
+					t.Errorf("throttled %t: fetch of block %d yielded %d chunks and %v, want %d and no error", throttled, i+1, len(res.cs), res.errs, chunksPerBlock)
+				}
+			}
+			after := slices.DeleteFunc(gets(e.mem), func(n remote.Name) bool { return n == names[0] })
+			if want := []remote.Name{names[2], names[3], names[1]}; !slices.Equal(after, want) {
+				t.Errorf("throttled %t: gets after the held fetch's reached the store in the order %x, want blocks 2, 3, 1, %x", throttled, after, want)
+			}
+		})
+	}
+}
