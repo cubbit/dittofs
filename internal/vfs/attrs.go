@@ -334,13 +334,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	// Refused before anything is decided or recalled, as the store refuses
-	// them: an ACL set it cannot store as given and a mask with no mode.
+	// them: an ACL set it cannot store as given and a mask with nothing to mask.
 	if ch.ACL != nil {
 		if err := ch.ACL.Check(); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 	}
-	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) || ch.FlagMask != nil && !ch.Changes(entity.AttrFlags) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	size := ch.Changes(entity.AttrSize)
@@ -388,6 +388,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			}
 			return vfs.WCC{}, err
 		}
+	}
+	if f.IsDir() && ch.Names(entity.FlagSparse) {
+		// The store refuses it too; refused here, the change recalls and marks
+		// nothing first.
+		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
 	}
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open or

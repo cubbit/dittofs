@@ -153,11 +153,9 @@ const (
 // sacl and mode_set_masked.
 //
 // decision: archive, hidden and system, which RFC 8881 lets a client set, are
-// refused errNotSettable with every attribute that is read-only: the service
-// sets a file's flags whole, so setting one of them alone would need the
-// flags read first and written back, racing an SMB client changing another.
-// Linux's client never sets them. Overturned when AttrChange carries a mask
-// of the flags it sets, or a client is seen setting them.
+// refused errNotSettable with every attribute that is read-only, since
+// Linux's client never sets them. Overturned when a client is seen setting
+// them, each then set alone through Attrs.WithFlagsIn.
 var settable = maskOf(attrSize, attrACL, attrMode, attrOwner, attrOwnerGroup, attrTimeAccessSet, attrTimeCreate,
 	attrTimeModifySet, attrDACL, attrSACL, attrModeSetMasked)
 
