@@ -128,8 +128,8 @@ func (r *reader) handOff(ctx context.Context, ref entity.ChunkRef, b []byte) {
 	fctx := context.WithoutCancel(ctx) // the fill outlives the read
 	e, sb, f := r.e, r.b, r.f
 	go func() {
+		defer sb.gate.leave() // left last, as a read-ahead consumer leaves it
 		defer e.filling.leave()
-		defer sb.gate.leave()
 		defer sb.fillBound.give(n)
 		_ = e.fillExtent(fctx, sb, f, ref.Offset, p, asOf, v) // counted and logged there
 	}()
