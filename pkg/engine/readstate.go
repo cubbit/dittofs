@@ -141,7 +141,15 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) see
 	if r := want % readaheadBlock; r != 0 && want <= math.MaxInt64-(readaheadBlock-r) {
 		want += readaheadBlock - r
 	}
+	// Nothing past where the scan crosses the cap is hinted: fill declines
+	// a scan's bytes past it, so a hint would keep what a demand read may not.
+	if start := st.end - st.scan; capBytes <= math.MaxInt64-start {
+		want = min(want, start+capBytes)
+	}
 	lo := max(st.frontier, st.end)
+	if want <= lo {
+		return s
+	}
 	s.ahead = entity.Extent{Offset: lo, Length: want - lo}
 	st.frontier = want
 	return s
@@ -166,14 +174,35 @@ func (t *readTable) restart(st *readState) {
 	st.gen = t.gens.Add(1)
 }
 
-// current reports whether f is still remembered under generation gen, so a
-// hint queued under gen is still wanted.
-func (t *readTable) current(f entity.FileID, gen uint64) bool {
+// atEnd stops f's window planning hints, when gen is still its generation:
+// a hint of it found the end of the file, so every byte past it is past the
+// end too. A read that resets the window plans again.
+//
+// ponytail: a file appended while read sequentially is not read ahead past
+// its end as it was when a hint found it, until its window resets. Let a
+// continuing read past that end plan again if tailing readers show.
+func (t *readTable) atEnd(f entity.FileID, gen uint64) {
+	sh := t.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el, ok := sh.m[f]; ok && el.Value.(*readState).gen == gen {
+		el.Value.(*readState).frontier = math.MaxInt64
+	}
+}
+
+// wanted reports whether a hint of f queued under generation gen and
+// reaching to end is still wanted: f is remembered under gen, and its reader
+// has not already read past end, which demand reads fetched.
+func (t *readTable) wanted(f entity.FileID, gen uint64, end int64) bool {
 	sh := t.shard(f)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	el, ok := sh.m[f]
-	return ok && el.Value.(*readState).gen == gen
+	if !ok {
+		return false
+	}
+	st := el.Value.(*readState)
+	return st.gen == gen && st.end < end
 }
 
 func (t *readTable) shard(f entity.FileID) *readShard {

@@ -135,11 +135,11 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // behind demand: a speculative fetch is worth nothing to a share going away.
 // Its fills are not cancelled, as they wait on the local journal only.
 //
-// ponytail: the context has no deadline, so a remote that hangs holds the
-// share's consumers until Unbind while its reads keep queueing hints, and
-// the queue has no bound but the files read. Bound the queue with the
-// speculation budget, and give a prefetch a deadline, if a hung remote shows
-// in the queue's length.
+// ponytail: the context has no deadline, so a remote that hangs, or demand
+// that starves the speculation class, holds the share's consumers while its
+// reads keep queueing hints, and the queue has no bound but the files the
+// read table keeps. Bound the queue with the speculation budget, and give a
+// prefetch a deadline, if the queue's length shows in a profile.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true) // gives back the count readAhead took for it
@@ -205,14 +205,15 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // cost nothing more; then the covering lookup of each extent it does not
 // hold, at h's asOf; then one Prefetch per block carrying a carved part,
 // whose chunks fill the journal at that asOf. A hint whose file's window
-// was reset since it was queued is not issued. Nothing it meets fails a read.
+// was reset since it was queued, or whose bytes its reader has read past,
+// is not issued. Nothing it meets fails a read.
 //
 // ponytail: each hint asks Extents for the whole file, so a file held in many
 // pieces costs that many extents per hint. Ask the journal for one range's
 // extents if the call shows in a sequential read's profile.
 func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 	e := s.e
-	if !s.reads.current(h.f, h.gen) {
+	if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
 		return
 	}
 	held, err := b.h.Extents(fileID(h.f))
@@ -241,11 +242,15 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 			if p.res == resCarved && partErr(p) == nil {
 				carved = append(carved, p)
 			}
+			if p.res == resEOF { // nothing past it is planned or issued
+				s.reads.atEnd(h.f, h.gen)
+				b.hints.cancel(h.f, h.gen)
+			}
 		}
 	}
 	r := reader{e: e, b: b, s: b.share.ID, f: h.f} // for startsBlock, which reads no more of a reader
 	for _, g := range blocksOf(carved) {
-		if !s.reads.current(h.f, h.gen) {
+		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
 			return
 		}
 		sh := blockShape(g.missing, g.size, false, false, true)

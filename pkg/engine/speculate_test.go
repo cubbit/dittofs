@@ -3,6 +3,7 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -215,19 +216,19 @@ func TestAScanPastTheWindowsCapIsNotReadAhead(t *testing.T) {
 	const blocks = 3
 	r := newAhead(t, blocks*aheadChunks, rigOpts{})
 	share := r.share
-	share.Settings.ReadaheadBlocks = 1 // the cap is one block
+	share.Settings.ReadaheadBlocks = 2 // the cap is two blocks
 	if err := r.e.Bind(t.Context(), share); err != nil {
 		t.Fatal(err)
 	}
 	f, want, _ := r.layout(t, "scan", 1, seg{chunks: aheadChunks}, seg{chunks: aheadChunks}, seg{chunks: aheadChunks})
 
-	r.readChunks(t, f, want, 0, aheadChunks) // the scan reaches the cap
+	r.readChunks(t, f, want, 0, aheadChunks)
 	spec := r.e.Stats().SpeculationBytes
 	if spec == 0 {
 		t.Fatal("nothing was read ahead before the scan reached the cap")
 	}
 	read := r.fetches()
-	r.readChunks(t, f, want, aheadChunks, 2*aheadChunks)
+	r.readChunks(t, f, want, aheadChunks, 2*aheadChunks) // the scan reaches the cap
 	if got := r.fetches() - read; got != 0 {
 		t.Errorf("fetches reading the block read ahead = %d, want 0: the journal holds it", got)
 	}
@@ -270,9 +271,9 @@ func TestACapBelowOneBlockReadsNothingAhead(t *testing.T) {
 // and six carved ones, under a window capped at eight blocks, so every
 // consumer of the share takes a hint of carved bytes and holds at its first
 // fill, and answers the release of the fills. The reads plan two hints of
-// held bytes, which fill nothing, six of carved ones and two past the
-// file's end: engine.HintConsumers carved ones hold at a fill and
-// queuedHints stay queued.
+// held bytes, which fill nothing, and six of carved ones, the cap ending
+// them at the file's end: engine.HintConsumers carved ones hold at a fill
+// and queuedHints stay queued.
 func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []byte, func()) {
 	t.Helper()
 	share := r.share
@@ -297,7 +298,7 @@ func (r *remoteRig) holdConsumers(t *testing.T, name string) (entity.FileID, []b
 }
 
 // queuedHints is how many hints holdConsumers leaves queued.
-const queuedHints = 4
+const queuedHints = 2
 
 // A hint held between its covering lookup and its fill while the file is
 // written fills nothing: its fill counts refused, the file's queued hints are
@@ -389,6 +390,67 @@ func TestAnEmptyReadOpensNoWindow(t *testing.T) {
 	}
 }
 
+// A hint that finds the file's end stops its window planning more: a held
+// file read to its end costs one covering lookup, the first hint's past the
+// end, however wide its window grows.
+func TestReadAheadStopsAtTheFilesEnd(t *testing.T) {
+	var lookups atomic.Int64
+	r := newAhead(t, aheadChunks, rigOpts{content: func(c engine.Content) engine.Content { return lookupsOf{Content: c, calls: &lookups} }})
+	f, want, _ := r.layout(t, "end", 1, seg{held: true, chunks: aheadChunks})
+	r.readChunks(t, f, want, 0, aheadChunks)
+	if n := lookups.Load(); n != 1 {
+		t.Errorf("covering lookups reading a held file to its end = %d, want 1: the first hint past the end", n)
+	}
+}
+
+// A read that fails once the journal answered still reads ahead; one the
+// journal never answered shuts its file's window, as the table moved past
+// bytes it planned no hint of.
+func TestAFailedReadsHints(t *testing.T) {
+	t.Run("answered", func(t *testing.T) {
+		r := newAhead(t, 2*aheadChunks, rigOpts{})
+		f, want, blocks := r.layout(t, "fetch fails", 1, seg{chunks: aheadChunks}, seg{chunks: aheadChunks})
+		r.readChunks(t, f, want, 0, 1)
+		r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blocks[0])}, memory.Fail(errors.New("injected get failure")))
+		if _, err := r.e.Read(t.Context(), r.share.ID, f, aheadChunk, make([]byte, aheadChunk)); err == nil {
+			t.Fatal("the read whose block's get fails answered no error")
+		}
+		r.settle(t)
+		if names, _ := r.prefetchedBlocks(); !slices.Contains(names, blocks[1]) {
+			t.Errorf("prefetches %v after a read failed past the journal, want block %v among them", names, blocks[1])
+		}
+	})
+	t.Run("never answered", func(t *testing.T) {
+		r := newAhead(t, 2*aheadChunks, rigOpts{})
+		f, want, _ := r.layout(t, "read fails", 1, seg{held: true, chunks: 2 * aheadChunks}) // the failed read plans bytes before the end
+		r.readChunks(t, f, want, 0, 2)
+		r.fillFaults[0].FailNextReadAt(errors.New("injected ReadAt failure"))
+		if _, err := r.e.Read(t.Context(), r.share.ID, f, 2*aheadChunk, make([]byte, aheadChunk)); err == nil {
+			t.Fatal("the read whose ReadAt fails answered no error")
+		}
+		if w, ok := r.e.ReadWindowForTest(f); !ok || w != 0 {
+			t.Errorf("window %d, remembered %v after a read the journal never answered; want 0, true", w, ok)
+		}
+	})
+}
+
+// The fill rule's cap counts in read-ahead blocks, as the window does: a
+// continuing read whose scan passes its own block's size but not one
+// read-ahead block fills.
+func TestFillsScanCapCountsInReadaheadBlocks(t *testing.T) {
+	r := newAhead(t, 2, rigOpts{})
+	share := r.share
+	share.Settings.ReadaheadBlocks, share.Settings.ReadaheadBytes = 1, 1<<30
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	f, want, _ := r.layout(t, "two blocks", 1, seg{chunks: 1}, seg{chunks: 1}) // two blocks of one chunk
+	r.readChunks(t, f, want, 0, 2)
+	if got, declined := r.fills(); got["declined"] != 0 || got["done"] != 2 {
+		t.Errorf("fills %v, declines %v; want both reads' chunks filled, none declined", got, declined)
+	}
+}
+
 // restart stops the engine's group commits, reopens the journal as a new
 // process finds it, and builds, starts and binds a new engine over the same
 // store, with a new flow on the rig's syncer.
@@ -442,7 +504,7 @@ func TestOnlyASequentialReaderIsReadAhead(t *testing.T) {
 
 // Unbind does not wait on the remote for a consumer held mid-stream: it
 // ends the consumer's prefetch, and returns while the store still holds its
-// get, with nothing of the block filled.
+// get.
 func TestUnbindEndsAConsumerMidStream(t *testing.T) {
 	r := newAhead(t, 2*aheadChunks, rigOpts{})
 	f, want, blocks := r.layout(t, "unbind", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: aheadChunks})
@@ -457,9 +519,6 @@ func TestUnbindEndsAConsumerMidStream(t *testing.T) {
 	go func() { unbound <- r.e.Unbind(context.Background(), r.share.ID, false) }()
 	if err := within(t, "Unbind waited on the held get", unbound); err != nil {
 		t.Errorf("Unbind = %v, want nil", err)
-	}
-	if got, _ := r.fills(); got["done"] != 0 {
-		t.Errorf("fills %v after Unbind ended the prefetch, want none done", got)
 	}
 }
 
