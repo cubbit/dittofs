@@ -311,7 +311,7 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 	// The lookup of the byte before runs only when its answer can turn the
 	// chunks into the block: they are few, the read continues nothing, and
 	// fill takes the block.
-	if sh == shapeChunks && fills && r.startsBlock(ctx, g.name, carved[g.parts[0]]) {
+	if sh == shapeChunks && fills && r.e.startsBlock(ctx, r.s, r.f, g.name, carved[g.parts[0]]) {
 		sh = shapeBlock
 	}
 	if left := r.fetchOnce(ctx, g, g.want, sh, true, carved, errs, off, dst); left != nil {
@@ -328,14 +328,14 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // decision: a lookup that fails answers false, so the read asks for its
 // chunks only: the shape costs bytes or a round trip, never correctness, and
 // the read's own lookups report the store's failure.
-func (r *reader) startsBlock(ctx context.Context, name entity.BlockName, p part) bool {
+func (e *Engine) startsBlock(ctx context.Context, s entity.ShareID, f entity.FileID, name entity.BlockName, p part) bool {
 	if p.sp.Ref.Skip != 0 {
 		return false
 	}
 	if p.off == 0 {
 		return true
 	}
-	for sp, err := range r.e.d.Content.Covering(ctx, r.s, r.f, p.off-1, 1) {
+	for sp, err := range e.d.Content.Covering(ctx, s, f, p.off-1, 1) {
 		return err == nil && (sp.Class != entity.Carved || sp.Loc.Block != name)
 	}
 	return true

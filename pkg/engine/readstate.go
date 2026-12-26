@@ -28,7 +28,7 @@ const readShardFiles = readStateFiles / readShards
 // is cancelled.
 type readState struct {
 	f        entity.FileID
-	q        *hints // the queue of the share the file was last read in
+	share    entity.ShareID // the share the file was last read in, whose queue holds its hints
 	end      int64
 	scan     int64
 	window   int64
@@ -41,8 +41,8 @@ type readState struct {
 // its own included, zero when it continues none; the bytes it newly reads
 // ahead, empty for none, under the file's hint generation gen; cancel, that
 // it reset a window whose hints, of generation gen and older, may still be
-// queued; and the file the table dropped to make room, with its share's
-// queue and its last generation, a nil queue when none was dropped.
+// queued; and the file the table dropped to make room, with its share and
+// its last generation, nil when none was dropped.
 type seen struct {
 	continues bool
 	scan      int64
@@ -86,13 +86,13 @@ type readShard struct {
 	lru list.List                       // front is the most recently read
 }
 
-// touch records a read of n bytes of f at off, of the share whose queue is
-// q, the share's window cap being capBytes, and answers what it saw. A read that continues the last opens
+// touch records a read of n bytes of f at off, of share, the share's window
+// cap being capBytes, and answers what it saw. A read that continues the last opens
 // the window at one block, or doubles it, up to capBytes' whole blocks, and
 // reads ahead to the window's end past the read, each byte once; a scan past
 // capBytes reads nothing more ahead, as fill would decline its bytes. A read
 // that does not continue resets the window and moves the generation on.
-func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) seen {
+func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.ShareID) seen {
 	sh := t.shard(f)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -106,12 +106,12 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) see
 			s.dropped = sh.lru.Remove(sh.lru.Back()).(*readState)
 			delete(sh.m, s.dropped.f)
 		}
-		sh.m[f] = sh.lru.PushFront(&readState{f: f, q: q, end: off + n, scan: n, gen: t.gens.Add(1)})
+		sh.m[f] = sh.lru.PushFront(&readState{f: f, share: share, end: off + n, scan: n, gen: t.gens.Add(1)})
 		return s
 	}
 	sh.lru.MoveToFront(el)
 	st := el.Value.(*readState)
-	st.q = q
+	st.share = share
 	if st.end != off {
 		s := seen{cancel: st.frontier > 0, gen: st.gen}
 		st.end, st.scan = off+n, n
@@ -128,7 +128,7 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) see
 	// while fill's scan rule still takes scans up to the cap. Withdrawn if
 	// the RFC's example is ruled to bind over the window's bound.
 	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock)
-	if st.window == 0 || st.scan > capBytes {
+	if st.window == 0 {
 		return s
 	}
 	want := st.end + min(st.window*readaheadBlock, math.MaxInt64-st.end) // the window's end
@@ -138,9 +138,8 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, q *hints) see
 	// The frontier moves in whole blocks of the file, so each hint but the
 	// first of a scan starts and ends on a block's edge, whatever the reads'
 	// size: a chunk is never cut between two hints but at a block's edge.
-	if r := want % readaheadBlock; r != 0 && want <= math.MaxInt64-(readaheadBlock-r) {
-		want += readaheadBlock - r
-	}
+	// Rounding down keeps it within the window.
+	want -= want % readaheadBlock
 	// Nothing past where the scan crosses the cap is hinted: fill declines
 	// a scan's bytes past it, so a hint would keep what a demand read may not.
 	if start := st.end - st.scan; capBytes <= math.MaxInt64-start {
