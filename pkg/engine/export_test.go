@@ -37,8 +37,8 @@ func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0
-	for i := range e.readState.shards {
-		sh := &e.readState.shards[i]
+	for i := range e.spec.reads.shards {
+		sh := &e.spec.reads.shards[i]
 		sh.mu.Lock()
 		n += len(sh.m)
 		sh.mu.Unlock()

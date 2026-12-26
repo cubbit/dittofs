@@ -49,6 +49,8 @@ type binding struct {
 	flow syncer.Flow
 	// fillBound is the bytes of the share's demanded fills in flight.
 	fillBound fillBound
+	// hints is the share's queued read-ahead and its consumers.
+	hints hints
 }
 
 // holdsNoJournal reports whether b, which may be nil, is no share the engine
