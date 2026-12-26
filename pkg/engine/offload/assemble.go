@@ -14,8 +14,10 @@ import (
 //
 // decision: the cap is restated here because the assembler and the remote
 // tier's codec, which hold it, are implementations the pipeline may not
-// import. It changes only with a block format version that raises it, and
-// the fold refuses a cap above its own, so a stale value fails every pass.
+// import, and the carver's contract does not export it. It changes only with
+// a block format version that raises it. A test holds it equal to the
+// assembler's: a value above it fails every pass, one below it fills blocks
+// short without a word.
 const maxBlockChunks = 1024
 
 // errOverK refuses a plan whose commit could write more keys than K.
@@ -32,8 +34,8 @@ type assembly struct {
 
 // assemble starts the pass's fold over the store's key budget, the share's
 // block target and maximum age, and the block format's count cap. Each plan
-// the fold puts out within K is handed to planned.
-func assemble(d Deps, p Pass, planned func(carver.BlockPlan) error) (*assembly, error) {
+// the fold puts out within K is handed to p's planned hook.
+func assemble(d Deps, p Pass) (*assembly, error) {
 	b := d.Store.Budget()
 	fold, err := d.Carver.NewFold(carver.AssemblerConfig{
 		BlockTarget: p.BlockTarget,
@@ -46,7 +48,7 @@ func assemble(d Deps, p Pass, planned func(carver.BlockPlan) error) (*assembly, 
 	if err != nil {
 		return nil, fmt.Errorf("offload: the pass's fold: %w", err)
 	}
-	return &assembly{fold: fold, budget: b, planned: planned, refused: map[entity.FileID]error{}}, nil
+	return &assembly{fold: fold, budget: b, planned: p.planned, refused: map[entity.FileID]error{}}, nil
 }
 
 // add folds in the next chunk, in file order, and takes on each plan it

@@ -78,8 +78,9 @@ type Pass struct {
 	Namespace entity.NamespaceID
 	Settings  carver.Settings
 	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut, a short last block this old put
-	// BlockTarget is the share's block target, the carried bytes a block
-	// closes at.
+	// BlockTarget is the carried bytes a block closes at: the remote
+	// settings' block_target, which the binding fills. The fold refuses
+	// zero.
 	BlockTarget int64
 	Stats       *Stats // the binding's, which the pass adds its series to
 
