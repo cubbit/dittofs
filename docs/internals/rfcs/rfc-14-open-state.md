@@ -3309,6 +3309,7 @@ type Clients interface {
 	DropShards(ctx, c ClientID) error                         // deletes every mark: an administrator's revoke (§5.3)
 	Delete(ctx, c ClientID) error                             // the record, its marks and its name index
 	ByShard(ctx, s ShardID) iter.Seq2[ClientRecord, error]   // every record with a mark for s: a scan of CL (below)
+	All(ctx) iter.Seq2[ClientRecord, error]                  // every record, read once after a start for those a node that ended left (§2.1)
 }
 
 // Opens is the durable opens: F‖id‖op‖openID with its locks beneath it, the
