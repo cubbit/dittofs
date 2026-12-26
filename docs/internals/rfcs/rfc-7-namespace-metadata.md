@@ -445,7 +445,12 @@ that; read-only is the one marker that refuses anything, the writes and deletes
 [§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)
 names, for every protocol. An adapter maps its
 protocol's attribute bits onto them ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)); a protocol with no spelling
-for a marker leaves it unchanged. A link a protocol represents as a special
+for a marker leaves it unchanged: its change names, in `Attrs.FlagMask`
+([§11.1](#11.1%20Interface)), the flags it does spell, and the store merges them into the
+stored ones in the change's transaction, so two callers changing different
+flags of one file at once both take effect. The merge comes first, and the
+change is then judged as an unmasked one to the merged flags would be: by the
+flags that differ from the stored ones ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)). A link a protocol represents as a special
 kind of file is a `Symlink`; a special-file kind no `FileType` holds is refused
 by its adapter before it reaches this component.
 
@@ -2687,12 +2692,19 @@ type Capacity interface {
 // existence commit, never written to the File directly (§2.5). AttrAccessNow
 // and AttrModifyNow, set beside AttrAccess and AttrModify, ask for the
 // server's time instead of the one Attrs carries: Apply draws it from the
-// store's clock, clamped by ServerTime (§9.4).
+// store's clock, clamped by ServerTime (§9.4). FlagMask, when set, makes Flags
+// apply only to the flags it names, the rest staying as stored: an empty mask
+// changes none and is still a change of the flags, and nil replaces them all.
+// It is invalid without AttrFlags, as a mode mask is without AttrMode, and a
+// create ignores flags and mask alike. On a directory, a mask naming sparse,
+// whichever way it sets it, and an unmasked change setting it are ErrIsDir,
+// and nothing changes.
 type Attrs struct {
 	Mask                  AttrMask
 	Owner, Group          Principal
 	Mode                  uint32
 	Flags                 FileFlags
+	FlagMask              *FileFlags
 	Birth, Access, Modify time.Time
 	Size                  int64
 }

@@ -1148,6 +1148,10 @@ Its response carries the share's `ExportPolicy.SMB`:
 - The caller's maximal access (`MaximalAccess`) is the `ShareInfo.MaximalAccess`
   that `Root` answers ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)).
 
+A session holds at most 1,024 trees, `IPC$` included; the next `TREE_CONNECT`
+is `STATUS_INSUFFICIENT_RESOURCES`
+([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)).
+
 The flags every share reports whatever its policy are listed in
 [Appendix C](#Appendix%20C%20%E2%80%94%20flags%20every%20share%20reports).
 
@@ -1160,10 +1164,33 @@ three services:
 | --- | --- | --- |
 | server service (srvsvc) | `NetShareEnumAll`, `NetShareGetInfo` (levels 0, 1, 2, 501, 1005), `NetSrvGetInfo` | `ListShares`, filtered as [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees) says, and for `NetShareGetInfo` by the name asked; `NetSrvGetInfo` the installation's name |
 | workstation service (wkssvc) | `NetWkstaGetInfo` (100, 101) | the installation's name |
-| local security authority (lsarpc) | `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`, `LookupNames3/4`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says: the security tab cannot show names without it |
+| local security authority (lsarpc) | `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`, `LookupNames3`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says: the security tab cannot show names without it |
 
 Every other call is answered `DCERPC_FAULT_OP_RNG_ERROR`. Witness, **(cluster)**,
 is served over RPC on TCP, not on `IPC$` ([§14](#14.%20Witness)).
+
+> decision: `LookupSids3` and `LookupNames4` are not served. MS-LSAT requires a
+> server that is not a domain controller to refuse both, and its clients send
+> them over TCP. Serve them if this server ever answers as a domain controller.
+
+**What a client holds on `IPC$` is bounded.** A connection holds at most 1,024
+open pipes. A request is assembled up to 256 KiB, a pipe holds at most 1 MiB of
+a reply not yet read, and all the pipes of a connection at most 2 MiB of
+requests and replies together, of which the pipes of all its null and guest
+sessions hold at most 128 KiB. A pipe counts on the connection that opened it.
+Every byte a pipe holds is
+charged to the connection-state pool
+([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)). Past a
+bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
+`NetShareEnumAll` returns the shares that fit with `ERROR_MORE_DATA`.
+
+> decision: the figures cover what clients send. smbtorture's ceiling test
+> opens 514 pipes, and 2 MiB holds one full request and reply with room over.
+> Null and guest sessions have a share of their own because they hold no
+> credentials. New connections are charged to the same pool, 512 MiB on an 8 GiB
+> node, and one address holds at most 1,024 connections: at 2 MiB each their
+> pipes could fill it, and at 128 KiB they take a quarter of it. A signed-in
+> client can still fill it from about 250 connections. Raise a figure when a supported client is refused by it.
 
 > ponytail: three services, the subset Explorer, `net view` and the security tab
 > call. Any other management tool that needs a fourth fails. Add a service when
@@ -3258,7 +3285,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_BAD_NETWORK_NAME` for a `TREE_CONNECT`'s share name; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
-| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY`; on a `CHANGE_NOTIFY`, `ErrNotDir` is `STATUS_INVALID_PARAMETER` (§8) |
+| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY`; on a `CHANGE_NOTIFY`, `ErrNotDir` is `STATUS_INVALID_PARAMETER` (§8); on an `IOCTL`, `ErrIsDir` is `STATUS_INVALID_PARAMETER`, as MS-FSA has it for zeroing, allocated ranges and sparse; a copy or clone answers it too, where MS-FSA has `STATUS_NOT_SUPPORTED` for a clone onto a directory, since `ErrIsDir` does not say which of the two files is one |
 | `ErrAccess` | `STATUS_ACCESS_DENIED` |
 | `ErrAccess` with cause `ReadOnly` — the read-only marker refused a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `STATUS_CANNOT_DELETE` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | as `ErrStale` (the rows below), which it cannot be told from |
@@ -3439,7 +3466,12 @@ of its own, while a plain copychunk failure with the same status, as a
 one, and `STATUS_BUFFER_OVERFLOW` in an
 `FSCTL_QUERY_ALLOCATED_RANGES` response whose buffer holds at least one range
 but not every one the queried range has ([MS-FSA's `FSCTL_QUERY_ALLOCATED_RANGES`](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/385dec98-90fe-477f-9789-20a47a7b8467); below one range it is
-`STATUS_BUFFER_TOO_SMALL`) is not in 3.3.4.4's list and stays a failure. The
+`STATUS_BUFFER_TOO_SMALL`) is not in 3.3.4.4's list and stays a failure
+in a chain. It is still answered with an `IOCTL` response, not the error body:
+its output buffer holds the ranges that fit (MS-SMB2 3.3.5.15), which the
+handler returns beside the status and the `IOCTL` encoder writes. The Linux client's `SEEK_DATA` asks with room for one range and takes
+that status as success, so with the error body it would read "no data left" and
+a sparse-aware copy would lose data. The
 totality test pins the table's `NotFailure` rows to exactly the pairs marked
 above, but the named-pipe `READ`, which never arises
 ([RFC 20 §7.3](rfc-20-adapters.md#7.3%20The%20error%20tables%20are%20total)).
@@ -4058,5 +4090,5 @@ What each method then calls below is
 | `ECHO` | none (adapter only) | |
 | srvsvc `NetShareEnumAll` | `ListShares` | |
 | srvsvc `NetShareGetInfo` | `ListShares`, filtered by name | |
-| srvsvc `NetSrvGetInfo`, wkssvc `NetWkstaGetInfo` | none (adapter only) | |
-| lsarpc `LookupSids`, `LookupSids2/3`, `LookupNames3/4` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |
+| srvsvc `NetSrvGetInfo`, wkssvc `NetWkstaGetInfo` | none: `vfs.Service`'s `ServerNames` | |
+| lsarpc `LookupSids`, `LookupSids2`, `LookupNames3` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |

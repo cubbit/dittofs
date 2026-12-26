@@ -19,7 +19,7 @@ and the tree, pipe and RPC rows of §16.5, §16.6, §17, §18, Appendix F and Ap
 
 **Track:** B.
 
-**Epic 6 estimate: 8 subtasks, 25.75 man-days.**
+**Epic 6 estimate: 8 subtasks, 25.5 man-days.**
 
 The SMB plan gives this epic 5 subtasks and 18.5 man-days. T6.1 is split in four, because its parts
 wait for different things: the flags for nothing, the closes for the open table, the signed rows for
@@ -228,7 +228,7 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   keyless pipes they take 128 MiB, a quarter of the pool; without the last row they would take 2
   GiB. 128 KiB holds smbtorture's 160-byte bind on all 514 pipes (81 KiB), or one reply of about
   1,900 shares with 12-character names at level 1, 68 bytes each. A signed-in client can still fill
-  the pool from 256 connections. A pipe counts on the connection that opened it. Marker:
+  the pool from about 250 connections. A pipe counts on the connection that opened it. Marker:
   `decision:`. RFC 24 needs the rows (O3).
 - **D10. NDR is written by hand, 32-bit only, and a bind that asks for RPC authentication is
   refused.** The bind gets a `bind_nak` with the reason `authentication_type_not_recognized`, the
@@ -494,14 +494,13 @@ internal/adapter/smb/dcerpc/
 
 ### T6.5 lsarpc
 
-**Subtask T6.5 estimate: 4.5 man-days.**
+**Subtask T6.5 estimate: 4.25 man-days.**
 
 - **Track:** B. **Depends on:** T6.2; E4's T4.2; E4's T4.3, which has the earlier consumer; S6a for the
-  lookups that succeed; the RFC 22 change of O5. The well-known names wait for O2. If
-  O5 drops its two calls, this subtask is 0.25 man-days shorter.
+  lookups that succeed; the RFC 22 change of O5. The well-known names wait for O2.
 - **Covers:** R25 to R28, R31, R34.
-- **Deliverables:** `Close`, `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`,
-  `LookupSids3`, `LookupNames3` and `LookupNames4` (opnums 0, 6, 44, 130, 15, 57, 76, 68 and 77),
+- **Deliverables:** `Close`, `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`
+  and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
   with the table of referenced domains.
 - **Acceptance criteria:**
   - Some entries unmapped is `STATUS_SOME_NOT_MAPPED`, all of them `STATUS_NONE_MAPPED`, each entry
@@ -597,7 +596,7 @@ T6.2 and T4.2, so where T4.3 is the more urgent, or O3's rows are late, the two 
 | 3 | T6.2, T6.4 | 8.25 | T4.2 | the RPC layer with its first calls |
 | 4 | T6.1c | 1.5 | PR 2, T7.2a | a disconnect leaves nothing open |
 | 5 | T6.3 | 5 | PR 3, PR 4, T3.5, T7.2b, T7.5b, T7.6b, T7.7, S4, O3 | shares listed over a real pipe |
-| 6 | T6.5 | 4.5 | PR 3, T4.3, S6a, O5 | names in the security tab |
+| 6 | T6.5 | 4.25 | PR 3, T4.3, S6a, O5 | names in the security tab |
 | 7 | T6.1d | 1.5 | PR 2, T3.4, S4b | the signing and encryption rows |
 
 PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask works as well.
@@ -607,7 +606,7 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
 - **O1, the installation's name.** RFC 22 §5.2 answers `NetSrvGetInfo` and `NetWkstaGetInfo` from
   "the installation's name"; Appendix G gives them "none (adapter only)". The adapter has no name of
   its own: §4.1 reads it "through `vfs.Service`'s `ServerNames`" and keeps none. T6.4 calls
-  `ServerNames`. Appendix G's row should say so.
+  `ServerNames`, and Appendix G's row now says so.
 - **O2, well-known principals have no qualified name.** RFC 22 §16.1: "SIDs and names are spelled and
   parsed through `Service.Spell` and `Service.Find`; the adapter keeps no map of its own." RFC 18
   §4.6 gives the qualified scheme for "a local principal" and "a directory one" only, and `Spell`
@@ -617,7 +616,7 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
 - **O3, RFC 24 has no row for trees or pipes.** §5.1: "No component may add a queue without adding
   its row here, or to the RFC that owns it with a citation from here." D2 and D9 need rows: a
   session's trees, a connection's pipes, their bytes; and §2.3's pool has to name them. The RFC
-  change comes before T6.1b and T6.3.
+  change comes before T6.1b and T6.3. Settled: RFC 24 §5.1 and RFC 22 §5.1 and §5.2 carry the bounds.
 - **O4, §18's smbtorture row asks for more than §5.2 serves.** The row runs "smbtorture `rpc.srvsvc`,
   `rpc.wkssvc`"; §5.2 says "Every other call is answered `DCERPC_FAULT_OP_RNG_ERROR`". Read in
   Samba's `source4/torture/rpc/srvsvc.c`, the first also calls `NetConnEnum` and others, asks
@@ -630,8 +629,8 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
   [one](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lsat/2c0e8a6d-df0f-4c77-bbeb-f7cd0f6b2361):
   "The RPC server MUST return STATUS_INVALID_SERVER_STATE in the return value if it is not a domain
   controller", and asks for Netlogon security or a domain controller's or computer's token. Its §2.1
-  has clients send both over TCP. This server is no domain controller. Agreed in review (Marco); T6.5 waits for the
-  RFC change.
+  has clients send both over TCP. This server is no domain controller. Agreed in review (Marco). Settled: §5.2
+  no longer lists them.
 - **O6, what is taken from documents still in review.** From #8932: `Capabilities.Fold` and `Names`,
   `FilesystemInfo.FileIDHigh`, and D4. From #8826 (epic 7): the rows' dispatch on the endpoint field,
   a pipe's `CLOSE` and `FLUSH`, T7.2a's method that takes a tree's opens, T7.2b's second lookup of a
