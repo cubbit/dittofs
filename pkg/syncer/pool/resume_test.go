@@ -318,10 +318,10 @@ func (g *timedGets) Get(ctx context.Context, name remote.Name, want []remote.Chu
 	return g.Store.Get(ctx, name, want, census, m)
 }
 
-// A chunk that failed verification is re-got after its backoff, drawn as
-// every retry's is (RFC 3 §2.4): the re-get reaches the store that long after
-// the first get, on a store whose gets take no time.
-func TestFetchReGetWaitsItsBackoff(t *testing.T) {
+// A chunk that failed verification is re-got at once, with no backoff
+// (RFC 3 §2.4): on a store whose gets take no time, the re-get reaches it at
+// the same instant as the first get.
+func TestFetchReGetWaitsNoBackoff(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		const bad = 2 // the chunk flipped
@@ -333,9 +333,8 @@ func TestFetchReGetWaitsItsBackoff(t *testing.T) {
 		f := openFlow(t, e.s, id)
 		undo, _ := e.faults(t).Flip(ranges[bad].Range.Off+ranges[bad].Range.Len-1, 1)
 		defer undo()
-		wait := pool.VerifyBackoff(id, name, 1) // after the first error attempt
-		if wait <= 0 {
-			t.Fatalf("the re-get's backoff = %v, want above zero for the check to tell a wait from none", wait)
+		if wait := pool.VerifyBackoff(id, name, 1); wait <= 0 {
+			t.Fatalf("the backoff a re-get would draw = %v, want above zero for the check to tell a wait from none", wait)
 		}
 		if got, errs := drain(f.Fetch(t.Context(), name, nil, census)); len(errs) != 0 || !sameChunks(got, cs) {
 			t.Fatalf("Fetch with chunk %d flipped once yielded chunks %x and errors %v, want each of %x once", bad, hashes(got), errs, hashes(cs))
@@ -343,8 +342,8 @@ func TestFetchReGetWaitsItsBackoff(t *testing.T) {
 		g.mu.Lock()
 		at := slices.Clone(g.at)
 		g.mu.Unlock()
-		if len(at) != 2 || at[1].Sub(at[0]) != wait {
-			t.Errorf("gets reached the store at %v, want two, %v apart: the re-get waits its backoff", at, wait)
+		if len(at) != 2 || !at[1].Equal(at[0]) {
+			t.Errorf("gets reached the store at %v, want two at one instant: the re-get waits no backoff", at)
 		}
 	})
 }

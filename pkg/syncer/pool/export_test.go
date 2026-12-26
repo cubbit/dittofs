@@ -307,7 +307,8 @@ func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].ha
 func SetEndHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].endHook = hook }
 
 // VerifyBackoff is the backoff a fetch's verification re-get of block name on
-// store id waits after its attempt'th error attempt.
+// store id would wait after its attempt'th error attempt, were it drawn as a
+// retry's.
 func VerifyBackoff(id syncer.StoreID, name remote.Name, attempt int) time.Duration {
 	return backoff(id, name, verifyRetry, attempt)
 }

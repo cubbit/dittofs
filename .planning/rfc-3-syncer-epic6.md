@@ -757,8 +757,8 @@ pkg/syncer/
   failed verification as a whole-block get that skips the chunks handed closes both, at the cost of
   the block's prefix on that path, against §2.4's "resuming as above". The user chose the ranged
   re-get on 2026-12-26; the two gaps are tracked in #8970. A whole-block header or name refusal is
-  `ErrCorrupt`, so it is re-got once like a chunk (D9). A verification re-get waits its backoff,
-  as every retry does (§2.4), keyed on its own retry kind.
+  `ErrCorrupt`, so it is re-got once like a chunk (D9). A verification re-get waits no backoff,
+  as §2.4 states since its amendment of 2026-12-26.
 
 ### T6.8 The Group A rows
 

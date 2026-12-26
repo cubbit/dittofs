@@ -365,15 +365,15 @@ func (l *loop) run(ctx context.Context) error {
 				return l.ended(ctx, err)
 			}
 		case verifyRetry:
-			// The re-get takes no budget token, but waits its backoff, as
-			// every retry does (RFC 3 §2.4).
+			// decision: the re-get takes no budget token and waits no
+			// backoff (RFC 3 §2.4): a byte flipped in transit says nothing
+			// about the store's load, so there is none to back off from, and
+			// it is bounded at one per transfer. Wait a backoff if re-gets
+			// are seen to fail again together, as a store failing would.
 			if ctx.Err() != nil || !l.t.next(verifyRetry) {
 				return l.ended(ctx, err)
 			}
 			l.cl.sh.retries[retryVerify].Add(1)
-			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, verifyRetry, l.t.errors)) {
-				return l.ended(ctx, err)
-			}
 		case throttledRetry:
 			if ok, rerr := l.requeue(ctx); !ok {
 				if rerr != nil {
