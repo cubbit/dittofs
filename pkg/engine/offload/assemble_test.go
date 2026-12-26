@@ -278,3 +278,31 @@ func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
 		t.Errorf("assembler takes a cap of %d, want the pipeline's %d its most", cfg.MaxChunks, offload.MaxBlockChunks)
 	}
 }
+
+// RFC 6 §5.2, RFC 8 §6.3 O6: a refusal is its plan's files' alone. The first
+// file is one chunk of Max bytes, which fills a block by itself and fits K;
+// the second's blocks of several chunks do not. A refusal handed to every
+// file of the pass fails the first file's check.
+func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
+	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
+	_, fits := f.File("fits")
+	_, over := f.File("over")
+	write(t, f, fits, 0, slices.Repeat([]byte{1}, maxChunk))
+	write(t, f, over, 0, random(41, 1<<20+9))
+
+	c := newCarving(t, f, 0, fits, over)
+	c.d.Carver = faultyFold{}
+	plans := planning(c)
+	f.Clock.Advance(maxAge)
+	rs := offload.Run(t.Context(), c.d, c.p)
+
+	if n := len(*plans); n == 0 || len((*plans)[0].Refs) != 1 || (*plans)[0].Refs[0].File != fits {
+		t.Fatalf("%d plans handed on, want the first to be the fitting file's one chunk", n)
+	}
+	if rs[0].Err != nil {
+		t.Errorf("the file whose plan fits K: %v, want no refusal", rs[0].Err)
+	}
+	if rs[1].Err == nil {
+		t.Errorf("the file whose plan passes K: no error, want the refusal")
+	}
+}

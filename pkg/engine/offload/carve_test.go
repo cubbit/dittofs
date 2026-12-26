@@ -113,7 +113,7 @@ func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entit
 }
 
 // run runs the pass, failing the test unless every file ends Retry: nothing
-// is assembled, so nothing is reported.
+// is put yet, so nothing is reported.
 func (c *carving) run(t *testing.T) {
 	t.Helper()
 	rs := offload.Run(t.Context(), c.d, c.p)

@@ -15,7 +15,7 @@ import (
 
 // A pass captures, registers the offers while it still holds the guards,
 // then releases them, and releases the registry entry once when Run
-// returns; nothing is assembled yet, so each file is Retry.
+// returns; nothing is put yet, so each file is Retry.
 func TestRunRegistersUnderTheGuardsAndReleasesOnce(t *testing.T) {
 	f := enginetest.New(t)
 	var files []entity.FileID
