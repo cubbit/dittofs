@@ -645,10 +645,13 @@ pkg/syncer/
   while another is still attached is given the chunk through the codec's `Keep`, uncapped until
   T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
   A flight that ends with an error not a caller's to yield sends that caller's run on to a get of
-  its own: the close of another flow owning the flight, its starter's or the one a demand re-homed
-  it to, which is the refetch half of R24 ahead of T6.5's detach; or a store error naming a chunk
-  a joined caller was not owed. A caller of a whole-block flight handed some chunks before its
-  owner closed is still yielded the close's refusal, until T6.5. `Joined` counts once per run
+  its own: another flow's closed refusal, which comes only before any try handed a chunk (the
+  refetch half of R24 for a fetch not yet running, ahead of T6.5's detach); or a verification
+  failure of a chunk a joined caller was not owed, which its own get never reads. Any other error
+  reaches every caller, as R18 says. A running fetch whose flow closes before a retry still ends
+  with its try's error for every caller, until T6.5 detaches them. A re-homed fetch keeps its
+  starter's flow for refusals and backoff, so its starter's close ends it and its other callers
+  fetch again (a `decision:` at `rehome`). `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
   and the listing of the one it starts are one critical section.
 - **Acceptance criteria:**

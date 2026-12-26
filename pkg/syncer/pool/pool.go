@@ -440,8 +440,12 @@ var _ syncer.Flow = (*flow)(nil)
 func (f *flow) ID() syncer.FlowID { return f.id }
 
 func (f *flow) errClosed() error {
-	return fmt.Errorf("syncer: %w: flow %d is closed", remote.ErrInvalid, f.id)
+	return fmt.Errorf("syncer: %w: flow %d %w", remote.ErrInvalid, f.id, errFlowClosed)
 }
+
+// errFlowClosed ends a flow's closed refusal, so a fetch's callers can tell
+// it from any other error (see foreign).
+var errFlowClosed = errors.New("is closed")
 
 // Close takes the flow off its store, so Unregister can drop the store once
 // every flow on it is closed. A second Close, or a Close after the syncer's,

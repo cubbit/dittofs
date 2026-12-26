@@ -187,7 +187,6 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	if cr.class == sched.Demand && e.Class != sched.Demand {
 		if _, queued := h.waiting[e]; queued {
 			h.rehome(fl.cl, f)
-			fl.home = f
 		} else {
 			h.s.Promote(e)
 		}
@@ -200,9 +199,14 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 }
 
 // rehome moves cl, queued, to flow f's demand queue, its queue depth and
-// any waiter of its own with it. Its flow stays the starter's for its
-// refusals and its retries' backoff: the store, budget and health they read
-// are the same. The caller holds the lock.
+// any waiter of its own with it. The caller holds the lock.
+//
+// decision: its flow stays the starter's for its refusals and its retries'
+// backoff, which read the same store, budget and health, so a close of the
+// starter's flow still ends it, not only one of f, and each caller of
+// another flow then fetches on its own (see foreign): one more get, at most,
+// against a fetch that moves whole to f (RFC 3 §4.3). Move the flow with the entry if
+// starters closing under re-homed fetches show in the get count.
 func (h *half) rehome(cl *call, f *flow) {
 	h.queued(cl, -1)
 	h.s.Rehome(&cl.e, sched.FlowKey(f.id))

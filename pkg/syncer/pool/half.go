@@ -56,13 +56,10 @@ type half struct {
 	// before its get loop; handHook, as it is about to hand a chunk to the
 	// callers attached; handedHook, once each of them moved past it or
 	// left, before the next pull; endHook, once the store's stream has ended
-	// whole, before the flight gives its worker back. Only tests set them,
-	// before any call.
-	flightHook, handHook, handedHook, endHook func()
-
-	// startHook, when set, runs under the lock as a call that found no
-	// flight to join starts its own; only tests set it, before any call.
-	startHook func()
+	// whole, before the flight gives its worker back; startHook, under the
+	// lock as a call that found no flight to join starts its own. Only tests
+	// set them, before any call.
+	flightHook, handHook, handedHook, endHook, startHook func()
 
 	// onOutcome is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock: New sets it to the pool's

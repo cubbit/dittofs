@@ -38,7 +38,6 @@ type flight struct {
 	cancel context.CancelCauseFunc
 
 	starter *caller // the caller that started it
-	home    *flow   // under the half's lock: the flow a demand re-homed it to, if any
 
 	// mu guards callers, delivered, handed, the failed fields and each
 	// caller's wi. It is taken after the half's lock, never before.
@@ -89,8 +88,9 @@ type caller struct {
 
 // startFlight queues a fetch of name and want, read with census, in c's class
 // on c's flow, charged at want's size, with c attached, and returns it once
-// queued, or the refusal that came first. The caller holds the lock. Dispatching it starts its goroutine
-// (see dispatch); c waits for it in stream.
+// queued, or the refusal that came first. Dispatching it starts its
+// goroutine (see dispatch); c waits for it in stream. The caller holds the
+// lock.
 func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, want []remote.ChunkRange, census remote.Census) (*flight, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -267,7 +267,13 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 					c.again = true
 					return true
 				}
-				yield(remote.Chunk{Hash: fl.errHash()}, fl.err)
+				err := fl.err
+				if errors.Is(err, errFlowClosed) {
+					// The refusal names the flow that owns the entry,
+					// which a re-home may have made another's.
+					err = c.flow.refusal(sched.Closed)
+				}
+				yield(remote.Chunk{Hash: fl.errHash()}, err)
 				return false
 			}
 			return true
@@ -282,29 +288,29 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 }
 
 // foreign reports whether the flight's error is not c's to yield, so c's
-// call fetches what it was not handed on its own flow (RFC 3 §4.3): a flow
-// other than c's that owns the flight, its starter's or the one a demand
-// re-homed it to, closed while c's flow and the syncer are open, since a
-// flow's close detaches other flows' callers rather than failing them; or,
-// for a caller joined for some chunks, a store error that names a chunk it
-// was not owed, one a call of its own would never have read.
+// call fetches the rest of its run on its own flow (RFC 3 §4.3): another
+// flow's closed refusal while c's flow is open, since a close detaches
+// other flows' callers rather than failing them; or, for a caller joined for
+// some chunks, a verification failure of a chunk it was not owed, which a
+// get of its own never reads. Any other error is the shared fetch's, and
+// reaches every caller.
 //
-// ponytail: a caller of a whole-block flight that was handed some chunks
-// before its owner closed is yielded the close's refusal, since
-// a get of its own would hand the block from its first chunk again. Skip the
-// chunks it yielded in a get of its own, or resume from the flight's index,
-// once a whole-block get reports one.
+// decision: only a verification failure counts as one chunk's, even where
+// another error carries a chunk's hash, such as a block's material
+// destroyed, since that error fails the block for every caller. Widen it if
+// another error is ever shown to belong to its chunk alone.
 func (fl *flight) foreign(c *caller) bool {
-	rest := c.wants != nil || len(fl.want) > 0 || c.got == 0 // what c was not handed can be named
-	if rest && !c.flow.closed.Load() && !c.flow.p.closed.Load() {
-		for _, f := range []*flow{fl.cl.f, fl.home} {
-			if f != nil && f != c.flow && f.closed.Load() {
-				return true
-			}
-		}
+	if errors.Is(fl.err, errFlowClosed) {
+		// A close's refusal ends a fetch before any try handed a chunk,
+		// later ones ending with the try's error, so c has its whole run to
+		// fetch.
+		return !c.flow.closed.Load()
+	}
+	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) {
+		return false
 	}
 	hash := fl.errHash()
-	return c.wants != nil && hash != [32]byte{} && !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
+	return hash != [32]byte{} && !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
 }
 
 // errLeft is the end of a transfer whose callers all left: it says nothing
@@ -315,7 +321,7 @@ var errLeft = errors.New("syncer: every caller left the fetch")
 // leave detaches c, once, and reports whether c's part had ended whole: c
 // yielded every chunk it joined for, or, attached for every chunk, the
 // store's stream ended whole with c yielding each handed since it attached.
-// A caller holding a joined caller's waiter drops it. The last caller to
+// The last caller to
 // leave cancels the flight, takes it out of its queue if it was not
 // dispatched yet, and waits for it to end; any other leaves it running, its
 // entry queued, for the callers still attached (RFC 3 §4.3).
