@@ -644,6 +644,13 @@ pkg/syncer/
   starter on its own flow, kept in atomics beside the queue depth. A caller that leaves at a chunk
   while another is still attached is given the chunk through the codec's `Keep`, uncapped until
   T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
+  A flight that ends with an error not a caller's to yield sends that caller's run on to a get of
+  its own: the close of another flow owning the flight, its starter's or the one a demand re-homed
+  it to, which is the refetch half of R24 ahead of T6.5's detach; or a store error naming a chunk
+  a joined caller was not owed. A caller of a whole-block flight handed some chunks before its
+  owner closed is still yielded the close's refusal, until T6.5. `Joined` counts once per run
+  attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
+  and the listing of the one it starts are one critical section.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.

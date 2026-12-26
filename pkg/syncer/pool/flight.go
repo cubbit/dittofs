@@ -37,11 +37,11 @@ type flight struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
-	// Under the half's lock: the caller that started it, and whether any
-	// call joined it.
-	starter *caller
-	joined  bool
+	starter *caller // the caller that started it
+	home    *flow   // under the half's lock: the flow a demand re-homed it to, if any
 
+	// mu guards callers, delivered, handed, the failed fields and each
+	// caller's wi. It is taken after the half's lock, never before.
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
@@ -73,22 +73,23 @@ type caller struct {
 	gone  chan struct{}     // closed as it leaves
 	got   int               // the chunks it yielded, read on its own goroutine
 
-	// Set as it attaches: the chunks it joined for, nil for every chunk
-	// the flight hands from base, its count of handed chunks then. wi,
-	// under the flight's lock, is how many of wants were handed to it.
+	// Set as it attaches, before its call streams: the chunks it joined
+	// for, nil for every chunk the flight hands from base, its count of
+	// handed chunks then. wi, under the flight's lock, is how many of wants
+	// were handed to it.
 	wants []remote.ChunkRange
 	base  int
 	wi    int
 
-	// waiter, under the half's lock, is set while it holds a joined
-	// caller's waiter in the scheduler, which it drops with Leave as it
-	// leaves: a joiner always, a starter once its entry was converted.
-	waiter bool
+	// again, set by stream, says the flight ended with an error that is not
+	// this caller's to yield (see foreign): its call fetches the rest of its
+	// run on its own.
+	again bool
 }
 
 // startFlight queues a fetch of name and want, read with census, in c's class
 // on c's flow, charged at want's size, with c attached, and returns it once
-// queued, or the refusal that came first. Dispatching it starts its goroutine
+// queued, or the refusal that came first. The caller holds the lock. Dispatching it starts its goroutine
 // (see dispatch); c waits for it in stream.
 func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, want []remote.ChunkRange, census remote.Census) (*flight, error) {
 	if err := ctx.Err(); err != nil {
@@ -100,7 +101,7 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl.l.attempt = fl.get
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
-	if err := h.admit(fl.cl); err != nil {
+	if err := h.admitLocked(fl.cl); err != nil {
 		fl.cancel(nil)
 		return nil, c.flow.refusal(err)
 	}
@@ -160,8 +161,8 @@ func (fl *flight) endLocked(err error) {
 // pulls on, a caller left at c is given c's bytes by the codec's Keep, so
 // the next chunk is decoded afresh beneath it.
 //
-// ponytail: a caller left at c takes its buffer uncapped, one per caller
-// that leaves mid-chunk beside another. Take a slot of the detached-buffer
+// ponytail: a chunk at which any caller left beside another takes its
+// buffer uncapped, one per such chunk. Take a slot of the detached-buffer
 // semaphore before the Keep once detaching lands.
 func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	keep := c.Keep
@@ -262,6 +263,10 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 			continue
 		case <-fl.over:
 			if fl.err != nil {
+				if fl.foreign(c) {
+					c.again = true
+					return true
+				}
 				yield(remote.Chunk{Hash: fl.errHash()}, fl.err)
 				return false
 			}
@@ -274,6 +279,32 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 		}
 		return true
 	}
+}
+
+// foreign reports whether the flight's error is not c's to yield, so c's
+// call fetches what it was not handed on its own flow (RFC 3 §4.3): a flow
+// other than c's that owns the flight, its starter's or the one a demand
+// re-homed it to, closed while c's flow and the syncer are open, since a
+// flow's close detaches other flows' callers rather than failing them; or,
+// for a caller joined for some chunks, a store error that names a chunk it
+// was not owed, one a call of its own would never have read.
+//
+// ponytail: a caller of a whole-block flight that was handed some chunks
+// before its owner closed is yielded the close's refusal, since
+// a get of its own would hand the block from its first chunk again. Skip the
+// chunks it yielded in a get of its own, or resume from the flight's index,
+// once a whole-block get reports one.
+func (fl *flight) foreign(c *caller) bool {
+	rest := c.wants != nil || len(fl.want) > 0 || c.got == 0 // what c was not handed can be named
+	if rest && !c.flow.closed.Load() && !c.flow.p.closed.Load() {
+		for _, f := range []*flow{fl.cl.f, fl.home} {
+			if f != nil && f != c.flow && f.closed.Load() {
+				return true
+			}
+		}
+	}
+	hash := fl.errHash()
+	return c.wants != nil && hash != [32]byte{} && !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
 }
 
 // errLeft is the end of a transfer whose callers all left: it says nothing
@@ -299,8 +330,9 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 	}
 	last := i >= 0 && len(fl.callers) == 0
 	fl.mu.Unlock()
-	if c.waiter {
-		c.waiter = false
+	// A joiner holds a joined caller's waiter, and so does a starter whose
+	// entry a join converted.
+	if i >= 0 && (c != fl.starter || fl.cl.e.Converted()) {
 		h.s.Leave(sched.FlowKey(c.flow.id), c.class)
 		c.flow.halves[h.i].waiters[c.class].Add(-1)
 	}

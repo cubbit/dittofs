@@ -86,6 +86,7 @@ var frozen = map[string][]string{
 		"func (*Sched).SetRate(st StoreKey, rate int64)",
 		"func (*Sched).Throttle(e *Entry) (limit int)",
 		"func (*Entry).Busy() bool",
+		"func (*Entry).Converted() bool",
 		"func (*Entry).Charge() time.Duration",
 		"func (Reason).Error() string",
 		"func New(c Config) *Sched",

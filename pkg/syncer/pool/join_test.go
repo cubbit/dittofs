@@ -3,9 +3,11 @@ package pool_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -152,6 +154,10 @@ func TestStarterLeavingCancelsNothing(t *testing.T) {
 				e := newFetchEnv(t, 1)
 				name, cs, _ := e.putBlock(t, 1)
 				release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+				// The flight waits once chunk 0 was handed, the starter gone.
+				gate := make(chan struct{})
+				var once sync.Once
+				pool.SetHandedHook(e.s, pool.FetchHalf, func() { once.Do(func() { <-gate }) })
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				started := make(chan int, 1)
@@ -178,6 +184,11 @@ func TestStarterLeavingCancelsNothing(t *testing.T) {
 				if n := <-started; n != 1 {
 					t.Errorf("the starter yielded %d chunks before leaving, want 1", n)
 				}
+				synctest.Wait()
+				if w := flowStats(t, e.s, e.f.ID()).Waiters.Demand; w != 1 {
+					t.Errorf("the flow's demand waiters once the starter left = %d, want the joiner's 1: a starter of a running fetch holds no waiter to leave", w)
+				}
+				close(gate)
 				if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
 					t.Errorf("the joiner yielded %x and %v after the starter left, want every chunk and no error", hashes(res.cs), res.errs)
 				}
@@ -343,6 +354,9 @@ func TestDemandJoinPromotesARunningFetch(t *testing.T) {
 				if ss := e.storeStats(t); ss.Joined != 1 || ss.Rehomed != 0 {
 					t.Errorf("Joined = %d, Rehomed = %d; want 1 and 0", ss.Joined, ss.Rehomed)
 				}
+				if got := gets(e.mem); len(got) != 1 {
+					t.Errorf("%d gets reached the store, want 1: the requeued fetch's retry, its callers still attached", len(got))
+				}
 				noWaiters(t, e.s)
 			})
 		})
@@ -427,6 +441,7 @@ func TestJoinRefusedInAnUnhealthyDirection(t *testing.T) {
 		if st := storeStats(t, r.s, a.id, pool.FetchHalf); st.Joined != 0 || st.Refused.Unhealthy != 1 {
 			t.Errorf("Joined = %d, Refused.Unhealthy = %d; want 0 and 1", st.Joined, st.Refused.Unhealthy)
 		}
+		noWaiters(t, r.s)
 		release()
 		if res := <-running; len(res.errs) != 0 || len(res.cs) != 1 {
 			t.Errorf("the running fetch yielded %d chunks and %v, want its chunk and no error", len(res.cs), res.errs)
@@ -446,12 +461,14 @@ func TestCallerLeftAtAChunkKeepsItsBytesWhileAnotherReads(t *testing.T) {
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
 		kept := make(chan remote.Chunk, 1)
 		go func() {
-			for c, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+			var c remote.Chunk
+			for ch, err := range e.f.Fetch(t.Context(), name, nil, nil) {
 				if err == nil {
-					kept <- c
+					c = ch
 				}
 				break
 			}
+			kept <- c
 		}()
 		synctest.Wait()
 		joiner := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
@@ -462,7 +479,7 @@ func TestCallerLeftAtAChunkKeepsItsBytesWhileAnotherReads(t *testing.T) {
 			t.Errorf("the joiner yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
 		}
 		if c := <-kept; !bytes.Equal(c.Bytes, cs[0].Bytes) {
-			t.Errorf("chunk 0's bytes once the joiner read the block: chunk 1's %v, want chunk 0's", bytes.Equal(c.Bytes, cs[1].Bytes))
+			t.Errorf("chunk 0's bytes once the joiner read the block hash to %x, want chunk 0's, %x", sha256.Sum256(c.Bytes), cs[0].Hash)
 		}
 	})
 }
@@ -517,12 +534,15 @@ func TestLateCallerFetchesWhatWentPastAndJoinsTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 2)
 		name, cs, ranges := e.putBlock(t, 1)
+		rec := &wantsRecorder{Store: e.codec}
+		id := registerStore(t, e.s, "recorded", rec)
+		f := openFlow(t, e.s, id)
 		// The ranged get's body starts at chunk 0, so chunk 2's first byte is
 		// this far into it.
 		release, _ := e.faults(t).Hold(remote.DirGet, ranges[2].Range.Off-ranges[0].Range.Off, 1)
-		first := fetchAsync(e.f.Fetch(t.Context(), name, ranges, nil))
+		first := fetchAsync(f.Fetch(t.Context(), name, ranges, nil))
 		synctest.Wait()
-		late := fetchAsync(e.f.Fetch(t.Context(), name, ranges, nil))
+		late := fetchAsync(f.Fetch(t.Context(), name, ranges, nil))
 		synctest.Wait()
 
 		release()
@@ -534,11 +554,222 @@ func TestLateCallerFetchesWhatWentPastAndJoinsTheRest(t *testing.T) {
 				t.Errorf("%s yielded %x and %v, want every chunk in order and no error", who.name, hashes(res.cs), res.errs)
 			}
 		}
-		if got := gets(e.mem); len(got) != 2 {
-			t.Errorf("%d gets reached the store, want 2: the first caller's and the late caller's of the chunks gone past", len(got))
+		if asked := rec.asked(); len(asked) != 2 || !slices.Equal(asked[1], ranges[:2]) {
+			t.Errorf("gets asked %v, want 2, the late caller's for the chunks gone past alone, %v", asked, ranges[:2])
 		}
-		if ss := e.storeStats(t); ss.Joined != 1 {
+		if ss := storeStats(t, e.s, id, pool.FetchHalf); ss.Joined != 1 {
 			t.Errorf("Joined = %d, want 1, the late caller's join for the chunks still to come", ss.Joined)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// arriveWindow bounds, on the real clock, how long the first call waits
+// under the half's lock for a second call to search for a flight: one that
+// searches in it shows the search and the listing apart.
+const arriveWindow = 100 * time.Millisecond
+
+// arriveBackstop bounds, on the real clock, the wait for the second call to
+// join or queue: far past a call's path to either.
+const arriveBackstop = 10 * time.Second
+
+// Calls arriving together on a block no flight brings make one get: the
+// search for a flight and the listing of the one a call starts are one
+// critical section (a second call searching between them starts a get of its
+// own). It runs on the real clock: a call blocked on the half's lock is not
+// durably blocked, so no bubble can wait for it.
+func TestCallsArrivingTogetherMakeOneGet(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	e := newFetchEnv(t, 1)
+	name, cs, _ := e.putBlock(t, 1)
+	// The get waits before its first chunk, so the flight stays joinable
+	// however late the second call takes the lock.
+	release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+	second := make(chan (<-chan result), 1)
+	searched := make(chan struct{}, 1)
+	var starts atomic.Int32
+	pool.SetStartHook(e.s, pool.FetchHalf, func() {
+		if starts.Add(1) > 1 {
+			select {
+			case searched <- struct{}{}:
+			default:
+			}
+			return
+		}
+		second <- fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		select {
+		case <-searched:
+		case <-time.After(arriveWindow): // bounded wait is the assertion: the second call searched or not
+		}
+	})
+	first := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+	other := <-second
+	// Wait until the second call joined or queued a fetch of its own.
+	for deadline := time.Now().Add(arriveBackstop); ; time.Sleep(time.Millisecond) {
+		if e.storeStats(t).Joined > 0 || flowStats(t, e.s, e.f.ID()).QueueDepth.Demand > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the second call neither joined nor queued within %v", arriveBackstop)
+		}
+	}
+	release()
+	for i, ch := range []<-chan result{first, other} {
+		if res := <-ch; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("call %d yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+		}
+	}
+	if got := gets(e.mem); len(got) != 1 {
+		t.Errorf("%d gets reached the store, want 1: the second call joins the first's", len(got))
+	}
+	if ss := e.storeStats(t); ss.Joined != 1 {
+		t.Errorf("Joined = %d, want 1", ss.Joined)
+	}
+}
+
+// A demand joining a Prefetch requeued after a throttling reply re-homes it,
+// and its retries from then on spend the budget's demand reserve: with the
+// bucket at its reserve, a transient failure of the re-homed fetch is retried
+// and both callers are yielded the block (a requeued fetch re-homed but
+// still spending as a guess is refused its retry).
+func TestRehomedThrottledGuessSpendsTheReserve(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := getEnv(t, 4)
+		name, cs, _ := e.putBlock(t, 1)
+		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
+		reserve := full / pool.ReserveDen
+		for i := range (full - reserve) / pool.TokenTenths {
+			undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 {
+				t.Fatalf("demand Fetch %d failing once yielded %v, want its retry to succeed", i, errs)
+			}
+			undo()
+		}
+		a := openFlow(t, e.s, e.id)
+		throttled, _ := e.faults(t).Fail(remote.DirGet, remote.ErrThrottled, 1)
+		guess := fetchAsync(a.Prefetch(t.Context(), name, nil, nil))
+		synctest.Wait() // throttled and requeued, waiting out its backoff
+		throttled()
+		demand := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		if ss := e.storeStats(t); ss.Rehomed != 1 {
+			t.Fatalf("Rehomed = %d, want 1, the requeued Prefetch", ss.Rehomed)
+		}
+		transient, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
+		defer transient()
+		for _, who := range []struct {
+			name string
+			ch   <-chan result
+		}{{"the Prefetch", guess}, {"the demand", demand}} {
+			if res := <-who.ch; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+				t.Errorf("%s yielded %x and %v, want every chunk: the re-homed fetch's retry spent the reserve", who.name, hashes(res.cs), res.errs)
+			}
+		}
+	})
+}
+
+// Closing a flow fails only its own callers of a fetch another flow's caller
+// joined: the other caller fetches the block again on its own flow and is
+// yielded all of it, whether the fetch was queued, re-homed to the joiner's
+// flow or waiting out a throttled try's backoff, and when the flow closed is
+// the one a demand re-homed a guess to (a close that fails every caller of
+// the fetch fails the other flow's).
+func TestClosingAFlowFailsNoOtherFlowsCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prefetch bool // A starts a Prefetch, re-homed by B's demand
+		throttle bool // A's fetch runs, throttled, rather than queue
+		closeB   bool // close B, the joiner's flow, rather than A
+	}{
+		{"queued", false, false, false},
+		{"re-homed", true, false, false},
+		{"in a throttled try's backoff", false, true, false},
+		{"the flow it was re-homed to", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			synctest.Test(t, func(t *testing.T) {
+				e := newFetchEnv(t, 1)
+				held, _, _ := e.putBlock(t, 0)
+				name, cs, _ := e.putBlock(t, 1)
+				a := openFlow(t, e.s, e.id)
+				b := openFlow(t, e.s, e.id)
+				release := func() {}
+				var holder <-chan result
+				if tc.throttle {
+					e.faults(t).Fail(remote.DirGet, remote.ErrThrottled, 1)
+				} else {
+					release, _ = e.faults(t).Hold(remote.DirGet, 0, 1)
+					holder = fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+					synctest.Wait()
+				}
+				fetch := a.Fetch
+				if tc.prefetch {
+					fetch = a.Prefetch
+				}
+				starter := fetchAsync(fetch(t.Context(), name, nil, nil))
+				synctest.Wait()
+				joiner := fetchAsync(b.Fetch(t.Context(), name, nil, nil))
+				synctest.Wait()
+				if ss := e.storeStats(t); ss.Joined != 1 {
+					t.Fatalf("Joined = %d, want 1 before the close", ss.Joined)
+				}
+
+				closed, open := a, b
+				closedRes, openRes := starter, joiner
+				if tc.closeB {
+					closed, open = b, a
+					closedRes, openRes = joiner, starter
+				}
+				if err := closed.Close(); err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				release()
+				if holder != nil {
+					<-holder
+				}
+				if res := <-openRes; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+					t.Errorf("flow %d's caller yielded %x and %v once flow %d closed, want every chunk and no error", open.ID(), hashes(res.cs), res.errs, closed.ID())
+				}
+				if res := <-closedRes; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrInvalid) {
+					t.Errorf("the closed flow's caller yielded %d chunks and %v, want one error wrapping remote.ErrInvalid", len(res.cs), res.errs)
+				}
+				noWaiters(t, e.s)
+			})
+		})
+	}
+}
+
+// A whole-block fetch whose chunk 0 fails verification yields the error to
+// its starter, while a caller joined for chunk 2 alone, which the error does
+// not name, fetches its chunk on its own and is yielded it (a joiner handed
+// another chunk's error fails a read a call of its own serves).
+func TestJoinerIsNotYieldedAnotherChunksError(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 2)
+		name, cs, ranges := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		undo, _ := e.faults(t).Flip(ranges[0].Range.Off+ranges[0].Range.Len-1, 1) // chunk 0's last byte
+		defer undo()
+		starter := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		joiner := fetchAsync(e.f.Fetch(t.Context(), name, ranges[2:3], nil))
+		synctest.Wait()
+		if ss := e.storeStats(t); ss.Joined != 1 {
+			t.Fatalf("Joined = %d, want 1 before the get ran", ss.Joined)
+		}
+
+		release()
+		if res := <-starter; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrCorrupt) {
+			t.Errorf("the starter yielded %d chunks and %v, want one error wrapping remote.ErrCorrupt", len(res.cs), res.errs)
+		}
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs[2:3]) {
+			t.Errorf("the joiner of chunk 2 yielded %x and %v, want chunk 2 and no error", hashes(res.cs), res.errs)
+		}
+		if got := gets(e.mem); len(got) != 2 {
+			t.Errorf("%d gets reached the store, want 2: the failed one and the joiner's own", len(got))
 		}
 		noWaiters(t, e.s)
 	})

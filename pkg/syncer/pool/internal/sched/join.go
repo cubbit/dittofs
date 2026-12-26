@@ -97,7 +97,7 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 // same way, with its entry's class then. The entry it waited on stays queued
 // or running: Remove is for its last caller. A closed flow's callers were
 // dropped at CloseFlow, so Leave on one does nothing: flow keys are never
-// reused, AddFlow refusing any key not above every key opened before, so a
+// reused, AddFlow refusing any key CloseFlow closed, so a
 // key closed stays closed. It panics on a class that does not exist, and when
 // f holds no joined caller of c.
 //

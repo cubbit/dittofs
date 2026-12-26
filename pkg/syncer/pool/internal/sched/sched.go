@@ -400,6 +400,11 @@ func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 // neither takes no join.
 func (e *Entry) Busy() bool { return e.state != idle }
 
+// Converted reports whether a join converted e since its last Add: its
+// starter's waiter is then a joined caller, which the starter drops with
+// Leave, and e holds no waiter of its own.
+func (e *Entry) Converted() bool { return e.converted }
+
 // Charge is the worker-time e was charged at its dispatch.
 func (e *Entry) Charge() time.Duration { return time.Duration(e.charge) }
 

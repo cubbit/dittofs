@@ -60,6 +60,10 @@ type half struct {
 	// before any call.
 	flightHook, handHook, handedHook, endHook func()
 
+	// startHook, when set, runs under the lock as a call that found no
+	// flight to join starts its own; only tests set it, before any call.
+	startHook func()
+
 	// onOutcome is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock: New sets it to the pool's
 	// health recorder, and tests wrap it, before any call.
@@ -291,10 +295,6 @@ type call struct {
 	// flight, in place of the wake-up. Cleared under the lock by either, or
 	// by the flight's last caller taking it out of its queue.
 	fl *flight
-
-	// converted, under the lock, is set once a join converted the entry:
-	// queued, it holds no waiter of its own (see queued).
-	converted bool
 }
 
 func (h *half) addStore(s *store) {
@@ -348,6 +348,11 @@ func (h *half) closeFlow(f *flow) {
 func (h *half) admit(cl *call) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.admitLocked(cl)
+}
+
+// admitLocked is admit with the lock held.
+func (h *half) admitLocked(cl *call) error {
 	victims, err := h.gate(cl.f, func() ([]*sched.Entry, error) { return h.s.Add(&cl.e) })
 	if err != nil {
 		return err
@@ -527,7 +532,7 @@ func (h *half) unqueue(cl *call) {
 // holds the lock.
 func (h *half) queued(cl *call, delta int64) {
 	cl.fh.depth[cl.e.Class].Add(delta)
-	if !cl.converted {
+	if !cl.e.Converted() {
 		cl.fh.waiters[cl.e.Class].Add(delta)
 	}
 }

@@ -292,6 +292,10 @@ const (
 // starts, before its get loop. Call it before any transfer.
 func SetFlightHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].flightHook = hook }
 
+// SetStartHook makes half i run hook under its lock as a call that found no
+// flight to join starts its own.
+func SetStartHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].startHook = hook }
+
 // SetHandHook makes half i run hook on each flight's goroutine as it is
 // about to hand a chunk to the callers attached. Call it before any transfer.
 func SetHandHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handHook = hook }

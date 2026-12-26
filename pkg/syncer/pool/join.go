@@ -27,9 +27,9 @@ type flightKey struct {
 // fetch serves a call of class c on f, of name and want: it walks want in
 // order as runs, each joined to one flight that will still bring all of it or
 // fetched as one get of its own, served one after the other. A run whose
-// flight ended whole without every chunk it wanted goes on from the first
-// missing one, fetched on its own; an error or a refusal is yielded once and
-// ends the call.
+// flight ended whole without every chunk it wanted, or with an error that is
+// not the run's (see foreign), goes on from the first missing one, fetched
+// on its own; any other error or refusal is yielded once and ends the call.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
 // run looked up only once the run before it ended, so a flight may pass a
@@ -44,13 +44,21 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			yield(remote.Chunk{}, err)
 			return
 		}
-		if !fl.stream(ctx, cr, yield) || len(want) == 0 {
+		if !fl.stream(ctx, cr, yield) {
 			return
 		}
-		if cr.wants == nil {
+		switch {
+		case cr.again:
+			// The flight's error was not this run's: what it was not
+			// handed is fetched on its own, a whole block from its start.
+			want, own = want[cr.got:], true
+			continue
+		case len(want) == 0:
+			return
+		case cr.wants == nil:
 			// Its own flight, ended whole: the run is served.
 			want = want[run:]
-		} else {
+		default:
 			want = want[cr.got:]
 		}
 		if len(want) == 0 {
@@ -66,22 +74,27 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 // chunks, unless own, or starts one for the longest run no flight brings,
 // and returns it with the length of the run cr is attached for. An empty
 // want joins only a whole-block flight that has handed nothing yet.
+//
+// decision: a joiner's census is dropped, the flight reading the starter's,
+// since a block's census is the same for every caller. Carry the joiner's if
+// one block's census can ever differ between callers.
 func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []remote.ChunkRange, census remote.Census, own bool) (*flight, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
 	key := flightKey{store: cr.flow.store.id, name: name}
 	run := len(want)
+	// One critical section from the search to the new flight's listing, so
+	// calls arriving together on one block make one get.
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !own {
 		for _, fl := range h.flights[key] {
 			n, err := h.join(fl, cr, want)
 			if err != nil {
-				h.mu.Unlock()
 				return nil, 0, cr.flow.refusal(err)
 			}
 			if n > 0 {
-				h.mu.Unlock()
 				return fl, n, nil
 			}
 		}
@@ -99,7 +112,9 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 			}
 		}
 	}
-	h.mu.Unlock()
+	if h.startHook != nil {
+		h.startHook()
+	}
 	fl, err := h.startFlight(ctx, cr, name, want[:run], census)
 	return fl, run, err
 }
@@ -131,6 +146,13 @@ func (h *half) joinable(fl *flight, c sched.Class) bool {
 // a queued speculative or background entry re-homes it to its own flow in
 // the demand class, and one joining a running one promotes it. The caller
 // holds the lock.
+//
+// decision: a join is admitted against the half's waiter bound as RFC 3
+// §2.9 has it, and its caller is never displaced, so one flow's joined
+// callers can hold the bound up to its share and leave a later call of
+// another flow with nothing to displace, refused as WaitersFull. Bound a
+// flow's joined callers apart if WaitersFull refusals are seen while one
+// block's readers hold most of the bound.
 func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, error) {
 	if !h.joinable(fl, cr.class) {
 		return 0, nil
@@ -150,20 +172,13 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	if len(want) > 0 {
 		cr.wants = want[:n]
 	}
-	cr.base, cr.waiter = fl.handed, true
+	cr.base = fl.handed
 	fl.callers = append(fl.callers, cr)
 	fl.mu.Unlock()
 
-	// The scheduler converts an entry at its first admitted join while it
-	// is queued and not dispatched since its Add: its starter's waiter is
-	// then a joined caller of the same flow and class, which the starter
-	// drops with Leave, so the flow's waiters stay as they were.
-	if !fl.joined {
-		fl.joined = true
-		if fl.cl.fl != nil {
-			fl.cl.converted, fl.starter.waiter = true, true
-		}
-	}
+	// A join that converts the entry turns its starter's waiter into a
+	// joined caller of the same flow and class, so the starter's flow's
+	// waiters stay as they were.
 	f.halves[h.i].waiters[cr.class].Add(1)
 	f.store.halves[h.i].joined.Add(1)
 	for _, v := range victims {
@@ -172,10 +187,13 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	if cr.class == sched.Demand && e.Class != sched.Demand {
 		if _, queued := h.waiting[e]; queued {
 			h.rehome(fl.cl, f)
+			fl.home = f
 		} else {
 			h.s.Promote(e)
-			fl.l.demand = e.Class == sched.Demand
 		}
+		// A requeued entry is woken, not dispatched afresh, so its loop's
+		// class is set here, as for a running one.
+		fl.l.demand = e.Class == sched.Demand
 	}
 	h.dispatch()
 	return n, nil
