@@ -352,14 +352,13 @@ func (l *loop) run(ctx context.Context) error {
 		l.last = err
 		if l.more != nil && !l.more() {
 			// Every chunk the get asked for was handed before the error,
-			// a whole block's bytes past its last body: a retry would ask
-			// for nothing.
+			// such as a whole block's bytes past its last body: a retry
+			// would ask for nothing.
 			return l.ended(ctx, err)
 		}
 
-		// A get's retry, of whichever kind, asks only for what its flight
-		// has not handed yet (see flight.rest), so no caller sees a chunk
-		// twice (RFC 3 §2.4).
+		// A get's retry, of whichever kind, resumes past what its attempt
+		// handed, so no caller sees a chunk twice (RFC 3 §2.4).
 		switch v.retry {
 		case errorRetry:
 			if !l.retry(ctx, rule) {

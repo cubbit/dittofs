@@ -2,10 +2,10 @@ package pool_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"github.com/cubbit/dittofs/pkg/transform/keys"
-	"github.com/cubbit/dittofs/pkg/transform/keystest"
 	"io"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -20,6 +20,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/transform"
 	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
 // putStored puts a block of cs through the suite's put and returns its name,
@@ -167,6 +169,86 @@ func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 		}
 		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{}) {
 			t.Errorf("retries = %+v, want none", st.Retries)
+		}
+	})
+}
+
+// A ranged get cut after one chunk on every try yields a chunk per try, each
+// once, until its retries run out, then the transient error once with no
+// chunk's hash, though its last try yielded: an error retried for the store's
+// sake is the transfer's, not the chunk the cut fell on.
+func TestFetchRetriedOutAfterYieldingComesWithNoChunksHash(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			chunks = 6
+			chunk  = 1000 // under the env's chunk cap
+		)
+		e := newEnv(t, 1, 1, smallMax)
+		cs := chunksOfSize(1, chunks, chunk)
+		name, ranges, census := e.putStored(t, cs)
+		_, f, id := e.recorded(t)
+		// Every chunk encodes to the same length, so each try's body is cut
+		// after its first chunk.
+		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[0].Range.Len, 0)
+		defer undo()
+		var got []remote.Chunk
+		var errs []error
+		var at [][32]byte
+		for c, err := range f.Fetch(t.Context(), name, ranges, census) {
+			if err != nil {
+				errs, at = append(errs, err), append(at, c.Hash)
+				continue
+			}
+			got = append(got, remote.Chunk{Hash: c.Hash, Bytes: bytes.Clone(c.Bytes)})
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+			t.Fatalf("Fetch cut after a chunk on every try yielded errors %v, want one wrapping remote.ErrTransient", errs)
+		}
+		if at[0] != ([32]byte{}) {
+			t.Errorf("the retried-out error came with hash %x, want none: it is the transfer's, not a chunk's", at[0])
+		}
+		if len(got) < 2 || len(got) >= chunks || !sameChunks(got, cs[:len(got)]) {
+			t.Errorf("Fetch yielded chunks %x, want a prefix of the block's, each once, past the first try's one chunk", hashes(got))
+		}
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != uint64(len(got)-1) {
+			t.Errorf("transient retries = %d, want %d: one per try after the first, each yielding a chunk", st.Retries.Transient, len(got)-1)
+		}
+	})
+}
+
+// unindexed is a fault: its whole-block get never reports the block's index
+// to the meter, breaking remote.Meter.Index's contract.
+type unindexed struct{ syncer.Store }
+
+func (u unindexed) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	m.Index = nil
+	return u.Store.Get(ctx, name, want, census, m)
+}
+
+// A whole-block get that handed chunks without reporting its index is not
+// retried: with nothing to resume from, a retry would ask for the whole block
+// and hand those chunks again. It reports its cut once, after them.
+func TestFetchUnindexedAfterAChunkIsNotRetried(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const cutAfter = 3
+		e := newEnv(t, 1, 1, smallMax)
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		rec := &wantsRecorder{Store: unindexed{e.codec}}
+		f := openFlow(t, e.s, registerStore(t, e.s, "unindexed", rec))
+		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[cutAfter].Range.Off, 1)
+		defer undo()
+		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+		if !sameChunks(got, cs[:cutAfter]) {
+			t.Errorf("Fetch yielded chunks %x, want the first %d once, %x", hashes(got), cutAfter, hashes(cs[:cutAfter]))
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+			t.Errorf("Fetch yielded errors %v, want one wrapping remote.ErrTransient", errs)
+		}
+		if asked := rec.asked(); !askedAre(asked, [][]remote.ChunkRange{nil}) {
+			t.Errorf("Fetch asked the store for %v, want the whole block once", asked)
 		}
 	})
 }

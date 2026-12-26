@@ -124,8 +124,7 @@ func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 2)
 		name, cs, ranges := e.putBlock(t, 1)
-		rec := &wantsRecorder{Store: e.codec}
-		f := openFlow(t, e.s, registerStore(t, e.s, "recorded", rec))
+		rec, f, _ := e.recorded(t)
 		last := chunksPerBlock - 1
 		for _, call := range []struct {
 			name  string
