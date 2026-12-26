@@ -334,13 +334,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	// Refused before anything is decided or recalled, as the store refuses
-	// them: an ACL set it cannot store as given and a mask with no mode.
+	// them: an ACL set it cannot store as given and a mask with nothing to mask.
 	if ch.ACL != nil {
 		if err := ch.ACL.Check(); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 	}
-	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) || ch.FlagMask != nil && !ch.Changes(entity.AttrFlags) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	size := ch.Changes(entity.AttrSize)
@@ -406,14 +406,14 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	onOpen := t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
-	// before the store's ownership rules judge the change's values, so a
-	// chown or chgrp the store then refuses has still recalled other
-	// clients' grants, and a delete-on-close sent with it stays marked
-	// though the call answers the refusal. The recall costs a later grant
-	// only; no protocol sends a disposition with an owner change in one
-	// call. Judge the values first, through a read-only owner check the
+	// before the store's ownership rules, and its refusal of the sparse
+	// marker on a directory, judge the change's values, so a change the
+	// store then refuses has still recalled other clients' grants, and a
+	// delete-on-close sent with it stays marked though the call answers the
+	// refusal. The recall costs a later grant only; no protocol sends a
+	// disposition with an owner or a flag change in one call. Judge the values first, through a read-only owner check the
 	// store exposes, once a client is seen sending both together or a
-	// recall storm is traced to refused chowns.
+	// recall storm is traced to refused changes.
 	if what := changeIn(ch); what != 0 {
 		if !onOpen {
 			what &^= openstate.ChangeTimes
@@ -499,7 +499,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL); err != nil {
 			undo()
-			return vfs.WCC{}, storeErr(err)
+			if err = storeErr(err); errors.Is(err, vfs.ErrIsDir) {
+				err = typeErr(vfs.ErrIsDir, f) // the change names a flag a directory cannot hold
+			}
+			return vfs.WCC{}, err
 		}
 		applied = true
 	}

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1191,6 +1192,189 @@ func testModeMask(t *testing.T, kvo Opener) {
 	zero := uint32(0)
 	if _, err := files.SetAttrs(ctx, alice, plain, entity.Attrs{}.WithModify(time.Unix(1, 0)), &zero, nil); !isCode(err, merrs.ErrInvalidArgument) {
 		t.Errorf("a mode mask with no mode: %v, want an invalid argument", err)
+	}
+}
+
+// RFC 7 §2.1: a change of flags under a mask changes only the flags the mask
+// names, and an empty mask none; one with no mask replaces them all.
+func testFlagMask(t *testing.T, kvo Opener) {
+	const hidden, system, sparse = entity.FlagHidden, entity.FlagSystem, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "x", regular(0o644))
+	for _, c := range []struct {
+		name string
+		a    entity.Attrs
+		want entity.FileFlags
+	}{
+		{"hidden, unmasked", entity.Attrs{}.WithFlags(hidden), hidden},
+		{"sparse set on a hidden file", entity.Attrs{}.WithFlagsIn(sparse, sparse), hidden | sparse},
+		{"sparse cleared on a hidden file", entity.Attrs{}.WithFlagsIn(0, sparse), hidden},
+		{"sparse alone, unmasked", entity.Attrs{}.WithFlags(sparse), sparse},
+		{"hidden set on a sparse file", entity.Attrs{}.WithFlagsIn(hidden, hidden), hidden | sparse},
+		{"a flag outside the mask", entity.Attrs{}.WithFlagsIn(system, hidden), sparse},
+		{"an empty mask", entity.Attrs{}.WithFlagsIn(hidden|system, 0), sparse},
+		{"none, unmasked", entity.Attrs{}.WithFlags(0), 0},
+	} {
+		got, err := files.SetAttrs(ctx, alice, h, c.a, nil, nil)
+		must(t, err)
+		stored, err := files.Get(ctx, alice, h)
+		must(t, err)
+		if got.Flags != c.want || stored.Flags != c.want {
+			t.Errorf("%s: answered flags %b, stored %b; want %b", c.name, got.Flags, stored.Flags, c.want)
+		}
+	}
+	mask := sparse
+	if _, err := files.SetAttrs(ctx, alice, h, entity.Attrs{FlagMask: &mask}.WithMode(0o600), nil, nil); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("a flag mask without flags: %v, want an invalid argument", err)
+	}
+}
+
+// RFC 7 §2.1, §7.8: a masked change is judged on the flags it leaves, as an
+// unmasked one is. Only a privileged caller turns immutable or append-only,
+// and a file holding either accepts no other change.
+func testFlagMaskJudged(t *testing.T, kvo Opener) {
+	const hidden, sparse = entity.FlagHidden, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	for name, locked := range map[string]entity.FileFlags{"immutable": entity.FlagImmutable, "append-only": entity.FlagAppendOnly} {
+		h, _ := f.create(alice, pub, name, regular(0o666))
+		for _, c := range []struct {
+			name    string
+			stored  entity.FileFlags
+			who     entity.Identity
+			f, mask entity.FileFlags
+			code    merrs.ErrorCode // zero: allowed
+			want    entity.FileFlags
+		}{
+			{"the owner sets it", hidden, alice, locked, locked, merrs.ErrPrivilegeRequired, hidden},
+			{"the owner sets it beside sparse", hidden, alice, locked | sparse, locked | sparse, merrs.ErrPrivilegeRequired, hidden},
+			{"the owner sends it outside the mask", hidden, alice, locked | sparse, sparse, 0, hidden | sparse},
+			{"a non-owner who may write sets sparse", hidden, bob, sparse, sparse, merrs.ErrPermissionDenied, hidden},
+			{"the administrator sets it", hidden, f.admin, locked, locked, 0, hidden | locked},
+			{"the owner clears it", hidden | locked, alice, 0, locked, merrs.ErrPrivilegeRequired, hidden | locked},
+			{"the administrator sets sparse on it", hidden | locked, f.admin, sparse, sparse, merrs.ErrPermissionDenied, hidden | locked},
+			{"the administrator clears it and hidden", hidden | locked, f.admin, 0, locked | hidden, merrs.ErrPermissionDenied, hidden | locked},
+			{"the administrator clears it", hidden | locked, f.admin, 0, locked, 0, hidden},
+		} {
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlagsIn(0, locked), nil, nil)))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.stored&^locked), nil, nil)))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.stored), nil, nil)))
+			_, err := files.SetAttrs(ctx, c.who, h, entity.Attrs{}.WithFlagsIn(c.f, c.mask), nil, nil)
+			if c.code == 0 && err != nil || c.code != 0 && !isCode(err, c.code) {
+				t.Errorf("%s: %s: %v, want code %v", name, c.name, err, c.code)
+			}
+			got, err := files.Get(ctx, f.admin, h)
+			must(t, err)
+			if got.Flags != c.want {
+				t.Errorf("%s: %s left flags %b, want %b", name, c.name, got.Flags, c.want)
+			}
+		}
+	}
+}
+
+// RFC 7 §11.1: a change that names sparse on a directory is refused as an
+// is-a-directory error and stores nothing; one that does not name it, though
+// it replaces every flag, is made.
+func testSparseOnADirectory(t *testing.T, kvo Opener) {
+	const hidden, system, sparse = entity.FlagHidden, entity.FlagSystem, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	d, _ := f.create(alice, pub, "d", directory(0o755))
+	must(t, errOf(files.SetAttrs(ctx, alice, d, entity.Attrs{}.WithFlags(system), nil, nil)))
+	for _, c := range []struct {
+		name    string
+		a       entity.Attrs
+		refused bool
+		want    entity.FileFlags
+	}{
+		{"sparse and hidden set", entity.Attrs{}.WithFlagsIn(hidden|sparse, hidden|sparse), true, system},
+		{"sparse cleared, hidden set", entity.Attrs{}.WithFlagsIn(hidden, hidden|sparse), true, system},
+		{"sparse set, unmasked", entity.Attrs{}.WithFlags(hidden | sparse), true, system},
+		{"sparse outside the mask", entity.Attrs{}.WithFlagsIn(hidden|sparse, hidden), false, hidden | system},
+		{"hidden, unmasked", entity.Attrs{}.WithFlags(hidden), false, hidden},
+	} {
+		before, err := files.Get(ctx, alice, d)
+		must(t, err)
+		_, err = files.SetAttrs(ctx, alice, d, c.a, nil, nil)
+		if c.refused && !isCode(err, merrs.ErrIsDirectory) || !c.refused && err != nil {
+			t.Errorf("%s on a directory: %v, want it refused as a directory: %t", c.name, err, c.refused)
+		}
+		got, err := files.Get(ctx, alice, d)
+		must(t, err)
+		if got.Flags != c.want {
+			t.Errorf("%s on a directory left flags %b, want %b", c.name, got.Flags, c.want)
+		}
+		if c.refused && got.Version != before.Version {
+			t.Errorf("%s on a directory moved its version from %v to %v though refused", c.name, before.Version, got.Version)
+		}
+	}
+}
+
+// RFC 7 §2.1: the store merges the named flags into the stored ones in the
+// change's transaction, so a change of another flag that commits after the
+// first change has read the file is kept.
+func testFlagMaskRace(t *testing.T, kvo Opener) {
+	const hidden, sparse = entity.FlagHidden, entity.FlagSparse
+	for _, b := range kvo.backends() {
+		t.Run(b.name, func(t *testing.T) {
+			f, held := newHeldFS(t, b, entity.FoldIdentity)
+			files := f.s.Files()
+			h, _ := f.create(f.admin, f.root, "x", regular(0o644))
+			set := func(x entity.FileFlags) func() error {
+				return func() error {
+					return errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlagsIn(x, x), nil, nil))
+				}
+			}
+			outer, inner := race(held, set(sparse), set(hidden))
+			must(t, outer)
+			must(t, inner)
+			got, err := files.Get(ctx, f.admin, h)
+			must(t, err)
+			if got.Flags != hidden|sparse {
+				t.Errorf("hidden set while sparse is being set left flags %b, want both, %b", got.Flags, hidden|sparse)
+			}
+		})
+	}
+}
+
+// RFC 7 §2.1: two callers changing different flags of one file at once both
+// take effect, round after round.
+func testFlagMaskTwoCallers(t *testing.T, kvo Opener) {
+	const rounds = 100
+	const hidden, sparse = entity.FlagHidden, entity.FlagSparse
+	for _, b := range kvo.backends() {
+		t.Run(b.name, func(t *testing.T) {
+			f, _ := newHeldFS(t, b, entity.FoldIdentity)
+			files := f.s.Files()
+			h, _ := f.create(f.admin, f.root, "x", regular(0o644))
+			for i := range rounds {
+				want := [...]entity.FileFlags{hidden | sparse, 0}[i%2]
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				for _, x := range []entity.FileFlags{hidden, sparse} {
+					wg.Go(func() {
+						<-start
+						if _, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlagsIn(want, x), nil, nil); err != nil {
+							t.Errorf("round %d: a change of flag %b: %v", i, x, err)
+						}
+					})
+				}
+				close(start)
+				wg.Wait()
+				got, err := files.Get(ctx, f.admin, h)
+				must(t, err)
+				if got.Flags != want {
+					t.Fatalf("round %d: two callers changing one flag each left flags %b, want %b", i, got.Flags, want)
+				}
+			}
+		})
 	}
 }
 

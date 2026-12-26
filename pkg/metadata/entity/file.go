@@ -123,7 +123,8 @@ func (t FileType) mode() fs.FileMode {
 }
 
 // FileFlags are the generic flags both protocols set: SMB's DOS attributes
-// and the immutable and append-only flags.
+// and the immutable and append-only flags. Their bits are stored, so a new flag
+// goes after the last. FlagSparse is a marker alone: any file may have holes.
 type FileFlags uint32
 
 const (
@@ -133,6 +134,7 @@ const (
 	FlagReadOnly
 	FlagImmutable
 	FlagAppendOnly
+	FlagSparse
 )
 
 // Permission bits beyond rwx; ModeRWX is the nine rwx bits alone.
@@ -232,12 +234,15 @@ func (f File) LinkCount() uint64 {
 
 // Attrs is a SetAttrs: the fields it names in Mask change, the rest are
 // untouched. The builders set the mask, so a caller cannot change a field
-// and forget to say so.
+// and forget to say so. FlagMask, when set, makes Flags apply only to the
+// flags it names, the stored ones keeping the rest: an empty mask changes
+// none, and nil replaces them all.
 type Attrs struct {
 	Mask                  AttrMask
 	Owner, Group          Principal
 	Mode                  uint32
 	Flags                 FileFlags
+	FlagMask              *FileFlags
 	Birth, Access, Modify time.Time
 	Size                  int64
 }
@@ -251,6 +256,9 @@ func (a Attrs) WithAccess(t time.Time) Attrs { a.Access, a.Mask = t, a.Mask|Attr
 func (a Attrs) WithModify(t time.Time) Attrs { a.Modify, a.Mask = t, a.Mask|AttrModify; return a }
 func (a Attrs) WithSize(n int64) Attrs       { a.Size, a.Mask = n, a.Mask|AttrSize; return a }
 
+// WithFlagsIn changes only the flags mask names, to what f holds of them.
+func (a Attrs) WithFlagsIn(f, mask FileFlags) Attrs { a.FlagMask = &mask; return a.WithFlags(f) }
+
 // WithAccessNow and WithModifyNow set the time to the server's, which Apply
 // draws from the store's clock.
 func (a Attrs) WithAccessNow() Attrs { a.Mask |= AttrAccess | AttrAccessNow; return a }
@@ -258,6 +266,18 @@ func (a Attrs) WithModifyNow() Attrs { a.Mask |= AttrModify | AttrModifyNow; ret
 
 // Changes reports whether a changes every field in m.
 func (a Attrs) Changes(m AttrMask) bool { return a.Mask&m == m }
+
+// FlagsOver is what a leaves of a file's stored flags: a rule on a change of
+// flags judges this, not Flags, which a mask may leave out.
+func (a Attrs) FlagsOver(stored FileFlags) FileFlags {
+	switch {
+	case !a.Changes(AttrFlags):
+		return stored
+	case a.FlagMask != nil:
+		return stored&^*a.FlagMask | a.Flags&*a.FlagMask
+	}
+	return a.Flags
+}
 
 // OnlyServerTimes reports whether a changes nothing but the access or modify
 // time, each to the server's: a touch, which write data suffices for where a
@@ -289,9 +309,7 @@ func (f File) Apply(a Attrs, now time.Time) File {
 	if a.Changes(AttrGroup) {
 		f.Group = a.Group
 	}
-	if a.Changes(AttrFlags) {
-		f.Flags = a.Flags
-	}
+	f.Flags = a.FlagsOver(f.Flags)
 	if a.Changes(AttrBirth) {
 		f.Birth = a.Birth
 	}
