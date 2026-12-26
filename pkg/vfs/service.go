@@ -199,6 +199,12 @@ type Attributes interface {
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
+	// ChangeXattrs applies xs in order, all or none, as one change, matching
+	// names folded by FoldUpcase on every share: a value replaces that of the
+	// first stored name in byte order that matches, keeping its spelling, and
+	// an empty value removes every match, none being no error. SetXattr and
+	// RemoveXattr compare bytes.
+	ChangeXattrs(ctx context.Context, c Call, t Target, xs []Xattr) (WCC, error)
 	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)
 	Streams(ctx context.Context, c Call, h Handle) ([]File, error)
 	// Access is the part of want the caller is granted; parent is zero when
@@ -348,6 +354,7 @@ const (
 	OpSetACL
 	OpXattrs
 	OpSetXattr
+	OpChangeXattrs
 	OpRemoveXattr
 	OpStreams
 	OpAccess
@@ -400,7 +407,7 @@ var opNames = [...]string{
 	OpLookup: "Lookup", OpLookupEntry: "LookupEntry", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpDeletePending: "DeletePending", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
-	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
+	OpSetXattr: "SetXattr", OpChangeXattrs: "ChangeXattrs", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
 	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
 	OpClone: "Clone",

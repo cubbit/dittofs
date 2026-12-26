@@ -297,6 +297,12 @@ func (tm timed) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xa
 	return tm.fs.SetXattr(ctx, c, t, x, m)
 }
 
+func (tm timed) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (_ vfs.WCC, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpChangeXattrs, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.ChangeXattrs(ctx, c, t, xs)
+}
+
 func (tm timed) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (_ vfs.WCC, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpRemoveXattr, tm.fs.clock.Elapsed(), &err)

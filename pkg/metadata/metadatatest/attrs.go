@@ -542,12 +542,145 @@ func testXattrsOfAGoneFile(t *testing.T, kvo Opener) {
 	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"))))
 	must(t, f.release(file.ID, 1))
 	for name, err := range map[string]error{
-		"SetXattr":    files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),
-		"RemoveXattr": files.RemoveXattr(ctx, f.admin, h, []byte("k")),
+		"SetXattr":     files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),
+		"RemoveXattr":  files.RemoveXattr(ctx, f.admin, h, []byte("k")),
+		"ChangeXattrs": files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("w")}}),
 	} {
 		if !errors.Is(err, entity.ErrStale) || merrs.IsNotFoundError(err) {
 			t.Errorf("%s on a released file: %v, want stale, never not found", name, err)
 		}
+	}
+}
+
+// attr is one xattr of a ChangeXattrs list; an empty value removes.
+func attr(name, value string) entity.Xattr {
+	return entity.Xattr{Name: []byte(name), Value: []byte(value)}
+}
+
+// heldXattrs is h's xattrs as name=value, in name order.
+func (f *fs) heldXattrs(h entity.Handle) []string {
+	f.t.Helper()
+	var held []string
+	for x, err := range f.s.Files().Xattrs(ctx, f.admin, h) {
+		must(f.t, err)
+		held = append(held, string(x.Name)+"="+string(x.Value))
+	}
+	return held
+}
+
+// RFC 7 §2.7: ChangeXattrs applies its list in order in one change, matching
+// names under the upcase table on every share, a case-sensitive one here: a
+// set keeps the first stored spelling, an empty value removes every match, and
+// a name that is not UTF-8 matches only its own bytes.
+func testChangeXattrs(t *testing.T, kvo Opener) {
+	var counts *kv.Counting
+	f := newFS(t, func(tb testing.TB) kv.KV {
+		counts = &kv.Counting{KV: kvo(tb)}
+		return counts
+	}, entity.FoldIdentity)
+	files := f.s.Files()
+	for _, c := range []struct {
+		what               string
+		stored, list, want []string // each name=value
+	}{
+		{"a set keeps the stored spelling", []string{"Tag=1"}, []string{"tAG=2"}, []string{"Tag=2"}},
+		{"a set replaces the first match in byte order alone", []string{"tag=1", "TAG=2", "Tag=3"}, []string{"tag=4"}, []string{"TAG=4", "Tag=3", "tag=1"}},
+		{"a removal takes every match", []string{"tag=1", "TAG=2", "other=3"}, []string{"Tag="}, []string{"other=3"}},
+		{"a removal of no match", []string{"tag=1"}, []string{"none="}, []string{"tag=1"}},
+		{"a repeated new name keeps the first spelling and the last value", nil, []string{"New=1", "NEW=2"}, []string{"New=2"}},
+		{"a set after a removal takes the new spelling", []string{"tag=1"}, []string{"TAG=", "Tag=2"}, []string{"Tag=2"}},
+		{"a removal after a set", nil, []string{"New=1", "new="}, nil},
+		{"é folds", []string{"é=1"}, []string{"É=2"}, []string{"é=2"}},
+		{"the Kelvin sign is not k", []string{"k=1"}, []string{"\u212A=2"}, []string{"k=1", "\u212A=2"}},
+		{"a set of a name that is not UTF-8", []string{"a\xff=1"}, []string{"A\xff=2"}, []string{"A\xff=2", "a\xff=1"}},
+		{"a removal of a name that is not UTF-8", []string{"A\xff=1", "a\xff=2"}, []string{"a\xff="}, []string{"A\xff=1"}},
+	} {
+		h, _ := f.create(f.admin, f.root, c.what, regular(0o644))
+		for _, x := range c.stored {
+			name, value, _ := strings.Cut(x, "=")
+			must(t, files.SetXattr(ctx, f.admin, h, attr(name, value)))
+		}
+		var list []entity.Xattr
+		for _, x := range c.list {
+			name, value, _ := strings.Cut(x, "=")
+			list = append(list, attr(name, value))
+		}
+		before, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		counts.TakeUpdates()
+		if err := files.ChangeXattrs(ctx, f.admin, h, list); err != nil {
+			t.Errorf("%s: %v", c.what, err)
+		}
+		if n := counts.TakeUpdates().Updates; n != 1 {
+			t.Errorf("%s: %d transactions, want the list in one", c.what, n)
+		}
+		if got := f.heldXattrs(h); !slices.Equal(got, c.want) {
+			t.Errorf("%s: the file holds %q, want %q", c.what, got, c.want)
+		}
+		if after, err := files.Get(ctx, f.admin, h); err != nil || !before.Version.Less(after.Version) {
+			t.Errorf("%s: Version %v, then %v (%v); want it advanced", c.what, before.Version, after.Version, err)
+		}
+	}
+}
+
+// RFC 17 §4.3: ChangeXattrs refuses the names, values and count SetXattr
+// refuses, and values that pass the value bound only together, and changes
+// nothing when it refuses, the file's Version included. The count is the
+// result's, so a list that removes as many as it adds is applied to a full
+// file.
+func testChangeXattrsBounds(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	h, _ := f.create(f.admin, f.root, "x", regular(0o644))
+	const valueMax = 64 << 10
+	half := strings.Repeat("v", valueMax/2)
+	must(t, files.SetXattr(ctx, f.admin, h, attr("held", "1")))
+	version := func() entity.JournalVersion {
+		t.Helper()
+		file, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		return file.Version
+	}
+	refused := func(what string, list []entity.Xattr, want string, is func(error) bool) {
+		t.Helper()
+		held, before := f.heldXattrs(h), version()
+		if err := files.ChangeXattrs(ctx, f.admin, h, list); !is(err) {
+			t.Errorf("%s: %v, want %s", what, err, want)
+		}
+		if got := f.heldXattrs(h); !slices.Equal(got, held) {
+			t.Errorf("%s changed an xattr: %d held before, %d after", what, len(held), len(got))
+		}
+		if after := version(); after != before {
+			t.Errorf("%s moved Version from %v to %v", what, before, after)
+		}
+	}
+	being := func(want error) func(error) bool {
+		return func(err error) bool { return errors.Is(err, want) }
+	}
+	first := attr("HELD", "2")
+	refused("an empty name last", []entity.Xattr{first, attr("", "v")}, "ErrInvalidName", being(entity.ErrInvalidName))
+	refused("a removal of a name holding a NUL", []entity.Xattr{first, attr("a\x00b", "")}, "ErrInvalidName", being(entity.ErrInvalidName))
+	refused("a name of 256 bytes last", []entity.Xattr{first, attr(strings.Repeat("n", 256), "v")}, "ErrNameTooLong", being(entity.ErrNameTooLong))
+	refused("a value past the bound last", []entity.Xattr{first, attr("b", half+half+"v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig))
+	refused("values past the bound together, one name repeated", []entity.Xattr{attr("b", half), attr("B", half), attr("c", "v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig))
+	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("b", half), attr("B", half)}); err != nil {
+		t.Errorf("values at the bound together: %v", err)
+	}
+
+	// held and b, then the rest up to the bound.
+	var fill []entity.Xattr
+	for i := 2; i < xattrsPerFile; i++ {
+		fill = append(fill, attr(fmt.Sprintf("k%04d", i), "v"))
+	}
+	if err := files.ChangeXattrs(ctx, f.admin, h, fill); err != nil {
+		t.Fatalf("a list filling the file to %d xattrs: %v", xattrsPerFile, err)
+	}
+	refused("an xattr past the count last", []entity.Xattr{first, attr("past", "v")}, "no space", func(err error) bool { return isCode(err, merrs.ErrNoSpace) })
+	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("past", "v"), attr("K0002", "")}); err != nil {
+		t.Errorf("one added and one removed on a full file: %v", err)
+	}
+	if got := f.heldXattrs(h); len(got) != xattrsPerFile || !slices.Contains(got, "past=v") {
+		t.Errorf("after one added and one removed the file holds %d xattrs, past among them %v; want %d and true", len(got), slices.Contains(got, "past=v"), xattrsPerFile)
 	}
 }
 

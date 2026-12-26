@@ -156,6 +156,10 @@ func (Null) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr,
 	return vfs.WCC{}, nil
 }
 
+func (Null) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	return vfs.WCC{}, nil
+}
+
 func (Null) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
 	return vfs.WCC{}, nil
 }

@@ -42,8 +42,13 @@ type (
 	TimeMask   = entity.TimeMask
 	SMBFlags   = entity.SMBShareFlags
 	FileType   = entity.FileType
+	FoldRule   = entity.FoldRule   // how names are compared: two are the same when their folds are equal
 	ClientRule = entity.ClientRule // one of a share's client rules, as MOUNT's EXPORT lists them
 )
+
+// FoldUpcase is the fold extended attribute names are compared by on every
+// share, and file names on a case-insensitive one.
+const FoldUpcase = entity.FoldUpcase
 
 // ClientNone is a ClientRule's Access that refuses the clients it matches.
 const ClientNone = entity.AccessNone
@@ -444,6 +449,7 @@ type FilesystemInfo struct {
 // Capabilities is what a share's files can carry, fixed while it is mounted.
 type Capabilities struct {
 	CaseSensitive, CasePreserving bool
+	Fold                          FoldRule // how the share compares file names
 	MaxNameBytes                  int
 	ACLs, Xattrs, Streams, Links  bool
 	TimeGranularity               time.Duration

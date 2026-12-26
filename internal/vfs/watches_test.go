@@ -307,6 +307,9 @@ func TestADirectoryChangedByHandleIsReported(t *testing.T) {
 	_, err = s.SetAttr(ctx, admin, vfs.Target{H: sub}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o750)})
 	s.must(t, err)
 	heard(t, s, cb, "sub")
+	_, err = s.ChangeXattrs(ctx, admin, vfs.Target{H: sub}, []vfs.Xattr{{Name: []byte("k"), Value: []byte("v")}})
+	s.must(t, err)
+	heard(t, s, cb, "sub", "sub")
 }
 
 // Every change to a file's data or attributes through an open is reported:

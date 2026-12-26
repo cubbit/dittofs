@@ -251,7 +251,7 @@ func (fs *Filesystem) nodeFlavors(ctx context.Context, c vfs.Call, n *pseudofs.N
 // installation's fixed capabilities, so it reports a filesystem's attributes
 // as a share does (RFC 17 §4.9).
 var pseudoCapabilities = vfs.Capabilities{
-	CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+	CaseSensitive: true, CasePreserving: true, Fold: entity.FoldIdentity, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
 }
 
 // StatFS is the share's usage and share-wide quota, what its files can
@@ -316,7 +316,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: caseSensitive, CasePreserving: true, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
 			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},

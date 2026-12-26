@@ -78,8 +78,8 @@ func TestFoldUpcase(t *testing.T) {
 			t.Errorf("%q vs %q: same %v, want %v", c.a, c.b, got, c.same)
 		}
 	}
-	if got := FoldUpcase.Fold([]byte("a\xffb")); string(got) != "A\xffB" {
-		t.Errorf("invalid UTF-8 folded to %q", got)
+	if got := FoldUpcase.Fold([]byte("a\xffb")); string(got) != "a\xffb" {
+		t.Errorf("a name that is not UTF-8 folded to %q, want its own bytes %q", got, "a\xffb")
 	}
 	if got := FoldIdentity.Fold([]byte("ReadMe")); string(got) != "ReadMe" {
 		t.Errorf("identity fold changed the name: %q", got)

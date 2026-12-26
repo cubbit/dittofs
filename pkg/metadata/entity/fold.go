@@ -54,24 +54,21 @@ var upcase = func() *[1 << 16]uint16 {
 	return &t
 }()
 
-// Fold is name's key under rule. Bytes that are not valid UTF-8, which
-// ValidateName refuses on a share folded by FoldUpcase, are kept as they
-// are, so every name still has one key.
+// Fold is name's key under rule: two names are the same under it exactly when
+// their folds are equal. A name that is not valid UTF-8, which has no UTF-16
+// code units and which ValidateName refuses on a share folded by FoldUpcase,
+// folds to itself, whole, so it matches only its own bytes.
 func (r FoldRule) Fold(name []byte) []byte {
-	if r != FoldUpcase {
+	if r != FoldUpcase || !utf8.Valid(name) {
 		return name
 	}
 	out := make([]byte, 0, len(name))
 	for len(name) > 0 {
 		c, n := utf8.DecodeRune(name)
-		switch {
-		case c == utf8.RuneError && n <= 1:
-			out = append(out, name[0])
-		case c <= 0xFFFF:
-			out = utf8.AppendRune(out, rune(upcase[c]))
-		default:
-			out = append(out, name[:n]...)
+		if c <= 0xFFFF {
+			c = rune(upcase[c])
 		}
+		out = utf8.AppendRune(out, c)
 		name = name[n:]
 	}
 	return out

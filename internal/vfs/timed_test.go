@@ -289,6 +289,10 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 			_, err := svc.SetXattr(ctx, admin, vfs.Target{H: f}, entity.Xattr{Name: []byte("user.set"), Value: []byte("v")}, vfs.XattrEither)
 			return err
 		}},
+		{"ChangeXattrs", vfs.OpChangeXattrs, "ok", func() error {
+			_, err := svc.ChangeXattrs(ctx, admin, vfs.Target{H: f}, []vfs.Xattr{{Name: []byte("user.changed"), Value: []byte("v")}})
+			return err
+		}},
 		{"RemoveXattr", vfs.OpRemoveXattr, "ok", func() error {
 			_, err := svc.RemoveXattr(ctx, admin, vfs.Target{H: f}, []byte("user.removed"))
 			return err

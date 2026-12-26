@@ -268,6 +268,11 @@ func (rec *Mutations) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 	return rec.s.SetXattr(ctx, c, t, x, m)
 }
 
+func (rec *Mutations) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (_ vfs.WCC, err error) {
+	defer rec.start(Mutation{Op: vfs.OpChangeXattrs, Open: t.Open})(&err)
+	return rec.s.ChangeXattrs(ctx, c, t, xs)
+}
+
 func (rec *Mutations) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (_ vfs.WCC, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRemoveXattr, Open: t.Open})(&err)
 	return rec.s.RemoveXattr(ctx, c, t, name)
