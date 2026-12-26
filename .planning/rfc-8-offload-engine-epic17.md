@@ -189,7 +189,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | R26 | `fill` decides per demanded extent: fill unless the journal's free capacity is below the fill low-water mark, or the read is part of a sequential scan longer than the read-ahead window | SHOULD | RFC 8 §7.3, §3.1 | T17.5 |
 | R27 | `fill` takes plain inputs, does no I/O, holds no component, and calls no other policy function | MUST NOT | RFC 8 §3.1 | T17.5 |
 | R63 | `fill` is a gate, never what keeps a read correct: with the gates' switch off it fills every demanded extent, and the Group A rows still pass | MUST NOT | RFC 8 §3.2, E3; epic 16, D6 | T17.9 |
-| R28 | `Fill` is passed exactly the verified bytes fetched for one carved span, with that span's ref's `Newest` and the `asOf` the journal answered before the covering lookup that produced the fetched resolution: step 1's for a demand read and for its R64 re-fetch, the triggering read's step 1 for a hint, never one read after that lookup | MUST | RFC 8 §7.2; RFC 1 §3.4 | T17.5, T17.6 |
+| R28 | `Fill` is passed exactly the verified bytes fetched for one carved span, with that span's ref's `Newest` and the `asOf` the journal answered before the covering lookup that produced the fetched resolution: step 1's for a demand read and for its R64 re-fetch, never one read after that lookup; a hint carries the `asOf` of the triggering read's last pass, which the journal answered before the hint's lookup (amended 2026-12-26, the user's choice) | MUST | RFC 8 §7.2; RFC 1 §3.4 | T17.5, T17.6 |
 | R29 | A refused fill is not an error, and a fill never delays or fails the reply | MUST NOT | RFC 8 §7.2, E10; RFC 3 §4.2 | T17.5 |
 
 **The speculator**
@@ -202,7 +202,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window | MUST | RFC 8 §7.4 | T17.6, T17.7 |
 | R34 | §7.4 S4: speculation is memory only; a frontier lost to a restart is relearnt from the next reads | MUST | RFC 8 §7.4, §3.3 | T17.4, T17.6 |
 | R35 | §7.4 S5: no speculative fetch for a block the journal holds whole; for a block held in part, only the missing chunks unless the whole block costs fewer round trips | MUST NOT | RFC 8 §7.4, §7.8, E25 | T17.6 |
-| R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints | invariant | RFC 8 §7.4 | T17.6 |
+| R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints; the window is never more than 64 blocks, whatever the cap, and a read a client delivers out of order resets it too (amended 2026-12-26, the user's choice) | invariant | RFC 8 §7.4 | T17.6 |
 | R37 | A cancelled or abandoned speculative fetch fails no read | MUST | RFC 3 §4.4, §4.5 | T17.7 |
 
 **Clone**
@@ -728,7 +728,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
   each read's `(file, off, len)` updates the window as R36 says, the only work on `Read`'s
-  goroutine; each hint is a `(binding, file, block)` carrying the triggering read's step-1 `asOf` (R28),
+  goroutine; a read's hints are queued once the journal has answered it, and a read it never answered resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
@@ -737,14 +737,14 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   chunk out of it by `Ref.Hash`, as T17.4 does for a demand read, and hands each span its own
   chunk's bytes to `fill`; each consumer runs inside its binding's gate, so `Unbind` and `Drop` wait
   for it, and a hint left on a binding whose gate has shut, by `Unbind` or `Drop`, is discarded
-  unissued;
+  unissued; a scan pays one covering lookup at the file's end, which stops its read-ahead (amended 2026-12-26, the user's choice);
   no hint is issued for a file whose scan `fill`'s rule 2 would decline (D7's `decision:`); a read
   that does not continue cancels the file's queued hints, and so does a speculative fill refused as
   stale, which also resets the file's window, so a file appended while it is read (a log tail)
   stops being read ahead until a read continues it again with a fresh `asOf`. `Handle.Extents` joins `Deps`, its first
   caller here; the in-memory journal gains `Extents`, held to the real journal's by the agreement
   test. In `enginetest`, `WithoutReadahead() Option`, epic 12's D8 control for RFC 5's engine
-  rows, made real: read-ahead off for every share the fixture binds. Consumed by `Read`, and by
+  rows, made real: read-ahead off for every share the fixture binds. It binds a one-byte read-ahead cap, which also declines a continuing read's fill, so a row comparing read-ahead on and off compares both (amended 2026-12-26, the user's choice). Consumed by `Read`, and by
   T17.7.
 - **Acceptance criteria:**
   - The window follows R36's example step by step.
@@ -774,7 +774,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   another file is issued, one held prefetch released, and the next get to reach the store is the
   demand read's, not a queued hint's (catches a hint issued through `Fetch`, which would queue as
   demand ahead of it, R31, R45); `Unbind` of a share with a consumer held mid-stream, returning while the get is still held,
-  with no consumer left running (catches a consumer outliving its share, E13); the agreement test for
+  with no consumer left running (amended 2026-12-26, the user's choice) (catches a consumer outliving its share, E13); the agreement test for
   `Extents`; a sequential read under `WithoutReadahead`, no prefetch issued (catches a control that
   leaves read-ahead on).
 

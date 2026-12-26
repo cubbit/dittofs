@@ -2979,7 +2979,7 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
 - **S3 — it is bounded.** Bytes of speculation in flight per share **MUST** stay
   within the share's speculation budget, and read-ahead ahead of one reader within
   its window. A whole block fetched inside the window may also fill the file's
-  bytes it carries past the window, up to one more block. A speculative fetch's
+  bytes it carries past the window, up to one more block. The window also has a fixed maximum the engine sets, whatever the share's cap (amended 2026-12-26, the user's choice). A speculative fetch's
   bytes count until its fills have returned.
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
@@ -2990,8 +2990,8 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   chunks it does not hold, unless asking for the whole block costs fewer round
   trips ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)).
 
-**Read-ahead.** The speculator keeps, per open file, the end of the last read and
-a window.
+**Read-ahead.** The speculator keeps, per file, the end of the last read and
+a window: it sees no open, so a read a client delivers out of order resets the window. A read's hints are queued once the journal has answered it (amended 2026-12-26, the user's choice).
 
 > **Example — sequential detection.** A reader reads `f` at `[0, 1)`, `[1, 2)`,
 > `[2, 3)` MiB. The second read starts where the first ended, so the speculator
@@ -3002,7 +3002,7 @@ a window.
 > to the window's end past the read, rounded down to a block edge, so each byte
 > is hinted once and no hint passes the window. A read at 900 MiB does not
 > continue, and resets the window to zero; a second read continuing from 900 MiB
-> opens it again. With 4 MiB blocks:
+> opens it again. With 4 MiB blocks (amended 2026-12-26, the user's choice):
 >
 >     read [0,1)    → window 0            (nothing known yet)
 >     read [1,2)    → window 1 block      → hint [2, 4) MiB
