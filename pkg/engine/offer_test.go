@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
+	"github.com/cubbit/dittofs/pkg/carver/assembler"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
@@ -24,11 +25,19 @@ import (
 // offerLimit is a pass's limit no test's files reach.
 const offerLimit = 1 << 20
 
-// cutter is the carver's cut, as a pass calls it.
+// cutter is the carver's cut and fold, as a pass calls them.
 type cutter struct{}
 
 func (cutter) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool, emit func(carver.Chunk, []byte) error) (int64, error) {
 	return carve.Cut(r, base, s, buf, realEnd, emit)
+}
+
+func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
+	f, err := assembler.New(c)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // passOver is an offload pass over files of the unit's share, which registers
@@ -42,6 +51,7 @@ func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offl
 	p.Register = func([]journal.Offer) func() { return func() {} }
 	p.Removed = func() bool { return false }
 	d.Carver = cutter{}
+	p.BlockTarget = carver.MinBlockTarget
 	if p.Settings, err = carve.NewSettings(enginetest.Target, false, [32]byte{}, [32]byte{1}); err != nil {
 		t.Fatalf("carver settings: %v", err)
 	}

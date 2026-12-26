@@ -25,10 +25,19 @@ type Store interface {
 	Budget() entity.Budget
 }
 
-// Carver is the carver, as the pass calls it: one Cut per stretch.
+// Carver is the carver, as the pass calls it: one Cut per stretch, and one
+// fold per pass.
 type Carver interface {
 	Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
 		emit func(carver.Chunk, []byte) error) (consumed int64, err error)
+	NewFold(c carver.AssemblerConfig) (Fold, error)
+}
+
+// Fold is the block assembler's fold, as the pass calls it (RFC 2 §5): each
+// chunk added in file order, file after file, and the pass finished once.
+type Fold interface {
+	Add(c carver.ChunkInfo) ([]carver.BlockPlan, carver.Disposition)
+	Finish(now time.Time) (last *carver.BlockPlan, held bool)
 }
 
 // Clock is the node's time, which a tail's age is measured on.
@@ -68,8 +77,11 @@ type Pass struct {
 	// cut and named under them, whatever the share's records say meanwhile.
 	Namespace entity.NamespaceID
 	Settings  carver.Settings
-	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut
-	Stats     *Stats        // the binding's, which the pass adds its series to
+	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut, a short last block this old put
+	// BlockTarget is the share's block target, the carried bytes a block
+	// closes at.
+	BlockTarget int64
+	Stats       *Stats // the binding's, which the pass adds its series to
 
 	// Capture takes the files' guards in file-identity order, syncs them and
 	// commits their pending existence, and answers each file's Through, the
@@ -88,4 +100,7 @@ type Pass struct {
 
 	// carved, when a test sets it, is handed each chunk the pass carves.
 	carved func(carver.ChunkInfo) error
+	// planned, when a test sets it, is handed each plan the pass would take
+	// to Intent.
+	planned func(carver.BlockPlan) error
 }
