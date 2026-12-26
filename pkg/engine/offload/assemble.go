@@ -54,7 +54,7 @@ func assemble(d Deps, p Pass) (*assembly, error) {
 // add folds in the next chunk, in file order, and takes on each plan it
 // closed.
 func (a *assembly) add(c carver.ChunkInfo) error {
-	closed, _ := a.fold.Add(c)
+	closed, _ := a.fold.Add(c) // a disposition counts only once its plan commits
 	for _, pl := range closed {
 		if err := a.take(pl); err != nil {
 			return err

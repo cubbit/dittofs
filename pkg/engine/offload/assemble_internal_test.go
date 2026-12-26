@@ -3,6 +3,7 @@ package offload
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 		{"zero refs at K, no block keys", carver.BlockPlan{Refs: []carver.ChunkInfo{ref(a, 9, true), ref(a, 9, true)}}, 20, true},
 		{"zero refs at K + 1", carver.BlockPlan{Refs: []carver.ChunkInfo{ref(a, 9, true), ref(a, 10, true)}}, 21, false},
 		{"two files at K + 1, both refused", carver.BlockPlan{
-			Carried: []carver.ChunkInfo{ref(a, 4, false), ref(c, 5, false)},
+			Carried: []carver.ChunkInfo{ref(a, 5, false), ref(c, 5, false)},
 			Refs:    []carver.ChunkInfo{ref(a, 5, false), ref(a, 4, true), ref(c, 5, false)}}, 21, false},
 		{"two files, each file's keys once", carver.BlockPlan{
 			Carried: []carver.ChunkInfo{ref(a, 4, false), ref(c, 5, false)},
@@ -61,6 +62,9 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 			}
 			if len(handed) != want || handed[len(handed)-1].Refs[0] != next.Refs[0] {
 				t.Fatalf("%d plans handed on, want %d, the next plan of the same file last", len(handed), want)
+			}
+			if r.taken && !slices.Equal(handed[0].Refs, r.plan.Refs) {
+				t.Errorf("handed on refs %v, want the plan's own %v", handed[0].Refs, r.plan.Refs)
 			}
 			err := as.refused[a]
 			switch {

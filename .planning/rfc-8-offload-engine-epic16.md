@@ -890,7 +890,11 @@ A suggestion only: one pull request per subtask works as well.
   document needs: `Register func(offers []journalc.Offer) (release func())`, called inside
   `OffloadMany`'s callback before the guards are released (R17); `Removed func() bool`, called once
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
-  (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8).
+  (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
+  more this epic fills: `Pass.BlockTarget`, which the binding sets from the remote settings'
+  `block_target` (`RemoteSettings.BlockTarget`), since the fold refuses one under
+  `carver.MinBlockTarget`; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
+  in T16.1, over `assembler.New`.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload

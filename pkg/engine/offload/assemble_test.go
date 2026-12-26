@@ -257,6 +257,9 @@ func TestAssembleTimeIsNotCarveTime(t *testing.T) {
 		t.Fatalf("%d plans handed on inside Cut, want at least 2", plans)
 	}
 	st := c.carver()
+	if st.Stretches == 0 {
+		t.Fatalf("no Cut counted, want the pass's stretches cut")
+	}
 	if want := time.Duration(st.Stretches) * cutTime; st.Duration != want {
 		t.Errorf("carver_duration_seconds sum %v, want %v for %d Cuts: %d seconds were spent handing plans on", st.Duration, want, st.Stretches, plans)
 	}
