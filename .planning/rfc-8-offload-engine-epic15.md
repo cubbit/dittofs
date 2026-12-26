@@ -64,11 +64,11 @@ it needs: the floor `K` must hold, the block's `encodings`, and the zero-ref com
 ### 1.1 In scope
 
 `offloadDue`; the `offload/` package and the ports it declares; the engine's `Deps.Carver`,
-`Deps.Chain` and `Deps.Puts`; the content wiring's carver, fold, and chain per store configuration for the fixture; the
+`Deps.Chain` and `Deps.Puts` (moved to epic 16, see the T15.5 and T15.6 as-built notes); the content wiring's carver, fold, and chain per store configuration for the fixture; the
 in-memory journal's `OffloadMany`; `kvstore`'s floor check, key-budget accessor, block `encodings`
 and zero-ref commit, and its commit's over-`K` path; the pipeline's series, its `carver_` series and
 its pass span; the `unit/engine-allocs` option; the block record's fuzz target; O1's crash leg, red;
-the RFC 8 §2.1 and §6.7 and RFC 6 §10.1 amendments (D12).
+the RFC 8 §2.1, §3.1, §6.3 and §6.7 and RFC 6 §2, §8.1 and §10.1 amendments (D12).
 
 ### 1.2 Out of scope
 
@@ -87,7 +87,7 @@ the RFC 8 §2.1 and §6.7 and RFC 6 §10.1 amendments (D12).
   ledger row "Snapshot-hold ordering in the pipeline" (D9).
 - O7, the stale epoch: the cluster stage, the plan's §6.1 row "The cluster rules".
 - The dedup oracle, `Offloaded`: deferred by RFC 0 §3.1 and RFC 8 §6.5.
-- Composing the provider, the stores and `codec.Store` in the node: the integration epic (but D2).
+- Composing the provider, the stores and `codec.Store` in the node: the integration epic.
 - The removal path on the scheduler: epic 14. The overwrite-prune kind, the put-unhealthy and
   throttling-store legs of epic 14's rows, and the puts and commits of "one run per key": epic 16.
 - The soak over hours with remote faults: epic 22's `engine-offload-soak`. RFC 8 §6.3's "again as
@@ -133,8 +133,8 @@ cited by number and title and not copied.
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T15.2, T15.4, T15.10 | the floor and the commit's key counts are checked over the memory KV, Badger under `t.TempDir()` and FoundationDB where it runs; O1's crash leg runs over the real journal on a real directory with its crash seam, in `engine-offload` (epic 12's D9) |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T15.5, T15.6, T15.10 | RFC 8 §6.3's five-failures `decision:` at the count (T15.10); the chunk-age `ponytail:` (T15.6); this epic's own markers, each named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every test names the planted break it catches; the floor is shown one key below and at the floor; the pipeline's checks run with the fault cleared and set |
-| rule 11, **A symbol is exported only if the RFC's interface uses it** | T15.5, T15.6 | `offload`'s states and `offloadDue` are unexported; `offload` exports its entry point and the ports the engine fills (D1); the engine adds three `Deps` members and the `Stats.Carver` field (D14) |
-| rule 12, **Each subtask creates only what it declares** | all | each port, `Deps` member and in-memory journal call lands with its first caller; `offloadDue`'s first production caller is epic 14's `Dirty` handler and age tick (its T14.3), and `offload.Run`'s is epic 16's offload source, each named; the one departure is D2's three `Deps` members, which join here before epic 16 calls them, under a `decision:` at `New` |
+| rule 11, **A symbol is exported only if the RFC's interface uses it** | T15.5, T15.6 | `offload`'s states and `offloadDue` are unexported; `offload` exports its entry point and the ports the engine fills (D1); the engine adds no `Deps` member and no `Stats.Carver` field here: epic 16 adds them (the T15.5 and T15.6 as-built notes) |
+| rule 12, **Each subtask creates only what it declares** | all | each port, `Deps` member and in-memory journal call lands with its first caller; `offloadDue`'s first production caller is epic 14's `Dirty` handler and age tick (its T14.3), and `offload.Run`'s is epic 16's offload source, each named; D2's exception is dropped with D2 (the T15.5 as-built note) |
 
 ## 3. Requirements and invariants
 
@@ -146,7 +146,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | --- | --- | --- | --- | --- |
 | R1 | `offload/`'s production code imports only the components' contracts, never an implementation | MUST NOT | RFC 8 §2.8; RFC 0 §1.2 | T15.5 |
 | R2 | Each interface the engine declares holds exactly the methods it calls, the pipeline's included; a declared method nothing calls fails the architecture test | test row | RFC 8 §2.1; §15.3 "§2.1 declared interfaces" | T15.5 |
-| R3 | The engine calls the carver's `Cut`, `ChunkID` and `BlockName`, reads a namespace's settings' `Max`, and drives the assembler's fold and its constructor; it never builds a namespace's settings and reads no key material, which the content wiring holds and hands it sealed | MUST NOT | RFC 8 §2.1 (as amended here, D12) | T15.5, T15.6 |
+| R3 | The engine calls the carver's `Cut`, `ChunkID` and `BlockName`, reads a namespace's settings' `Max` (and `Min` and `Target` for the chunk-size series' buckets), and drives the assembler's fold and its constructor; it never builds a namespace's settings and reads no key material, which the content wiring holds and hands it sealed | MUST NOT | RFC 8 §2.1 (as amended here, D12) | T15.5, T15.6 |
 | R4 | Every capability the pipeline calls is a method on an interface held by declaration, supplied at construction; an absent one fails construction with an error naming it | MUST | RFC 8 §2.1, §2.2 | T15.5 |
 | R5 | The pipeline holds no bytes and persists nothing; its state is rebuilt by re-offering | invariant | RFC 8 §6.3 O8, §3.1, §3.3 | T15.5, T15.10 |
 
@@ -165,7 +165,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | --- | --- | --- | --- | --- |
 | R10 | The pass holds each file's guard only while capturing and while committing, never across a put, and takes several files' guards in file-identity order | MUST | RFC 8 §6.4, §6.3 (Capture) | T15.5, T15.9 |
 | R11 | Capture syncs the files and commits their pending existence before the offer, then opens it with `OffloadMany`, each file's `Through` the version that commit covered, so nothing is offered whose existence did not commit | MUST | RFC 8 §6.3 (Capture), §6.4; RFC 1 §3.3 | T15.5 |
-| R12 | Capture records with the offer the share's write namespace and that namespace's chunking settings, under which every chunk ID of the pass is computed; a plan itself names neither | MUST | RFC 8 §6.3 (Capture), §6.6; RFC 2 §4.3 | T15.5 |
+| R12 | Capture records with the offer the share's write namespace and that namespace's chunking settings, under which every chunk ID of the pass is computed; a plan itself names neither | MUST | RFC 8 §6.3 (Capture), §6.6; RFC 2 §4.3 | T15.5, T15.6 (`Pass` fields); epic 16 T16.3 (read once) |
 | R13 | A failed Capture offered nothing and ends the pass with `Retry` for each file | MUST | RFC 8 §6.3 (Capture) | T15.5 |
 
 **Carve**
@@ -176,7 +176,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R15 | A run is widened only over contiguous offloaded held bytes the offer carries as neighbours, only to re-tile a ref the run partly replaces; no offloaded byte is read outside an offer | MUST NOT | RFC 8 §6.7, RFC 8 E18; RFC 1 §3.3 | T15.6 |
 | R16 | `realEnd` is true at a hole, at the file's settled end and at an offloaded neighbour, false where `limit` or the age cut the stretch | MUST | RFC 8 §6.7; RFC 2 §2.4 | T15.6 |
 | R17 | On an artificial end nothing past `consumed` is reported and the tail stays **Dirty**; once the tail's oldest byte reaches the maximum age the end is passed as real | MUST | RFC 8 §6.7, RFC 8 E20; RFC 2 §2.4 | T15.6 |
-| R18 | The Carve state ends a stretch, as real, before any extent of at most `Max` bytes whose replaced refs' keys, with one chunk's and a commit's per-block and per-file keys, would pass `K`; the end may fall inside an extent, down to one byte past the stretch's start, so no stretch is empty; it counts from the covering lookup it reads first, which Assemble reuses | MUST | RFC 8 §6.7; RFC 2 §2.4, §5.2 (P2) | T15.6 |
+| R18 | The Carve state ends a stretch, as real, before any extent of at most `Max` bytes whose replaced refs' keys, with one chunk's and a commit's per-block and per-file keys, would pass `K`; the end may fall inside an extent, down to one byte past the stretch's start, so no stretch is empty; it counts from the covering lookup it reads first, and hands each chunk's count to Assemble in its `Keys` | MUST | RFC 8 §6.7; RFC 2 §2.4, §5.2 (P2) | T15.6 |
 | R19 | A failed covering lookup or `Cut` ends the pass; blocks already reported stay reported, the rest stays **Dirty** | MUST | RFC 8 §6.3 (Carve) | T15.6 |
 | R20 | Every `carver_` series is observable, derived from what `Cut` hands back, labelled with the namespace | MUST | RFC 2 §2.3; RFC 25 §2.8 | T15.6 |
 | R21 | A chunk's all-zero flag is set from the bytes `emit` hands over, never on a chunk holding a non-zero byte; the bytes are not kept past `emit` | MUST | RFC 2 §2.2, §5.1, §10.1 | T15.6 |
@@ -280,7 +280,7 @@ other row has a test here.
   architecture test reads every production package of the engine.** RFC 8 §2.8 has `offload/` import
   only contracts, and the engine imports `offload/`, so the pipeline cannot take the engine's
   `Deps` types. It declares, in contract types, exactly what it calls: `Offers` (`OffloadMany`),
-  `Store` (`Covering`, `Intend`, `Commit`, `Abandon`, `Budget`), `Carver`, `Fold`, `Material`, `Chain`, `Puts`,
+  `Store` (`CoveringRecords`, `Intend`, `Commit`, `Abandon`, `Budget`), `Carver`, `Fold`, `Material`, `Chain`, `Puts`,
   `Put` and `Flow` (`Upload`) (T15.5). The engine's `Handle` and `Content` embed
   `offload.Offers` and `offload.Store`, so one value satisfies both by declaration and no assertion
   converts it (RFC 8 §2.2). §15.3's "§2.1 declared interfaces" type-checks `pkg/engine`'s own files
@@ -293,7 +293,9 @@ other row has a test here.
   builder (its engine-level `Chain` and its `Deps.Puts` function field), so neither is built.
   Prior art: the first part's `CloneHold`,
   which the root adapts from open state, an interface the consumer declares (checked).
-- **D2, `Deps` gains `Carver`, `Chain` and `Puts`, refused by name at `New`; the content wiring
+- **D2 (superseded by T15.5's and T15.6's as-built notes: offload stays off by default, so the
+  members join the engine's `Deps` with epic 16's offload source, refused only where offload is
+  on), `Deps` gains `Carver`, `Chain` and `Puts`, refused by name at `New`; the content wiring
   builds them; the node supplies them from this epic (the user's decision, 2026-11-26).** RFC 8 §2.1
   makes an absent capability fail construction, and the first engine code that holds them is this
   epic's. The carver's settings need the namespace's chunk-ID key, and the chain a
@@ -402,13 +404,15 @@ other row has a test here.
   dirty bytes, never by `Done` (RFC 8 §11.4). A file is offered in passes of its own
   from its first failed pass, while it backs off (RFC 8 §6.3 O6); RFC 8 §6.3's five-failures
   `decision:` sits at the health condition (T15.10). Prior art: none found.
-- **D12, RFC 8 §2.1 and §6.7, and RFC 6 §10.1, are amended in this pull request.** The carver row names "the carver's
-  `Cut`, `ChunkID` and `BlockName`, a namespace's settings, which the content wiring builds and the engine holds sealed, reading only their `Max`; the
+- **D12, RFC 8 §2.1, §3.1, §6.3 and §6.7, and RFC 6 §2, §8.1 and §10.1, are amended in this pull request.** The carver row names "the carver's
+  `Cut`, `ChunkID` and `BlockName`, a namespace's settings, which the content wiring builds and the engine holds sealed, reading their `Max`, and `Min` and `Target` for the size buckets (T15.6); the
   assembler's fold and its constructor"; the handle row drops `Offload`, since Capture always calls
   `OffloadMany`, one `Capture` or many, which RFC 1 §3.3 has `Offload` built on; the block-metadata
   row names the content view's `Abandon`, for O4, and its `Budget`, which RFC 6 §10.1's sketch of
   `Content` gains with D4's struct; §3.1's decision table, §6.3's paragraph on the put streaming
-  from the offer and §6.7 name `OffloadMany` where they said `Offload`. Each is what §15.3's check enforces once the declarations land, so the RFC matches
+  from the offer and §6.7 name `OffloadMany` where they said `Offload`; §6.7 hands the count of
+  replaced refs to Assemble in Keys, and RFC 6 gains `CoveringRecords` and the `Span` sketch's `Hidden` and `Continues`, one stored record
+  a span, with §8.1's text (T15.6). Each is what §15.3's check enforces once the declarations land, so the RFC matches
   the build. Prior art: none found.
 - **D13, the `Throttled` outcome is `Upload`'s `remote.ErrThrottled`.** RFC 8 §6.3 O6 exempts a
   pass a full syncer queue refused, and the RFC 3 plan reuses `remote.ErrThrottled` for that
@@ -483,33 +487,36 @@ pkg/metadata/kvstore/            (its contract types in #5775's metadata contrac
 pkg/engine/
   policy.go                T15.1  offloadDue; journalStats.Workers
   policy_test.go           T15.1
-  deps.go                  T15.5  Deps.Carver, Chain, Puts; Handle and Content embed offload's ports
-  engine.go                T15.1  uploadWorkers set in New; T15.5  New refuses each missing one by name
-  types.go                 T15.6  Stats.Carver, CarverStats
-  imports_test.go          T15.5  offload/'s row; pkg/carver root and internal/params admitted
+  deps.go                  T15.5  Handle embeds offload's ports; T15.6 Content embeds offload.Store (Deps.Carver, Chain, Puts: epic 16)
+  engine.go                T15.1  uploadWorkers set in New (the refusals at New: epic 16)
+  imports_test.go          T15.5  offload/'s row; pkg/carver root and internal/params admitted; T15.6 the pipeline's test rows (carve, pkg/metadata, kvtest, sim)
   conformance/arch_test.go T15.5  the declared-interfaces check over every production package
   conformance/rfc8_offload_test.go  T15.10  O1's crash leg
   offload/
     doc.go                 T15.5  what the package holds and imports
-    ports.go               T15.5  Offers, Store, Carver, Fold, Chain, Puts, Put, Flow; Deps
+    ports.go               T15.5  Offers, Deps, Pass; T15.6 Store, Carver, Clock, File, Pass's Share, Namespace, Settings, MaxAge, Stats; T15.7 Fold; T15.8 Chain, Puts, Put, Flow
     run.go                 T15.5  Run, Pass, the states' sequence; T15.10 deadlines, the outcome
     capture.go             T15.5
     carve.go               T15.6
     assemble.go            T15.7
     intent.go put.go       T15.8
     commit.go              T15.9
-    stats.go               T15.6, T15.10
+    stats.go               T15.6  Stats, CarverStats (the engine's Stats.Carver: epic 16); T15.10
     *_test.go              T15.5 to T15.10  package offload_test
   enginetest/
     fake.go                T15.5  OffloadMany and report on the in-memory journal; the Offered fault wrapper
     components.go          T15.5  WithCarver, WithChain composed, RestartWithFreshKeys, WrapKeys; their refusals withdrawn
+pkg/metadata/
+  covering.go              T15.6  CoveringRecords: one span per stored record, Hidden and Continues
+  entity/content.go        T15.6  Span.Hidden, Span.Continues
+  offload.go               T15.6  fileCost's ponytail narrowed
 internal/node/content/
-  content.go               T15.5  Carver, Chain, Puts in Deps (D2)
+  content.go               T15.5  Carver, Chain, Puts in Deps (D2, superseded: epic 16)
   carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor
 test/engine/offload-known.yaml  T15.5  41 messages rewritten; T15.10 O1's crash leg
 test/suites.yaml           T15.8  unit/engine-allocs; T15.3 the fuzz target's line
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.1's three rows, §3.1, §6.3, §6.7 (D12)
-docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content gains Budget, Abandon (D12)
+docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content gains Budget, Abandon (D12); T15.6 §8.1 and the Span sketch
 ```
 
 ## 6. Subtasks
@@ -648,7 +655,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 - **Deliverables:**
   - `offload/ports.go`, each port holding what `offload/` calls, in contract types (D1). The full
     set is below; each method lands with the subtask that first calls it, so the declared-
-    interfaces check stays green on every change: this subtask declares `Offers`; T15.6 `Carver.Cut`, `Store.Covering` and `Store.Budget`; T15.7
+    interfaces check stays green on every change: this subtask declares `Offers`; T15.6 `Carver.Cut`, `Store.CoveringRecords` and `Store.Budget`; T15.7
     `Carver.NewFold` and `Fold`; T15.8 `Carver.ChunkID`, `Carver.BlockName`, `Material`, `Chain`, `Puts`,
     `Put`, `Flow` and `Store.Intend`; T15.9 `Store.Commit` and `Store.Abandon`. The engine's
     `Deps` members and embeddings follow the same steps:
@@ -658,7 +665,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
     		fn func(ctx context.Context, offers []journalc.Offer, report func(id journalc.FileID, offloaded []journalc.Extent) error) error) error
     }
     type Store interface {
-    	Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
+    	CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
     	Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i metac.Intent) error
     	Commit(ctx context.Context, bc metac.BlockCommit) (metac.CommitResult, error)
     	Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error
@@ -782,7 +789,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   nothing at either store (catches a put into another configuration's store, R65); a
   namespace whose store names no composed configuration, `Pin`, `Current` and `Settings` each
   refused naming it (catches a fallback to another configuration, R65).
-- **Rules:** rule 6, the 41 messages; rule 7, the walk; rule 9, D2's `decision:` at `New`; rule 12, each port with its first caller, D2's members excepted.
+- **Rules:** rule 6, the 41 messages; rule 7, the walk; rule 9, D2's `decision:` at `New`; rule 12, each port with its first caller, D2's members excepted (both superseded: see the as-built note below).
 - **As built (2026-12-23):** offload stays off by default for v1.0, so no node composes the
   offload path and a refusal at `New` would make every default node compose keys. D2's members
   (`Deps.Carver`, `Deps.Chain`, `Deps.Puts`, their refusal at `New` and its table), `Content`
@@ -795,7 +802,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   holds only `Settings`: `Cut`, `ChunkID`, `BlockName` and `NewFold` join it with the ports that
   call them. `NewOffload` takes its store configurations as an argument rather than through
   `Params`, and a configuration answers a put's codec by namespace and store (`StoreConfig.Store`),
-  since a codec serves one namespace.
+  since a codec serves one namespace. (Moved again by T15.6's as-built note: the engine's `Deps`
+  members and their refusal at `New` to epic 16's T16.1, R12's read-once test to its T16.3; T15.8
+  adds only `offload.Deps`' `Chain` and `Puts` ports.)
 
 ### T15.6 Carve
 
@@ -817,7 +826,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   span, while the commit charges a cut for each (5 keys, a retirement included). Counting
   `Replaced` once for that span leaves a file with more such refs than `K` holds (about 41 at
   Badger's `K` of 214) out of every commit, Dirty for ever. The key-budget end counts the refs
-  under an uncarved span, through `Covering`, before it plans from it
+  under an uncarved span, through `CoveringRecords`, a lookup of its own, before it plans from it
   (`fileCost`'s `ponytail:` in `pkg/metadata/offload.go`).
 - **Acceptance criteria:**
   - Every byte offered is in exactly one emitted chunk or in a tail past `consumed`.
@@ -840,6 +849,42 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   the in-memory journal's frozen `Offered`). R21's "not kept past `emit`" is held by RFC 2 epic 1's
   `TestPlanHoldsNoBytes`: `ChunkInfo` can hold no byte slice.
 - **Rules:** rule 3, the series; rule 9, the chunk-age `ponytail:`.
+- **As built (2026-12-25):** the offer always asks for `Widen`, since a pass cannot know before
+  it which runs partly replace a ref; only the run's own widening is conditional. Offload stays
+  off by default, so the engine's `Deps` gains no
+  `Carver` and `New` refuses none (`deps.go`'s `decision:`): the carver reaches the pass through
+  `offload.Deps`, and joins the engine's `Deps` with epic 16's offload source, refused only where
+  offload is on. `Content` embeds `offload.Store`. `Stats.Carver` is left to epic 16, which
+  copies `offload.Stats` into it; until then nothing would fill it. A run's end is real at a
+  hole and at carved bytes (an offloaded neighbour), read from the covering lookup one byte past
+  the run, and at the file's next stretch, where a widened run reaches it, and artificial at uncarved bytes the offer left out (the limit, the journal's own
+  bounds) and at the file's end until the file is aged. `entity.Span` gains `Hidden`, the refs an
+  overwrite record hides, so the key-budget end counts each ref under an uncarved span (the
+  T15.4 note); the covering lookup is not kept for Assemble, as each chunk's `Keys` already
+  carries the refs it replaces. After a key-budget end the rest of the stretch is carved in the
+  same pass, as runs of its own. A run widens over neighbours only when they hold the whole rest,
+  on that side, of the ref it partly replaces, so two runs never take one neighbour, and never
+  where a key-budget end would fall inside the widened bytes. The pass asks the store's
+  `CoveringRecords`, a lookup of its own, so the read path's `Covering` returns exactly develop's
+  spans (user decision 2026-12-25: v1.0 stays exact). In it a carved span, and each hidden
+  ref, is one stored record's: two records of one chunk that adjoin, as a clone's batches leave,
+  are two spans; a span whose first ref goes on in the record the span before it ended in says so
+  in `Continues`, so one ref under overwrite records of several versions (which never merge, RFC 6
+  §3.3) counts once, whatever the writes' size. So the count matches the cuts the commit makes, but for a ref a pending removal
+  masks whole, which no span shows (a `decision:` at `refPieces`). A record split between the
+  stretch and a neighbour counts twice (a `ponytail:`), so at K's floor a run never widens. A tail's age is its file's oldest
+  dirty write (a `ponytail:`), as no time per extent is offered. R12 holds through `Pass`'s
+  `Namespace` and `Settings`, values the caller fixes when it builds the pass, and the tests
+  recompute every chunk ID under them; reading them once per pass, with the test that a namespace
+  changed mid-pass leaves the pass's IDs alone, moves to epic 16's offload source (T16.3). The
+  content wiring's `Carver` still holds only `Settings`: its `Cut` joins with `Deps.Carver` in epic
+  16 (T16.1), so the tests here wrap `carve.Cut` themselves. T15.8 adds `offload.Deps`' `Chain` and
+  `Puts` ports with their first caller; the engine's `Deps.Carver`, `Deps.Chain` and `Deps.Puts`,
+  and their refusal at `New`, are epic 16's T16.1. The tests run in `offload_test`
+  over the fixture, with the carver built directly from `carve.NewSettings` and `carve.Cut`, and
+  a capture that commits existence through `CommitExistence`; the limit row's "next pass starting
+  at the boundary" waits on T15.9's report, so it checks the held chunks against one pass over
+  the whole file instead.
 
 ### T15.7 Assemble, and the plan's keys
 
@@ -877,7 +922,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 
 - **Track:** B. **Depends on:** T15.7.
 - **Covers:** R27 to R35, R54, R55, R58, R65 (the put's store, and a namespace with no configuration refused before any intent).
-- **Deliverables:** `intent.go`: the namespace check against the pass's current-namespace function
+- **Deliverables:** `Chain` and `Puts` join `offload.Deps` as ports, not the engine's `Deps` (epic
+  16's T16.1 adds those; T15.6's as-built note). `intent.go`: the namespace check against the pass's current-namespace function
   (D8, its `decision:`); `Chain.Pin`, and `Material.Current(ctx, ns, "chunk-id-key")`, a
   `keys.ErrMaterialDestroyed` from either refusing the plan before any intent with its extents left
   **Dirty**, since the share's current material includes its chunk-ID key (RFC 8 §10.4, RFC 5
@@ -938,7 +984,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   - Every reported extent has a committed ref, and every committed block's extents are reported.
   - A pass of three blocks whose second commit fails reports the first and third.
   - An all-zero stretch puts nothing and records no intent.
-- **Tests:** at the in-memory journal's offloaded bits and `kvstore`'s covering lookup: the second
+- **Tests:** at the in-memory journal's offloaded bits and `kvstore`'s covering lookup: a pass cut
+  by `limit` reports its chunks and holds its tail, and the next pass starts at the held boundary
+  and chunks as one pass over the whole file would (R17, handed here by T15.6's as-built note); the second
   of three commits failed through the fault `kv.KV`, the first and third reported (catches reports
   held back, R42, R43); a `report` failing, the extents dirty and the next pass's commit finding
   every ref committed (R44); an all-zero stretch, no intent, nothing at the store, one zero-ref
@@ -1045,13 +1093,13 @@ A suggestion only: one pull request per subtask works as well.
   rows `TestRFC1A_*` names for `OffloadMany` and `report` over the in-memory journal through the
   suite's opener if #5775 or the journal plan has given it one; otherwise T15.5 writes the
   agreement test the fake's other calls have and says so in its pull request.
-- **`Stats.Carver` is a field epic 11 did not freeze** (D14). It is additive; the S1 reviewers were
+- **`Stats.Carver` is a field epic 11 did not freeze** (D14), added by epic 16. It is additive; the S1 reviewers were
   not asked about it.
 - **Departures from epic 11's recorded declarations**, all additive, which the S1 reviewers did not
   see: `Deps.Puts` is the `offload.Puts` interface, not a function field (D1), and its `NewPut`
 takes the namespace (D16); the `Carver` port
   adds `ChunkID`, which the put source's recompute needs; `Content` adds `Budget` and `Abandon`
-  (D4, O4); `Stats.Carver` (D14). Epic 11's `PassesAborted`, a wholly removed pass, is epic 16's,
+  (D4, O4); `Stats.Carver` (D14, epic 16). Epic 11's `PassesAborted`, a wholly removed pass, is epic 16's,
   with §8.3.
 - **Needs on other epics and plans.** Epic 11's T11.5 lists `MarkOffloaded`
   under this epic; its first caller is epic 19's reseed (§1.2), and epic 11's document is not

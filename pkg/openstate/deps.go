@@ -49,6 +49,7 @@ type ClientRecords interface {
 	Delete(ctx context.Context, id entity.ClientID) error
 	DeleteUnreached(ctx context.Context, id entity.ClientID) (entity.ClientRecord, error)
 	ByShard(ctx context.Context, s entity.ShardID) iter.Seq2[entity.ClientRecord, error]
+	All(ctx context.Context) iter.Seq2[entity.ClientRecord, error]
 }
 
 // OpenRecords is the metadata store's view of the durable opens, as open

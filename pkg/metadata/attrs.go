@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"maps"
 	"slices"
 	"time"
 
@@ -60,6 +61,9 @@ func changed(tx kv.Txn, f *entity.File) {
 // permission bits, and the special bits are kept from it as above. Refuse it
 // ErrPerm, or amend RFC 7 §7.4 and RFC 19 §4.1, once one is agreed.
 //
+// A change that names sparse on a directory, whose content is no byte range,
+// is refused an is-a-directory error, whichever way a mask names it.
+//
 // A size change is refused: it goes through an existence commit, which
 // needs the write path.
 //
@@ -76,6 +80,9 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	// mode. Ignore it if a protocol is found that sends one alone.
 	if modeMask != nil && !a.Changes(entity.AttrMode) {
 		return entity.File{}, merrs.NewInvalidArgumentError("a mode mask without a mode")
+	}
+	if a.FlagMask != nil && !a.Changes(entity.AttrFlags) {
+		return entity.File{}, merrs.NewInvalidArgumentError("a flag mask without flags")
 	}
 	if acl != nil {
 		if err := invalidACL(acl.Check()); err != nil {
@@ -97,6 +104,9 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		if acl == nil || a.Mask != 0 {
 			if err := mayChange(tx, id, file, a); err != nil {
 				return err
+			}
+			if file.IsDir() && a.Names(entity.FlagSparse) {
+				return merrs.NewIsDirectoryError(file.ID.String())
 			}
 		}
 		if acl != nil {
@@ -259,10 +269,11 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		return err
 	}
 	const locked = entity.FlagImmutable | entity.FlagAppendOnly
+	turned := a.FlagsOver(f.Flags) ^ f.Flags
 	if f.Flags&locked != 0 {
 		// The one change such a file accepts, from anyone, is a privileged
 		// caller setting or clearing those two flags.
-		if a.Mask != entity.AttrFlags || (a.Flags^f.Flags)&^locked != 0 {
+		if a.Mask != entity.AttrFlags || turned&^locked != 0 {
 			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
 		}
 		if !id.Privileged {
@@ -299,7 +310,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		}
 	}
 	switch {
-	case a.Changes(entity.AttrFlags) && (a.Flags^f.Flags)&(entity.FlagImmutable|entity.FlagAppendOnly) != 0:
+	case turned&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
 	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
 		if a.Mask&^times != 0 {
@@ -621,11 +632,89 @@ func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle
 				return err
 			}
 			if len(xs) >= maxXattrs {
-				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the file holds as many xattrs as it may"}
+				return errXattrsFull()
 			}
 		}
 		return tx.Set(key, encodeXattr(x.Value))
 	})
+}
+
+// ChangeXattrs applies xs in order, all or none, as one change of the file.
+// Names match folded by FoldUpcase, whatever the share's own rule. An xattr
+// with a value replaces the value of the first stored name in byte order that
+// matches, keeping its spelling, or is stored as given when none matches; one
+// with an empty value removes every name that matches, none being no error.
+//
+// It refuses first what CheckXattr refuses of any of xs, then ErrXattrTooBig
+// where the values together pass maxXattrValue, a repeated name's counted each
+// time, since one transaction holds them all; and no space where the file
+// would hold more than maxXattrs once all of xs is applied.
+//
+// ponytail: reads every xattr of the file, its value too, to match names by
+// their folds. Read the names alone, or keep a folded index, when a file with
+// many large xattrs shows in a profile.
+func (f Files) ChangeXattrs(ctx context.Context, id entity.Identity, h entity.Handle, xs []entity.Xattr) error {
+	total := 0
+	for _, x := range xs {
+		if err := CheckXattr(x); err != nil {
+			return err
+		}
+		total += len(x.Value)
+	}
+	if total > maxXattrValue {
+		return entity.ErrXattrTooBig
+	}
+	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+		stored, err := xattrsOf(tx, file)
+		if err != nil {
+			return err
+		}
+		held := map[string][]string{} // by folded name, its spellings in byte order
+		for _, x := range stored {
+			k := string(entity.FoldUpcase.Fold(x.Name))
+			held[k] = append(held[k], string(x.Name))
+		}
+		count := len(stored)
+		last := map[string][]byte{} // each name changed, its last value, empty where removed
+		for _, x := range xs {
+			k := string(entity.FoldUpcase.Fold(x.Name))
+			names := held[k]
+			if len(x.Value) == 0 {
+				for _, n := range names {
+					last[n] = nil
+				}
+				count -= len(names)
+				delete(held, k)
+				continue
+			}
+			if len(names) == 0 {
+				names = []string{string(x.Name)}
+				held[k] = names
+				count++
+			}
+			last[names[0]] = x.Value
+		}
+		if count > maxXattrs {
+			return errXattrsFull()
+		}
+		for _, n := range slices.Sorted(maps.Keys(last)) {
+			key := xattrKey(file.Share, file.ID, []byte(n))
+			if v := last[n]; len(v) == 0 {
+				err = tx.Delete(key)
+			} else {
+				err = tx.Set(key, encodeXattr(v))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// errXattrsFull is the refusal of an xattr past maxXattrs.
+func errXattrsFull() error {
+	return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the file holds as many xattrs as it may"}
 }
 
 // RemoveXattr removes one xattr; removing one that is not there is an
@@ -642,8 +731,8 @@ func (f Files) RemoveXattr(ctx context.Context, id entity.Identity, h entity.Han
 	})
 }
 
-// changeXattr runs one xattr change and stamps the file's Change and
-// Version with it.
+// changeXattr runs one change of a file's xattrs and stamps the file's
+// Change and Version with it.
 func (f Files) changeXattr(ctx context.Context, id entity.Identity, h entity.Handle, change func(kv.Txn, entity.File) error) error {
 	return f.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, _, err := h.Parse()

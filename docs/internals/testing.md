@@ -115,7 +115,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
 | `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, seven of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
-| `fuzz-weekly` | every target of `fuzz` and the NFSv3 and NFSv4 codecs, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
+| `fuzz-weekly` | every target of `fuzz`, the NFSv3 and NFSv4 codecs and DCE/RPC, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
 | `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
 | `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped; `knfsd` is the NFS reference control on a random 800-round generator 6 block and `nfs` runs DittoFS as the NFS DUT on a random 200-round generator 6 block; generator 6's v4 epochs draw NFS 4.0/4.1 on a v3 base | nightly | Linux, root; SMB: Docker, `smb-client`; NFS: `knfsd`, `nfs-client`, `rpcbind` (knfsd control also `port:2049`) |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
@@ -682,8 +682,9 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
   security descriptor's, `FuzzDescriptor` in `internal/adapter/translate`, and the reader of an
   SMB1 `NEGOTIATE`. `fuzz-engine` runs `FuzzEngine` for ten minutes beside it, non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
-  NFSv3 and NFSv4 codecs, which run only here. A target replays its seeds before it mutates, and
-  theirs, each golden file once per codec, outlast the nightly's five minutes; the NFSv4 codec's
+  NFSv3 and NFSv4 codecs and DCE/RPC's `FuzzPDU` and `FuzzNDR` in `internal/adapter/smb/dcerpc`,
+  which run only here, the last two because the nightly's cell is full. A target replays its seeds before it mutates, and
+  the two codecs', each golden file once per codec, outlast the nightly's five minutes; the NFSv4 codec's
   148 thousand take most of an hour, so it fuzzes for two. One cell per owner and shard, the
   largest about four hours. The weekly schedule plans it alone and runs it at `nightly`, so its
   failures reach the develop-status issue as the nightly's do.

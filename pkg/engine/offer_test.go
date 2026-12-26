@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/carver"
+	"github.com/cubbit/dittofs/pkg/carver/carve"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -20,6 +24,13 @@ import (
 // offerLimit is a pass's limit no test's files reach.
 const offerLimit = 1 << 20
 
+// cutter is the carver's cut, as a pass calls it.
+type cutter struct{}
+
+func (cutter) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool, emit func(carver.Chunk, []byte) error) (int64, error) {
+	return carve.Cut(r, base, s, buf, realEnd, emit)
+}
+
 // passOver is an offload pass over files of the unit's share, which registers
 // nothing and whose offered content is not removed unless the test says so.
 func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offload.Pass) {
@@ -30,6 +41,10 @@ func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offl
 	}
 	p.Register = func([]journal.Offer) func() { return func() {} }
 	p.Removed = func() bool { return false }
+	d.Carver = cutter{}
+	if p.Settings, err = carve.NewSettings(enginetest.Target, false, [32]byte{}, [32]byte{1}); err != nil {
+		t.Fatalf("carver settings: %v", err)
+	}
 	return d, p
 }
 
@@ -267,6 +282,9 @@ func TestWhollyRemovedOfferedContentEndsEachFileDone(t *testing.T) {
 		got := outcomes(offload.Run(backstop(t), d, p))
 		if want := []workqueue.Outcome{c.want, c.want}; !slices.Equal(got, want) {
 			t.Errorf("removed %v: outcomes %v, want %v", c.removed, got, want)
+		}
+		if carved := len(p.Stats.Carver()) != 0; carved == c.removed {
+			t.Errorf("removed %v: carver_ series %v, want a carve only of content not removed", c.removed, p.Stats.Carver())
 		}
 	}
 }

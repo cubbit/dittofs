@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"slices"
 	"strings"
 	"sync"
@@ -32,10 +33,13 @@ import (
 type Keys struct {
 	Records provider.KeyRecords
 	// Settings reads a store's committed settings, and a namespace's record,
-	// which names its store.
+	// which names its store; and lists the shares and the namespaces, which a
+	// salvage key's choice of store reads.
 	Settings interface {
 		Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
 		Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
+		Shares(ctx context.Context) iter.Seq2[entity.Share, error]
+		Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error]
 	}
 	// Passphrase opens the stores' key files (RFC 13 Appendix C).
 	Passphrase string

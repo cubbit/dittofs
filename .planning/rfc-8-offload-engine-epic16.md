@@ -26,9 +26,10 @@ series' names and labels).
 registered, rebuilt and posted, whose `Run` answers `Done` and offers nothing (its D7), and the
 removal source this epic adds the prune kind to; **epic 15**'s `offload.Run(ctx, offload.Deps,
 offload.Pass) []workqueue.Result`, its ports, its capture and guard functions, `offloadDue`, the
-`Failures` value a binding owns and `offload.Stats` (its D1, D11, D14), with `Deps.Carver`,
-`Deps.Chain` and `Deps.Puts` and the node's stores added there (its D2, as the user decided on
-2026-11-26), and the three changes to its `Pass` §9 asks of it; **S5's first half**
+`Failures` value a binding owns and `offload.Stats` (its D1, D11, D14), and the three changes to
+its `Pass` §9 asks of it; `Deps.Carver`, `Deps.Chain` and `Deps.Puts` join the engine's `Deps`
+here, with the offload source, refused at `New` only where offload is on (epic 15's T15.5 and
+T15.6 as-built notes, which supersede its D2); **S5's first half**
 (RFC 3's syncer, `pkg/syncer/pool`, over RFC 4's in-memory store through `codec.Store` under RFC
 4's fault wrapper) for T16.1; **S6** (the journal plan's epic 9b) for T16.10, whose rows run over
 the real journal.
@@ -388,11 +389,11 @@ On `feat/storage-v2`.
 
 ```text
 pkg/engine/
-  deps.go                 T16.1  Deps.Syncer (Syncer: OpenFlow); T16.6 Deps.Gates; T16.8 Existence.PruneOverwrites
+  deps.go                 T16.1  Deps.Syncer (Syncer: OpenFlow), Deps.Carver, Chain, Puts, Deps.Offload; T16.6 Deps.Gates; T16.8 Existence.PruneOverwrites
   share.go                T16.1  the flow opened at attach, closed on a failed Bind; T16.9 Settings(ns) at Bind and Start, D5's two refusals
   unbind.go               T16.1  the flow carried onto the removed binding and closed after Forget; T16.5 Unbind's removing state and WaitTenant, Drop's CancelTenant
   close.go                T16.1  removed bindings' flows; T16.5 stop step 4's flows after steps 2 and 3
-  engine.go               T16.1  New refuses a nil Syncer
+  engine.go               T16.1  New refuses a nil Syncer, and each absent offload member where offload is on
   types.go                T16.3  Stats.Carver (epic 15 D14)
   file.go                 T16.2  fileEntry.pass, the registry's entry (the first part's file)
   pass.go                 T16.2  the registry's register and release, the in-flight floor; T16.3 the offload source's Run; T16.7 the removal marks and Removed
@@ -431,8 +432,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 
 **Subtask T16.1 estimate: 3.25 man-days.**
 
-- **Track:** B. **Depends on:** S2. Also S5's first half and epic 15's T15.5 (the node's stores, its
-  D2).
+- **Track:** B. **Depends on:** S2. Also S5's first half and epic 15's T15.5 (the node's stores; D2 superseded
+  by its T15.5 and T15.6 as-built notes).
 - **Covers:** R1, R2, R3, R4, R5 (`Drop`'s and a failed `Bind`'s close), R40 (the store), R48 (the
   lock waits).
 - **Deliverables:**
@@ -482,6 +483,12 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   - `Drop` closes the share's flow only after `Forget` returned, and a `Drop` retried after a
     `Forget` failure closes it once.
   - `Recorder` no longer refuses.
+  - `Deps.Carver`, `Deps.Chain` and `Deps.Puts` join the engine's `Deps`, and `New` refuses an
+    absent one, by name, only where offload is on: `Deps` gains an `Offload` switch, off by
+    default, and `New` refuses an absent member only with it on; epic 21's offload flag (T21.1)
+    later sets it from the node's settings. A default node composes none of them (epic 15's T15.5
+    and T15.6 as-built notes). The content wiring's `Carver` gains `Cut` over `carve.Cut`.
+    The work came from T15.5, whose estimate stood; this subtask's is re-judged when it starts.
 - **Tests:** at `Bind`, `Start` and `Drop`, which the node calls, reading open flows from the
   syncer's `Stats` (RFC 3's suite covers the count): a zero and an unknown store refused at `Bind`,
   and at `Start` beside a valid share, neither attached (catches a share attached with no store, R3,
@@ -489,7 +496,9 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   with a `Forget` fault leaving the flow open and a retried `Drop` closing it once (catches a flow
   closed before its tag is forgotten, or lost with the binding, R5); `New` refused naming `Syncer`
   (R4); the lock-wait histogram rising under two `Bind`s held by a hook set from `export_test.go`
-  (R48); a read through the codec's verification failing on a corrupted object, then `Recorder`
+  (R48); `New` with the three offload members absent binds with offload off and is refused naming
+  each with it on (catches a default node made to compose keys, or a missing member let through);
+  a read through the codec's verification failing on a corrupted object, then `Recorder`
   naming that failure (catches a recorder that records nothing). Doubles: RFC 4's in-memory store (kind 2, RFC 4's suite) under its fault wrapper (kind 3).
 - **Rules:** rule 6, the rewrite; rule 7, `pool` imported by the wiring and tests only.
 
@@ -540,7 +549,9 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     age tick re-posts it when due, and `Retry` when it holds one, so the backoff its failures grew is
     not reset by a run that never tried it (`Done` resets it, epic 13's R14); the `Retry` counts no
     failure, `Failures` being the pass's to change. Epic 14's run hook, which
-    delivers each batch, is kept, now around the pass.
+    delivers each batch, is kept, now around the pass. The pass's `Namespace` and `Settings` are read
+    once from the binding when the pass is built, and every chunk ID of the pass is computed under
+    them (epic 15's R12, its T15.6 as-built note).
   - In `health.go`, `offload.Stats` copied into epic 11's fields and into `Stats.Carver
     map[entity.NamespaceID]CarverStats` (epic 15 D14).
   - In `enginetest`: `RunPass(ctx, share)` made real, posting every dirty file of the share and
@@ -561,7 +572,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   - A pass offers no more than `uploadWorkers` block targets.
   - A file placed in no pass after a failure keeps its backoff; one with no failure answers `Done`.
 - **Tests:** at the scheduler's results and the in-memory journal's offloaded bits (what `Release`
-  reads): three files, each offloaded and reported once (catches a lost or doubled result, R10); a
+  reads): the share's write namespace changed while a pass runs, its chunk IDs all under the
+  settings the pass was built with (catches settings read again per chunk, epic 15's R12); three files, each offloaded and reported once (catches a lost or doubled result, R10); a
   poison file's pass held by the store's delay while the other two report (catches a batch run as one
   pass, D1); the store throttling every attempt past the syncer's own throttle bound, so `Upload`
   itself returns `ErrThrottled`, and the file's count read through `offload.Stats` (catches a

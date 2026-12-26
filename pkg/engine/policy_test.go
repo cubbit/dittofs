@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -253,5 +254,51 @@ func TestOffloadDueBreaksAgeTiesOnID(t *testing.T) {
 
 	if got := dueIDs(offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{view(in...)})); !slices.Equal(got, want) {
 		t.Errorf("offloadDue: files of one age in order %v, want by ID %v", got, want)
+	}
+}
+
+// fill fills unless the journal's free capacity is below the low-water mark
+// or the read's scan is longer than the window can be, at and either side of
+// each edge, the low-water mark checked first.
+func TestFillDeclinesBelowTheLowWaterMarkAndPastTheWindow(t *testing.T) {
+	const mark, window = 0.25, 64 << 20
+	for _, c := range []struct {
+		name   string
+		free   float64
+		scan   int64
+		fills  bool
+		reason string
+	}{
+		{"above the mark, no scan", mark + 0.01, 0, true, ""},
+		{"at the mark", mark, 0, true, ""},
+		{"below the mark", mark - 0.01, 0, false, declinedLowWater},
+		{"a scan one byte short of the window", 1, window - 1, true, ""},
+		{"a scan as long as the window", 1, window, true, ""},
+		{"a scan one byte past the window", 1, window + 1, false, declinedScan},
+		{"below the mark in a scan past the window", mark - 0.01, window + 1, false, declinedLowWater},
+	} {
+		fills, reason := fill(readInfo{Scan: c.scan, Window: window}, journalStats{Free: c.free, FillLowWater: mark})
+		if fills != c.fills || reason != c.reason {
+			t.Errorf("%s: fill = %v, %q; want %v, %q", c.name, fills, reason, c.fills, c.reason)
+		}
+	}
+}
+
+func TestTheWindowCapIsTheSmallerOfItsTwoCaps(t *testing.T) {
+	const block = 4 << 20
+	for _, c := range []struct {
+		name   string
+		blocks int
+		bytes  int64
+		want   int64
+	}{
+		{"the block cap smaller", 2, 3 * block, 2 * block},
+		{"the caps equal", 3, 3 * block, 3 * block},
+		{"the byte cap smaller", 4, 3 * block, 3 * block},
+		{"a block cap whose bytes overflow", math.MaxInt, 3 * block, 3 * block},
+	} {
+		if got := windowCap(c.blocks, c.bytes, block); got != c.want {
+			t.Errorf("%s: windowCap(%d, %d, %d) = %d; want %d", c.name, c.blocks, c.bytes, block, got, c.want)
+		}
 	}
 }

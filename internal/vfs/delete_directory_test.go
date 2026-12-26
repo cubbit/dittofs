@@ -139,3 +139,19 @@ func TestDeletePendingIsRefused(t *testing.T) {
 		t.Errorf("DeletePending of a file the store does not hold: %v, want ErrStale", err)
 	}
 }
+
+// A disposition sent with the sparse marker on a directory is refused with it,
+// and the directory is not marked.
+func TestSparseOnADirectoryMarksNothing(t *testing.T) {
+	n := newNames(t)
+	n.writableRoot(t)
+	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
+	d := n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir)
+	r := n.openToDelete(t, c, "d", false)
+	yes := true
+	ch := vfs.AttrChange{Attrs: vfs.Attrs{}.WithFlagsIn(vfs.FlagSparse, vfs.FlagSparse), DeleteOnClose: &yes}
+	if _, err := n.SetAttr(t.Context(), c, vfs.Target{H: d.Handle, Open: &r.Ref}, ch); !errors.Is(err, vfs.ErrIsDir) {
+		t.Errorf("sparse and a disposition on a directory: %v, want %v", err, vfs.ErrIsDir)
+	}
+	n.pendingIs(t, c, d.Handle, false)
+}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -242,6 +243,9 @@ func TestEveryChangesWCCIsReadInOneHold(t *testing.T) {
 		},
 		"SetXattr":    func(t vfs.Target) (vfs.WCC, error) { return s.SetXattr(ctx, admin, t, x, vfs.XattrEither) },
 		"RemoveXattr": func(t vfs.Target) (vfs.WCC, error) { return s.RemoveXattr(ctx, admin, t, x.Name) },
+		"ChangeXattrs": func(t vfs.Target) (vfs.WCC, error) {
+			return s.ChangeXattrs(ctx, admin, t, []vfs.Xattr{x})
+		},
 	} {
 		h := s.file(t, name, s.alice.Principal, 0o644)
 		id := fileOf(h)
@@ -485,6 +489,7 @@ func TestXattrsOfAGoneFileAreStale(t *testing.T) {
 		"SetXattr, Replace": errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrReplace)),
 		"SetXattr, Either":  errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrEither)),
 		"RemoveXattr":       errOf(s.RemoveXattr(ctx, admin, vfs.Target{H: gone}, x.Name)),
+		"ChangeXattrs":      errOf(s.ChangeXattrs(ctx, admin, vfs.Target{H: gone}, []vfs.Xattr{x})),
 	} {
 		if !errors.Is(err, vfs.ErrStale) || errors.Is(err, vfs.ErrNotFound) {
 			t.Errorf("%s on a file the store does not hold: %v, want ErrStale, never ErrNotFound", name, err)
@@ -545,8 +550,12 @@ func TestEveryAttributesCallIsAdmitted(t *testing.T) {
 		"Xattrs":        func() error { _, err := s.Xattrs(ctx, c, h); return err },
 		"SetXattr":      func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
 		"RemoveXattr":   func() error { _, err := s.RemoveXattr(ctx, c, tg, []byte("a")); return err },
-		"Streams":       func() error { _, err := s.Streams(ctx, c, h); return err },
-		"Access":        func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
+		"ChangeXattrs": func() error {
+			_, err := s.ChangeXattrs(ctx, c, tg, []vfs.Xattr{{Name: []byte("a"), Value: []byte("v")}})
+			return err
+		},
+		"Streams": func() error { _, err := s.Streams(ctx, c, h); return err },
+		"Access":  func() error { _, err := s.Access(ctx, c, h, nil, entity.ReadData); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, vfs.ErrAccess) {
@@ -598,6 +607,12 @@ func TestARefusedChangeIsAudited(t *testing.T) {
 	}
 	if got := refusals(rec, vfs.OpSetXattr); len(got) != 1 {
 		t.Errorf("the refused xattr change's events: %+v, want one", got)
+	}
+	if _, err := s.ChangeXattrs(ctx, bob, vfs.Target{H: h}, []vfs.Xattr{{Name: []byte("k"), Value: []byte("v")}}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("bob's list of xattrs on alice's file: %v, want ErrAccess", err)
+	}
+	if got := refusals(rec, vfs.OpChangeXattrs); len(got) != 1 || got[0].Want != entity.WriteNamedAttrs {
+		t.Errorf("the refused list of xattrs' events: %+v, want one asking write named attributes", got)
 	}
 }
 
@@ -1023,6 +1038,93 @@ func TestSetAttrCarriesTheACLAndTheModeMask(t *testing.T) {
 	}
 	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: g}, vfs.AttrChange{ModeMask: new(uint32)}); !errors.Is(err, vfs.ErrInvalid) {
 		t.Errorf("a mode mask with no mode: %v, want ErrInvalid", err)
+	}
+}
+
+// A change of flags under a mask changes those flags alone and is judged on
+// the flags it leaves: an unprivileged caller's naming immutable is ErrPerm.
+// A mask with no flags is refused.
+func TestSetAttrCarriesTheFlagMask(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice := proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	const locked = entity.FlagImmutable
+	for _, c := range []struct {
+		name string
+		a    vfs.Attrs
+		err  error
+		want entity.FileFlags
+	}{
+		{"hidden, unmasked", vfs.Attrs{}.WithFlags(vfs.FlagHidden), nil, vfs.FlagHidden},
+		{"sparse set", vfs.Attrs{}.WithFlagsIn(vfs.FlagSparse, vfs.FlagSparse), nil, vfs.FlagHidden | vfs.FlagSparse},
+		{"hidden cleared", vfs.Attrs{}.WithFlagsIn(0, vfs.FlagHidden), nil, vfs.FlagSparse},
+		{"immutable set", vfs.Attrs{}.WithFlagsIn(locked, locked), vfs.ErrPerm, vfs.FlagSparse},
+		{"immutable outside the mask", vfs.Attrs{}.WithFlagsIn(locked, vfs.FlagSparse), nil, 0},
+		{"a mask with no flags", vfs.Attrs{FlagMask: new(entity.FileFlags)}, vfs.ErrInvalid, 0},
+	} {
+		w, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: c.a})
+		if !errors.Is(err, c.err) || err == nil && w.After.Flags != c.want {
+			t.Errorf("%s: flags %b, %v; want %b, %v", c.name, w.After.Flags, err, c.want, c.err)
+		}
+		if got := s.record(t, h).Flags; got != c.want {
+			t.Errorf("%s: stored flags %b, want %b", c.name, got, c.want)
+		}
+	}
+}
+
+// Naming the sparse marker on a directory, set or cleared, is ErrIsDir as a
+// TypeError before open state is asked to judge it, so it recalls no other
+// client's grant, and a hidden change beside it is not made.
+func TestSetAttrRefusesSparseOnADirectory(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	dir, before := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o755))
+	cc := &countingChecks{Checks: s.checks}
+	s.checks = cc
+	for name, flags := range map[string]entity.FileFlags{"set": vfs.FlagHidden | vfs.FlagSparse, "cleared": vfs.FlagHidden} {
+		a := vfs.Attrs{}.WithFlagsIn(flags, vfs.FlagHidden|vfs.FlagSparse)
+		_, err := s.SetAttr(ctx, admin, vfs.Target{H: dir}, vfs.AttrChange{Attrs: a})
+		if want := (&vfs.TypeError{Err: vfs.ErrIsDir}); !errors.Is(err, want) {
+			t.Errorf("sparse %s on a directory beside hidden: %v, want %v", name, err, want)
+		}
+		if got := s.record(t, dir); got.Flags != 0 || got.Version != before.Version {
+			t.Errorf("sparse %s on a directory left flags %b at version %v, want none at %v", name, got.Flags, got.Version, before.Version)
+		}
+	}
+	if n := cc.changes.Load(); n != 0 {
+		t.Errorf("sparse on a directory asked open state %d times, want never", n)
+	}
+}
+
+// Two callers changing different flags of one file at once both take effect.
+func TestTwoCallersChangeDifferentFlags(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	callers := map[entity.FileFlags]vfs.Call{
+		vfs.FlagHidden: proven(s.alice.Principal, inLab),
+		vfs.FlagSparse: proven(s.fs.Admin.Principal, inLab),
+	}
+	const rounds = 100
+	for i := range rounds {
+		want := [...]entity.FileFlags{vfs.FlagHidden | vfs.FlagSparse, 0}[i%2]
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for flag, c := range callers {
+			wg.Go(func() {
+				<-start
+				if _, err := s.SetAttr(ctx, c, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithFlagsIn(want, flag)}); err != nil {
+					t.Errorf("round %d: a change of flag %b: %v", i, flag, err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		if got := s.record(t, h).Flags; got != want {
+			t.Fatalf("round %d: two callers changing one flag each left flags %b, want %b", i, got, want)
+		}
 	}
 }
 

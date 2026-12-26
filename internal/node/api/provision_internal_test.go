@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -275,6 +276,13 @@ settings: {identity.directory.bind_credential: {env: DFS_BIND}, identity.ntlm: f
 	c2, h2 := canon(t, relaid)
 	if !bytes.Equal(c1, c2) || h1 != h2 {
 		t.Errorf("re-laid file: canonical form %s, hash %x; want the example's %s, %x", c2, h2, c1, h1)
+	}
+	// A field added to what a file declares leaves the hash of a file that does
+	// not name it, or the node refuses, at the revision it applied, a file
+	// nobody edited.
+	const applied = "1b5559e346f21889a125f63a39519f0d6a0203582430ca60fe20f966b50e7d2d"
+	if got := hex.EncodeToString(h1[:]); got != applied {
+		t.Errorf("the example's hash = %s, want %s, the one earlier builds recorded", got, applied)
 	}
 	_, h3 := canon(t, strings.Replace(provisionExample, "uid: 1000", "uid: 1001", 1))
 	if h3 == h1 {

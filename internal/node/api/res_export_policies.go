@@ -26,7 +26,8 @@ func policyOf(p entity.ExportPolicy) apiv1.ExportPolicySpec {
 	v := apiv1.ExportPolicySpec{Flavors: []string{}, MinProof: p.MinProof.String(), MinProtection: p.MinProtection.String(),
 		ReadOnly: p.ReadOnly, Clients: []apiv1.ClientRule{}, Squash: p.Squash.String(), ManageGIDs: p.ManageGIDs,
 		SMB: apiv1.SMBShare{Encrypt: p.SMB&entity.SMBEncrypt != 0, Hidden: p.SMB&entity.SMBHidden != 0,
-			ContinuouslyAvailable: p.SMB&entity.SMBContinuouslyAvailable != 0}}
+			ContinuouslyAvailable: p.SMB&entity.SMBContinuouslyAvailable != 0, Guest: p.SMB&entity.SMBGuest != 0,
+			AccessBasedEnumeration: p.SMB&entity.SMBAccessBasedEnumeration != 0}}
 	for _, f := range p.Flavors {
 		v.Flavors = append(v.Flavors, f.String())
 	}
@@ -107,6 +108,12 @@ func policyFrom(share entity.ShareID, spec apiv1.ExportPolicySpec, at string) (e
 	}
 	if spec.SMB.ContinuouslyAvailable {
 		p.SMB |= entity.SMBContinuouslyAvailable
+	}
+	if spec.SMB.Guest {
+		p.SMB |= entity.SMBGuest
+	}
+	if spec.SMB.AccessBasedEnumeration {
+		p.SMB |= entity.SMBAccessBasedEnumeration
 	}
 	return p, nil
 }

@@ -251,11 +251,12 @@ func (fs *Filesystem) nodeFlavors(ctx context.Context, c vfs.Call, n *pseudofs.N
 // installation's fixed capabilities, so it reports a filesystem's attributes
 // as a share does (RFC 17 §4.9).
 var pseudoCapabilities = vfs.Capabilities{
-	CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+	CaseSensitive: true, CasePreserving: true, Fold: entity.FoldIdentity, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
 }
 
 // StatFS is the share's usage and share-wide quota, what its files can
-// carry, and the number of the pseudo-filesystem node it is mounted on;
+// carry, the number of the pseudo-filesystem node it is mounted on, and the
+// high half of its files' 128-bit IDs;
 // inside a project, for bytes and for files each, the project's usage and
 // quota where they leave less room under the hard limit than the share's.
 // A quota with no hard limit leaves unbounded room and is never the tighter.
@@ -315,13 +316,13 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: caseSensitive, CasePreserving: true, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
 			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},
 		Usage:     u,
 		Quota:     q,
-		MountedOn: mount.Number(),
+		MountedOn: mount.Number(), FileIDHigh: a.share.FileIDHigh(),
 	}, nil
 }
 

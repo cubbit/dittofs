@@ -155,6 +155,9 @@ func fuzzName(t *testing.T, s *Filesystem, admin vfs.Call, root vfs.Handle, name
 				if _, _, err := s.Lookup(ctx, admin, d.Handle, []byte(given)); err != nil {
 					t.Fatalf("%s of %q accepted, then Lookup of %q: %v", op, name, given, err)
 				}
+				if e, err := s.LookupEntry(ctx, admin, d.Handle, []byte(given), 0); err != nil || string(e.Name) != stored {
+					t.Fatalf("%s of %q accepted, then LookupEntry of %q: %q, %v; want %q", op, name, given, e.Name, err, stored)
+				}
 			}
 		}
 	}

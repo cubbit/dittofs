@@ -236,7 +236,7 @@ func (e *Engine) journalWaitErr(b *binding, f entity.FileID, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return e.waitErr(b, f, err)
 	}
-	return e.journalErr(err)
+	return e.journalErr(b.dev, err)
 }
 
 // instanceID is the process instance, drawn at random when the engine is

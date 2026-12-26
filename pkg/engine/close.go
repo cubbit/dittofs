@@ -296,8 +296,10 @@ func (e *Engine) stopRetries(b *stopBound) error {
 // flight and ends the items left, the capacity refusals' share passes, which
 // it cancels and joins so none syncs a share's files after the last group
 // commit, and the goroutines of the clones admitted before Close and of the
-// rebuilt clones still waiting for their source's shard (RFC 8 §2.5 step 2). A clone whose phase 1 was cut short stays
-// in its file's entry for the next start to rebuild.
+// rebuilt clones still waiting for their source's shard (RFC 8 §2.5 step 2),
+// and the fills of fetched bytes still in flight, which it refuses from then
+// on. A clone whose phase 1 was cut short stays in its file's entry for the
+// next start to rebuild.
 func (e *Engine) stopWork(b *stopBound) error {
 	e.gcMu.Lock()
 	gcs := slices.Collect(maps.Values(e.gcs))
@@ -322,6 +324,19 @@ func (e *Engine) stopWork(b *stopBound) error {
 
 	if !b.join(cloned, "a clone goroutine") {
 		return stuck("a clone goroutine")
+	}
+
+	e.filling.shut()
+
+	filled := make(chan struct{})
+
+	go func() {
+		_ = e.filling.wait(context.Background(), nil) // a nil stop ends only when the fills have
+		close(filled)
+	}()
+
+	if !b.join(filled, "a fill") {
+		return stuck("a fill")
 	}
 
 	return nil
@@ -404,17 +419,19 @@ func (e *Engine) closeAll() error {
 
 	var errs []error
 
+	// A read-only journal met at Close raises its device's condition, as
+	// any other call's does.
 	for _, b := range bs {
 		// A handle a failed Drop closed answers ErrClosed: it is closed.
 		if err := b.h.Close(); err != nil && !errors.Is(err, journal.ErrClosed) {
 			errs = append(errs, fmt.Errorf("engine: close: handle of share %v: %w",
-				b.share.ID, e.journalErr(err)))
+				b.share.ID, e.journalErr(b.dev, err)))
 		}
 	}
 
 	for _, vl := range slices.Backward(journals) {
 		if err := vl.j.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("engine: close: journal: %w", e.journalErr(err)))
+			errs = append(errs, fmt.Errorf("engine: close: journal: %w", e.journalErr(vl.open.dir, err)))
 		}
 	}
 

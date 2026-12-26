@@ -46,9 +46,16 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/lock/reference.pcap <frame> 
 | File | Request | Reply |
 | --- | --- | --- |
 | `samba-lock-lock-{request,reply}.hex` | 25 | 26 |
+| `samba-lock-lock-list-refused-{request,reply}.hex` | 51 | 52 |
 | `samba-lock-lock-conflict-{request,reply}.hex` | 157 | 158 |
 | `samba-lock-lock-waited-{request,reply}.hex` | 247 | 251 |
 | `samba-lock-lock-pending-{request,reply}.hex` | 298 | 299 |
 | `samba-lock-cancel-request.hex` | 300 | none |
 | `samba-lock-notify-{request,reply}.hex` | 496 | 502 |
 | `samba-lock-notify-cancelled-{request,reply}.hex` | 586 | 588 |
+| `samba-lock-notify-entries-{request,reply}.hex` | 617 | 618 |
+
+The `lock-list-refused` and `notify-entries` files were cut without `tshark`, by reading each frame's
+TCP payload out of `reference.pcap` and dropping its 4-byte Direct TCP header; the same reading of
+frames 25, 26, 496 and 502 gives the bytes `cut-golden.sh` wrote. The first is a list of two elements,
+the second a reply of four entries, each 36 bytes from the last: a multiple of 4 and not of 8.

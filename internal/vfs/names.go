@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"iter"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
@@ -98,26 +99,78 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 		return vfs.Page{}, err
 	}
 	defer release()
-	if err := fs.authz.Decide(ctx, a.caller, vfs.OpReadDir, dir, nil, nil, entity.ListDirectory); err != nil {
-		return vfs.Page{}, fs.notDir(ctx, a, dir, storeErr(err))
-	}
-	if want&(vfs.EntryHandle|vfs.EntryFile) != 0 {
-		got, err := fs.authz.Rights(ctx, a.caller, dir, nil, entity.Execute)
-		if err != nil {
-			return vfs.Page{}, storeErr(err)
-		}
-		if got&entity.Execute == 0 {
-			want &^= vfs.EntryHandle | vfs.EntryFile
-		}
+	if want, err = fs.listable(ctx, a, vfs.OpReadDir, dir, nil, want); err != nil {
+		return vfs.Page{}, err
 	}
 	ns := fs.meta.Namespace()
 	list := ns.Entries
 	if want&vfs.EntryFile != 0 {
 		list = ns.EntriesPlus
 	}
+	return fs.page(ctx, a, dir, list(ctx, a.caller.Identity, dir, uint64(after)), max, want)
+}
+
+// LookupEntry is ReadDir of one name: the entry name names in dir, compared
+// as Lookup compares it, exactly as ReadDir lists it, on ReadDir's rights and
+// with its fields. A name ReadDir would not list is ErrNotFound, "." and ".."
+// and a name the share's rule refuses among them.
+func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return vfs.DirEntry{}, err
+	}
+	defer done()
+	if pseudofs.IsHandle(dir) {
+		return fs.pseudoLookupEntry(ctx, c, dir, name, want)
+	}
+	a, release, err := fs.admitHandle(ctx, c, dir)
+	if err != nil {
+		return vfs.DirEntry{}, err
+	}
+	defer release()
+	name = a.spelled(c, name)
+	if want, err = fs.listable(ctx, a, vfs.OpLookupEntry, dir, name, want); err != nil {
+		return vfs.DirEntry{}, err
+	}
+	row := func(yield func(metadata.Listed, error) bool) {
+		yield(fs.meta.Namespace().LookupEntry(ctx, a.caller.Identity, dir, name))
+	}
+	p, err := fs.page(ctx, a, dir, row, 0, want)
+	if err != nil {
+		return vfs.DirEntry{}, err
+	}
+	if len(p.Entries) == 0 { // the page left the entry out, so it is not listed
+		return vfs.DirEntry{}, vfs.ErrNotFound
+	}
+	return p.Entries[0], nil
+}
+
+// listable decides op's listing of dir, of the one entry name when it is
+// set: the caller needs list on dir, and want is answered without the handle
+// and the File for a caller who may not also traverse it.
+func (fs *Filesystem) listable(ctx context.Context, a *admitted, op vfs.Op, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.EntryFields, error) {
+	if err := fs.authz.Decide(ctx, a.caller, op, dir, nil, name, entity.ListDirectory); err != nil {
+		return 0, fs.notDir(ctx, a, dir, storeErr(err))
+	}
+	if want&(vfs.EntryHandle|vfs.EntryFile) != 0 {
+		got, err := fs.authz.Rights(ctx, a.caller, dir, nil, entity.Execute)
+		if err != nil {
+			return 0, storeErr(err)
+		}
+		if got&entity.Execute == 0 {
+			want &^= vfs.EntryHandle | vfs.EntryFile
+		}
+	}
+	return want, nil
+}
+
+// page is the page of at most max entries that rows, read from dir, makes,
+// with the fields want names. Every entry a share lists is filled here, for
+// ReadDir and LookupEntry alike.
+func (fs *Filesystem) page(ctx context.Context, a *admitted, dir vfs.Handle, rows iter.Seq2[metadata.Listed, error], max int, want vfs.EntryFields) (vfs.Page, error) {
 	page := vfs.Page{EOF: true}
 	var files []vfs.File // each entry's record, when want asks for it
-	for l, err := range list(ctx, a.caller.Identity, dir, uint64(after)) {
+	for l, err := range rows {
 		if err != nil {
 			return vfs.Page{}, fs.notDir(ctx, a, dir, storeErr(err))
 		}

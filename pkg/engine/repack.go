@@ -565,7 +565,7 @@ func (e *Engine) raiseFull(b *binding, r refusal, err error) {
 	e.raiseCondition(condKey{conditionJournalFull, b.gc}, raising{
 		Condition: Condition{
 			Name:    conditionJournalFull,
-			Subject: e.journalSubject(),
+			Subject: journalSubject(b.gc.marks.dir),
 			Cause:   err,
 			Detail: fmt.Sprintf(
 				"the journal refused a write by %s, lacking %d %s; used %d of %d bytes, "+
@@ -701,7 +701,7 @@ func (g *groupCommit) checkFull() {
 		return
 	}
 
-	room := n.roomAgain(g.j.Stats(), func() (int64, error) { return e.d.FreeSpace(e.d.Devices[0]) })
+	room := n.roomAgain(g.j.Stats(), func() (int64, error) { return e.d.FreeSpace(g.marks.dir) })
 
 	if h := e.fullJudging.Load(); h != nil {
 		(*h)()

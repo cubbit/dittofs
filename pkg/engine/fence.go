@@ -286,7 +286,7 @@ func (e *Engine) fenceGate(b *binding) error {
 		return nil
 	}
 	if ro := b.j.Stats().ReadOnly; ro.ReadOnly {
-		return e.journalErr(readOnly(ro))
+		return e.journalErr(b.dev, readOnly(ro))
 	}
 	return err
 }

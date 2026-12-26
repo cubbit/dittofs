@@ -292,6 +292,68 @@ func readNegotiateContext(r *sr) NegotiateContext {
 	return c
 }
 
+// readLock reads 2.2.26, whose StructureSize counts its first element
+// (2.2.26.1), there whatever LockCount says; the elements follow each other.
+func readLock(r *sr, _ uint32) wire.LockRequest {
+	var l wire.LockRequest
+	r.size(48, 48)
+	count := int(r.u16())
+	l.LockSequence = r.u32()
+	l.FileIDPersistent = r.u64()
+	l.FileIDVolatile = r.u64()
+	for i := 0; i < count && !r.bad; i++ {
+		l.Locks = append(l.Locks, wire.LockElement{Offset: r.u64(), Length: r.u64(), Flags: r.u32()})
+		r.next(4)
+	}
+	r.end = max(r.end, 48)
+	return l
+}
+
+func readLockResponse(r *sr, _ uint32) wire.LockResponse { // 2.2.27
+	r.size(4, 4)
+	r.next(2)
+	return wire.LockResponse{}
+}
+
+func readNotify(r *sr, _ uint32) wire.ChangeNotifyRequest { // 2.2.35
+	r.size(32, 32)
+	n := wire.ChangeNotifyRequest{
+		Flags: r.u16(), OutputBufferLength: r.u32(),
+		FileIDPersistent: r.u64(), FileIDVolatile: r.u64(), CompletionFilter: r.u32(),
+	}
+	r.next(4)
+	return n
+}
+
+// readNotifyResponse reads 2.2.36, its entries MS-FSCC 2.7.1's: each one's
+// NextEntryOffset steps from its first byte to the next one's, a multiple of
+// 4 inside the buffer, and is 0 on the last, which takes the buffer's rest.
+func readNotifyResponse(r *sr, _ uint32) wire.ChangeNotifyResponse {
+	var n wire.ChangeNotifyResponse
+	r.size(9, 8) // a reply's Buffer may be empty
+	off, length := int(r.u16()), int(r.u32())
+	for b := r.located(off, length, 8<<20, 4); len(b) > 0 && !r.bad; {
+		s := &sr{b: b}
+		step := int(s.u32())
+		if step == 0 {
+			step = len(b)
+		} else if step%4 != 0 || step >= len(b) {
+			s.bad = true
+		}
+		if !s.bad {
+			s.b = b[:step]
+			e := wire.FileNotifyInformation{Action: s.u32()}
+			name := int(s.u32())
+			s.bad = s.bad || name > 65534
+			e.FileName = s.text(s.next(name))
+			n.Entries = append(n.Entries, e)
+			b = b[step:]
+		}
+		r.bad = s.bad
+	}
+	return n
+}
+
 // u16s reads n 16-bit integers in order, at most limit of them.
 func u16s(r *sr, n, limit int) []uint16 {
 	if n > limit {
@@ -527,6 +589,10 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[wire.FileEndOfFileInformation](readEndOfFile),
 	against[wire.FileFullEaInformation](readFullEa),
 	against[wire.FileGetEaInformation](readGetEa),
+	against[wire.LockRequest](readLock),
+	against[wire.LockResponse](readLockResponse),
+	against[wire.ChangeNotifyRequest](readNotify),
+	against[wire.ChangeNotifyResponse](readNotifyResponse),
 }
 
 // dialects are the ones an input's second byte names.
@@ -544,7 +610,8 @@ func FuzzCodec(f *testing.F) {
 	for i, c := range []any{CloseRequest{}, CreateRequest{}, NegotiateRequest{}, NegotiateResponse{}, WriteRequest{}, EchoRequest{},
 		wire.FileBasicInformation{}, wire.FileRenameInformation{}, wire.FileLinkInformation{}, wire.FileDispositionInformation{},
 		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
-		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{}} {
+		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{},
+		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range append(infoLayouts(), infoCaptures(f)...) {
@@ -557,6 +624,9 @@ func FuzzCodec(f *testing.F) {
 		f.Add(append([]byte{kinds[reflect.TypeOf(c.want).Elem()], dialect[c.v]}, golden(f, c.name)...))
 	}
 	f.Add(append([]byte{kinds[reflect.TypeFor[CreateRequest]()], 4}, patched(golden(f, "create-request")[:57], 110, 0, 0)...)) // an empty CREATE
+	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, golden(f, "samba-lock-lock-request")...))              // its Reserved not 0
+	noLocks := patched(golden(f, "samba-lock-lock-request"), 66, 0, 0)
+	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, noLocks...))
 	for _, name := range []string{"negotiate_request", "negotiate_response", "create_request", "create_response"} {
 		body := wire.ReadGolden(f, name)[wire.FrameHeaderLen+wire.HeaderLen:]
 		for i := range targets {

@@ -198,6 +198,11 @@ func (rec *Mutations) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	return rec.s.Lookup(ctx, c, dir, name)
 }
 
+func (rec *Mutations) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (_ vfs.DirEntry, err error) {
+	defer rec.start(Mutation{Op: vfs.OpLookupEntry})(&err)
+	return rec.s.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (rec *Mutations) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (_ vfs.Page, err error) {
 	defer rec.start(Mutation{Op: vfs.OpReadDir})(&err)
 	return rec.s.ReadDir(ctx, c, dir, after, max, want)
@@ -261,6 +266,11 @@ func (rec *Mutations) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) (_ [
 func (rec *Mutations) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (_ vfs.WCC, err error) {
 	defer rec.start(Mutation{Op: vfs.OpSetXattr, Open: t.Open})(&err)
 	return rec.s.SetXattr(ctx, c, t, x, m)
+}
+
+func (rec *Mutations) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (_ vfs.WCC, err error) {
+	defer rec.start(Mutation{Op: vfs.OpChangeXattrs, Open: t.Open})(&err)
+	return rec.s.ChangeXattrs(ctx, c, t, xs)
 }
 
 func (rec *Mutations) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (_ vfs.WCC, err error) {

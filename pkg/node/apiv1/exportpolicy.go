@@ -35,10 +35,16 @@ type ClientRule struct {
 }
 
 // SMBShare is a share's SMB flags: whether every message is sealed, whether
-// share enumeration leaves it out, and whether its handles are continuously
-// available.
+// share enumeration leaves it out, whether its handles are continuously
+// available, whether a guest session may connect to it, which a share that
+// encrypts never lets one do, and whether its directory listings leave out
+// the entries the caller cannot read. Each is off by default. The last two are
+// left out while off: a provisioning file is known by the hash of this form, so
+// one that names neither keeps the hash an earlier build recorded for it.
 type SMBShare struct {
-	Encrypt               bool `json:"encrypt"`
-	Hidden                bool `json:"hidden"`
-	ContinuouslyAvailable bool `json:"continuously_available"`
+	Encrypt                bool `json:"encrypt"`
+	Hidden                 bool `json:"hidden"`
+	ContinuouslyAvailable  bool `json:"continuously_available"`
+	Guest                  bool `json:"guest,omitempty"`
+	AccessBasedEnumeration bool `json:"access_based_enumeration,omitempty"`
 }

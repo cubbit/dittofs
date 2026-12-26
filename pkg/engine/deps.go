@@ -18,10 +18,11 @@ import (
 // the whole interface, never nil.
 //
 // decision: Deps holds no carver, chain, puts or material yet, and New
-// refuses none: each joins Deps, refused nil by name at New, with the port
-// of the pipeline that first calls it, so no interface holds a method
-// nothing calls. A default node composes none of the offload path. Add them
-// when the pipeline cuts, pins or puts a block.
+// refuses none, though the pipeline cuts through its Carver port: offload is
+// off by default, so a refusal at New would make every default node compose
+// keys for a path it never runs. Each joins Deps with the binding's offload
+// source, its first caller in the engine, refused nil by name at New only
+// where offload is on.
 type Deps struct {
 	// Node is this node's identity, from its bootstrap; JournalID looks up its
 	// devices under it.
@@ -31,6 +32,10 @@ type Deps struct {
 	// exported (RFC 1 §3), empty when unset. Start checks it against every
 	// device; an unset or refused path does not stop the node.
 	SalvagePath string
+	// JournalPerDevice serves a journal on each of Devices, each share on the
+	// journal its shards name. Off, the default, Start refuses more than one
+	// device and reads no share's journals, as before per-device journals.
+	JournalPerDevice bool
 	// Open opens the journal in dir with the floor, the identity and the
 	// sync marks the store recorded for it, each naming its stream.
 	Open      func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (Journal, error)
@@ -108,6 +113,10 @@ type Handle interface {
 	offload.Offers
 	WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (journal.Version, error)
 	ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (n int, missing []journal.Extent, held []journal.Held, asOf journal.Version, err error)
+	// Fill places p, bytes fetched from the remote at content version v, in
+	// the parts of (off, len(p)) of id the journal does not hold, refused with
+	// journal.ErrStaleFill when the file changed after asOf, ReadAt's answer.
+	Fill(ctx context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error
 	// Sync returns, per append stream holding a named record outside a
 	// sealed segment, the mark covering the newest of them.
 	Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error)
@@ -122,7 +131,30 @@ type Handle interface {
 	Since(ctx context.Context, id journal.FileID, from journal.Version) iter.Seq2[journal.Change, error]
 	Settle(id journal.FileID, v journal.Version)
 	Files() iter.Seq[journal.FileID]
+	// Extents returns the extents of file id the journal holds, in offset
+	// order.
+	Extents(id journal.FileID) ([]journal.Extent, error)
 	Close() error
+}
+
+// Salvage seals one salvage export (RFC 1 §3): a fresh salvage key per export,
+// wrapped under the installation's current master key and bound to export
+// (RFC 5 Appendix B.2). The engine never holds the key: the composition root
+// draws and wraps it, and hands back only what seals.
+//
+// decision: no engine path takes one yet, so a node runs no salvage.
+type Salvage interface {
+	NewSeal(ctx context.Context, journal journal.JournalID, tag journal.ShareTag, export []byte) (Seal, error)
+}
+
+// Seal is one export's: Wrap is the wrapped key written beside it, and Seal
+// appends to dst one record's plain bytes sealed under aad, as AES-256-GCM's
+// ciphertext ‖ tag ‖ the record's 12-byte nonce, at most 64 bytes past plain,
+// so dst may be plain[:0] with that room. A Seal is used by one export at a
+// time.
+type Seal interface {
+	Wrap() []byte
+	Seal(dst, aad, plain []byte) []byte
 }
 
 // Reservation is what Reserve took for a clone's copies.
@@ -146,9 +178,11 @@ type Existence interface {
 	CloneFree(ctx context.Context, op entity.CloneOp) error
 }
 
-// Content is block metadata's content view, as the engine calls it.
+// Content is block metadata's content view, as the engine calls it, and as
+// the offload pipeline calls it.
 type Content interface {
 	Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
+	offload.Store
 	// Resume runs the file's removal from its cursor. advanced reports that a
 	// batch committed and the cursor moved, whether or not err is set.
 	Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error)
@@ -169,7 +203,9 @@ type Content interface {
 type Lifecycle interface {
 	JournalID(ctx context.Context, node entity.NodeID, device entity.JournalDir) ([16]byte, error)
 	SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, entity.OpenGen, error)
-	Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
+	Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error) // each record's Journals nil
+	TagsWithJournals(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
+	ShareJournals(ctx context.Context, share entity.ShareID) ([][16]byte, error)
 	VersionLimits(ctx context.Context, shares []entity.ShareID) (map[entity.ShareID]entity.JournalVersion, error)
 	RaiseVersionLimits(ctx context.Context, to map[entity.ShareID]entity.JournalVersion) error
 	RaiseAtStart(ctx context.Context, shards []entity.ShardID) (map[entity.ShardID]uint64, error)

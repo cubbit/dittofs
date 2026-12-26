@@ -472,7 +472,9 @@ does two things:
 ### Before you join
 
 - The directory is connected ([Part B](#part-b-connect-the-directory)) with
-  `identity.directory.realm` and `identity.directory.base` set, and its schema is `ad`.
+  `identity.directory.realm`, `identity.directory.netbios_domain` and
+  `identity.directory.base` set, and its schema is `ad`. A join without the realm or
+  the NetBIOS domain is refused, and neither can be emptied while joined.
   An online join's `--ou` must lie under `identity.directory.base`.
 - DittoFS finds domain controllers through DNS, unless `identity.directory.dc_address`
   names one.

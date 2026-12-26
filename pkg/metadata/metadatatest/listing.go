@@ -3,10 +3,13 @@ package metadatatest
 import (
 	"fmt"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 func names(t *testing.T, seq func(func(metadata.Listed, error) bool)) ([]string, []uint64) {
@@ -102,5 +105,65 @@ func testEntries(t *testing.T, kvo Opener) {
 		if !isDenied(err) {
 			t.Errorf("listing a 0700 directory: %v", err)
 		}
+	}
+}
+
+// LookupEntry answers the entry EntriesPlus yields for a name, whichever case
+// it is asked in on a case-insensitive share and only its own on a
+// case-sensitive one, reading no other entry; every name the listing does not
+// yield is not found, and the right it needs is the listing's.
+func testLookupEntry(t *testing.T, kvo Opener) {
+	for _, c := range []struct {
+		name  string
+		fold  entity.FoldRule
+		other bool // a name in another case finds the entry
+	}{{"sensitive", entity.FoldIdentity, false}, {"insensitive", entity.FoldUpcase, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFS(t, kvo, c.fold)
+			ns := f.s.Namespace()
+			otherCase := map[string]string{"README": "ReadMe", "stra\u00dfe": "STRA\u00dfE", "\u00c5ngstr\u00f6m": "\u00e5NGSTR\u00d6M", "\u0394elta": "\u03b4elta"}
+			for name := range otherCase {
+				f.create(f.admin, f.root, name, regular(0o644))
+			}
+			for l, err := range ns.EntriesPlus(ctx, f.admin, f.root, 0) {
+				must(t, err)
+				stored := string(l.Entry.Name)
+				f.c.Take()
+				got, err := ns.LookupEntry(ctx, f.admin, f.root, l.Entry.Name)
+				if err != nil || !reflect.DeepEqual(got, l) {
+					t.Errorf("LookupEntry(%q) = %+v, %v; want the listing's %+v", stored, got, err, l)
+				}
+				// The directory, the share grant, the entry and the file.
+				if n := f.c.Take(); n.Gets != 4 || n.Scanned != 0 {
+					t.Errorf("LookupEntry(%q) read %+v, want 4 gets and no scan", stored, n)
+				}
+				got, err = ns.LookupEntry(ctx, f.admin, f.root, []byte(otherCase[stored]))
+				if c.other && (err != nil || !reflect.DeepEqual(got, l)) {
+					t.Errorf("LookupEntry(%q) = %+v, %v; want the listing's %+v", otherCase[stored], got, err, l)
+				}
+				if !c.other && !merrs.IsNotFoundError(err) {
+					t.Errorf("LookupEntry(%q) on a case-sensitive share: %v, want not found", otherCase[stored], err)
+				}
+			}
+			for _, name := range []string{"missing", ".", "..", "", "a/b", "CON", "dir.", "\xff", strings.Repeat("x", 256)} {
+				if _, err := ns.LookupEntry(ctx, f.admin, f.root, []byte(name)); !merrs.IsNotFoundError(err) {
+					t.Errorf("LookupEntry(%q): %v, want not found", name, err)
+				}
+			}
+			bob := f.member("bob", entity.Principal{})
+			search, _ := f.create(f.admin, f.root, "search", directory(0o711))
+			list, _ := f.create(f.admin, f.root, "list", directory(0o744))
+			file, _ := f.create(f.admin, search, "f", regular(0o644))
+			f.create(f.admin, list, "f", regular(0o644))
+			if _, err := ns.LookupEntry(ctx, bob, search, []byte("f")); !isDenied(err) {
+				t.Errorf("LookupEntry with traverse and no list right: %v, want denied", err)
+			}
+			if _, err := ns.LookupEntry(ctx, bob, list, []byte("f")); err != nil {
+				t.Errorf("LookupEntry with the list right and no traverse: %v", err)
+			}
+			if _, err := ns.LookupEntry(ctx, f.admin, file, []byte("f")); !isCode(err, merrs.ErrNotDirectory) {
+				t.Errorf("LookupEntry in a regular file: %v, want not a directory", err)
+			}
+		})
 	}
 }

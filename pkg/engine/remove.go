@@ -497,7 +497,7 @@ func (e *Engine) stage(ctx context.Context, r *removal, j func(*fileEntry) (jour
 			return false, err // the caller answers it, outside this entry's lock
 		}
 
-		return false, e.journalErr(err)
+		return false, e.journalErr(r.b.dev, err)
 	}
 	r.v = v
 	// A size change moves mtime, up as down, unless its open suspended it.
@@ -659,7 +659,7 @@ func (e *Engine) undone(r *removal, err error) error {
 	if r.kind == entity.RemoveRelease {
 		return fmt.Errorf("engine: release: %v: %w", err, vfserr.ErrUnavailable)
 	}
-	return e.journalErr(err)
+	return e.journalErr(r.b.dev, err)
 }
 
 // terminal reports a phase 1 failure that retrying cannot change: the file

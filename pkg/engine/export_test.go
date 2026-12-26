@@ -25,6 +25,15 @@ func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
 
+// RetryWaitsForTest reports whether a retried open waits to attach share s:
+// a Bind answered ErrDelay while its device's open is retried.
+func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.retrying.latest[s]
+	return ok
+}
+
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0
@@ -40,6 +49,9 @@ func (e *Engine) ReadStateFilesForTest() int {
 // Quarter is how much of its block a read may miss, 1/Quarter of it, and
 // still ask for only its chunks.
 const Quarter = quarter
+
+// FillBoundBytes is the bytes of fills a share holds in flight.
+const FillBoundBytes = fillBoundBytes
 
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.
@@ -73,15 +85,14 @@ func (e *Engine) AppliedSettings() Settings {
 	return *e.settings.Load()
 }
 
-// SetJournalsForTest sets the journals the engine has open, each with the
-// limit last passed read from the journal itself. Start opens one journal
-// only, so this is the one way to give the engine two, for Bind's refusal of
-// them.
+// SetJournalsForTest sets the journals the engine has open, the i-th on the
+// i-th device Deps names, each with the limit last passed read from the
+// journal itself.
 func (e *Engine) SetJournalsForTest(js ...Journal) {
 	vls := make([]*versionLimit, 0, len(js))
 
-	for _, j := range js {
-		vl := newVersionLimit(j, marks{})
+	for i, j := range js {
+		vl := newVersionLimit(j, marks{dir: e.d.Devices[i]})
 		vl.last.Store(j.Stats().VersionLimit.Counter)
 		vls = append(vls, vl)
 	}
@@ -293,6 +304,7 @@ func (e *Engine) SetPrimary(s entity.ShareID, node entity.NodeID, nodeEpoch, inc
 		incarnation: incarnation,
 		primary:     primary{node, nodeEpoch},
 		gc:          old.gc,
+		dev:         old.dev,
 	}
 	b.state.Store(old.state.Load())
 	b.settings.Store(old.settings.Load())
@@ -465,91 +477,6 @@ func (e *Engine) LoopParked(s entity.ShareID) bool {
 	return b.gc.removals.parked.Load()
 }
 
-// Idle returns once the share's journal's group commit and removal loop both
-// wait with nothing due: no batch in flight, no poke or timer fire the group
-// commit has not looked at, and no removal running or past its backoff. It
-// waits on the loops' parks, never on time, and answers ctx's error when ctx
-// ends first; an ended ctx asks whether they are idle now.
-//
-// decision: the group commit is checked again after the removal loop, since
-// a removal step that ended between the two checks may have noted a file.
-func (e *Engine) Idle(ctx context.Context, s entity.ShareID) error {
-	b, err := e.bindingOf(s)
-	if err != nil {
-		return err
-	}
-
-	g, l := b.gc, b.gc.removals
-	for {
-		gp, lp := g.idleOrPark(), l.idleOrPark()
-		if gp == nil && lp == nil {
-			if gp = g.idleOrPark(); gp == nil {
-				return nil
-			}
-		}
-
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		select {
-		case <-gp:
-		case <-lp:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-}
-
-// idleOrPark is nil when the loop waits with nothing to look at, else a
-// channel closed at its next park.
-func (g *groupCommit) idleOrPark() <-chan struct{} {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	fired := false
-
-	// This read takes nothing from the loop only because the clock's After
-	// closes its channel, as the test clock does: a channel that sent one value
-	// would hand the fire to this read, and the loop would never wake to it.
-	select {
-	case <-g.parkTimer:
-		fired = true
-	default:
-	}
-
-	if g.parked && !fired && len(g.wake) == 0 && g.pokes.Load() == g.parkSeen {
-		return nil
-	}
-
-	if g.parkedCh == nil {
-		g.parkedCh = make(chan struct{})
-	}
-
-	return g.parkedCh
-}
-
-// idleOrPark is nil when the loop waits with no item running or due, else a
-// channel closed at its next park.
-func (l *removalLoop) idleOrPark() <-chan struct{} {
-	now := l.e.d.Clock.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	due := slices.ContainsFunc(l.items, func(it *loopItem) bool {
-		return !it.refused() && !it.notBefore.After(now)
-	})
-	if l.parked.Load() && l.running == nil && !due {
-		return nil
-	}
-
-	if l.parkedCh == nil {
-		l.parkedCh = make(chan struct{})
-	}
-
-	return l.parkedCh
-}
-
 // Registrations is the count of f's source and destination registrations.
 func (e *Engine) Registrations(f entity.FileID) (src, dst int) {
 	fe := e.files.lockOf(f)
@@ -659,8 +586,10 @@ func (e *Engine) GuardHeld(f entity.FileID) bool {
 }
 
 // OffloadPass is an offload pass over share s's files, at limit, as the
-// engine hands one to offload.Run: its Offers the share's handle and its
-// Capture the engine's own. Register and Removed are the caller's.
+// engine hands one to offload.Run: its Offers the share's handle, its Store
+// the engine's content view, its Capture the engine's own, and its files
+// each as old as the zero time, so every tail is cut. Register, Removed, the
+// carver and its settings are the caller's.
 //
 // ponytail: the engine's half of a pass is built here, in test code, until
 // the offload source builds it; move it into the engine then, and point this
@@ -670,9 +599,17 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 	if err != nil {
 		return offload.Deps{}, offload.Pass{}, err
 	}
-	return offload.Deps{Offers: b.h}, offload.Pass{
-		Files: files,
-		Limit: limit,
+	pf := make([]offload.File, len(files))
+	for i, f := range files {
+		pf[i] = offload.File{ID: f}
+	}
+	return offload.Deps{Offers: b.h, Store: e.d.Content, Clock: e.d.Clock}, offload.Pass{
+		Share:     s,
+		Files:     pf,
+		Limit:     limit,
+		Namespace: b.share.Namespace,
+		MaxAge:    b.settings.Load().MaxAge,
+		Stats:     offload.NewStats(),
 		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
 			return e.offerCapture(ctx, b, files)
 		},
@@ -1140,9 +1077,9 @@ func (e *Engine) RaiseFullForTest(s entity.ShareID) {
 	e.raiseFull(e.table()[s], refusal{limit: journal.LimitHeadroom}, err)
 }
 
-// NoteWritableForTest runs what a sync's drain does when the journal takes
-// writes.
-func (e *Engine) NoteWritableForTest() { e.noteReadOnly(false, nil) }
+// NoteWritableForTest runs what a sync's drain on device dir does when its
+// journal takes writes.
+func (e *Engine) NoteWritableForTest(dir string) { e.noteReadOnly(dir, false, nil) }
 
 // AcceptedWriteForTest runs what an accepted write of share s does to
 // journal_full.
@@ -1183,7 +1120,7 @@ func (e *Engine) DoneClones() int {
 
 // JournalReadErr is journalReadErr: how the engine answers an error the
 // journal's read returned.
-func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
+func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(e.d.Devices[0], err) }
 
 // DefaultUploadWorkers is the pass bound, in block targets, an engine takes
 // at New.

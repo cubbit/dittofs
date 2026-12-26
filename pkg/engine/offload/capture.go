@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // captured is a pass's Capture state (RFC 8 §6.3, §6.4) once its files'
@@ -18,7 +19,11 @@ type captured struct {
 // capture commits the files' pending existence under their guards. On an
 // error it holds nothing.
 func capture(ctx context.Context, p Pass) (*captured, error) {
-	throughs, unlock, err := p.Capture(ctx, p.Files)
+	ids := make([]entity.FileID, len(p.Files))
+	for i, f := range p.Files {
+		ids[i] = f.ID
+	}
+	throughs, unlock, err := p.Capture(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

@@ -25,8 +25,9 @@ func (s *Server) ServerNames(context.Context) (identity.ServerNames, error) {
 	}
 	name := st.Settings.NetBIOSName
 	host, err := s.deps.Hostname()
-	host = strings.TrimSuffix(host, ".")
-	if err != nil || host == "" {
+	host = strings.TrimRight(host, ".")
+	// "(none)" is what Linux reports before a name is set.
+	if err != nil || host == "" || host == "(none)" || strings.Contains("."+host, "..") {
 		host = strings.ToLower(name)
 	}
 	_, domain, _ := strings.Cut(host, ".")

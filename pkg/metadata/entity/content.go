@@ -270,10 +270,19 @@ type Span struct {
 	Class     Class
 	Ref       ChunkRef       // the covering ref, clipped to the span, when Carved
 	Overwrite JournalVersion // when an overwrite record made it Uncarved, that record's version
+	// Hidden and Continues are set only by Content.CoveringRecords, the
+	// lookup an offload plan asks, where a carved span is one stored
+	// record's. Hidden is, when an overwrite record made the span Uncarved,
+	// each ref the record hides, clipped to the span, in offset order, one
+	// entry per stored record: an offload commit over the span cuts each.
+	// Continues reports that the span's first ref is a further piece of the
+	// stored record the span before it ended in.
+	Hidden    []ChunkRef
+	Continues bool
 	Applied   JournalVersion // the file's applied when the lookup read it
 	// Loc is where Ref's chunk is, when Carved and not a zero ref; zero when
 	// its chunk record is gone, names a deleted block or names a block with
-	// no record. Only Content.Covering sets it: a clone's batches and
+	// no record. Only the covering lookups set it: a clone's batches and
 	// Allocation read the same runs without it.
 	Loc Location
 }

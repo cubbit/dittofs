@@ -2,7 +2,11 @@ package offload
 
 import (
 	"context"
+	"io"
+	"iter"
+	"time"
 
+	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -14,16 +18,58 @@ type Offers interface {
 		fn func(ctx context.Context, offers []journal.Offer, report func(id journal.FileID, offloaded []journal.Extent) error) error) error
 }
 
+// Store is the metadata store's content view, as the pass calls it: what a
+// run's bytes cover now, and the key budget a commit is planned within.
+type Store interface {
+	CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
+	Budget() entity.Budget
+}
+
+// Carver is the carver, as the pass calls it: one Cut per stretch.
+type Carver interface {
+	Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
+		emit func(carver.Chunk, []byte) error) (consumed int64, err error)
+}
+
+// Clock is the node's time, which a tail's age is measured on.
+type Clock interface {
+	Now() time.Time
+}
+
 // Deps is what a pass runs over: the ports the binding's engine fills.
 type Deps struct {
 	Offers Offers
+	Store  Store
+	Carver Carver
+	Clock  Clock
+}
+
+// File is one file of a pass, with its oldest dirty write, which every chunk
+// the pass carves from it takes as its age and which ages each of its tails.
+// The zero time is older than any maximum age, so every tail of the file is
+// cut.
+//
+// ponytail: one time per file, so a fresh tail of a file with older dirty
+// bytes elsewhere is cut early, and a short block holding a fresh chunk may go
+// out before it must. Take a time per extent once the journal offers one.
+type File struct {
+	ID     entity.FileID
+	Oldest time.Time
 }
 
 // Pass is one pass over one share's files, as its caller hands it to Run.
-// Every field is set; Run checks none of them.
+// Every exported field is set; Run checks none of them.
 type Pass struct {
-	Files        []entity.FileID // the share's own: Capture commits them under its binding
-	Limit, Widen int64           // the bounds handed to OffloadMany
+	Share        entity.ShareID
+	Files        []File // the share's own: Capture commits them under its binding
+	Limit, Widen int64  // the bounds handed to OffloadMany
+	// Namespace is the share's write namespace and Settings its chunking
+	// settings, both as the binding checked them: every chunk of the pass is
+	// cut and named under them, whatever the share's records say meanwhile.
+	Namespace entity.NamespaceID
+	Settings  carver.Settings
+	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut
+	Stats     *Stats        // the binding's, which the pass adds its series to
 
 	// Capture takes the files' guards in file-identity order, syncs them and
 	// commits their pending existence, and answers each file's Through, the
@@ -39,4 +85,7 @@ type Pass struct {
 	// inside the offer before its first block's intent, then puts nothing
 	// and ends each file Done (RFC 8 §8.3).
 	Removed func() bool
+
+	// carved, when a test sets it, is handed each chunk the pass carves.
+	carved func(carver.ChunkInfo) error
 }

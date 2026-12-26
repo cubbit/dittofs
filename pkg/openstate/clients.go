@@ -1374,6 +1374,7 @@ func (t *Table) sweep(ctx context.Context) time.Duration {
 		t.serveFiles(ctx, sink, serve)
 		t.handWatched(sink, watched)
 		t.closeUnreclaimed(ctx, sink)
+		t.releaseLeftBehind(ctx)
 	})
 	return now
 }

@@ -60,8 +60,14 @@ func allocated(fn func()) uint64 {
 }
 
 // golden is the codec vector named name: an SMB2 body, its first byte the one
-// after the header's last.
-func golden(t testing.TB, name string) []byte { return wire.ReadGolden(t, "codec-"+name) }
+// after the header's last. A samba- name is a message of the reference
+// server's captures, header and all, whose body it is.
+func golden(t testing.TB, name string) []byte {
+	if strings.HasPrefix(name, "samba-") {
+		return wire.ReadGolden(t, name)[wire.HeaderLen:]
+	}
+	return wire.ReadGolden(t, "codec-"+name)
+}
 
 // span is b's bytes from position from to position to, positions counted from
 // the header's first byte, as the vectors' comments and the offsets count them.
@@ -188,6 +194,24 @@ func vectors(t testing.TB) []struct {
 			Data: []byte("hello"),
 		}},
 		{"echo-request", 0x311, &EchoRequest{}},
+		{"samba-lock-lock-list-refused-request", 0x311, &wire.LockRequest{
+			FileIDPersistent: 0x55978c3c, FileIDVolatile: 0xcb4a4306,
+			Locks: []wire.LockElement{{Offset: 9999, Length: 1, Flags: 0x11}, {Offset: 9999, Length: 1, Flags: 0x01}},
+		}},
+		{"samba-lock-lock-reply", 0x311, &wire.LockResponse{}},
+		{"samba-lock-notify-request", 0x311, &wire.ChangeNotifyRequest{
+			OutputBufferLength: 0x800000, FileIDPersistent: 0x2c9f79f7, FileIDVolatile: 0xace1c6cd, CompletionFilter: 0xfff,
+		}},
+		{"samba-lock-notify-entries-request", 0x311, &wire.ChangeNotifyRequest{
+			Flags: 1, OutputBufferLength: 1000, FileIDPersistent: 0xc40da49d, FileIDVolatile: 0xc314612b, CompletionFilter: 3,
+		}},
+		{"samba-lock-notify-reply", 0x311, &wire.ChangeNotifyResponse{
+			Entries: []wire.FileNotifyInformation{{Action: 1, FileName: "smb2-notify01.dat"}},
+		}},
+		{"samba-lock-notify-entries-reply", 0x311, &wire.ChangeNotifyResponse{Entries: []wire.FileNotifyInformation{
+			{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
+			{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
+		}}},
 	}
 }
 
@@ -495,7 +519,8 @@ func TestCodecOddStructureSize(t *testing.T) {
 // body is the header codec's ERROR response, and core hands an encoder no
 // reply for a request it refused (RFC 22 section 16.5, RFC 20 section 4.7).
 func TestCodecNilEncodesNothing(t *testing.T) {
-	for _, c := range []codec{&CloseRequest{}, &CreateRequest{}, &NegotiateRequest{}, &NegotiateResponse{}, &WriteRequest{}, &EchoRequest{}} {
+	for _, c := range []codec{&CloseRequest{}, &CreateRequest{}, &NegotiateRequest{}, &NegotiateResponse{}, &WriteRequest{}, &EchoRequest{},
+		&wire.LockRequest{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{}, &wire.ChangeNotifyResponse{}} {
 		var out resources.Buf
 		nilOf := reflect.Zero(reflect.TypeOf(c)).Interface().(codec)
 		if err := nilOf.EncodeWire(0x311, &out); err != nil || len(out.B) != 0 {
@@ -637,6 +662,8 @@ func TestCodecClaimedLengths(t *testing.T) {
 		{"a WRITE of 1 MiB", func() codec { return &WriteRequest{} }, patched(golden(t, "write-request")[:49], 68, le32(1<<20)...)},
 		{"a name of 1024 bytes", func() codec { return &CreateRequest{} }, patched(golden(t, "create-request")[:57], 110, le16(1024)...)},
 		{"4096 bytes of create contexts", func() codec { return &CreateRequest{} }, patched(golden(t, "create-request"), 112, 136, 0, 0, 0, 0, 0x10)},
+		{"65535 lock elements", func() codec { return &wire.LockRequest{} }, patched(golden(t, "samba-lock-lock-list-refused-request"), 66, 0xff, 0xff)},
+		{"8 MiB of notification entries", func() codec { return &wire.ChangeNotifyResponse{} }, patched(golden(t, "samba-lock-notify-entries-reply"), 68, le32(8<<20)...)},
 		{"16 negotiate contexts", func() codec { return &NegotiateRequest{} }, patched(golden(t, "negotiate-request")[:48], 96, 16)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -704,6 +731,12 @@ func TestCodecMaxWire(t *testing.T) {
 		{&EncryptionCapabilities{}, 2 + 2*8, 2 + 2*8},
 		{&WriteRequest{}, 48 + 8<<20 + 1024, 48 + 8<<20 + 1024},
 		{&EchoRequest{}, 4, 4},
+		{&wire.LockRequest{}, 24 + 65535*(7+24), 24 + 65535*(7+24)},
+		{&wire.LockElement{}, 24, 24},
+		{&wire.LockResponse{}, 4, 4},
+		{&wire.ChangeNotifyRequest{}, 32, 32},
+		{&wire.ChangeNotifyResponse{}, 8 + 3 + 8<<20, 8 + 3 + 8<<20},
+		{&wire.FileNotifyInformation{}, 12 + 65534, 12 + 65534},
 	} {
 		if n := c.of.MaxWire(0x210); n != c.v21 {
 			t.Errorf("%T at 2.1: %d, want %d", c.of, n, c.v21)
@@ -744,6 +777,8 @@ func TestCodecIsZero(t *testing.T) {
 		&CloseRequest{}, &CreateRequest{}, &CreateContext{}, &DurableHandleRequestV2{}, &AllocationSize{},
 		&NegotiateRequest{}, &NegotiateResponse{}, &NegotiateContext{}, &PreauthIntegrityCapabilities{},
 		&EncryptionCapabilities{}, &WriteRequest{}, &EchoRequest{},
+		&wire.LockRequest{}, &wire.LockElement{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{},
+		&wire.ChangeNotifyResponse{}, &wire.FileNotifyInformation{},
 	}
 	for _, c := range infoSizes() {
 		shapes = append(shapes, c.of)

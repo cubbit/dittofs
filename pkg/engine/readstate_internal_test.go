@@ -49,7 +49,8 @@ func fileIn(sh, i int) entity.FileID {
 }
 
 // touch reports a read continuing only at the end of the file's last read,
-// and keeps the bytes of the scan it continues, restarting it otherwise.
+// with the bytes of the scan it continues, and keeps them, restarting the
+// scan otherwise.
 func TestReadTableTouch(t *testing.T) {
 	var rt readTable
 	f := fileIn(0, 0)
@@ -65,8 +66,12 @@ func TestReadTableTouch(t *testing.T) {
 		{0, 4096, false, 4096},
 		{4095, 1, false, 1},
 	} {
-		if got := rt.touch(f, s.off, s.n); got != s.continues {
-			t.Errorf("touch(%d, %d) continues = %v, want %v", s.off, s.n, got, s.continues)
+		wantScan := int64(0) // a read that continues nothing reports no scan
+		if s.continues {
+			wantScan = s.scan
+		}
+		if got, scan := rt.touch(f, s.off, s.n); got != s.continues || scan != wantScan {
+			t.Errorf("touch(%d, %d) = %v, %d; want %v, %d", s.off, s.n, got, scan, s.continues, wantScan)
 		}
 		st := rt.shards[0].m[f].Value.(*readState)
 		if st.end != s.off+s.n || st.scan != s.scan {
@@ -106,7 +111,7 @@ func TestReadTableDropsTheLeastRecentlyRead(t *testing.T) {
 			t.Errorf("shard %d file %d: kept %v, want %v", c.sh, c.i, ok, c.kept)
 		}
 	}
-	if !rt.touch(fileIn(0, 0), 2, 1) {
+	if continues, _ := rt.touch(fileIn(0, 0), 2, 1); !continues {
 		t.Error("the file read again lost its state")
 	}
 }

@@ -49,7 +49,7 @@ var allowed = map[kind][]string{
 	kBytes:   {"offset", "len", "max", "align", "union", "default", "known", "since", "nul"},
 	kString:  {"offset", "len", "max", "align", "utf16", "since"},
 	kUint16s: {"count", "max", "since"},
-	kChain:   {"offset", "len", "count", "max", "align", "chain", "since", "if"},
+	kChain:   {"offset", "len", "count", "max", "align", "chain", "pad", "since", "if"},
 	kArm:     {"offset", "len", "align", "case", "exact", "since"},
 }
 
@@ -68,6 +68,7 @@ type field struct {
 	align                 int
 	utf16, chain, union   bool
 	exact                 bool   // an arm whose data is its struct's bytes, none past them
+	pad                   bool   // a linked chain whose last member is padded as the others are
 	nul                   bool   // a null follows, which its length does not count
 	empty                 bool   // a StructureSize whose variable part may be empty
 	link                  string // chain=L
@@ -320,6 +321,8 @@ func (g *gen) field(st string, f *ast.Field) *field {
 			fl.def = true
 		case "known":
 			fl.known = strings.Split(v, "|")
+		case "pad":
+			fl.pad = true
 		case "nul":
 			fl.nul = true
 		case "exact":
@@ -434,7 +437,7 @@ func (g *gen) check(s *strct) {
 				bad("a []uint16 with no count")
 			}
 		case kChain:
-			g.checkChain(f, bad)
+			g.checkChain(s, f, bad)
 		case kArm:
 			if f.cas == "" {
 				bad("a struct field that is no union's arm: it has no case")
@@ -533,17 +536,23 @@ func caseValue(d *field, v string) string {
 func arm(f *field) bool { return f.kind == kArm || f.def }
 
 // checkChain fails a chain field whose tags do not say how its members follow.
-func (g *gen) checkChain(f *field, bad func(string, ...any)) {
+func (g *gen) checkChain(s *strct, f *field, bad func(string, ...any)) {
 	switch {
 	case !f.chain:
 		bad("a []T with no chain")
-	case f.offset == "" && (f.link == "" || f.length != "" || f.count != ""):
+	case f.pad && f.link == "":
+		bad("pad on no linked chain")
+	case f.offset == "" && f.link != "" && (f.length != "" || f.count != ""):
 		bad("a chain with no offset")
+	case f.offset == "" && f.link == "" && !followsFixed(s, f):
+		// Its members begin at multiples of 8, so the fixed part it follows
+		// must end at one.
+		bad("a chain with no offset and not right after a fixed part of a multiple of 8 bytes")
 	case f.link == "" && (f.count == "" || f.length != ""):
 		bad("a counted chain takes count, not len")
 	case f.link != "" && f.offset != "" && (f.length == "" || f.count != ""):
 		bad("a linked chain takes len, not count")
-	case f.link == "" && f.align%8 != 0:
+	case f.link == "" && f.offset != "" && f.align%8 != 0:
 		// Its offset is written at its align, and its decoder refuses one
 		// that is not a multiple of 8, where each member begins.
 		bad("a counted chain aligned to %d, not a multiple of 8", f.align)
@@ -555,6 +564,22 @@ func (g *gen) checkChain(f *field, bad func(string, ...any)) {
 			bad("a linked chain's member %s does not begin with a blank uint32 named %s", f.typ, f.link)
 		}
 	}
+}
+
+// followsFixed reports whether f is s's first variable field, after a fixed
+// part of a multiple of 8 bytes in every dialect.
+func followsFixed(s *strct, f *field) bool {
+	n := 0
+	for _, p := range s.fields {
+		if p == f {
+			break
+		}
+		if p.variable() || p.since != "" {
+			return false
+		}
+		n += p.n
+	}
+	return n%8 == 0
 }
 
 // fieldMax is the most f writes on the wire: a named struct's own bound, a

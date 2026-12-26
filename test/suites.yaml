@@ -302,10 +302,11 @@ suites:
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, SMB1's NEGOTIATE and the codec of SMB's commands fuzz two minutes each: each reads a few
-  # fixed-width fields or short lists, and fuzz-weekly gives them their hour. That brings the cell
-  # to about 111 of the 115 minutes.
-  # ponytail: no five-minute target more fits the test limit, and past it the cell outlasts
+  # ref, SMB1's NEGOTIATE, the codec of SMB's commands and SMB's names fuzz two minutes each: each
+  # reads a few fixed-width fields, short lists or one name, and fuzz-weekly gives them their hour.
+  # The shard record, as short, fuzzes one minute. That brings the cell to about 114 of the 115
+  # minutes.
+  # ponytail: one more one-minute target fills the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
   fuzz:
@@ -338,6 +339,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzBlockRecord$ -fuzztime=5m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzShardRecord$ -fuzztime=1m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - go test -run=^$ -fuzz=^FuzzSched$ -fuzztime=5m ./pkg/syncer/pool/internal/sched/
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's: decode, encode and decode
@@ -352,6 +354,8 @@ suites:
       - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/
       - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
+      # The mapping between stored names and the names SMB shows.
+      - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 115m, cell: 120m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
@@ -372,8 +376,8 @@ suites:
       - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
-  # The weekly fuzz campaign: every target of fuzz and the NFSv3 codec for an hour, the NFSv4
-  # codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
+  # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec and DCE/RPC for an hour, the
+  # NFSv4 codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
   # line per target: its package directory and name, owner= for who triages what it finds, a
   # limit of its own where it runs longer, and after -- its own go test flags, which come after
   # the -fuzztime here and so win.

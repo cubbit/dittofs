@@ -340,13 +340,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	// Refused before anything is decided or recalled, as the store refuses
-	// them: an ACL set it cannot store as given and a mask with no mode.
+	// them: an ACL set it cannot store as given and a mask with nothing to mask.
 	if ch.ACL != nil {
 		if err := ch.ACL.Check(); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 	}
-	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) || ch.FlagMask != nil && !ch.Changes(entity.AttrFlags) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	size := ch.Changes(entity.AttrSize)
@@ -394,6 +394,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			}
 			return vfs.WCC{}, err
 		}
+	}
+	if f.IsDir() && ch.Names(entity.FlagSparse) {
+		// The store refuses it too; refused here, the change recalls and marks
+		// nothing first.
+		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
 	}
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open or
@@ -816,6 +821,15 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 				}
 			}
 			return storeErr(fs.meta.Files().SetXattr(ctx, a.caller.Identity, t.H, x))
+		})
+}
+
+// ChangeXattrs applies xs to t's file in one change of it, all or none, as the
+// store's Files.ChangeXattrs matches and bounds them.
+func (fs *Filesystem) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	return fs.change(ctx, c, t, vfs.OpChangeXattrs, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
+		func(a *admitted, _ vfs.File) error {
+			return storeErr(fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, t.H, xs))
 		})
 }
 

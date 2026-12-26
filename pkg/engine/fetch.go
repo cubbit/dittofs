@@ -117,6 +117,7 @@ type blockFetch struct {
 	parts   []int
 	want    []remote.ChunkRange
 	byHash  map[entity.ChunkHash][]int // the parts each chunk fills
+	decline string                     // why fill declines the read's spans in the block, empty when it takes them
 }
 
 // fetch reads carved parts, in file order, from the remote into dst, which
@@ -174,8 +175,10 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 		g.byHash[h] = append(g.byHash[h], i)
 		g.parts = append(g.parts, i)
 	}
+	js := r.fillStats() // one read of the journal's capacity serves every block
 	for _, g := range blocks {
 		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
+		g.decline = r.declines(g, js)
 	}
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
@@ -294,11 +297,11 @@ var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 // never fetched again. Withdrawn if the syncer gives a detach an error of its
 // own.
 //
-// ponytail: the second fetch asks the remote again, never the journal, since
-// nothing fills the journal from a fetch yet. Ask the journal first for what
-// a fill left once fetched chunks fill it.
+// ponytail: the second fetch asks the remote again, never the journal for
+// what a fill of another read left meanwhile. Ask the journal first if
+// second fetches are measured whose chunks a fill had already placed.
 func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, errs []error, off int64, dst []byte) {
-	const fills = true // nothing fills the journal from a fetch yet, so fill declines nothing
+	fills := g.decline == ""
 	sh := blockShape(g.missing, g.size, false, r.continues, fills)
 	// The lookup of the byte before runs only when its answer can turn the
 	// chunks into the block: they are few, the read continues nothing, and
@@ -418,8 +421,14 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 				errs[i] = fmt.Errorf("chunk %v of %d bytes is shorter than its ref's skip %d and length %d: %w", h, len(c.Bytes), ref.Skip, ref.Length, vfserr.ErrCorrupt)
 				continue
 			}
-			copy(dst[ref.Offset-off:ref.End()-off], c.Bytes[ref.Skip:ref.Skip+ref.Length])
+			span := dst[ref.Offset-off : ref.End()-off]
+			copy(span, c.Bytes[ref.Skip:ref.Skip+ref.Length])
 			errs[i] = nil
+			if g.decline == "" { // the part's verified bytes fill beside the reply
+				r.handOff(ctx, ref, span)
+			} else {
+				r.e.fillSeries.decline(g.decline)
+			}
 		}
 	}
 	var left []remote.ChunkRange

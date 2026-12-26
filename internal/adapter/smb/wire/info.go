@@ -1,6 +1,6 @@
 package wire
 
-//go:generate go run ./gen -o codec_gen.go info.go dirinfo.go
+//go:generate go run ./gen -o codec_gen.go info.go dirinfo.go lock.go notify.go
 
 // The file and file system information classes of RFC 22 Appendix E.1 but the
 // security, quota and FileFsControlInformation ones, each MS-FSCC 2.4's or

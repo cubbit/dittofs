@@ -143,10 +143,25 @@ func overwritesOver(r kv.Reader, share entity.ShareID, file entity.FileID, e ent
 // same transaction, so a reader comparing two answers sees a relocation
 // rather than a chunk moved between two reads.
 func (c Content) Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
+	return c.cover(ctx, share, file, off, n, false)
+}
+
+// CoveringRecords is Covering as an offload plan asks it: each carved span,
+// and each ref an overwrite record hides, one stored record's, so two records
+// that adjoin, as a clone's batches leave them, are two; and each uncarved
+// span an overwrite record made names, in Hidden, the refs it hides, clipped
+// to the span. A plan counts each as a ref its commit cuts, once: a span
+// whose first ref goes on in the record the span before it ended in, as one
+// ref under overwrite records of two versions does, says so in Continues.
+func (c Content) CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
+	return c.cover(ctx, share, file, off, n, true)
+}
+
+func (c Content) cover(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64, records bool) iter.Seq2[entity.Span, error] {
 	return func(yield func(entity.Span, error) bool) {
 		var spans []entity.Span
 		err := c.s.kv.View(ctx, func(r kv.Reader) (err error) {
-			if spans, err = covering(r, share, file, entity.Extent{Offset: off, Length: n}); err != nil {
+			if spans, err = covering(r, share, file, entity.Extent{Offset: off, Length: n}, records); err != nil {
 				return err
 			}
 			return locate(r, share, spans)
@@ -282,7 +297,7 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 // namesChunk reports a span whose ref names a stored chunk.
 func namesChunk(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }
 
-func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity.Extent) ([]entity.Span, error) {
+func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity.Extent, records bool) ([]entity.Span, error) {
 	f, err := fileIn(r, share, file)
 	if err != nil {
 		return nil, err
@@ -318,7 +333,7 @@ func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity
 	if len(ms) > 0 {
 		holes, refs, ovs = ms.apply(holes, refs, ovs)
 	}
-	return classify(e, f.Applied, holes, refs, ovs), nil
+	return classify(e, f.Applied, holes, refs, ovs, records), nil
 }
 
 // apply drops what the removals hide, clipping a record that crosses a
@@ -353,8 +368,10 @@ func (ms masks) apply(holes []hole, refs []entity.ChunkRef, ovs []overwrite) ([]
 
 // classify cuts e at every record edge and classes each piece: a hole, else
 // a carved ref no newer overwrite covers, else uncarved. Adjacent pieces of
-// one class, ref and overwrite version merge.
-func classify(e entity.Extent, applied entity.JournalVersion, holes []hole, refs []entity.ChunkRef, ovs []overwrite) []entity.Span {
+// one class and overwrite version merge, carved ones when their refs run on;
+// with records, only within one stored record, and an uncarved piece names
+// the ref it hides.
+func classify(e entity.Extent, applied entity.JournalVersion, holes []hole, refs []entity.ChunkRef, ovs []overwrite, records bool) []entity.Span {
 	cuts := []int64{e.Offset, e.End()}
 	add := func(x entity.Extent) {
 		for _, p := range []int64{x.Offset, x.End()} {
@@ -377,6 +394,7 @@ func classify(e entity.Extent, applied entity.JournalVersion, holes []hole, refs
 
 	var out []entity.Span
 	hi, ri, oi := 0, 0, 0
+	last := -1 // the record the last piece took a ref from, -1 for none
 	for i := 0; i+1 < len(cuts); i++ {
 		piece := entity.ExtentOf(cuts[i], cuts[i+1])
 		for hi < len(holes) && holes[hi].End() <= piece.Offset {
@@ -389,29 +407,42 @@ func classify(e entity.Extent, applied entity.JournalVersion, holes []hole, refs
 			oi++
 		}
 		s := entity.Span{Extent: piece, Applied: applied, Class: entity.Uncarved}
+		rec := -1
 		switch {
 		case hi < len(holes) && holes[hi].Contains(piece):
 			s.Class = entity.Hole
 		case ri < len(refs) && refs[ri].Extent().Contains(piece):
 			ref := refs[ri]
+			rec = ri
 			if oi < len(ovs) && ovs[oi].Contains(piece) && ref.Newest.Less(ovs[oi].Version) {
 				s.Overwrite = ovs[oi].Version
+				if records {
+					s.Hidden = []entity.ChunkRef{ref.Clip(piece)}
+				}
 			} else {
 				s.Class, s.Ref = entity.Carved, ref.Clip(piece)
 			}
 		case oi < len(ovs) && ovs[oi].Contains(piece):
 			s.Overwrite = ovs[oi].Version
 		}
-		out = mergeSpan(out, s)
+		s.Continues = records && rec >= 0 && rec == last
+		out = mergeSpan(out, s, records)
+		last = rec
 	}
 	return out
 }
 
-func mergeSpan(out []entity.Span, s entity.Span) []entity.Span {
+func mergeSpan(out []entity.Span, s entity.Span, records bool) []entity.Span {
 	if n := len(out); n > 0 {
 		last := &out[n-1]
 		same := last.Class == s.Class && last.Overwrite == s.Overwrite && last.End() == s.Offset
-		if same && s.Class == entity.Carved {
+		switch {
+		case same && s.Class == entity.Carved && records:
+			// One span, one stored record: an offload plan counts each
+			// carved span as a ref its commit cuts, and two records that
+			// adjoin, as a clone's batches leave, are cut apart.
+			same = s.Continues
+		case same && s.Class == entity.Carved:
 			same = last.Ref.Chunk == s.Ref.Chunk && last.Ref.Offset+last.Ref.Length == s.Ref.Offset &&
 				last.Ref.Skip+last.Ref.Length == s.Ref.Skip && last.Ref.Newest == s.Ref.Newest && last.Ref.Oldest == s.Ref.Oldest
 		}
@@ -420,6 +451,11 @@ func mergeSpan(out []entity.Span, s entity.Span) []entity.Span {
 			if s.Class == entity.Carved {
 				last.Ref.Length += s.Ref.Length
 			}
+			if h := len(last.Hidden); s.Continues && h > 0 && len(s.Hidden) > 0 {
+				last.Hidden[h-1].Length += s.Hidden[0].Length
+				s.Hidden = s.Hidden[1:]
+			}
+			last.Hidden = append(last.Hidden, s.Hidden...)
 			return out
 		}
 	}

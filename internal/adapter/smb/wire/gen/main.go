@@ -11,10 +11,10 @@
 // type named over one; [N]byte; a blank (_) for a Reserved field. Its smb2 tag
 // states the rest, in MS-SMB2's field order:
 //
-//   - size=N on a blank uint16: a StructureSize, refused unless N; an odd N
-//     counts the variable part's first byte, refused when missing and written
-//     when the variable part is empty, but where empty says that part may be
-//     empty, as a reply's may;
+//   - size=N on a blank uint16: a StructureSize, refused unless N; an N past
+//     the fixed part counts the variable part's start, its first byte for an
+//     odd N, refused when missing and written when the variable part is
+//     empty, but where empty says that part may be empty, as a reply's may;
 //   - name=L on a blank uint8, uint16 or uint32: a layout field, an offset, length or
 //     count the encoder fills from the field it describes;
 //   - offset=L, len=L, count=L: where a variable field lies and how long it
@@ -27,11 +27,13 @@
 //     its length does not count (an extended attribute's name);
 //   - chain on a []T with offset, count and an align that is a multiple of
 //     8, as the decoder asks the offset be: each member at the next multiple
-//     of 8 (negotiate contexts); chain=L on a []T with offset and len: each
-//     found from the one before by its first field, a blank uint32 named L
-//     (create contexts); chain=L alone, with max and align: the same, filling
+//     of 8 (negotiate contexts), and with no offset the first right after a
+//     fixed part of a multiple of 8 bytes (LOCK's elements); chain=L on a []T
+//     with offset and len: each found from the one before by its first field,
+//     a blank uint32 named L (create contexts); chain=L alone, with max and align: the same, filling
 //     the rest of the structure, so its last field (MS-FSCC 2.4's lists). A
-//     linked chain's align, 4 or 8, is each member's;
+//     linked chain's align, 4 or 8, is each member's, and with pad the last is
+//     padded to it too (notification entries);
 //   - union on a []byte or integer discriminant, case=V on each arm, a struct
 //     whose bytes the discriminant's value V chooses, and default on one
 //     []byte arm, the bytes of any other, kept up to its max and none past
