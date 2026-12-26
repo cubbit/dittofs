@@ -269,8 +269,8 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 				}
 				err := fl.err
 				if errors.Is(err, errFlowClosed) {
-					// The refusal names the flow that owns the entry,
-					// which a re-home may have made another's.
+					// c's own flow closed (see foreign); err may name
+					// the starter's.
 					err = c.flow.refusal(sched.Closed)
 				}
 				yield(remote.Chunk{Hash: fl.errHash()}, err)
@@ -302,9 +302,10 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal ends a fetch before any try handed a chunk,
-		// later ones ending with the try's error, so c has its whole run to
-		// fetch.
-		return !c.flow.closed.Load()
+		// before its first try or in a throttled try's backoff, so c has its
+		// whole run to fetch; one handed chunks keeps the refusal, as a
+		// whole block has no rest to name.
+		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0)
 	}
 	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) {
 		return false
@@ -321,10 +322,9 @@ var errLeft = errors.New("syncer: every caller left the fetch")
 // leave detaches c, once, and reports whether c's part had ended whole: c
 // yielded every chunk it joined for, or, attached for every chunk, the
 // store's stream ended whole with c yielding each handed since it attached.
-// The last caller to
-// leave cancels the flight, takes it out of its queue if it was not
-// dispatched yet, and waits for it to end; any other leaves it running, its
-// entry queued, for the callers still attached (RFC 3 §4.3).
+// The last caller to leave cancels the flight, takes it out of its queue if
+// it was not dispatched yet, and waits for it to end; any other leaves it
+// running, its entry queued, for the callers still attached (RFC 3 §4.3).
 func (fl *flight) leave(c *caller) (delivered bool) {
 	h := fl.h
 	h.mu.Lock()

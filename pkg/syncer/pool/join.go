@@ -203,9 +203,9 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 //
 // decision: its flow stays the starter's for its refusals and its retries'
 // backoff, which read the same store, budget and health, so a close of the
-// starter's flow still ends it, not only one of f, and each caller of
-// another flow then fetches on its own (see foreign): one more get, at most,
-// against a fetch that moves whole to f (RFC 3 §4.3). Move the flow with the entry if
+// starter's flow still ends it, not only one of f, and each caller of another
+// flow then fetches on its own (see foreign): one more get, at most, against
+// a fetch that moves whole to f (RFC 3 §4.3). Move the flow with the entry if
 // starters closing under re-homed fetches show in the get count.
 func (h *half) rehome(cl *call, f *flow) {
 	h.queued(cl, -1)

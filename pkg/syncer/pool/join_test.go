@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
 // joinedCallers is how many callers a single-flight test starts beside the
@@ -759,17 +760,16 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 	for _, tc := range []struct {
 		name    string
 		bad     int  // the chunk the fault reaches
-		cut     bool // cut the get in chunk bad rather than corrupt it
-		ranged  bool // the starter asks every chunk's range, so a cut names its chunk
+		cut     bool // cut a ranged get in chunk bad rather than corrupt a whole-block one; a cut's error names no chunk
 		joins   []int
 		starter int   // the chunks the starter is yielded before its error
 		yields  []int // the chunks the joiner is yielded, none meaning its error
 		refetch []int // the chunks of the joiner's own get, if any
 	}{
-		{"chunk 0 corrupt, a joiner of chunk 2", 0, false, false, []int{2}, 0, []int{2}, []int{2}},
-		{"chunk 0 corrupt, a joiner of chunk 0", 0, false, false, []int{0}, 0, nil, nil},
-		{"chunk 1 corrupt, a joiner of chunks 0 and 2", 1, false, false, []int{0, 2}, 1, []int{0, 2}, []int{2}},
-		{"chunk 1 cut, a joiner of chunk 2", 1, true, true, []int{2}, 1, nil, nil},
+		{"chunk 0 corrupt, a joiner of chunk 2", 0, false, []int{2}, 0, []int{2}, []int{2}},
+		{"chunk 0 corrupt, a joiner of chunk 0", 0, false, []int{0}, 0, nil, nil},
+		{"chunk 1 corrupt, a joiner of chunks 0 and 2", 1, false, []int{0, 2}, 1, []int{0, 2}, []int{2}},
+		{"chunk 1 cut, a joiner of chunk 2", 1, true, []int{2}, 1, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prof.Watch(t, prof.Options{})
@@ -789,8 +789,9 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
 				defer release()
 				var first []remote.ChunkRange
-				if tc.ranged {
-					first = ranges
+				wantErr := remote.ErrCorrupt
+				if tc.cut {
+					first, wantErr = ranges, remote.ErrTransient
 				}
 				bad := ranges[tc.bad].Range
 				if tc.cut {
@@ -808,15 +809,15 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				synctest.Wait()
 
 				release()
-				if res := <-starter; len(res.cs) != tc.starter || len(res.errs) != 1 {
-					t.Errorf("the starter yielded %d chunks and %v, want %d and one error", len(res.cs), res.errs, tc.starter)
+				if res := <-starter; len(res.cs) != tc.starter || len(res.errs) != 1 || !errors.Is(res.errs[0], wantErr) {
+					t.Errorf("the starter yielded %d chunks and %v, want %d and one error wrapping %v", len(res.cs), res.errs, tc.starter, wantErr)
 				}
 				res := <-joiner
 				if _, want := pick(tc.yields); tc.yields != nil && (len(res.errs) != 0 || !sameChunks(res.cs, want)) {
 					t.Errorf("the joiner yielded %x and %v, want %x and no error", hashes(res.cs), res.errs, hashes(want))
 				}
-				if tc.yields == nil && (len(res.cs) != 0 || len(res.errs) != 1) {
-					t.Errorf("the joiner yielded %x and %v, want the fetch's error alone", hashes(res.cs), res.errs)
+				if tc.yields == nil && (len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], wantErr)) {
+					t.Errorf("the joiner yielded %x and %v, want the fetch's error alone, wrapping %v", hashes(res.cs), res.errs, wantErr)
 				}
 				want := [][]remote.ChunkRange{first}
 				if tc.refetch != nil {
@@ -830,4 +831,52 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 			})
 		})
 	}
+}
+
+// A joiner of chunk 2 is yielded a whole-block fetch's ErrMaterialDestroyed,
+// though the error carries another chunk's hash, and no second get is made:
+// only a verification failure is one chunk's (a joiner that refetches on any
+// error naming another chunk gets the block a second time, its material
+// gone).
+func TestJoinerGetsDestroyedMaterialsError(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		m := r.joinEncrypted(t, "a")
+		cs := make([]remote.Chunk, chunksPerBlock)
+		for j := range cs {
+			b := bytes.Repeat([]byte{byte(j + 1)}, len(trafficBytes))
+			cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
+		}
+		p := m.suitePut(chunksOf(cs))
+		if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+			t.Fatalf("put through the codec = %v, want nil", err)
+		}
+		name, census, ranges := p.Name, p.Census(), p.Stored()
+		id, err := m.keys.Current(t.Context(), codecNS, keys.KindDataKey)
+		if err != nil {
+			t.Fatalf("Current = %v, want nil", err)
+		}
+		m.keys.Destroy(id)
+		before := callsOf(m.mem, "get")
+
+		release, _ := m.faults(t).Hold(remote.DirGet, 0, 1)
+		defer release()
+		starter := fetchAsync(m.f.Fetch(t.Context(), name, nil, census))
+		synctest.Wait()
+		joiner := fetchAsync(m.f.Fetch(t.Context(), name, ranges[2:3], census))
+		synctest.Wait()
+		release()
+		for _, who := range []struct {
+			name string
+			ch   <-chan result
+		}{{"the starter", starter}, {"the joiner of chunk 2", joiner}} {
+			if res := <-who.ch; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], keys.ErrMaterialDestroyed) {
+				t.Errorf("%s yielded %d chunks and %v, want keys.ErrMaterialDestroyed alone", who.name, len(res.cs), res.errs)
+			}
+		}
+		if got := callsOf(m.mem, "get") - before; got != 1 {
+			t.Errorf("%d gets reached the store, want 1: the joiner is yielded the shared fetch's error", got)
+		}
+	})
 }
