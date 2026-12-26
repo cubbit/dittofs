@@ -214,7 +214,8 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   within its own deadline. No goroutine outlives a request. Marker: `ponytail:`: a slow lookup holds
   the `WRITE`. Overturned if that shows in a profile.
 - **D9. Pipes are bounded for each pipe and for each connection.** Every byte a pipe holds is charged
-  to the connection-state pool, from which new connections are also accepted (RFC 24 §2.3). Past a
+  to the connection-state pool, from which new connections are also accepted (RFC 24 §2.3), and
+  counts in its client address's quarter of it (RFC 24 §4.5). Past a
   bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, but a share list ends with `ERROR_MORE_DATA`.
 
   | Bound | Figure | Why |
@@ -228,8 +229,8 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   On an 8 GiB node the pool is 512 MiB and one address holds at most 1,024 connections. Filled with
   keyless pipes, the bytes held take 128 MiB, a quarter of the pool; without the last row they would take 2
   GiB. 128 KiB holds smbtorture's 160-byte bind on all 514 pipes (81 KiB), or one reply of about
-  1,900 shares with 12-character names at level 1, 68 bytes each. A signed-in client can still fill
-  the pool from about 250 connections. A pipe counts on the connection that opened it. Marker:
+  1,900 shares with 12-character names at level 1, 68 bytes each. A signed-in client's pipes stop
+  at its address's quarter too. A pipe counts on the connection that opened it. Marker:
   `decision:`. RFC 24 §5.1 has the rows.
 - **D10. NDR is written by hand, 32-bit only, and a bind that asks for RPC authentication is
   refused.** The bind gets a `bind_nak` with the reason `authentication_type_not_recognized`, the
@@ -336,7 +337,8 @@ internal/adapter/smb/dcerpc/
   - `\\server\`, `\\server`, an empty path and an offset at the 3.1.1 extension are
     `STATUS_INVALID_PARAMETER`; the extension with a true offset connects.
   - The 1,025th tree is refused, and connects after one is disconnected. So is a tree the
-    connection-state pool cannot charge, and a tree's cost is given back however it ends.
+    connection-state pool, or its address's quarter of it, cannot charge, and a tree's cost is
+    given back however it ends.
   - A session whose kind was never set is refused everywhere, `IPC$` included.
   - Of two disconnects of one tree, one succeeds and the other is `STATUS_NETWORK_NAME_DELETED`.
   - Every refusal leaves no tree, no ID in the `FileId` table and no `TreeMade`.

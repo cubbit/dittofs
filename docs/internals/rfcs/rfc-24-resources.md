@@ -407,7 +407,7 @@ package resources // pkg/resources
 type Budget struct{ /* name, ceiling, reserved */ }
 func NewBudget(name string, ceiling int64) *Budget
 func (b *Budget) Reserve(n int64) (Reservation, error) // refuses at once past the ceiling
-// ReserveFor is Reserve for a session of addr (§4.5): it also refuses, with ErrAddrQuarter,
+// ReserveFor is Reserve for what addr's sessions hold (§4.5): it also refuses, with ErrAddrQuarter,
 // what would take addr's charges past a quarter of the ceiling.
 func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error)
 // Reclaim charges n past the ceiling, refusing only past twice it; a durable one never refuses (§4.6).
@@ -1248,23 +1248,27 @@ as much as an NFSv4.1 session's largest reply cache. Where the pool cannot charg
 `STATUS_INSUFFICIENT_RESOURCES` and makes no tree.
 
 **One address's sessions hold at most a quarter of the connection-state pool.**
-Everything this section charges for an address's sessions counts together,
-whatever the protocol, and so does what §4.4 charges for its SMB sign-ins that
-wait for their next leg. A session **MUST** be refused where it would take its
-address past a quarter of the pool's ceiling, as the pool itself refuses it:
-`CREATE_SESSION` is granted fewer slots, then answered `NFS4ERR_DELAY`, and
-`SESSION_SETUP` is answered `STATUS_INSUFFICIENT_RESOURCES`. The address is the
-one of the connection that set the session up, and the charge counts for it
-until the session ends. A session already set up is never ended for this.
+What the pool is charged for them counts together, whatever the protocol: the
+sessions and their trees, SMB sign-ins that wait for their next leg (§4.4), and
+the bytes held by SMB's named pipes (§5.1). What would take an address past a
+quarter of the pool's ceiling **MUST** be refused, as the pool itself refuses
+it: `CREATE_SESSION` is granted fewer slots, then answered `NFS4ERR_DELAY`;
+`SESSION_SETUP`, `TREE_CONNECT` and a pipe's request or reply are answered
+`STATUS_INSUFFICIENT_RESOURCES`. A session and its trees count for the address
+of the connection that set the session up, and a pipe for that of the
+connection that opened it. Nothing already set up is ended for this.
 
 > decision: a quarter of the pool per address, as of the connection limit
 > (§4.4). With no such bound, one client that keeps setting up sessions fills
 > the pool, and the node then closes every other client's new connection at
 > accept. It is a share and not a count, because one address may be a host with
 > hundreds of users, each with an SMB session of their own: on an 8 GiB node a
-> quarter is 128 MiB, 32,768 SMB sessions, or about 240 NFSv4.1 ones with every
-> slot and the largest reply cache. With its connections, one address then
-> holds at most three eighths of the pool. The ceiling: a NAT with more
+> quarter is 128 MiB, about 26,000 SMB sessions with two trees each, or about
+> 240 NFSv4.1 ones with every slot and the largest reply cache. With its
+> connections, one address then holds at most three eighths of the pool, its
+> RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count
+> because one connection's hold up to 2 MiB, so about 250 signed-in connections
+> could fill the pool with them alone. The ceiling: a NAT with more
 > NFSv4.1 clients behind it than that has its later sessions granted fewer
 > slots. Raise the share when a named deployment needs more of one node; never
 > remove it.
@@ -1329,8 +1333,8 @@ from here. The inventory, from the socket down:
 | sessions, NFSv4.1's and SMB's | the connection-state pool, and a quarter of it per address | §4.5 | `CREATE_SESSION` granted fewer slots, then `NFS4ERR_DELAY`; `SESSION_SETUP` `STATUS_INSUFFICIENT_RESOURCES` |
 | RPCSEC_GSS contexts | 10,000 per node, each charged to the connection-state pool, at an upper bound trimmed to the lesser of the bound and its size once built (§2.5) | [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS) | the same principal's least recently used context is evicted, else the least recently used overall; an `INIT` the pool refuses is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` |
 | SMB sessions in setup | 64 a connection, outside them one re-authentication or binding a session on each connection, each 60 s between legs and charged to the connection-state pool (§4.4) | [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in) | a first `SESSION_SETUP` past 64, or a sign-in the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
-| an SMB session's trees | 1,024, `IPC$` included, each charged to the connection-state pool (§4.5) | [RFC 22 §5.1](rfc-22-smb.md#5.1%20Share%20flags) | a `TREE_CONNECT` past them, or one the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
-| an SMB connection's named pipes, and the requests and replies they hold | 1,024 pipes; 256 KiB a request, 1 MiB a pipe's unread reply, 2 MiB of requests and replies in all, 128 KiB of it for all null and guest sessions together, every byte charged to the connection-state pool (§2.3) | [RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services) | `STATUS_INSUFFICIENT_RESOURCES`; a share list is cut, with `ERROR_MORE_DATA` |
+| an SMB session's trees | 1,024, `IPC$` included, each charged to the connection-state pool, in its address's quarter (§4.5) | [RFC 22 §5.1](rfc-22-smb.md#5.1%20Share%20flags) | a `TREE_CONNECT` past them, or one the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
+| an SMB connection's named pipes, and the requests and replies they hold | 1,024 pipes; 256 KiB a request, 1 MiB a pipe's unread reply, 2 MiB of requests and replies in all, 128 KiB of it for all null and guest sessions together, every byte charged to the connection-state pool, in its address's quarter (§4.5) | [RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services) | `STATUS_INSUFFICIENT_RESOURCES`; a share list is cut, with `ERROR_MORE_DATA` |
 | socket receive buffer | the kernel's autotuning | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | TCP window closes |
 | requests read on one connection | its flow control: slots, credits, 64 | [RFC 20 §6.3](rfc-20-adapters.md#6.3%20Flow%20control%20is%20the%20protocol%27s%20own), [§3.4](#3.4%20The%20per-connection%20cap%20for%20protocols%20without%20flow%20control) | not read |
 | readers waiting for receive bytes | one per connection | §3.2, §4.1 | turns |
@@ -1621,7 +1625,7 @@ once cannot fill a pool.
 | R12 | No held request, blocked lock, queued transfer, work item or waiting reader has a goroutine of its own. | Covered by R2's assertion that the goroutine count stays within §6.1's bounds. |
 | R13 | Background CPU work holds at most three quarters of the runtime's parallelism at once; request-path CPU takes no token. | Offload compressible data with 128 workers on four cores while a client sends `GETATTR`: assert the tokens' high-water mark, kept in test builds, is at most three. On the reference box, the `GETATTR` p99 stays within twice its idle figure. |
 | R14 | A configured worker count or index bound that does not fit its pool is refused at start, never reduced silently. | Set `upload_workers` to 4096 under a 1 GiB *L*, and an `ExtentLimit` past the index pool: assert each start is refused, naming the pool and the figure. |
-| R15 | No address's sessions, its SMB sign-ins that wait for their next leg among them, hold more than a quarter of the connection-state pool. | One address signs in over SMB in a loop, on as many connections as it needs: assert it is answered `STATUS_INSUFFICIENT_RESOURCES` once it holds a quarter, another address still connects and signs in, and one `LOGOFF` lets the first set up one session more. The same with first legs alone, never finished, and with `CREATE_SESSION`, which is granted fewer slots before it is answered `NFS4ERR_DELAY`. |
+| R15 | No address's sessions hold more than a quarter of the connection-state pool, with their trees, their named pipes and its SMB sign-ins that wait for their next leg. | One address signs in over SMB in a loop, on as many connections as it needs: assert it is answered `STATUS_INSUFFICIENT_RESOURCES` once it holds a quarter, another address still connects and signs in, and one `LOGOFF` lets the first set up one session more. The same with first legs alone, never finished, with trees, with pipes whose replies are never read, and with `CREATE_SESSION`, which is granted fewer slots before it is answered `NFS4ERR_DELAY`. |
 
 **Suites.** §9's rows run in `unit` on the composed single-node harness, with a
 real journal and a remote it slows and stops; R1's memory-limited server and
