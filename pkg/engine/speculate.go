@@ -61,22 +61,29 @@ type hints struct {
 // observe records a read of n bytes of f at off of share b, before the read
 // runs, and answers what the read table saw. A read that resets its file's
 // window discards the file's queued hints of the window it reset, unissued,
-// and keeps those a read continuing it may have queued since.
+// and keeps those a read continuing it may have queued since; the file the
+// table dropped to make room has its queued hints discarded too, so a
+// share's queue holds hints of the files the table keeps only.
 //
 // decision: the read's time is not taken: no rule of the window reads it,
 // so the replays need no clock. Take it once a rule ages a window out.
-//
-// ponytail: a file the table drops to make room keeps its queued hints until
-// a consumer takes each and finds its generation gone, so stalled consumers
-// let a share's queue grow with files read once. Cancel a dropped file's
-// hints on its share's queue if the queue's length shows in a profile.
 func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
 	ss := b.settings.Load()
-	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock))
+	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock), &b.hints)
 	if sn.cancel {
 		b.hints.cancel(f, sn.gen)
 	}
+	if d := sn.dropped; d != nil {
+		d.q.cancel(d.f, d.gen)
+	}
 	return sn
+}
+
+// retire resets f's window, when gen is still its generation, and discards
+// its queued hints of gen and older: what was planned under gen cannot fill.
+func (s *speculator) retire(b *binding, f entity.FileID, gen uint64) {
+	s.reads.reset(f, gen)
+	b.hints.cancel(f, gen)
 }
 
 // readAhead queues the hints of the bytes a read of f newly reads ahead, one
@@ -135,12 +142,12 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // in the queue's length.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
-		b.hints.next(true)
+		b.hints.next(true) // gives back the count readAhead took for it
 		return
 	}
 	if !s.e.filling.enter() {
 		b.gate.leave()
-		b.hints.next(true)
+		b.hints.next(true) // gives back the count readAhead took for it
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -168,7 +175,9 @@ func (s *speculator) startConsumer(b *binding) {
 
 // next takes the oldest queued hint, or, when there is none or shut is set,
 // ends the consumer asking, or one that never started: it discards the queue
-// when shut, and answers false.
+// when shut, and answers false. A discarded hint's bytes are not hinted
+// again: its file's frontier is past them, so demand reads fetch them, a gap
+// of one window at most.
 func (q *hints) next(shut bool) (hint, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -226,8 +235,7 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 		}
 		for _, p := range parts {
 			if p.res == resReask { // the file changed since asOf: nothing of h can fill
-				s.reads.reset(h.f, h.gen)
-				b.hints.cancel(h.f, h.gen)
+				s.retire(b, h.f, h.gen)
 				return
 			}
 			if p.res == resCarved && partErr(p) == nil {
@@ -235,7 +243,7 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 			}
 		}
 	}
-	r := reader{e: e, b: b, s: b.share.ID, f: h.f}
+	r := reader{e: e, b: b, s: b.share.ID, f: h.f} // for startsBlock, which reads no more of a reader
 	for _, g := range blocksOf(carved) {
 		if !s.reads.current(h.f, h.gen) {
 			return
@@ -382,8 +390,7 @@ func (s *speculator) prefetch(ctx context.Context, b *binding, h hint, g *blockF
 			return false
 		}
 		if err := s.e.fillExtent(context.WithoutCancel(ctx), b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
-			s.reads.reset(h.f, h.gen)
-			b.hints.cancel(h.f, h.gen)
+			s.retire(b, h.f, h.gen)
 			return false
 		}
 	}
