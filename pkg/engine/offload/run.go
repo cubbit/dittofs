@@ -13,9 +13,10 @@ import (
 // file of p.Files, in its order. Until the pipeline puts the plans it
 // assembles, every file is Retry, its content left Dirty for a later pass,
 // unless the content the pass was offered was wholly removed, which ends it
-// Done; a capture, an offer, a carve or a fold that fails reported nothing,
-// so it is Retry with its error, and a file of a plan refused over K is Retry
-// with the refusal (RFC 8 §6.3): the pipeline retries nothing across passes
+// Done. A capture, an offer, a carve, a refused fold or a plan that fails to
+// be handed on reported nothing, so each file is Retry with its error; a file
+// of a plan refused over K is Retry with the refusal (RFC 8 §6.3). The
+// pipeline retries nothing across passes
 // itself. Every state after the capture runs inside the offer's callback,
 // since the offered bytes are readable only there; the registry's release
 // runs when Run returns.
@@ -36,7 +37,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				return nil
 			}
 			var err error
-			if a, err = assemble(d, p, p.planned); err != nil {
+			if a, err = assemble(d, p); err != nil {
 				return err
 			}
 			emit := func(ci carver.ChunkInfo) error {

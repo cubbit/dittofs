@@ -1,6 +1,7 @@
 package offload_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -135,6 +136,7 @@ func TestAssembleHoldsAShortYoungBlock(t *testing.T) {
 	if len(*plans) != 0 {
 		t.Errorf("a young short block reached Intent as %d plans, want it held", len(*plans))
 	}
+	// Nothing reports before Commit; this holds the row once a pass does.
 	if got := f.Offloaded(id); len(got) != 0 {
 		t.Errorf("offloaded %v after a held block, want every extent still dirty", got)
 	}
@@ -155,13 +157,9 @@ func TestAssembleHoldsAShortYoungBlock(t *testing.T) {
 // it is given, as a fold or a carve with a bug would.
 type faultyFold struct{ cutter }
 
-func (faultyFold) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
+func (f faultyFold) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 	c.KeyBudget *= 1000
-	f, err := assembler.New(c)
-	if err != nil {
-		return nil, err
-	}
-	return f, nil
+	return f.cutter.NewFold(c)
 }
 
 // RFC 6 §5.2, RFC 8 E40: a plan whose recomputed keys pass K is refused
@@ -179,14 +177,20 @@ func TestAssembleRefusesAPlanOverK(t *testing.T) {
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(*plans) != 0 {
-		t.Errorf("%d plans over K reached Intent, want each refused", len(*plans))
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || !strings.Contains(rs[0].Err.Error(), "keys, over K") {
+		t.Fatalf("results %v, want the file Retry with the over-K refusal naming its key count", rs)
 	}
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || !strings.Contains(rs[0].Err.Error(), "over K") {
-		t.Fatalf("results %v, want the file Retry with the over-K refusal", rs)
-	}
-	if !strings.Contains(rs[0].Err.Error(), "keys, over K") {
-		t.Errorf("refusal %q, want it to name the plan's key count", rs[0].Err)
+	// A plan of one chunk fits K at its floor and may be handed on; none
+	// over K may.
+	b := c.d.Store.Budget()
+	for i, pl := range *plans {
+		n := b.File + b.Block
+		for _, r := range pl.Refs {
+			n += r.Keys
+		}
+		if n > b.K {
+			t.Errorf("plan %d of %d refs commits %d keys, over K %d, and reached Intent", i, len(pl.Refs), n, b.K)
+		}
 	}
 }
 
@@ -200,7 +204,7 @@ func TestAssembleEndsThePassOnARefusedFold(t *testing.T) {
 	c := newCarving(t, f, 0, id)
 	c.p.BlockTarget = carver.MinBlockTarget - 1
 	rs := offload.Run(t.Context(), c.d, c.p)
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || !strings.Contains(rs[0].Err.Error(), "BlockTarget") {
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, carver.ErrInvalidSettings) {
 		t.Fatalf("results %v, want the file Retry with the fold's refusal", rs)
 	}
 	if len(c.chunks) != 0 {
@@ -231,5 +235,19 @@ func TestAssembleTimeIsNotCarveTime(t *testing.T) {
 	}
 	if got := c.carver().Duration; got != 0 {
 		t.Errorf("carver_duration_seconds sum %v, want 0: %d seconds were spent handing plans on", got, plans)
+	}
+}
+
+// RFC 2 P4: the pipeline folds under the block format's count cap, the most
+// the assembler takes. A cap above it would refuse every fold; one below it
+// would fill blocks short.
+func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
+	cfg := carver.AssemblerConfig{BlockTarget: carver.MinBlockTarget, MaxChunks: offload.MaxBlockChunks, KeyBudget: 1}
+	if _, err := assembler.New(cfg); err != nil {
+		t.Errorf("assembler refuses the pipeline's cap %d: %v", offload.MaxBlockChunks, err)
+	}
+	cfg.MaxChunks++
+	if _, err := assembler.New(cfg); err == nil {
+		t.Errorf("assembler takes a cap of %d, want the pipeline's %d its most", cfg.MaxChunks, offload.MaxBlockChunks)
 	}
 }
