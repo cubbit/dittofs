@@ -181,9 +181,9 @@ func TestAWholeBlockPrefetchFillsOnlyTheFilesSpans(t *testing.T) {
 	}
 }
 
-// A file the journal holds whole, read sequentially twice, costs the remote
-// nothing and block metadata no lookup: each hint finds its bytes held in the
-// journal's Extents first. With one block only carved, exactly that block is
+// A file the journal holds whole, its first chunks read sequentially twice,
+// costs the remote nothing and block metadata no lookup: each hint finds its
+// bytes held in the journal's Extents first. With one block only carved, exactly that block is
 // prefetched, once, and its reads are the journal's.
 func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 	var lookups atomic.Int64
@@ -251,12 +251,12 @@ func TestAScanPastTheWindowsCapIsNotReadAhead(t *testing.T) {
 	}
 }
 
-// A read-ahead cap below one block, such as the one byte enginetest's
+// A read-ahead cap below one block, the one enginetest's
 // WithoutReadahead binds, reads nothing ahead of a sequential reader.
 func TestACapBelowOneBlockReadsNothingAhead(t *testing.T) {
 	r := newAhead(t, 2*aheadChunks, rigOpts{})
 	share := r.share
-	share.Settings.ReadaheadBytes = 1
+	share.Settings.ReadaheadBytes = enginetest.NoReadaheadBytes
 	if err := r.e.Bind(t.Context(), share); err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +373,7 @@ func TestARestartRelearnsTheWindow(t *testing.T) {
 		t.Fatal("the window never opened before the restart")
 	}
 
+	keys := r.keyCount(t)
 	r.restart(t)
 	if w, ok := r.e.ReadWindowForTest(f); ok || w != 0 {
 		t.Errorf("window %d, remembered %v after the restart; want 0, false", w, ok)
@@ -382,6 +383,9 @@ func TestARestartRelearnsTheWindow(t *testing.T) {
 		if got, ok := r.e.ReadWindowForTest(f); !ok || got != w {
 			t.Errorf("window %d, remembered %v after read %d since the restart; want %d, true", got, ok, i+1, w)
 		}
+	}
+	if got := r.keyCount(t); got != keys {
+		t.Errorf("store keys = %d after the restart's reads, want the %d before it", got, keys)
 	}
 }
 

@@ -1019,8 +1019,8 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	f.addSecond()
 	f.addOthers()
 	if f.noReadahead {
-		f.Share.Settings.ReadaheadBytes = noReadaheadBytes
-		f.Second.Settings.ReadaheadBytes = noReadaheadBytes
+		f.Share.Settings.ReadaheadBytes = NoReadaheadBytes
+		f.Second.Settings.ReadaheadBytes = NoReadaheadBytes
 	}
 
 	t.Cleanup(func() { f.stop(true) })
