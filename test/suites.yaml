@@ -376,8 +376,8 @@ suites:
       - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
-  # The weekly fuzz campaign: every target of fuzz and the NFSv3 codec for an hour, the NFSv4
-  # codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
+  # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec and DCE/RPC for an hour, the
+  # NFSv4 codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
   # line per target: its package directory and name, owner= for who triages what it finds, a
   # limit of its own where it runs longer, and after -- its own go test flags, which come after
   # the -fuzztime here and so win.

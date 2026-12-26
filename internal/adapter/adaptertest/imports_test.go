@@ -227,6 +227,11 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 		}
 		return "translate imports only the standard library and pkg/vfs"
 	}
+	// RPC over a pipe is kept apart from what carries the pipe's bytes, so it
+	// could be served over another transport (RFC 20 section 3.1).
+	if rpc := "internal/adapter/smb/dcerpc"; local && under(dir, rpc) && under(p, "internal/adapter/smb") && !under(p, rpc) {
+		return "smb/dcerpc imports no SMB package"
+	}
 	switch {
 	// decision: a wire package's test files may import fileIO, since a codec's
 	// test reads its vectors from files and the rule keeps the codec pure, not
@@ -665,6 +670,8 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/adapter/nfs/wire/service.go: imports github.com/cubbit/dittofs/pkg/vfs: a wire package imports only the standard library and pkg/resources",
 		"internal/adapter/nfs/wire/service_test.go: imports github.com/cubbit/dittofs/pkg/vfs: a wire package imports only the standard library and pkg/resources",
 		"internal/adapter/pool/doc.go: a package at internal/adapter/pool, a path the first adapters used",
+		"internal/adapter/smb/dcerpc/protocol.go: imports github.com/cubbit/dittofs/internal/adapter/smb/protocol: smb/dcerpc imports no SMB package",
+		"internal/adapter/smb/dcerpc/srvsvc/wire_test.go: imports github.com/cubbit/dittofs/internal/adapter/smb/wire: smb/dcerpc imports no SMB package",
 		"internal/adapter/smb/handlers/doc.go: a package at internal/adapter/smb/handlers, a path the first adapters used",
 		"internal/adapter/smb/ops/binary.go: imports encoding/binary: an ops file reads and writes no bytes: its codec is generated",
 		"internal/adapter/smb/ops/codec_gen.go: imports github.com/cubbit/dittofs/pkg/vfs: a generated codec_gen.go imports only what a wire package may, and its protocol's wire",

@@ -1,0 +1,381 @@
+// Package dcerpc serves DCE/RPC (C706, MS-RPCE) over a pipe's bytes: it binds
+// a client to a pipe's one interface, puts its requests together, and runs
+// each as a row of the interface's table. It knows nothing of what carries the
+// bytes.
+package dcerpc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"sync"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// The bytes one endpoint holds.
+//
+// decision: a request is held to 256 KiB of arguments, where Samba allows 4
+// MiB: it holds some 7,000 SIDs to look up, the largest call served, and a
+// client that never finishes one holds no more. The replies nobody has read
+// are held to four times that. Overturned by a client whose calls need more.
+const (
+	maxRequest = 256 << 10
+	maxReply   = 1 << 20
+)
+
+// maxContexts is how many contexts a client may have accepted at once.
+//
+// decision: each names the pipe's one interface in its one encoding, so a
+// client needs a single one, and one past the bound is refused as past a local
+// limit. Overturned by a client that binds more.
+const maxContexts = 16
+
+// ErrLimit refuses bytes that would take the endpoint past a bound: a request
+// longer than it takes, or one with no room for its answer until the replies
+// before it are read. What it refuses is dropped, and the binding stays.
+var ErrLimit = errors.New("dcerpc: past a pipe's bound")
+
+// ErrBroken refuses every byte after one that was no RPC message: where the
+// next message begins is unknown, so the client has to open the pipe again.
+var ErrBroken = errors.New("dcerpc: the pipe's bytes are not RPC messages")
+
+// Interface is an RPC interface and the pipe that serves it.
+type Interface struct {
+	Pipe         string // as \pipe\<Pipe> names it
+	ID           UUID
+	Major, Minor uint16
+	Table        *core.OpTable // its calls by opnum, over ErrorTable
+}
+
+// ErrorTable maps an interface's errors to the statuses of its faults: core's
+// refusals, and rows, the interface's own. An error no row maps is an
+// unspecified fault, so a call that can say why it failed does so in its
+// reply.
+func ErrorTable(rows ...core.ErrorRow) *core.ErrorTable {
+	return core.NewErrorTable(faultUnspecified, append([]core.ErrorRow{
+		{Err: core.ErrDecode, Status: faultBadStub},
+		{Err: core.ErrNotSupported, Status: faultOpRange},
+		{Err: core.ErrReplyTooBig, Status: faultReplyTooBig},
+	}, rows...)...)
+}
+
+// Endpoint is one open pipe's side of an RPC connection. Its methods are safe
+// for concurrent use.
+type Endpoint struct {
+	iface Interface
+
+	// turn holds a token while no Write runs, and guards the fields up to mu.
+	turn     chan struct{}
+	in       []byte   // a PDU's first bytes, until the rest arrive
+	bound    bool     // a bind was accepted
+	contexts []uint16 // the contexts accepted
+	frag     int      // the longest fragment to send
+	group    uint32
+	call     *partial // the request whose last fragment has not arrived
+	skipping bool     // a refused request's fragments are dropped up to its last
+	broken   bool
+
+	mu  sync.Mutex
+	out []byte // replies not read yet; only the Write holding the turn adds
+}
+
+// partial is a request being put together.
+type partial struct {
+	callID uint32
+	request
+}
+
+func NewEndpoint(i Interface) *Endpoint {
+	e := &Endpoint{iface: i, turn: make(chan struct{}, 1)}
+	e.turn <- struct{}{}
+	return e
+}
+
+// Read moves the oldest reply bytes into p, returning how many and how many
+// are left. It never waits, for a call that is running least of all.
+func (e *Endpoint) Read(p []byte) (n, left int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n = copy(p, e.out)
+	if e.out = e.out[n:]; len(e.out) == 0 {
+		e.out = nil
+	}
+	return n, len(e.out)
+}
+
+// Write takes a client's bytes, cut anywhere, and answers each request they
+// complete, with c and ctx for its service calls, before it returns. Writes
+// take turns in the order they arrive; one whose ctx ends first is refused
+// with none of its bytes taken.
+//
+// ponytail: a call runs inside the Write that completes its request, so a slow
+// one holds that request and those after it on the pipe. Run it apart from the
+// Write when lookups show in a profile.
+func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
+	select {
+	case <-e.turn:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { e.turn <- struct{}{} }()
+
+	var refused error
+	for len(b) > 0 {
+		if e.broken {
+			return ErrBroken
+		}
+		need := headerLen
+		if len(e.in) >= headerLen {
+			need = fragLen(e.in)
+		}
+		n := min(need-len(e.in), len(b))
+		e.in, b = append(e.in, b[:n]...), b[n:]
+		if len(e.in) < need {
+			break
+		}
+		h, err := readHeader(NewReader(e.in))
+		if err != nil {
+			e.broken, e.in, e.call = true, nil, nil
+			return e.unreadable(h, err)
+		}
+		if len(e.in) < int(h.fragLen) {
+			continue
+		}
+		pdu := e.in
+		e.in = nil // the next one's bytes are its own, and an idle pipe holds none
+		if err := e.serve(ctx, c, h, pdu); err != nil {
+			refused = err
+		}
+	}
+	return refused
+}
+
+// fragLen is the length a PDU whose header has arrived states for itself.
+func fragLen(b []byte) int { return int(b[fragLenAt]) | int(b[fragLenAt+1])<<8 }
+
+// unreadable answers a header err refused.
+func (e *Endpoint) unreadable(h header, err error) error {
+	if h.ptype == ptypeBind && errors.Is(err, errVersion) {
+		return e.nak(h, nakProtocolError)
+	}
+	return e.fault(h, 0, faultProtocol, false)
+}
+
+// serve answers one whole PDU.
+func (e *Endpoint) serve(ctx context.Context, c vfs.Call, h header, pdu []byte) error {
+	r := NewReader(pdu)
+	r.Bytes(headerLen)
+	switch h.ptype {
+	case ptypeBind:
+		return e.bind(h, r)
+	case ptypeAlterContext:
+		return e.alter(h, r)
+	case ptypeRequest:
+		return e.request(ctx, c, h, r)
+	case ptypeCancel:
+		return nil // a call is answered in the Write that completes it, so none is left to cancel
+	case ptypeOrphaned:
+		if e.call != nil && e.call.callID == h.callID {
+			e.call = nil
+		}
+		return nil
+	}
+	return e.fault(h, 0, faultProtocol, false)
+}
+
+// bind answers a bind.
+//
+// decision: one that asks for RPC authentication is refused, not accepted
+// without it, so no client believes this layer authenticated it: whoever
+// carries the bytes already has. Overturned by a client that insists on RPC
+// security.
+func (e *Endpoint) bind(h header, r *Reader) error {
+	if h.authLen != 0 {
+		return e.nak(h, nakAuthNotRecognized)
+	}
+	b, err := readBind(r)
+	if err != nil || len(b.contexts) == 0 {
+		return e.nak(h, nakProtocolError)
+	}
+	if e.bound {
+		return e.nak(h, nakNotSpecified)
+	}
+	e.bound = true
+	e.frag = int(b.fragment())
+	// decision: a group the client names is repeated and not looked up. It
+	// would let two pipes share context handles, and here one is good on its
+	// own pipe alone. Overturned if a client is found that shares one.
+	if e.group = b.group; e.group == 0 {
+		e.group = 1 + rand.Uint32N(1<<31)
+	}
+	return e.ack(h, ptypeBindAck, `\pipe\`+e.iface.Pipe, b.contexts)
+}
+
+// alter answers an alter_context, which proposes contexts on a connection
+// already bound.
+func (e *Endpoint) alter(h header, r *Reader) error {
+	if h.authLen != 0 {
+		return e.fault(h, 0, faultAccessDenied, false)
+	}
+	b, err := readBind(r)
+	if err != nil || len(b.contexts) == 0 || !e.bound {
+		return e.fault(h, 0, faultProtocol, false)
+	}
+	return e.ack(h, ptypeAlterResp, "", b.contexts)
+}
+
+// ack judges each context proposed and answers them all, in their order.
+func (e *Endpoint) ack(h header, ptype uint8, address string, proposed []presentation) error {
+	a := ack{frag: uint16(e.frag), group: e.group, address: address} //nolint:gosec // at most maxFragment
+	for _, p := range proposed {
+		a.results = append(a.results, e.judge(p, ptype == ptypeBindAck))
+	}
+	return e.reply(func(out *resources.Buf) { appendAck(out, ptype, h.callID, a) })
+}
+
+// judge accepts a proposed context that names the pipe's interface and offers
+// NDR, and keeps its ID. On a bind, one may instead ask which features the
+// server has.
+func (e *Endpoint) judge(p presentation, binding bool) result {
+	if binding && len(p.transfers) == 1 {
+		if asked, ok := p.transfers[0].features(); ok {
+			return result{result: resultNegotiateAck, reason: asked & featureKeepOnOrphan}
+		}
+	}
+	known := slices.Contains(e.contexts, p.id)
+	switch {
+	case p.abstract.id != e.iface.ID || p.abstract.major != e.iface.Major || p.abstract.minor > e.iface.Minor:
+		return result{result: resultProviderRejection, reason: reasonAbstractSyntax}
+	case !slices.Contains(p.transfers, ndr32):
+		return result{result: resultProviderRejection, reason: reasonTransferSyntaxes}
+	case !known && len(e.contexts) == maxContexts:
+		return result{result: resultProviderRejection, reason: reasonLocalLimit}
+	case !known:
+		e.contexts = append(e.contexts, p.id)
+	}
+	return result{result: resultAcceptance, transfer: ndr32}
+}
+
+// request takes one fragment of a request, and runs the call when it is the
+// last. A refused fragment takes its whole request with it.
+func (e *Endpoint) request(ctx context.Context, c vfs.Call, h header, r *Reader) error {
+	first, last := h.flags&flagFirst != 0, h.flags&flagLast != 0
+	if e.skipping && !first {
+		e.skipping = !last
+		return nil
+	}
+	e.skipping = false
+	was := e.call
+	e.call = nil
+	refuse := func(context uint16, status uint32) error {
+		e.skipping = !last
+		return e.fault(h, context, status, false)
+	}
+	if h.authLen != 0 {
+		return refuse(0, faultAccessDenied)
+	}
+	q, err := readRequest(r, h)
+	switch {
+	case err != nil, first != (was == nil), was != nil && was.callID != h.callID:
+		return refuse(q.context, faultProtocol)
+	case first && !slices.Contains(e.contexts, q.context):
+		// Before a bind no context is accepted, so this refuses that too.
+		return refuse(q.context, faultUnknownIf)
+	case first:
+		was = &partial{callID: h.callID, request: q} // a fragment is shorter than maxRequest
+	case len(was.stub)+len(q.stub) > maxRequest:
+		e.skipping = !last
+		return ErrLimit
+	default:
+		was.stub = append(was.stub, q.stub...)
+	}
+	if !last {
+		e.call = was
+		return nil
+	}
+	return e.run(ctx, c, h, was.request)
+}
+
+// run runs a whole request as its row and holds its reply.
+func (e *Endpoint) run(ctx context.Context, c vfs.Call, h header, q request) error {
+	e.mu.Lock()
+	room := maxReply - len(e.out)
+	e.mu.Unlock()
+	if room < faultLen {
+		return ErrLimit // whatever the call answered could not be held
+	}
+	var stub resources.Buf
+	ran, err := e.invoke(ctx, c, q, &stub, stubRoom(room, e.frag))
+	if err != nil {
+		status, _, _, _ := e.iface.Table.Errors.Map(err, e.iface.Table.Ops[uint32(q.opnum)], 0)
+		return e.fault(h, q.context, uint32(status), ran)
+	}
+	return e.reply(func(out *resources.Buf) { appendResponse(out, h.callID, q.context, stub.B, e.frag) })
+}
+
+// invoke runs q's row and encodes its reply into stub, which may take room
+// bytes. ran reports whether the handler was called.
+//
+// decision: arguments that leave bytes of the stub unread are accepted, as
+// Samba accepts them: a client may append a verification trailer (MS-RPCE
+// 2.2.2.13). Withdraw it if one is found to send calls whose tail matters.
+func (e *Endpoint) invoke(ctx context.Context, c vfs.Call, q request, stub *resources.Buf, room int) (ran bool, err error) {
+	op := e.iface.Table.Ops[uint32(q.opnum)]
+	if op == nil {
+		return false, core.ErrNotSupported
+	}
+	inv, _, err := op.Decode(q.stub, 0)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", core.ErrDecode, err)
+	}
+	r := &core.Request{Call: c, Level: core.NeedsTree}
+	if _, err := inv.Bound(r, room); err != nil {
+		return false, err
+	}
+	if err := inv.Resolve(r); err != nil {
+		return false, err
+	}
+	if err := inv.Call(ctx, r); err != nil {
+		return true, err
+	}
+	if err := inv.Encode(stub, 0); err != nil {
+		return true, err
+	}
+	if len(stub.B) > room {
+		return true, core.ErrReplyTooBig
+	}
+	return true, nil
+}
+
+// stubRoom is the longest stub whose response fits room bytes in fragments of
+// frag.
+func stubRoom(room, frag int) int {
+	return room/frag*(frag-responseLen) + max(0, room%frag-responseLen)
+}
+
+func (e *Endpoint) nak(h header, reason uint16) error {
+	return e.reply(func(out *resources.Buf) { appendBindNak(out, h.callID, reason) })
+}
+
+func (e *Endpoint) fault(h header, context uint16, status uint32, ran bool) error {
+	return e.reply(func(out *resources.Buf) { appendFault(out, h.callID, context, status, ran) })
+}
+
+// reply holds the PDUs write appends until they are read, or drops them when
+// the replies before them leave no room.
+func (e *Endpoint) reply(write func(*resources.Buf)) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := resources.Buf{B: e.out}
+	write(&out)
+	if len(out.B) > maxReply {
+		return ErrLimit
+	}
+	e.out = out.B
+	return nil
+}
