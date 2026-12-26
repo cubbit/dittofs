@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -185,16 +188,9 @@ func copySegment(t *testing.T, j *Journal) SegmentID {
 // record names serves them here, which the rows below pin.
 func assertNeitherServesW0(t *testing.T, p *ackPlant, j *Journal) {
 	t.Helper()
-	if err := p.fixture.seam.Crash(); err != nil {
-		t.Fatalf("crash: %v", err)
-	}
-	_ = j.Close()
 	p.fault.Store(false)
-	p.fs.FS = p.fixture.seam.FS()
-	_, h := p.open(t)
-	if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
-		t.Fatalf("after the restart the truncated range read %x missing %v, want it missing and never W0's bytes from any placement", got, missing)
-	}
+	_, h := restartAckPlant(t, p, j)
+	assertTruncatedRangeMissing(t, h, "after the restart")
 	if got, missing := readBytes(t, h, fileOf(2), 0, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x44}, 8)) {
 		t.Fatalf("file 2, copied by the same repack, read %x missing %v, want its bytes", got, missing)
 	}
@@ -605,6 +601,7 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 				t.Errorf("Counters.AcknowledgedExtentsRepairable = %d after the acknowledgement dropped W0's [0,16), want %d", got, wantRepairable)
 			}
 			wantAckDropped(t, ackRes, want)
+			assertNeitherServesW0(t, p, j)
 		})
 	}
 }
@@ -663,4 +660,687 @@ func TestAcknowledgeRefusedPlacementRecordListsNothing(t *testing.T) {
 		t.Fatalf("the acknowledgement's retry: %v", err)
 	}
 	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
+}
+
+// abandonRepackOfSegmentOne runs a repack of segment 1 whose unit holds its
+// copies durable, runs whileHeld, and then meets a cancelled context at its
+// carry, so it abandons: its copies of W0 and of file 2's record stay on disk,
+// published in no index. It answers the repack's error, which wraps the
+// cancelled context.
+func abandonRepackOfSegmentOne(t *testing.T, j *Journal, whileHeld func()) error {
+	t.Helper()
+	held := make(chan struct{})   // the repack holds its copies, nothing carried yet
+	resume := make(chan struct{}) // the repack may go on
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+	if whileHeld != nil {
+		whileHeld()
+	}
+	rcancel() // the unit's carry meets the cancelled context and abandons
+	close(resume)
+	err := <-repacked
+	j.core.SetAfterCopies(nil) // the pass is done: later repacks run unheld
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Repack = %v, want the cancelled context: the unit abandons", err)
+	}
+	return err
+}
+
+// restartAckPlant crashes the planted journal's storage, closes j, and opens
+// the journal again over what the crash kept, through the fault as it stands.
+func restartAckPlant(t *testing.T, p *ackPlant, j *Journal) (*Journal, *Handle) {
+	t.Helper()
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	return p.open(t)
+}
+
+// assertTruncatedRangeMissing fails unless file 1's truncated [0,8) reads
+// missing and never W0's bytes, from any placement.
+func assertTruncatedRangeMissing(t *testing.T, h *Handle, when string) {
+	t.Helper()
+	if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
+		t.Fatalf("%s the truncated range read %x missing %v, want it missing and never W0's bytes from any placement", when, got, missing)
+	}
+}
+
+// assertFileTwoServed checks that a restart after an abandoned unit, with no
+// drop yet, serves file 2 from its own record: the withdrawal of its copy
+// withholds the copy alone. File 1 stays unreadable until the drop.
+func assertFileTwoServed(t *testing.T, h *Handle) {
+	t.Helper()
+	if got, missing := readBytes(t, h, fileOf(2), 0, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x44}, 8)) {
+		t.Fatalf("file 2, its copy withdrawn, read %x missing %v, want its own bytes", got, missing)
+	}
+}
+
+func plantAbandonRow(t *testing.T) *ackPlant {
+	t.Helper()
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	return plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+}
+
+// A repack unit that abandons its copy before any acknowledgement runs
+// leaves the copy durable on disk at W0's version under its own sequence
+// number. An acknowledgement that runs after it, with no wait at all, drops
+// W0, and a restart then reads the truncated range missing: the abandoned
+// copy is withdrawn on disk, not only left out of the index.
+func TestAcknowledgeAfterAnAbandonedRepackUnitServesNoCopyAfterARestart(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, h := p.open(t)
+	_ = abandonRepackOfSegmentOne(t, j, nil)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	assertTruncatedRangeMissing(t, h, "after the acknowledgement")
+	assertNeitherServesW0(t, p, j)
+}
+
+// A crash once the abandoned unit's withdrawal is durable, before any drop:
+// the restart serves file 2 from its own record, and an
+// acknowledgement there drops W0 for good.
+func TestAnAbandonedRepackUnitsWithdrawalSurvivesACrashBeforeTheDrop(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	_ = abandonRepackOfSegmentOne(t, j, nil)
+	j, h := restartAckPlant(t, p, j)
+	assertFileTwoServed(t, h)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge after the restart: %v", err)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A crash between the unit's durable copies and their withdrawal, with an
+// acknowledgement waiting on the unit and not yet answered: the restart finds
+// the copies on disk and nothing naming them, and the acknowledgement run
+// again there still drops W0 from every placement.
+func TestACrashBetweenAnAbandonedUnitsCopiesAndTheirWithdrawal(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	waiting := make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, nil)
+	acked := make(chan error, 1)
+	_ = abandonRepackOfSegmentOne(t, j, func() {
+		go func() {
+			_, err := j.Acknowledge(t.Context(), segmentTwo)
+			acked <- err
+		}()
+		select {
+		case <-waiting:
+		case err := <-acked:
+			t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+		case <-time.After(time.Minute): // backstop only
+			t.Fatal("the acknowledgement never waited on the repack's copy")
+		}
+		if err := p.fixture.seam.Crash(); err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+	})
+	// The answer came over storage the crash already detached, so whatever it
+	// says, nothing durable stands behind it: the restart decides.
+	if err := <-acked; err != nil {
+		t.Logf("the acknowledgement over the crashed storage answered %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	j, h := p.open(t)
+	assertFileTwoServed(t, h)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge after the restart: %v", err)
+	}
+	assertTruncatedRangeMissing(t, h, "after the acknowledgement")
+	assertNeitherServesW0(t, p, j)
+}
+
+// AcknowledgeUnreadable, run offline after a process whose repack unit
+// abandoned its copies, drops W0, and no later open serves it from the copy.
+// It guards the withdrawal's clear synced bit, not the withdrawal itself: the
+// open rebuilds an unwithdrawn copy held and the drop names it, while a
+// withdrawal with its synced bit set would cut a hole in file 2's source.
+func TestAcknowledgeUnreadableAfterAnAbandonedRepackUnit(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	_ = abandonRepackOfSegmentOne(t, j, nil)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(nil)...); err != nil {
+		t.Fatalf("AcknowledgeUnreadable: %v", err)
+	}
+	j, _ = p.open(t)
+	assertNeitherServesW0(t, p, j)
+}
+
+// An acknowledgement a resume runs at the next open, before any share
+// attaches, after a process whose repack unit abandoned its copies: it drops
+// W0, and no later open serves it from the copy. Like the offline row above,
+// it guards the withdrawal's clear synced bit, not the withdrawal itself.
+func TestAResumedAcknowledgementAfterAnAbandonedRepackUnit(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	_ = abandonRepackOfSegmentOne(t, j, nil)
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("open the planted journal: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("the resumed Acknowledge, no share attached: %v", err)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A withdrawal the device refuses leaves the copy on disk, and the unit
+// records it as owed: the acknowledgement that follows in the same process
+// names the copy with a loss record of its own before it answers, so a
+// restart still serves no W0 from it.
+func TestAnAcknowledgementNamesACopyWhoseWithdrawalFailed(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	err := abandonRepackOfSegmentOne(t, j, func() {
+		// The withdrawal of W0's copy appends on file 1's stream, into its
+		// open segment: its one write there fails, and the stream rolls on.
+		open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+		if !ok {
+			t.Fatal("file 1's stream holds no open segment while the unit holds its copies")
+		}
+		if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.EIO)); err != nil {
+			t.Fatalf("Schedule: %v", err)
+		}
+	})
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Repack = %v, want the withdrawal's refused write among its errors", err)
+	}
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A unit that abandons once its carry has placed a deferred loss record keeps
+// the copy of the kept part of the record that loss names: the loss record
+// withholds the record whole at the next open, so a withdrawn copy would
+// leave the kept part reading from nowhere. After a restart the kept [0,16)
+// reads E's bytes.
+func TestAnAbandonedUnitKeepsTheCopyADeferredLossLeansOn(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	// A close with no crash keeps every record the unit placed, the deferred
+	// loss record among them, whether or not its sync ran.
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Fatalf("after the restart the kept [0,16) read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// sealOpenOf seals the open segment of file's stream and answers it, so the
+// stream's next append lands in a fresh segment.
+func sealOpenOf(t *testing.T, j *Journal, file FileID) core.SegmentID {
+	t.Helper()
+	st := j.core.Streams().Stream(j.core.Durability().StreamIndex(file))
+	open, ok := st.OpenSegment()
+	if !ok {
+		t.Fatalf("the stream of file %v holds no open segment", file)
+	}
+	if _, err := st.SealOpen(open, true); err != nil {
+		t.Fatalf("seal segment %d: %v", open, err)
+	}
+	return open
+}
+
+// A withdrawal whose segment is repacked after the copy's source retired is
+// still carried: the copy stays on disk in its own segment, and the
+// withdrawal is what keeps the next open from serving it. The unit abandons
+// before its carry, so only the abandon notes the copy's place for the
+// withdrawal's drop test to see.
+func TestAWithdrawalOutlivesItsSourceWhileTheCopyStands(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	var copies core.SegmentID
+	_ = abandonRepackOfSegmentOne(t, j, func() {
+		// The copies sit in file 1's open segment: sealing it makes the
+		// withdrawal land in a segment of its own.
+		copies = sealOpenOf(t, j, fileOf(1))
+	})
+	withdrawals := sealOpenOf(t, j, fileOf(1))
+	if withdrawals == copies {
+		t.Fatalf("the withdrawal landed in the copies' segment %d, want a segment of its own", copies)
+	}
+	// Nothing but the unpublished copies sits in the copies' segment, so the
+	// retirement worker could take it: it stands, as a segment another
+	// record keeps held would.
+	j.core.Liveness().SetDeferred(copies, true)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	// W0's source retires with segment 1, its file 2 record carried away.
+	repackUntilRetired(t, p, j, 1)
+	repackUntilRetired(t, p, j, withdrawals)
+	assertNeitherServesW0(t, p, j)
+}
+
+// repackUntilRetired repacks segment id until its file is retired. A pass the
+// journal runs on its own may hold the segment's claim when the call comes,
+// and the call then skips it, so each round asks again until the segment is
+// gone or the backstop ends the wait.
+func repackUntilRetired(t *testing.T, p *ackPlant, j *Journal, id core.SegmentID) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute) // backstop only
+	for {
+		if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{SegmentID(id)}}); err != nil {
+			t.Fatalf("the repack of segment %d: %v", id, err)
+		}
+		if segmentRetired(t, p.fixture, id) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("segment %d still holds its header after repeated repacks, want it retired", id)
+		}
+		time.Sleep(time.Millisecond) // a polling loop's pause
+	}
+}
+
+// segmentRetired reports whether segment id has been retired: unlinked, or
+// recycled as a spare whose header slot names no take.
+func segmentRetired(t *testing.T, fixture *assembledJournal, id core.SegmentID) bool {
+	t.Helper()
+	f, err := fixture.seam.FS().Open(format.SegmentName(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		t.Fatalf("open segment %d: %v", id, err)
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, format.SegmentHeaderSize)
+	n, _ := f.ReadAt(b, 0)
+	return bytes.Equal(b[:n], make([]byte, n))
+}
+
+// The kept-part copy an abandoned unit publishes is a placement like any
+// other: a later drop of the kept part in the same process cuts it, so a
+// restart serves the dropped kept part from no placement.
+func TestADropOfAKeptPartNamesTheCopyAnAbandonedUnitKept(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 16}}, Version{Counter: 5}); err != nil {
+		t.Fatalf("DropSuperseded of the kept [0,16): %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); bytes.Contains(got, []byte{0x55}) || bytes.Contains(got, []byte{0x10}) {
+		t.Fatalf("after the restart the dropped kept [0,16) read %x missing %v, want neither E's bytes nor E0's", got, missing)
+	}
+}
+
+// A withdrawal publishes no loss event, in process or found at the next open:
+// it reports nothing a reader needs, and a unit of many copies would
+// otherwise wrap the loss ring before the engine drains it.
+func TestAWithdrawalPublishesNoLossEvent(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	before := j.Stats().Counters.SupersededExtents
+	_ = abandonRepackOfSegmentOne(t, j, nil)
+	if after := j.Stats().Counters.SupersededExtents; after != before {
+		t.Fatalf("SupersededExtents after an abandoned unit = %d, want %d: a withdrawal counts nothing", after, before)
+	}
+	for _, ev := range j.Losses() {
+		if ev.Reason == LossSuperseded {
+			t.Fatalf("the loss ring after an abandoned unit holds %+v, want no event for its withdrawals", ev)
+		}
+	}
+	j2, _ := restartAckPlant(t, p, j)
+	for _, ev := range j2.Losses() {
+		if ev.Reason == LossSuperseded {
+			t.Fatalf("the loss ring after the restart holds %+v, want no event for the withdrawals found at open", ev)
+		}
+	}
+}
+
+// A drop over only part of a kept copy that runs to its end leaves the kept
+// bytes outside the drop readable after a restart, and the dropped part
+// unread.
+func TestAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil {
+		t.Fatalf("DropSuperseded of [0,8) of the kept [0,16): %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the restart the kept [8,16) the drop did not cover read %x missing %v, want E's bytes", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x55}) {
+		t.Fatalf("after the restart the dropped [0,8) read %x missing %v, want never E's bytes", got, missing)
+	}
+}
+
+// keptCopyAbandon opens the plantDrop journal and drops [16,48) of E with the
+// retiring unit abandoned past its carry, so the unit publishes its copy of
+// the kept [0,16) and E's segment stays standing.
+func keptCopyAbandon(t *testing.T) (*ackPlant, *Journal, *Handle) {
+	t.Helper()
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	return p, j, h
+}
+
+// A partial drop of a published kept copy cancelled at its cut, before its
+// own unit copies the copy's remaining part, takes only what it covers: after
+// a restart the kept [8,16) it did not cover still reads.
+func TestACancelledPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p, j, h := keptCopyAbandon(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	j.core.SetDropCut(cancel) // after the naming, before the drop's own unit
+	if _, err := h.DropSuperseded(ctx, fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the drop of [0,8) cancelled at its cut = %v, want the cancelled context", err)
+	}
+	j.core.SetDropCut(nil)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the restart the kept [8,16) no drop covered read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// The same drop with the storage crashed at its cut, after the naming: what
+// the crash kept still serves the kept [8,16) the drop did not cover.
+func TestACrashAtAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p, j, h := keptCopyAbandon(t)
+	crashed := make(chan error, 1)
+	j.core.SetDropCut(func() { crashed <- p.fixture.seam.Crash() })
+	_, _ = h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5})
+	select {
+	case err := <-crashed:
+		if err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+	default:
+		t.Fatal("the drop of [0,8) never reached its cut")
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the crash the kept [8,16) no drop covered read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// A repack that retires the kept copy's segment leaves the kept [0,16)
+// readable after a restart: the deferred loss still withholds E whole.
+func TestAKeptCopyOutlivesARepackOfItsSegment(t *testing.T) {
+	p, j, _ := keptCopyAbandon(t)
+	repackUntilRetired(t, p, j, sealOpenOf(t, j, fileOf(1)))
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Fatalf("after the restart the kept [0,16) read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// A withdrawal the device refuses leaves E's copy owed to the next drop. A
+// drop of E's [16,48) names the copy and reports only what it dropped: the
+// kept [0,16) is no loss in Since or in the ring, before or after a restart,
+// and still reads E's bytes.
+func TestADropOfPartOfAnUnwithdrawnCopyReportsOnlyThatPart(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 2 {
+			close(held)
+			<-resume
+		}
+	})
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 2 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 2 never held its copies")
+	}
+	// The withdrawal of E's copy appends on file 1's stream: its one write
+	// there fails, and the unit abandons on the cancelled carry.
+	open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+	if !ok {
+		t.Fatal("file 1's stream holds no open segment while the unit holds its copies")
+	}
+	if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	rcancel()
+	close(resume)
+	err := <-repacked
+	j.core.SetAfterCopies(nil)
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Repack = %v, want the refused withdrawal among its errors", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [16,48) = %v, %v; want it done", pending, err)
+	}
+	assertOnlyTheDroppedPartLost(t, j, h, "before the restart")
+	j2, h2 := restartAckPlant(t, p, j)
+	assertOnlyTheDroppedPartLost(t, j2, h2, "after the restart")
+}
+
+// assertOnlyTheDroppedPartLost fails if Since or the loss ring reports a loss
+// over file 1's kept [0,16), if the kept part reads anything but E's bytes, or
+// if the dropped [16,48) reads E's bytes.
+func assertOnlyTheDroppedPartLost(t *testing.T, j *Journal, h *Handle, when string) {
+	t.Helper()
+	kept := Extent{Off: 0, Len: 16}
+	over := func(e Extent) bool { return e.Off < kept.Off+kept.Len && kept.Off < e.Off+e.Len }
+	for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+		if err != nil {
+			t.Fatalf("%s: Since: %v", when, err)
+		}
+		if c.Kind == ChangeLoss && over(c.Extent) {
+			t.Errorf("%s: Since yields a loss over %v, want none over the kept [0,16): the drop covered [16,48)", when, c.Extent)
+		}
+	}
+	for _, ev := range j.Losses() {
+		if ev.File == fileOf(1) && ev.Reason == LossAcknowledged && over(ev.Extent) {
+			t.Errorf("%s: the ring holds an acknowledged loss over %v, want none over the kept [0,16)", when, ev.Extent)
+		}
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Errorf("%s: the kept [0,16) read %x missing %v, want E's bytes", when, got, missing)
+	}
+	if got, _ := readBytes(t, h, fileOf(1), 16, 32); bytes.Contains(got, []byte{0x55}) {
+		t.Errorf("%s: the dropped [16,48) read %x, want never E's bytes", when, got)
+	}
+}
+
+// A drop of [0,8) that waits on the unit a drop of [16,48) runs, which
+// abandons past its carry and publishes its copy of the kept [0,16), reports
+// only what it dropped: the kept [8,16) is no loss in Since or in the ring,
+// before or after a restart, and still reads E's bytes.
+func TestADropWaitingOnAnAbandonedUnitReportsOnlyItsPart(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	waiting := make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, nil)
+	injected := errors.New("the unit abandons past its carry")
+	first := make(chan struct{}, 1) // the hook abandons segment 2's first unit alone
+	first <- struct{}{}
+	second := make(chan error, 1)
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg != 2 {
+			return nil
+		}
+		select {
+		case <-first:
+		default:
+			return nil
+		}
+		go func() {
+			pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5})
+			if err == nil && len(pending) != 0 {
+				err = errors.New("the drop of [0,8) left parts pending")
+			}
+			second <- err
+		}()
+		select {
+		case <-waiting: // the drop of [0,8) waits on this unit
+		case <-time.After(time.Minute): // backstop only
+		}
+		return injected
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded of [16,48) with its unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("DropSuperseded of [0,8): %v", err)
+	}
+	assertKeptNotLost(t, j, h, "before the restart")
+	j2, h2 := restartAckPlant(t, p, j)
+	assertKeptNotLost(t, j2, h2, "after the restart")
+}
+
+// assertKeptNotLost fails if Since or the loss ring reports a loss over file
+// 1's kept [8,16), or if it reads anything but E's bytes.
+func assertKeptNotLost(t *testing.T, j *Journal, h *Handle, when string) {
+	t.Helper()
+	kept := Extent{Off: 8, Len: 8}
+	over := func(e Extent) bool { return e.Off < kept.Off+kept.Len && kept.Off < e.Off+e.Len }
+	for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+		if err != nil {
+			t.Fatalf("%s: Since: %v", when, err)
+		}
+		if c.Kind == ChangeLoss && over(c.Extent) {
+			t.Errorf("%s: Since yields a loss over %v, want none over the kept [8,16): the drops covered [0,8) and [16,48)", when, c.Extent)
+		}
+	}
+	for _, ev := range j.Losses() {
+		if ev.File == fileOf(1) && ev.Reason == LossAcknowledged && over(ev.Extent) {
+			t.Errorf("%s: the ring holds an acknowledged loss over %v, want none over the kept [8,16)", when, ev.Extent)
+		}
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Errorf("%s: the kept [8,16) read %x missing %v, want E's bytes", when, got, missing)
+	}
 }

@@ -1595,7 +1595,9 @@ reconcile-retained, is the exception: no window holds it again ([§3.3](#3.3%20O
 index, unless a snapshot hold keeps it ([§3.11](#3.11%20Snapshot%20holds)).
 
 At open, every loss record still on disk is placed in the ring, marked as found
-at open, so a restart does not hide a loss nobody had read. What one read means
+at open, so a restart does not hide a loss nobody had read. A withdrawal of an
+abandoned repack copy is the one exception: it reports no loss, so it is never
+placed ([§7.2](#7.2%20Repack)). What one read means
 is settled: `Losses` is the genuine read, the read whose call marks the events
 its copy carried served, and an in-process reopen — the served suppression
 lives in the process's memory, so a restart re-places every loss record on
@@ -3076,6 +3078,29 @@ content not yet offloaded evictable.
 ([§4.3](#4.3%20Versions)). The new sequence number makes the copy the successor if a crash leaves
 both on disk; the kept version keeps it recognisable to its ref at reseed.
 
+**A copy the pass abandons is withdrawn on disk.** A unit that fails before
+its repoint publishes none of its copies, but a copy may already be durable,
+and the next open would rebuild it at its source's version, even over a drop
+of that source acknowledged since: the drop names the placements the index
+holds, and the copy is in none. Before the unit ends, the pass **MUST** append
+and sync one `superseded` loss record per copy, naming the copy's own sequence
+number over its extent with the synced bit clear, so an open withholds the copy
+whole and cuts nothing else, and the source keeps serving
+([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). A copy of a record that a deferred loss
+record the unit already placed names is kept: that record withholds its dropped record whole, so the
+copy holds the kept part. The pass **MUST** publish such a copy instead, before the unit ends, as
+the unit's repoint would have: the source pieces it covers move to it in the index, and their
+places join the drop's ledger of moved placements, as a repoint's do. From then on it is an ordinary
+placement, which reads serve and which drops, acknowledgements and repacks all reach, so a repack
+of its segment carries it forward like any record. A refused withdrawal is owed instead: a later
+drop of the copy's piece names the copy over the part the drop covers, with a loss record of its
+own, before it answers, and fails while it cannot; that record withholds the copy whole at the next
+open, since its source still holds every byte. A drop waiting on the unit answers only after the
+withdrawals and the publication. The copy's place joins its file's
+drop ranges before the withdrawal appends, so the withdrawal stays live while the copy is on disk.
+The record reports no write lost: it raises no generation and publishes no loss event, in the
+running journal or found at open, and the engine's drain would skip one anyway ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)).
+
 **A carried header-only record keeps both its numbers.** A release, removal,
 loss, offloaded or unmark record carried forward is the same record in a new place.
 Given a new sequence number, a release record carried forward would outrank a
@@ -3477,7 +3502,7 @@ holding it converts disk latency into index contention.
 | repack's index repoint | readers of the affected files | a reader **MUST** see either the old location or the new one, never neither |
 | `Forget`'s record, then its drop | repack copies and fills of that tag, and failed-window and held-copy re-appends | a copy of the tag appended after the forget record carries a higher sequence number, so a crash would bring it back as held; a copy whose held check ran before the forget is abandoned, never appended after it. A re-append that runs outside the file append domains is named by the barrier's snapshot or by the per-tag re-append ledger, and `CompleteForget` adds the ledger's segments to every placement before the drop. A failed forget's record is suppressed before the caller retries, so the window cannot bind it behind the caller's back ([§3](#3.%20Interface)) |
 | a repack copy's held check, then its append | `WriteAt`, removals and `Release` on that file | a copy appended over newer state would reinstate superseded content ([§7.2](#7.2%20Repack)) |
-| an acknowledgement's drop of a file's extents, then its loss records ([§3.3](#3.3%20Offload)) | repack copies of that file | a copy appended after the loss record keeps the version under a higher sequence number, so the loss record does not outrank it and a restart holds the dropped content again; a copy whose held check ran before the drop is abandoned, never appended after it |
+| an acknowledgement's drop of a file's extents, then its loss records ([§3.3](#3.3%20Offload)) | repack copies of that file | a copy appended after the loss record keeps the version under a higher sequence number, so the loss record does not outrank it and a restart holds the dropped content again; a copy whose held check ran before the drop is abandoned, never appended after it, and an abandoned copy is withdrawn by a loss record naming its own sequence number, synced to disk with its synced bit clear, before the drop's wait on its unit ends, except a copy kept for a deferred loss's kept part, which the pass publishes into the index in place of its source ([§7.2](#7.2%20Repack)) |
 | drawing a write's or a removal's version, then applying it to the index | a read of that file reporting an `asOf` at or above the change before it is applied | a file with no entry reports its floor bucket as `asOf`, and so may one with an entry not changed since open, and so does one whose entry a `Fill` created; another file in the same bucket can draw a higher version and raise the bucket while this change is still in flight, as can a share's attach, which raises every bucket ([§3.4](#3.4%20Fill)); the read's `asOf` is then above a change it did not see, so a fill from that read is accepted over the change, and the engine can report a loss for bytes the journal still holds ([§3.4](#3.4%20Fill), [RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)) |
 
 Publishing an extent **MUST** be the last step of a write, after its record is

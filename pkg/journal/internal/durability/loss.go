@@ -71,6 +71,12 @@ type Loss struct {
 	// Lose holds, to append the record that one never synced.
 	Reported bool
 
+	// Withdrawal says the loss withdraws a repack copy an abandoned unit
+	// left on disk (WithdrawCopy): superseded with the synced bit clear,
+	// it counts nothing and publishes no event, and the open that finds
+	// its record publishes none either (core.Withdrawal).
+	Withdrawal bool
+
 	// Deferred appends no record: the copy that retires the dropped
 	// record's segment writes it.
 	Deferred bool
@@ -303,6 +309,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// reader that sees the event sees its raise. A corrupt drop is the
 	// exception: Corrupt raised and counted before this call (see the decision
 	// in dropCorrupt), and only the event is published here.
+	// A withdrawal counts nothing and publishes no event: it reports no
+	// loss, and a unit of many copies would otherwise wrap the ring.
+	withdrawal := l.Withdrawal
 	d.lmu.Lock()
 	if (l.Reason == core.LossCorrupt || l.Reason == core.LossAcknowledged) && !l.Offloaded && !l.Raised {
 		d.dir.raise()
@@ -315,11 +324,11 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		d.corruptRepairable++
 	case l.Reason == core.LossStale:
 		d.stale++
-	case l.Reason == core.LossSuperseded:
+	case l.Reason == core.LossSuperseded && !withdrawal:
 		d.superseded++
 	}
 	ev := core.LossEvent{}
-	if l.Reported {
+	if l.Reported || withdrawal {
 		// The failure was already published when the caller first told it:
 		// the open's own leg for a record a read-only journal failed, whose
 		// window reported it then and whose record this call now appends.
@@ -341,7 +350,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		})
 	}
 	d.lmu.Unlock()
-	if !l.Reported {
+	if !l.Reported && !withdrawal {
 		// The claim this call took or kept records the event its loss
 		// published — the number the push assigned it — so the reader's
 		// reach retires the claim on its own loss alone. A reported loss
@@ -614,6 +623,9 @@ func (d *Durability) EndDeferral(seg core.SegmentID, l Loss) bool {
 // did leaves the piece to a later open, which reports the loss found at
 // open again. The event's Synced is kept as the caller set it.
 func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
+	if core.Withdrawal(ev.Reason, ev.Synced) {
+		return // a withdrawal found at open reports nothing, as its Lose did not
+	}
 	if !d.dir.takePiece(d, dropped, ev.Extent) {
 		return
 	}
@@ -626,6 +638,63 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 	// Lose's: past this instance's stop it holds only as far as a reader
 	// reached that event.
 	d.dir.setClaimEvent(piece{dropped, ev.Extent}, d, published.SeqNum)
+}
+
+// WithdrawCopy appends and syncs the loss record that withdraws a repack copy
+// its unit abandoned: the copy is on disk, or may yet land there, at the
+// version of the record it copied, under its own sequence number seq, and is
+// published in no index, so without the record the next open rebuilds it and
+// serves it, even over a drop of the record it copied. The record is
+// superseded, over the copy's extent: it raises no generation, leaves no
+// marker, counts nothing and publishes no event (core.Withdrawal), for the
+// copied record still holds the bytes. It runs even when ctx is done, since an abandoned unit is often a
+// cancelled one: only the layer's own refusals stop it. A refused withdrawal
+// hands the copy's piece back, so a later loss naming the copy appends its
+// record.
+//
+// decision: the record says the copy was dropped unsynced, whether or not its
+// sync completed, because that is the rule the withdrawal needs: an open
+// withholds the named record whole, by its sequence number, and cuts nothing
+// else, and the record stays live while a range of the copy's file below its
+// numbers stands in another segment — the copy's own, which the caller notes
+// before it withdraws. A synced superseded loss would instead cut the copy's extent
+// after the open fed it, and the copy — the same version as its source under
+// a higher number — had already displaced its source there, so the cut would
+// leave a hole where the source still serves. The copy was never published,
+// so no reader was ever told it held anything. Overturned by an open that
+// withholds a synced superseded loss's named record before it feeds it.
+func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file core.FileID, ext core.Extent, v core.Version, seq core.Seq) error {
+	return d.NameCopy(context.WithoutCancel(ctx), Loss{
+		Share: tag, File: file, Extent: ext, Version: v, Seq: seq,
+		Reason: core.LossSuperseded, Withdrawal: true,
+	})
+}
+
+// NameCopy appends and syncs l, a superseded loss naming a repack copy an
+// abandoned unit left on disk, and hands its piece back if the record is
+// refused. A refused superseded loss otherwise keeps its piece taken
+// (Lose), and the record the caller then owes — a drop's retry, or a later
+// drop naming the copy — would be answered as the piece's already-taken
+// no-op and append nothing, so the copy would serve again at the next open.
+// The retry publishes the loss's event a second time, which costs nothing:
+// a superseded event reports no write lost, and the engine's drain skips it.
+//
+// Only a piece this call took goes back: a piece an earlier loss already
+// holds stays with it, so a call refused before its take — a done context,
+// say — never frees another loss's claim for a second record.
+//
+// ponytail: whether this call took the piece is read before the call, so a
+// concurrent Lose of the same piece between the two reads would have its
+// claim handed back. Answer the take from Lose itself if two callers ever
+// name one copy's piece at once; today the cut guard serializes them.
+func (d *Durability) NameCopy(ctx context.Context, l Loss) error {
+	k := piece{l.Seq, l.Extent}
+	heldBefore := d.dir.holds(k)
+	_, err := d.Lose(ctx, l)
+	if err != nil && !heldBefore {
+		d.dir.release(k)
+	}
+	return err
 }
 
 // RecordSuperseded appends and syncs the superseded loss record of a piece an

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -386,17 +385,7 @@ func (p *ackPlant) segmentTwoGone(t *testing.T) {
 // as a spare whose header slot names no take.
 func wantRetired(t *testing.T, fixture *assembledJournal, id core.SegmentID) {
 	t.Helper()
-	f, err := fixture.seam.FS().Open(format.SegmentName(id))
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	if err != nil {
-		t.Fatalf("open segment %d: %v", id, err)
-	}
-	defer func() { _ = f.Close() }()
-	b := make([]byte, format.SegmentHeaderSize)
-	n, _ := f.ReadAt(b, 0)
-	if !bytes.Equal(b[:n], make([]byte, n)) {
+	if !segmentRetired(t, fixture, id) {
 		t.Fatalf("segment %d still holds its header after the acknowledgement, want it retired before the call returned", id)
 	}
 }

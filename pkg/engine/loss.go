@@ -281,13 +281,16 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		// A window found failed at open failed before the restart, and a
 		// window re-appended publishes no event at all.
 		windowFailed = windowFailed || (ev.Reason == journal.LossFailedWindow && !ev.AtOpen)
-		// decision: a superseded loss is to be skipped here as a stale one
-		// is (RFC 8 §5.1: the reconcile raises superseded content, the
-		// drain does not). The journal exports no superseded reason yet:
-		// whichever of this and the journal's export lands second adds it
-		// to this skip.
+		// decision: a superseded loss is skipped as a stale one is (RFC 8
+		// §5.1: the reconcile raises superseded content, the drain does
+		// not). It reports no write lost: metadata already holds newer
+		// content over it, and a pending write at its version and extent
+		// still serves from its own record. The journal publishes no event
+		// for a repack copy it withdraws, though one over a pending write's
+		// own version and extent would be skipped here too. Overturned by a
+		// superseded loss that ever drops content nothing else holds.
 		f := entity.FileID(ev.File.Bytes())
-		if ev.Offloaded || ev.Reason == journal.LossStale {
+		if ev.Offloaded || ev.Reason == journal.LossStale || ev.Reason == journal.LossSuperseded {
 			// decision: a failed window's SyncError names an offloaded
 			// loss's file too, a fill's, which lost no write: the loss marks
 			// the window as a write's does, so the SyncError raises nothing.
