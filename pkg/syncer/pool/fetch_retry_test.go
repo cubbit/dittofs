@@ -412,7 +412,8 @@ func TestFetchBudgetIsPerStoreAndDirection(t *testing.T) {
 // busy store, is never judged while paused and not counted in flight; pulled
 // on at a trickle, it is judged a trickle only once its window, re-based at
 // the pause, spans the floor's window of unpaused seconds. Its retry resumes
-// past the chunks it yielded, and ends before its own window fills.
+// past the chunks it yielded, is cut once as a slow tail, and its next try
+// ends before its own window fills.
 func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -431,11 +432,11 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		var tripAt time.Time // when the trickle's try was handed its failure
 		pool.SetOutcomeHook(e.s, pool.FetchHalf, func(x pool.Outcome) {
 			o.hook(x)
-			if !x.OK {
-				tripMu.Lock()
+			tripMu.Lock()
+			if !x.OK && tripAt.IsZero() {
 				tripAt = time.Now()
-				tripMu.Unlock()
 			}
+			tripMu.Unlock()
 		})
 		busy := e.putChunks(t, chunksOfSize(1, busyChunks, busyChunk))
 		trickle := e.putChunks(t, chunksOfSize(2, trickleChunks, trickleChunk))
@@ -499,8 +500,8 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		if after := at.Sub(resumed); after <= pool.FloorWindow-time.Second || after > pool.FloorWindow+2*time.Second {
 			t.Errorf("the trickle tripped %v after the caller resumed, want about the floor's window, %v", after, pool.FloorWindow)
 		}
-		if st := e.storeStats(t); st.Retries.Trickle != 1 {
-			t.Errorf("trickle retries = %d, want 1: the resumed try ends before its window fills", st.Retries.Trickle)
+		if st := e.storeStats(t); st.Retries != (syncer.Retries{Trickle: 1, SlowTail: 1}) {
+			t.Errorf("retries = %+v, want the trickle's and the resumed try's slow tail: the resumed tries end before their window fills", st.Retries)
 		}
 		var failed []pool.Outcome
 		for _, x := range o.list() {
@@ -508,8 +509,11 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 				failed = append(failed, x)
 			}
 		}
-		if len(failed) != 1 || failed[0].Counts {
-			t.Errorf("failed outcomes = %+v, want one, uncounted: a trickle never counts", failed)
+		// The resumed try's first byte is a chunk's body, later than the
+		// busy gets' header bytes, so the slow-tail rule cuts it once
+		// before its retry runs whole: neither failure counts.
+		if len(failed) != 2 || failed[0].Counts || failed[1].Counts {
+			t.Errorf("failed outcomes = %+v, want two, uncounted: neither a trickle nor a slow tail counts", failed)
 		}
 	})
 }
