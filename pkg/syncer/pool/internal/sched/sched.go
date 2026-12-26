@@ -298,8 +298,9 @@ type flowClass struct {
 	// credit; it is dropped with its credit when its queue empties.
 	bank int64
 	// joined is the flow's callers of this class joined to an entry, at most
-	// joinsPerQueue queue lengths (Join); shared the queued entries a caller joined, requeued ones
-	// left out, which displacement passes over as it passes requeued ones.
+	// joinsPerQueue queue lengths (Join); shared the queued entries a caller
+	// joined, requeued ones left out, which displacement passes over as it
+	// passes requeued ones.
 	joined, shared int
 }
 
@@ -524,7 +525,6 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 		}
 
 		s.emptied(fc)
-
 	}
 
 	return out

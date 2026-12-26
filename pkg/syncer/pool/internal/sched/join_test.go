@@ -150,8 +150,8 @@ func TestRehomeIntoFullDemandQueue(t *testing.T) {
 }
 
 // The first join of a queued entry converts it: its starter's waiter leaves
-// the bound and is counted nowhere, the starter calling no Leave, and the
-// entry stays queued, to be dispatched (a conversion that keeps the
+// the bound and is counted nowhere in the scheduler, and the entry stays
+// queued, to be dispatched (a conversion that keeps the
 // starter's waiter counts a caller twice; one that counts it a joined caller
 // takes a slot of its flow's cap).
 func TestConvertedStarterIsCountedNowhere(t *testing.T) {
@@ -160,6 +160,7 @@ func TestConvertedStarterIsCountedNowhere(t *testing.T) {
 	e := r.add(1, Background, block, 1)[0]
 	r.join(2, Background, e)
 
+	r.checkWaiters("after the first join")
 	if fc := r.fc(1, Background); fc.joined != 0 || r.s.FlowWaiters(1) != 0 || !e.converted || e.state != waiting {
 		t.Fatalf("after the first join flow 1 holds %d joined callers and %d waiters, entry converted %v in state %d; want 0, 0, true and still queued", fc.joined, r.s.FlowWaiters(1), e.converted, e.state)
 	}
