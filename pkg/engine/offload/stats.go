@@ -35,8 +35,7 @@ type CarverStats struct {
 	UpToMin, UpToTarget int64
 	// Duration is carver_duration_seconds' sum, Stretches its count: the
 	// engine reports a duration histogram as a count and a sum. It times
-	// each Cut whole, emit included, which is carve time while emit only
-	// hands a chunk on; take emit's time out once Assemble folds inside it.
+	// each Cut less the time its emit took, where the pass folds each chunk.
 	Duration time.Duration
 }
 

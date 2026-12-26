@@ -915,6 +915,16 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   extents still dirty in the in-memory journal, then old, put (R25). The key counts' upper bound is
   T15.2's test at the backend (R23).
 - **Rules:** none beyond §2.
+- **As built (2026-12-26):** the `Carver` port gains `NewFold`, answering the `Fold` port, so
+  `offload/` never imports the assembler; the content wiring's `Carver` gains it with `Cut` in
+  epic 16 (T16.1), and the tests wrap `assembler.New`. `Pass` gains `BlockTarget`, which the
+  binding fills. The format's count cap is restated in `offload/` as `maxBlockChunks`, with a
+  `decision:`, since the assembler and the codec that hold it are implementations. A refused
+  plan ends no pass: its files are `Retry` with the refusal, and the plans after it go on. Until
+  T15.8 a plan within `K` goes nowhere but to a test's hook (`OnPlanned`). The fold runs inside
+  `Cut`'s `emit`, so `carver_duration_seconds` now times `Cut` less its `emit`. The over-`K` row
+  runs over the fixture at `K`'s floor, with a fault wrapper around the real fold that plans past
+  the budget it is given.
 
 ### T15.8 Intent and Put
 
