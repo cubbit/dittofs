@@ -1951,7 +1951,8 @@ err = open.CheckIO(ctx, keyOf(f), ref, r, want)   // or CheckChange: deny modes,
   for it) and the directory it resolved through
   ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface),
   [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) — and are evaluated against
-  it, not re-checked against the directory or the file afresh, so a rename
+  it, not re-checked against the directory or the file afresh, the sticky rule
+  aside, so a rename
   through a handle opened with `DELETE` needs no new delete-child decision. A
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
@@ -2542,7 +2543,7 @@ it.
   The service decides it when the mark is set, and open state is not told.
 - `DeleteNow`: the delete runs in this call and sets no mark. The service
   unlinks the entry the open was made through, as renames have moved it
-  (`Opens.Entry`), by §5.4's unlink with the open as its `Target.Open`: the
+  (`Opens.OpenGrant`), by §5.4's unlink with the open as its `Target.Open`: the
   same steps in the same order, the entry read again under them, the same
   refusals and the same release. So it is refused `ErrAccess` when the open
   holds no delete, `ErrAccess` with the cause `ReadOnly` on a read-only file

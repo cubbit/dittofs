@@ -90,6 +90,13 @@ func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, 
 	case g.File != fileOf(h):
 		return g, nil, nil, vfs.ErrInvalid // a named stream's open: a stream has no entry
 	case g.Via == nil:
+		held, err := fs.meta.Namespace().HasEntries(ctx, a.share.ID, g.File)
+		if err != nil {
+			return g, nil, nil, storeErr(err)
+		}
+		if held {
+			return g, nil, nil, vfs.ErrNotEmpty // the share's root: a directory removed holds none
+		}
 		return g, nil, nil, nil
 	}
 	if seen, err = fs.entryIf(ctx, a, g.Via, name); err != nil || seen == nil || seen.ID != g.File {

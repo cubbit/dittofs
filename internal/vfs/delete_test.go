@@ -425,3 +425,53 @@ func TestAnUnlinkThroughAnOpenIsDecidedByItsGrant(t *testing.T) {
 		t.Errorf("an unlink through an open granted delete, the directory closed since: %v, want f gone", err)
 	}
 }
+
+// A delete asked through an open of the share's root, which holds an entry, is
+// refused as one on any other directory is, marked or at once.
+func TestADeleteOfARootHoldingAnEntryIsNotEmpty(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	_, err := d.fs.Store.Files().SetACL(ctx, d.fs.Admin, d.fs.Root, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.EntryRights, Who: entity.Everyone}}})
+	d.must(t, err)
+	r, err := d.Open(ctx, d.pc, vfs.OpenRequest{H: d.fs.Root, Disposition: vfs.OpenExisting, Access: entity.Delete})
+	d.must(t, err)
+	for _, now := range []bool{false, true} {
+		if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: d.fs.Root, Open: &r.Ref}, deletion(false, now)); !errors.Is(err, vfs.ErrNotEmpty) {
+			t.Errorf("a delete of the share's root holding an entry, now %v: %v, want %v", now, err, vfs.ErrNotEmpty)
+		}
+	}
+}
+
+// A delete at once through a named stream's open is invalid, and its base
+// keeps its name.
+func TestADeleteAtOnceThroughAStreamsOpenIsInvalid(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	h, f := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	// Opened at open state, since the service opens no stream yet.
+	who := openstate.Caller{Client: d.pc.Client, Principal: d.alice.Principal, Caps: d.pc.Caps}
+	r, err := d.tab.Opens().Open(ctx, who, keyOf(f), openstate.OpenRequest{Stream: entity.NewFileID(), Via: fileOf(d.dir), Name: []byte("f"), Access: entity.Delete})
+	d.must(t, err)
+	ref := vfs.OpenRef{Kind: openstate.RefOpened, Open: r.Open.ID}
+	if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, deletion(false, true)); !errors.Is(err, vfs.ErrInvalid) || !d.named(t, "f") {
+		t.Errorf("a delete at once through a stream's open: %v, f there %v; want %v and f kept", err, d.named(t, "f"), vfs.ErrInvalid)
+	}
+}
+
+// An administrator's backup-intent open removes another's file from another's
+// sticky directory at its last close, by the privilege recorded with the mark.
+func TestABackupOpensDeleteOnCloseInAStickyDirectory(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
+	pc := d.smbClient(t, "carol-pc", carol.Principal)
+	d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	d.set(t, d.dir, entity.Attrs{}.WithMode(entity.ModeSticky|0o777))
+	req := byName(d.dir, "f", vfs.OpenExisting, entity.Delete)
+	req.Backup, req.DeleteOnClose = true, true
+	r, err := d.Open(ctx, pc, req)
+	d.must(t, err)
+	if _, err := d.Close(ctx, pc, r.Ref, vfs.Seqs{}); err != nil || d.named(t, "f") {
+		t.Errorf("a backup open's delete on close in a sticky directory: %v, f there %v; want f gone", err, d.named(t, "f"))
+	}
+}

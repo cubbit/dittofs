@@ -2142,8 +2142,8 @@ Delete on close and delete pending are open state
 a third holder ([§4.4](#4.4%20There%20is%20no%20third%20holder)). When the last open closes, the filesystem service
 unlinks the recorded entry through `Unlink`, as a client would, with two
 differences: it runs as the principal of the open that set the delete mark, and
-it is authorised by that open's grant ([§7.2](#7.2%20Two%20timings%2C%20both%20allowed%3B%20one%20owner%2C%20always)), not checked afresh, since the
-right to delete was decided when the mark was set. `Unlink` takes that open's
+it is authorised by that open's grant ([§7.2](#7.2%20Two%20timings%2C%20both%20allowed%3B%20one%20owner%2C%20always)), not checked afresh, the
+sticky rule aside, since the right to delete was decided when the mark was set. `Unlink` takes that open's
 reference ([§11.1](#11.1%20Interface)), its privilege included, so a delete on close through a
 privileged open is not re-checked unprivileged against an ACL that
 excludes its caller. The open record stores that
