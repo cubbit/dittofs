@@ -381,7 +381,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	if want != 0 {
-		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
+		var err error
+		if !viaOpen && turnsLockFlags(f, ch) {
+			err = fs.authz.DecideLockFlags(ctx, a.caller, t.H)
+		} else {
+			err = fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want)
+		}
+		if err != nil {
 			err = storeErr(err)
 			if ownerOnly(a.caller.Identity, f, ch, want) && errors.Is(err, vfs.ErrAccess) {
 				err = vfs.ErrPerm
@@ -518,6 +524,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	w := fs.wcc(ctx, a, t.H, f)
 	fs.entryChanged(ctx, a, t.Open, f, changeIn(ch))
 	return w, nil
+}
+
+// turnsLockFlags reports whether ch changes no more of f than its immutable and
+// append-only flags, f holding one: the one SetAttr it accepts.
+func turnsLockFlags(f vfs.File, ch vfs.AttrChange) bool {
+	const lock = entity.FlagImmutable | entity.FlagAppendOnly
+	return f.Flags&lock != 0 && ch.Mask == entity.AttrFlags && ch.ACL == nil && (ch.Flags^f.Flags)&^lock == 0
 }
 
 // partRights is what the parts named of an ACL ask of the chokepoint: access,

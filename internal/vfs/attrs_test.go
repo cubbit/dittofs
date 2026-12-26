@@ -1425,3 +1425,95 @@ func TestSizeSetAttrNoRecall(t *testing.T) {
 		t.Errorf("bob's read through his delegation: %q, %v; want abc", buf[:n], err)
 	}
 }
+
+// A file holding the immutable or append-only flag accepts one SetAttr: an admin
+// turning those two flags alone, which is audited as any other. Anything beside
+// them, and anyone else, is refused before open state is asked to recall a grant.
+func TestOnlyAnAdminTurnsTheLockFlags(t *testing.T) {
+	flags := func(f entity.FileFlags) vfs.AttrChange { return vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(f)} }
+	const both = entity.FlagImmutable | entity.FlagAppendOnly
+	for name, held := range map[string]entity.FileFlags{"immutable": entity.FlagImmutable, "append-only": entity.FlagAppendOnly} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{}
+			sh := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditChanges })
+			s := &attrs{shares: sh, alice: sh.user(t, "alice", "", sh.share, entity.AccessReadWrite)}
+			ctx := t.Context()
+			admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+			h := s.file(t, "f", s.alice.Principal, 0o644)
+			set := func(who vfs.Call, ch vfs.AttrChange) error { return errOf(s.SetAttr(ctx, who, vfs.Target{H: h}, ch)) }
+			s.must(t, set(admin, flags(held)))
+
+			asked := &countingChecks{Checks: s.checks}
+			s.checks = asked
+			for _, c := range []struct {
+				what string
+				who  vfs.Call
+				ch   vfs.AttrChange
+			}{
+				{"the owner clearing it", alice, flags(0)},
+				{"an admin setting another flag beside it", admin, flags(held | entity.FlagHidden)},
+				{"an admin clearing it for another flag", admin, flags(entity.FlagHidden)},
+				{"an admin clearing it with a time", admin, vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(0).WithModify(time.Unix(1, 0))}},
+				{"an admin clearing it with an ACL", admin, vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(0), ACL: &vfs.ACLSet{Parts: vfs.ACLAccess}}},
+			} {
+				if err := set(c.who, c.ch); !errors.Is(err, vfs.ErrPerm) {
+					t.Errorf("%s: %v, want ErrPerm", c.what, err)
+				}
+			}
+			yes := true
+			mark := vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(0), DeleteOnClose: &yes}
+			ref := &openstate.OpenRef{Kind: openstate.RefOpened, Open: 42, Handle: h}
+			if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h, Open: ref}, mark); !errors.Is(err, vfs.ErrPerm) {
+				t.Errorf("an admin clearing it with a delete on close: %v, want ErrPerm", err)
+			}
+			if n := asked.changes.Load(); n != 0 {
+				t.Errorf("the refused changes asked open state %d times, want never", n)
+			}
+			if got := s.record(t, h).Flags; got != held {
+				t.Fatalf("the refused changes left flags %b, want %b", got, held)
+			}
+
+			if n := len(refusals(rec, vfs.OpSetAttr)); n != 6 {
+				t.Errorf("six refused changes are audited %d times", n)
+			}
+
+			rec.mu.Lock()
+			rec.got = nil
+			rec.mu.Unlock()
+			for _, want := range []entity.FileFlags{both, held, 0} {
+				if err := set(admin, flags(want)); err != nil || s.record(t, h).Flags != want {
+					t.Fatalf("an admin turning the flags to %b: %v, flags %b", want, err, s.record(t, h).Flags)
+				}
+			}
+			if n := asked.changes.Load(); n != 3 {
+				t.Errorf("three changes of the flags asked open state %d times", n)
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if n := len(rec.got); n != 3 {
+				t.Fatalf("three changes of the flags are audited %d times: %+v", n, rec.got)
+			}
+			for _, e := range rec.got {
+				if e.Op != vfs.OpSetAttr || !e.Allowed || e.Want != entity.WriteAttributes {
+					t.Errorf("a change of the flags is audited %+v, want a SetAttr allowed write attributes", e)
+				}
+			}
+		})
+	}
+}
+
+// A share narrowed to read-only refuses an admin's change of the lock flags
+// too, before open state is asked.
+func TestAReadOnlyShareKeepsTheLockFlags(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)))
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share, ReadOnly: true}, policyVersion(t, s.cp, s.share))))
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
+	_, err := s.SetAttr(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(0)})
+	if n := asked.changes.Load(); !errors.Is(err, vfs.ErrReadOnly) || n != 0 {
+		t.Errorf("an admin clearing immutable on a read-only share: %v, open state asked %d times; want ErrReadOnly and never", err, n)
+	}
+}
