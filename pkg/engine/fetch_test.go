@@ -929,14 +929,17 @@ func TestATransientCorruptFetchIsCorrupt(t *testing.T) {
 
 // A fetch of a read's chunks that ends transient after yielding its first
 // chunk, as a detach ends it, is fetched once more for the chunk it did not
-// yield, and the read returns every byte.
+// yield, and the read returns every byte. The syncer resumes the cut get
+// itself, so its resumed tries fail too until its error attempts run out.
 func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T) {
+	const syncerTries = 4 // a fetch transfer's error attempts (RFC 3 §2.4)
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.chunkedFile(t, "cut", payload(4*kib, 14), payload(4*kib, 15))
 	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[1].Length+at[2].Length/2))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), From: 2, Count: syncerTries - 1}, memory.Fail(remote.ErrTransient))
 
 	dst := make([]byte, len(want))
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst); n != len(want) || err != nil || !bytes.Equal(dst, want) {
+	if n, err := r.advancing(t, func() (int, error) { return r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst) }); n != len(want) || err != nil || !bytes.Equal(dst, want) {
 		t.Fatalf("Read = %d, %v; want every byte", n, err)
 	}
 	asked := r.flow.asked()
