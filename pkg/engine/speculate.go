@@ -88,12 +88,12 @@ func (e *Engine) readAhead(ctx context.Context, b *binding, f entity.FileID, s s
 // and discards the queued hints, unissued.
 func (e *Engine) startConsumer(ctx context.Context, b *binding) {
 	if !b.gate.enter() {
-		b.hints.stop(true)
+		b.hints.next(true)
 		return
 	}
 	if !e.filling.enter() {
 		b.gate.leave()
-		b.hints.stop(true)
+		b.hints.next(true)
 		return
 	}
 	go func() {
@@ -110,8 +110,8 @@ func (e *Engine) startConsumer(ctx context.Context, b *binding) {
 }
 
 // next takes the oldest queued hint, or, when there is none or shut is set,
-// ends the consumer asking: it discards the queue when shut, and answers
-// false.
+// ends the consumer asking, or one that never started: it discards the queue
+// when shut, and answers false.
 func (q *hints) next(shut bool) (hint, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -125,16 +125,6 @@ func (q *hints) next(shut bool) (hint, bool) {
 	h := q.q[0]
 	q.q = slices.Delete(q.q, 0, 1)
 	return h, true
-}
-
-// stop ends a consumer that never started, discarding the queue when shut.
-func (q *hints) stop(shut bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.running--
-	if shut {
-		q.q = nil
-	}
 }
 
 // cancel discards f's queued hints, unissued.
@@ -279,9 +269,7 @@ func (e *Engine) prefetch(ctx context.Context, b *binding, h hint, g *blockFetch
 			continue
 		}
 		if sh == shapeChunks {
-			if w := slices.IndexFunc(g.want, func(w remote.ChunkRange) bool { return w.Hash == hash }); w >= 0 {
-				e.spec.bytes.Add(g.want[w].Range.Len)
-			}
+			e.spec.bytes.Add(carved[idx[0]].sp.Loc.Length)
 		}
 		for _, i := range idx {
 			ref := carved[i].sp.Ref

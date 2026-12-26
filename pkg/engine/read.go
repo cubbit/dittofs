@@ -95,6 +95,7 @@ type reader struct {
 	scan      int64
 	zeros     bool
 	fetched   bool
+	decline   string // why fill declines the read's fetched spans, empty when it takes them
 	ops       []pendingOp
 	asOf      entity.JournalVersion
 }

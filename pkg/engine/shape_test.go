@@ -270,8 +270,9 @@ func TestAReadAtTheFilesStartAsksByItsFirstSpan(t *testing.T) {
 	})
 }
 
-// lookupsOf counts every covering lookup of n bytes, and fails each when
-// fail is set, as a store failing that one query would.
+// lookupsOf counts every covering lookup of n bytes, every lookup when n is
+// zero, and fails each when fail is set, as a store failing that one query
+// would.
 type lookupsOf struct {
 	engine.Content
 	n     int64
@@ -280,7 +281,7 @@ type lookupsOf struct {
 }
 
 func (c lookupsOf) Covering(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
-	if n == c.n {
+	if c.n == 0 || n == c.n {
 		c.calls.Add(1)
 		if c.fail {
 			return func(yield func(entity.Span, error) bool) { yield(entity.Span{}, errors.New("store unreachable")) }
