@@ -258,7 +258,7 @@ func TestOffloadDueBreaksAgeTiesOnID(t *testing.T) {
 }
 
 // fill fills unless the journal's free capacity is below the low-water mark
-// or the read's scan is longer than the window can be, at and either side of
+// or the read's scan is longer than the read-ahead cap, at and either side of
 // each edge, the low-water mark checked first.
 func TestFillDeclinesBelowTheLowWaterMarkAndPastTheWindow(t *testing.T) {
 	const mark, window = 0.25, 64 << 20

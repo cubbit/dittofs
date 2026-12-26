@@ -300,8 +300,7 @@ resolving:
 // share's gate or the engine's fill gate shut, read from the gates themselves
 // to narrow the moment a fill can start before the context's watcher wakes.
 // Only a timing test catches its loss: with the context alone,
-// TestUnbindWaitsForConsumersAtTheirFills fails about one run in six without
-// -race.
+// TestUnbindWaitsForConsumersAtTheirFills fails now and then without -race.
 func (s *speculator) ended(ctx context.Context, b *binding) bool {
 	return ctx.Err() != nil || b.gate.isShut() || s.e.filling.isShut()
 }

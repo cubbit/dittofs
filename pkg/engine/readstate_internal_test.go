@@ -131,19 +131,19 @@ type windowStep struct {
 
 // replayReads runs steps over a fresh table for one file, the window capped at
 // capBlocks blocks, and checks each answer.
-func replayReads(t *testing.T, name string, capBlocks int64, steps []windowStep) {
+func replayReads(t *testing.T, name string, unit, capBlocks int64, steps []windowStep) {
 	t.Helper()
 	var rt readTable
 	f := fileIn(0, 0)
 	for _, s := range steps {
-		got := rt.touch(f, s.off*readaheadBlock, s.n*readaheadBlock, capBlocks*readaheadBlock, entity.ShareID{})
-		want := entity.Extent{Offset: s.ahead[0] * readaheadBlock, Length: (s.ahead[1] - s.ahead[0]) * readaheadBlock}
+		got := rt.touch(f, s.off*unit, s.n*unit, capBlocks*readaheadBlock, entity.ShareID{})
+		want := entity.Extent{Offset: s.ahead[0] * unit, Length: (s.ahead[1] - s.ahead[0]) * unit}
 		if s.ahead[0] == s.ahead[1] {
 			want = entity.Extent{}
 		}
 		st := rt.shards[0].m[f].Value.(*readState)
 		if got.ahead != want || got.cancel != s.cancelled || st.window != s.window {
-			t.Errorf("%s: read of blocks [%d, %d): ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
+			t.Errorf("%s: read of units [%d, %d): ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
 				name, s.off, s.off+s.n, got.ahead, got.cancel, st.window, want, s.cancelled, s.window)
 		}
 	}
@@ -155,7 +155,7 @@ func replayReads(t *testing.T, name string, capBlocks int64, steps []windowStep)
 // cancels the hints it queued, and a read continuing that one opens it again.
 // A random or strided replay never opens it, and has nothing to cancel.
 func TestReadTableWindow(t *testing.T) {
-	replayReads(t, "sequential", 8, []windowStep{
+	replayReads(t, "sequential", readaheadBlock, 8, []windowStep{
 		{off: 0, n: 1},
 		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
 		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
@@ -165,23 +165,23 @@ func TestReadTableWindow(t *testing.T) {
 		{off: 900, n: 1, cancelled: true},
 		{off: 901, n: 1, window: 1, ahead: [2]int64{902, 903}},
 	})
-	replayReads(t, "random", 8, []windowStep{
+	replayReads(t, "random", readaheadBlock, 8, []windowStep{
 		{off: 5, n: 1}, {off: 1, n: 1}, {off: 7, n: 1}, {off: 3, n: 1},
 	})
-	replayReads(t, "strided", 8, []windowStep{
+	replayReads(t, "strided", readaheadBlock, 8, []windowStep{
 		{off: 0, n: 1}, {off: 2, n: 1}, {off: 4, n: 1}, {off: 6, n: 1},
 	})
-	replayReads(t, "a scan past the cap", 3, []windowStep{
+	replayReads(t, "a scan past the cap", readaheadBlock, 3, []windowStep{
 		{off: 0, n: 1},
 		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}}, // the cap's 3 blocks end the scan's hints
 		{off: 2, n: 1, window: 2},
 		{off: 3, n: 1, window: 3}, // the scan is 4 blocks, past the cap's 3: nothing more read ahead
 	})
-	replayReads(t, "a cap below one block", 0, []windowStep{
+	replayReads(t, "a cap below one block", readaheadBlock, 0, []windowStep{
 		{off: 0, n: 1}, {off: 1, n: 1}, {off: 2, n: 1},
 	})
 	const hugeCap = 1 << 20 // blocks: a share's cap far past the window's maximum
-	replayReads(t, "a cap past the window's maximum", hugeCap, []windowStep{
+	replayReads(t, "a cap past the window's maximum", readaheadBlock, hugeCap, []windowStep{
 		{off: 0, n: 1},
 		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 3}},
 		{off: 2, n: 1, window: 2, ahead: [2]int64{3, 5}},
@@ -191,6 +191,17 @@ func TestReadTableWindow(t *testing.T) {
 		{off: 6, n: 1, window: 32, ahead: [2]int64{22, 39}},
 		{off: 7, n: 1, window: maxWindowBlocks, ahead: [2]int64{39, 8 + maxWindowBlocks}}, // 33 hints, the most a one-block read queues
 		{off: 8, n: 1, window: maxWindowBlocks, ahead: [2]int64{8 + maxWindowBlocks, 9 + maxWindowBlocks}},
+	})
+	// RFC 8 section 7.4's example, read for read: 1 MiB reads at the default
+	// cap of 8 blocks hint [2, 4), [4, 8) and [8, 20) MiB.
+	const mib = 1 << 20
+	replayReads(t, "RFC 8's example", mib, 8, []windowStep{
+		{off: 0, n: 1},
+		{off: 1, n: 1, window: 1, ahead: [2]int64{2, 4}},
+		{off: 2, n: 1, window: 2, ahead: [2]int64{4, 8}},
+		{off: 3, n: 1, window: 4, ahead: [2]int64{8, 20}},
+		{off: 900, n: 1, cancelled: true},
+		{off: 901, n: 1, window: 1, ahead: [2]int64{902, 904}},
 	})
 }
 
@@ -345,37 +356,5 @@ func TestReadTableWantsNoHintTheReaderPassed(t *testing.T) {
 	rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
 	if rt.wanted(f, s.gen, 3*readaheadBlock) {
 		t.Error("a hint ending where the reader's last read ended is still wanted")
-	}
-}
-
-// RFC 8 §7.4's example, read for read: 1 MiB reads at the default cap of 8
-// blocks hint [2, 4), [4, 8) and [8, 20) MiB, and a read at 900 MiB cancels.
-func TestReadTableFollowsTheRFCExample(t *testing.T) {
-	const mib = 1 << 20
-	steps := []struct {
-		off       int64
-		ahead     [2]int64 // MiB
-		window    int64
-		cancelled bool
-	}{
-		{off: 0},
-		{off: 1, ahead: [2]int64{2, 4}, window: 1},
-		{off: 2, ahead: [2]int64{4, 8}, window: 2},
-		{off: 3, ahead: [2]int64{8, 20}, window: 4},
-		{off: 900, cancelled: true},
-	}
-	var rt readTable
-	f := fileIn(0, 0)
-	for _, s := range steps {
-		got := rt.touch(f, s.off*mib, mib, 8*readaheadBlock, entity.ShareID{})
-		want := entity.Extent{Offset: s.ahead[0] * mib, Length: (s.ahead[1] - s.ahead[0]) * mib}
-		if s.ahead[0] == s.ahead[1] {
-			want = entity.Extent{}
-		}
-		st := rt.shards[0].m[f].Value.(*readState)
-		if got.ahead != want || got.cancel != s.cancelled || st.window != s.window {
-			t.Errorf("read [%d, %d) MiB: ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
-				s.off, s.off+1, got.ahead, got.cancel, st.window, want, s.cancelled, s.window)
-		}
 	}
 }
