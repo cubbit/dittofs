@@ -67,10 +67,21 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 		r.continues, r.scan = sn.continues, sn.scan
 	}
 	n, err := r.window(ctx, off, dst)
-	// A read that failed still reads ahead: a hint fails no read, and the
-	// read table has moved past its bytes already.
-	if sn.ahead.Length > 0 && r.asOf != (entity.JournalVersion{}) {
+	// A read that failed once the journal answered still reads ahead: a hint
+	// fails no read, and the read table has moved past its bytes already.
+	//
+	// decision: hints are queued once the read has answered, so a cold
+	// sequential reader's next block is not fetched beside its current one:
+	// the step-1 asOf is known before the read's fetch, but queueing there
+	// would race a whole-block demand fetch with a hint of the same block.
+	// Withdrawn if a single reader's cold scan measures the lost overlap
+	// costing more than that duplicate fetch.
+	switch {
+	case sn.ahead.Length == 0:
+	case r.answered:
 		e.spec.readAhead(b, f, sn, r.asOf)
+	default: // the journal never answered: the window starts again
+		e.spec.reads.reset(f, sn.gen)
 	}
 	if errors.Is(err, vfserr.ErrCorrupt) {
 		e.reportLoss(f, off, int64(len(dst)), "corrupt")
@@ -96,6 +107,7 @@ type reader struct {
 	decline   string // why fill declines the read's fetched spans, empty when it takes them
 	ops       []pendingOp
 	asOf      entity.JournalVersion
+	answered  bool // the journal answered a pass, at asOf
 }
 
 // window reads dst at off, passes until one needs no asking again. Each
@@ -134,7 +146,7 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	if err != nil {
 		return 0, false, r.e.journalReadErr(r.b.dev, err)
 	}
-	r.asOf = entity.JournalVersion(asOf.Bytes()) // read ahead at it, whatever the journal held
+	r.asOf, r.answered = entity.JournalVersion(asOf.Bytes()), true // read ahead at it, whatever the journal held
 	if len(missing) == 0 {
 		return len(dst), false, nil
 	}

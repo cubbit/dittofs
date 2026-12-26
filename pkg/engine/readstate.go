@@ -39,7 +39,8 @@ type readState struct {
 // where the file's last read ended and the bytes of the scan it continues,
 // its own included, zero when it continues none; the bytes it newly reads
 // ahead, empty for none, under the file's hint generation gen; and cancel,
-// that it reset a window whose hints may still be queued.
+// that it reset a window whose hints, of generation gen and older, may still
+// be queued.
 type seen struct {
 	continues bool
 	scan      int64
@@ -60,9 +61,12 @@ type seen struct {
 // recently read file once full, so the table is LRU per shard, not across the
 // whole engine, and is engine-wide, so one share's churn of files can drop
 // another share's state; a dropped file relearns its scan and window, and its
-// queued hints are cancelled with it, as their generation is no longer found. Keep a few streams
-// per file, each matched by where a read continues, if concurrent readers of
-// one file show; take the cap from RFC 24's memory budget once it sets one.
+// queued hints are cancelled with it, as their generation is no longer
+// found. A client with several reads of one file in flight can deliver
+// them out of order, and each such read resets the window too. Keep a few
+// streams per file, each matched by where a read continues, or count a read
+// within the window's reach as continuing, if concurrent readers of one file
+// or reordered reads show; take the cap from RFC 24's memory budget once it sets one.
 // A read is recorded at the end it asks for, before it answers, so a short
 // or failed read records more than it read and the next read from where it
 // stopped does not continue it; record the answered end once a broken scan
@@ -104,41 +108,57 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64) seen {
 	sh.lru.MoveToFront(el)
 	st := el.Value.(*readState)
 	if st.end != off {
-		cancel := st.frontier > 0
+		s := seen{cancel: st.frontier > 0, gen: st.gen}
 		st.end, st.scan = off+n, n
-		st.window, st.frontier = 0, 0
-		st.gen = t.gens.Add(1)
-		return seen{cancel: cancel}
+		t.restart(st)
+		return s
 	}
 	st.end, st.scan = off+n, st.scan+n
 	s := seen{continues: true, scan: st.scan, gen: st.gen}
+	// decision: the window is measured from the read's end, and a frontier
+	// keeps each byte hinted once, so a read hints only the blocks its window
+	// newly reaches (1, then 2, 3, 5, ... new blocks), never the 1, 2, 4 new
+	// blocks of RFC 8's example, whose frontier would run past the window
+	// once capped. A cap below one block opens no window: read-ahead is off
+	// while fill's scan rule still takes scans up to the cap. Withdrawn if
+	// the RFC's example is ruled to bind over the window's bound.
 	st.window = min(max(2*st.window, 1), capBytes/readaheadBlock)
 	if st.window == 0 || st.scan > capBytes {
 		return s
 	}
 	want := st.end + min(st.window*readaheadBlock, math.MaxInt64-st.end) // the window's end
-	if lo := max(st.frontier, st.end); lo < want {
-		s.ahead = entity.Extent{Offset: lo, Length: want - lo}
-		st.frontier = want
+	if want <= st.frontier {
+		return s
 	}
+	// The frontier moves in whole blocks of the file, so each hint but the
+	// first of a scan starts and ends on a block's edge, whatever the reads'
+	// size: a chunk is never cut between two hints but at a block's edge.
+	if r := want % readaheadBlock; r != 0 && want <= math.MaxInt64-(readaheadBlock-r) {
+		want += readaheadBlock - r
+	}
+	lo := max(st.frontier, st.end)
+	s.ahead = entity.Extent{Offset: lo, Length: want - lo}
+	st.frontier = want
 	return s
 }
 
 // reset resets f's window and moves its generation on, when gen is still
-// its generation, and reports whether it did: a speculative fill refused as
-// stale stops the file being read ahead until a read continues it again.
-func (t *readTable) reset(f entity.FileID, gen uint64) bool {
+// its generation: a speculative fill refused as stale stops the file being
+// read ahead until a read continues it again.
+func (t *readTable) reset(f entity.FileID, gen uint64) {
 	sh := t.shard(f)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	el, ok := sh.m[f]
-	if !ok || el.Value.(*readState).gen != gen {
-		return false
+	if el, ok := sh.m[f]; ok && el.Value.(*readState).gen == gen {
+		t.restart(el.Value.(*readState))
 	}
-	st := el.Value.(*readState)
+}
+
+// restart shuts st's window and moves its generation on, so the hints queued
+// under the old one are not issued.
+func (t *readTable) restart(st *readState) {
 	st.window, st.frontier = 0, 0
 	st.gen = t.gens.Add(1)
-	return true
 }
 
 // current reports whether f is still remembered under generation gen, so a

@@ -50,7 +50,8 @@ type hint struct {
 }
 
 // hints is one share's queued hints and the count of its consumers running.
-// Its lock is held to queue, take or cancel a hint, never across I/O.
+// Its lock is held to queue, take or cancel a share's hints, never across
+// I/O, and never with another share's held.
 type hints struct {
 	mu      sync.Mutex
 	q       []hint
@@ -59,7 +60,8 @@ type hints struct {
 
 // observe records a read of n bytes of f at off of share b, before the read
 // runs, and answers what the read table saw. A read that resets its file's
-// window discards the file's queued hints, unissued.
+// window discards the file's queued hints of the window it reset, unissued,
+// and keeps those a read continuing it may have queued since.
 //
 // decision: the read's time is not taken: no rule of the window reads it,
 // so the replays need no clock. Take it once a rule ages a window out.
@@ -72,7 +74,7 @@ func (s *speculator) observe(b *binding, f entity.FileID, off, n int64) seen {
 	ss := b.settings.Load()
 	sn := s.reads.touch(f, off, n, windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock))
 	if sn.cancel {
-		b.hints.cancel(f)
+		b.hints.cancel(f, sn.gen)
 	}
 	return sn
 }
@@ -124,8 +126,13 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // share's gate or the engine's shuts, so Unbind and Close wait for a
 // consumer to notice, never for a remote that is slow, retrying or queued
 // behind demand: a speculative fetch is worth nothing to a share going away.
-// A demand read's fill is not cancelled, as it waits on the local journal
-// only.
+// Its fills are not cancelled, as they wait on the local journal only.
+//
+// ponytail: the context has no deadline, so a remote that hangs holds the
+// share's consumers until Unbind while its reads keep queueing hints, and
+// the queue has no bound but the files read. Bound the queue with the
+// speculation budget, and give a prefetch a deadline, if a hung remote shows
+// in the queue's length.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true)
@@ -173,15 +180,16 @@ func (q *hints) next(shut bool) (hint, bool) {
 		return hint{}, false
 	}
 	h := q.q[0]
-	q.q = slices.Delete(q.q, 0, 1)
+	q.q = q.q[1:]
 	return h, true
 }
 
-// cancel discards f's queued hints, unissued.
-func (q *hints) cancel(f entity.FileID) {
+// cancel discards f's queued hints of generation gen and older, unissued:
+// generations only grow, so a newer window's hints stay queued.
+func (q *hints) cancel(f entity.FileID, gen uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.q = slices.DeleteFunc(q.q, func(h hint) bool { return h.f == f })
+	q.q = slices.DeleteFunc(q.q, func(h hint) bool { return h.f == f && h.gen <= gen })
 }
 
 // speculate issues hint h: the journal's Extents first, so the bytes it holds
@@ -217,6 +225,11 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 			return
 		}
 		for _, p := range parts {
+			if p.res == resReask { // the file changed since asOf: nothing of h can fill
+				s.reads.reset(h.f, h.gen)
+				b.hints.cancel(h.f, h.gen)
+				return
+			}
 			if p.res == resCarved && partErr(p) == nil {
 				carved = append(carved, p)
 			}
@@ -253,7 +266,9 @@ func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 // hint often reaches the block before this one fills its tail, and fetches
 // the tail again; a block whose file bytes run past one more readaheadBlock
 // leaves the rest to the next hint. Take one file's hints in order on one
-// consumer if duplicate prefetches show in the speculation bytes.
+// consumer if duplicate prefetches show in the speculation bytes. The tail
+// joins g's parts only, not its asked chunks or missing bytes, as g is
+// fetched whole: a fallback to its chunks drops the tail first.
 func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
 	end := h.ahead.End()
 	n := min(int64(readaheadBlock), math.MaxInt64-end)
@@ -311,10 +326,15 @@ type specFill struct {
 // prefetch prefetches block g, its chunks or the whole of it as sh says,
 // through b's flow, copies each carved part of h's file it carries out of
 // its own chunk, and once the stream has ended fills them at asOf and each
-// part's ref's Newest. A fill refused as stale resets the file's window, so
-// its queued hints are not issued, and answers false: the file changed since
-// asOf, so nothing more of h can fill. A failed prefetch fails nothing, and the
+// part's ref's Newest. A fill refused as stale resets the file's window and
+// discards its queued hints of h's generation, and answers false: the file
+// changed since asOf, so nothing more of h can fill. A failed prefetch fails nothing, and the
 // chunks it verified before failing still fill.
+//
+// decision: a speculative fill counts in the fill series a demand read's
+// does, done or refused, with no label of its own; the speculation bytes
+// say what speculation fetched. Split the series if refused speculative
+// fills must be told apart from demand ones.
 //
 // decision: the parts are copied and filled after the stream ends, never
 // inside it, so no journal write holds a fetch worker the store's demand
@@ -361,8 +381,9 @@ func (s *speculator) prefetch(ctx context.Context, b *binding, h hint, g *blockF
 		if ctx.Err() != nil {
 			return false
 		}
-		if err := s.e.fillExtent(ctx, b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
+		if err := s.e.fillExtent(context.WithoutCancel(ctx), b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
 			s.reads.reset(h.f, h.gen)
+			b.hints.cancel(h.f, h.gen)
 			return false
 		}
 	}
