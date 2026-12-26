@@ -504,7 +504,7 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		// the resumed try's first byte comes a chunk's time late and the
 		// slow-tail rule cuts it once, handing no outcome.
 		if st := e.storeStats(t); st.Retries != (syncer.Retries{Trickle: 1, SlowTail: 1}) {
-			t.Errorf("retries = %+v, want the trickle's and the resumed try's slow tail: the resumed tries end before their window fills", st.Retries)
+			t.Errorf("retries = %+v, want the trickle's retry and one slow-tail cut of the resumed try, and nothing else", st.Retries)
 		}
 		var failed []pool.Outcome
 		for _, x := range o.list() {
