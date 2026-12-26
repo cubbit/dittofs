@@ -438,6 +438,7 @@ type FilesystemInfo struct {
 	Usage        Usage  // the share's, or its project's
 	Quota        Quota  // the share-wide limit, or its project's
 	MountedOn    uint64 // the numeric id of the pseudo-filesystem node at the share's path; zero for a pseudo directory
+	FileIDHigh   uint64 // the high half of the 128-bit ID of every file of the share, whose low half is its Number; it never changes; zero for a pseudo directory
 }
 
 // Capabilities is what a share's files can carry, fixed while it is mounted.

@@ -112,3 +112,25 @@ func BenchmarkDigest(b *testing.B) {
 		digestSink = d.Digest(name)
 	}
 }
+
+// A share's file ID digest is the first 8 bytes of keyed BLAKE3 over
+// "/file-id/" and the share's ID, as an implementation of BLAKE3 other than
+// the one the code calls computed it: a client keeps the ID across versions,
+// so it may never change. Another share ID under the same key has another.
+func TestFileIDHighIsPinned(t *testing.T) {
+	var s Share
+	for i := range s.DigestKey {
+		s.DigestKey[i] = byte(i)
+	}
+	for i := range s.ID {
+		s.ID[i] = byte(0x10 + i)
+	}
+	if got, want := s.FileIDHigh(), uint64(0x9cd616da3012f6fe); got != want {
+		t.Errorf("FileIDHigh = %#x, want %#x", got, want)
+	}
+	other := s
+	other.ID[15]++
+	if got := other.FileIDHigh(); got == s.FileIDHigh() {
+		t.Errorf("FileIDHigh of two share IDs under one key: %#x for both, want two values", got)
+	}
+}

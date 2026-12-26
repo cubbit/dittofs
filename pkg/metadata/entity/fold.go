@@ -124,6 +124,23 @@ func PrincipalUserPart(name string) string {
 // DigestKeyLen is the length of a share's digest key.
 const DigestKeyLen = 32
 
+// fileIDContext begins the input of a share's file ID digest. No name holds a
+// slash, so no entry's digest is taken over the same input.
+const fileIDContext = "/file-id/"
+
+// FileIDHigh is the high half of the 128-bit ID a protocol reports for each
+// of s's files, whose low half is the file's Number: the first 8 bytes of
+// keyed BLAKE3 over fileIDContext and s's ID, read big-endian, under s's
+// digest key. It never changes, and reveals neither the ID nor the key.
+//
+// ponytail: builds a hasher on each call. Keep the digest with the share as
+// admission caches it when StatFS shows in a profile.
+func (s Share) FileIDHigh() uint64 {
+	h := blake3.New(digestBytes, s.DigestKey[:])
+	_, _ = h.Write(append([]byte(fileIDContext), s.ID[:]...)) // a hash never fails a write
+	return binary.BigEndian.Uint64(h.Sum(nil))
+}
+
 // digestBytes is the length of a digest, the shortest blake3 output.
 const digestBytes = 8
 
