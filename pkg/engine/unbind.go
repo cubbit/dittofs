@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -73,7 +74,7 @@ func (e *Engine) beginLifecycle(id entity.ShareID, wants func(*binding) bool) (*
 		return nil, errClosed
 	case e.starting:
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
-	case e.unsuitable && e.table()[id].holdsNoJournal():
+	case e.table()[id].holdsNoJournal() && e.unsuitable[e.placedOn(id)]:
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
 	}
 
@@ -125,7 +126,7 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 	}
 
 	if b == nil {
-		return e.forget(ctx, id, tag)
+		return e.forget(ctx, id, tag, "")
 	}
 
 	defer e.endCall(id)
@@ -144,13 +145,13 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 		// journal's does, or closed it: a retry's close then answers
 		// ErrClosed, which is a closed handle.
 		if err := b.h.Close(); err != nil && !errors.Is(err, journal.ErrClosed) {
-			return fmt.Errorf("engine: drop share %v: close handle: %w", id, e.journalErr(err))
+			return fmt.Errorf("engine: drop share %v: close handle: %w", id, e.journalErr(b.dev, err))
 		}
 
 		b = e.swapRemoved(b)
 	}
 
-	if err := e.forget(ctx, id, tag); err != nil {
+	if err := e.forget(ctx, id, tag, b.dev); err != nil {
 		return err
 	}
 
@@ -186,6 +187,7 @@ func (e *Engine) endShareWork(ctx context.Context, b *binding) error {
 func (e *Engine) swapRemoved(b *binding) *binding {
 	rb := &binding{
 		share:   Share{ID: b.share.ID, Tag: b.share.Tag},
+		dev:     b.dev,
 		removed: true,
 		seq:     b.seq,
 		files:   b.files,
@@ -203,33 +205,87 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 	return rb
 }
 
-// forget runs the whole-tag Forget of share id's tag in the journal; tag 0
-// is no tag, and forgets nothing.
+// forget runs the whole-tag Forget of share id's tag in the journal of device
+// dir, the share's, which an empty dir has deviceFor find; tag 0 is no tag,
+// and forgets nothing.
 //
 // decision: with no journal open, a journal lost at Start among the cases,
 // forget answers ErrUnavailable rather than nil, so a removal waits for a
 // journal to forget the tag in: a lost device brought back holds the tag's
 // records, and once the share's records are gone no start forgets them.
 // Overturned if an acknowledged loss can never bring the device back.
-func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag) error {
+//
+// decision: a share whose shards name no device's journal, or two, has its
+// tag forgotten in each device's journal that lists it, and waits, as above,
+// while any device has none open: no placement says which journal holds it.
+// A journal that lists no record of the tag is left alone, so it takes no
+// forget record. With a device lost for good, such a removal never finishes
+// and its condition stays raised until an operator acknowledges the loss.
+// Revisit when placement can move a share's shards between devices.
+func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) (err error) {
+	// The cached placement, and a journal match's refusal, go once the tag
+	// is forgotten; deviceFor below may have cached the placement again.
+	defer func() {
+		if err == nil {
+			e.mu.Lock()
+			delete(e.placed, id)
+			delete(e.unmatched, id) // share_journal_unmatched goes with it
+			e.mu.Unlock()
+		}
+	}()
+
 	if tag == 0 {
 		return nil
 	}
 
 	e.mu.Lock()
-	vl, err := e.onlyJournal()
+	refused := e.unmatched[id] != nil
 	e.mu.Unlock()
 
-	if err != nil {
-		return err
+	dirs, all := []string{dir}, false
+	switch {
+	case refused:
+		// Its shards may name one device's journal by now, but the tag's
+		// records stay where the share last served, which no placement names.
+		// A retried open cannot hold it again once forget returns: forget
+		// waits for every device's journal, so that open published first.
+		dirs, all = e.d.Devices, true
+	case dir == "":
+		d, err := e.deviceFor(ctx, id)
+		switch {
+		case unmatched(err):
+			dirs, all = e.d.Devices, true
+		case err != nil:
+			return err
+		default:
+			dirs[0] = d
+		}
 	}
 
-	if err := vl.j.Forget(ctx, tag); err != nil {
-		return fmt.Errorf(
-			"engine: drop share %v: forget the tag: %w",
-			id,
-			e.journalErr(err),
-		)
+	vls := make([]*versionLimit, 0, len(dirs))
+
+	e.mu.Lock()
+	for _, d := range dirs {
+		vls = append(vls, e.journalOn(d))
+	}
+	e.mu.Unlock()
+
+	if slices.Contains(vls, nil) {
+		return errNotStarted
+	}
+
+	for _, vl := range vls {
+		if _, held := vl.j.Stats().Shares[tag]; all && !held {
+			continue
+		}
+
+		if err := vl.j.Forget(ctx, tag); err != nil {
+			return fmt.Errorf(
+				"engine: drop share %v: forget the tag: %w",
+				id,
+				e.journalErr(vl.open.dir, err),
+			)
+		}
 	}
 
 	return nil

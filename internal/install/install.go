@@ -302,6 +302,11 @@ func initJournals(ctx context.Context, d Deps, opts []journal.Option, st *metada
 		if err := d.done("node-id " + dir); err != nil {
 			return entity.NodeID{}, err
 		}
+		// ponytail: records with RecordJournal, which moves no shard: every
+		// shard names the zero journal while engine.Deps.JournalPerDevice is
+		// off. Call RecordJournalMovingShards once the offload flag can turn
+		// it on, or a device re-initialised under placed shards leaves them
+		// naming its old journal.
 		if err := st.RecordJournal(ctx, [16]byte(jid), node, entity.JournalDir(dir)); err != nil {
 			return entity.NodeID{}, fmt.Errorf("install: record the journal in %s: %w", dir, err)
 		}

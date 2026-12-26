@@ -371,6 +371,10 @@ func NewWithDialers(dir directory.Dialer, dc netlogon.Dialer, authenticate func(
 	}
 }
 
+// NewPerDevice is New with the engine's per-device journals on, which no
+// node New builds has yet.
+func NewPerDevice(cfg Config) (*Node, error) { return newNode(cfg, seams{journalPerDevice: true}) }
+
 // AppliedIdentity is the State identity runs, the zero State before the
 // first Apply.
 func (n *Node) AppliedIdentity() iidentity.State {

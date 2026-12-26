@@ -6,29 +6,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-// WithDevices runs the fixture over n journal devices, one journal each. The
-// fixture's own share stays on the first device, Dir, which every per-device
-// control (Seam, RefuseOpens, FailReads, Reinit) acts on, and the second
-// share is bound to the second device, which DeviceOf names. A count of one
-// is the fixture as it is; above one New refuses it by name, opening
-// nothing, until the fixture runs a second device.
-func WithDevices(n int) Option {
-	return func(f *Fixture) {
-		if n > 1 {
-			f.t.Helper()
-			f.t.Fatal(refuse("a second journal device"))
-		}
-	}
-}
-
-// DeviceOf is the directory of the journal device share s is bound to. It
-// refuses by name until the fixture runs a second device.
-func (f *Fixture) DeviceOf(s entity.ShareID) string {
-	f.t.Helper()
-	f.t.Fatal(refuse("a second journal device"))
-	return ""
-}
-
 // AcknowledgeLoss is the operator's acknowledgement that the journal of
 // device dir is lost: the store's record bound to the lost journal's
 // identity, so the next open of dir serves its shares over a new journal
@@ -65,14 +42,6 @@ func (f *Fixture) RestartAnsweringStart(change func()) error {
 // until the fixture's restart binds every share.
 func (f *Fixture) RestartAllAnsweringStart(change func()) error {
 	return errors.New(refuse("the restart of every bound share answering Start's error"))
-}
-
-// RefuseOpensOn is RefuseOpens for the journal device dir alone, so a row
-// over two devices can refuse one and serve the other. It refuses by name
-// until the fixture runs a second device.
-func (f *Fixture) RefuseOpensOn(dir string, on bool) {
-	f.t.Helper()
-	f.t.Fatal(refuse("a second journal device"))
 }
 
 // CrashAllAfter is CrashAll with change run while no process runs, between

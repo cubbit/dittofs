@@ -88,6 +88,7 @@ type groupCommit struct {
 // matches.
 type marks struct {
 	journal   [16]byte          // the journal's identity
+	dir       string            // the device the journal lives on, as Deps.Devices names it
 	gen       entity.OpenGen    // the open generation of the journal's current open
 	recorded  []entity.SyncMark // what the last committed marks write recorded
 	reads     uint64            // the marks reads made so far
@@ -866,7 +867,7 @@ func (g *groupCommit) widen(err error, files int, timedOut bool) time.Time {
 		g.e.raiseCondition(condKey{conditionExistenceCommitFailing, g}, raising{
 			Condition: Condition{
 				Name:    conditionExistenceCommitFailing,
-				Subject: g.e.journalSubject(),
+				Subject: journalSubject(g.marks.dir),
 				Cause:   err,
 				Detail:  fmt.Sprintf("a batch of %d files failed and no file is blamed: the group commit backs off whole", files),
 			},
@@ -1607,7 +1608,7 @@ func (e *Engine) commitThrough(ctx context.Context, b *binding, f entity.FileID,
 			return errLost
 		}
 		if ro := b.j.Stats().ReadOnly; ro.ReadOnly {
-			return e.journalErr(readOnly(ro))
+			return e.journalErr(b.dev, readOnly(ro))
 		}
 		// A removal holding f's guard commits f's operations below it in its
 		// own phase 1, and no batch captures f meanwhile: wait for the guard

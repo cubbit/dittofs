@@ -567,76 +567,52 @@
   issue: '#6315'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/start_and_the_cleared_check
-  message: 'fixture: a second journal device is not built'
+  message: 'want a verifier other than'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Start succeeds with the other device''s share served, the refused share named with its device and rule under journal_unsuitable and its directory unchanged, and the cleared check attaches it with a higher incarnation and a new verifier. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
-
-- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/Close_with_a_retry_pending
-  message: 'fixture: a second journal device is not built'
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Close with the refused device''s retry pending leaves nothing to open its directory. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where the cleared check attaches the refused device''s share: the other device''s share serves and the refused share attaches over its own journal, but a write after the late attach answers the verifier the served share answered before it. Fails at the late attach''s verifier, which epic 19''s T19.7 builds with the attach''s steps 6 and 7, and turns green there.'
+  issue: '#6322'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction
-  message: 'fixture: a second journal device is not built'
+  message: 'the restart of every bound share answering Start''s error is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the failed-start leg: with the first device refused and the served device''s start transaction (step 2, its shard''s incarnation) failing, Start returns that error and, once the check clears, nothing opens the directory. Fails at the fixture''s second journal device (epic 19), then at the restart of every bound share answering Start''s error (epic 18''s T18.10) and the one-device refusal (epic 19''s T19.6); epic 19 turns it green.'
-  issue: '#6315'
-
-- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/an_emptied_directory
-  message: 'fixture: a second journal device is not built'
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a directory emptied before the check clears leaves the share unattached as a lost device under journal_lost, creating nothing. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
-
-- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/Unbind_with_a_retry_pending
-  message: 'fixture: a second journal device is not built'
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Unbind of the refused share answers ErrDelay until the share serves. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the failed-start leg: with the first device refused and the served device''s start transaction (step 2, its shard''s incarnation) failing, Start returns that error and, once the check clears, nothing opens the directory. Fails at the fixture''s restart of every bound share answering Start''s error (epic 18''s T18.10); epic 19 turns it green.'
   issue: '#6315'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_recovery
-  message: 'fixture: a second journal device is not built'
+  message: 'the retried open''s recovery reads the failing segment: not within'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a retried open whose recovery fails on I/O leaves the share unattached with journal_unsuitable naming the error, and the next retry attaches it. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a retried open whose recovery fails on I/O leaves the share unattached with journal_unsuitable naming the error, and the next retry attaches it. Fails at the retried open reading the segment whose reads fail, which epic 19''s T19.7 builds with the late attach, and turns green there.'
+  issue: '#6322'
 
 - test: TestRFC8A_UnreadRangeAtStart/the_range_reads_again
-  message: 'fixture: a second journal device is not built'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where the shares over an unreadable range stay unattached under journal_range_unreadable, retried at 60 s, and attach with no restart once the range reads. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where the shares over an unreadable range stay unattached under journal_range_unreadable, retried at 60 s, and attach with no restart once the range reads. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green.'
+  issue: '#6322'
 
 - test: TestRFC8A_UnreadRangeAtStart/the_range_acknowledged
-  message: 'fixture: a second journal device is not built'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the fixture''s second journal device, which epic 19 builds; the acknowledgement it then meets is RFC 28''s plan''s (epic 19''s D9), whose deferral row turns it green.'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green, up to the acknowledgement it then meets, which is RFC 28''s plan''s (epic 19''s D9) and whose deferral row turns it green.'
   issue: '#6586'
 
 - test: TestRFC8A_UnreadRangeAtStart/unsuitable_on_the_retry
-  message: 'fixture: a second journal device is not built'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where a retried open failing as unsuitable storage switches the condition and its interval to unsuitable storage. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where a retried open failing as unsuitable storage switches the condition and its interval to unsuitable storage. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green.'
+  issue: '#6322'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/an_unsynced_commit_record_with_the_journal_full
   message: 'fixture: the syncer is not composed'

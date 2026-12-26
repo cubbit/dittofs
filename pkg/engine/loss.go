@@ -302,7 +302,7 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		e.raiseCondition(condKey{conditionJournalSyncFailed, b.gc}, raising{
 			Condition: Condition{
 				Name:    conditionJournalSyncFailed,
-				Subject: e.journalSubject(),
+				Subject: journalSubject(b.gc.marks.dir),
 				Cause:   errSyncWindowFailed,
 				Detail:  "acknowledged writes were lost in a failed sync window; clears an hour after the latest",
 			},
@@ -316,7 +316,7 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 	for _, ev := range lost {
 		dones = append(dones, e.markLost(l, entity.FileID(ev.File.Bytes()), ev)...)
 	}
-	e.noteReadOnly(st.ReadOnly.ReadOnly, st.ReadOnly.Err)
+	e.noteReadOnly(b.gc.marks.dir, st.ReadOnly.ReadOnly, st.ReadOnly.Err)
 	return st.ReadOnly
 }
 

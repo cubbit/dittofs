@@ -25,6 +25,15 @@ func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
 
+// RetryWaitsForTest reports whether a retried open waits to attach share s:
+// a Bind answered ErrDelay while its device's open is retried.
+func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.retrying.latest[s]
+	return ok
+}
+
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0
@@ -73,15 +82,14 @@ func (e *Engine) AppliedSettings() Settings {
 	return *e.settings.Load()
 }
 
-// SetJournalsForTest sets the journals the engine has open, each with the
-// limit last passed read from the journal itself. Start opens one journal
-// only, so this is the one way to give the engine two, for Bind's refusal of
-// them.
+// SetJournalsForTest sets the journals the engine has open, the i-th on the
+// i-th device Deps names, each with the limit last passed read from the
+// journal itself.
 func (e *Engine) SetJournalsForTest(js ...Journal) {
 	vls := make([]*versionLimit, 0, len(js))
 
-	for _, j := range js {
-		vl := newVersionLimit(j, marks{})
+	for i, j := range js {
+		vl := newVersionLimit(j, marks{dir: e.d.Devices[i]})
 		vl.last.Store(j.Stats().VersionLimit.Counter)
 		vls = append(vls, vl)
 	}
@@ -293,6 +301,7 @@ func (e *Engine) SetPrimary(s entity.ShareID, node entity.NodeID, nodeEpoch, inc
 		incarnation: incarnation,
 		primary:     primary{node, nodeEpoch},
 		gc:          old.gc,
+		dev:         old.dev,
 	}
 	b.state.Store(old.state.Load())
 	b.settings.Store(old.settings.Load())
@@ -1140,9 +1149,9 @@ func (e *Engine) RaiseFullForTest(s entity.ShareID) {
 	e.raiseFull(e.table()[s], refusal{limit: journal.LimitHeadroom}, err)
 }
 
-// NoteWritableForTest runs what a sync's drain does when the journal takes
-// writes.
-func (e *Engine) NoteWritableForTest() { e.noteReadOnly(false, nil) }
+// NoteWritableForTest runs what a sync's drain on device dir does when its
+// journal takes writes.
+func (e *Engine) NoteWritableForTest(dir string) { e.noteReadOnly(dir, false, nil) }
 
 // AcceptedWriteForTest runs what an accepted write of share s does to
 // journal_full.
@@ -1183,7 +1192,7 @@ func (e *Engine) DoneClones() int {
 
 // JournalReadErr is journalReadErr: how the engine answers an error the
 // journal's read returned.
-func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
+func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(e.d.Devices[0], err) }
 
 // DefaultUploadWorkers is the pass bound, in block targets, an engine takes
 // at New.

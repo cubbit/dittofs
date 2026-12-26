@@ -26,7 +26,8 @@ var errRemoved = fmt.Errorf("engine: the share is being removed: %w", vfserr.Err
 // is a share being removed that start found past its offload step: it holds
 // the share's ID and tag and no journal or handle.
 type binding struct {
-	share Share // as attached: Limit is the limit the handle uses
+	share Share  // as attached: Limit is the limit the handle uses
+	dev   string // the device the share lives on; empty for a removed binding no start placed
 	j     Journal
 	vl    *versionLimit
 	h     Handle
@@ -137,13 +138,43 @@ func (e *Engine) table() bindings {
 // yet; a share being removed answers ErrStale. A share whose journal waits for
 // a retried open (RFC 8 §2.5) answers ErrDelay too, and one whose journal's
 // metadata reconcile is still owed at start answers ErrUnavailable, every
-// time. The lifecycle mutex
+// time, and so does one the journal match refused, at start or at a Bind,
+// until the next start. The lifecycle mutex
 // is held to read and swap the table, and across the journal's Share that
 // replaces a served share's limit, which does no I/O; never across I/O.
 func (e *Engine) Bind(ctx context.Context, s Share) error {
 	if err := validShare(s); err != nil {
 		return err
 	}
+
+	// Answered before deviceFor, which reads the store with per-device
+	// journals on; with them off it reads nothing, and the checks below
+	// answer in their order.
+	e.mu.Lock()
+	switch {
+	case e.closed.Load():
+		e.mu.Unlock()
+
+		return errClosed
+	case e.starting:
+		e.mu.Unlock()
+
+		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
+	case e.d.JournalPerDevice && !e.started && len(e.journals) == 0:
+		e.mu.Unlock()
+
+		return errNotStarted
+	case e.unmatched[s.ID] != nil && e.table()[s.ID] == nil:
+		// Held back before deviceFor, whose match a corrected shard would
+		// pass, and before the retried open's ErrDelay.
+		cause := e.unmatched[s.ID]
+		e.mu.Unlock()
+
+		return heldBack(s.ID, cause)
+	}
+	e.mu.Unlock()
+
+	dir, placeErr := e.deviceFor(ctx, s.ID)
 
 	e.mu.Lock()
 	_, busy := e.busy[s.ID]
@@ -158,7 +189,17 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
-	case e.unsuitable && b.holdsNoJournal():
+	case b == nil && unmatched(placeErr):
+		e.unmatched[s.ID] = placeErr
+		e.mu.Unlock()
+		e.d.Logger.Warn("share refused at bind", "share", s.ID, "err", placeErr)
+
+		return fmt.Errorf("engine: %w: %w", placeErr, vfserr.ErrUnavailable)
+	case b == nil && placeErr != nil:
+		e.mu.Unlock()
+
+		return storeErr(placeErr)
+	case e.unsuitable[dir] && b.holdsNoJournal():
 		if e.retrying.latest == nil {
 			e.retrying.latest = map[entity.ShareID]Share{}
 		}
@@ -175,12 +216,12 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return errRemoved
-	case b == nil && e.owed:
-		e.health.Shares[s.ID] = ShareStats{Device: e.d.Devices[0], Refused: errReconcileOwed}
+	case b == nil && e.owed[dir]:
+		e.health.Shares[s.ID] = ShareStats{Device: dir, Refused: errReconcileOwed}
 		e.mu.Unlock()
 
 		return fmt.Errorf("share %v: %w: %w", s.ID, errReconcileOwed, vfserr.ErrUnavailable)
-	case b == nil && len(e.journals) > 0 && e.health.Shares[s.ID].Refused != nil:
+	case b == nil && e.journalOn(dir) != nil && e.health.Shares[s.ID].Refused != nil:
 		e.mu.Unlock()
 
 		return heldBack(s.ID, e.health.Shares[s.ID].Refused)
@@ -206,11 +247,11 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return nil
 	}
 
-	vl, err := e.onlyJournal()
-	if err != nil {
+	vl := e.journalOn(dir)
+	if vl == nil {
 		e.mu.Unlock()
 
-		return err
+		return errNotStarted
 	}
 
 	_, raised := e.raised[s.Shard]
@@ -224,7 +265,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 
 // heldBack refuses a Bind of share id, which Start refused over an open
 // journal, for its settings or for an unfinished clone tying it to a share
-// so refused, or which a failed retried open left unattached;
+// so refused, or which a failed retried open left unattached, or which the
+// journal match refused at Start or at an earlier Bind;
 // cause is that refusal, named in the text so the caller's record keeps the
 // setting at fault, and not wrapped, so ErrUnavailable is the one sentinel.
 //
@@ -236,8 +278,15 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 // journal holds. It is served from the next start. Withdraw this once a Bind of such a
 // share runs those steps for it, or Start runs them and holds back only the
 // publish.
+//
+// decision: a share the journal match refused is held back the same way,
+// whether Start or a Bind met the refusal, so a Bind after its shards are
+// corrected still answers ErrUnavailable and the share attaches at the next
+// start (RFC 8 §2.5). Nothing in the engine changes the match, so the node
+// treats the refusal as final and binds again only when the share list
+// moves. Withdraw it if a Bind is to attach a share once its shards match.
 func heldBack(id entity.ShareID, cause error) error {
-	return fmt.Errorf("engine: share %v: refused at start (%v), and Bind does not attach a share start refused: served from the next start: %w",
+	return fmt.Errorf("engine: share %v: refused (%v), and Bind does not attach a refused share: served from the next start: %w",
 		id, cause, vfserr.ErrUnavailable)
 }
 
@@ -327,18 +376,16 @@ func (b *binding) limit(s Share) error {
 	return nil
 }
 
-// onlyJournal is the journal a share attaches to, with its version limit: the
-// one open. The caller holds mu. With more than one open, the share's journal
-// is not known, as nothing the engine reads names it yet.
-func (e *Engine) onlyJournal() (*versionLimit, error) {
-	switch len(e.journals) {
-	case 0:
-		return nil, errNotStarted
-	case 1:
-		return e.journals[0], nil
+// journalOn is the journal open on device dir, with its version limit; nil
+// when none is. The caller holds mu.
+func (e *Engine) journalOn(dir string) *versionLimit {
+	for _, vl := range e.journals {
+		if vl.open.dir == dir {
+			return vl
+		}
 	}
 
-	return nil, fmt.Errorf("engine: more than one journal open, and nothing names the share's: %w", errUnbuilt)
+	return nil
 }
 
 // endCall ends the lifecycle call on share id.
@@ -388,7 +435,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 
 	h, err := vl.j.Share(s.Tag, s.Limit, journal.VersionFromBytes(floor))
 	if err != nil {
-		return e.journalErr(err)
+		return e.journalErr(vl.open.dir, err)
 	}
 
 	inc, err := e.raise(ctx, s, raised)
@@ -405,7 +452,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 		}
 
 		if cerr := h.Close(); cerr != nil {
-			return errors.Join(err, e.journalErr(cerr))
+			return errors.Join(err, e.journalErr(vl.open.dir, cerr))
 		}
 
 		return err
@@ -438,6 +485,7 @@ func (e *Engine) limitAndPublish(
 
 	b := &binding{
 		share:       s,
+		dev:         vl.open.dir,
 		j:           vl.j,
 		vl:          vl,
 		h:           h,

@@ -1353,6 +1353,22 @@ func TestStartForgetsFinishedRemovalsAndAttachesNoRemovedShare(t *testing.T) {
 	}
 }
 
+// A share whose removal reads forgotten has its tag forgotten at start even
+// when its shards name no journal of this node: the journal still names the
+// tag, so the start forgets it there.
+func TestStartForgetsAFinishedRemovalPlacedOnNoDevice(t *testing.T) {
+	r := newRig(t, withStartDeps(func(d *engine.Deps) { d.JournalPerDevice = true }))
+	gone := r.removing(t, "forgotten", entity.TagForgotten)
+	r.unplace(t, gone)
+	r.seed(t, gone.Tag)
+	if err := r.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	if forget := fmt.Sprintf("forget %d", gone.Tag); !r.j.called(forget) {
+		t.Errorf("calls %v, want %s: the journal still named the forgotten share's tag", r.j.log(), forget)
+	}
+}
+
 // removals is the shares startedWithRemovals takes through their removal.
 type removals struct {
 	forgotten engine.Share // forgotten, its tag still in the journal
@@ -1381,6 +1397,35 @@ func startedWithRemovals(t *testing.T) (*starter, removals) {
 	}
 
 	return s, w
+}
+
+// After a Start whose device was refused, so no journal is open, a Bind of a
+// share being removed still answers ErrStale, as before per-device journals.
+func TestBindOfARemovedShareIsStaleWithNoJournalOpen(t *testing.T) {
+	s := newStarter(t, noRecord())
+	offloaded := s.removing(t, "offloaded", entity.TagOffloaded)
+	s.openErr = journal.ErrUnidentified
+
+	if err := s.e.Start(t.Context(), []engine.Share{s.one, offloaded}); err != nil {
+		t.Fatalf("Start over a refused device = %v, want nil", err)
+	}
+
+	if err := s.e.Bind(t.Context(), offloaded); !errors.Is(err, vfserr.ErrStale) {
+		t.Errorf("Bind of removed share %v with no journal open = %v, want ErrStale", offloaded.ID, err)
+	}
+}
+
+// Before any Start, a Bind of a share an Unbind removed answers ErrStale, as
+// once started.
+func TestBindAfterAnUnbindBeforeStartIsStale(t *testing.T) {
+	u := newUnitWith(t, unitConfig{unstarted: true})
+	if err := u.e.Unbind(t.Context(), u.share.ID, false); err != nil {
+		t.Fatalf("Unbind before Start = %v, want nil", err)
+	}
+
+	if err := u.e.Bind(t.Context(), u.share); !errors.Is(err, vfserr.ErrStale) {
+		t.Errorf("Bind of unbound share %v before Start = %v, want ErrStale", u.share.ID, err)
+	}
 }
 
 // A Bind of a share being removed answers ErrStale, opens no handle and
@@ -1506,8 +1551,8 @@ func TestAStartWhileOneRunsIsRefused(t *testing.T) {
 	}
 }
 
-// With more than one journal device Start fails as not built, as no
-// shard record names its share's journal yet, and opens nothing.
+// Without per-device journals, the default, Start over more than one journal
+// device fails as not built and opens nothing, as before them.
 func TestStartRefusesMoreThanOneDevice(t *testing.T) {
 	s := newStarter(t, withStartDeps(func(d *engine.Deps) {
 		d.Devices = []string{startDevice, "other"}

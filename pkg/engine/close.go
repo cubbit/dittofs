@@ -404,17 +404,19 @@ func (e *Engine) closeAll() error {
 
 	var errs []error
 
+	// A read-only journal met at Close raises its device's condition, as
+	// any other call's does.
 	for _, b := range bs {
 		// A handle a failed Drop closed answers ErrClosed: it is closed.
 		if err := b.h.Close(); err != nil && !errors.Is(err, journal.ErrClosed) {
 			errs = append(errs, fmt.Errorf("engine: close: handle of share %v: %w",
-				b.share.ID, e.journalErr(err)))
+				b.share.ID, e.journalErr(b.dev, err)))
 		}
 	}
 
 	for _, vl := range slices.Backward(journals) {
 		if err := vl.j.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("engine: close: journal: %w", e.journalErr(err)))
+			errs = append(errs, fmt.Errorf("engine: close: journal: %w", e.journalErr(vl.open.dir, err)))
 		}
 	}
 

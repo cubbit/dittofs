@@ -196,11 +196,13 @@ const (
 	TagForgotten
 )
 
-// TagRecord is one share record's journal tag and how far the share's
-// removal has gone.
+// TagRecord is one share record's journal tag, how far the share's removal
+// has gone, and the distinct journal identities its shards name, zero
+// included, in the order the shards are listed.
 type TagRecord struct {
-	Tag   uint32
-	State TagState
+	Tag      uint32
+	State    TagState
+	Journals [][16]byte
 }
 
 // SnapshotDisposition is what a share's removal does with its snapshots:

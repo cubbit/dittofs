@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1104,6 +1105,179 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 	})
 }
 
+// §2.5 refused match: over two devices, a share whose shard names no
+// device's journal, one whose shard names the zero identity and one whose
+// shards name both devices' journals are each refused at the start under
+// share_journal_unmatched, while a share that matches serves. A read of a
+// refused share answers ErrDelay with DelayFrozen, and a Bind of it, or of a
+// new share with the same refusal, answers ErrUnavailable and is not retried,
+// the new share's publishing nothing. Corrected shards leave every Bind
+// refused until the next start, which attaches the shares and clears the
+// condition; a refused share's removal clears it too and leaves no journal
+// holding its tag.
+func TestRFC8A_RefusedMatch(t *testing.T) {
+	const unmatched = "share_journal_unmatched"
+	// refusedAtStart is the fixture over two devices, its first share
+	// written and placed on a foreign journal, and two shares added and
+	// placed on the zero identity and on both journals, restarted; it
+	// answers the first share's file, the zero and split shares and the
+	// second device's journal identity.
+	refusedAtStart := func(t *testing.T) (f *enginetest.Fixture, a entity.FileID, zero, split engine.Share, second journal.JournalID) {
+		f = enginetest.New(t, enginetest.WithDevices(2))
+		_, a = f.File("a")
+		offWrite(t, f, a, 0, []byte("refused"))
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		second, err := f.FS.Store.Lifecycle().JournalID(t.Context(), f.Node, entity.JournalDir(f.DeviceOf(f.Second.ID)))
+		if err != nil {
+			t.Fatalf("the second device's journal identity: %v", err)
+		}
+		zero = enginetest.AddShare(t, f.FS.Store, "zero", 0)
+		split = enginetest.AddShare(t, f.FS.Store, "split", 0)
+		f.RestartAfter(func() {
+			f.Place(f.Share, journal.JournalID{0xee})
+			f.Place(zero, journal.JournalID{})
+			f.Place(split, f.Journal)
+			other := split
+			other.Shard = entity.ShardLimit - 1 // a second shard of its share
+			f.Place(other, second)
+		})
+		return f, a, zero, split, second
+	}
+	// refused checks share s is refused under the condition, naming want.
+	refused := func(t *testing.T, f *enginetest.Fixture, s entity.ShareID, want string) {
+		t.Helper()
+		if got := f.E.Stats().Shares[s].Refused; got == nil || !strings.Contains(got.Error(), want) {
+			t.Errorf("share %v: refused %v, want a refusal naming %q", s, got, want)
+		}
+		if c, ok := shareCondition(f, s, unmatched); !ok || c.Cause == nil || !strings.Contains(c.Cause.Error(), want) {
+			t.Errorf("share %v: %s is %+v (raised %v), want it naming %q", s, unmatched, c, ok, want)
+		}
+	}
+	const (
+		noJournal = "they name ee"
+		zeroID    = "they name none, and the node has 2 devices"
+		twoIDs    = "name more than one journal"
+	)
+	attached := func(f *enginetest.Fixture, s engine.Share) bool {
+		for _, j := range f.E.Stats().Journals {
+			if j.TagShares[s.Tag] == s.ID {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("start, Bind and the next start", func(t *testing.T) {
+		f, a, zero, split, second := refusedAtStart(t)
+		if !serves(f, f.Second.ID) {
+			t.Error("the matching share is not served")
+		}
+		refused(t, f, f.Share.ID, noJournal)
+		refused(t, f, zero.ID, zeroID)
+		refused(t, f, split.ID, twoIDs)
+		if _, err := f.E.Read(bounded(t), f.Share.ID, a, 0, make([]byte, 1)); !delayed(err, vfserr.DelayFrozen) {
+			t.Errorf("Read of a refused share = %v, want ErrDelay with DelayFrozen", err)
+		}
+		for _, s := range []engine.Share{f.Share, zero, split} {
+			if err := f.E.Bind(bounded(t), s); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind of share %v refused at start = %v, want ErrUnavailable", s.ID, err)
+			}
+		}
+
+		// New shares with the same refusals: each Bind answers
+		// ErrUnavailable, publishes nothing and raises the condition.
+		late := map[string]engine.Share{}
+		for _, c := range []struct {
+			name, share string
+			place       func(s engine.Share)
+		}{
+			{noJournal, "late-foreign", func(s engine.Share) { f.Place(s, journal.JournalID{0xee}) }},
+			{zeroID, "late-zero", func(s engine.Share) { f.Place(s, journal.JournalID{}) }},
+			{twoIDs, "late-split", func(s engine.Share) {
+				f.Place(s, f.Journal)
+				s.Shard = entity.ShardLimit - 2 // a second shard of its share
+				f.Place(s, second)
+			}},
+		} {
+			name := c.name
+			s := enginetest.AddShare(t, f.FS.Store, c.share, 0)
+			c.place(s)
+			late[name] = s
+			if err := f.E.Bind(bounded(t), s); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind of a new share (%s) = %v, want ErrUnavailable", name, err)
+			}
+			if attached(f, s) {
+				t.Errorf("the refused Bind of a new share (%s) published it", name)
+			}
+			refused(t, f, s.ID, name)
+		}
+
+		// Not retried: the clock moving attaches none of them.
+		f.Clock.Advance(2 * rangeRetryEvery)
+		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
+			if attached(f, s) {
+				t.Errorf("share %v attached with no new start, want its refusal kept", s.ID)
+			}
+		}
+
+		// Corrected shards: a Bind still answers ErrUnavailable, the share
+		// refused at start and the new one alike.
+		f.Place(f.Share, f.Journal)
+		f.Place(late[noJournal], f.Journal)
+		for _, s := range []engine.Share{f.Share, late[noJournal]} {
+			if err := f.E.Bind(bounded(t), s); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind of share %v once its shard matches = %v, want ErrUnavailable until the next start", s.ID, err)
+			}
+		}
+
+		f.RestartAfter(func() {
+			f.Place(zero, f.Journal)
+			other := split
+			other.Shard = entity.ShardLimit - 1
+			f.Place(other, f.Journal)
+			f.Place(late[zeroID], f.Journal)
+			lateOther := late[twoIDs]
+			lateOther.Shard = entity.ShardLimit - 2
+			f.Place(lateOther, f.Journal)
+		})
+		for _, s := range []engine.Share{zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
+			if err := f.E.Bind(bounded(t), s); err != nil {
+				t.Errorf("Bind of share %v after the next start = %v, want it attached", s.ID, err)
+			}
+		}
+		for _, s := range []engine.Share{f.Share, zero, split, late[noJournal], late[zeroID], late[twoIDs]} {
+			if !attached(f, s) || shareRaised(f, s.ID, unmatched) || f.E.Stats().Shares[s.ID].Refused != nil {
+				t.Errorf("share %v after the next start: attached %v, stats %+v; want it attached, no refusal and no %s",
+					s.ID, attached(f, s), f.E.Stats().Shares[s.ID], unmatched)
+			}
+		}
+		if got := offRead(t, f, a, 0, int64(len("refused"))); !bytes.Equal(got, []byte("refused")) {
+			t.Errorf("the share refused before reads back %q, want %q", got, "refused")
+		}
+	})
+
+	t.Run("removal", func(t *testing.T) {
+		f, _, _, _, _ := refusedAtStart(t)
+		refused(t, f, f.Share.ID, noJournal)
+		if err := f.E.Drop(bounded(t), f.Share.ID, f.Share.Tag); err != nil {
+			t.Fatalf("Drop of the refused share: %v", err)
+		}
+		if shareRaised(f, f.Share.ID, unmatched) {
+			t.Errorf("%s still raised for the removed share", unmatched)
+		}
+		for dir, j := range f.E.Stats().Journals {
+			if j.Stats == nil {
+				t.Fatalf("device %s's journal has no figures", dir)
+			}
+			if _, held := j.Stats.Shares[f.Share.Tag]; held {
+				t.Errorf("device %s's journal still holds the removed share's tag %d", dir, f.Share.Tag)
+			}
+		}
+	})
+}
+
 // §2.5 unread range at start: a range of one of two device journals
 // unreadable at the seam leaves Start succeeding, the other journal's share
 // served, and the first's shares unattached with journal_range_unreadable
@@ -1117,6 +1291,9 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 		_, a := f.File("a")
 		p := pattern(pageSize, 220)
 		offWrite(t, f, a, 0, p)
+		if _, _, err := f.E.Commit(bounded(t), f.Share.ID, a, 0, int64(len(p))); err != nil {
+			t.Fatalf("Commit the first device's write: %v", err)
+		}
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}

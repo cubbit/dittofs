@@ -304,8 +304,9 @@ suites:
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
   # ref, SMB1's NEGOTIATE, the codec of SMB's commands and SMB's names fuzz two minutes each: each
   # reads a few fixed-width fields, short lists or one name, and fuzz-weekly gives them their hour.
-  # That brings the cell to about 113 of the 115 minutes.
-  # ponytail: one more two-minute target fills the test limit, and past it the cell outlasts
+  # The shard record, as short, fuzzes one minute. That brings the cell to about 114 of the 115
+  # minutes.
+  # ponytail: one more one-minute target fills the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
   fuzz:
@@ -338,6 +339,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzBlockRecord$ -fuzztime=5m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzShardRecord$ -fuzztime=1m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - go test -run=^$ -fuzz=^FuzzSched$ -fuzztime=5m ./pkg/syncer/pool/internal/sched/
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's: decode, encode and decode

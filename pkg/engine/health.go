@@ -328,9 +328,11 @@ type NodeStats struct {
 	Conditions []Condition
 }
 
-// ShareStats is one share, as Stats reports it. Device and Refused are set
-// for a share refused at start, or refused by Bind over a journal that owes a
-// reconcile: its device, and why.
+// ShareStats is one share, as Stats reports it. Device is the device a served
+// share lives on, set only with Deps.JournalPerDevice. Device and Refused are
+// set for a share refused at start, or refused by Bind over a journal that
+// owes a reconcile: its device, and why; Refused alone for one the journal
+// match placed on no device, at start or at a Bind.
 type ShareStats struct {
 	Device     string
 	Refused    error
@@ -422,10 +424,10 @@ type condKey struct {
 	of   any
 }
 
-// journalSubject is the journal a condition raised as the engine runs is
-// about, by its directory; Stats adds its identity.
-func (e *Engine) journalSubject() Subject {
-	return Subject{Scope: ScopeJournal, Name: e.d.Devices[0]}
+// journalSubject is the journal of device dir, which a condition raised as
+// the engine runs is about, by its directory; Stats adds its identity.
+func journalSubject(dir string) Subject {
+	return Subject{Scope: ScopeJournal, Name: dir}
 }
 
 // raising is one raise of a condition, and what its lines carry beside it.
