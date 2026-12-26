@@ -61,6 +61,9 @@ func changed(tx kv.Txn, f *entity.File) {
 // permission bits, and the special bits are kept from it as above. Refuse it
 // ErrPerm, or amend RFC 7 §7.4 and RFC 19 §4.1, once one is agreed.
 //
+// A change that names sparse on a directory, whose content is no byte range,
+// is refused an is-a-directory error, whichever way a mask names it.
+//
 // A size change is refused: it goes through an existence commit, which
 // needs the write path.
 //
@@ -77,6 +80,9 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	// mode. Ignore it if a protocol is found that sends one alone.
 	if modeMask != nil && !a.Changes(entity.AttrMode) {
 		return entity.File{}, merrs.NewInvalidArgumentError("a mode mask without a mode")
+	}
+	if a.FlagMask != nil && !a.Changes(entity.AttrFlags) {
+		return entity.File{}, merrs.NewInvalidArgumentError("a flag mask without flags")
 	}
 	if acl != nil {
 		if err := invalidACL(acl.Check()); err != nil {
@@ -98,6 +104,9 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		if acl == nil || a.Mask != 0 {
 			if err := mayChange(tx, id, file, a); err != nil {
 				return err
+			}
+			if file.IsDir() && a.Names(entity.FlagSparse) {
+				return merrs.NewIsDirectoryError(file.ID.String())
 			}
 		}
 		if acl != nil {
@@ -260,10 +269,11 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		return err
 	}
 	const locked = entity.FlagImmutable | entity.FlagAppendOnly
+	turned := a.FlagsOver(f.Flags) ^ f.Flags
 	if f.Flags&locked != 0 {
 		// The one change such a file accepts, from anyone, is a privileged
 		// caller setting or clearing those two flags.
-		if a.Mask != entity.AttrFlags || (a.Flags^f.Flags)&^locked != 0 {
+		if a.Mask != entity.AttrFlags || turned&^locked != 0 {
 			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
 		}
 		if !id.Privileged {
@@ -300,7 +310,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		}
 	}
 	switch {
-	case a.Changes(entity.AttrFlags) && (a.Flags^f.Flags)&(entity.FlagImmutable|entity.FlagAppendOnly) != 0:
+	case turned&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
 	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
 		if a.Mask&^times != 0 {

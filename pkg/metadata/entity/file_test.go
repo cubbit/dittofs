@@ -140,3 +140,26 @@ func TestRootAndPredicates(t *testing.T) {
 		t.Error("flags")
 	}
 }
+
+// Flags are stored as their bits, so none may move.
+func TestStoredFlagBits(t *testing.T) {
+	for flag, bit := range map[FileFlags]uint32{
+		FlagHidden: 0x01, FlagSystem: 0x02, FlagArchive: 0x04, FlagReadOnly: 0x08,
+		FlagImmutable: 0x10, FlagAppendOnly: 0x20, FlagSparse: 0x40,
+	} {
+		if uint32(flag) != bit {
+			t.Errorf("a flag stored as bit %#x is now %#x", bit, uint32(flag))
+		}
+	}
+}
+
+// The last builder of the flags decides whether a mask applies.
+func TestFlagBuildersReplaceTheMask(t *testing.T) {
+	masked := Attrs{}.WithFlagsIn(FlagSparse, FlagSparse)
+	if got := masked.WithFlags(FlagHidden).FlagsOver(FlagSystem); got != FlagHidden {
+		t.Errorf("every flag replaced after a masked change: %b, want %b", got, FlagHidden)
+	}
+	if got := masked.WithFlagsIn(FlagHidden, FlagHidden).FlagsOver(FlagSystem); got != FlagSystem|FlagHidden {
+		t.Errorf("one mask after another: %b, want %b", got, FlagSystem|FlagHidden)
+	}
+}

@@ -63,7 +63,19 @@ func fileCodecCases() []codecCase {
 	fr.RemovedThrough, fr.RemovedFrom = entity.VersionOf(12), 3*mib
 	fileV2RemovedHex := "02" + fileV1Hex[2:] + hexU64(0) + hexU64(12) + hexU64(3*mib)
 	unsizedHex := strings.Replace(fileV2Hex, hexU64(2)+hexU64(4096), hexU64(0)+hexU64(4096), 1)
+	// Every flag there was before the sparse marker reads back as itself, the
+	// marker clear.
+	flagged, marked := f, f
+	flagged.Flags = entity.FlagHidden | entity.FlagSystem | entity.FlagArchive | entity.FlagReadOnly | entity.FlagImmutable | entity.FlagAppendOnly
+	marked.Flags = entity.FlagSparse
+	const modeHex = "000009ed"
+	flaggedHex := strings.Replace(fileV2Hex, modeHex+"00000011", modeHex+"0000003f", 1)
+	markedHex := strings.Replace(fileV2Hex, modeHex+"00000011", modeHex+"00000040", 1)
 	return []codecCase{
+		{"file with every flag before sparse", flagged, mustHex(flaggedHex), flaggedHex,
+			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
+		{"file marked sparse", marked, encodeFile(marked), markedHex,
+			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
 		{"symlink stored with no size", f, mustHex(unsizedHex), unsizedHex,
 			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
 		{"file", f, encodeFile(f), fileV2Hex,
