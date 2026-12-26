@@ -80,7 +80,7 @@ type Pass struct {
 	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut, a short last block this old put
 	// BlockTarget is the carried bytes a block closes at: the remote
 	// settings' block_target, which the binding fills. The fold refuses
-	// zero.
+	// one under carver.MinBlockTarget.
 	BlockTarget int64
 	Stats       *Stats // the binding's, which the pass adds its series to
 
