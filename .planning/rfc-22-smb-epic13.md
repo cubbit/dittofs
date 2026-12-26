@@ -21,7 +21,7 @@ The epic is E13 of the SMB plan.
 
 The SMB plan gives this epic 4 subtasks and 9 man-days, T13.4 apart. T13.2 is split into copychunk
 and duplicate-extents, and T13.3 into a store piece and its handlers. The difference is the store
-piece (the code has no sparse marker), the general `IOCTL` checks no other document states, and the
+piece (the code had no sparse marker), the general `IOCTL` checks no other document states, and the
 empty snapshot listing.
 
 **Depends on:** synchronisation point S2. The rest is by subtask: E3's `ioctl` table and error table
@@ -511,8 +511,8 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-- **O1. An overflowing range query must carry the ranges that fit.** RFC 22 §16.5 leaves
-  `QUERY_ALLOCATED_RANGES` out of the statuses whose response keeps its body, so it sends the error
+- **O1. An overflowing range query must carry the ranges that fit.** RFC 22 §16.5 left
+  `QUERY_ALLOCATED_RANGES` out of the statuses whose response keeps its body, so it sent the error
   body and no range. MS-SMB2 3.3.5.15 says the data SHOULD be copied, Samba does so, and
   `smb2.ioctl.sparse_qar_truncated` asserts it. The Linux client's `SEEK_DATA` asks with room for one
   range, takes the overflow as success and reads an answer with no range as no data left, so a
@@ -542,8 +542,8 @@ A suggestion only: one pull request per subtask works as well.
   from a share that encrypts into one that does not. Settled in review (Marco): it is allowed.
 - **O4. A mask of changed flags.** RFC 17's `AttrChange` and RFC 7 §11.1 have no field for D6. E8's
   `Basic` set needs it as much: it must keep the sparse marker and the immutable flag of a file whose
-  other attributes it sets, and today's `Apply` replaces every flag. The change also says that a mask
-  naming the sparse flag on a directory is `ErrIsDir`. Agreed in review (Marco). Owner: a change to
+  other attributes it sets, and `Apply` replaced every flag before the change. The change
+  also says that a mask naming the sparse flag on a directory is `ErrIsDir`. Agreed in review (Marco). Owner: a change to
   RFC 17 and RFC 7, before T13.3a. Settled: RFC 7 §2.1 and §11.1 and RFC 17's `AttrChange` have it. [#8932](https://github.com/cubbit/dittofs/pull/8932) makes E8's T8.4b
   depend on T13.3a, with its mask and its test.
 - **O5. Who may set sparse.** MS-FSA lets an open with write data or write attributes do it. The store

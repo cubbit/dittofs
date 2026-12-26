@@ -175,7 +175,8 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
 - **D2. A session holds at most 1,024 trees, `IPC$` included; the next is
   `STATUS_INSUFFICIENT_RESOURCES`.** The number is RFC 24 §5.1's for a client's waiters and watches.
   Samba caps a session at 65,534 with the same status; ksmbd has no cap below its ID range. Marker:
-  `decision:`. Overturned by a client that maps more shares in one session. RFC 24 needs the row (O3).
+  `decision:`. Overturned by a client that maps more shares in one session. RFC 24
+  §5.1 has the row, and §4.5 what each tree is charged.
 - **D3. The trees live in `protocol.Trees`, reached from `protocol.Session`.** Epic 1 lets this epic
   add a field to `Session`, and a re-authentication's new `Session` carries the same pointer. `Add`
   takes the ID, enters it with `AddTree` and publishes the tree under one lock, so no lookup finds a
@@ -225,11 +226,11 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   | of these, those of keyless sessions | 128 KiB | below |
 
   On an 8 GiB node the pool is 512 MiB and one address holds at most 1,024 connections. Filled with
-  keyless pipes they take 128 MiB, a quarter of the pool; without the last row they would take 2
+  keyless pipes, the bytes held take 128 MiB, a quarter of the pool; without the last row they would take 2
   GiB. 128 KiB holds smbtorture's 160-byte bind on all 514 pipes (81 KiB), or one reply of about
   1,900 shares with 12-character names at level 1, 68 bytes each. A signed-in client can still fill
   the pool from about 250 connections. A pipe counts on the connection that opened it. Marker:
-  `decision:`. RFC 24 needs the rows (O3).
+  `decision:`. RFC 24 §5.1 has the rows.
 - **D10. NDR is written by hand, 32-bit only, and a bind that asks for RPC authentication is
   refused.** The bind gets a `bind_nak` with the reason `authentication_type_not_recognized`, the
   alter-context a fault, as Samba's do. NDR's deferred pointers fit neither codec generator. A bind
@@ -326,14 +327,16 @@ internal/adapter/smb/dcerpc/
   refusals.
 - **Covers:** R1 to R10, R12 to R14, R29, R33.
 - **Deliverables:** the tagged structs and rows of both commands; `protocol.Trees` with `Add`, `Get`,
-  `Remove` and `RemoveAll`, for E3's stages and E5's registry (E9's T9.3 adds the lookup by share its
-  `Revoked` needs); the handler, which sets `Tree` and `TreeMade` after its last refusal; the
+  `Remove` and `RemoveAll`, which charge and release RFC 24 §4.5's tree cost, for E3's stages and E5's
+  registry (E9's T9.3 adds the lookup by share its `Revoked` needs); the handler, which sets `Tree`
+  and `TreeMade` after its last refusal; the
   disconnect, which clears `Tree`. The later of T6.1b and E5's T5.2 makes a new session's `Trees`.
   Until T7.2 lands no open exists, so the disconnect has none to close.
 - **Acceptance criteria:**
   - `\\server\`, `\\server`, an empty path and an offset at the 3.1.1 extension are
     `STATUS_INVALID_PARAMETER`; the extension with a true offset connects.
-  - The 1,025th tree is refused, and connects after one is disconnected.
+  - The 1,025th tree is refused, and connects after one is disconnected. So is a tree the
+    connection-state pool cannot charge, and a tree's cost is given back however it ends.
   - A session whose kind was never set is refused everywhere, `IPC$` included.
   - Of two disconnects of one tree, one succeeds and the other is `STATUS_NETWORK_NAME_DELETED`.
   - Every refusal leaves no tree, no ID in the `FileId` table and no `TreeMade`.
@@ -354,6 +357,9 @@ internal/adapter/smb/dcerpc/
   - Each flag on the reply, at 2.1 and 3.1.1: catches a capability sent below 3.0.
   - A share asking for a Kerberos proof, connected with an NTLM identity: catches a missing
     error row, answered `STATUS_INTERNAL_ERROR`.
+  - A pool with room for one tree: a second connect is refused, and connects after a disconnect, and
+    after the session ends. Catches a tree nobody charges, or a charge kept past its tree.
+    T9.3 checks a tree its share's removal ends.
   - The counter set just below its end: catches all-ones issued, or a wrap to 1.
   - A tree made before a re-authentication, used after it, in the later of T6.1b and E5's T5.5.
     Catches a new `Session` with an empty table.

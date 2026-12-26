@@ -1680,7 +1680,7 @@ settled keeps its number, with what settled it.
 31. **A reply larger than the client's buffer** (RFC 22 §9, §10, §11). RFC 22 names no
     `STATUS_BUFFER_TOO_SMALL` or `STATUS_BUFFER_OVERFLOW` for `QUERY_INFO`, a security descriptor
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
-    with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
+    with a small buffer. Settled for `QUERY_ALLOCATED_RANGES` by RFC 22 §16.5. Proposed for the RFC pull request: each of those commands' answer, as
     MS-SMB2 gives it. Epics 8, 12 and 13.
 32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
     bind and its status.
