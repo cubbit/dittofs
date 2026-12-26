@@ -268,6 +268,8 @@ type step struct {
 	id   uint64 // its MessageId
 	// unsent is set where the run did not send it, as an earlier step did not get what it needs.
 	unsent bool
+	// opening is set where its replies are compared by their status alone.
+	opening bool
 	// waits is set where the server is expected to answer at first with an interim response.
 	waits bool
 	// breaks are the connections on which it makes the server send a break.

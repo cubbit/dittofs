@@ -104,7 +104,11 @@ type transcriber struct {
 
 // step writes the parts of the i'th step.
 func (t *transcriber) step(i int) {
-	r := t.runs[i]
+	r, first := t.runs[i], len(t.parts)
+	if r.opening {
+		defer func() { t.parts[first:].outline() }()
+	}
+
 	if r.unsent {
 		t.parts = append(t.parts, part{path: r.name + "/request", step: r.name, is: unsent})
 		return
@@ -149,6 +153,15 @@ func (t *transcriber) step(i int) {
 
 	if r.request.cmd == cmdQueryDirectory {
 		t.listing(i)
+	}
+}
+
+// outline leaves of t what is there and each reply's status.
+func (t transcript) outline() {
+	for i := range t {
+		if t[i].lines = nil; strings.HasSuffix(t[i].path, "/smb2.credits.granted") {
+			t[i].is = ""
+		}
 	}
 }
 
@@ -468,8 +481,6 @@ func drop(n *node, refuse func(*node) bool) {
 // which fields are there and not their values, one that stops at the security blob, or at the
 // bits it knows a name for, and one cause reported many times over.
 func TestOneChange(t *testing.T) {
-	const denied = "STATUS_ACCESS_DENIED (0xc0000022)"
-
 	for name, c := range map[string]struct {
 		piece  string
 		change func(t *testing.T, ps []*node) []*node
@@ -755,17 +766,38 @@ func TestListings(t *testing.T) {
 	}
 }
 
+// The opening of a script is compared by its statuses alone. Catches one compared whole, whose
+// differences every script would repeat, and one not compared at all.
+func TestAnOpening(t *testing.T) {
+	steps := slices.Clone(scripts["session"])
+	steps[1].opening = true
+	reference := transcribed(t, piece(t, "session"), steps)
+
+	ps := piece(t, "session")
+	reply := ps[frame(t, ps, "74")]
+	put(t, reply, "smb2.credits.granted", "7", "0700")
+	put(t, reply, "smb2.max_read_size", "4096", "00100000")
+
+	if got := compare(reference, transcribed(t, ps, steps)); len(got) != 0 {
+		t.Errorf("another size and other credits: %v, want no difference", got)
+	}
+
+	status := field(t, reply, "smb2.nt_status")
+	status.Show, status.ShowName = "0xc0000022", "NT Status: "+denied
+
+	want := []difference{{"negotiate/reply", success, denied}}
+	if got := compare(reference, transcribed(t, ps, steps)); !slices.Equal(got, want) {
+		t.Errorf("another status: %v, want %v", got, want)
+	}
+}
+
 // A step that was not sent, for want of what an earlier one did not get, is no failure of its own:
 // the earlier step's is. Catches one cause red at every step after it, and a script that ends
 // early unseen: after nothing at all, after another flag or credit count or a reply the reference
 // has not, which stop no script, or after a status the list excuses. What else differs after that
 // step is told all the same, and a step that neither side sent is no difference.
 func TestAStepNotSent(t *testing.T) {
-	const (
-		without = 4 // steps of the script
-		success = "STATUS_SUCCESS (0x00000000)"
-		denied  = "STATUS_ACCESS_DENIED (0xc0000022)"
-	)
+	const without = 4 // steps of the script
 
 	steps := slices.Clone(scripts["open"])
 	for i := without; i < len(steps); i++ {
