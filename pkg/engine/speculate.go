@@ -171,8 +171,10 @@ func (s *speculator) startConsumer(b *binding) {
 		cancel()
 	}()
 	go func() {
-		defer s.e.filling.leave()
+		// The filling gate is left first, so a consumer gone from the share's
+		// gate, which Unbind waits on, holds no gate at all.
 		defer b.gate.leave()
+		defer s.e.filling.leave()
 		defer cancel()
 		for {
 			// A quiesced share admits nothing new, a remote fetch of its

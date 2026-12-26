@@ -44,9 +44,9 @@ func WithSyncer() Option { return asking(syncer) }
 // refuses it by name until the fixture composes it.
 func WithRefs() Option { return asking(refs) }
 
-// noReadaheadBytes is the read-ahead cap WithoutReadahead binds: one byte,
+// NoReadaheadBytes is the read-ahead cap WithoutReadahead binds: one byte,
 // below any block the window counts in, so no window ever opens.
-const noReadaheadBytes = 1
+const NoReadaheadBytes = 1
 
 // WithoutReadahead turns read-ahead off for every share the fixture binds,
 // the first share and the second, with a read-ahead cap below one block,

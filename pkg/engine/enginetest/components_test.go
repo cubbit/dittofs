@@ -93,7 +93,7 @@ func TestWithoutReadaheadBindsEveryShareWithReadaheadOff(t *testing.T) {
 		opts []Option
 		want int64
 	}{
-		{"with the option", []Option{WithoutReadahead()}, noReadaheadBytes},
+		{"with the option", []Option{WithoutReadahead()}, NoReadaheadBytes},
 		{"without it", nil, ShareSettings.ReadaheadBytes},
 	} {
 		t.Run(c.name, func(t *testing.T) {
