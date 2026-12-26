@@ -215,7 +215,7 @@ func (fl *flight) rest() []remote.ChunkRange {
 // whole-block read is. A body naming material only the record lists is
 // refused by the whole read as corrupt, which is re-got as a failed
 // verification, so its ranged re-get decodes it and the refusal reaches no
-// caller while the re-get is allowed; once it was spent, the refusal names
+// caller while the re-get is allowed; once it is spent, the refusal names
 // a whole chunk as corrupt. And the index's ranges are checked only to tile
 // the block, so a byte flipped in transit in the last range's length is kept
 // and asked for again, failing the re-get as corrupt or past the end
