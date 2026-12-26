@@ -25,6 +25,20 @@ const (
 	typeAlter, typeAlterResp, typeAuth3, typeCancel, typeOrphaned            = 14, 15, 16, 18, 19
 )
 
+// Where a PDU's fields lie, from its first byte.
+const (
+	lengthAt, authLengthAt, callIDAt, headerSize = 8, 10, 12, 16
+	// A request's and a response's; a fault's status follows, and a reserved word.
+	hintAt, contextAt, stubAt, faultSize = 16, 20, 24, 32
+	// A bind's, a bind_ack's and an alter_context's.
+	maxXmitAt, maxRecvAt, groupAt = 16, 18, 20
+	// A bind's or an alter_context's: how many contexts, and the first one's
+	// count of transfer syntaxes, past the list's reserved bytes and its ID.
+	contextCountAt, transferCountAt = 24, 24 + 4 + 2
+	// An alter_context_resp's first result, past its empty address and count.
+	alterResultAt = 24 + 4 + 4
+)
+
 // The syntaxes in the bytes a little-endian client sends: the UUID, then the
 // version.
 var (
@@ -40,7 +54,7 @@ var (
 // pdu is a whole PDU of body, with no authentication.
 func pdu(ptype, flags byte, callID uint32, body []byte) []byte {
 	b := []byte{5, 0, ptype, flags, 0x10, 0, 0, 0}
-	b = le.AppendUint16(b, uint16(16+len(body)))
+	b = le.AppendUint16(b, uint16(headerSize+len(body)))
 	b = le.AppendUint16(b, 0)
 	return append(le.AppendUint32(b, callID), body...)
 }
@@ -61,8 +75,8 @@ func bindBody(frag uint16, contexts ...[]byte) []byte {
 // padding, context 1 and eight bytes of credentials.
 func authenticated(p []byte) []byte {
 	p = append(bytes.Clone(p), 10, 6, 0, 0, 1, 0, 0, 0, 'N', 'T', 'L', 'M', 'S', 'S', 'P', 0)
-	le.PutUint16(p[8:], uint16(len(p)))
-	le.PutUint16(p[10:], 8)
+	le.PutUint16(p[lengthAt:], uint16(len(p)))
+	le.PutUint16(p[authLengthAt:], 8)
 	return p
 }
 
@@ -109,12 +123,12 @@ func split(t testing.TB, b []byte) [][]byte {
 	t.Helper()
 	var out [][]byte
 	for len(b) > 0 {
-		if len(b) < 16 {
+		if len(b) < headerSize {
 			t.Fatalf("%d bytes after the last PDU, fewer than a header: %x", len(b), b)
 		}
-		n := int(le.Uint16(b[8:]))
-		if n < 16 || n > len(b) {
-			t.Fatalf("a PDU of %d bytes with %d left: %x", n, len(b), b[:16])
+		n := int(le.Uint16(b[lengthAt:]))
+		if n < headerSize || n > len(b) {
+			t.Fatalf("a PDU of %d bytes with %d left: %x", n, len(b), b[:headerSize])
 		}
 		out, b = append(out, b[:n]), b[n:]
 	}
@@ -131,7 +145,7 @@ func response(t testing.TB, p []byte, callID uint32, frag int) []byte {
 	}
 	total := 0
 	for _, p := range pdus {
-		total += len(p) - 24
+		total += len(p) - stubAt
 	}
 	var stub []byte
 	for i, p := range pdus {
@@ -143,9 +157,9 @@ func response(t testing.TB, p []byte, callID uint32, frag int) []byte {
 			want |= last
 		}
 		if p[2] != typeResponse || p[3] != want {
-			t.Fatalf("PDU %d of %d has type %d and flags %#x, want a response's, %d, and %#x: %x", i, len(pdus), p[2], p[3], typeResponse, want, p[:min(len(p), 32)])
+			t.Fatalf("PDU %d of %d has type %d and flags %#x, want a response's, %d, and %#x: %x", i, len(pdus), p[2], p[3], typeResponse, want, p[:min(len(p), faultSize)])
 		}
-		if got := le.Uint32(p[12:]); got != callID {
+		if got := le.Uint32(p[callIDAt:]); got != callID {
 			t.Fatalf("PDU %d answers call %d, want %d", i, got, callID)
 		}
 		if len(p) > frag {
@@ -154,10 +168,10 @@ func response(t testing.TB, p []byte, callID uint32, frag int) []byte {
 		if i < len(pdus)-1 && len(p)%8 != 0 {
 			t.Fatalf("PDU %d, not the last, leaves its stub off a multiple of 8: %d bytes", i, len(p))
 		}
-		if got := int(le.Uint32(p[16:])); got != total-len(stub) {
+		if got := int(le.Uint32(p[hintAt:])); got != total-len(stub) {
 			t.Fatalf("PDU %d hints %d bytes left, want %d", i, got, total-len(stub))
 		}
-		stub = append(stub, p[24:]...)
+		stub = append(stub, p[stubAt:]...)
 	}
 	return stub
 }
@@ -316,7 +330,7 @@ func bound(t testing.TB, frag uint16) pipe {
 func (p pipe) bindTo(frag uint16) {
 	p.t.Helper()
 	got := p.send(pdu(typeBind, whole, 1, bindBody(frag, proposal(0, srvsvc, ndr))))
-	if len(got) < 16 || got[2] != typeBindAck {
+	if len(got) < headerSize || got[2] != typeBindAck {
 		p.t.Fatalf("a bind is answered %x, want a bind_ack", got)
 	}
 }

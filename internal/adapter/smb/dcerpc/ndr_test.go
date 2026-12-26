@@ -103,8 +103,7 @@ func TestNDRRefusals(t *testing.T) {
 			}
 		})
 	}
-	// A null pointer's string, and a replaced character a client sent, are
-	// both what they say.
+	// U+FFFD itself is no unpaired surrogate, though one decodes to it.
 	r := NewReader(str(5, 0, 1, 0xFD, 0xFF))
 	if s := r.Chars(); s != "\uFFFD" || r.Err() != nil {
 		t.Errorf("U+FFFD reads %q, %v", s, r.Err())

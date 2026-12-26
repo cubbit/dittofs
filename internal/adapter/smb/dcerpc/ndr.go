@@ -99,8 +99,8 @@ func (r *Reader) Uint32() uint32 {
 func (r *Reader) Pointer() bool { return r.Uint32() != 0 }
 
 // Count reads a conformant array's count, refused unless the bytes left hold
-// that many elements of least bytes each, so an array made to hold it takes no
-// more than arrived.
+// that many elements of least bytes each, at least 1, so an array made to hold
+// it takes no more than arrived.
 func (r *Reader) Count(least int) int {
 	n := uint64(r.Uint32())
 	if n*uint64(least) > uint64(len(r.b)-r.n) { //nolint:gosec // least and the bytes left are lengths, never negative

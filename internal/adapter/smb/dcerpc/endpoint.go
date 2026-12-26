@@ -70,18 +70,23 @@ type Endpoint struct {
 	iface Interface
 
 	// turn holds a token while no Write runs, and guards the fields up to mu.
-	turn     chan struct{}
-	in       []byte   // a PDU's first bytes, until the rest arrive
-	bound    bool     // a bind was accepted
-	contexts []uint16 // the contexts accepted
-	frag     int      // the longest fragment to send
-	group    uint32
+	turn chan struct{}
+	in   []byte // a PDU's first bytes, until the rest arrive
+	binding
 	call     *partial // the request whose last fragment has not arrived
 	skipping bool     // a refused request's fragments are dropped up to its last
 	broken   bool
 
 	mu  sync.Mutex
 	out []byte // replies not read yet; only the Write holding the turn adds
+}
+
+// binding is what a client's bind and alter_contexts settled.
+type binding struct {
+	bound    bool     // a bind was accepted
+	contexts []uint16 // the contexts accepted
+	frag     int      // the longest fragment to send
+	group    uint32
 }
 
 // partial is a request being put together.
@@ -123,6 +128,9 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		return ctx.Err()
 	}
 	defer func() { e.turn <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return err // both were ready, and select took either
+	}
 
 	var refused error
 	for len(b) > 0 {
@@ -161,7 +169,7 @@ func fragLen(b []byte) int { return int(b[fragLenAt]) | int(b[fragLenAt+1])<<8 }
 // unreadable answers a header err refused.
 func (e *Endpoint) unreadable(h header, err error) error {
 	if h.ptype == ptypeBind && errors.Is(err, errVersion) {
-		return e.nak(h, nakProtocolError)
+		return e.nak(h, nakVersion)
 	}
 	return e.fault(h, 0, faultProtocol, false)
 }
@@ -199,21 +207,17 @@ func (e *Endpoint) bind(h header, r *Reader) error {
 		return e.nak(h, nakAuthNotRecognized)
 	}
 	b, err := readBind(r)
-	if err != nil || len(b.contexts) == 0 {
-		return e.nak(h, nakProtocolError)
-	}
-	if e.bound {
+	if err != nil || len(b.contexts) == 0 || e.bound {
 		return e.nak(h, nakNotSpecified)
 	}
-	e.bound = true
-	e.frag = int(b.fragment())
+	to := binding{bound: true, frag: int(b.fragment()), group: b.group}
 	// decision: a group the client names is repeated and not looked up. It
 	// would let two pipes share context handles, and here one is good on its
 	// own pipe alone. Overturned if a client is found that shares one.
-	if e.group = b.group; e.group == 0 {
-		e.group = 1 + rand.Uint32N(1<<31)
+	if to.group == 0 {
+		to.group = rand.Uint32() | 1 // never 0, which names none
 	}
-	return e.ack(h, ptypeBindAck, `\pipe\`+e.iface.Pipe, b.contexts)
+	return e.ack(h, ptypeBindAck, `\pipe\`+e.iface.Pipe, to, b.contexts)
 }
 
 // alter answers an alter_context, which proposes contexts on a connection
@@ -226,37 +230,43 @@ func (e *Endpoint) alter(h header, r *Reader) error {
 	if err != nil || len(b.contexts) == 0 || !e.bound {
 		return e.fault(h, 0, faultProtocol, false)
 	}
-	return e.ack(h, ptypeAlterResp, "", b.contexts)
+	return e.ack(h, ptypeAlterResp, "", e.binding, b.contexts)
 }
 
-// ack judges each context proposed and answers them all, in their order.
-func (e *Endpoint) ack(h header, ptype uint8, address string, proposed []presentation) error {
-	a := ack{frag: uint16(e.frag), group: e.group, address: address} //nolint:gosec // at most maxFragment
+// ack judges each context proposed for the binding to and answers them all, in
+// their order. The pipe is bound so only once the answer is held: one dropped
+// for want of room leaves the binding as it was, for the client to ask again.
+func (e *Endpoint) ack(h header, ptype uint8, address string, to binding, proposed []presentation) error {
+	a := ack{frag: uint16(to.frag), group: to.group, address: address} //nolint:gosec // at most maxFragment
 	for _, p := range proposed {
-		a.results = append(a.results, e.judge(p, ptype == ptypeBindAck))
+		a.results = append(a.results, e.judge(&to, p, ptype == ptypeBindAck))
 	}
-	return e.reply(func(out *resources.Buf) { appendAck(out, ptype, h.callID, a) })
+	if err := e.reply(func(out *resources.Buf) { appendAck(out, ptype, h.callID, a) }); err != nil {
+		return err
+	}
+	e.binding = to
+	return nil
 }
 
 // judge accepts a proposed context that names the pipe's interface and offers
-// NDR, and keeps its ID. On a bind, one may instead ask which features the
+// NDR, and keeps its ID in to. On a bind, one may instead ask which features the
 // server has.
-func (e *Endpoint) judge(p presentation, binding bool) result {
-	if binding && len(p.transfers) == 1 {
+func (e *Endpoint) judge(to *binding, p presentation, onBind bool) result {
+	if onBind && len(p.transfers) == 1 {
 		if asked, ok := p.transfers[0].features(); ok {
 			return result{result: resultNegotiateAck, reason: asked & featureKeepOnOrphan}
 		}
 	}
-	known := slices.Contains(e.contexts, p.id)
+	known := slices.Contains(to.contexts, p.id)
 	switch {
 	case p.abstract.id != e.iface.ID || p.abstract.major != e.iface.Major || p.abstract.minor > e.iface.Minor:
 		return result{result: resultProviderRejection, reason: reasonAbstractSyntax}
 	case !slices.Contains(p.transfers, ndr32):
 		return result{result: resultProviderRejection, reason: reasonTransferSyntaxes}
-	case !known && len(e.contexts) == maxContexts:
+	case !known && len(to.contexts) == maxContexts:
 		return result{result: resultProviderRejection, reason: reasonLocalLimit}
 	case !known:
-		e.contexts = append(e.contexts, p.id)
+		to.contexts = append(to.contexts, p.id)
 	}
 	return result{result: resultAcceptance, transfer: ndr32}
 }

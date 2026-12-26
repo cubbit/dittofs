@@ -77,7 +77,7 @@ const (
 // The reasons of a bind_nak (C706 12.6.3.1, MS-RPCE 2.2.2.5).
 const (
 	nakNotSpecified      = 0
-	nakProtocolError     = 4
+	nakVersion           = 4 // PROTOCOL_VERSION_NOT_SUPPORTED
 	nakAuthNotRecognized = 8
 )
 

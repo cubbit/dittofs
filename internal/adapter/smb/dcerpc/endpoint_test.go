@@ -57,17 +57,17 @@ func capturedBind(t testing.TB) []byte {
 // bytes but for two fields: the association group, which each server makes
 // up, and the feature this server does not grant.
 func TestCapturedBindIsAnsweredAsSambaDoes(t *testing.T) {
-	const group, features = 20, 24 + 16 + 4 + 24 + 2 // offsets in the bind_ack
+	const features = 24 + 16 + 4 + 24 + 2 // the second result's reason, past the address, the count and the first
 	ack := captured(t, "samba-tree-pipetransceive-reply.hex", capturedAckAt, capturedAckLen)
 	p := pipe{t, NewEndpoint(testInterface("srvsvc", nil))}
 	got := p.send(capturedBind(t))
 	if len(got) != len(ack) {
 		t.Fatalf("answered %d bytes, want Samba's %d:\n  %x\n  %x", len(got), len(ack), got, ack)
 	}
-	if le.Uint32(got[group:]) == 0 {
+	if le.Uint32(got[groupAt:]) == 0 {
 		t.Error("the association group is 0, which names none")
 	}
-	copy(ack[group:], got[group:group+4])
+	copy(ack[groupAt:], got[groupAt:groupAt+4])
 	if ack[features] != 3 {
 		t.Fatalf("the capture grants features %#x, want both, 3", ack[features])
 	}
@@ -76,8 +76,8 @@ func TestCapturedBindIsAnsweredAsSambaDoes(t *testing.T) {
 
 	// A second pipe of its client is another connection.
 	q := pipe{t, NewEndpoint(testInterface("srvsvc", nil))}
-	if again := q.send(capturedBind(t)); bytes.Equal(again[group:group+4], got[group:group+4]) {
-		t.Errorf("two connections are given one association group, %x", again[group:group+4])
+	if again := q.send(capturedBind(t)); bytes.Equal(again[groupAt:groupAt+4], got[groupAt:groupAt+4]) {
+		t.Errorf("two connections are given one association group, %x", again[groupAt:groupAt+4])
 	}
 }
 
@@ -133,9 +133,9 @@ func TestBindRefusals(t *testing.T) {
 		reason byte
 	}{
 		{"asks for authentication", authenticated(good), 8},
-		{"proposes no context", pdu(typeBind, whole, 2, bindBody(4280)), 4},
-		{"ends inside a context", pdu(typeBind, whole, 2, good[16:len(good)-1]), 4},
-		{"counts more contexts than it holds", func() []byte { b := bytes.Clone(good); b[24] = 255; return b }(), 4},
+		{"proposes no context", pdu(typeBind, whole, 2, bindBody(4280)), 0},
+		{"ends inside a context", pdu(typeBind, whole, 2, good[headerSize:len(good)-1]), 0},
+		{"counts more contexts than it holds", func() []byte { b := bytes.Clone(good); b[contextCountAt] = 255; return b }(), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := open(t)
@@ -175,7 +175,7 @@ func TestAlterContext(t *testing.T) {
 	// The fragments stay the bind's, and features are a bind's to negotiate.
 	want(t, "an alter_context", p.send(alter), pdu(typeAlterResp, whole, 6, ackBody(4280, noAddress, answer(0, 0, ndr), answer(2, 2, noSyntax))))
 	got := p.send(call(whole, 8, 4, opEcho, echo([]byte("on four"))))
-	if got[2] != typeResponse || le.Uint16(got[20:]) != 4 {
+	if got[2] != typeResponse || le.Uint16(got[contextAt:]) != 4 {
 		t.Errorf("a call on the context added is answered %x, want a response on context 4", got)
 	}
 	response(t, p.send(call(whole, 9, 0, opEcho, echo(nil))), 9, 4280)
@@ -186,8 +186,8 @@ func TestAlterContext(t *testing.T) {
 func TestContextsAreBounded(t *testing.T) {
 	p := bound(t, 4280)
 	for id := uint16(1); id < 16; id++ {
-		if got := p.send(pdu(typeAlter, whole, 2, bindBody(4280, proposal(id, srvsvc, ndr)))); got[32] != 0 {
-			t.Fatalf("context %d is answered result %d, want 0, accepted", id, got[32])
+		if got := p.send(pdu(typeAlter, whole, 2, bindBody(4280, proposal(id, srvsvc, ndr)))); got[alterResultAt] != 0 {
+			t.Fatalf("context %d is answered result %d, want 0, accepted", id, got[alterResultAt])
 		}
 	}
 	got := p.send(pdu(typeAlter, whole, 2, bindBody(4280, proposal(16, srvsvc, ndr), proposal(15, srvsvc, ndr))))
@@ -219,7 +219,7 @@ func TestRequestCutAnywhere(t *testing.T) {
 
 	// Two requests of one write are answered in their order.
 	got := split(t, p.send(slices.Concat(one, call(whole, 6, 0, opEcho, echo(nil)))))
-	if len(got) != 2 || le.Uint32(got[0][12:]) != 5 || le.Uint32(got[1][12:]) != 6 {
+	if len(got) != 2 || le.Uint32(got[0][callIDAt:]) != 5 || le.Uint32(got[1][callIDAt:]) != 6 {
 		t.Errorf("two requests of one write are answered %x, want calls 5 and 6", got)
 	}
 }
@@ -244,7 +244,7 @@ func fragments(callID uint32, opnum uint16, stub []byte, frag int) []byte {
 	var b []byte
 	flags := byte(first)
 	for {
-		n := min(len(stub), frag-24)
+		n := min(len(stub), frag-stubAt)
 		if n == len(stub) {
 			flags |= last
 		}
@@ -387,7 +387,7 @@ func TestBytesThatAreNoPDUBreakThePipe(t *testing.T) {
 		{"a bind of a later minor version", change(bind, 1, 2), nak(5, 4)},
 		{"a request of another version", change(request, 0, 4), refused},
 		{"a big-endian request", change(request, 4, 0), fault(whole|didNotExecute, 0, 0, 0x1C01000B)},
-		{"a length shorter than a header", change(request, 8, 15, 0), refused},
+		{"a length shorter than a header", change(request, lengthAt, headerSize-1, 0), refused},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := open(t)
@@ -423,7 +423,7 @@ func TestReplyFragments(t *testing.T) {
 			p := open(t)
 			got := p.send(pdu(typeBind, whole, 1, bindBody(c.offer, proposal(0, srvsvc, ndr))))
 			want(t, "the bind", got, pdu(typeBindAck, whole, 1, ackBody(c.frag, addressTest, answer(0, 0, ndr))))
-			full := int(c.frag) - 24
+			full := int(c.frag) - stubAt
 			for _, n := range []int{0, 1, full - 1, full, full + 1, 2 * full, 5*full + 3} {
 				got := p.send(call(whole, 5, 0, opFill, u32(uint32(n))))
 				if pdus, want := len(split(t, got)), max(1, (n+full-1)/full); pdus != want {
@@ -436,22 +436,25 @@ func TestReplyFragments(t *testing.T) {
 		})
 	}
 	// The smaller of the two sizes a client offers is the one used.
-	b := bindBody(4280, proposal(0, srvsvc, ndr))
-	le.PutUint16(b[2:], 2048)
-	if got := open(t).send(pdu(typeBind, whole, 1, b)); le.Uint16(got[16:]) != 2048 || le.Uint16(got[18:]) != 2048 {
-		t.Errorf("a client that receives 2048 bytes is offered %d and %d, want 2048", le.Uint16(got[16:]), le.Uint16(got[18:]))
+	for _, c := range []struct {
+		does string
+		at   int
+	}{{"sends", maxXmitAt}, {"receives", maxRecvAt}} {
+		b := pdu(typeBind, whole, 1, bindBody(4280, proposal(0, srvsvc, ndr)))
+		le.PutUint16(b[c.at:], 2048)
+		want(t, "a client that "+c.does+" 2048 bytes", open(t).send(b), pdu(typeBindAck, whole, 1, ackBody(2048, addressTest, answer(0, 0, ndr))))
 	}
 }
 
 // The replies held unread are bounded at 1 MiB: a call is told the room left,
 // a reply that fills it is held, and past it nothing runs until they are read.
 func TestReplyBound(t *testing.T) {
-	const bound1M, frag, full = 1 << 20, 4280, 4280 - 24
+	const bound1M, frag, full = 1 << 20, 4280, 4280 - stubAt
 	svc := vfstest.Faults(memory.New(t))
 	p := pipe{t, NewEndpoint(testInterface("test", svc))}
 	p.bindTo(frag)
 	room := int(le.Uint32(response(t, p.send(call(whole, 5, 0, opRoom, u32(0))), 5, frag)))
-	if want := bound1M/frag*full + bound1M%frag - 24; room != want {
+	if want := bound1M/frag*full + bound1M%frag - stubAt; room != want {
 		t.Fatalf("a call on an empty pipe has room for %d bytes, want %d", room, want)
 	}
 
@@ -486,8 +489,9 @@ func TestReplyBound(t *testing.T) {
 	}
 	response(t, p.send(call(whole, 8, 0, opEcho, echo(nil))), 8, frag)
 
-	// With less room than a call says it needs, it does not run.
-	if err := write(call(whole, 9, 0, opFill, u32(uint32(room-32)))); err != nil {
+	// A call whose reply is longer than the room left runs, and is answered a
+	// fault in the reply's place.
+	if err := write(call(whole, 9, 0, opFill, u32(uint32(room-faultSize)))); err != nil {
 		t.Fatal(err)
 	}
 	if err := write(call(whole, 10, 0, opEcho, echo(pattern(64)))); err != nil {
@@ -495,8 +499,78 @@ func TestReplyBound(t *testing.T) {
 	}
 	b = b[:cap(b)]
 	n, _ = p.Read(b)
-	pdus := split(t, b[:n])
-	want(t, "a call whose reply does not fit", pdus[len(pdus)-1], fault(whole, 10, 0, 0x1C010013))
+	if n < faultSize {
+		t.Fatalf("two calls are answered %d bytes, fewer than a fault", n)
+	}
+	if got := response(t, b[:n-faultSize], 9, frag); !bytes.Equal(got, pattern(room-faultSize)) {
+		t.Errorf("the reply before it is %d bytes others than sent", len(got))
+	}
+	want(t, "a call whose reply does not fit", b[n-faultSize:n], fault(whole, 10, 0, 0x1C010013))
+}
+
+// A bind or an alter_context whose answer there is no room for settles
+// nothing: a call on its context does not run, and it is accepted when sent
+// again.
+func TestAnswerWithNoRoomBindsNothing(t *testing.T) {
+	const bound1M = 1 << 20
+	result := answer(0, 0, ndr)
+	for _, c := range []struct {
+		name      string
+		bound     bool
+		sent, ack []byte
+	}{
+		{"a bind", false, pdu(typeBind, whole, 5, bindBody(4280, proposal(4, srvsvc, ndr))),
+			pdu(typeBindAck, whole, 5, ackBody(4280, addressTest, result))},
+		{"an alter_context", true, pdu(typeAlter, whole, 5, bindBody(4280, proposal(4, srvsvc, ndr))),
+			pdu(typeAlterResp, whole, 5, ackBody(4280, noAddress, result))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := vfstest.Faults(memory.New(t))
+			p := pipe{t, NewEndpoint(testInterface("test", svc))}
+			if c.bound {
+				p.bindTo(4280)
+			}
+			// Faults fill the pipe up to the most room that is too little for
+			// the answer: enough for a call to run in.
+			free := (len(c.ack) - 1) / faultSize
+			unknown := call(whole, 1, 9, opEcho, nil)
+			if err := p.Write(t.Context(), as(0), bytes.Repeat(unknown, bound1M/faultSize-free)); err != nil {
+				t.Fatal(err)
+			}
+
+			svc.Fail(vfs.OpListShares, errTest) // fires on a call that reaches the service
+			request := call(whole, 6, 4, opCaller, nil)
+			if err := p.Write(t.Context(), as(0), slices.Concat(c.sent, request)); !errors.Is(err, ErrLimit) {
+				t.Errorf("%s with no room for its answer: %v, want %v", c.name, err, ErrLimit)
+			}
+			if got := svc.Disarm(); len(got) != 1 {
+				t.Error("a call on a context never answered reached the service")
+			}
+			got := p.drain()
+			want(t, "a call on a context never answered", got[len(got)-faultSize:], fault(whole|didNotExecute, 6, 4, 0x1C010003))
+
+			want(t, c.name+" sent again", p.send(c.sent), c.ack)
+			if got := p.send(request); got[2] != typeResponse {
+				t.Errorf("a call on its context is answered %x, want a response", got)
+			}
+		})
+	}
+}
+
+// A write whose context has ended is refused though its turn is free, with
+// none of its bytes taken.
+func TestEndedWriteTakesNothing(t *testing.T) {
+	p := bound(t, 4280)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for i := range 100 { // a turn and an end both ready are picked between at random
+		if err := p.Write(ctx, as(0), call(whole, 5, 0, opEcho, echo(nil))); !errors.Is(err, context.Canceled) {
+			t.Fatalf("write %d after its context ended: %v, want %v", i, err, context.Canceled)
+		}
+	}
+	if got := p.drain(); len(got) != 0 {
+		t.Errorf("ended writes are answered %x, want nothing", got)
+	}
 }
 
 // A read while a call runs in the service finds the pipe empty at once.
@@ -607,11 +681,11 @@ func TestPanicGivesTheTurnBack(t *testing.T) {
 func TestStatedLengthsAllocateNothing(t *testing.T) {
 	const slack = 4 << 10 // what serving any small PDU takes
 	longest := call(first, 5, 0, opEcho, nil)
-	le.PutUint16(longest[8:], 65535)
+	le.PutUint16(longest[lengthAt:], 65535)
 	hint := call(first, 5, 0, opEcho, nil)
-	le.PutUint32(hint[16:], 1<<32-1)
+	le.PutUint32(hint[hintAt:], 1<<32-1)
 	contexts := pdu(typeAlter, whole, 5, bindBody(4280, proposal(0, srvsvc)))
-	contexts[24], contexts[30] = 255, 255
+	contexts[contextCountAt], contexts[transferCountAt] = 255, 255
 	for _, c := range []struct {
 		name string
 		sent []byte

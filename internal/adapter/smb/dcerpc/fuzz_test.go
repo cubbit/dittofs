@@ -30,9 +30,10 @@ func encodeBind(h header, b bind) []byte {
 		contexts = append(contexts, proposal(p.id, encodeSyntax(p.abstract), transfers...))
 	}
 	body := bindBody(b.maxXmit, contexts...)
-	le.PutUint16(body[2:], b.maxRecv)
-	le.PutUint32(body[4:], b.group)
-	return pdu(h.ptype, h.flags, h.callID, body)
+	p := pdu(h.ptype, h.flags, h.callID, body)
+	le.PutUint16(p[maxRecvAt:], b.maxRecv)
+	le.PutUint32(p[groupAt:], b.group)
+	return p
 }
 
 func encodeRequest(h header, q request) []byte {
@@ -123,7 +124,6 @@ func decodePDU(b []byte) (header, any, error) {
 // answered is what a new pipe answers to writes, but for the association group
 // a bind that names none is given, which is made up.
 func answered(t *testing.T, writes ...[]byte) []byte {
-	const groupAt = 20
 	p := open(t)
 	for _, w := range writes {
 		if err := p.Write(t.Context(), as(0), w); err != nil && !errors.Is(err, ErrLimit) && !errors.Is(err, ErrBroken) {
