@@ -1590,6 +1590,27 @@ func TestOnlyAnAdminTurnsTheLockFlags(t *testing.T) {
 	}
 }
 
+// An admin's change that names the lock flags alone in its mask keeps the
+// file's other flags, and one whose mask names another flag is refused.
+func TestAnAdminTurnsTheLockFlagsThroughAMask(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	const lock = entity.FlagImmutable | entity.FlagAppendOnly
+	admin := proven(s.fs.Admin.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	set := func(flags, mask entity.FileFlags) error {
+		return errOf(s.SetAttr(ctx, admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithFlagsIn(flags, mask)}))
+	}
+	const held = entity.FlagImmutable | entity.FlagHidden
+	s.must(t, set(held, held))
+	if err := set(0, held); !errors.Is(err, vfs.ErrPerm) || s.record(t, h).Flags != held {
+		t.Errorf("clearing immutable and hidden: %v, flags %b; want ErrPerm and %b", err, s.record(t, h).Flags, held)
+	}
+	if err := set(0, lock); err != nil || s.record(t, h).Flags != entity.FlagHidden {
+		t.Errorf("clearing the lock flags alone: %v, flags %b; want hidden kept, %b", err, s.record(t, h).Flags, entity.FlagHidden)
+	}
+}
+
 // A share narrowed to read-only refuses an admin's change of the lock flags
 // too, before open state is asked.
 func TestAReadOnlyShareKeepsTheLockFlags(t *testing.T) {

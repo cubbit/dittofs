@@ -535,7 +535,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 // append-only flags, f holding one: the one SetAttr it accepts.
 func turnsLockFlags(f vfs.File, ch vfs.AttrChange) bool {
 	const lock = entity.FlagImmutable | entity.FlagAppendOnly
-	return f.Flags&lock != 0 && ch.Mask == entity.AttrFlags && ch.ACL == nil && (ch.Flags^f.Flags)&^lock == 0
+	return f.Flags&lock != 0 && ch.Mask == entity.AttrFlags && ch.ACL == nil && (ch.FlagsOver(f.Flags)^f.Flags)&^lock == 0
 }
 
 // partRights is what the parts named of an ACL ask of the chokepoint: access,
