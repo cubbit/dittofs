@@ -1051,8 +1051,8 @@ lsarpc.
   ceiling rows over loopback.
 - T6.4 srvsvc and wkssvc: `NetShareEnumAll`, `NetShareGetInfo` at its five levels, `NetSrvGetInfo`,
   `NetWkstaGetInfo`; `ListShares` from these files alone; hidden shares omitted.
-- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`,
-  `LookupNames3/4` and `Close` through `Spell` and `Find`, one `Find` per name outside the
+- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`,
+  `LookupNames3` and `Close` through `Spell` and `Find`, one `Find` per name outside the
   one-call rule (A5), names in RFC 18 §4.6's qualified spelling (plan gap 16).
 
 ### Epic 7 - Opens and the data path

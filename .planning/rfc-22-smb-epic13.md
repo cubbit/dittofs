@@ -518,12 +518,11 @@ A suggestion only: one pull request per subtask works as well.
   range, takes the overflow as success and reads an answer with no range as no data left, so a
   sparse-aware copy could **lose data without an error**. Windows up to Server 2012 R2 sends the
   error alone (MS-SMB2 note 380). R31 keeps the status a failure in a chain, as §16.6's row
-  asserts, and adds the body. Owner: a change to RFC 22 §16.5, before T13.3b.
+  asserts, and adds the body. Settled: RFC 22 §16.5 says so.
 - **O2. Statuses where RFC 22 and `smb2.ioctl` differ.** This document follows RFC 22, or the service
   where it is silent, and T13.5 hands the failing tests to E15. §18's list of expected failures
   names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before E15 turns the suite on. The
-  last row alone does not follow the RFCs as they stand: §16.5 has to gain its exception, beside the one
-  it has for `CHANGE_NOTIFY`, before T13.1.
+  last row is settled: §16.5 has its exception.
 
   | Case | Here | The suite, and where it is from |
   |------|------|------|
@@ -537,7 +536,7 @@ A suggestion only: one pull request per subtask works as well.
   | clearing sparse on a file with holes | the holes stay | fully allocated (MS-FSA); `sparse_punch`, `sparse_hole_dealloc` |
   | copychunk to an open with append data and no write data | `STATUS_ACCESS_DENIED`: the service asks for write data | allowed by MS-SMB2 3.3.5.15.6 and Samba; no test |
   | ranges asked from the file's end or past it, with a buffer under one range | success, no range, as Samba | `STATUS_BUFFER_TOO_SMALL`: MS-FSA exempts a range of no byte alone; no test |
-  | zero, allocated ranges, sparse, a copy or a clone on a directory | `STATUS_INVALID_PARAMETER`, as MS-FSA | the same for sparse; §16.5 maps `ErrIsDir` to `STATUS_FILE_IS_A_DIRECTORY` |
+  | zero, allocated ranges, sparse, a copy or a clone on a directory | `STATUS_INVALID_PARAMETER`, as MS-FSA and now §16.5 | the same for sparse |
 
 - **O3. A copy out of an encrypting share.** D8 lets a request that is signed and not encrypted copy
   from a share that encrypts into one that does not. Settled in review (Marco): it is allowed.
@@ -545,7 +544,7 @@ A suggestion only: one pull request per subtask works as well.
   `Basic` set needs it as much: it must keep the sparse marker and the immutable flag of a file whose
   other attributes it sets, and today's `Apply` replaces every flag. The change also says that a mask
   naming the sparse flag on a directory is `ErrIsDir`. Agreed in review (Marco). Owner: a change to
-  RFC 17 and RFC 7, before T13.3a. [#8932](https://github.com/cubbit/dittofs/pull/8932) makes E8's T8.4b
+  RFC 17 and RFC 7, before T13.3a. Settled: RFC 7 §2.1 and §11.1 and RFC 17's `AttrChange` have it. [#8932](https://github.com/cubbit/dittofs/pull/8932) makes E8's T8.4b
   depend on T13.3a, with its mask and its test.
 - **O5. Who may set sparse.** MS-FSA lets an open with write data or write attributes do it. The store
   gives a flag to the owner alone, so a group member who may write cannot punch a hole from Linux,
