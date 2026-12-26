@@ -649,8 +649,8 @@ pkg/syncer/
   the first try or in a throttled try's backoff (the refetch half of R24 ahead of T6.5's detach);
   or a verification failure of a chunk a joined caller was not owed, which its own get never
   reads. Any other error reaches every caller, as R18 says, a destroyed block's material among
-  them. A running fetch whose flow closes before a transient retry still ends with its try's
-  error for every caller, until T6.5 detaches them. A re-homed fetch keeps its
+  them. A running fetch whose flow closes before a retry's next try, outside a throttled try's
+  backoff, still ends with its last try's error for every caller, until T6.5 detaches them. A re-homed fetch keeps its
   starter's flow for refusals and backoff, so its starter's close ends it and its other callers
   fetch again (a `decision:` at `rehome`). `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight

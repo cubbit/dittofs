@@ -760,7 +760,7 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 	for _, tc := range []struct {
 		name    string
 		bad     int  // the chunk the fault reaches
-		cut     bool // cut a ranged get in chunk bad rather than corrupt a whole-block one; a cut's error names no chunk
+		cut     bool // cut a ranged get in chunk bad, else corrupt a whole-block one
 		joins   []int
 		starter int   // the chunks the starter is yielded before its error
 		yields  []int // the chunks the joiner is yielded, none meaning its error
@@ -790,11 +790,9 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				defer release()
 				var first []remote.ChunkRange
 				wantErr := remote.ErrCorrupt
-				if tc.cut {
-					first, wantErr = ranges, remote.ErrTransient
-				}
 				bad := ranges[tc.bad].Range
 				if tc.cut {
+					first, wantErr = ranges, remote.ErrTransient
 					// The ranged get's body starts at chunk 0.
 					undo, _ := e.faults(t).Cut(remote.DirGet, bad.Off-ranges[0].Range.Off+bad.Len/2, 1) // inside chunk bad
 					defer undo()
