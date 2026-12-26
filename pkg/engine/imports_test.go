@@ -96,6 +96,9 @@ var allowed = map[string][]string{
 	// settings and cut with carve, and recompute chunk IDs with it.
 	module + "pkg/carver":       {"offload", "offload_test", unitTests},
 	module + "pkg/carver/carve": {"offload_test", unitTests},
+	// The pipeline's tests and the engine's unit tests fold through the
+	// real assembler, behind the Carver port's NewFold.
+	module + "pkg/carver/assembler": {"offload_test", unitTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and

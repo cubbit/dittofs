@@ -589,7 +589,7 @@ func (e *Engine) GuardHeld(f entity.FileID) bool {
 // engine hands one to offload.Run: its Offers the share's handle, its Store
 // the engine's content view, its Capture the engine's own, and its files
 // each as old as the zero time, so every tail is cut. Register, Removed, the
-// carver and its settings are the caller's.
+// carver, its settings and the block target are the caller's.
 //
 // ponytail: the engine's half of a pass is built here, in test code, until
 // the offload source builds it; move it into the engine then, and point this

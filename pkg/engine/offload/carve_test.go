@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
+	"github.com/cubbit/dittofs/pkg/carver/assembler"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
@@ -49,11 +50,19 @@ type carving struct {
 	chunks []carver.ChunkInfo
 }
 
-// cutter is the carver's cut, as a pass calls it.
+// cutter is the carver's cut and fold, as a pass calls them.
 type cutter struct{}
 
 func (cutter) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool, emit func(carver.Chunk, []byte) error) (int64, error) {
 	return carve.Cut(r, base, s, buf, realEnd, emit)
+}
+
+func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
+	f, err := assembler.New(c)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // newCarving is a pass over files at limit, each file's oldest dirty write
@@ -81,7 +90,8 @@ func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entit
 	c.d = offload.Deps{Offers: f.Handle(), Store: f.FS.Store.Content(), Carver: cutter{}, Clock: f.Clock}
 	c.p = offload.Pass{
 		Share: f.Share.ID, Files: pf, Limit: limit,
-		Namespace: f.Share.Namespace, Settings: set, MaxAge: maxAge, Stats: offload.NewStats(),
+		Namespace: f.Share.Namespace, Settings: set, MaxAge: maxAge, BlockTarget: carver.MinBlockTarget,
+		Stats: offload.NewStats(),
 		Capture: func(ctx context.Context, ids []entity.FileID) ([]journal.Capture, func(), error) {
 			var out []journal.Capture
 			for _, id := range ids {
