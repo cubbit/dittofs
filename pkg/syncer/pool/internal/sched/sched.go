@@ -603,6 +603,8 @@ func (s *Sched) Next() *Entry {
 
 // Done returns e's worker, and corrects its flow's deficit by the difference
 // between held, the worker-time e held, and the charge it was dispatched at.
+// A caller whose entry was requeued includes in held what its throttled tries
+// held past their charges (Requeue).
 func (s *Sched) Done(e *Entry, held time.Duration) {
 	if e.state != granted {
 		return

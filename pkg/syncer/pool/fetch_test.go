@@ -625,13 +625,24 @@ func TestFetchSlowLoopBodyCorrectsItsFlowByTheWholeHold(t *testing.T) {
 }
 
 // A flow whose fetch held its worker in the caller's loop body pays for that
-// hold though the store throttled the fetch after it: the other flow's two
-// fetches, queued last, run before the flow's own next one, as they do when
-// the fetch is answered.
+// hold though the store throttled the fetch after it, at once or after a
+// transient error's retry: the other flow's two fetches, queued last, run
+// before the flow's own next one, as they do when the fetch is answered.
 func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	const otherBody = time.Second // the other flow's wait after each chunk, so one fetch owes less than body
-	for _, throttled := range []bool{false, true} {
+	type fault struct {
+		from int
+		err  error
+	}
+	for _, c := range []struct {
+		name   string
+		faults []fault // on the held fetch's requests, from its second
+	}{
+		{"answered", nil},
+		{"throttled", []fault{{2, remote.ErrThrottled}}},
+		{"throttled after a transient retry", []fault{{2, remote.ErrTransient}, {3, remote.ErrThrottled}}},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			e := newFetchEnv(t, 1)
 			var names [4]remote.Name
@@ -640,8 +651,8 @@ func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
 				names[i], _, ranges[i] = e.putBlock(t, i)
 			}
 			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
-			if throttled {
-				e.w.Inject(memory.Rule{Op: "get", Name: names[0], From: 2, Count: 1}, memory.Fail(remote.ErrThrottled))
+			for _, f := range c.faults {
+				e.w.Inject(memory.Rule{Op: "get", Name: names[0], From: f.from, Count: 1}, memory.Fail(f.err))
 			}
 			other := openFlow(t, e.s, e.id)
 
@@ -668,12 +679,12 @@ func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
 			<-slow
 			for i, ch := range queued {
 				if res := <-ch; len(res.errs) != 0 || len(res.cs) != chunksPerBlock {
-					t.Errorf("throttled %t: fetch of block %d yielded %d chunks and %v, want %d and no error", throttled, i+1, len(res.cs), res.errs, chunksPerBlock)
+					t.Errorf("%s: fetch of block %d yielded %d chunks and %v, want %d and no error", c.name, i+1, len(res.cs), res.errs, chunksPerBlock)
 				}
 			}
 			after := slices.DeleteFunc(gets(e.mem), func(n remote.Name) bool { return n == names[0] })
 			if want := []remote.Name{names[2], names[3], names[1]}; !slices.Equal(after, want) {
-				t.Errorf("throttled %t: gets after the held fetch's reached the store in the order %x, want blocks 2, 3, 1, %x", throttled, after, want)
+				t.Errorf("%s: gets after the held fetch's reached the store in the order %x, want blocks 2, 3, 1, %x", c.name, after, want)
 			}
 		})
 	}

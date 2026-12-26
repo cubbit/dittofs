@@ -102,8 +102,8 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // is dispatched again. A throttled try is never refunded below its charge, so
 // a throttling store's flows never pay for nothing; revisit if flows on a
 // throttling store are seen held below their share once it stops. What a try
-// held past its charge is the caller's to add to the held time it passes to
-// Done.
+// held past its charge, a slow refusal's wait included, is worker-time the
+// flow held, and the caller's to add to the held time it passes to Done.
 func (s *Sched) Requeue(e *Entry) {
 	if e.state != granted {
 		return
