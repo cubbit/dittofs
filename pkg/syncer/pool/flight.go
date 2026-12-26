@@ -45,8 +45,8 @@ type flight struct {
 	delivered bool // the store's stream ended whole: nothing more is to come
 	handed    int  // the chunks handed so far, to whichever callers were attached
 
-	// failed is the error the current try's get yielded when it is final,
-	// one the loop does not retry or one after a chunk was handed, and
+	// failed is the error the current try's get yielded when it names its
+	// chunk, one the loop does not retry or a failed verification, and
 	// failedHash the hash the store's Get yielded with it.
 	failed     error
 	failedHash [32]byte
@@ -137,7 +137,9 @@ func (fl *flight) end(err error) {
 // and the last one's cancel ends the get's wait. Once a flight can hold more,
 // call the codec's Keep for a caller left at c, under the detached-buffer cap,
 // and have the get wait only when no caller is attached: a joiner that came
-// after the round would otherwise never be cancelled.
+// after the round would otherwise never be cancelled. A retry resumes past
+// handed, the flight's count, so a joiner must also be refused once a chunk
+// was handed, or be served the prefix it missed apart.
 func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	c.Keep = nil
 	fl.mu.Lock()
@@ -210,11 +212,17 @@ func (fl *flight) rest() []remote.ChunkRange {
 // decision: a whole-block fetch resumed from its index is a ranged get, so
 // the chunks after the resume decode under the block record's census alone,
 // as every ranged read does, not narrowed by the header's census as a
-// whole-block read is; a body naming material only the record lists decodes
-// there where the whole read refused it. The chunk hashes still come from the
-// header whose name was checked, so no unverified byte is yielded. Carry the
-// header's census into the resumed read if the census rule must hold on
-// every read of a block.
+// whole-block read is. A body naming material only the record lists is
+// refused by the whole read as corrupt, which is re-got as a failed
+// verification, so its ranged re-get decodes it and the refusal never
+// reaches a caller. And the index's ranges are checked only to tile the
+// block, so a byte flipped in transit in the last range's length is kept and
+// asked for again, failing the re-get as corrupt or past the end although
+// the stored block is whole. The chunk hashes still come from the header
+// whose name was checked, so no unverified byte is yielded either way.
+// Re-get a whole-block fetch's failed verification as a whole-block get
+// that skips the chunks handed, if the census rule must hold on every read
+// of a block or such flips are seen.
 func (fl *flight) keepIndex(rs []remote.ChunkRange) { fl.index = slices.Clone(rs) }
 
 // more reports whether the flight has anything left to ask for: a position

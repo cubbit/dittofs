@@ -93,9 +93,8 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 		pulled = now
 		if err != nil {
 			// The error keeps its chunk's hash only where it names the
-			// chunk: an error the loop does not retry, or a failed
-			// verification, which a re-get that fails again shows is the
-			// stored chunk's. An error retried for the store's sake is the
+			// chunk: an error the loop does not retry, or the chunk's failed
+			// verification. An error retried for the store's sake is the
 			// transfer's once it ends it, whether retries ran out or none
 			// was left to spend.
 			if r := classify(err, remote.DirGet).retry; r == noRetry || r == verifyRetry {
