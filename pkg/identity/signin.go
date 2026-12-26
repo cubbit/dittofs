@@ -19,13 +19,13 @@ import (
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	// ServerNames is what an NTLM CHALLENGE says the server is called. It is
-	// ErrUnavailable while no settings are applied, and never a made-up name.
+	// ErrUnavailable while no settings are applied.
 	//
 	// decision: a caller reads the names for each CHALLENGE and keeps none. A
 	// settings change, a join and a leave change them while the server runs,
 	// and a client's response names the computer it was told, which a domain
 	// controller may refuse once it is not the machine account's. Overturned if
-	// the read, a State's load and the host's name, shows in a profile.
+	// loading the State and reading the host's name shows in a profile.
 	ServerNames(ctx context.Context) (ServerNames, error)
 }
 
@@ -34,7 +34,7 @@ type Authenticator interface {
 type ServerNames struct {
 	Computer    string // the NetBIOS name, which a join makes the machine account's
 	Domain      string // the directory's NetBIOS domain when joined, else Computer
-	DNSComputer string // the host's name as its operating system reports it, or Computer in lower case when it reports none
+	DNSComputer string // the host's name as its operating system reports it, without a trailing dot, or Computer in lower case when it reports none
 	DNSDomain   string // the directory's realm in lower case when joined, else the host name's own domain, empty when it has none
 	Joined      bool   // the installation is joined to its directory's domain
 }

@@ -153,9 +153,19 @@ func (r Record) Validate() error {
 				return fmt.Errorf("realm: ad realm %q holds the lower-case letter %q", r.Realm, c)
 			}
 		}
+		if strings.Trim(r.Realm, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" || (r.Realm != "" && strings.Contains("."+r.Realm+".", "..")) {
+			return fmt.Errorf("realm: ad realm %q is not a DNS name in upper case", r.Realm)
+		}
+		if len(r.NetBIOSDomain) > MaxNetBIOSName {
+			return fmt.Errorf("netbios_domain: %q is longer than %d bytes", r.NetBIOSDomain, MaxNetBIOSName)
+		}
 	}
 	return nil
 }
+
+// MaxNetBIOSName is a NetBIOS name's length in bytes; the sixteenth byte of
+// the wire name is its suffix, never the installation's to choose.
+const MaxNetBIOSName = 15
 
 // attrName is an RFC 4512 oid: a descr, ALPHA *(ALPHA / DIGIT / "-"), or a
 // numericoid, numbers with no leading zero joined by dots.

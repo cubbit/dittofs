@@ -812,10 +812,11 @@ one gateway node's memory; a client that loses the node signs in again.
   | `MsvAvDnsComputerName` | the host's DNS name | the host's DNS name |
   | `MsvAvDnsDomainName` | the directory record's realm, in lower case | the host's own domain, left out when it has none |
 
-  The host's DNS name is the host name the operating system reports, joined or
-  not: the computer account's `dNSHostName` is not read. The host's own domain
-  is what follows that name's first dot, none when it has no dot. When the
-  operating system reports no name, `MsvAvDnsComputerName` holds
+  The host's DNS name is the host name the operating system reports, without a
+  trailing dot, joined or not: the computer account's `dNSHostName` is not read.
+  The host's own domain is what follows that name's first dot, none when it has
+  no dot. When the operating system reports no name, which Linux writes
+  `(none)`, or one with an empty label, `MsvAvDnsComputerName` holds
   `identity.netbios_name` in lower case.
 
   `TargetName` is `MsvAvNbDomainName`'s value, flagged as a domain when joined
