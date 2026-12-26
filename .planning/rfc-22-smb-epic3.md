@@ -99,7 +99,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R20 | A connection targets 512 credits, counting those held and those a withheld interim's final response owes; a synchronous or interim response grants what is asked, at least 1, up to the target. | MUST | RFC 22 §3.3 | T3.6 |
+| R20 | A connection targets 512 credits, counting those held and those a withheld interim's final response owes; a synchronous or interim response grants what is asked, at least 1, up to the target, and no message ID 1024 or more past the lowest unused one. | MUST | RFC 22 §3.3 | T3.6 |
 | R21 | The server never grants past the target but for the one credit that keeps the balance at one, never revokes, and never lets the balance reach zero. | invariant | RFC 22 §3.3 | T3.6 |
 | R22 | A request costs one credit per 64 KiB; windows, credits and outstanding requests are per connection. | MUST | RFC 22 §3.3, §17 S2 | T3.6 |
 | R23 | A held request's credits are granted in its interim response and its final response grants none, unless the interim withheld them. | invariant | RFC 22 §3.3, §17 S27 | T3.7 |
@@ -226,7 +226,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - `InFlight` reports the requests admitted and not released, with the credit target, 512, as its fixed limit, as `adaptertest.FlowConformance` asks; the credits a client really holds are enforced by the message-ID window. Under a context already ended, `Flow` tries once and returns.
   - A message ID reused or outside the window is reported as such; a `CreditCharge` consumes that many IDs. A `CANCEL` is not checked against the window (T3.3). A malformed header takes its ID before it is answered, and a malformed `CANCEL` closes the connection (D7).
 - **Tests:**
-  - Property test over random request, grant and cancel sequences (unit): catches a balance of zero, or one past the target by more than that credit.
+  - Property test over random request, grant and cancel sequences (unit): catches a balance of zero, one past the target by more than that credit, or a window wider than 1024 IDs.
   - Window edges with multi-credit charges (unit): catches an off-by-charge window.
   - A malformed header sent twice, and one under an ID never granted (loopback): each closes the connection; catches a refusal that skips the window.
   - `adaptertest` flow conformance: catches a `release` that returns nothing.

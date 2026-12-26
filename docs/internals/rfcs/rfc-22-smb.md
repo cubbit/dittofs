@@ -492,13 +492,17 @@ flight.
 - Each connection targets **512** credits outstanding, counting those the client holds and
   those a withheld interim's final response still owes. A synchronous response,
   and the interim response of a request held pending, grants what the client
-  asks, at least 1, up to the target, but for one exception: an interim that
+  asks, at least 1, up to the target, but for two exceptions. An interim that
   withholds its request's credits (below) grants only what keeps the client's
-  balance at one, which is 0 while it holds more. The final response of a
-  request answered asynchronously grants 0, since its interim response already
-  granted them; where the interim withheld them, the final response grants the
-  rest. The server never grants past the target but for the one credit that
-  keeps the client's balance at one, and never revokes credits already granted.
+  balance at one, which is 0 while it holds more. And no response grants a
+  message ID 1024 or more, twice the target, past the lowest one the client has
+  not used: a client that leaves an ID unused and goes on with later ones is
+  granted less, down to 0, until it uses that one, whose credit it still holds
+  (MS-SMB2 3.3.1.1). The final response of a request answered asynchronously
+  grants 0, since its interim response already granted them; where the interim
+  withheld them, the final response grants the rest. The server never grants
+  past the target but for the one credit that keeps the client's balance at one,
+  and never revokes credits already granted.
 - Sequence windows, credits and outstanding requests are per connection, in the
   memory of the gateway node.
 - **A held request's credits are granted in its interim response.** A request
