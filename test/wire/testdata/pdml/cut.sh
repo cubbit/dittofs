@@ -8,14 +8,15 @@ corpus=../../../pcap-corpus/smb
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# print FILE FILTER PIECE: the TCP and SMB2 parts of the frames FILTER keeps. tshark reads its
+# print FILE FILTER PIECE: the TCP and SMB parts of the frames FILTER keeps. tshark reads its
 # standard input, since Ubuntu's AppArmor profile limits the files it may open.
 print() {
-	TZ=UTC tshark -r - -Y "$2" -T pdml -J "tcp smb2" <"$1" |
+	TZ=UTC tshark -r - -Y "$2" -T pdml -J "tcp smb smb2" <"$1" |
 		sed -e 's/ time="[^"]*" capture_file="[^"]*"//' | gzip -9n >"$3.pdml.gz"
 }
 
 print $corpus/session/reference.pcap 'frame.number in {3,4,73,74}' session
+print $corpus/session/reference.pcap 'frame.number in {93..96}' smb1
 print $corpus/io/reference.pcap 'frame.number in {15..28}' open
 print $corpus/io/reference.pcap 'frame.number in {51,52,65,66}' creates
 print $corpus/durable/reference.pcap 'frame.number in {79,80}' contexts

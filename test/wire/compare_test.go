@@ -2,6 +2,7 @@ package wire
 
 import (
 	"cmp"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ const (
 	sent    = "sent"
 	unsent  = "not sent"
 	closed  = "closed"
+	inSMB1  = "a reply in SMB1"
 )
 
 // A part is one thing a run holds of a step: its request, a response, a break, the credits
@@ -32,6 +34,27 @@ func (p part) at() string { return p.path }
 
 // A transcript is a run of a script: its parts, in the order of the steps.
 type transcript []part
+
+// answer is what the step called name was answered.
+func (t transcript) answer(name string) string {
+	i := slices.IndexFunc(t, func(p part) bool { return p.path == name+"/reply" })
+	if i < 0 {
+		return absent
+	}
+
+	return t[i].is
+}
+
+// holds is an error unless t has a reply to each of steps, those whose reply the client read.
+func (t transcript) holds(steps []string) error {
+	for _, s := range steps {
+		if is := t.answer(s); is == absent || is == closed {
+			return fmt.Errorf("a bad capture: the client read a reply to %s, which is not in it", s)
+		}
+	}
+
+	return nil
+}
 
 // read is the transcript of a run by steps, from what tshark -T pdml printed of its capture.
 func read(pdml io.Reader, steps []step) (transcript, error) {
@@ -145,7 +168,7 @@ func (t *transcriber) part(step, what string, m *message) {
 		case "break":
 			p.is = present
 		default:
-			p.is = text(m.body.find("smb2.nt_status"))
+			p.is = m.is
 		}
 	}
 
@@ -445,10 +468,7 @@ func drop(n *node, refuse func(*node) bool) {
 // which fields are there and not their values, one that stops at the security blob, or at the
 // bits it knows a name for, and one cause reported many times over.
 func TestOneChange(t *testing.T) {
-	const (
-		success = "STATUS_SUCCESS (0x00000000)"
-		denied  = "STATUS_ACCESS_DENIED (0xc0000022)"
-	)
+	const denied = "STATUS_ACCESS_DENIED (0xc0000022)"
 
 	for name, c := range map[string]struct {
 		piece  string

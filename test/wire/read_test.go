@@ -85,6 +85,7 @@ type message struct {
 	reply   bool
 	async   bool
 	status  uint64   // a reply's
+	is      string   // the status as tshark shows it, or inSMB1
 	granted uint64   // a reply's credits
 	aid     *node    // its async ID, in an asynchronous reply
 	after   *message // the message it follows in a compounded chain
@@ -174,6 +175,13 @@ func split(p *node) ([]*message, error) {
 		before *message
 	)
 
+	for _, proto := range p.Nodes {
+		if proto.Name == "smb" {
+			// SMB1's NEGOTIATE, which takes the place of the first SMB2 one, or its reply.
+			ms = append(ms, &message{frame: frame, body: proto, reply: set(proto.show("smb.flags.response")), is: inSMB1})
+		}
+	}
+
 	found, err := bodies(p)
 	if err != nil {
 		return nil, fmt.Errorf("frame %s: %w", frame, err)
@@ -240,7 +248,7 @@ func (m *message) header() (next uint64, err error) {
 	fields := map[string]*uint64{"smb2.msg_id": &m.id, "smb2.cmd": &m.cmd, "smb2.chain_offset": &next}
 	if m.reply {
 		fields["smb2.nt_status"], fields["smb2.credits.granted"] = &m.status, &m.granted
-		m.aid = m.body.find("smb2.aid")
+		m.is, m.aid = text(m.body.find("smb2.nt_status")), m.body.find("smb2.aid")
 	}
 
 	for name, to := range fields {
@@ -374,6 +382,7 @@ var scripts = map[string][]step{
 	},
 	"cancel":  {{name: "lock", id: 10, waits: true}, {name: "cancel", id: 10}},
 	"listing": {{name: "list", id: 29}, {name: "end", id: 157, lists: "list"}},
+	"smb1":    {{name: "smb1"}, {name: "smb2", id: 1}},
 }
 
 // piece is the packets of one of the pieces.
@@ -498,5 +507,44 @@ func TestAnEncryptedMessageBeforeAPlainOne(t *testing.T) {
 
 	if _, err := transcribe(ps, []step{{name: "create", id: 7}}); err == nil || !strings.Contains(err.Error(), "left encrypted") {
 		t.Errorf("transcribe: %v, want an error for a message left encrypted", err)
+	}
+}
+
+// A client may begin with a NEGOTIATE in SMB1, which counts as MessageId 0, and the server answers
+// it in SMB2, or in SMB1 that it serves none of the dialects. Catches such a request that is no
+// step's, and a refusal in SMB1 told as no answer at all.
+func TestSMB1(t *testing.T) {
+	steps := scripts["smb1"]
+	if got := transcribed(t, piece(t, "smb1"), steps).answer("smb1"); got != success {
+		t.Errorf("the reply in SMB2 is %s, want %s", got, success)
+	}
+
+	packets, refusal := piece(t, "smb1"), field(t, piece(t, "smb1")[0], "smb")
+	put(t, refusal, "smb.flags.response", "True", "1")
+
+	reply := packets[1]
+	reply.Nodes[slices.Index(reply.Nodes, field(t, reply, "smb2"))] = refusal
+
+	if got := transcribed(t, packets, steps).answer("smb1"); got != inSMB1 {
+		t.Errorf("the reply in SMB1 is %s, want %s", got, inSMB1)
+	}
+}
+
+// A reply the client read has to be in the capture. Catches a capture that lost it, compared as
+// though the server had not answered.
+func TestALostReply(t *testing.T) {
+	for name, is := range map[string]struct {
+		piece string
+		steps []step
+		bad   bool
+	}{
+		"kept":   {"open", scripts["open"], false},
+		"closed": {"closed", []step{{name: "create-a", id: 7}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := transcribed(t, piece(t, is.piece), is.steps).holds([]string{"create-a"}); (err != nil) != is.bad {
+				t.Errorf("holds: %v, want an error: %t", err, is.bad)
+			}
+		})
 	}
 }
