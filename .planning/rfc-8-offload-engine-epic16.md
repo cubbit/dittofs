@@ -904,10 +904,10 @@ A suggestion only: one pull request per subtask works as well.
   figure and read charges, so no pass's target exceeds the pool's; `Config` is fixed at
   `pool.New` while the setting is `next write`, so the owner also decides what a target raised
   after start does: rebuild the pool, hold the raise until restart, or size the pool at the format's
-  largest target, which overturns the `decision:` above `LargestBlock` (about twelve times the memory at the
-  defaults). The owner names the test of that choice, read from `LargestBlock` of the `Config` the
-  pool is built with: under the first two, two stores at different targets, failing when the pool
-  is sized from the smaller.
+  largest target, which overturns `LargestBlock`'s `decision:` that its figure is not the put limit (about
+  twelve times the memory at the defaults). The owner names two tests, each reading `LargestBlock`
+  of the `Config` the node builds for `pool.New`: two stores at different targets, failing when the
+  pool is sized from the smaller; and a target raised after start, showing the chosen option.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
