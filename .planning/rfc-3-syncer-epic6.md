@@ -352,8 +352,8 @@ T4.7), which this epic runs on the flight unchanged.
   left in its class the entry would be requeued as background by a throttle (E4's D2), the reader
   attached, which §4.3's re-home rule exists to prevent; a `decision:` marker says so.
   Only a demand re-homes or promotes. A background caller joins a running speculative fetch
-  without promoting it, and never a queued speculative one, which eviction may refuse: it queues
-  its own fetch. Both behind a `decision:` marker, since RFC 3 §4.3 names the demand alone and
+  without promoting it, and never a queued speculative one, which would leave it waiting in the
+  speculation class: it queues its own fetch. Both behind a `decision:` marker, since RFC 3 §4.3 names the demand alone and
   background is deferrable (§2.9). A queued entry already in the demand class is joined, never moved. Prior art:
   none found.
 - **D5, the detach bound runs only where another caller waits.** A flight with one attached caller
@@ -632,6 +632,18 @@ pkg/syncer/
   and `Promote` rewrite the entry's and `Leave` names the caller's own;
   `Stats`' `Joined`, `Rehomed` and joined `Waiters` (D11).
   Consumed by T6.5, T6.6 and T6.7.
+
+  As built (2026-12-26), T6.4 differs in shape, not in rule: the run loop is the half's
+  `fetch`, each run a `caller` of its own, made with its channels, and `attach` joins a flight or
+  starts one for the longest run no flight brings. A whole-block flight is joined, by a whole-block
+  or a chunk call, only before it hands its first chunk, since until its index is known nothing
+  says which chunks it passed (a `ponytail:` names the index as the upgrade). A run whose flight
+  ends whole without every chunk it wanted goes on from the first missing one, fetched on its own.
+  A flight's entry is joinable only while `sched.Entry.Busy`, so one done or refused but not yet
+  ended is never joined. `Waiters` is the scheduler's count per flow and class, a converted entry's
+  starter on its own flow, kept in atomics beside the queue depth. A caller that leaves at a chunk
+  while another is still attached is given the chunk through the codec's `Keep`, uncapped until
+  T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.

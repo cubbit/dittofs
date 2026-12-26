@@ -97,8 +97,16 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 // same way, with its entry's class then. The entry it waited on stays queued
 // or running: Remove is for its last caller. A closed flow's callers were
 // dropped at CloseFlow, so Leave on one does nothing: flow keys are never
-// reused, the pool minting each, so a key closed stays closed. It panics on a
-// class that does not exist, and when f holds no joined caller of c.
+// reused, AddFlow refusing any key not above every key opened before, so a
+// key closed stays closed. It panics on a class that does not exist, and when
+// f holds no joined caller of c.
+//
+// decision: Leave checks only that f holds some joined caller of c, not that
+// the one leaving is one: a starter that was not converted calling Leave
+// drops another caller's waiter unseen. The pool alone keeps this rule,
+// calling Leave only for a caller it joined or whose entry it saw converted.
+// Give Leave the entry, and count callers per entry, if a second caller of
+// joins is ever written.
 func (s *Sched) Leave(f FlowKey, c Class) {
 	if c >= classes {
 		panic(fmt.Sprintf("sched: Leave of class %d", c))

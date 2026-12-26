@@ -494,7 +494,7 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 	}
 	sh.retries[retryThrottled].Add(1)
 	h.waiting[&cl.e] = cl
-	cl.fh.depth[cl.e.Class].Add(1)
+	h.queued(cl, 1)
 	requeued := h.clock.Elapsed()
 	cl.since = requeued
 	h.dispatch()

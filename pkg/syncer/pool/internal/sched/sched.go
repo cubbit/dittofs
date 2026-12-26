@@ -148,9 +148,9 @@ type Sched struct {
 	cls      [classes]class
 	inflight int
 
-	// waiters is the half's queued entries, holding the flows holding any,
-	// m their count, spec the queued speculation, oldest first, and
-	// lastVictim the flow last displaced from.
+	// waiters is the half's queued entries not converted and its joined
+	// callers, holding the flows holding any, m their count, spec the queued
+	// speculation, oldest first, and lastVictim the flow last displaced from.
 	waiters    int
 	holding    node[*flow]
 	m          int
@@ -160,6 +160,14 @@ type Sched struct {
 	// ops counts each operation on a queue, ring or wheel, cursor steps
 	// included: the scheduler's own output, read by its tests.
 	ops uint64
+
+	// closed is every flow key CloseFlow closed: AddFlow refuses one, so
+	// Leave can take a closed key's callers as dropped.
+	//
+	// ponytail: a key closed stays here for the scheduler's life, one map
+	// entry each. Require rising keys instead, as the pool mints them, if a
+	// half is seen closing millions of flows.
+	closed map[FlowKey]struct{}
 }
 
 type store struct {
@@ -183,8 +191,8 @@ type flow struct {
 	// kept so a cap check reads one field rather than summing its classes'
 	// running counts.
 	held    int
-	waiters int         // queued entries, across classes
-	kept    int         // requeued entries among them, left out of its share
+	waiters int         // queued entries not converted, and joined callers, across classes
+	kept    int         // requeued entries among them, converted ones left out; not in its share
 	wn      node[*flow] // its link in the list of flows holding waiters
 	closed  bool
 	fc      [classes]flowClass
@@ -309,7 +317,7 @@ func New(c Config) *Sched {
 		panic(fmt.Sprintf("sched: invalid Config %+v", c))
 	}
 
-	s := &Sched{cfg: c, stores: map[StoreKey]*store{}, flows: map[FlowKey]*flow{}}
+	s := &Sched{cfg: c, stores: map[StoreKey]*store{}, flows: map[FlowKey]*flow{}, closed: map[FlowKey]struct{}{}}
 	s.holding.self()
 	s.spec.self()
 	for i := range s.cls {
@@ -388,6 +396,10 @@ func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 	return credit
 }
 
+// Busy reports whether e is queued or holds a worker: an entry that is
+// neither takes no join.
+func (e *Entry) Busy() bool { return e.state != idle }
+
 // Charge is the worker-time e was charged at its dispatch.
 func (e *Entry) Charge() time.Duration { return time.Duration(e.charge) }
 
@@ -452,7 +464,7 @@ func (s *Sched) setRate(x *store, rate int64) {
 	}
 }
 
-// AddFlow opens f on st, which must be registered.
+// AddFlow opens f on st, which must be registered, under a key never closed.
 func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 	x, ok := s.stores[st]
 	if !ok || x.removed {
@@ -461,6 +473,10 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 
 	if _, ok := s.flows[f]; ok {
 		panic(fmt.Sprintf("sched: flow %d added while already open", f))
+	}
+
+	if _, ok := s.closed[f]; ok {
+		panic(fmt.Sprintf("sched: flow %d added after it was closed", f))
 	}
 
 	fl := &flow{key: f, st: x}
@@ -488,6 +504,7 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	}
 
 	delete(s.flows, f)
+	s.closed[f] = struct{}{}
 	fl.closed = true
 	fl.st.flows--
 

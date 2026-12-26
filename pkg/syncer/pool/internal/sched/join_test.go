@@ -442,3 +442,60 @@ func TestOperationsPerJoinAreFlat(t *testing.T) {
 }
 
 func className(c Class) string { return [...]string{"demand", "background", "speculation"}[c] }
+
+// Promote changes nothing for an entry already a demand, or holding no worker:
+// a second demand joining a promoted flight must not charge its flow a block
+// it does not owe.
+func TestPromoteChangesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		class    Class
+		dispatch bool
+	}{
+		{"already a demand", Demand, true},
+		{"queued", Speculation, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 2, 1)
+			r.store(1, 1)
+			e := r.add(1, tc.class, block, 1)[0]
+			if tc.dispatch {
+				r.next()
+			}
+
+			d := r.fc(1, Demand)
+			running, deficit := d.running, d.deficit
+			r.s.Promote(e)
+
+			if e.Class != tc.class || d.running != running || d.deficit != deficit {
+				t.Fatalf("Promote left class %d, %d demands running, demand deficit %d; want %d, %d, %d unchanged", e.Class, d.running, d.deficit, tc.class, running, deficit)
+			}
+		})
+	}
+}
+
+// A released guess re-homed to the head of a flow on its ring in debt: the
+// flow no longer covers its head, so it parks.
+func TestRehomeJudgesTheNewHead(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1, 2)
+	guess := r.add(1, Speculation, block, 1)[0]
+	r.next()
+	r.s.Requeue(guess)
+	r.s.Release(guess)
+
+	r.add(2, Demand, block, 1)
+	r.add(2, Demand, 0, 1)
+	r.over(r.next(), 1)
+
+	if fc := r.fc(2, Demand); fc.where != onRing || fc.deficit >= 0 {
+		t.Fatalf("flow 2's demand is placed %d with a deficit of %d, want it on its ring in debt, its 0-byte head covered", fc.where, fc.deficit)
+	}
+
+	r.join(2, Demand, guess)
+	r.s.Rehome(guess, 2)
+
+	if !r.s.Parked(2, Demand) {
+		t.Fatalf("flow 2's demand is placed %d with a deficit of %d before a block of %d, want it parked for its new head", r.fc(2, Demand).where, r.fc(2, Demand).deficit, block)
+	}
+}

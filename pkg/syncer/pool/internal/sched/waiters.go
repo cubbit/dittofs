@@ -89,7 +89,8 @@ func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 // beside joined speculation.
 //
 // ponytail: the walk passes every queued speculation a caller joined, at
-// most every queued speculation, and runs only at a full bound. Keep the
+// most every queued speculation, and runs only for a demand that finds the
+// bound or its own queue full. Keep the
 // unjoined speculation on a list of its own when a profile of a full half
 // holding joined speculation shows it.
 func (s *Sched) evictable() *Entry {

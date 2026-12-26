@@ -49,9 +49,9 @@ func byClass[T any](v [classes]T) syncer.ByClass[T] {
 // Each counter is read atomically, but the counters are not read together,
 // so across fields they can disagree while calls move: a call being
 // dispatched may show in neither a store's busy count nor its queue depth.
-//
-// ponytail: Waiters equals QueueDepth, since no caller joins another yet.
-// Add the joined callers to it when fetches join.
+// Waiters is what the scheduler counts against the waiter bound: the queued
+// calls whose entry no join converted, and the joined callers, each on its
+// own flow and class, a converted entry's starter among them.
 func (p *pool) Stats() syncer.Stats {
 	st := syncer.Stats{
 		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
@@ -64,20 +64,23 @@ func (p *pool) Stats() syncer.Stats {
 		for _, s := range p.stores {
 			sh := &s.halves[i]
 			ss := syncer.StoreStats{Store: s.id, Name: s.name, WorkersBusy: int(sh.busy.Load())}
-			var depth [classes]int
+			var depth, waiters [classes]int
 			var hist [classes]syncer.Histogram
 			for c := range classes {
 				hist[c] = sh.wait[c].load()
 			}
 			for _, f := range s.flows {
-				var fd [classes]int
+				var fd, fw [classes]int
 				for c := range classes {
 					fd[c] = int(f.halves[i].depth[c].Load())
+					fw[c] = int(f.halves[i].waiters[c].Load())
 					depth[c] += fd[c]
+					waiters[c] += fw[c]
 				}
-				h.Flows = append(h.Flows, syncer.FlowStats{Flow: f.id, Store: s.id, QueueDepth: byClass(fd), Waiters: byClass(fd)})
+				h.Flows = append(h.Flows, syncer.FlowStats{Flow: f.id, Store: s.id, QueueDepth: byClass(fd), Waiters: byClass(fw)})
 			}
-			ss.QueueDepth, ss.Waiters, ss.QueueWait = byClass(depth), byClass(depth), byClass(hist)
+			ss.QueueDepth, ss.Waiters, ss.QueueWait = byClass(depth), byClass(waiters), byClass(hist)
+			ss.Joined, ss.Rehomed = sh.joined.Load(), sh.rehomed.Load()
 			ss.Transfers = syncer.Outcomes{
 				OK:      sh.outcomes[outcomeOK].Load(),
 				Failed:  sh.outcomes[outcomeFailed].Load(),

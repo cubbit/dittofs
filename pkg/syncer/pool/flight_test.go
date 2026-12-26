@@ -387,8 +387,9 @@ func TestFetchQueuedOnAClosedFlowYieldsTheRefusalOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		name, _, _ := e.putBlock(t, 1)
+		held, _, _ := e.putBlock(t, 2) // another block, so the fetch queues rather than joins
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
 		other := openFlow(t, e.s, e.id)
 		queued := make(chan error, 1)
