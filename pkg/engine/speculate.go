@@ -146,9 +146,9 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // ponytail: the context has no deadline, so a remote that hangs, or demand
 // that starves the speculation class, holds the share's consumers while its
 // reads keep queueing hints, and the queue has no bound but the files the
-// read table keeps, each of at most maxWindowBlocks blocks ahead. Bound the
-// queue with the speculation budget, and give a prefetch a deadline, if the
-// queue's length shows in a profile.
+// read table keeps, and nothing drops a hint its reader has passed until a
+// consumer takes it. Bound the queue with the speculation budget, and give a
+// prefetch a deadline, if the queue's length shows in a profile.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true) // gives back the count readAhead took for it
@@ -233,9 +233,10 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // after the first is not one of them: it keeps a hint from fetching a block
 // the journal came to hold whole while the hint's earlier blocks streamed.
 //
-// ponytail: each hint asks Extents for the whole file, so a file held in many
-// pieces costs that many extents per hint. Ask the journal for one range's
-// extents if the call shows in a sequential read's profile.
+// ponytail: each hint, and each block after its first, asks Extents for the
+// whole file, so a file held in many pieces costs that many extents per ask.
+// Ask the journal for one range's extents if the call shows in a sequential
+// read's profile.
 func (s *speculator) speculate(ctx context.Context, b *binding, h hint) {
 	e := s.e
 	if !s.reads.wanted(h.f, h.gen, h.ahead.End()) {
@@ -297,7 +298,10 @@ resolving:
 
 // ended answers whether a consumer's work must stop: its context ended, or its
 // share's gate or the engine's fill gate shut, read from the gates themselves
-// so no fill starts in the moment before the context's watcher wakes.
+// to narrow the moment a fill can start before the context's watcher wakes.
+// Only a timing test catches its loss: with the context alone,
+// TestUnbindWaitsForConsumersAtTheirFills fails about one run in six without
+// -race.
 func (s *speculator) ended(ctx context.Context, b *binding) bool {
 	return ctx.Err() != nil || b.gate.isShut() || s.e.filling.isShut()
 }

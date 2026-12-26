@@ -189,7 +189,7 @@ func TestReadTableWindow(t *testing.T) {
 		{off: 4, n: 1, window: 8, ahead: [2]int64{8, 13}},
 		{off: 5, n: 1, window: 16, ahead: [2]int64{13, 22}},
 		{off: 6, n: 1, window: 32, ahead: [2]int64{22, 39}},
-		{off: 7, n: 1, window: maxWindowBlocks, ahead: [2]int64{39, 8 + maxWindowBlocks}}, // 33 hints, the most one read queues
+		{off: 7, n: 1, window: maxWindowBlocks, ahead: [2]int64{39, 8 + maxWindowBlocks}}, // 33 hints, the most a one-block read queues
 		{off: 8, n: 1, window: maxWindowBlocks, ahead: [2]int64{8 + maxWindowBlocks, 9 + maxWindowBlocks}},
 	})
 }
@@ -345,5 +345,37 @@ func TestReadTableWantsNoHintTheReaderPassed(t *testing.T) {
 	rt.touch(f, 2*readaheadBlock, readaheadBlock, 8*readaheadBlock, entity.ShareID{})
 	if rt.wanted(f, s.gen, 3*readaheadBlock) {
 		t.Error("a hint ending where the reader's last read ended is still wanted")
+	}
+}
+
+// RFC 8 §7.4's example, read for read: 1 MiB reads at the default cap of 8
+// blocks hint [2, 4), [4, 8) and [8, 20) MiB, and a read at 900 MiB cancels.
+func TestReadTableFollowsTheRFCExample(t *testing.T) {
+	const mib = 1 << 20
+	steps := []struct {
+		off       int64
+		ahead     [2]int64 // MiB
+		window    int64
+		cancelled bool
+	}{
+		{off: 0},
+		{off: 1, ahead: [2]int64{2, 4}, window: 1},
+		{off: 2, ahead: [2]int64{4, 8}, window: 2},
+		{off: 3, ahead: [2]int64{8, 20}, window: 4},
+		{off: 900, cancelled: true},
+	}
+	var rt readTable
+	f := fileIn(0, 0)
+	for _, s := range steps {
+		got := rt.touch(f, s.off*mib, mib, 8*readaheadBlock, entity.ShareID{})
+		want := entity.Extent{Offset: s.ahead[0] * mib, Length: (s.ahead[1] - s.ahead[0]) * mib}
+		if s.ahead[0] == s.ahead[1] {
+			want = entity.Extent{}
+		}
+		st := rt.shards[0].m[f].Value.(*readState)
+		if got.ahead != want || got.cancel != s.cancelled || st.window != s.window {
+			t.Errorf("read [%d, %d) MiB: ahead %+v, cancel %v, window %d; want ahead %+v, cancel %v, window %d",
+				s.off, s.off+1, got.ahead, got.cancel, st.window, want, s.cancelled, s.window)
+		}
 	}
 }

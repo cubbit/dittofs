@@ -445,6 +445,9 @@ func TestAFailedReadsHints(t *testing.T) {
 // continuing read whose scan passes its own block's size but not one
 // read-ahead block fills.
 func TestFillsScanCapCountsInReadaheadBlocks(t *testing.T) {
+	// The test's want, the store's blocks and the journal's fills each keep
+	// both chunks live, which leaves heapCopies no margin: room for a third
+	// chunk is the collector's.
 	r := newAhead(t, 3, rigOpts{})
 	share := r.share
 	share.Settings.ReadaheadBlocks, share.Settings.ReadaheadBytes = 1, 1<<30

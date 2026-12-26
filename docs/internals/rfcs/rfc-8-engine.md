@@ -2916,7 +2916,9 @@ demanded extent.
 **Proposal — fill a demanded extent unless:**
 
 1. the journal's free capacity is below a **low-water mark** reserved for writes;
-2. the read is part of a sequential scan longer than the read-ahead window;
+2. the read is part of a sequential scan longer than the share's read-ahead cap
+   (`readahead.max_blocks`, `readahead.max_bytes`), which the window never passes
+   though it may stop short of it (amended 2026-12-26, the user's choice);
 3. the fetch served a pre-warm that has been asked to yield ([§7.4](#7.4%20The%20speculator)); or
 4. the share's fills in flight are at their **bound**: a fixed 4 MiB, or one chunk
    when a chunk is larger. A read of any size fills span by span, a span being its
@@ -2940,7 +2942,7 @@ large-file workload.
 > - A user opens a 20 MiB spreadsheet evicted last week. Its reads fetch, and
 >   fill: the next open is local. This is the case fill exists for.
 > - A backup job reads a 2 TB disk image once, front to back. Once the scan runs
->   past the read-ahead window, rule 2 declines the fills: filling would push the
+>   past the read-ahead cap, rule 2 declines the fills: filling would push the
 >   whole working set out of the journal for bytes read once. The scan is served
 >   from the remote, and the working set stays.
 > - The journal is 92 % full and writes are being paced. Rule 1 declines every
@@ -4370,7 +4372,7 @@ pipeline states, `count` for operations per commit.
 | stability points, the operations each committed, and group-commit splits ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)) | `engine_stability_points_total`, `engine_pending_existence_ops`, `engine_group_commit_splits_total` | counter, histogram, counter |
 | reads, labelled `class` = `journal`, `hole`, `remote`, `lost`, `corrupt` or `unavailable`; read latency ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | `engine_reads_total`, `engine_read_seconds` | counter, histogram |
 | fetches, labelled `shape` = `chunks` or `block` ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)), and bytes fetched against bytes read | `engine_fetches_total`, `engine_fetch_bytes_total` | counter |
-| fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead window) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
+| fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead cap) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
 | speculative bytes fetched, and those read before eviction; bytes of speculation in flight per share under the worst-n rule, against the share's speculation budget, the limit exported for the same shares, worst being the largest in flight ([§7.4](#7.4%20The%20speculator), S3) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, `engine_speculation_inflight_bytes`, `engine_speculation_inflight_bytes_limit` | counter, counter, gauge, gauge |
 | re-resolutions after an absent object ([§7.7](#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)) | `engine_reresolves_total` | counter |
 | evictions and bytes freed; pacing delays; refusals ([§10](#10.%20Local%20space)) | `engine_evicted_bytes_total`, `engine_pacing_seconds`, `engine_write_refusals_total` | counter, histogram, counter |

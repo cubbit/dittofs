@@ -186,7 +186,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R26 | `fill` decides per demanded extent: fill unless the journal's free capacity is below the fill low-water mark, or the read is part of a sequential scan longer than the read-ahead window | SHOULD | RFC 8 §7.3, §3.1 | T17.5 |
+| R26 | `fill` decides per demanded extent: fill unless the journal's free capacity is below the fill low-water mark, or the read is part of a sequential scan longer than the read-ahead cap (amended 2026-12-26, the user's choice) | SHOULD | RFC 8 §7.3, §3.1 | T17.5 |
 | R27 | `fill` takes plain inputs, does no I/O, holds no component, and calls no other policy function | MUST NOT | RFC 8 §3.1 | T17.5 |
 | R63 | `fill` is a gate, never what keeps a read correct: with the gates' switch off it fills every demanded extent, and the Group A rows still pass | MUST NOT | RFC 8 §3.2, E3; epic 16, D6 | T17.9 |
 | R28 | `Fill` is passed exactly the verified bytes fetched for one carved span, with that span's ref's `Newest` and the `asOf` the journal answered before the covering lookup that produced the fetched resolution: step 1's for a demand read and for its R64 re-fetch, never one read after that lookup; a hint carries the `asOf` of the triggering read's last pass, which the journal answered before the hint's lookup (amended 2026-12-26, the user's choice) | MUST | RFC 8 §7.2; RFC 1 §3.4 | T17.5, T17.6 |
@@ -199,7 +199,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | R30 | The speculator is an unexported struct: it takes each read's `(file, off, len)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
 | R31 | §7.4 S1: every hint is issued through `Prefetch`, and the engine sets no other priority | MUST | RFC 8 §7.4, E25; RFC 3 §4.4 | T17.6 |
 | R32 | §7.4 S2: speculative fills stop while free capacity is below the low-water mark, and queued hints are cancelled when a write meets capacity pressure | invariant | RFC 8 §7.4, E25 | T17.7 |
-| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window | MUST | RFC 8 §7.4 | T17.6, T17.7 |
+| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window; a whole block fetched inside the window may also fill the file's bytes it carries past it, up to one more block | MUST | RFC 8 §7.4 | T17.6, T17.7 |
 | R34 | §7.4 S4: speculation is memory only; a frontier lost to a restart is relearnt from the next reads | MUST | RFC 8 §7.4, §3.3 | T17.4, T17.6 |
 | R35 | §7.4 S5: no speculative fetch for a block the journal holds whole; for a block held in part, only the missing chunks unless the whole block costs fewer round trips | MUST NOT | RFC 8 §7.4, §7.8, E25 | T17.6 |
 | R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints; the window is never more than 64 blocks, whatever the cap, and a read a client delivers out of order resets it too (amended 2026-12-26, the user's choice) | invariant | RFC 8 §7.4 | T17.6 |
@@ -325,8 +325,10 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   all cleared when the window resets, in a table sharded by file like the file table, each shard's lock held for the
   update only, never across I/O. The table holds at most 10⁴ files; the least recently read is
   dropped first, and its queued hints are cancelled with it. A binding's hint queue holds only the
-  queued hints of files in the table, at most one window, `readahead.max_blocks`, per file. That meets §1.1 (keyed by file) and §3.3 (memory). RFC 8 §7.4 keeps this state per
-  open file, but the engine sees no open (NFSv3 has none), so it keeps it per file: two readers
+  queued hints of files in the table, each at most `maxWindowBlocks` blocks ahead of its reader; a
+  hint its reader has passed stays queued until a consumer takes and skips it. That meets §1.1 (keyed
+  by file) and §3.3 (memory). The engine sees no open (NFSv3 has none), so it keeps this state per
+  file, as RFC 8 §7.4 now says (amended 2026-12-26, the user's choice): two readers
   streaming one file at different offsets reset each other's window on every read (R36), and neither
   is read ahead. A `ponytail:` names the ceilings, that one, a file dropped from the table
   relearning its window, and the table being engine-wide, so one share's churn of files can drop
@@ -341,7 +343,8 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
 - **D7, `fill`'s third rule and pre-warm are not built.** They need a pre-warm, which is deferred
   with `PreWarm` (the offload plan's §6.1 row); the function takes no pre-warm input, and adding one
   later changes an unexported signature only. Rule 2 compares the scan's length with the window's
-  cap, `readahead.max_blocks` and `readahead.max_bytes`, the most the window can be. No marker: the
+  cap, `readahead.max_blocks` and `readahead.max_bytes`, which the window never passes; the window also stops at 64 blocks, and
+  rule 2 still reads the whole cap (amended 2026-12-26, the user's choice). No marker: the
   ledger row records it. The speculator issues no hint for a file whose scan rule 2 would decline:
   its fetched chunks could not fill, so read-ahead would fetch each block once more. Past that point
   the scan is served by demand fetches, as RFC 8 §7.3's backup example says. As RFC 8 §7.8 stood,
@@ -728,7 +731,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
   each read's `(file, off, len)` updates the window as R36 says, the only work on `Read`'s
-  goroutine; a read's hints are queued once the journal has answered it, and a read it never answered resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
+  goroutine; a read's hints are queued once the journal has answered it, and a read it never answered that planned hints resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
@@ -747,7 +750,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   rows, made real: read-ahead off for every share the fixture binds. It binds a one-byte read-ahead cap, which also declines a continuing read's fill, so a row comparing read-ahead on and off compares both (amended 2026-12-26, the user's choice). Consumed by `Read`, and by
   T17.7.
 - **Acceptance criteria:**
-  - The window follows R36's example step by step.
+  - The window follows RFC 8 §7.4's example step by step.
   - A held file read sequentially twice issues no prefetch; with one block never written to the
     journal, only that block's chunks are prefetched.
   - After a restart the window starts at zero and opens on the first read that continues the last.
