@@ -23,10 +23,16 @@ type Mechanism interface {
 // Context is what a finished exchange leaves: what it proved, and the keys.
 type Context struct {
 	Evidence vfs.Evidence
+	// Proof is how the exchange proved it: ProofTicket by Kerberos,
+	// ProofSecret by NTLM. Identity answers it.
+	Proof vfs.ProofKind
 	// Keys are what SignIn returned, Session the context key, kept whole.
 	// They key the context's per-message tokens and are never copied into an
 	// Identity.
 	Keys vfs.Keys
+
+	// The per-message operations are Kerberos's; NTLM's context has none.
+
 	// MIC is RFC 4121 §4.2.6.1's MIC token over msg's parts joined in order,
 	// each read where it lies: the RPCSEC_GSS verifier, and krb5i's checksum
 	// over a reply whose data is a segment of its own.

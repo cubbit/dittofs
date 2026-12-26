@@ -102,7 +102,7 @@ func kerberosContext(ev vfs.Evidence, keys vfs.Keys, initiator bool, random io.R
 		return nil, err
 	}
 	m := &tokenKeys{send: send, recv: recv, seal: seal, unseal: unseal, flags: flags, peer: peer, rand: random}
-	return &Context{Evidence: ev, Keys: keys, MIC: m.mic, VerifyMIC: m.verify, Wrap: m.wrap, Unwrap: m.unwrap}, nil
+	return &Context{Evidence: ev, Proof: vfs.ProofTicket, Keys: keys, MIC: m.mic, VerifyMIC: m.verify, Wrap: m.wrap, Unwrap: m.unwrap}, nil
 }
 
 // tokenKeys is one side's per-message state: its checksum and sealing keys
