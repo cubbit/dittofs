@@ -394,7 +394,7 @@ pkg/engine/
   unbind.go               T16.1  the flow carried onto the removed binding and closed after Forget; T16.5 Unbind's removing state and WaitTenant, Drop's CancelTenant
   close.go                T16.1  removed bindings' flows; T16.5 stop step 4's flows after steps 2 and 3
   engine.go               T16.1  New refuses a nil Syncer, and each absent offload member where offload is on
-  types.go                T16.1  Share.BlockTarget; T16.3 Stats.Carver (epic 15 D14)
+  types.go                T16.3  Stats.Carver (epic 15 D14)
   file.go                 T16.2  fileEntry.pass, the registry's entry (the first part's file)
   pass.go                 T16.2  the registry's register and release, the in-flight floor; T16.3 the offload source's Run; T16.7 the removal marks and Removed
   pause.go                T16.4  retune (D13), the put-health read, the skip (D2)
@@ -416,9 +416,9 @@ pkg/engine/
 pkg/metadata/kvstore/
   offload_removal_test.go T16.7  the straddler's clip over the memory KV and Badger (D4)
 internal/node/
-  node.go                 T16.1  every share's Store and BlockTarget from the wiring
+  node.go                 T16.1  every share's Store from the wiring's registration
   arch_test.go            T16.6  enginetest refused in production code
-  content/content.go      T16.1  the syncer built over the stores (pool.New, Register), the store's block target with its default (Share.BlockTarget); T16.9 Params.Settings, Settings(ns) compares the recorded Target
+  content/content.go      T16.1  the syncer built over the stores (pool.New, Register); T16.9 Params.Settings, Settings(ns) compares the recorded Target
   content/content_test.go T16.9  the comparison's table
 test/engine/ungated-known.yaml  T16.6  #5757's three Group A rows, for engine-offload/ungated
 test/suites.yaml          T16.6  engine-offload's option ungated; engine_ungated in lint-go's vet list
@@ -473,13 +473,6 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     share's flow's `Health(d)` (RFC 3 §2.8), the store's own state in direction d, which epic 12's
     health rows read instead of the engine's `Stats`; until then it refuses with `fixture: the
     share's syncer flow is not built`.
-  - `Share` gains `BlockTarget int64`, beside `Store`: the node's share build fills it from the
-    content wiring, which reads the store's `remote.block_target` row at `ScopeRemote`, as `keys.go`
-    reads that scope, but falls back to `remoteDefault.BlockTarget` when the row is missing, where
-    `keys.go` skips it; a 0 would refuse every pass, since the fold refuses one under
-    `carver.MinBlockTarget`. A served share's `Bind` keeps the value it was bound with, as it keeps
-    `Store`, so a change to the `next write` setting waits for the share's next attach; a
-    `decision:` marker at the read records it. T16.3 sets `Pass.BlockTarget` from the binding.
   Consumed by T16.3 (the flow a pass puts through), T16.4 (`Healthy`), T16.5 (the close order),
   epic 17 (`Fetch`, `Prefetch`).
 - **Acceptance criteria:**
@@ -490,8 +483,6 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   - `Drop` closes the share's flow only after `Forget` returned, and a `Drop` retried after a
     `Forget` failure closes it once.
   - `Recorder` no longer refuses.
-  - A binding whose store has no `remote.block_target` row keeps `remoteDefault.BlockTarget`, and
-    one whose row is set keeps its value.
   - `Deps.Carver`, `Deps.Chain` and `Deps.Puts` join the engine's `Deps`, and `New` refuses an
     absent one, by name, only where offload is on: `Deps` gains an `Offload` switch, off by
     default, and `New` refuses an absent member only with it on; epic 21's offload flag (T21.1)
@@ -508,10 +499,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   (R48); `New` with the three offload members absent binds with offload off and is refused naming
   each with it on (catches a default node made to compose keys, or a missing member let through);
   a read through the codec's verification failing on a corrupted object, then `Recorder`
-  naming that failure (catches a recorder that records nothing); a binding's block target read
-  through the fixture and an `export_test.go` accessor, with no `remote.block_target` row and with
-  one set to `carver.MinBlockTarget`, not the default (catches a missing row read as 0, or the row
-  ignored). Doubles: RFC 4's in-memory store (kind 2, RFC 4's suite) under its fault wrapper (kind 3).
+  naming that failure (catches a recorder that records nothing). Doubles: RFC 4's in-memory store (kind 2, RFC 4's suite) under its fault wrapper (kind 3).
 - **Rules:** rule 6, the rewrite; rule 7, `pool` imported by the wiring and tests only.
 
 ### T16.2 The pass registry and the in-flight floor
@@ -555,7 +543,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     reads the batch's shard binding, gathers each file's dirty figures, calls `offloadDue` with
     `uploadWorkers` in `journalStats.Workers` (D8) and runs each pass it returns through `offload.Run`, one goroutine per pass
     (D1), with the binding's flow and store, its `Failures`, `register` and `release` (T16.2), the
-    settings `Bind` checked (§9), `Pass.BlockTarget` from the binding (T16.1), and `func() entity.NamespaceID` reading the binding's current write
+    settings `Bind` checked (§9) and `func() entity.NamespaceID` reading the binding's current write
     namespace (R14). Each file's result goes to `done` as its pass returns; a file `offloadDue`
     placed in no pass answers `Done` when the binding's `Failures` holds no failure for it, since the
     age tick re-posts it when due, and `Retry` when it holds one, so the backoff its failures grew is
@@ -585,10 +573,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   - A file placed in no pass after a failure keeps its backoff; one with no failure answers `Done`.
 - **Tests:** at the scheduler's results and the in-memory journal's offloaded bits (what `Release`
   reads): the share's write namespace changed while a pass runs, its chunk IDs all under the
-  settings the pass was built with (catches settings read again per chunk, epic 15's R12); a share
-  whose store's `remote.block_target` is `carver.MinBlockTarget`, its blocks in the store's object
-  listing no larger than that target plus one chunk (catches `Pass.BlockTarget` left unset, which
-  refuses every pass, or not the binding's); three files, each offloaded and reported once (catches a lost or doubled result, R10); a
+  settings the pass was built with (catches settings read again per chunk, epic 15's R12); three files, each offloaded and reported once (catches a lost or doubled result, R10); a
   poison file's pass held by the store's delay while the other two report (catches a batch run as one
   pass, D1); the store throttling every attempt past the syncer's own throttle bound, so `Upload`
   itself returns `ErrThrottled`, and the file's count read through `offload.Stats` (catches a
@@ -906,13 +891,15 @@ A suggestion only: one pull request per subtask works as well.
   `OffloadMany`'s callback before the guards are released (R17); `Removed func() bool`, called once
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
   (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
-  more this epic fills: `Pass.BlockTarget`, which the binding will set from the store's remote
-  settings' `block_target`, since the fold refuses one under `carver.MinBlockTarget`. Nothing hands
-  it to a pass yet, and only `Validate` reads it: its field is the unexported
-  `remoteSettings.BlockTarget` in `internal/node/content/remote_settings.go`. T16.1 reads it, with
-  its default, at attach and keeps it on the binding, and T16.3 sets each pass's `BlockTarget` from
-  it; and `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut`
-  in T16.1, over `assembler.New`.
+  more this epic fills: `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut` in
+  T16.1, over `assembler.New`; and `Pass.BlockTarget`, the store's `remote.block_target`. That
+  setting is the unexported `remoteSettings.BlockTarget` in
+  `internal/node/content/remote_settings.go`, of class `next write`, defaulting to
+  `remoteDefault.BlockTarget`; only `Validate` reads it today. No subtask here reads it yet, and the
+  fold refuses a target under `carver.MinBlockTarget`, so a pass left at 0 is refused: before T16.3
+  runs passes, this epic names the subtask that reads it (falling back to the default when the row
+  is missing, where `keys.go` skips a missing row), how it reaches the binding, and the test at the
+  pass that shows it arrived.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
