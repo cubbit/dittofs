@@ -410,7 +410,9 @@ func TestAFillOutlivesItsRead(t *testing.T) {
 }
 
 // A fill that ended gives its bytes back to its share's bound: fills made one
-// after another go past the bound in total with none declined.
+// after another go past the bound in total with none declined. The reads run
+// from the file's end back, so none continues the last and nothing is read
+// ahead: every fill counted is a demanded one.
 func TestAnEndedFillLeavesTheShareBound(t *testing.T) {
 	const n = engine.FillBoundBytes/fillChunk + 2 // two chunks past the bound
 	r := newRemote(t, rigOpts{fills: true, maxChunk: fillChunk, heapSlack: heapCopies * n * fillChunk})
@@ -420,7 +422,8 @@ func TestAnEndedFillLeavesTheShareBound(t *testing.T) {
 	}
 	f, want, _, _ := r.carvedFile(t, "ended", chunks...)
 	for i := range n {
-		r.read(t, f, int64(i)*fillChunk, want[i*fillChunk:(i+1)*fillChunk])
+		at := n - 1 - i
+		r.read(t, f, int64(at)*fillChunk, want[at*fillChunk:(at+1)*fillChunk])
 		r.waitFills(t, int64(i+1), 0)
 	}
 }
