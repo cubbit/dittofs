@@ -52,7 +52,7 @@ func (e *Engine) SpeculationIdleForTest(s entity.ShareID) bool {
 	b := e.table()[s]
 	b.hints.mu.Lock()
 	defer b.hints.mu.Unlock()
-	return len(b.hints.q) == 0 && b.hints.running == 0 && e.filling.st.Load()&^shutBit == 0
+	return len(b.hints.q) == 0 && b.hints.running == 0 && e.FillingIdleForTest()
 }
 
 // FillingIdleForTest reports whether no fill and no read-ahead consumer runs

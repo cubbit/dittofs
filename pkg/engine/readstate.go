@@ -71,6 +71,7 @@ type seen struct {
 // continues, or count a read within the window's reach as continuing, if
 // concurrent readers of one file or reordered reads show; take the cap from
 // RFC 24's memory budget once it sets one.
+//
 // A read is recorded at the end it asks for, before it answers, so a short
 // or failed read records more than it read and the next read from where it
 // stopped does not continue it; record the answered end once a broken scan
@@ -89,8 +90,8 @@ type readShard struct {
 }
 
 // touch records a read of n bytes of f at off, of share, the share's window
-// cap being capBytes, and answers what it saw. A read that continues the last opens
-// the window at one block, or doubles it, up to capBytes' whole blocks, and
+// cap being capBytes, and answers what it saw. A read that continues the
+// last opens the window at one block, or doubles it, up to capBytes' whole blocks, and
 // reads ahead to the window's end past the read, each byte once; a scan past
 // capBytes reads nothing more ahead, as fill would decline its bytes. A read
 // that does not continue resets the window and moves the generation on.
