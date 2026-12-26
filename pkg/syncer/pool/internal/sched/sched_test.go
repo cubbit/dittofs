@@ -1417,11 +1417,11 @@ func TestPanics(t *testing.T) {
 		{"AddFlow under a closed key", func(r *rig) { r.store(1, 1); r.s.CloseFlow(1); r.s.AddFlow(1, 1) }, "sched: flow 1 added after it was closed"},
 		{"Join of an idle entry", func(r *rig) {
 			r.store(1, 1)
-			_, _ = r.s.Join(1, Demand, &Entry{Flow: 1, Class: Demand})
+			_ = r.s.Join(1, Demand, &Entry{Flow: 1, Class: Demand})
 		}, "sched: Join of class 0, to an entry in state 0"},
 		{"Join with no such class", func(r *rig) {
 			r.store(1, 1)
-			_, _ = r.s.Join(1, classes, r.add(1, Demand, block, 1)[0])
+			_ = r.s.Join(1, classes, r.add(1, Demand, block, 1)[0])
 		}, "sched: Join of class 3, to an entry in state 1"},
 		{"Rehome of an entry not joined", func(r *rig) {
 			r.store(1, 1, 2)

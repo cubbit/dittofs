@@ -40,10 +40,14 @@ func flowStats(t *testing.T, s syncer.Syncer, f syncer.FlowID) syncer.FlowStats 
 	return syncer.FlowStats{}
 }
 
-// noWaiters fails t if any flow of s still shows a waiter in the fetch half:
-// every joined caller left drops its waiter.
+// noWaiters fails t if any flow of s still shows a waiter in the fetch half,
+// or the half still lists a flight: every joined caller left drops its
+// waiter, and every flight ended leaves the half's table.
 func noWaiters(t *testing.T, s syncer.Syncer) {
 	t.Helper()
+	if n := pool.Flights(s, pool.FetchHalf); n != 0 {
+		t.Errorf("the fetch half lists %d flights once every call returned, want none", n)
+	}
 	for _, fs := range s.Stats().Fetch.Flows {
 		if fs.Waiters != (syncer.ByClass[int]{}) {
 			t.Errorf("flow %d's waiters once every call returned = %+v, want none", fs.Flow, fs.Waiters)
@@ -58,7 +62,7 @@ func noWaiters(t *testing.T, s syncer.Syncer) {
 func TestCallsOfOneChunkMakeOneGet(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e := newFetchEnv(t, 1)
+		e := newFetchEnv(t, 2) // a flow's cap of joined callers, 8, holds the 7
 		name, cs, ranges := e.putBlock(t, 1)
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
 		want := []remote.ChunkRange{ranges[2]}
@@ -443,12 +447,118 @@ func TestJoinRefusedInAnUnhealthyDirection(t *testing.T) {
 		if st := storeStats(t, r.s, a.id, pool.FetchHalf); st.Joined != 0 || st.Refused.Unhealthy != 1 {
 			t.Errorf("Joined = %d, Refused.Unhealthy = %d; want 0 and 1", st.Joined, st.Refused.Unhealthy)
 		}
-		noWaiters(t, r.s)
 		release()
 		if res := <-running; len(res.errs) != 0 || len(res.cs) != 1 {
 			t.Errorf("the running fetch yielded %d chunks and %v, want its chunk and no error", len(res.cs), res.errs)
 		}
+		noWaiters(t, r.s)
 	})
+}
+
+// A flow's joined callers of a class are capped at its queue length, past
+// which its join is refused as queue_full, and hold no slot of the half's
+// waiter bound: with two flows each at their cap, a third flow's call is
+// still admitted (joins counted against the bound fill it from two flows and
+// refuse the third as waiters_full; joins with no cap admit a fifth).
+func TestJoinsHaveAPerFlowCap(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 0)
+		other, ocs, _ := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		starter := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+
+		capped := openFlow(t, e.s, e.id)
+		var joiners []<-chan result
+		for _, f := range []syncer.Flow{capped, openFlow(t, e.s, e.id)} {
+			for range pool.QueueMultiple { // a pool of one: the cap
+				joiners = append(joiners, fetchAsync(f.Fetch(t.Context(), name, nil, nil)))
+			}
+		}
+		synctest.Wait()
+
+		past := <-fetchAsync(capped.Fetch(t.Context(), name, nil, nil))
+		if len(past.cs) != 0 || len(past.errs) != 1 || !errors.Is(past.errs[0], remote.ErrThrottled) || !strings.Contains(past.errs[0].Error(), "queue_full") {
+			t.Errorf("a join past its flow's cap yielded %d chunks and %v, want one error wrapping remote.ErrThrottled that says queue_full", len(past.cs), past.errs)
+		}
+		third := fetchAsync(openFlow(t, e.s, e.id).Fetch(t.Context(), other, nil, nil))
+		synctest.Wait()
+		if ss := e.storeStats(t); ss.Refused.QueueFull != 1 || ss.Refused.WaitersFull != 0 {
+			t.Errorf("Refused.QueueFull = %d, Refused.WaitersFull = %d; want 1, the join past the cap, and 0", ss.Refused.QueueFull, ss.Refused.WaitersFull)
+		}
+
+		release()
+		for i, ch := range append([]<-chan result{starter}, joiners...) {
+			if res := <-ch; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+				t.Errorf("caller %d of the shared fetch yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+			}
+		}
+		if res := <-third; len(res.errs) != 0 || !sameChunks(res.cs, ocs) {
+			t.Errorf("the third flow's call yielded %x and %v, want every chunk of its block and no error", hashes(res.cs), res.errs)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A background caller joins a running Prefetch but never a queued one: it
+// queues its own fetch instead, so it does not wait in the speculation class
+// (a background join of a queued guess waits behind every queued
+// background).
+func TestBackgroundJoinsOnlyARunningGuess(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		queued bool // a held get of another block keeps the guess queued
+		joined uint64
+		gets   int // the holder's, if any, the guess's and any of its own
+	}{
+		{"queued", true, 0, 3},
+		{"running", false, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			synctest.Test(t, func(t *testing.T) {
+				e := newFetchEnv(t, 1)
+				held, _, _ := e.putBlock(t, 0)
+				name, cs, _ := e.putBlock(t, 1)
+				release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+				var holder <-chan result
+				if tc.queued {
+					holder = fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+					synctest.Wait()
+				}
+				guess := fetchAsync(e.f.Prefetch(t.Context(), name, nil, nil))
+				synctest.Wait()
+				bg, err := e.s.OpenFlow(e.id, true)
+				if err != nil {
+					t.Fatalf("OpenFlow of a background flow = %v, want nil", err)
+				}
+				reader := fetchAsync(bg.Fetch(t.Context(), name, nil, nil))
+				synctest.Wait()
+				if ss := e.storeStats(t); ss.Joined != tc.joined {
+					t.Errorf("Joined = %d, want %d", ss.Joined, tc.joined)
+				}
+
+				release()
+				if holder != nil {
+					<-holder
+				}
+				for _, who := range []struct {
+					name string
+					ch   <-chan result
+				}{{"the Prefetch", guess}, {"the background read", reader}} {
+					if res := <-who.ch; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+						t.Errorf("%s yielded %x and %v, want every chunk and no error", who.name, hashes(res.cs), res.errs)
+					}
+				}
+				if got := gets(e.mem); len(got) != tc.gets {
+					t.Errorf("%d gets reached the store, want %d", len(got), tc.gets)
+				}
+				noWaiters(t, e.s)
+			})
+		})
+	}
 }
 
 // A caller that leaves its loop at chunk 0 while a joined caller reads on
@@ -676,9 +786,9 @@ func TestRehomedThrottledGuessSpendsTheReserve(t *testing.T) {
 // Closing a flow fails only its own callers of a fetch another flow's caller
 // joined: the other caller fetches the block again on its own flow and is
 // yielded all of it, whether the fetch was queued, re-homed to the joiner's
-// flow or waiting out a throttled try's backoff, and when the flow closed is
-// the one a demand re-homed a guess to (a close that fails every caller of
-// the fetch fails the other flow's).
+// flow or waiting out a throttled try's backoff, re-homed or not, and when
+// the flow closed is the one a demand re-homed a guess to (a close that
+// fails every caller of the fetch fails the other flow's).
 func TestClosingAFlowFailsNoOtherFlowsCaller(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -690,6 +800,7 @@ func TestClosingAFlowFailsNoOtherFlowsCaller(t *testing.T) {
 		{"queued", false, false, false, 2},
 		{"re-homed", true, false, false, 2},
 		{"in a throttled try's backoff", false, true, false, 1},
+		{"re-homed, in a throttled try's backoff", true, true, false, 1},
 		{"the flow it was re-homed to", true, false, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

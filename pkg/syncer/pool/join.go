@@ -141,18 +141,12 @@ func (h *half) joinable(fl *flight, c sched.Class) bool {
 // join attaches cr to fl for the chunks of want fl will still bring, and
 // returns how many of want's first chunks that is, zero when fl brings none
 // or cr may not join it. A join passes admission as a call does, the flow
-// closed and the direction's health first, then the scheduler's waiter
-// bound, and its refusal is returned with nothing attached. A demand joining
-// a queued speculative or background entry re-homes it to its own flow in
-// the demand class, and one joining a running one promotes it. The caller
-// holds the lock.
-//
-// decision: a join is admitted against the half's waiter bound as RFC 3
-// §2.9 has it, and its caller is never displaced, so one flow's joined
-// callers can hold the bound up to its share and leave a later call of
-// another flow with nothing to displace, refused as WaitersFull. Bound a
-// flow's joined callers apart if WaitersFull refusals are seen while one
-// block's readers hold most of the bound.
+// closed and the direction's health first, then its flow's cap of joined
+// callers per class, the queue length, outside the half's waiter bound, so
+// no flow's joins refuse another flow's call (RFC 3 §2.9); its refusal is
+// returned with nothing attached. A demand joining a queued speculative or
+// background entry re-homes it to its own flow in the demand class, and one
+// joining a running one promotes it. The caller holds the lock.
 func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, error) {
 	if !h.joinable(fl, cr.class) {
 		return 0, nil
@@ -164,7 +158,7 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 		return 0, nil
 	}
 	f, e := cr.flow, &fl.cl.e
-	victims, err := h.gate(f, func() ([]*sched.Entry, error) { return h.s.Join(sched.FlowKey(f.id), cr.class, e) })
+	_, err := h.gate(f, func() ([]*sched.Entry, error) { return nil, h.s.Join(sched.FlowKey(f.id), cr.class, e) })
 	if err != nil {
 		fl.mu.Unlock()
 		return 0, err
@@ -181,9 +175,6 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	// waiters stay as they were.
 	f.halves[h.i].waiters[cr.class].Add(1)
 	f.store.halves[h.i].joined.Add(1)
-	for _, v := range victims {
-		h.refuse(v)
-	}
 	if cr.class == sched.Demand && e.Class != sched.Demand {
 		if _, queued := h.waiting[e]; queued {
 			h.rehome(fl.cl, f)

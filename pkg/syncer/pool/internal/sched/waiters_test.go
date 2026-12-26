@@ -50,8 +50,6 @@ func (r *rig) checkWaiters(when string) {
 				}
 			}
 
-			w += fc.joined
-
 			if fc.shared != shared {
 				r.t.Fatalf("%s: flow %d class %d counts %d queued joined entries; its queue holds %d", when, fl.key, c, fc.shared, shared)
 			}

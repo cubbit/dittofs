@@ -222,14 +222,14 @@ func TestReleaseRejudgesFlowInDebt(t *testing.T) {
 }
 
 // Each join seed of FuzzSched's corpus decodes, with the join steps drawn, to
-// a run that joins at a full bound, leaves, re-homes and promotes, so the
+// a run that joins past its flow's cap, leaves, re-homes and promotes, so the
 // corpus reaches the steps it was added for however the decoding changes.
 func TestJoinSeedsReachTheirSteps(t *testing.T) {
 	converted, unconverted := 0, 0
 
 	for p, r := range seedsReach(t, "seed-join-*", true, opJoin, opLeave, opRehome, opPromote) {
-		if r.m.boundJoins == 0 {
-			t.Errorf("%s: no join met a full bound, want at least one", p)
+		if r.m.capJoins == 0 {
+			t.Errorf("%s: no join met its flow's cap, want at least one", p)
 		}
 
 		converted, unconverted = converted+r.m.convertedRequeues, unconverted+r.m.unconvertedRequeues

@@ -302,8 +302,9 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal ends a fetch before any try handed a chunk,
-		// before its first try or in a throttled try's backoff, since a try
-		// that handed one is never retried, so c has its whole run to fetch.
+		// before its first try or before the retry of a try that handed
+		// none, since a try that handed one is never retried, so c has its
+		// whole run to fetch.
 		//
 		// decision: the got check cannot fail today and no test reaches it;
 		// it keeps a caller handed chunks on the refusal, failing closed, as

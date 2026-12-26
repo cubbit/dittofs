@@ -71,7 +71,7 @@ var frozen = map[string][]string{
 		"func (*Sched).Credit(f FlowKey, c Class) time.Duration",
 		"func (*Sched).Done(e *Entry, held time.Duration)",
 		"func (*Sched).Has(st StoreKey) bool",
-		"func (*Sched).Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error)",
+		"func (*Sched).Join(f FlowKey, c Class, to *Entry) error",
 		"func (*Sched).Leave(f FlowKey, c Class)",
 		"func (*Sched).Next() *Entry",
 		"func (*Sched).Parked(f FlowKey, c Class) bool",

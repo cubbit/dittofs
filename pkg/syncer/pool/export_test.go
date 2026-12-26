@@ -292,6 +292,18 @@ const (
 // starts, before its get loop. Call it before any transfer.
 func SetFlightHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].flightHook = hook }
 
+// Flights is the flights half i lists, under its lock.
+func Flights(s syncer.Syncer, i int) int {
+	h := s.(*pool).halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, fls := range h.flights {
+		n += len(fls)
+	}
+	return n
+}
+
 // SetStartHook makes half i run hook under its lock as a call that found no
 // flight to join starts its own.
 func SetStartHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].startHook = hook }

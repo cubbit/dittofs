@@ -381,13 +381,14 @@ func (l *loop) op() string {
 	return "put"
 }
 
-// closed is the transfer's error once a close stopped it before a try: the
-// last try's error, which wraps remote.ErrTransient after a slow tail since
-// the cut try's put may still have landed, or, before any try, the flow's
-// closed refusal, nothing having been sent, counted as a refusal like one
-// at admission.
+// closed is the transfer's error once a close stopped it before a try: for a
+// put that tried, the last try's error, which wraps remote.ErrTransient after
+// a slow tail since the cut try's put may still have landed; otherwise the
+// flow's closed refusal, counted as a refusal like one at admission. A get
+// landed nothing whatever it tried, and its callers tell a close from its
+// refusal (see foreign).
 func (l *loop) closed() error {
-	if l.last != nil {
+	if l.last != nil && l.dir != remote.DirGet {
 		return l.last
 	}
 	l.cl.sh.refused[sched.Closed].Add(1)

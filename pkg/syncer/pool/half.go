@@ -89,7 +89,7 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
-			QueueLen: queueMultiple * workers,
+			QueueLen: queueMultiple * workers, // and each flow's joined callers per class
 			Waiters:  waiterMultiple * workers,
 			MaxBlock: maxBlock,
 		}),

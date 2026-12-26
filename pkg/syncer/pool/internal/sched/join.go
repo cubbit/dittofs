@@ -4,19 +4,21 @@ import "fmt"
 
 // Joins: a caller waiting on an entry another caller started.
 //
-// decision: a join enters the scheduler as a waiter, never as an entry: each
-// attached caller is one waiter on its own flow and class, whatever entry it
-// waits on, admitted against the waiter bound as Add admits a call, with
-// displacement and eviction, and dropped by Leave. A queue length bounds a
-// flow's entries, and a join adds none, so it is never refused as QueueFull.
-// The first admitted join of an entry queued fresh converts it: its starter's
-// waiter becomes a joined caller of its flow (Join's doc says when the
-// starter leaves with Leave), and the entry holds no waiter of its own from
-// then on, a Requeue of it adding none. Any other entry keeps its own waiter
-// whenever queued, its starter's, as Requeue gives it, whatever its joins. So
-// each caller is one waiter, and waiters and running entries not converted
-// together stay within the bound plus the pool, as Requeue's decision has it.
-// Revisit if the pool needs a waiter per entry rather than per caller.
+// decision: a join enters the scheduler as a joined caller, never as an
+// entry or a waiter: each attached caller counts on its own flow and class,
+// whatever entry it waits on, bounded per flow and class by the queue
+// length, refused past it as QueueFull, and dropped by Leave. The half's
+// waiter bound counts queued entries alone, so no flow's joins take a slot
+// another flow's call needs, and no join displaces or evicts (RFC 3 §2.9).
+// The first admitted join of an entry queued fresh converts it: its
+// starter's waiter becomes a joined caller of its flow (Join's doc says when
+// the starter leaves with Leave), and the entry holds no slot of the bound
+// from then on, a Requeue of it adding none. Any other entry keeps its own
+// waiter whenever queued, its starter's, as Requeue gives it, whatever its
+// joins. So the half's joined callers are at most its open flows times the
+// queue length per class, each flow's starters over that by its converted
+// entries, beside the bound. Revisit if many flows' joins together are seen
+// holding memory the bound was meant to cap.
 //
 // decision: an entry stays joined once a caller joined it, after every joiner
 // has left too: Leave names a flow and class, not the entry, so the scheduler
@@ -38,57 +40,37 @@ import "fmt"
 // queued, until its Done, Remove or refusal, one waiter too many and never
 // one too few.
 //
-// Join returns the one entry, if any, refused in its place, its Refused set to
-// Displaced or Evicted, as Add does. Neither is ever to, nor any other entry a
-// caller joined. A flow not open refuses the join as Closed, and the waiter
-// bound as WaitersFull, by Add's rules. It panics on an entry neither queued
+// A flow not open refuses the join as Closed, and one holding a queue length
+// of joined callers of c as QueueFull; a converted starter is counted past
+// it, as its waiter only changes kind. It panics on an entry neither queued
 // nor dispatched, and on a class that does not exist.
-func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) {
+func (s *Sched) Join(f FlowKey, c Class, to *Entry) error {
 	if to.state == idle || c >= classes {
 		panic(fmt.Sprintf("sched: Join of class %d, to an entry in state %d: a class that does not exist or an idle entry", c, to.state))
 	}
 
 	fl, ok := s.flows[f]
 	if !ok {
-		return nil, Closed
+		return Closed
 	}
 
-	// Marked first, so displacement and eviction pass over to as over any
-	// joined entry.
-	queued := to.state == waiting && !to.kept
-	first := !to.joined
-	if first {
+	if fl.fc[c].joined >= s.cfg.QueueLen {
+		return QueueFull
+	}
+
+	if !to.joined {
 		to.joined = true
-		if queued {
+		if to.state == waiting && !to.kept {
 			to.fc.shared++
+			to.fc.joined++ // its starter's waiter, now a joined caller's
+			to.converted = true
+			s.wait(to.fc.f, -1, false)
 		}
-	}
-
-	v, err := s.admit(fl, c, false)
-	if err != nil {
-		if first {
-			to.joined = false
-			if queued {
-				to.fc.shared--
-			}
-		}
-
-		return nil, err
-	}
-
-	if first && queued {
-		to.fc.joined++ // its starter's waiter, now a joined caller's
-		to.converted = true
 	}
 
 	fl.fc[c].joined++
-	s.wait(fl, 1, false)
 
-	if v != nil {
-		victims = []*Entry{v}
-	}
-
-	return victims, nil
+	return nil
 }
 
 // Leave drops one joined caller of flow f and class c. The class is the one it
@@ -123,7 +105,6 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 	}
 
 	fc.joined--
-	s.wait(fl, -1, false)
 }
 
 // Rehome moves e, queued and joined, to flow f's demand queue, at its tail,

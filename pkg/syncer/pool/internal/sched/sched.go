@@ -93,7 +93,8 @@ type Entry struct {
 	// joined reports that a caller joined it (Join), and converted that its
 	// first admitted join found it queued fresh and turned its starter's
 	// waiter into a joined caller. Queued, it holds a waiter of its own unless
-	// converted; its joined callers are waiters on their own flows.
+	// converted; its joined callers count on their own flows, outside the
+	// waiter bound.
 	joined, converted bool
 }
 
@@ -148,8 +149,7 @@ type Sched struct {
 	cls      [classes]class
 	inflight int
 
-	// waiters is the half's queued entries not converted and its joined
-	// callers, holding the flows holding any, m their count, spec the queued
+	// waiters is the half's queued entries not converted, holding the flows holding any, m their count, spec the queued
 	// speculation, oldest first, and lastVictim the flow last displaced from.
 	waiters    int
 	holding    node[*flow]
@@ -191,7 +191,7 @@ type flow struct {
 	// kept so a cap check reads one field rather than summing its classes'
 	// running counts.
 	held    int
-	waiters int         // queued entries not converted, and joined callers, across classes
+	waiters int         // queued entries not converted, across classes
 	kept    int         // requeued entries among them, converted ones left out; not in its share
 	wn      node[*flow] // its link in the list of flows holding waiters
 	closed  bool
@@ -297,8 +297,8 @@ type flowClass struct {
 	// quantum, kept to pay its next debt at a correction and never a turn's
 	// credit; it is dropped with its credit when its queue empties.
 	bank int64
-	// joined is the flow's callers of this class joined to an entry, each a
-	// waiter (Join); shared the queued entries a caller joined, requeued ones
+	// joined is the flow's callers of this class joined to an entry, at most
+	// the queue length past its converted starters (Join); shared the queued entries a caller joined, requeued ones
 	// left out, which displacement passes over as it passes requeued ones.
 	joined, shared int
 }
@@ -498,9 +498,9 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 }
 
 // CloseFlow takes f out of the scheduler and returns its queued entries,
-// each refused as Closed, and drops its joined callers' waiters. Its running
+// each refused as Closed, and drops its joined callers. Its running
 // entries' Done return their workers and correct nothing. Callers of other
-// flows joined to an entry it returns stay waiters on their flows until each
+// flows joined to an entry it returns stay counted on their flows until each
 // leaves with Leave.
 func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	fl, ok := s.flows[f]
@@ -526,9 +526,8 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 
 		s.emptied(fc)
 
-		// The pool detaches its joined callers: their waiters go here, and a
-		// later Leave on f does nothing.
-		s.wait(fl, -fc.joined, false)
+		// The pool detaches its joined callers: they go here, and a later
+		// Leave on f does nothing.
 		fc.joined = 0
 	}
 
