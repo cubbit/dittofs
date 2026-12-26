@@ -290,6 +290,8 @@ var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 // decision: a detach and an outage past the syncer's retry bound both end a
 // fetch wrapping remote.ErrTransient, so either is fetched once more: an
 // outage waits through the retry bound twice, at most the read's deadline.
+// The syncer's own retries already resume past the chunks yielded, so an
+// outage's second fetch only spends the bound again on the same chunks.
 // remote.ErrThrottled, which wraps ErrTransient, is told apart first and
 // never fetched again. Withdrawn if the syncer gives a detach an error of its
 // own.

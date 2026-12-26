@@ -928,11 +928,14 @@ func TestATransientCorruptFetchIsCorrupt(t *testing.T) {
 }
 
 // A fetch of a read's chunks that ends transient after yielding its first
-// chunk, as a detach ends it, is fetched once more for the chunk it did not
-// yield, and the read returns every byte. The syncer resumes the cut get
-// itself, so its resumed tries fail too until its error attempts run out.
+// chunk, here once the syncer's resumed tries ran out, is fetched once more
+// for the chunk it did not yield, and the read returns every byte. A yielding
+// try counts as an attempt, so the cut and three failed resumes spend them.
 func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T) {
-	const syncerTries = 4 // a fetch transfer's error attempts (RFC 3 §2.4)
+	// The syncer's error attempts per fetch transfer, pool's maxErrorAttempts
+	// (RFC 3 §2.4); the rig's fetch workers give the budget a token for each
+	// retry. A change to either fails the asked check or the read.
+	const syncerTries = 4
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.chunkedFile(t, "cut", payload(4*kib, 14), payload(4*kib, 15))
 	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[1].Length+at[2].Length/2))
