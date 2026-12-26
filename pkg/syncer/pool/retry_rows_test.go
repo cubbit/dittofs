@@ -484,7 +484,7 @@ func TestRetryRowRFC4ErrorsAsTheyAre(t *testing.T) {
 		{"ErrTransient", remote.ErrTransient, remote.DirPut, true, true, remote.ErrTransient},
 		{"ErrTransient", remote.ErrTransient, remote.DirGet, true, true, remote.ErrTransient},
 		{"ErrCorrupt", remote.ErrCorrupt, remote.DirPut, true, true, remote.ErrCorrupt},
-		{"ErrCorrupt", remote.ErrCorrupt, remote.DirGet, false, false, nil},
+		{"ErrCorrupt", remote.ErrCorrupt, remote.DirGet, true, false, nil},
 		{"ErrMalformed", remote.ErrMalformed, remote.DirPut, false, false, nil},
 		{"ErrMalformed", remote.ErrMalformed, remote.DirGet, false, false, nil},
 		{"an error wrapping none", local, remote.DirPut, false, false, nil},

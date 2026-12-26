@@ -32,6 +32,7 @@ const (
 	retryFloor
 	retryStalled
 	retryTrickle
+	retryVerify
 	retryReasons
 )
 
@@ -95,8 +96,7 @@ type try struct {
 	// half's lock on the flight's goroutine, which reads it without; the
 	// try's supervisor, watch, reads it under the lock. No rule cuts a try
 	// that yielded at the first-byte bound or as a slow tail: the callers'
-	// time with what they were given is not the store's, and a get that
-	// yielded is never retried.
+	// time with what they were given is not the store's.
 	yielded bool
 }
 
@@ -142,6 +142,7 @@ type loop struct {
 	dir     remote.Direction
 	demand  bool // an error retry may spend the budget's reserve
 	attempt func(context.Context, remote.Meter) error
+	more    func() bool // a fetch's: whether its next try has anything to ask for; nil for a put
 
 	t        tries
 	charged  bool // an error retry took a budget token
@@ -349,17 +350,30 @@ func (l *loop) run(ctx context.Context) error {
 			err = fmt.Errorf("syncer: %w: store %q: %s of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name, rule)
 		}
 		l.last = err
-		if tr.yielded {
-			// A get that yielded anything is not retried: a retry would
-			// yield its chunks again. Its error is reported once.
+		if l.more != nil && !l.more() {
+			// Every chunk the get asked for was handed before the error,
+			// such as a whole block's bytes past its last body: a retry
+			// would ask for nothing.
 			return l.ended(ctx, err)
 		}
 
+		// A get's retry, of whichever kind, resumes past what its attempt
+		// handed, so no caller sees a chunk twice (RFC 3 §2.4).
 		switch v.retry {
 		case errorRetry:
 			if !l.retry(ctx, rule) {
 				return l.ended(ctx, err)
 			}
+		case verifyRetry:
+			// decision: the re-get takes no budget token and waits no
+			// backoff (RFC 3 §2.4): a byte flipped in transit says nothing
+			// about the store's load, so there is none to back off from, and
+			// it is bounded at one per transfer. Wait a backoff if re-gets
+			// are seen to fail again together, as a store failing would.
+			if ctx.Err() != nil || !l.t.next(verifyRetry) {
+				return l.ended(ctx, err)
+			}
+			l.cl.sh.retries[retryVerify].Add(1)
 		case throttledRetry:
 			if ok, rerr := l.requeue(ctx); !ok {
 				if rerr != nil {
@@ -481,6 +495,15 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 		return false, nil
 	}
 	cl.wake = make(chan struct{})
+	// The worker-time held past the dispatch charge, a get's callers' loop
+	// bodies included, is the flow's (RFC 3 §2.9): owed until the transfer
+	// is done, and never refunded below the charge.
+	//
+	// decision: a transfer that ends during a backoff is never done, so what
+	// its throttled tries owed is not paid. Pay it where the backoff ends
+	// the transfer if flows are seen to run ahead after throttled gets that
+	// end there.
+	cl.owed += max(h.clock.Elapsed()-cl.start-cl.e.Charge(), 0)
 	h.s.Requeue(&cl.e)
 	h.hold(cl, -1)
 	l.holding = false

@@ -93,6 +93,7 @@ func (p *pool) Stats() syncer.Stats {
 				Floor:     rt[retryFloor].Load(),
 				Stalled:   rt[retryStalled].Load(),
 				Trickle:   rt[retryTrickle].Load(),
+				Verify:    rt[retryVerify].Load(),
 			}
 			ss.RetryBudgetExhausted = sh.exhausted.Load()
 			ss.ThrottleLimit = int(sh.limit.Load())

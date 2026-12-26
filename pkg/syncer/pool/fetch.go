@@ -37,8 +37,9 @@ func (f *flow) Prefetch(ctx context.Context, name remote.Name, want []remote.Chu
 // pulled: the call then queues in the fetch half charged at fetchSize(want),
 // and once dispatched its flight pulls the store's Get with each try's meter
 // on a goroutine of its own, handing each chunk to the caller, who yields it,
-// and retrying a get that failed before it handed anything within RFC 3
-// §2.4's bounds. A refusal, ctx ending while queued or while the flight runs,
+// and retrying a failed get within RFC 3 §2.4's bounds, each retry asking
+// only for the chunks not yet handed, and a chunk that failed verification
+// got again once. A refusal, ctx ending while queued or while the flight runs,
 // or the error that ended the transfer, is yielded once and ends the stream.
 // Leaving the loop, or ctx ending, detaches the caller, and the flight's get
 // stops once no caller is left; the slot is returned when the flight ends.
@@ -63,33 +64,40 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 	}
 }
 
-// get is one get try, pulled on the flight's goroutine: it hands each chunk of
-// the store's Get to the flight's callers, its window paused while they hold
-// it, and returns nil once the stream ended whole, or the error that ended it:
-// the store's, or the try's ctx's once a rule cut it or the last caller left.
-// Every error ends the try unhanded (RFC 3 §1.3: an error ends the stream): the
-// loop retries it while the try has handed nothing, and the flight's callers
-// are told the transfer's error once, with the hash the store's Get yielded it
-// with when it is that error and final: one the loop does not retry, or one
-// after a chunk was handed. ctx is checked as the next chunk comes, not as the
-// last one is handed, so a stream ends whole once a caller moved past its last
-// chunk, even if ctx ends first; once every caller left at a chunk, the get
-// pulls no more and ends with the last one's cancel.
+// get is one get try, pulled on the flight's goroutine: it asks the store's
+// Get for what the flight has not handed yet (see rest), hands each chunk to
+// the flight's callers, its window paused while they hold it, and returns nil
+// once the stream ended whole, or the error that ended it: the store's, or
+// the try's ctx's once a rule cut it or the last caller left. Every error
+// ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
+// retries it, resuming, and the flight's callers are told the transfer's
+// error once, with the hash the store's Get yielded it with when it is that
+// error and names its chunk: one the loop does not retry, or a chunk's failed
+// verification. ctx is checked as the next chunk comes, not as the last one
+// is handed, so a stream ends whole once a caller moved past its last chunk,
+// even if ctx ends first; once every caller left at a chunk, the get pulls no
+// more and ends with the last one's cancel.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	l := fl.l
 	h, tr := l.h, l.lastTry
 	fl.failedAt([32]byte{}, nil) // a try's error is its own, never an earlier try's
 	pulled := h.clock.Elapsed()
 	defer func() { l.inStore += h.clock.Elapsed() - pulled }()
-	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, fl.want, fl.census, m) {
+	want := fl.rest()
+	if want == nil {
+		m.Index = fl.keepIndex
+	}
+	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, want, fl.census, m) {
 		now := h.clock.Elapsed()
 		l.inStore += now - pulled
 		pulled = now
 		if err != nil {
-			// The error keeps its chunk's hash only where it is final: an
-			// error the loop may retry is the transfer's once it ends it,
-			// whether retries ran out or none was left to spend.
-			if tr.yielded || classify(err, remote.DirGet).retry == noRetry {
+			// The error keeps its chunk's hash only where it names the
+			// chunk: an error the loop does not retry, or the chunk's failed
+			// verification. An error retried for the store's sake is the
+			// transfer's once it ends it, whether retries ran out or none
+			// was left to spend.
+			if r := classify(err, remote.DirGet).retry; r == noRetry || r == verifyRetry {
 				fl.failedAt(ch.Hash, err)
 			}
 			return err

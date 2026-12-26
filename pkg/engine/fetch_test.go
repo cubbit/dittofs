@@ -977,15 +977,21 @@ func TestATransientCorruptFetchIsCorrupt(t *testing.T) {
 }
 
 // A fetch of a read's chunks that ends transient after yielding its first
-// chunk, as a detach ends it, is fetched once more for the chunk it did not
-// yield, and the read returns every byte.
+// chunk, here once the syncer's resumed tries ran out, is fetched once more
+// for the chunk it did not yield, and the read returns every byte. A yielding
+// try counts as an attempt, so the cut and three failed resumes spend them.
 func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T) {
+	// The syncer's error attempts per fetch transfer, pool's maxErrorAttempts
+	// (RFC 3 §2.4); the rig's fetch workers give the budget a token for each
+	// retry. A change to either fails the asked check or the read.
+	const syncerTries = 4
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.chunkedFile(t, "cut", payload(4*kib, 14), payload(4*kib, 15))
 	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[1].Length+at[2].Length/2))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), From: 2, Count: syncerTries - 1}, memory.Fail(remote.ErrTransient))
 
 	dst := make([]byte, len(want))
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst); n != len(want) || err != nil || !bytes.Equal(dst, want) {
+	if n, err := r.advancing(t, func() (int, error) { return r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst) }); n != len(want) || err != nil || !bytes.Equal(dst, want) {
 		t.Fatalf("Read = %d, %v; want every byte", n, err)
 	}
 	asked := r.flow.asked()
@@ -994,9 +1000,10 @@ func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T)
 	}
 }
 
-// A chunk that fails verification is final: when the fetch then ends
-// transient, the second fetch asks for the chunk it did not yield alone, and
-// the read fails corrupt at the first chunk.
+// A chunk that fails verification on every get is final once the syncer's
+// one re-get of it fails too: when the fetch then ends transient, the second
+// fetch asks for the chunk it did not yield alone, and the read fails corrupt
+// at the first chunk.
 func TestACorruptChunkIsNotFetchedAgain(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.carvedFile(t, "corrupt-cut", payload(4*kib, 17), payload(4*kib, 18))

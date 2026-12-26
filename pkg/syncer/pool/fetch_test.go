@@ -46,21 +46,23 @@ func (e *env) storeStats(t *testing.T) syncer.StoreStats {
 	return storeStats(t, e.s, e.id, pool.FetchHalf)
 }
 
-// putBlock puts block i, chunksPerBlock chunks of distinct bytes, through
-// the suite's put, and returns its name, its chunks and their ranges in the
-// block.
+// putBlock puts block i, blockChunks(i), through the suite's put, and returns
+// its name, its chunks and their ranges in the block.
 func (e *env) putBlock(t *testing.T, i int) (remote.Name, []remote.Chunk, []remote.ChunkRange) {
 	t.Helper()
+	cs := blockChunks(i)
+	name, ranges, _ := e.putStored(t, cs)
+	return name, cs, ranges
+}
+
+// blockChunks is block i's chunksPerBlock chunks, of distinct bytes.
+func blockChunks(i int) []remote.Chunk {
 	cs := make([]remote.Chunk, chunksPerBlock)
 	for j := range cs {
 		b := bytes.Repeat([]byte{byte(i), byte(j + 1)}, 500)
 		cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
 	}
-	p := e.suitePut(chunksOf(cs))
-	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
-		t.Fatalf("put of block %d through the codec = %v, want nil", i, err)
-	}
-	return p.Name, cs, p.Stored()
+	return cs
 }
 
 // drain ranges over seq to its end, returning the chunks it yielded, their
@@ -122,8 +124,7 @@ func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 2)
 		name, cs, ranges := e.putBlock(t, 1)
-		rec := &wantsRecorder{Store: e.codec}
-		f := openFlow(t, e.s, registerStore(t, e.s, "recorded", rec))
+		rec, f, _ := e.recorded(t)
 		last := chunksPerBlock - 1
 		for _, call := range []struct {
 			name  string
@@ -618,6 +619,74 @@ func TestFetchSlowLoopBodyCorrectsItsFlowByTheWholeHold(t *testing.T) {
 			}
 			if got := gets(e.mem); !slices.Equal(got, want) {
 				t.Errorf("%s: gets reached the store in the order %x, want blocks %v, %x", tc.what, got, tc.order, want)
+			}
+		})
+	}
+}
+
+// A flow whose fetch held its worker in the caller's loop body pays for that
+// hold though the store throttled the fetch after it, at once or after a
+// transient error's retry: the other flow's two fetches, queued last, run
+// before the flow's own next one, as they do when the fetch is answered.
+func TestFetchThrottledMidStreamPaysForItsWholeHold(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const otherBody = time.Second // the other flow's wait after each chunk, so one fetch owes less than body
+	type fault struct {
+		from int
+		err  error
+	}
+	for _, c := range []struct {
+		name   string
+		faults []fault // on the held block's gets, from the get each fires on, counting from 1
+	}{
+		{"answered", nil},
+		{"throttled", []fault{{2, remote.ErrThrottled}}},
+		{"throttled after a transient retry", []fault{{2, remote.ErrTransient}, {3, remote.ErrThrottled}}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			e := newFetchEnv(t, 1)
+			var names [4]remote.Name
+			var ranges [4][]remote.ChunkRange
+			for i := range names {
+				names[i], _, ranges[i] = e.putBlock(t, i)
+			}
+			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
+			for _, f := range c.faults {
+				e.w.Inject(memory.Rule{Op: "get", Name: names[0], From: f.from, Count: 1}, memory.Fail(f.err))
+			}
+			other := openFlow(t, e.s, e.id)
+
+			// Chunks 0 and 2 are not adjacent, so chunk 2 is a second request.
+			apart := []remote.ChunkRange{ranges[0][0], ranges[0][2]}
+			held := false
+			first, goOn, slow := pausedFetch(e.f.Fetch(t.Context(), names[0], apart, nil), func() {
+				if !held {
+					held = true
+					<-e.clock.After(body)
+				}
+			})
+			<-first
+			queued := []<-chan result{fetchAsync(e.f.Fetch(t.Context(), names[1], nil, nil))}
+			synctest.Wait()
+			for _, n := range names[2:] {
+				_, run, done := pausedFetch(other.Fetch(t.Context(), n, nil, nil), func() { <-e.clock.After(otherBody) })
+				close(run)
+				queued = append(queued, done)
+				synctest.Wait() // each queues before the next
+			}
+			close(goOn)
+
+			if res := <-slow; len(res.errs) != 0 || len(res.cs) != len(apart) {
+				t.Errorf("%s: the held fetch yielded %d chunks and %v, want %d and no error", c.name, len(res.cs), res.errs, len(apart))
+			}
+			for i, ch := range queued {
+				if res := <-ch; len(res.errs) != 0 || len(res.cs) != chunksPerBlock {
+					t.Errorf("%s: fetch of block %d yielded %d chunks and %v, want %d and no error", c.name, i+1, len(res.cs), res.errs, chunksPerBlock)
+				}
+			}
+			after := slices.DeleteFunc(gets(e.mem), func(n remote.Name) bool { return n == names[0] })
+			if want := []remote.Name{names[2], names[3], names[1]}; !slices.Equal(after, want) {
+				t.Errorf("%s: gets after the held fetch's reached the store in the order %x, want blocks 2, 3, 1, %x", c.name, after, want)
 			}
 		})
 	}

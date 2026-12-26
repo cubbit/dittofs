@@ -747,6 +747,18 @@ pkg/syncer/
   the rest at `Stats`. RFC 3 §7.2's "§2.4 fetch resume" row. Each criterion, with the wrong design it
   catches: a retry from the first chunk (R9), a re-get that takes a token or retries a second time
   (R11), a past-the-end refusal re-got (R12), bytes counted after decoding (R33).
+- **As built (2026-12-21):** the resume lives on the flight (`rest`, `more`, `keepIndex` in
+  `flight.go`), and the shared loop asks it through a `more` hook beside `attempt`. A whole-block
+  fetch resumed from its index is a ranged get, so its later chunks decode under the block record's
+  census alone, not narrowed by the header's census as a whole read is (a `decision:` at
+  `keepIndex`). Since that refusal is `ErrCorrupt`, its re-get, ranged, decodes the body the whole
+  read refused; and a byte flipped in transit in the index's last length, which only the tiling
+  check reads, is kept and asked for again, failing the re-get. Re-getting a whole-block fetch's
+  failed verification as a whole-block get that skips the chunks handed closes both, at the cost of
+  the block's prefix on that path, against §2.4's "resuming as above". The user chose the ranged
+  re-get on 2026-12-26; the two gaps are tracked in #8970. A whole-block header or name refusal is
+  `ErrCorrupt`, so it is re-got once like a chunk (D9). A verification re-get waits no backoff,
+  as §2.4 states since its amendment of 2026-12-26.
 
 ### T6.8 The Group A rows
 
