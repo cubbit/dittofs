@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"crypto/rand"
 	"slices"
 	"unicode/utf16"
 
@@ -46,6 +47,15 @@ type extension struct {
 	data []byte
 }
 
+// thisRun is in the ClientGuid of every client. What a script that fails leaves on a server, such as
+// a durable open with its lease, is then another client's to the runs after it.
+var thisRun = func() []byte {
+	id := make([]byte, 15)
+	_, _ = rand.Read(id) // it never fails
+
+	return id
+}()
+
 // An offer is what a NEGOTIATE says its client can do.
 type offer struct {
 	dialects     []uint16
@@ -67,7 +77,7 @@ func (o offer) message(id uint64) []byte {
 		DialectCount:  uint16(len(o.dialects)), //nolint:gosec // a handful
 		SecurityMode:  1,                       // signing enabled
 		Capabilities:  o.capabilities,
-		ClientGUID:    [16]byte{o.client},
+		ClientGUID:    [16]byte(append([]byte{o.client}, thisRun...)),
 		ContextCount:  uint16(len(o.contexts)), //nolint:gosec // a handful
 	}
 	size := len(encode(head, o.dialects))
@@ -221,7 +231,7 @@ func negotiate() script {
 	second := with("a second NEGOTIATE", closed, hash, ciphers, signs)
 	second.conn = first.conn
 
-	return script{"negotiate", append(steps, again, first, second)}
+	return script{"negotiate", nil, append(steps, again, first, second)}
 }
 
 // The shares of the servers: one to write to, one to read, one that bob can't enter, and the pipes'.
@@ -416,7 +426,7 @@ func session() script {
 		return smbclient.Encode(q)
 	}
 
-	return script{"session", slices.Concat(
+	return script{"session", nil, slices.Concat(
 		on(0, hello("NEGOTIATE", 1)),
 		on(0, signsIn("a sign-in", "alice", success, user("alice"))...),
 		on(0,
@@ -447,8 +457,6 @@ func session() script {
 // sealed is the script of a session whose client encrypts all it sends once signed in: a request,
 // a chain, a renewed sign-in, a request that waits, and its cancellation.
 func sealed() script {
-	const cancelled = "STATUS_CANCELLED (0xc0000120)"
-
 	steps := slices.Concat(on(0, hello("NEGOTIATE", 1)), on(0, signsIn("the sign-in", "alice", success, user("alice"))...))
 
 	last := &steps[len(steps)-1]
@@ -473,11 +481,11 @@ func sealed() script {
 	first := connect("alice", files)
 	first.credits = 2 // the chain's
 
-	return script{"sealed", slices.Concat(
+	return script{"sealed", nil, slices.Concat(
 		steps,
 		on(0,
 			ask("a request", success, first),
-			send{step{name: "a chain, first request"}, chain(openRoot("alice", files), closeLast("alice")), success},
+			send{step{name: "a chain, first request"}, chain(openRoot("alice", files), shut("alice", previous)), success},
 			send{step{name: "a chain, second request"}, nil, success}),
 		on(0, signsIn("the sign-in renewed", "alice", success, again("alice"))...),
 		on(0,
@@ -495,7 +503,7 @@ func tree() script {
 		noTree  = "STATUS_NETWORK_NAME_DELETED (0xc00000c9)"
 	)
 
-	return script{"tree", slices.Concat(
+	return script{"tree", nil, slices.Concat(
 		opening(0, "alice"),
 		on(0,
 			ask("a share", success, connect("alice", files)),

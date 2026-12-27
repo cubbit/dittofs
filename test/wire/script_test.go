@@ -14,12 +14,15 @@ import (
 
 // A script is a list of requests, sent in this order to each server.
 type script struct {
-	name  string
+	name string
+	// made is what it makes in the share files, a directory with a separator after its name and
+	// after what is in it. None of it is there when the script begins.
+	made  []string
 	steps []send
 }
 
 // catalogue is every script.
-var catalogue = []script{negotiate(), session(), sealed(), tree()}
+var catalogue = []script{negotiate(), session(), sealed(), tree(), opens(), leases(), durable(), locks(), notify()}
 
 // A send is a step of a script, with what it does and what the reference server answers.
 type send struct {
@@ -71,8 +74,9 @@ type client struct {
 	got              map[request]smbclient.Message
 	signing          map[string]signing
 	sessions         map[string]*smbclient.Session // those signed in, by the script's name for each
-	trees            map[string]uint32
+	trees            map[string]uint32             // by the session's name and the share's
 	files            map[string][]byte
+	takes            map[request]func(*client, smbclient.Message) // what each request's success is for
 }
 
 // A request is known by its connection and its MessageId.
@@ -84,7 +88,12 @@ type request struct {
 // keep has r know ms, which came on c. A final response takes its interim one's place.
 func (r *client) keep(c *smbclient.Client, ms ...smbclient.Message) {
 	for _, m := range ms {
-		r.got[request{c, m.ID}] = m
+		q := request{c, m.ID}
+		r.got[q] = m
+
+		if take := r.takes[q]; take != nil && m.Status == 0 {
+			take(r, m)
+		}
 	}
 }
 
@@ -145,7 +154,7 @@ func (k call) send(ctx context.Context, r *client, c *smbclient.Client) (uint64,
 
 // request is k as a request of s.
 func (k call) request(r *client, s *smbclient.Session) (smbclient.Request, error) {
-	tree, ok := r.trees[k.tree]
+	tree, ok := r.trees[k.session+`\`+k.tree]
 	if !ok && k.tree != "" {
 		return smbclient.Request{}, errUnmet
 	}
@@ -184,6 +193,7 @@ func chain(ks ...call) action {
 			}
 
 			qs = append(qs, q)
+			r.takes[request{c, q.ID}] = k.keep
 		}
 
 		msg := s.Encode(qs...)
@@ -196,13 +206,8 @@ func chain(ks ...call) action {
 		}
 
 		for i, k := range ks {
-			m, err := r.await(ctx, c, qs[i].ID, k.waits)
-			if err != nil {
+			if _, err := r.await(ctx, c, qs[i].ID, k.waits); err != nil {
 				return qs[0].ID, err
-			}
-
-			if k.keep != nil && m.Status == 0 {
-				k.keep(r, m)
 			}
 		}
 
@@ -248,15 +253,24 @@ const (
 	cmdTreeDisconnect = 0x04
 	cmdCreate         = 0x05
 	cmdClose          = 0x06
+	cmdFlush          = 0x07
+	cmdRead           = 0x08
+	cmdWrite          = 0x09
+	cmdLock           = 0x0a
 	cmdCancel         = 0x0c
 	cmdChangeNotify   = 0x0f
+	cmdSetInfo        = 0x11
 
 	flagAsync   = 0x2
 	flagRelated = 0x4
 
 	smb2HeaderLen = 64
 	fileIDLen     = 16
+	fileIDAt      = 64 // in the body of a CREATE's response (2.2.14)
 )
+
+// previous is the FileId of what the request before it in a chain opened (MS-SMB2 3.2.4.1.4).
+const previous = "the one before"
 
 // encode is vs one after the other, as they are on the wire.
 //
@@ -287,7 +301,7 @@ func connect(session, share string) call {
 	head.PathLength = uint16(binary.Size(path))                 //nolint:gosec // a short name
 
 	return call{session: session, cmd: cmdTreeConnect, body: encode(head, path), keep: func(r *client, m smbclient.Message) {
-		r.trees[share] = m.Tree
+		r.trees[session+`\`+share] = m.Tree
 	}}
 }
 
@@ -318,8 +332,6 @@ func openRoot(session, share string) call {
 	}
 	head.NameOffset = uint16(smb2HeaderLen + binary.Size(head) - 1) //nolint:gosec // 120
 
-	const fileIDAt = 64 // in the response's body (2.2.14)
-
 	return call{session: session, cmd: cmdCreate, tree: share, body: encode(head), keep: func(r *client, m smbclient.Message) {
 		if len(m.Body) >= fileIDAt+fileIDLen {
 			r.files[share] = m.Body[fileIDAt:][:fileIDLen]
@@ -335,9 +347,9 @@ func watch(session, share string) call {
 	}
 }
 
-// closeLast is a CLOSE of what the request before it in a chain opened (MS-SMB2 2.2.15).
-func closeLast(session string) call {
-	return call{session: session, cmd: cmdClose, body: encode([2]uint16{24, 0}, uint32(0), [fileIDLen]byte(bytes.Repeat([]byte{0xff}, fileIDLen)))}
+// shut is a CLOSE of the open called name (MS-SMB2 2.2.15).
+func shut(session, name string) call {
+	return call{session: session, cmd: cmdClose, tree: files, file: name, body: encode([2]uint16{24, 0}, uint32(0))}
 }
 
 // A step is known by its name, and a connection by its place among those the script opens. Catches

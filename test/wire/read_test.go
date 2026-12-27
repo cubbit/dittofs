@@ -274,6 +274,8 @@ type step struct {
 	waits bool
 	// breaks are the connections on which it makes the server send a break.
 	breaks []int
+	// trails is set where those breaks hold nothing back, so that one may come after the response.
+	trails bool
 	// lists is the step that began the listing this one goes on with.
 	lists string
 }
@@ -335,11 +337,12 @@ func match(c *capture, steps []step) (runs []*run, extra []*message, err error) 
 // take keeps m if it is a message r still waits for: none before its request, and none after its
 // final response. A break that comes then did not hold the request back, as it had to.
 func (r *run) take(m *message) bool {
-	if r.request == nil || r.reply != nil {
+	isBreak := m.cmd == cmdOplockBreak && m.id == unsolicited
+	if r.request == nil || r.reply != nil && (!isBreak || !r.trails) {
 		return false
 	}
 
-	if m.cmd == cmdOplockBreak && m.id == unsolicited {
+	if isBreak {
 		for i, conn := range r.breaks {
 			if conn == m.conn && r.came[i] == nil {
 				r.came[i] = m

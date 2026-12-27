@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,23 @@ func (t transcript) holds(steps []string) error {
 	}
 
 	return nil
+}
+
+// astray is what the server did not do as the steps have it, beside its statuses, by step: an
+// interim response or a break that did not come, and a message that is no step's.
+func (t transcript) astray() map[string][]string {
+	off := map[string][]string{}
+
+	for _, p := range t {
+		switch what := strings.TrimPrefix(p.path, p.step+"/"); {
+		case p.step == "unexpected":
+			off[p.step] = append(off[p.step], fmt.Sprintf("the reference sent a %s that no step expects", what))
+		case p.is == absent && (what == "interim" || strings.HasPrefix(what, "break")):
+			off[p.step] = append(off[p.step], fmt.Sprintf("the reference sent no %s", what))
+		}
+	}
+
+	return off
 }
 
 // read is the transcript of a run by steps, from what tshark -T pdml printed of its capture.
@@ -474,6 +492,60 @@ func drop(n *node, refuse func(*node) bool) {
 	n.Nodes = slices.DeleteFunc(n.Nodes, refuse)
 	for _, k := range n.Nodes {
 		drop(k, refuse)
+	}
+}
+
+// What a script expects of the reference has to come from it. Catches a break or an interim response
+// that a script has wrong, which two servers of one kind both leave out.
+func TestAstray(t *testing.T) {
+	without := func(number string) func(t *testing.T, ps []*node) []*node {
+		return func(t *testing.T, ps []*node) []*node {
+			return slices.Delete(ps, frame(t, ps, number), frame(t, ps, number)+1)
+		}
+	}
+
+	for name, c := range map[string]struct {
+		change func(t *testing.T, ps []*node) []*node
+		want   map[string][]string
+	}{
+		"nothing":             {func(_ *testing.T, ps []*node) []*node { return ps }, map[string][]string{}},
+		"no break":            {without("84"), map[string][]string{"open-b": {"the reference sent no break"}}},
+		"no interim response": {without("89"), map[string][]string{"open-b": {"the reference sent no interim"}}},
+		"a break too many": {func(t *testing.T, ps []*node) []*node {
+			return slices.Insert(ps, frame(t, ps, "84"), ps[frame(t, ps, "84")])
+		}, map[string][]string{"unexpected": {"the reference sent a break that no step expects"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := transcribed(t, c.change(t, piece(t, "lease")), scripts["lease"]).astray(); !maps.EqualFunc(got, c.want, slices.Equal) {
+				t.Errorf("astray: %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A break that asks for no acknowledgement holds nothing back, so a server may send it on either
+// side of the response. Catches the two orders taken for a difference, and a second response to
+// such a request taken for its first.
+func TestABreakThatHoldsNothingBack(t *testing.T) {
+	steps := slices.Clone(scripts["lease"])
+	steps[1].trails = true
+
+	late := piece(t, "lease")
+	i := frame(t, late, "84")
+	late = append(slices.Delete(late, i, i+1), piece(t, "lease")[i])
+
+	once := transcribed(t, piece(t, "lease"), steps)
+	if ds := compare(once, transcribed(t, late, steps)); len(ds) > 0 {
+		t.Errorf("they differ: %+v", ds)
+	}
+
+	twice := piece(t, "lease")
+	i = frame(t, twice, "92")
+	twice = slices.Insert(twice, i, twice[i])
+
+	want := []difference{{"unexpected/reply", absent, success}}
+	if ds := compare(once, transcribed(t, twice, steps)); !slices.Equal(ds, want) {
+		t.Errorf("with a second response they differ by %+v, want %+v", ds, want)
 	}
 }
 
