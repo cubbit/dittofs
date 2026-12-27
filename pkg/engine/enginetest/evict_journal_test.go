@@ -439,11 +439,11 @@ func TestBitsMergeAsTheJournalsDo(t *testing.T) {
 	}
 }
 
-// A stranded tag's content is never released or offered: Release answers
-// ErrStranded before it looks at the extents' shape, and releases nothing,
-// OffloadMany answers it offering nothing, while Unmark,
-// which the journal does not gate on a strand, still clears the bit.
-func TestReleaseOfAStrandedTagAgreesWithTheJournal(t *testing.T) {
+// A stranded tag's content is never released or offered. Release answers
+// ErrStranded before it looks at the extents' shape and releases nothing, and
+// OffloadMany answers it offering nothing. Unmark, which the journal does not
+// gate on a strand, still clears the bit.
+func TestAStrandedTagRefusesReleaseAndOfferAsTheJournalDoes(t *testing.T) {
 	for _, c := range evictJournals {
 		t.Run(c.name, func(t *testing.T) {
 			j, in := c.open(t)

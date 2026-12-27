@@ -40,7 +40,7 @@ func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []j
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	if !h.closed && slices.Contains(j.stranded, h.tag) {
+	if h.strandedLocked() {
 		return journal.ErrStranded
 	}
 	f, err := h.file(id, false)
@@ -134,13 +134,10 @@ func (h *FakeHandle) Unmark(ctx context.Context, id journal.FileID, extents []jo
 	return nil
 }
 
-// stranded reports whether h is open on a tag Strand named, which the
-// journal's offers and releases refuse with ErrStranded once a closed handle
-// has been refused.
-func (h *FakeHandle) stranded() bool {
-	h.j.mu.Lock()
-	defer h.j.mu.Unlock()
-
+// strandedLocked reports whether h is open on a tag Strand named; a closed
+// handle is refused as closed first, as the journal's calls refuse it before
+// the strand. j.mu is held.
+func (h *FakeHandle) strandedLocked() bool {
 	return !h.closed && slices.Contains(h.j.stranded, h.tag)
 }
 
