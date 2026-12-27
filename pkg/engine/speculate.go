@@ -433,12 +433,13 @@ resolving:
 			continue
 		}
 		// decision: a prefetch that does not fit beside those in flight
-		// waits for room rather than being dropped, as only one that would
-		// not fit the budget empty is dropped: the budget bounds the bytes
-		// in flight, and a dropped hint's bytes are never hinted again. At
-		// most hintConsumers consumers of a share wait, holding no lock.
-		// Withdrawn if waiting consumers are measured delaying a share's
-		// newer hints more than dropping them would cost demand fetches.
+		// waits for room rather than being dropped, the user's choice of
+		// 2026-12-27, as only one that would not fit the budget empty is
+		// dropped: the budget bounds the bytes in flight, and a dropped
+		// hint's bytes are never hinted again. At most hintConsumers
+		// consumers of a share wait, holding no lock. Withdrawn if waiting
+		// consumers are measured delaying a share's newer hints more than
+		// dropping them would cost demand fetches.
 		cancelled := func() bool { return b.hints.cancels.Load() != h.taken }
 		if !b.spec.take(ctx, charge, budget, cancelled) {
 			return

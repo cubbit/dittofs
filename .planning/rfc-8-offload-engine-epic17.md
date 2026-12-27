@@ -791,7 +791,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   of its transfer's encoded size (the distinct wanted chunks' `Loc.Length` summed, or the block's
   `Loc.BlockSize` for a whole-block prefetch) and the plaintext its fills copy (its spans' lengths),
   so compressible data cannot hold more than the budget, and issued only while that fits
-  `ShareSettings.SpeculationBudget`; a whole-block hint that would not fit an empty budget asks for
+  `ShareSettings.SpeculationBudget`; a hint that does not fit beside the bytes in flight waits
+  for room rather than being dropped (amended 2026-12-27, the user's choice); a whole-block hint that would not fit an empty budget asks for
   its chunks by range instead, and one that still would not is dropped, logged at `Debug` (RFC 8 §14
   names no series for it); the charge is released
   once its stream has ended and its last fill has returned or been declined, so the budget also

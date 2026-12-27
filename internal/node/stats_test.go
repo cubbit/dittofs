@@ -411,3 +411,141 @@ func TestEngineSeriesRemovalsWorstN(t *testing.T) {
 		t.Errorf("removals_oldest_seconds rows %v, want %v", got["dittofs_engine_removals_oldest_seconds"], oldest)
 	}
 }
+
+// remoteCounters is every counter of the remote's series.
+var remoteCounters = []string{
+	"dittofs_engine_fetch_bytes_total", "dittofs_engine_fetches_total", "dittofs_engine_fills_total",
+	"dittofs_engine_reresolves_total", "dittofs_engine_speculation_bytes_total", "dittofs_engine_speculation_used_bytes_total",
+}
+
+// specGauges collects c's speculation gauges, by name, as share=bytes rows
+// in emission order.
+func specGauges(t *testing.T, c engineSeries) map[string][]string {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 1000)
+	c.Collect(ch)
+	close(ch)
+	got := map[string][]string{}
+	for m := range ch {
+		name := strings.Split(m.Desc().String(), `"`)[1]
+		if !strings.Contains(name, "speculation_inflight") {
+			continue
+		}
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = append(got[name], fmt.Sprintf("%s=%d", d.GetLabel()[0].GetValue(), int64(d.GetGauge().GetValue())))
+	}
+	return got
+}
+
+// The remote's series read Stats' fetch, fill, speculation and
+// re-resolution figures, a declined fill by its reason, and the speculation
+// gauges name the worst topShares shares with a flow open, largest in flight
+// first, each with its own budget, and their share="" rows sum every share
+// with a flow open: a share with no flow has no row.
+func TestEngineRemoteSeries(t *testing.T) {
+	t.Parallel()
+	const kib = 1 << 10
+	s := engine.Stats{
+		Fetches:              map[string]int64{"chunks": 3, "block": 4},
+		FetchBytes:           5 * kib,
+		Fills:                map[string]int64{"done": 6, "refused": 7, "declined": 24},
+		FillDeclines:         map[string]int64{"low_water": 8, "scan": 9, "bound": 7},
+		SpeculationBytes:     10 * kib,
+		SpeculationUsedBytes: 11 * kib,
+		Reresolves:           12,
+		Shares:               map[entity.ShareID]engine.ShareStats{},
+	}
+	// Shares 1 to topShares+2 hold their number of KiB in flight under a
+	// budget of a hundred times it; a share with no flow open, and a removal
+	// pending, holds none and has no budget.
+	var total int
+	for i := 1; i <= topShares+2; i++ {
+		s.Shares[entity.ShareID{byte(i)}] = engine.ShareStats{
+			SpeculationInflightBytes: int64(i) * kib, SpeculationInflightLimit: int64(100*i) * kib,
+		}
+		total += i * kib
+	}
+	s.Shares[entity.ShareID{200}] = engine.ShareStats{RemovalsPending: 1}
+	c := engineSeries{snap: testSnapshot(func() engine.Stats { return s })}
+
+	want := `# HELP dittofs_engine_fetch_bytes_total Bytes demand fetches brought from the remote.
+# TYPE dittofs_engine_fetch_bytes_total counter
+dittofs_engine_fetch_bytes_total 5120
+# HELP dittofs_engine_fetches_total Demand fetches from the remote, by their shape.
+# TYPE dittofs_engine_fetches_total counter
+dittofs_engine_fetches_total{shape="block"} 4
+dittofs_engine_fetches_total{shape="chunks"} 3
+# HELP dittofs_engine_fills_total Fills of remote bytes into the journal, by their result; a declined fill also by its reason.
+# TYPE dittofs_engine_fills_total counter
+dittofs_engine_fills_total{reason="",result="done"} 6
+dittofs_engine_fills_total{reason="",result="refused"} 7
+dittofs_engine_fills_total{reason="bound",result="declined"} 7
+dittofs_engine_fills_total{reason="low_water",result="declined"} 8
+dittofs_engine_fills_total{reason="scan",result="declined"} 9
+# HELP dittofs_engine_reresolves_total Re-resolutions after an absent object.
+# TYPE dittofs_engine_reresolves_total counter
+dittofs_engine_reresolves_total 12
+# HELP dittofs_engine_speculation_bytes_total Speculative bytes fetched.
+# TYPE dittofs_engine_speculation_bytes_total counter
+dittofs_engine_speculation_bytes_total 10240
+# HELP dittofs_engine_speculation_used_bytes_total Speculative bytes a read used before eviction.
+# TYPE dittofs_engine_speculation_used_bytes_total counter
+dittofs_engine_speculation_used_bytes_total 11264
+`
+	if err := testutil.CollectAndCompare(c, strings.NewReader(want), remoteCounters...); err != nil {
+		t.Errorf("the remote's counters: %v", err)
+	}
+
+	got := specGauges(t, c)
+	var inflight, limit []string
+	for i := topShares + 2; i > 2; i-- { // the worst topShares, largest first
+		inflight = append(inflight, fmt.Sprintf("%s=%d", entity.ShareID{byte(i)}, i*kib))
+		limit = append(limit, fmt.Sprintf("%s=%d", entity.ShareID{byte(i)}, 100*i*kib))
+	}
+	inflight = append(inflight, fmt.Sprintf("=%d", total)) // the cut shares counted too
+	limit = append(limit, fmt.Sprintf("=%d", 100*total))
+	if !reflect.DeepEqual(got["dittofs_engine_speculation_inflight_bytes"], inflight) {
+		t.Errorf("speculation_inflight_bytes rows %v, want %v", got["dittofs_engine_speculation_inflight_bytes"], inflight)
+	}
+	if !reflect.DeepEqual(got["dittofs_engine_speculation_inflight_bytes_limit"], limit) {
+		t.Errorf("speculation_inflight_bytes_limit rows %v, want %v", got["dittofs_engine_speculation_inflight_bytes_limit"], limit)
+	}
+}
+
+// A node whose engine never fetched nor speculated, and whose shares have no
+// flow open, as every node offload's flag leaves off, exports none of the
+// remote's series, not their zeros. A share with a flow open, or bytes
+// speculated with no demand fetch, brings the counters, at 0 where nothing
+// was counted.
+func TestEngineRemoteSeriesAbsentWithoutAFlow(t *testing.T) {
+	t.Parallel()
+	s := engine.Stats{Shares: map[entity.ShareID]engine.ShareStats{{1}: {RemovalsPending: 1}}}
+	c := engineSeries{snap: testSnapshot(func() engine.Stats { return s })}
+	for _, name := range append(slices.Clone(remoteCounters), "dittofs_engine_speculation_inflight_bytes", "dittofs_engine_speculation_inflight_bytes_limit") {
+		if n := testutil.CollectAndCount(c, name); n != 0 {
+			t.Errorf("a node with no flow that never fetched exports %d rows of %s, want 0", n, name)
+		}
+	}
+
+	const reresolves = `# HELP dittofs_engine_reresolves_total Re-resolutions after an absent object.
+# TYPE dittofs_engine_reresolves_total counter
+dittofs_engine_reresolves_total 0
+`
+	s.SpeculationBytes = 1
+	if err := testutil.CollectAndCompare(c, strings.NewReader(reresolves), "dittofs_engine_reresolves_total"); err != nil {
+		t.Errorf("with bytes speculated and no demand fetch: %v", err)
+	}
+	s.SpeculationBytes = 0
+	s.Fetches = map[string]int64{"chunks": 1}
+	if err := testutil.CollectAndCompare(c, strings.NewReader(reresolves), "dittofs_engine_reresolves_total"); err != nil {
+		t.Errorf("with a demand fetch and no flow open: %v", err)
+	}
+	s.Fetches = nil
+	s.Shares[entity.ShareID{2}] = engine.ShareStats{SpeculationInflightLimit: 1}
+	if err := testutil.CollectAndCompare(c, strings.NewReader(reresolves), "dittofs_engine_reresolves_total"); err != nil {
+		t.Errorf("with a flow open and nothing counted: %v", err)
+	}
+}
