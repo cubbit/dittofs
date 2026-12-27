@@ -220,33 +220,38 @@ func TestADisconnectsOpensGoToOneCaller(t *testing.T) {
 	}
 }
 
-// 32 goroutines open, look up and close files of one session, under -race: no
-// volatile half is given twice, though most are free again when the next is
-// issued, and each FileId finds its own open. A profile run reports the wait
+// 32 goroutines open, look up and close files of one session, each on a tree it
+// connects, under -race: no volatile half is given twice, though most are free
+// again when the next is issued, and each FileId finds its own open. A profile run reports the wait
 // for the table's lock (RFC 20 section 6.9):
 //
 //	go test -run TestFileIDsAreSafeForConcurrentUse -mutexprofile m.out \
 //	  -blockprofile b.out ./internal/adapter/smb/protocol/
 func TestFileIDsAreSafeForConcurrentUse(t *testing.T) {
 	const workers, rounds = 32, 200
-	f := newFileIDs(1)
+	f := newFileIDs()
 	ids := make([][]wire.FileID, workers)
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
+			tree := uint32(i + 1)
+			f.AddTree(tree)
 			for n := range rounds {
 				open := vfs.OpenID(i*rounds + n + 1)
-				id, err := f.Add(openOf(1, open))
+				id, err := f.Add(openOf(tree, open))
 				if err != nil {
 					t.Errorf("Add: %v", err)
 					return
 				}
 				ids[i] = append(ids[i], id)
-				if o, ok := f.Get(1, id); !ok || o.Ref.Open != open {
+				if o, ok := f.Get(tree, id); !ok || o.Ref.Open != open {
 					t.Errorf("Get(%+v) = %+v, %t; want open %d", id, o, ok, open)
 				}
+				if o, ok := f.GetAcrossTrees(id); !ok || o.Ref.Open != open {
+					t.Errorf("GetAcrossTrees(%+v) = %+v, %t; want open %d", id, o, ok, open)
+				}
 				f.Remove(id)
-				if _, ok := f.Get(1, id); ok {
+				if _, ok := f.Get(tree, id); ok {
 					t.Errorf("Get finds %+v after its Remove", id)
 				}
 			}
@@ -262,7 +267,9 @@ func TestFileIDsAreSafeForConcurrentUse(t *testing.T) {
 			seen[id.Volatile] = true
 		}
 	}
-	if left := f.RemoveTree(1); len(left) != 0 {
-		t.Errorf("%d opens are left once each was removed, want none", len(left))
+	for i := range workers {
+		if left := f.RemoveTree(uint32(i + 1)); len(left) != 0 {
+			t.Errorf("%d opens of tree %d are left once each was removed, want none", len(left), i+1)
+		}
 	}
 }
