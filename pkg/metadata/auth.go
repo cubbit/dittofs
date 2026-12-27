@@ -407,20 +407,31 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 	if want == 0 {
 		return got, nil
 	}
-	// The owner's implicit rights hold unless the ACL names owner rights,
-	// so they are taken away only once it is read.
-	b, ok, err := get(r, aclKey(f.Share, f.ID))
+	acl, _, err := get(r, aclKey(f.Share, f.ID)) // nil when none is stored
 	if err != nil {
 		return 0, err
 	}
-	if !ok {
+	rest, err := storedGrants(id, f, acl, want)
+	if err != nil {
+		return 0, err
+	}
+	return got | rest, nil
+}
+
+// storedGrants is the part of want that the file's own record gives the
+// caller: stored, its stored ACL's bytes, or its mode when nil, and the
+// owner's implicit rights, which hold unless the ACL names owner rights.
+func storedGrants(id entity.Identity, f entity.File, stored []byte, want entity.AccessMask) (entity.AccessMask, error) {
+	var got entity.AccessMask
+	owner := id.Principal == f.Owner
+	if stored == nil {
 		if owner {
 			got |= want & ownerImplicit
 			want &^= ownerImplicit
 		}
 		return got | want&modeAllows(id, f), nil
 	}
-	acl, err := decodeACL(b)
+	acl, err := decodeACL(stored)
 	if err != nil {
 		return 0, err
 	}
@@ -429,6 +440,27 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 		want &^= ownerImplicit
 	}
 	return got | aclGranted(id, f, acl, want), nil
+}
+
+// listedRights are the rights any one of which lists a file to its caller in
+// a listing that hides what the caller cannot read.
+const listedRights = entity.ReadData | entity.ReadAttributes | entity.ReadNamedAttrs | entity.ReadACL
+
+// listedTo reports whether a listing that hides what the caller cannot read
+// lists f, whose stored ACL is stored, nil for none, to a caller that is not
+// privileged: whether the file grants it any of listedRights. The listing's
+// own check has decided the share grant, and no flag or narrowing withholds a
+// right to read.
+//
+// decision: read attributes counts only where the file's ACL or mode grants
+// it. Granted answers it to every caller, for the filesystem's own reads of a
+// record, and the directory's list right would imply it for each entry: by
+// either, every entry would be listed to whoever may list the directory, and
+// nothing hidden. Ask Granted instead once it answers read attributes from
+// the file alone.
+func listedTo(id entity.Identity, f entity.File, stored []byte) (bool, error) {
+	got, err := storedGrants(id, f, stored, listedRights)
+	return got != 0, err
 }
 
 // aclGrants reports whether the file's stored ACL gives the caller every

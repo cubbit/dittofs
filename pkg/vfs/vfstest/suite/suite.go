@@ -38,6 +38,24 @@ type File struct {
 	Carve func(t *testing.T, off, n int64)
 }
 
+// Listing is a serving service whose share asks access-based enumeration, a
+// call under SMB's profile that may list and traverse Dir, a directory of the
+// share, and the names Dir holds: those the caller can read something of, and
+// those it can read nothing of.
+type Listing struct {
+	vfs.Service
+	Call          vfs.Call
+	Dir           vfs.Handle
+	Shown, Hidden []string
+}
+
+// RunOnListing runs the cases that list a directory holding entries the
+// caller cannot read against the listings newListing makes: a fresh one, its
+// service serving, for each case.
+func RunOnListing(t *testing.T, newListing func(t *testing.T) Listing) {
+	t.Run("AccessBasedEnumeration", func(t *testing.T) { accessBasedEnumeration(t, newListing) })
+}
+
 // RunOnFile runs the cases that act on one file against the files newFile
 // makes: a fresh one, its service serving, for each case.
 func RunOnFile(t *testing.T, newFile func(t *testing.T) File) {

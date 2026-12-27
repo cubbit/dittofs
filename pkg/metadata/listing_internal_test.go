@@ -42,7 +42,7 @@ func TestPageKeepsCollisionChains(t *testing.T) {
 	for {
 		var page []Listed
 		if err := s.kv.View(context.Background(), func(r kv.Reader) (err error) {
-			page, err = listPage(r, admin, h, after, false)
+			page, err = listPage(r, admin, h, after, false, false)
 			return err
 		}); err != nil {
 			t.Fatal(err)

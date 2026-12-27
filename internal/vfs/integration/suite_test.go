@@ -20,6 +20,16 @@ func TestSuite(t *testing.T) {
 	suite.Run(t, func(t *testing.T) vfs.Service { return compose(t).fs })
 }
 
+func TestSuiteOnListing(t *testing.T) {
+	suite.RunOnListing(t, func(t *testing.T) suite.Listing {
+		c := compose(t)
+		bob, shown, hidden := c.FS.Unreadable(t)
+		call := signedIn(bob)
+		call.Caps = vfs.SMBCaps
+		return suite.Listing{Service: c.fs, Call: call, Dir: c.FS.Root, Shown: shown, Hidden: hidden}
+	})
+}
+
 // A run is lost by a byte flipped in its journal record, and carved by a
 // chunk's ref committed to the store, so a read meets both in this process.
 func TestSuiteOnFile(t *testing.T) {

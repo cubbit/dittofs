@@ -22,6 +22,10 @@ func seesPseudoFS(c vfs.Call) bool { return c.Caps.Has(vfs.SeesPseudoFS) }
 // windows-rule share in its private-use spelling, not refused.
 func spellsReservedNames(c vfs.Call) bool { return c.Caps.Has(vfs.SpellsReservedNames) }
 
+// listsEveryEntry reports whether c's listings name every entry, even on a
+// share that hides from a listing what the caller cannot read.
+func listsEveryEntry(c vfs.Call) bool { return c.Caps.Has(vfs.ListsEveryEntry) }
+
 // wantsOpenID reports whether c names its opens by OpenID, so a flush
 // through one reports a loss to it.
 func wantsOpenID(c vfs.Call) bool { return c.Caps.Has(vfs.WantOpenID) }
