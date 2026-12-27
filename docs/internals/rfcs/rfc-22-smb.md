@@ -1254,6 +1254,12 @@ up its cache, and how a reconnect finds its open.
   > refuses by. The cost: `FILE_OPEN_REMOTE_INSTANCE` and
   > `FILE_OPEN_REQUIRING_OPLOCK`, which neither page clears, are accepted.
   > Refuse them if a Windows server is shown to.
+
+  MS-SMB2 3.3.5.9 clears `FILE_COMPLETE_IF_OPLOCKED`, both
+  `FILE_SYNCHRONOUS_IO` options and `FILE_OPEN_FOR_FREE_SPACE_QUERY` before the
+  open, so MS-FSA 2.1.5.1's refusals of those, such as one without
+  `SYNCHRONIZE`, never arise. `FILE_DELETE_ON_CLOSE` without `DELETE` is the
+  service's `ErrInvalid`, `STATUS_INVALID_PARAMETER`.
 - **A symlink stops a `CREATE` that does not ask for it.** Without
   `FILE_OPEN_REPARSE_POINT` the adapter sets `OpenRequest.RefuseSymlink`, and a
   path whose last component is a symlink is `STATUS_STOPPED_ON_SYMLINK`
@@ -1265,9 +1271,14 @@ up its cache, and how a reconnect finds its open.
   `DesiredAccess` (MS-SMB2 3.3.5.9). A `DesiredAccess` that is 0, as sent or once
   that bit is cleared, is `STATUS_ACCESS_DENIED` with no service call
   (MS-SMB2 3.3.5.9, MS-FSA 2.1.5.1). The bit cleared is the request's own,
-  before generic rights are mapped (below), since both documents name the
-  field's bit: a `GENERIC_WRITE` or `MAXIMUM_ALLOWED` beside the option still
-  grants append.
+  before generic rights are mapped (below): a `GENERIC_WRITE` or
+  `MAXIMUM_ALLOWED` beside the option still grants append.
+
+  > decision: MS-FSA 2.1.5.1 refuses the option beside `FILE_APPEND_DATA`, which
+  > MS-SMB2 clears so that the refusal is never met. This server does not refuse
+  > a mapped append either: a client asking `GENERIC_WRITE` unbuffered is an
+  > ordinary one, and the bytes it appends are written as any others. Overturned
+  > by a Windows server shown to refuse it or to withhold append.
 - The FileId's persistent half **MUST** be derived from the RFC 14 open's
   `OpenID`, which every open by a call stating `SMBCaps` gets, as it holds `WantOpenID`, unique across the installation
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
@@ -2834,8 +2845,12 @@ link).
   directory is walked, a symlink stops the walk with its own target, and any
   other type is `STATUS_OBJECT_PATH_NOT_FOUND`, as a missing one is (MS-FSA
   2.1.5.1). A rename target's path is walked the same, but a symlink in it is
-  `STATUS_OBJECT_PATH_NOT_FOUND` too, since only a `CREATE`'s reply carries a
-  target.
+  `STATUS_OBJECT_PATH_NOT_FOUND` too.
+
+  > decision: MS-FSA 2.1.5.15.12 answers a rename with the status of opening the
+  > target's directory, `STATUS_STOPPED_ON_SYMLINK` there. Only a `CREATE`'s
+  > reply carries the link's target, so that status would tell a client to follow
+  > a link it is not shown. Overturned by a client shown to handle it.
 - Other tags are refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)).
 - `GET_REPARSE_POINT` on a file that is no reparse point is
   `STATUS_NOT_A_REPARSE_POINT`, and with an output buffer smaller than the
@@ -3173,7 +3188,9 @@ onto them and onto the file's type:
 - **`FileAttributes` of a `CREATE`.** A bit of `0xFFFF8048` is
   `STATUS_INVALID_PARAMETER` whatever the disposition (MS-FSA 2.1.5.1). So is
   `TEMPORARY` on a directory: with `FILE_DIRECTORY_FILE` and a disposition that
-  may create, and on a set. Otherwise:
+  may create, and on a set. MS-FSA has that check only where a directory is
+  made, so a `FILE_OPEN_IF` that would have found one is refused too: the
+  adapter judges the request alone. Otherwise:
   - a file the `CREATE` makes takes the read-only, hidden, system and archive
     markers from the bits, and a new data file is marked archive always. The
     table's other bits are ignored, as on a set. Its own open may write a file
@@ -3187,8 +3204,8 @@ onto them and onto the file's type:
   The adapter passes them in `Create.Attrs`, archive added unless
   `FILE_DIRECTORY_FILE` is set, with `OverwriteMarkers`; the service does the rest
   ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). `MaximalAccess` answers
-  for the file as the `CREATE` leaves it, so one it made or left read-only omits
-  the two rights, which the open itself holds.
+  for the file as the `CREATE` leaves it, so a file it made or left read-only,
+  not a directory, omits the two write rights, which the open itself may hold.
 
   > decision: `TEMPORARY` on a file, and `OFFLINE`, stay ignored at a create, as
   > the table above has them on a set. The cost is smbtorture `smb2.create.gentest`, which
@@ -3415,7 +3432,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `STATUS_DISK_FULL` at once |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_DISK_FULL` at once for a share-wide or project quota, the volume the client sees; `STATUS_DISK_QUOTA_EXCEEDED` at once for a user or group one |
 | `ErrGrace` — a new open or lock in a shard in grace | held pending until grace ends, then re-run; at grace's end plus 35 s, `STATUS_FILE_NOT_AVAILABLE` |
-| `ErrInvalid`: a name RFC 7 refuses; a copy or clone of overlapping ranges of one file, or a duplicate-extents request longer than `clone_max_len` (§10) | `STATUS_OBJECT_NAME_INVALID` for the name; `STATUS_REQUEST_NOT_ACCEPTED` or `STATUS_INVALID_OPLOCK_PROTOCOL` for a break acknowledgement, decided by the `OPLOCK_BREAK` handler as for `NoRecall` (§6.2); `STATUS_INVALID_PARAMETER` at once otherwise |
+| `ErrInvalid`: a name RFC 7 refuses; a copy or clone of overlapping ranges of one file, or a duplicate-extents request longer than `clone_max_len` (§10) | `STATUS_OBJECT_NAME_INVALID` for the name; `STATUS_REQUEST_NOT_ACCEPTED` or `STATUS_INVALID_OPLOCK_PROTOCOL` for a break acknowledgement, decided by the `OPLOCK_BREAK` handler as for `NoRecall` (§6.2); `STATUS_INVALID_PARAMETER` at once otherwise, but for the `RefuseSymlink` row above |
 | `ErrInvalid` carrying `TooBig` (§9.5): an EA value, or a list's values together, past the share's value bound | `STATUS_EA_TOO_LARGE` at once (MS-FSA 2.1.5.15.6) |
 | `ErrInvalid` on a `SET_INFO` rename or disposition through a named stream's open holding `DELETE` (§12.1; [RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) | `STATUS_NOT_SUPPORTED` at once: the request is valid and declined |
 | `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_MEDIA_WRITE_PROTECTED` at once |

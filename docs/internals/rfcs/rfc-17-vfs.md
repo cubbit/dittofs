@@ -1833,8 +1833,10 @@ an entry met by name, such as a rename of a directory over a file, names no
 handle's file and carries none. A protocol with a status of its own for a symbolic link, or for a file of
 a type the operation cannot act on, maps it from the error alone
 ([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)), so no adapter reads a file's
-type to choose a refusal's status; one with no such status maps the sentinel, which a
-`TypeError` matches. `vfs.Errors()` returns one value of each kind that can
+type to choose the status of a call the service refused; one with no such status
+maps the sentinel, which a `TypeError` matches. An adapter that walks a path
+itself judges each component by the `File` its `Lookup` answered, no call being
+refused there ([RFC 22 §12.4](rfc-22-smb.md#12.4%20Reparse%20points)). `vfs.Errors()` returns one value of each kind that can
 occur: `ErrNotDir` and `ErrInvalid` with `Symlink` set and clear, and `ErrIsDir`
 with it clear.
 
@@ -2512,14 +2514,16 @@ the others, or with a disposition that may create and a `Create.Kind` other
 than a directory, is `ErrInvalid`, as is `NonDirectory` with one that would
 create a directory.
 
-> decision: two more fields, not one kind that replaces `RegularOnly`. The three
-> answer differently for a symbolic link and for a named stream, and NFSv4's is
-> served. Fold them into one field if a fourth is asked for.
+> decision: two more type fields, not one kind that replaces `RegularOnly`. The
+> three answer differently for a symbolic link and for a named stream, and
+> NFSv4's is served. Fold them into one if a fourth type is asked for.
+> `RefuseSymlink` is none of them: it comes before every one and answers a file.
 
 **An open may refuse a symbolic link, and is told which.** With `RefuseSymlink`,
 an open whose name reaches a symbolic link, a named stream of it asked or not,
-is refused `ErrInvalid` as a `TypeError` with `Symlink` set. That comes first,
-under the steps held: after a reconnect and a replay, before `ErrExist`, the
+is refused `ErrInvalid` as a `TypeError` with `Symlink` set. A request its own
+fields refuse is refused before any lookup; of what the lookup decides, this
+comes first, under the steps held: after a reconnect and a replay, before `ErrExist`, the
 type fields, the rights, and anything recorded or made. No other refusal of such
 an open has `Symlink` set. The `OpenResult` beside it holds the link's `File` and
 nothing else, so the caller has the target without a second lookup, which could
@@ -2533,8 +2537,9 @@ directory the open has passed.
 **A create's markers are judged before it, an overwrite's with it.** A create
 stores the hidden, system, archive and read-only markers `Create.Attrs` holds
 in its own transaction. The rights the open asks are not judged against the
-read-only one, `MaximumAllowed`'s included, so the open that makes a read-only
-file can write it. A create of a
+read-only one, and `MaximumAllowed` resolves as if it were not set
+([RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)), so the open that makes a read-only
+file can write it (MS-FSA 2.1.5.1.1). A create of a
 read-only file with `DeleteOnClose` is refused `ErrAccess` with the cause
 `ReadOnly` before the file is made, so the refusal leaves nothing behind.
 
@@ -2552,12 +2557,12 @@ marker, it would be refused by it. The rights the open is granted are those
 decided before the change.
 
 `MaximalAccess` answers for the file as the open leaves it: without write data
-and append data when a create or an overwrite left it read-only, though the open
-itself may hold both.
+and append data when a create or an overwrite left a file read-only, though the
+open itself may hold both. A directory's is unchanged by the marker (RFC 7 §7.9).
 
 > decision: if the truncate then fails, the open is undone and the markers, and
 > the cleared bits, stay. The two are separate commits, and putting the old
-> markers back is a third that can fail as well, or undo a change made since.
+> markers back is a third that can fail as well.
 > Truncating first would be worse: a failure after it leaves the content gone
 > and a hidden file shown. The cost: a failed overwrite can leave the old bytes
 > in a file now hidden or read-only, and a retry of one left read-only is refused

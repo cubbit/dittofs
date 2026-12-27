@@ -2097,7 +2097,7 @@ for every caller, privileged included, and every protocol:
 | Operation | A file with the marker | A directory with the marker |
 | --- | --- | --- |
 | a request for write data or append: an open for writing, an open that overwrites or replaces the content, a write or truncate decided on its own call | refused `ErrAccess` | allowed: on a directory those rights add entries |
-| maximal access (`Granted`) | omits write data and append | unchanged |
+| maximal access (`Granted`) | omits write data and append, but for the open that set the marker ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)) | unchanged |
 | delete: an unlink, or a delete-on-close mark set at open or later ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) | refused `ErrAccess`, its cause `ReadOnly` | refused likewise |
 | a rename or link that replaces it | refused `ErrAccess` | refused likewise |
 | read; rename or link of it; an attribute, ACL or xattr change, clearing the marker included | allowed | allowed |

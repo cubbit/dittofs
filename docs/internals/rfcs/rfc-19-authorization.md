@@ -427,7 +427,9 @@ after the service has admitted the call and resolved the caller
    write data and append
    ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)).
    The marker's refusal of a delete is the delete's own, not a right removed
-   here, since an open asking delete to rename the file is allowed.
+   here, since an open asking delete to rename the file is allowed. The marker
+   an open itself sets, on a file it makes or overwrites, removes nothing from
+   that open's `G`.
 9. **Cut to the ceiling**: the granted set `G` is what steps 3–8 granted, within
    `C`. `Granted` returns the part of its `want` in `G`. `Authorize` succeeds exactly when every right in
    `want` is in `G`, and is refused `ErrAccess` otherwise; a maximal request as
