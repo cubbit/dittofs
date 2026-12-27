@@ -109,9 +109,10 @@ var leftOut = map[string]bool{
 	// Compared apart, as a sum.
 	"smb2.credits.granted": true,
 	// tshark's own, though they have a size.
-	"smb2.preauth_hash":    true,
-	"dcerpc.nt.open_frame": true,
-	"_ws.expert":           true,
+	"smb2.preauth_hash":     true,
+	"dcerpc.nt.open_frame":  true,
+	"dcerpc.nt.close_frame": true,
+	"_ws.expert":            true,
 	// The lengths of names, and places after one.
 	"ntlmssp.challenge.target_info.length":      true,
 	"ntlmssp.challenge.target_info.maxlen":      true,
@@ -195,12 +196,15 @@ type writer struct {
 	entries []*node        // of a listing, met on the way
 }
 
-// write is the lines of m, whose path is path.
-func (w *writer) write(path string, m *message) []line {
+// write is the lines of m, whose path is path, and how many of them, the first ones, are its
+// header's.
+func (w *writer) write(path string, m *message) (lines []line, header int) {
 	w.start(m)
-	w.walk(path, "", m.body.Nodes)
+	w.walk(path, "", m.body.Nodes[:1])
+	header = len(w.lines)
+	w.walk(path, "", m.body.Nodes[1:])
 
-	return w.lines
+	return w.lines, header
 }
 
 // start empties w for what m holds.

@@ -6,6 +6,7 @@ package wire
 import (
 	"compress/gzip"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -170,22 +171,16 @@ func split(p *node) ([]*message, error) {
 
 	var (
 		ms     []*message
-		sealed bool
 		before *message
 	)
 
-	for _, proto := range p.Nodes {
-		if proto.Name != "smb2" {
-			continue
-		}
+	found, err := bodies(p)
+	if err != nil {
+		return nil, fmt.Errorf("frame %s: %w", frame, err)
+	}
 
-		if proto.find("smb2.header.transform.signature") != nil {
-			sealed = true
-			continue
-		}
-
-		sealed = false
-		m := &message{frame: frame, body: proto, after: before}
+	for _, body := range found {
+		m := &message{frame: frame, body: body, after: before}
 
 		next, err := m.header()
 		if err != nil {
@@ -200,11 +195,41 @@ func split(p *node) ([]*message, error) {
 		}
 	}
 
-	if sealed {
-		return nil, fmt.Errorf("frame %s: a message is left encrypted", frame)
+	return ms, nil
+}
+
+// bodies is the SMB2 messages right under n. Those that came encrypted tshark puts, once it has
+// decrypted them, inside the one that carried them.
+func bodies(n *node) ([]*node, error) {
+	var found []*node
+
+	for _, k := range n.Nodes {
+		if k.Name != "smb2" {
+			continue
+		}
+
+		if k.find("smb2.header.transform.signature") == nil {
+			found = append(found, k)
+			continue
+		}
+
+		before := len(found)
+
+		for _, data := range k.Nodes {
+			inside, err := bodies(data)
+			if err != nil {
+				return nil, err
+			}
+
+			found = append(found, inside...)
+		}
+
+		if len(found) == before {
+			return nil, errors.New("a message is left encrypted")
+		}
 	}
 
-	return ms, nil
+	return found, nil
 }
 
 // header reads m's SMB2 header, and answers its NextCommand.
@@ -254,8 +279,8 @@ type run struct {
 	entries                 []*node    // of its page of a listing
 }
 
-// match gives each message of c to the step it belongs to, and answers what the server sent that
-// belongs to none. A request that is no step's, or a step with no request, is an error: the
+// match gives each message of c to the step it belongs to, in the order they came, and answers what
+// the server sent that belongs to none. A request that is no step's, or a step with no request, is an error: the
 // capture is not of this script, or not whole.
 func match(c *capture, steps []step) (runs []*run, extra []*message, err error) {
 	for i, s := range steps {
@@ -266,6 +291,10 @@ func match(c *capture, steps []step) (runs []*run, extra []*message, err error) 
 
 	for _, m := range c.messages {
 		if m.reply {
+			if !slices.ContainsFunc(runs, func(r *run) bool { return r.take(m) }) {
+				extra = append(extra, m)
+			}
+
 			continue
 		}
 
@@ -282,12 +311,6 @@ func match(c *capture, steps []step) (runs []*run, extra []*message, err error) 
 		}
 	}
 
-	for _, m := range c.messages {
-		if m.reply && !slices.ContainsFunc(runs, func(r *run) bool { return r.take(m) }) {
-			extra = append(extra, m)
-		}
-	}
-
 	for _, r := range runs {
 		if r.request == nil && !r.unsent {
 			return nil, nil, fmt.Errorf("step %s: its request is not in the capture", r.name)
@@ -299,8 +322,13 @@ func match(c *capture, steps []step) (runs []*run, extra []*message, err error) 
 	return runs, extra, nil
 }
 
-// take keeps m if it is a message r still waits for.
+// take keeps m if it is a message r still waits for: none before its request, and none after its
+// final response. A break that comes then did not hold the request back, as it had to.
 func (r *run) take(m *message) bool {
+	if r.request == nil || r.reply != nil {
+		return false
+	}
+
 	if m.cmd == cmdOplockBreak && m.id == unsolicited {
 		for i, conn := range r.breaks {
 			if conn == m.conn && r.came[i] == nil {
@@ -312,7 +340,7 @@ func (r *run) take(m *message) bool {
 		return false
 	}
 
-	if r.request == nil || r.reply != nil || r.conn != m.conn || r.id != m.id || r.request.cmd != m.cmd {
+	if r.conn != m.conn || r.id != m.id || r.request.cmd != m.cmd {
 		return false
 	}
 
@@ -443,5 +471,32 @@ func TestReadRefuses(t *testing.T) {
 				t.Errorf("read: %v, want an error saying %q", err, c.want)
 			}
 		})
+	}
+}
+
+// A message tshark decrypted is read as if it had come plain. Catches one left out, which no
+// comparison would miss on either side.
+func TestADecryptedMessage(t *testing.T) {
+	steps := []step{{name: "create", id: 7}}
+	plain := piece(t, "open")[:2]
+	reply := plain[1].child("smb2")
+
+	sealed := piece(t, "encrypted")
+	i := slices.IndexFunc(sealed[1].child("smb2").Nodes, func(n *node) bool { return n.find("smb2.header.transform.enc_data") != nil })
+	sealed[1].child("smb2").Nodes[i].Nodes = []*node{reply}
+
+	if ds := compare(transcribed(t, plain, steps), transcribed(t, sealed, steps)); len(ds) > 0 {
+		t.Errorf("they differ: %+v", ds)
+	}
+}
+
+// A message left encrypted is an error whatever comes with it. Catches one taken for read, as the
+// plain one after it in the packet is.
+func TestAnEncryptedMessageBeforeAPlainOne(t *testing.T) {
+	ps := piece(t, "encrypted")
+	ps[1].Nodes = append(ps[1].Nodes, piece(t, "open")[1].child("smb2"))
+
+	if _, err := transcribe(ps, []step{{name: "create", id: 7}}); err == nil || !strings.Contains(err.Error(), "left encrypted") {
+		t.Errorf("transcribe: %v, want an error for a message left encrypted", err)
 	}
 }
