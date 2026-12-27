@@ -218,6 +218,9 @@ func vectors(t testing.TB) []struct {
 		{"samba-lease-oplockbreak-notification", 0x311, &oplock},
 		{"samba-lease-oplockbreak-request", 0x311, &oplock},
 		{"samba-lease-oplockbreak-reply", 0x311, &oplock},
+		{"oplock-break-exclusive", 0x311, &wire.OplockBreak{
+			OplockLevel: wire.OplockLevelExclusive, FileIDPersistent: 0x0807060504030201, FileIDVolatile: 0x1817161514131211,
+		}},
 		{"samba-lease-leasebreak-notification", 0x311, &wire.LeaseBreakNotification{
 			Flags: wire.LeaseBreakAckRequired, LeaseKey: leaseKey,
 			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching | wire.LeaseWriteCaching,

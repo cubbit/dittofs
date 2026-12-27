@@ -3,13 +3,14 @@ package wire
 import "encoding/binary"
 
 // OplockLevel is the caching a break leaves an oplock, or an acknowledgement
-// accepts (MS-SMB2 2.2.23.1).
+// accepts (MS-SMB2 2.2.23.1, 2.2.24.1).
 type OplockLevel uint8
 
 // The levels an oplock breaks to.
 const (
-	OplockLevelNone OplockLevel = 0x00
-	OplockLevelII   OplockLevel = 0x01
+	OplockLevelNone      OplockLevel = 0x00
+	OplockLevelII        OplockLevel = 0x01
+	OplockLevelExclusive OplockLevel = 0x08 // a batch oplock's without its handle caching
 )
 
 // LeaseState is the caching a lease holds, a set of bits, none of them for no
