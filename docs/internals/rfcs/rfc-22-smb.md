@@ -443,7 +443,12 @@ takes the first of its own order that the client also offers:
   capabilities context that signals QUIC.
 
 A 3.1.1 client that offers no cipher the server shares gets no encryption, and
-cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
+cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)). One whose
+signing context names no algorithm the server has is answered AES-CMAC, which
+signs the connection. On 3.1.1, a `NEGOTIATE` with no preauthentication context,
+or with two contexts of one kind among preauthentication, encryption, signing,
+compression and the RDMA transform, **MUST** be answered
+`STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.4).
 
 **No nonce repeats under one encryption key** (MS-SMB2 3.1.4.3). A session's
 channels share its key, so they **MUST** share one nonce sequence: a 64-bit
@@ -3886,9 +3891,10 @@ from their first run, each citing the section whose decision fails it.
 **Wire tests.** The wire tests of [RFC 20 §8](rfc-20-adapters.md#8.%20Wire%20tests)
 run this adapter and a reference SMB server through the same scripts and
 compare their replies field by field. This RFC owns the SMB divergence list:
-each entry cites the rule here that makes DittoFS differ — SMB1 refused
-([§3.1](#3.1%20Dialects)), no 8.3 names ([§9.2](#9.2%20Not%20supported)), no
-compression ([§3.2](#3.2%20Algorithms%2C%20and%20what%20is%20not%20offered)).
+each entry cites the rule here that makes DittoFS differ: SMB1 refused
+([§3.1](#3.1%20Dialects)), no 8.3 names ([§9.2](#9.2%20Not%20supported)), the
+server's own order of ciphers
+([§3.2](#3.2%20Algorithms%2C%20and%20what%20is%20not%20offered)).
 
 **Where each check runs.** The protocol suites run against one single node
 ([index](rfc-index.md#Test%20harness)), the first release's profile
@@ -3920,9 +3926,9 @@ in `e2e/system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool resto
 from the deleted test/smbfuzz as test/fsfuzz): the DittoFS base cell reports not
 run until the node serves SMB, and the `fs-fuzz/samba` option runs the
 reference control. Once the DittoFS SMB backend is written, the base cell compares
-DittoFS against the Samba reference. No suite
-runs yet the wire tests against a reference or Windows server, or the steps §18
-marks cluster.
+DittoFS against the Samba reference. The wire tests run nightly in `smb-wire`,
+against Samba. No suite runs yet the wire tests against a Windows server, or the
+steps §18 marks cluster.
 
 ## 19. Observability
 

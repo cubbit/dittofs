@@ -109,7 +109,7 @@ R4 and R11 are review rules: no test can fail on them.
 | R16 | An entry names the script, the field, the two values and the RFC 22 rule that makes DittoFS differ. One with no rule to cite is not accepted. | invariant | RFC 20 §8.4; RFC 22 §18 | T14.1, T14.7 |
 | R17 | An entry excuses one named field in one named script. A difference it does not name still fails, and an entry that no longer differs fails until it is removed. | invariant | RFC 20 §8.4 | T14.1 |
 | R18 | Where the reference departs from the specification, the specification wins and the entry says so. | invariant | RFC 20 §8.4 | T14.1, T14.7 |
-| R19 | The SMB list records what RFC 22's rules make differ from the reference: SMB1 refused, no 8.3 names, no compression, each entry with its rule. | invariant | RFC 22 §18, §3.1, §3.2, §9.2 | T14.7 |
+| R19 | The SMB list records what RFC 22's rules make differ from the reference: SMB1 refused, no 8.3 names, the server's own order of ciphers, each entry with its rule. | invariant | RFC 22 §18, §3.1, §3.2, §9.2 | T14.7 |
 
 ### 3.4 Coverage and runs
 
@@ -194,7 +194,7 @@ docs/internals/rfcs/          RFC 20 §8.5's and RFC 22 §18's suites paragraphs
 - the reader, from `tshark`'s PDML and a script's steps to a transcript, used by T14.2;
 - the table of rules by field: token kinds, fields left out, lists matched by name;
 - the comparison, from two transcripts to the differences, each with its path and two values, used by T14.2 and T14.7;
-- an entry of the divergence list, `script`, `field`, `reference`, `dittofs`, `rule` and an optional `note`, and the check, from differences and entries to what is red, used by T14.7. The `note` is where an entry says that Samba departs from the specification or from Windows.
+- an entry of the divergence list, `script`, `steps`, `field`, `reference`, `dittofs`, `rule` and an optional `note`, which excuses its two values in each of its steps and is red once one of them no longer differs so, and the check, from differences and entries to what is red, used by T14.7. The `note` is where an entry says that Samba departs from the specification or from Windows.
 
 **Acceptance criteria:**
 
@@ -333,8 +333,8 @@ Rules: 7, 10, 12.
 
 **Deliverables:**
 
-- `TestWire/<script>/dittofs`: the script against `ref` and against the composed node, compared, the differences checked against the list, each step a subtest. The node runs in the test, on loopback, with the fixture's three shares, and with its users, who sign in by NTLM;
-- `divergences.yaml`, from the first runs, each entry read against its rule. Expected: how SMB1 alone is refused (§3.1); capabilities (§3.1); the NTLM challenge's target and names (§4.1); short names, in `info` and `listing` (§9.2); volume attributes (Appendix E.2); a write on a read-only share (§16.5); the control codes Samba serves and RFC 22 does not (Appendix F). Samba offers no compression either (from memory), and an entry with no difference is red: if the runs confirm it, the same pull request takes "no compression" out of RFC 22 §18's list;
+- `TestWire/<script>/dittofs`: the script against `ref` and against the composed node, compared, the differences checked against the list, each step a subtest. The node runs in the test, on loopback at port 445 (`tshark` takes what a higher port sends for a client's), with the fixture's three shares, with its users, who sign in by NTLM, and with a key for a `cifs` name, so that it names the sign-in mechanisms Samba does;
+- `divergences.yaml`, from the first runs, each entry read against its rule. Expected: how SMB1 alone is refused (§3.1); capabilities (§3.1); the NTLM challenge's target and names (§4.1); short names, in `info` and `listing` (§9.2); volume attributes (Appendix E.2); a write on a read-only share (§16.5); the control codes Samba serves and RFC 22 does not (Appendix F). Samba offers no compression either, so the same pull request takes "no compression" out of RFC 22 §18's list, as an entry with no difference is red. RFC 22 §3.2 gets the two rules it lacks and the entries cite: a context sent twice, and no signing algorithm in common;
 - `known.yaml`: a step red over a bug, or over a command not served, with the issue of the epic that owns it;
 - the suite `smb-wire`, in the `go-json` format, whose one command is `go test -tags=wirediff ./test/wire/`; and `docs/internals/testing.md` on how to run one script;
 - RFC 20 §8.5's and RFC 22 §18's suites paragraphs name `smb-wire`.
@@ -345,7 +345,7 @@ Rules: 7, 10, 12.
 - `dt run smb-wire TestWire/lock` runs one script;
 - no difference is excused without a rule: a surviving one with none is a bug with an issue, or a proposal to change the RFC.
 
-**Tests:** `TestWire`, live (any reply that differs from Samba's). Before the suite is registered, a capability planted in the node's `NEGOTIATE` reply turns `negotiate` red at that field, and removing one entry of the list turns its script red (a comparison that never runs). The run on the node ends with `adaptertest.CheckLeaks`.
+**Tests:** `TestWire`, live (any reply that differs from Samba's). Before the suite is registered, a capability planted in the node's `NEGOTIATE` reply turns `negotiate` red at that field, and removing one entry of the list turns its script red (a comparison that never runs). The node is watched for what it leaves behind (`nodetest.Watch`), its memory budgets included.
 
 Rules: 4, 5, 7, 9, 12, 13.
 
@@ -385,6 +385,5 @@ A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 
 1. **What T5.8's client must offer.** Its text says it signs in through `gsstest`, but the import test refuses `gsstest` to a file that is not a test's, the client's own among them. The client has to be given the sign-in by its caller, as `nfsclient` is given each token. This epic also needs from it: a chosen `MessageId`, credit charge and credit request for each member of a chain; raw bytes, for SMB1; a bad signature; each message as it arrives, interims, breaks and the server's close included. T5.8 will probably take more than its 1.5 man-days. To settle in epic 5, before T5.8 is written.
-2. **Offsets, padding and the order of create contexts.** RFC 20 §8.3 compares them, and RFC 22 has no rule to cite where they only place another field. If the first run on the node shows such a difference, propose RFC 20 §8.3 to leave that field out, by name.
-3. **Decrypting `sealed` with AES-256.** `tshark` 4.6.4 reads the AES-128-GCM Samba picks. AES-256-GCM hasn't been tried: Samba picked AES-128-GCM though the client named AES-256-GCM first. If the node picks AES-256-GCM in T14.7 and `tshark` can't read it, the script offers AES-128-GCM alone.
-4. **The estimates least certain:** T14.1, for how many fields need a rule before two Samba servers agree, and T14.7, for how many differences the first run shows.
+2. **Padding and the order of create contexts.** RFC 20 §8.3 compares them, and RFC 22 has no rule to cite where they only place another field. If a run on the node shows such a difference, propose RFC 20 §8.3 to leave that field out, by name, as T14.7 does for the offset of an empty buffer.
+3. **The estimates least certain:** T14.1, for how many fields need a rule before two Samba servers agree, and T14.7, for how many differences the first run shows.
