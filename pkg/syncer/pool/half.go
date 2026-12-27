@@ -276,6 +276,7 @@ type call struct {
 	fh    *flowHalf
 	since time.Duration // when the call queued
 	start time.Duration // when it was dispatched
+	owed  time.Duration // worker-time held by throttled tries past their charges, not yet paid
 
 	// fl, while the call is a fetch not yet dispatched, is its flight:
 	// dispatching it starts the flight's goroutine, and refusing it ends the
@@ -408,7 +409,7 @@ func (h *half) done(cl *call, moved int64, inStore *time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
-	h.s.Done(&cl.e, held)
+	h.s.Done(&cl.e, held+cl.owed)
 	h.hold(cl, -1)
 	store := held
 	if inStore != nil {

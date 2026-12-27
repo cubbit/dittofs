@@ -36,13 +36,17 @@ type flight struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
+	// On the flight's goroutine: the block's chunks, as a whole-block get
+	// reported them, kept across tries.
+	index []remote.ChunkRange
+
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
 	handed    int  // the chunks handed so far, to whichever callers were attached
 
-	// failed is the error the current try's get yielded when it is final,
-	// one the loop does not retry or one after a chunk was handed, and
+	// failed is the error the current try's get yielded when it names its
+	// chunk, one the loop does not retry or a failed verification, and
 	// failedHash the hash the store's Get yielded with it.
 	failed     error
 	failedHash [32]byte
@@ -77,7 +81,7 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl := &flight{h: h, want: want, census: census, callers: []*caller{c}, over: make(chan struct{})}
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
 	fl.l = &loop{name: name, dir: remote.DirGet}
-	fl.l.attempt = fl.get
+	fl.l.attempt, fl.l.more = fl.get, fl.more
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admit(fl.cl); err != nil {
@@ -133,7 +137,9 @@ func (fl *flight) end(err error) {
 // and the last one's cancel ends the get's wait. Once a flight can hold more,
 // call the codec's Keep for a caller left at c, under the detached-buffer cap,
 // and have the get wait only when no caller is attached: a joiner that came
-// after the round would otherwise never be cancelled.
+// after the round would otherwise never be cancelled. A retry resumes past
+// handed, the flight's count, so a joiner must also be refused once a chunk
+// was handed, or be served the prefix it missed separately.
 func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	c.Keep = nil
 	fl.mu.Lock()
@@ -179,6 +185,57 @@ func (fl *flight) errHash() [32]byte {
 		return fl.failedHash
 	}
 	return [32]byte{}
+}
+
+// rest is what the flight's next try asks for (RFC 3 §2.4): the positions not
+// handed yet, of want, or of the block's index once a whole-block get
+// reported it, as ranges, so a retry resumes past every chunk delivered and a
+// whole-block one skips the header, whose name check passed before any chunk
+// was handed; nil, the whole block, while neither is known. Chunks are handed
+// in the order asked and a try ends at its first error, so what was handed is
+// always a prefix. It is read on the flight's goroutine, which alone moves
+// handed, and is a subslice of want or index, never written.
+func (fl *flight) rest() []remote.ChunkRange {
+	all := fl.want
+	if len(all) == 0 {
+		all = fl.index
+	}
+	if all == nil {
+		return nil
+	}
+	return all[fl.handed:]
+}
+
+// keepIndex is a whole-block try's Meter.Index: it copies the block's chunks,
+// which the get lends only for the call.
+//
+// decision: a whole-block fetch resumed from its index is a ranged get, so
+// the chunks after the resume decode under the block record's census alone,
+// as every ranged read does, not narrowed by the header's census as a
+// whole-block read is. A body naming material only the record lists is
+// refused by the whole read as corrupt, which is re-got as a failed
+// verification, so its ranged re-get decodes it and the refusal reaches no
+// caller while the re-get is allowed; once it is spent, the refusal names
+// a whole chunk as corrupt. And the index's ranges are checked only to tile
+// the block, so a byte flipped in transit in the last range's length is kept
+// and asked for again, failing the re-get as corrupt or past the end
+// although the stored block is whole. The chunk hashes still come from the
+// header whose name was checked, so no unverified byte is yielded either
+// way. Re-get a whole-block fetch's failed verification as a whole-block get
+// that skips the chunks handed, if the census rule must hold on every read
+// of a block or such flips are seen.
+func (fl *flight) keepIndex(rs []remote.ChunkRange) { fl.index = slices.Clone(rs) }
+
+// more reports whether the flight has anything left to ask for: a position
+// not handed yet, or the whole block while its index is unknown and nothing
+// was handed. A whole-block get that handed chunks without reporting its
+// index breaks Meter.Index's contract, and is not resumed: a retry would hand
+// those chunks again.
+func (fl *flight) more() bool {
+	if r := fl.rest(); r != nil {
+		return len(r) > 0
+	}
+	return fl.handed == 0
 }
 
 // finished marks the store's stream as ended whole, so a caller whose ctx

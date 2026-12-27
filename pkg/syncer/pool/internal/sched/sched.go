@@ -368,9 +368,9 @@ func (s *Sched) Has(st StoreKey) bool {
 // only when the store is next touched. It is exact while f's store is the
 // only one with work.
 //
-// decision: only pool's tests call it, Charge and Quantum, to hold the pool to
-// fairness in worker-time credited rather than held; pool itself never asks.
-// Drop them if those tests read the figure another way.
+// decision: only pool's tests call it and Quantum, to hold the pool to
+// fairness in worker-time credited rather than held. Drop Credit and Quantum
+// if those tests read the figure another way.
 func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 	fl, ok := s.flows[f]
 	if !ok {
@@ -603,6 +603,8 @@ func (s *Sched) Next() *Entry {
 
 // Done returns e's worker, and corrects its flow's deficit by the difference
 // between held, the worker-time e held, and the charge it was dispatched at.
+// A caller whose entry was requeued includes in held what its throttled tries
+// held past their charges (Requeue).
 func (s *Sched) Done(e *Entry, held time.Duration) {
 	if e.state != granted {
 		return
