@@ -3,8 +3,8 @@
 package smb
 
 import (
-	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,8 +47,17 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if epoch == nil {
 		epoch = func() uint64 { return 0 }
 	}
-	// A session has no client record at the service yet, so there is nothing to end there.
-	sessions := protocol.NewRegistry(&sessionIDs, epoch, d.Budgets.Connection, func(context.Context, *protocol.Session, bool) {})
-	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now})
-	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t, sessions)})
+	log := d.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	clients := &ops.Clients{VFS: d.VFS, Node: d.Server.Node, Epoch: epoch, Callbacks: newCallbacks, Retry: d.Retry, Room: d.Budgets.Connection, Log: log}
+	sessions := protocol.NewRegistry(&sessionIDs, epoch, d.Budgets.Connection, clients.End)
+	t := ops.Table(&ops.Handlers{VFS: d.VFS, Clients: clients, Installation: d.Server.Installation, Now: now})
+	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t, sessions)})
+	if err != nil {
+		return nil, err
+	}
+	clients.Stopped = func() bool { return srv.Health().State == adapter.StateStopped }
+	return srv, nil
 }

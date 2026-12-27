@@ -159,6 +159,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		{Err: protocol.ErrTooManySessions, Status: wire.StatusInsufficientResources},
 		{Err: gss.ErrTooManyExchanges, Status: wire.StatusInsufficientResources},
+		{Err: errNoRecord, Status: wire.StatusInsufficientResources},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
@@ -24,6 +25,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -409,11 +412,12 @@ type echoResponse struct {
 // credits.
 func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, net.Conn) {
 	t.Helper()
-	tb := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now})
+	h, sessions := handled(d)
+	tb := ops.Table(h)
 	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
 	row.Versions = tb.Ops[cmdEcho].Versions
 	tb.Ops[cmdEcho] = row
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb, sessions(d))})
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb, sessions)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,9 +427,18 @@ func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.C
 // nodeEpoch is the node's epoch where a test names a session.
 const nodeEpoch = 7
 
-// sessions is the sessions of a server over d, with nothing to end at the service.
-func sessions(d adapter.Deps) *protocol.Registry {
-	return protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return nodeEpoch }, d.Budgets.Connection, func(context.Context, *protocol.Session, bool) {})
+// handled is the handlers and the sessions of a server over d.
+func handled(d adapter.Deps) (*ops.Handlers, *protocol.Registry) {
+	epoch := func() uint64 { return nodeEpoch }
+	clients := &ops.Clients{
+		VFS: d.VFS, Node: d.Server.Node, Epoch: epoch, Retry: d.Retry,
+		Callbacks: func() (vfs.Callbacks, func(vfs.ClientID)) { return &vfstest.Callbacks{}, func(vfs.ClientID) {} },
+		Stopped:   func() bool { return false },
+		Room:      d.Budgets.Connection,
+		Log:       slog.New(slog.DiscardHandler),
+	}
+	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now},
+		protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {

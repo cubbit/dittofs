@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -45,8 +44,9 @@ func (r connectedRouter) Route(h core.Header, prev *core.Request) (*core.OpTable
 // serveConnected starts a server over d whose every request has a tree.
 func serveConnected(t *testing.T, d adapter.Deps) netip.AddrPort {
 	t.Helper()
-	table := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: [16]byte{'i', 'd', 15: 'z'}, Now: time.Now})
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: connected{protocol.New(table, sessions(d))}})
+	h, sessions := handled(d)
+	h.Installation = [16]byte{'i', 'd', 15: 'z'}
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: connected{protocol.New(ops.Table(h), sessions)}})
 	if err != nil {
 		t.Fatal(err)
 	}

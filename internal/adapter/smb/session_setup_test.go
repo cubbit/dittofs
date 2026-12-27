@@ -58,6 +58,8 @@ type client struct {
 	hash    protocol.Preauth
 	session uint64
 	by      *protocol.Signer // its session's, nil while it has none
+	// previous is the session each leg says the client had before (PreviousSessionId).
+	previous uint64
 }
 
 // signingCMAC is msg, the reference client's 3.1.1 NEGOTIATE, whose signing
@@ -131,7 +133,9 @@ func sessionFlags(r reply) uint16 { return binary.LittleEndian.Uint16(r.body[2:]
 // leg sends one leg of a sign-in and returns its reply.
 func (c *client) leg(t *testing.T, tok []byte) reply {
 	t.Helper()
-	msg := c.asks(cmdSessionSetup, 0, 0, setup(0, tok)...)
+	body := setup(0, tok)
+	binary.LittleEndian.PutUint64(body[16:], c.previous)
+	msg := c.asks(cmdSessionSetup, 0, 0, body...)
 	c.hash = c.hash.Add(msg)
 	send(t, c, msg)
 	rec := record(t, c)
@@ -189,14 +193,20 @@ func signed(by *protocol.Signer, r reply) bool {
 // the reply.
 func (c *client) echoes(t *testing.T, by *protocol.Signer) reply {
 	t.Helper()
-	msg := c.asks(cmdEcho, 0, 0, 4, 0, 0, 0)
+	return c.sends(t, cmdEcho, by)
+}
+
+// sends is echoes for cmd, whose body is an ECHO's.
+func (c *client) sends(t *testing.T, cmd uint16, by *protocol.Signer) reply {
+	t.Helper()
+	msg := c.asks(cmd, 0, 0, 4, 0, 0, 0)
 	if by != nil {
 		by.Sign(msg)
 	}
 	send(t, c, msg)
 	rs := recv(t, c)
 	if len(rs) != 1 {
-		t.Fatalf("an ECHO was answered %+v, want one reply", rs)
+		t.Fatalf("command %#x was answered %+v, want one reply", cmd, rs)
 	}
 	return rs[0]
 }
@@ -214,6 +224,19 @@ func calling(t *testing.T, d adapter.Deps) (netip.AddrPort, <-chan vfs.Call) {
 		return echoResponse{}, nil
 	})
 	return srv.Addrs()[adapter.Socket{Service: "smb", Network: "tcp"}][0], calls
+}
+
+// guidOf is the ClientGuid of neg, a NEGOTIATE (MS-SMB2 2.2.3).
+func guidOf(neg []byte) []byte { return neg[64+12:][:16] }
+
+// recordOf is the client record named name, and whether there is one.
+func recordOf(t *testing.T, svc *memory.Service, name []byte) (vfs.ClientRecord, bool) {
+	t.Helper()
+	rec, found, _, err := svc.ClientByName(t.Context(), svc.Admin(), vfs.ProtocolSMB, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, found
 }
 
 func bare() gsstest.Initiator { return gsstest.NTLM("admin", password, "") }
@@ -294,19 +317,25 @@ func TestAUserSignsIn(t *testing.T) {
 			if r := cl.echoes(t, cl.by); r.status != 0 || !signed(cl.by, r) || r.session != cl.session {
 				t.Fatalf("a signed request was answered %+v, want a signed success on session %d", r, cl.session)
 			}
+			rec, _ := recordOf(t, svc, guidOf(c.neg))
 			want := vfs.Call{
 				Caps:     vfs.SMBCaps,
+				Client:   rec.ID,
 				Identity: vfs.Identity{Proof: vfs.ProofSecret, Protection: vfs.ProtectionIntegrity, Evidence: evidence, Client: netip.MustParseAddr("127.0.0.1")},
 				Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.session},
 			}
-			if got := <-calls; !reflect.DeepEqual(got, want) {
-				t.Errorf("the request's Call is %+v, want %+v", got, want)
+			if got := <-calls; !reflect.DeepEqual(got, want) || got.Client == 0 {
+				t.Errorf("the request's Call is %+v, want %+v, of the machine's client", got, want)
 			}
 		})
 	}
 	for _, m := range svc.Calls() {
-		if m.Op != vfs.OpSignIn {
-			t.Errorf("signing in called %v at the service, want SignIn alone", m.Op)
+		switch m.Op {
+		case vfs.OpConnect, vfs.OpDisconnect:
+			continue
+		case vfs.OpSignIn:
+		default:
+			t.Errorf("signing in called %v at the service, want SignIn and the client's record alone", m.Op)
 			continue
 		}
 		if s := m.SignIn; s.Service != vfs.ServiceCIFS || s.Transport != vfs.TransportSMB || s.Client != netip.MustParseAddr("127.0.0.1") {
@@ -346,9 +375,10 @@ func noResponse(a *gsstest.NTLMAuthenticate) { a.LM, a.NT, a.SessionKey, a.MIC =
 
 // A null and a guest sign-in end in a session with no key, flagged as what it is
 // in a reply that is not signed, and its unsigned requests are served as nobody's.
-// Each is reported once, once it is set up, and makes no SignIn. Catches one taken
-// for a user, one the reply does not tell apart, one held to a signature it cannot
-// make, and one reported before it is a session or never.
+// Each is reported once, once it is set up, and makes no SignIn. A guest's has a
+// client of its own, and a null one none. Catches one taken for a user, one the reply
+// does not tell apart, one held to a signature it cannot make, one reported before it
+// is a session or never, and a client for a session that can open no file.
 func TestASessionWithNoKey(t *testing.T) {
 	d, svc := withPassword(t)
 	d.Metrics = metrics.New("v", "c")
@@ -380,8 +410,12 @@ func TestASessionWithNoKey(t *testing.T) {
 				if r.status != 0 || sessionFlags(r) != c.flags || r.flags&flagSigned != 0 {
 					t.Fatalf("in SPNEGO: %v: the sign-in was answered %+v, want an unsigned success flagged %#x", spnego, r, c.flags)
 				}
-				if got := svc.Calls(); len(got) != 1 || got[0].Op != vfs.OpKeyless || *got[0].Keyless != c.report {
-					t.Errorf("in SPNEGO: %v: the service was called %+v, want Keyless alone, with %+v", spnego, got, c.report)
+				ops := []vfs.Op{vfs.OpConnect, vfs.OpKeyless}
+				if c.flags == flagIsNull {
+					ops = ops[1:]
+				}
+				if got := svc.Calls(); !slices.Equal(svc.Ops(), ops) || *got[len(got)-1].Keyless != c.report {
+					t.Errorf("in SPNEGO: %v: the service was called %+v, want %v, reporting %+v", spnego, got, ops, c.report)
 				}
 				if r := cl.echoes(t, nil); r.status != 0 || r.flags&flagSigned != 0 {
 					t.Fatalf("in SPNEGO: %v: a request on it was answered %+v, want an unsigned success", spnego, r)
@@ -391,7 +425,11 @@ func TestASessionWithNoKey(t *testing.T) {
 					Identity: vfs.Identity{Client: from},
 					Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.session},
 				}
-				if got := <-calls; !reflect.DeepEqual(got, want) {
+				got := <-calls
+				if (got.Client != 0) != (c.flags == flagIsGuest) {
+					t.Errorf("in SPNEGO: %v: the request is client %d's, want one for a guest alone", spnego, got.Client)
+				}
+				if got.Client = 0; !reflect.DeepEqual(got, want) {
 					t.Errorf("in SPNEGO: %v: the request's Call is %+v, want %+v", spnego, got, want)
 				}
 			}

@@ -124,7 +124,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | --- | --- | --- | --- | --- |
 | R17 | A session is named by gateway node, the node epoch it was created under and the session ID; IDs count from 1 in each process. | MUST | RFC 22 §4.3 | T5.2 |
 | R18 | The adapter calls `Disconnect` for a session only when its last channel ends. | MUST | RFC 22 §4.3, RFC 20 §3.2 | T5.2, T5.6 |
-| R19 | A closed connection's in-progress requests are cancelled, and `Disconnect` runs within `OnClose`'s bound; one still failing then is retried through `Deps.Retry`, which holds one per client record per adapter; `ErrStaleClient` counts as success, and after the adapter stops a newer `Gen` ends the repeats. | MUST | RFC 20 §3.2 | T5.4 |
+| R19 | A closed connection's in-progress requests are cancelled, and `Disconnect` runs within `OnClose`'s bound; one still failing then is retried through `Deps.Retry`, which holds one call per client record per adapter, sending each session's end in order; `ErrStaleClient` counts as success, and after the adapter stops a newer `Gen` ends the repeats. | MUST | RFC 20 §3.2 | T5.4 |
 | R20 | A session's cleanup is complete before a reconnect of that session is served, and it blocks no other session. A reconnect does not wait for a `Disconnect` handed to `Deps.Retry`. | invariant | RFC 20 §3.2 | T5.2, T5.4 |
 | R61 | A session is charged a fixed session cost, 4 KiB until M2 settles it, to the connection-state pool from its start until its cleanup is done; one the pool refuses is not started. | bound | RFC 24 §4.5 | T5.2, T5.3 |
 | R21 | All channels of a session are on one gateway node. | MUST | RFC 22 §4.2 | T5.6 |

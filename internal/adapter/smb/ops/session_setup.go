@@ -35,8 +35,9 @@ const sessionSetupLen = 8
 
 // sessionSetup runs one leg of a client's sign-in (MS-SMB2 3.3.5.5, RFC 22 §4.1).
 // The first starts a session, whose ID the reply names, and the last sets it up,
-// under the identity SignIn established. A sign-in that fails leaves no session,
-// and is never made a guest's or an anonymous one.
+// under the identity SignIn established and in its client's record, and ends the
+// session the client had before it, where it names one of the same user's. A sign-in
+// that fails leaves no session, and is never made a guest's or an anonymous one.
 func (h *Handlers) sessionSetup(ctx context.Context, r *core.Request, a sessionSetupRequest) (sessionSetupResponse, error) {
 	st := r.State.(*protocol.State)
 	if a.Flags&flagBinding != 0 || st.Session != nil {
@@ -62,20 +63,32 @@ func (h *Handlers) sessionSetup(ctx context.Context, r *core.Request, a sessionS
 
 	// The context without its keys: nothing needs them past this.
 	s.Proof = &gss.Context{Evidence: c.Evidence, Proof: c.Proof, Guest: c.Guest}
-	held := protocol.Held{Session: s, Files: &protocol.FileIDs{}}
+	held, n := protocol.Held{Session: s, Files: &protocol.FileIDs{}}, st.Conn.Negotiated.Load()
 	var flags uint16
 	var keyless vfs.KeylessOutcome
 	switch {
 	case c.Proof != vfs.ProofNone:
 		s.Kind = protocol.SessionAuthenticated
-		key, n := protocol.NewSessionKey(c.Keys.Session), st.Conn.Negotiated.Load()
+		key := protocol.NewSessionKey(c.Keys.Session)
 		held.Signer, held.Sealer = key.Signer(n, st.Preauth()), key.Sealer(n, st.Preauth())
 	case c.Guest != "":
 		s.Kind, flags, keyless = protocol.SessionGuest, flagIsGuest, vfs.KeylessGuest
 	default:
 		s.Kind, flags, keyless = protocol.SessionNull, flagIsNull, vfs.KeylessAnonymous
 	}
+	if s.Kind != protocol.SessionNull { // which opens no file, so it has no client
+		call := r.Call
+		call.Identity.Proof, call.Identity.Evidence = c.Proof, c.Evidence
+		if s.Client, err = h.Clients.Join(ctx, call, s, n.Client.GUID); err != nil {
+			_ = on.End(ctx, s.ID, false) // one in setup has nothing at the service, so this waits for nothing
+			return sessionSetupResponse{}, fmt.Errorf("%w: %v", errNoRecord, err)
+		}
+	}
+	if a.PreviousSessionID != 0 {
+		on.EndPrevious(ctx, a.PreviousSessionID, s)
+	}
 	if !on.SetUp(held) {
+		h.Clients.End(context.WithoutCancel(ctx), s, false)
 		return sessionSetupResponse{}, core.ErrNoSession
 	}
 	st.Made(s.ID, held.Signer)

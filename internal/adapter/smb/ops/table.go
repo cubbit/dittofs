@@ -18,6 +18,7 @@ func Table(h *Handlers) *core.OpTable {
 	served := []*core.Op{
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 		core.Row(wire.CommandSessionSetup, "SESSION_SETUP", core.NeedsNegotiated, h.sessionSetup, core.Hooks[sessionSetupRequest]{Bound: sessionSetupBound}),
+		core.Row(wire.CommandLogoff, "LOGOFF", core.NeedsNegotiated, h.logoff), // a session in setup is ended too
 		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
 	}
 	for _, op := range served {
