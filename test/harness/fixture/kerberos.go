@@ -1,11 +1,11 @@
 package fixture
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,10 +54,15 @@ func kerberosPlaceholders(dir string) map[string]string {
 	return map[string]string{"realm": Realm, "krb5-conf": filepath.Join(dir, krb5Conf), "krb5-ccache": "FILE:" + filepath.Join(dir, ccacheFile)}
 }
 
+// kdcReady is what krb5kdc logs once it has bound its port, on every address
+// for TCP and UDP. The image's kdc.conf sends its log to the container's output.
+const kdcReady = "commencing operation"
+
 // startKDC starts a KDC for the server named host on port, its output in
-// out/kdc.log, and waits until it answers, which it does once it has written
-// the keytab of the server's principals into dir and added {user}: starting
-// the KDC is its entrypoint's last step.
+// out/kdc.log, and waits until it logs kdcReady, which it does once it has
+// written the keytab of the server's principals into dir and added {user}:
+// starting the KDC is its entrypoint's last step. A dial would not do: another
+// process that holds the port answers it too.
 func startKDC(ctx context.Context, dir, host, password string, port int, out string) (*kdc, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -85,16 +90,14 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 		k.err = k.client.Wait()
 		close(k.exited)
 	}()
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	for {
-		if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
-			_ = conn.Close()
+		if b, err := os.ReadFile(k.log.Name()); err == nil && bytes.Contains(b, []byte(kdcReady)) {
 			return k, nil
 		}
 		select {
 		case <-k.exited:
 			_ = k.log.Close()
-			return nil, fmt.Errorf("the KDC exited before it answered (%v); its output is kdc.log in the cell's results", k.err)
+			return nil, fmt.Errorf("the KDC exited before it was ready (%v); its output is kdc.log in the cell's results", k.err)
 		case <-ctx.Done():
 			k.stop()
 			return nil, ctx.Err()

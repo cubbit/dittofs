@@ -47,6 +47,43 @@ func TestTheLossSequence(t *testing.T) {
 	}
 }
 
+// A superseded loss reports no write lost (RFC 8 §5.1): its event, over a
+// pending write's own version and extent, raises no file's loss sequence and
+// marks nothing of the write lost, so the write commits charged and reads
+// back, whether the event says its record was synced or not, live or found
+// at open.
+func TestASupersededLossRaisesNothingAndLosesNoPendingWrite(t *testing.T) {
+	u := newUnit(t)
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
+	f := made.ID
+	const n = 4
+	v := u.j.NextVersion()
+	u.write(t, f, 0, []byte("kept"))
+	for _, atOpen := range []bool{false, true} {
+		for _, synced := range []bool{false, true} {
+			u.j.Report(journal.LossEvent{File: journal.NewFileID(f), Extent: journal.Extent{Len: n}, Version: v,
+				Reason: journal.LossSuperseded, Synced: synced, AtOpen: atOpen})
+		}
+	}
+	if s := u.e.LossSeq(u.share.ID, f); s != 0 {
+		t.Errorf("f's loss sequence after a superseded loss of its pending write is %d, want 0", s)
+	}
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, f); err != nil {
+		t.Fatal(err)
+	}
+	got, err := u.fs.Store.Files().Get(t.Context(), u.fs.Admin, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Size != n || got.Charged == 0 {
+		t.Errorf("size %d, charged %d; want size %d charged: a superseded loss marks no run lost", got.Size, got.Charged, n)
+	}
+	buf := make([]byte, n)
+	if _, err := u.e.Read(t.Context(), u.share.ID, f, 0, buf); err != nil || string(buf) != "kept" {
+		t.Errorf("a read of the write: %q, %v; want %q", buf, err, "kept")
+	}
+}
+
 // A loss the journal reports between a batch's capture and its sync is
 // drained before the batch commits: the write commits lost, charging
 // nothing, and a read of it answers ErrLost.

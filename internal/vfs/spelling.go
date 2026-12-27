@@ -1,16 +1,9 @@
 package vfs
 
 import (
-	"bytes"
-	"unicode/utf8"
-
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
-
-// reservedChars are the printable characters a windows-rule share keeps out
-// of its names, in the order of their private-use code points, from U+F020.
-const reservedChars = `"*:<>?\|`
 
 // spelled is name, given by c, as c's share stores it. On a windows-rule
 // share a call that spells reserved names has each reserved character, and
@@ -31,40 +24,5 @@ func (a *admitted) spelled(c vfs.Call, name []byte) []byte {
 		string(name) == "." || string(name) == ".." || entity.ReservedDevice(name) {
 		return name
 	}
-	end := len(bytes.TrimRight(name, " .")) // where the name's last run of spaces and dots starts
-	if end == len(name) && !bytes.ContainsFunc(name, func(r rune) bool { return privateUse(r) != 0 }) {
-		return name
-	}
-	out := make([]byte, 0, 3*len(name)) // a private-use code point is three bytes
-	for i, b := range name {
-		r := privateUse(rune(b))
-		switch {
-		case i >= end && b == ' ':
-			r = 0xF028
-		case i >= end:
-			r = 0xF029
-		}
-		if r == 0 {
-			out = append(out, b)
-			continue
-		}
-		out = utf8.AppendRune(out, r)
-	}
-	return out
-}
-
-// privateUse is the code point the reserved character r is stored as, zero
-// for a character that is not reserved.
-func privateUse(r rune) rune {
-	if 0 < r && r < 0x20 {
-		return 0xF000 + r
-	}
-	p := rune(0xF020)
-	for _, c := range reservedChars {
-		if r == c {
-			return p
-		}
-		p++
-	}
-	return 0
+	return entity.SpellReserved(name)
 }

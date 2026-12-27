@@ -3,6 +3,7 @@ package protocol
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
 
 var _ core.Protocol = (*Protocol)(nil)
@@ -21,15 +22,23 @@ func (*Protocol) Framer() core.Framer { return framer{} }
 // Tables is the one table the router returns.
 func (p *Protocol) Tables() []*core.OpTable { return []*core.OpTable{p.table} }
 
-// NewConn returns c's stages: the header stage, the router over the table
-// and a Conn of the connection's own, the table's own errors for a refusal
-// before Route, and the label smb. Every other stage is nil and takes core's
-// default (RFC 20 §4.7). It reads nothing of c, which is nil when NewServer
-// checks the stages.
+// NewConn returns c's stages: the header stage, the security stage and the
+// router over the table, on one Conn of the connection's own, a place for each
+// credit, the table's own errors for a refusal before Route, and the label smb.
+// Every other stage is nil and takes core's default (RFC 20 §4.7). The dialects
+// served are those of the settings.SMB c was accepted with; a c with none, and
+// NewServer's check of the stages, whose c is nil, serve no dialect.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
+	var s settings.SMB
+	if c != nil {
+		s, _ = c.Settings().(settings.SMB)
+	}
+	conn := NewConn(s.Dialects)
 	return core.Stages{
-		Header:   headerStage{},
-		Router:   &router{table: p.table, conn: c, smb: &Conn{}},
+		Header:   headerStage{conn},
+		Security: security{conn},
+		Router:   &router{table: p.table, conn: c, smb: conn},
+		Flow:     newFlow(),
 		Errors:   p.table.Errors,
 		Protocol: "smb",
 	}

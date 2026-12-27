@@ -23,6 +23,20 @@ import (
 // target drops every extent its file holds from a record of a lower content
 // version, and a forget every extent of its tag. A file whose dropped extent
 // lies at or below a live hold mark is named in AckResult.HoldFiles.
+// AckResult.Dropped lists every file the call dropped an extent of, with the
+// extents merged by file, lost apart from offloaded (AckDrop), so the caller
+// can report what the acknowledgement took; on an error it lists what dropped
+// before the error, for those losses stay. A loss record placed but answered
+// with an error — unsynced, or synced with its marker's cut failing — keeps
+// the piece taken, and no call lists it through that record, though a retry
+// lists a repack copy of it the record did not name; a record refused
+// outright hands the piece back, and the retry drops and lists it. A piece an earlier
+// call on this journal took — a corrupt read, or a failed try of this
+// acknowledgement — is not listed again, but a repack copy of it the earlier
+// call did not take is, and a retry through AcknowledgeUnreadable, whose
+// failed try closed its journal, may list again what that try listed: two
+// answers can list one extent, and the caller merges them by file (RFC 23
+// section 3.3).
 //
 // Before any share attaches — the call a resume runs before the shares
 // attach — the loss records draw on the open reserve and are deferred past
@@ -41,7 +55,10 @@ import (
 // segment is retired too, its readable records carried forward, and
 // AckResult.Unnamed is set, for any held record may be content the part
 // superseded and it may have held a hold. On a journal Open opened every
-// unread range is named, and Unnamed stays unset.
+// unread range is named, and Unnamed stays unset. Once the call reaches the
+// journal's acknowledgement, Unnamed is set on an error answer too, a refusal
+// before anything dropped included; a closed journal, or an
+// AcknowledgeUnreadable whose open fails, answers before it is known.
 func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckResult, error) {
 	if j.core == nil {
 		return AckResult{}, ErrNotImplemented
@@ -50,9 +67,6 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 		return AckResult{}, ErrClosed
 	}
 	res, err := j.core.Acknowledge(ctx, ranges, !j.attached.Load())
-	if err != nil {
-		return res, err
-	}
 	var segs []core.SegmentID
 	for _, u := range j.opened.unnamed {
 		if !slices.Contains(segs, u.Segment) && slices.ContainsFunc(ranges, func(r SegmentRange) bool {
@@ -62,8 +76,12 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 		}
 	}
 	slices.Sort(segs)
+	// Set before any error returns, so a failed step still reports it.
+	res.Unnamed = len(segs) > 0
+	if err != nil {
+		return res, err
+	}
 	for _, seg := range segs {
-		res.Unnamed = true
 		if err := j.core.RetireAcknowledged(ctx, seg); err != nil {
 			return res, err
 		}

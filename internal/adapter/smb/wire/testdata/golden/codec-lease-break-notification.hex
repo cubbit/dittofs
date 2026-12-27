@@ -1,0 +1,11 @@
+# Written by hand from MS-SMB2 2.2.23.2: a second-version lease's break from
+# read, handle and write caching to read, which must be acknowledged.
+2c00                                # StructureSize 44
+0201                                # NewEpoch 0x0102
+01000000                            # Flags: ACK_REQUIRED
+10111213 14151617 18191a1b 1c1d1e1f # LeaseKey
+07000000                            # CurrentLeaseState: read, handle, write
+01000000                            # NewLeaseState: read
+00000000                            # BreakReason, reserved
+00000000                            # AccessMaskHint, reserved
+00000000                            # ShareMaskHint, reserved

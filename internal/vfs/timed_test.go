@@ -253,6 +253,10 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		{"NoticeCallbacks", vfs.OpNoticeCallbacks, "ok", func() error { return svc.NoticeCallbacks(ctx, &vfstest.Callbacks{}) }},
 
 		{"Lookup", vfs.OpLookup, "ok", func() error { _, _, err := svc.Lookup(ctx, admin, root, []byte("f")); return err }},
+		{"LookupEntry", vfs.OpLookupEntry, "ok", func() error {
+			_, err := svc.LookupEntry(ctx, admin, root, []byte("f"), vfs.EntryHandle|vfs.EntryFile)
+			return err
+		}},
 		{"ReadDir", vfs.OpReadDir, "ok", func() error {
 			_, err := svc.ReadDir(ctx, admin, root, 0, 16, vfs.EntryHandle|vfs.EntryFile)
 			return err
@@ -270,6 +274,7 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		}},
 
 		{"GetAttr", vfs.OpGetAttr, "ok", func() error { _, err := svc.GetAttr(ctx, admin, f); return err }},
+		{"DeletePending", vfs.OpDeletePending, "ok", func() error { _, err := svc.DeletePending(ctx, admin, f); return err }},
 		{"SetAttr", vfs.OpSetAttr, "ok", func() error {
 			_, err := svc.SetAttr(ctx, admin, vfs.Target{H: f}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o644)})
 			return err
@@ -282,6 +287,10 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		{"Xattrs", vfs.OpXattrs, "ok", func() error { _, err := svc.Xattrs(ctx, admin, f); return err }},
 		{"SetXattr", vfs.OpSetXattr, "ok", func() error {
 			_, err := svc.SetXattr(ctx, admin, vfs.Target{H: f}, entity.Xattr{Name: []byte("user.set"), Value: []byte("v")}, vfs.XattrEither)
+			return err
+		}},
+		{"ChangeXattrs", vfs.OpChangeXattrs, "ok", func() error {
+			_, err := svc.ChangeXattrs(ctx, admin, vfs.Target{H: f}, []vfs.Xattr{{Name: []byte("user.changed"), Value: []byte("v")}})
 			return err
 		}},
 		{"RemoveXattr", vfs.OpRemoveXattr, "ok", func() error {
@@ -354,6 +363,7 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		// Deps.Names), so the Principals area refuses every call.
 		{"SignIn", vfs.OpSignIn, "error", func() error { _, err := svc.SignIn(ctx, vfs.SignInStep{}); return err }},
 		{"Spell", vfs.OpSpell, "error", func() error { _, err := svc.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID); return err }},
+		{"ServerNames", vfs.OpServerNames, "error", func() error { _, err := svc.ServerNames(ctx); return err }},
 		{"Find", vfs.OpFind, "error", func() error { _, err := svc.Find(ctx, admin, vfs.Spelling{}); return err }},
 
 		{"Lease", vfs.OpLease, "ok", func() error { _, err := svc.Lease(ctx); return err }},

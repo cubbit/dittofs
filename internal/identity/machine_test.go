@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -159,6 +160,10 @@ func newMachine(t *testing.T) *rotFixture {
 	fx.rec = directory.Record{Address: "ldaps://dc1.corp.example", Base: "DC=corp,DC=example", Realm: machineRealm, NetBIOSDomain: "CORP", RequirePAC: &noPAC,
 		BindName: "CN=svc,CN=Users,DC=corp,DC=example", BindCredential: bindRef, DCAddress: dc1}
 
+	mustPut(t, fx.cp, dcAddress, dcAddrJSON)
+	mustPut(t, fx.cp, identity.KeyDirectoryRealm, strconv.Quote(fx.rec.Realm))
+	mustPut(t, fx.cp, domainKey, strconv.Quote(fx.rec.NetBIOSDomain))
+
 	if fx.in, err = st.Installation(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -239,22 +244,28 @@ func (fx *rotFixture) join(t *testing.T) entity.MachineJoin {
 	return in.Join
 }
 
-// netbiosName is identity.netbios_name as the store holds it, if set.
-func (fx *rotFixture) netbiosName(t *testing.T) (string, bool) {
+// setting is the string the store holds for key, if set.
+func (fx *rotFixture) setting(t *testing.T, key string) (string, bool) {
 	t.Helper()
-	for s, err := range fx.cp.Settings(context.Background(), entity.SettingScope{Kind: entity.ScopeInstallation}) {
+	for s, err := range fx.cp.Settings(context.Background(), installationScope) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Key == "identity.netbios_name" {
-			var name string
-			if err := json.Unmarshal(s.Value, &name); err != nil {
+		if s.Key == key {
+			var v string
+			if err := json.Unmarshal(s.Value, &v); err != nil {
 				t.Fatal(err)
 			}
-			return name, true
+			return v, true
 		}
 	}
 	return "", false
+}
+
+// netbiosName is identity.netbios_name as the store holds it, if set.
+func (fx *rotFixture) netbiosName(t *testing.T) (string, bool) {
+	t.Helper()
+	return fx.setting(t, nameKey)
 }
 
 // reconcile applies the store's State, as the node's reconcile does.
@@ -262,6 +273,8 @@ func (fx *rotFixture) reconcile(t *testing.T) {
 	t.Helper()
 	st := state(1)
 	rec := fx.rec
+	rec.Realm, _ = fx.setting(t, identity.KeyDirectoryRealm)
+	rec.NetBIOSDomain, _ = fx.setting(t, domainKey)
 	st.Directory = &rec
 	st.Machine = fx.versions(t)
 	st.Join = fx.join(t)

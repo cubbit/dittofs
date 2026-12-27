@@ -664,7 +664,7 @@ gives as 0 is written as zero.
 | 7 | `clone target` | the destination | `DstOff`, `Len` | its version | 56 bytes: source `ShareID`, source `FileID`, source offset, `AsOf` (16 bytes, epoch then counter) |
 | 8 | `offloaded` | the file | one extent marked; one record per extent | the newest version marked | none |
 | 9 | `unmark` | the file | one extent unmarked; one record per extent | the version of the content unmarked | none |
-| 10 | `loss` | the dropped record's | the extent dropped; for a `truncate` or `delete` a read-only journal failed, that record's own, length 0, which drops it whole ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | the version dropped | 16 bytes: dropped sequence number, then a flag word — bit 0 synced, bit 1 its offloaded bit was set, bits 8–15 the reason: 1 corrupt, 2 stale, 3 failed sync window, 4 superseded (`DropOlder`), 5 acknowledged unreadable ([§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)); the rest zero |
+| 10 | `loss` | the dropped record's | the extent dropped; for a withdrawal, the piece of the named record it withdraws, which reports nothing; for a `truncate` or `delete` a read-only journal failed, that record's own, length 0, which drops it whole ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | the version dropped | 16 bytes: dropped sequence number, then a flag word — bit 0 synced (clear in a withdrawal, a `superseded` record naming a repack copy an abandoned pass left on disk, or a source record a kept copy the pass published took over, which drops the named record whole and publishes no loss event, [RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)), bit 1 its offloaded bit was set, bits 8–15 the reason: 1 corrupt, 2 stale, 3 failed sync window, 4 superseded (`DropOlder`, or a withdrawal an abandoned pass appends, [RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)), 5 acknowledged unreadable ([§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)); the rest zero |
 | 11 | `hold` | the file | 0, 0 | the hold mark | 8 bytes: the cut number ([RFC 6](rfc-6-block-metadata.md)'s `SnapshotCut`) |
 | 12 | `unhold` | zero | 0, 0 | zero | 8 bytes: the cut number |
 | 13 | `stamp` | the file | 0, 0 | `through` | 8 bytes: the cut number |
@@ -1808,7 +1808,20 @@ the two do the same:
    resolves from metadata and reads again. Writes with a higher version stay
    held. A file whose dropped extent lies at or below a live hold mark is
    listed in `AckResult.HoldFiles` too, so the engine fails that snapshot as
-   for an unread `hold`. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
+   for an unread `hold`. Every file the step drops an extent of is listed in
+   `AckResult.Dropped` with the extents it dropped, by offset with touching
+   and overlapping extents merged, the offloaded ones apart as repairable and
+   a byte listed lost never listed repairable too, so the operation's result
+   and audit record name each file that lost data
+   ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). An
+   answer returned with an error lists what dropped before the error. A loss
+   record placed but answered with an error keeps its piece taken and no call
+   lists its extent; a record refused outright hands the piece back, and the
+   retry lists it. Two answers can list one extent: a repack copy of a piece
+   an earlier call took, and a retry through `AcknowledgeUnreadable`, whose
+   failed try closed its journal. The engine persists each answer before it
+   retries and merges them by file, touching and overlapping ranges joined, with the
+   extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
    before the shares attach (below), these loss records are
    appended before the journal serves, so they draw on the open reserve after
    the records of [RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write), alongside the open's corrupt drops, and past it
@@ -1933,7 +1946,15 @@ Before step 1 it records its ranges and, for each, whether any part is one
 nothing names. Each range has its own mark: once steps 1 and 2 have run for it
 and the engine has marked `failed` the snapshots the `AckResult` names, the
 range is recorded **done**, with the extents step 2 left pending and their
-bound, by file. A
+bound, by file, and the files steps 1 and 2 dropped from with their extents,
+for the operation's result, cut as that result is
+([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). A
+call that acknowledges several ranges at once — `AcknowledgeUnreadable`'s open
+must pass over all of them — answers one list, recorded with the marks of
+every range it acknowledged. A stop between a drop and that record loses its
+files from the result, which then says it is incomplete for the range: the
+loss records of reason *acknowledged* stay the trace while they stand, until
+repack drops them ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)). A
 range added to a running operation ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)) takes its own mark, set once its own
 steps are done, and never clears another range's. **It stays running until** the journal's shares are attached
 with their loss sequences raised, no extent is left pending, and every segment
@@ -1949,7 +1970,8 @@ else it does depends on each range's mark:
 
 - **Not done.** It marks `failed` every snapshot with a live hold on the
   journal, as for a range nothing names, since an `AckResult` returned before
-  the stop is not kept. For a part nothing names, it also runs step 2's check of
+  the stop is kept only as its `Dropped`, for the report, and no snapshot is
+  judged from it. For a part nothing names, it also runs step 2's check of
   every held extent before re-apply, whether or not its open fails, since once
   the segment is unlinked nothing on disk says what the range held. No share of
   the journal has served since that range was found: a range nothing names
@@ -2167,7 +2189,7 @@ A check here fails by **serving or destroying the wrong bytes without an error**
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) same-commit supersession | Write W1 and W2 at one offset X of F, both above `applied`, committed in one existence commit; make W2's slot an unnamed unreadable range; acknowledge it. Assert the commit wrote an overwrite record at W2's version, `ReadAt(F, X)` fails as **Lost** and never returns W1. Repeat with a crash before that commit. |
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) resume after the unlink | Acknowledge an unnamed range holding a write W2 over a committed W1 and file X's hold for cut 1 while Y's reads; crash after `AcknowledgeUnreadable` has unlinked the segment and before the drop. Restart; assert the start runs the drop before re-apply, `ReadAt` never returns W1, and cut 1 is `failed`. |
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) a deferred drop in another segment | Write dirty X of F over [5, 6) MiB at v1 in segment T; truncate F to 3 MiB at v2, phase 2 done, its record U in segment S; write F at [7, 8) MiB; make U unread, its catalog entry readable. Acknowledge U and crash before its loss records are appended; restart with the open reserve drawn by an earlier open and the headroom exhausted. Assert the resume runs `Acknowledge` before the shares attach, defers X's loss rather than failing with `ErrNoSpace`, and does not unlink S before T's copy is synced. Crash again before that copy is synced and restart; assert `ReadAt(F, 5 MiB)` never returns X's bytes. Let the operation end; assert a loss record names X and S is unlinked. A design that unlinks S first serves X where the truncate left zeros. |
-| [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) a drop races a repack copy | Make a deallocate D of F at v5 unread, its catalog entry readable, over W0 at v3 in another segment; start a repack of W0's segment and hold its copy of W0 after its held check; acknowledge D. Assert the copy is abandoned, and after a restart the deallocated range never reads W0. |
+| [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) a drop races a repack copy | Make a deallocate D of F at v5 unread, its catalog entry readable, over W0 at v3 in another segment; start a repack of W0's segment and hold its copy of W0 after its held check; acknowledge D. Assert the copy is abandoned and withdrawn by a loss record naming its own sequence number, synced to disk with its synced bit clear (a copy kept for a deferred loss's kept part is not withdrawn: the pass publishes it into the index in place of its source, [RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)), and after a restart the deallocated range never reads W0, whether the copy was abandoned before the acknowledgement or while it waited. |
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) partial drops at the maximum | Fill the journal to its maximum with segments interleaving dirty records of many files; acknowledge an unnamed range whose partial drops' kept parts exceed the repack reserve. Assert the drop finishes, each touched segment is retired before the next is taken, and the shares attach. |
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) a resume scoped by the mark | On an open journal, make F's truncate T unread with its catalog entry readable; give G a synced append W, answered stable, its existence not committed. Acknowledge T and crash before the unlink; restart. Assert W still reads, no loss record names it, and T's drop is done. Repeat with an unnamed range whose acknowledgement is marked done and a segment still pinned, a stable uncommitted append W of G written after the shares attached; restart. Assert W still reads, no snapshot cut after the mark is failed, and the pending drop runs before re-apply. Repeat with that acknowledgement marked done and E of F recorded pending, its segment still pinned by G's unread write Y, as in "a drop held up by a pinned segment", and a stable uncommitted append W of H written after the shares attached: acknowledge Y, adding it to the running operation, and crash before its steps are done; restart. Assert W still reads and no loss record names it, and the pending drop runs before re-apply: `ReadAt(F, 4 MiB)` never returns E's bytes. A design that re-runs step 2 at every start, or whenever a range is not done, drops W as **Lost**. |
 | [§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) a drop held up by a pinned segment | Put E over [2, 6) MiB of F in segment S2 beside G's live unread write Y, outside the acknowledgement; make an unnamed range hold F's truncate to 3 MiB, phase 2 done, with F grown past 6 MiB after it; acknowledge it. Assert F is unread and the operation stays running naming S2. Let Y read; assert `ReadAt(F, 4 MiB)` never returns E's bytes, the drop runs before F serves, and the operation ends once S2 is unlinked. Repeat with G overwriting Y so it dies unread, and again with a restart while Y is still unread: assert F is unread after the restart and never returns E. Repeat with a write W to F's [3, 4) MiB after the shares attach, then let Y read; assert W still reads and no loss record names it. |

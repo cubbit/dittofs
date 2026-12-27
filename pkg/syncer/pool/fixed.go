@@ -17,6 +17,11 @@ const (
 	maxThrottledAttempts = 8
 )
 
+// The verification re-gets of one fetch transfer: a chunk that fails
+// verification is got again once, within the retry bound, before the fetch
+// reports it (RFC 3 §2.4).
+const maxVerifyRegets = 1
+
 // The retry backoff: full jitter in [0, min(backoffCap, backoffBase × 2^attempt)].
 const (
 	backoffBase = 100 * time.Millisecond

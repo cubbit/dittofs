@@ -28,8 +28,10 @@ var allowed = map[string][]string{
 	module + "pkg/metadata/errors": {"*"},
 	// The metadata store's implementation is the tests' alone, the
 	// conformance suite's tagged test files among them: the engine takes its
-	// views' types and errors from the metadata contract.
-	module + "pkg/metadata": {"enginetest", "conformance", unitTests, internalTests},
+	// views' types and errors from the metadata contract. The pipeline's
+	// tests read the store, and fault its key-value store, as the fixture
+	// does.
+	module + "pkg/metadata": {"enginetest", "conformance", unitTests, internalTests, "offload_test"},
 	// The syncer's contract alone, for the store a share names: never its
 	// implementation. pkg/syncer's TestImportRule holds the contract, through
 	// everything it reaches, to the remote tier's contract and the standard
@@ -44,17 +46,23 @@ var allowed = map[string][]string{
 	// The test fixture composes the engine over the real journal, its seam and
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
-	// put the fault-injecting kv.KV under that store.
-	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
-	module + "pkg/journal/journaltest/kit": {"enginetest"},
+	// put the fault-injecting kv.KV under that store. The salvage export's
+	// tests fail a read with a storage fault under the real journal.
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests, unitTests},
+	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
+	// The fixture plants a segment recovery rebuilds a file from under a
+	// second tag, which no journal call writes.
+	module + "pkg/journal/journaltest/raw": {"enginetest"},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
-	module + "pkg/metadata/kv":             {"enginetest", unitTests},
-	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
-	module + "pkg/metadata/kv/keys":        {"enginetest", "conformance", unitTests},
-	module + "pkg/metadata/kv/kvtest":      {"enginetest", unitTests},
-	module + "pkg/metadata/metadatatest":   {"enginetest", unitTests},
-	module + "pkg/sim":                     {"enginetest", "conformance", unitTests, internalTests},
+	// A salvage export syncs its directory the way each platform can.
+	module + "pkg/internal/dirsync":      {"."},
+	module + "pkg/metadata/kv":           {"enginetest", unitTests},
+	module + "pkg/metadata/kv/badgerkv":  {"enginetest", unitTests},
+	module + "pkg/metadata/kv/keys":      {"enginetest", "conformance", unitTests},
+	module + "pkg/metadata/kv/kvtest":    {"enginetest", unitTests, "offload_test"},
+	module + "pkg/metadata/metadatatest": {"enginetest", unitTests},
+	module + "pkg/sim":                   {"enginetest", "conformance", unitTests, internalTests, "offload_test"},
 	// The remote tier's contract and RFC 4's in-memory store under its fault
 	// wrapper, which the fixture composes for the offload rows and the rows
 	// inject faults into. "conformance" is the whole conformance package,
@@ -63,7 +71,9 @@ var allowed = map[string][]string{
 	// The engine's own package reads the remote tier's errors and the
 	// material errors a fetch ends with, both contracts; its unit tests fetch
 	// through RFC 3's syncer over the codec over that store, the codec's
-	// chain over RFC 5's in-memory key provider.
+	// chain over RFC 5's in-memory key provider. The fixture's store
+	// configuration composes the chain over the key provider's contract and
+	// its in-memory provider, which WrapKeys wraps.
 	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests},
 	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
 	module + "pkg/remote/codec":             {unitTests},
@@ -71,13 +81,32 @@ var allowed = map[string][]string{
 	module + "pkg/transform":                {unitTests},
 	module + "pkg/transform/chain":          {unitTests},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
-	module + "pkg/transform/keys":           {".", unitTests},
-	module + "pkg/transform/keystest":       {unitTests},
+	module + "pkg/transform/keys":           {".", "enginetest", unitTests},
+	module + "pkg/transform/keys/provider":  {unitTests},
+	module + "pkg/transform/keystest":       {"enginetest", unitTests},
 	module + "internal/archtest":            {internalTests},
+	// The salvage export's tests seal through the real key provider over a
+	// key file, and read the export back as an operator's tool would,
+	// unwrapping its key with the master key.
+	module + "internal/keyfile": {unitTests},
+	module + "pkg/keyprovider":  {unitTests},
+	// The offload pipeline takes the carver's root, whose settings it holds
+	// sealed, and reaches the cut only through its port: it never imports
+	// carve or the assembler (RFC 8 §2.8). The carver's internal parameters,
+	// which its root reaches, Go's internal rule keeps out of a direct
+	// import. Each other component's contract joins with the port that first
+	// types over it. The pipeline's tests and the engine's unit tests build
+	// settings and cut with carve, and recompute chunk IDs with it.
+	module + "pkg/carver":       {"offload", "offload_test", unitTests},
+	module + "pkg/carver/carve": {"offload_test", unitTests},
+	// The pipeline's tests and the engine's unit tests fold through the
+	// real assembler, behind the Carver port's NewFold.
+	module + "pkg/carver/assembler": {"offload_test", unitTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
-	// GetDiskFreeSpaceEx, rather than wrapping the Win32 call by hand.
+	// GetDiskFreeSpaceEx, and the salvage path's identity through their stat,
+	// statfs, volume calls and DeviceIoControl, whose answers it parses.
 	"golang.org/x/sys/unix":    {"."},
 	"golang.org/x/sys/windows": {"."},
 }
@@ -152,6 +181,10 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/vfs/vfstest", false},
 		{module + "internal/vfs", false},
 		{module + "pkg/journal/journaltest", false},
+		{module + "pkg/journal/journaltest/kit", false},
+		{module + "pkg/journal/journaltest/raw", false},
+		{module + "internal/keyfile", false},
+		{module + "pkg/transform/keys/provider", false},
 		{module + "pkg/journal", true},
 		{module + "pkg/engine/enginetest", true},
 		{module + "pkg/metadata/entity", true},
@@ -180,6 +213,9 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 // forbidden returns why the package at rel, a slash-separated path relative
 // to this directory, may not import path, or "" when it may.
 func forbidden(rel, path string) string {
+	if rel == "offload" && path == "os" {
+		return "the offload pipeline persists nothing of its own"
+	}
 	first, _, _ := strings.Cut(path, "/")
 	if !strings.Contains(first, ".") || within(path, module+"pkg/engine") {
 		return ""
@@ -226,6 +262,40 @@ func packageImports(t *testing.T, dir string) (imports, internal, xtest []string
 		}
 	}
 	return imports, pkg.TestImports, pkg.XTestImports
+}
+
+// TestImportRuleKeepsOffloadOnContracts pins the offload pipeline's row: its
+// production files take the carver's root and the journal's and the scheduler's
+// contracts, and refuse the components' implementations and os, which its
+// tests may import. The contracts every engine package may take, such as the
+// syncer's, it takes here too; the transitive walk holds it to its own row.
+func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
+	for _, c := range []struct {
+		path    string
+		allowed bool
+	}{
+		{module + "pkg/carver", true},
+		{module + "pkg/carver/carve", false},
+		{module + "pkg/carver/assembler", false},
+		{module + "pkg/transform/chain", false},
+		{module + "pkg/remote/codec", false},
+		{module + "pkg/syncer/pool", false},
+		{module + "pkg/journal", true},
+		{module + "pkg/workqueue", true},
+		{module + "pkg/metadata", false},
+		{"os", false},
+		{"context", true},
+	} {
+		if got := forbidden("offload", c.path) == ""; got != c.allowed {
+			t.Errorf("offload importing %s: allowed %v, want %v", c.path, got, c.allowed)
+		}
+	}
+	if why := forbidden("offload_test", "os"); why != "" {
+		t.Errorf("offload's tests may not import os: %s", why)
+	}
+	if forbidden(".", module+"pkg/carver") == "" {
+		t.Errorf("the engine's own files may import the carver's root, want only offload")
+	}
 }
 
 // TestImportRuleKeepsTheCompositionInTests pins that the unit composition's

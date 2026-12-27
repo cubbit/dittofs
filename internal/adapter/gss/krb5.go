@@ -107,6 +107,9 @@ func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 
 func (k *kerberos) Context() *Context { return k.ctx }
 
+// Size is 0: the acceptor's one Step is its last, so it never waits.
+func (k *kerberos) Size() int64 { return 0 }
+
 // logonFailure is err as the one failure an exchange answers.
 func logonFailure(err error) error {
 	return fmt.Errorf("%w: gss: kerberos: %w", vfs.ErrLogonFailure, err)

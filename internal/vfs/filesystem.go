@@ -46,8 +46,8 @@ type Deps struct {
 	Clock   Clock                          // times the resends of grants and recalls, and ages cached callers; nil: the host's clock
 
 	// Identity resolves each admitted call's Identity to its Caller, Auth
-	// verifies SignIn's rounds, and Names answers Spell and Find. New
-	// refuses a Deps without Identity.
+	// verifies SignIn's rounds and answers ServerNames, and Names answers
+	// Spell and Find. New refuses a Deps without Identity.
 	//
 	// decision: a nil Auth or Names is accepted, and leaves the calls it
 	// serves refused ErrUnavailable, failing closed, as a filesystem with no
@@ -164,7 +164,7 @@ type Filesystem struct {
 	events   vfs.Events
 	identity identity.Resolver
 	callers  *callers               // admission's resolved callers
-	auth     identity.Authenticator // nil: SignIn answers errNoIdentity
+	auth     identity.Authenticator // nil: SignIn and ServerNames answer errNoIdentity
 	names    identity.Identities    // nil: Spell and Find answer errNoIdentity
 	quota    *quota.Quotas
 	locks    lockorder.Locks

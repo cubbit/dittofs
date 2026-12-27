@@ -200,7 +200,7 @@ rfc1 / 9.4 / C / "a file is its share's":
 rfc1 / 9.4 / C / "stranded tag salvaged after serving":
   tests: [TestRFC1A_StrandedTagOffersReleasesAndMarksNothing]
   owner: 'RFC 8''s second part'
-  reason: 'the journal half is asserted: a stranded tag''s extents are offered, released and marked by none of its calls, and its own handle still reads them; the rest needs the store, a recovery import, salvage.path and the master key'
+  reason: 'the journal half is asserted: a stranded tag''s extents are offered, released and marked by none of its calls, and its own handle still reads them. The single-node legs, the export after serving, sealed, failing on an unset path or no master key and completing once fixed, then Forget, are TestRFC8A_StrandedTagSalvagedAfterServing in the engine-offload suite; the recovery import''s legs wait on RFC 26'
 rfc1 / 9.4 / C / "clone target survives a crash":
   tests: [TestRFC1C_CloneTargetSurvivesCrash]
 rfc1 / 9.4 / C / "header-only records are re-appended outside a read-only journal":

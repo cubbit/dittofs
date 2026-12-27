@@ -61,7 +61,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 		return core.AckResult{}, ro
 	}
 	a := ackRun{c: c, atOpen: atOpen, holdFiles: map[core.FileID]bool{}, holders: map[core.SegmentID]bool{},
-		streams: map[int]bool{}}
+		streams: map[int]bool{}, dropped: map[core.FileID]*core.AckDrop{}}
 	var segs []core.SegmentID
 	// Each acknowledged record's segment is pinned before the record stops
 	// holding it, and stays pinned until every segment holding a deferred
@@ -85,7 +85,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 	defer unpin()
 	for _, ref := range c.ackRefs(ranges) {
 		if err := ctx.Err(); err != nil {
-			return core.AckResult{}, err
+			return a.result(), err
 		}
 		if err := a.record(ctx, ref); err != nil {
 			return a.result(), err
@@ -160,11 +160,13 @@ func overlaps(a, b core.SegmentRange) bool {
 }
 
 // ackRun is one acknowledgement's running state: the files it names in
-// HoldFiles and the segments holding a piece whose loss it deferred.
+// HoldFiles, the extents it dropped per file, and the segments holding a
+// piece whose loss it deferred.
 type ackRun struct {
 	c         *Core
 	atOpen    bool
 	holdFiles map[core.FileID]bool
+	dropped   map[core.FileID]*core.AckDrop // merged by result
 	holders   map[core.SegmentID]bool
 	// streams are the streams this run has appended a record on: each
 	// stream's first record may roll onto a spare, so the run waits for the
@@ -183,16 +185,53 @@ func (a *ackRun) ready(ctx context.Context, file core.FileID) error {
 	return a.c.WaitRecordSpares(ctx, len(a.streams))
 }
 
+// list records that the run took ext of file id, as lost or, offloaded, as
+// repairable; result merges what a cut took twice or in parts, and keeps a
+// byte listed both ways as lost only.
+func (a *ackRun) list(id core.FileID, ext core.Extent, offloaded bool) {
+	d := a.dropped[id]
+	if d == nil {
+		d = &core.AckDrop{File: id}
+		a.dropped[id] = d
+	}
+	if offloaded {
+		d.Repairable = append(d.Repairable, ext)
+	} else {
+		d.Extents = append(d.Extents, ext)
+	}
+}
+
 func (a *ackRun) result() core.AckResult {
 	var r core.AckResult
 	for f := range a.holdFiles {
 		r.HoldFiles = append(r.HoldFiles, f)
 	}
-	slices.SortFunc(r.HoldFiles, func(x, y core.FileID) int {
-		xb, yb := x.Bytes(), y.Bytes()
-		return slices.Compare(xb[:], yb[:])
-	})
+	slices.SortFunc(r.HoldFiles, compareFiles)
+	r.Dropped = make([]core.AckDrop, 0, len(a.dropped))
+	for _, d := range a.dropped {
+		// Lost wins: a byte one read saw offloaded and another did not is
+		// reported as the loss, never only as a repair the next read makes.
+		//
+		// ponytail: each repairable extent subtracts the file's whole lost
+		// list, quadratic when the two lists alternate (about 2 s at 100,000
+		// extents). Walk the two sorted lists together once a file's drop
+		// list can grow that long.
+		d.Extents = coalesce(d.Extents)
+		var repairable []core.Extent
+		for _, e := range coalesce(d.Repairable) {
+			repairable = append(repairable, subtract(d.Extents, e)...)
+		}
+		d.Repairable = repairable
+		r.Dropped = append(r.Dropped, *d)
+	}
+	slices.SortFunc(r.Dropped, func(x, y core.AckDrop) int { return compareFiles(x.File, y.File) })
 	return r
+}
+
+// compareFiles orders files by their identifier's bytes.
+func compareFiles(x, y core.FileID) int {
+	xb, yb := x.Bytes(), y.Bytes()
+	return slices.Compare(xb[:], yb[:])
 }
 
 // record runs step 1 for one unread record by its kind.
@@ -283,12 +322,24 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// placement it displaced in the guard's ledger, against the want,
 		// for the cut doing the dropping — this one or its retry — to name.
 		unwant := c.cutGuard.Want(id, p.Extent, p.Version)
-		cur, release, err := c.holdCut(ctx, id, p, a.atOpen)
-		if err != nil {
-			return err
+		// A placement record the cut wrote before a wait took its bytes,
+		// but the offloaded bit it read may change during the wait: the
+		// cut lists those bytes from its own read once it settles, and a
+		// placement only with the bit read before the wait where the wait
+		// or the cut failed, or the cut found nothing left to take there.
+		var took []index.Piece
+		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(q index.Piece) { took = append(took, q) })
+		var cut []core.Extent
+		if err == nil {
+			cut, err = a.dropHeld(ctx, id, cur, took)
+			release()
 		}
-		err = a.dropHeld(ctx, id, cur)
-		release()
+		cut = coalesce(cut)
+		for _, q := range took {
+			for _, e := range subtract(cut, q.Extent) {
+				a.list(id, e, q.Offloaded)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -300,8 +351,12 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 }
 
 // dropHeld drops each of pieces, whose records the caller holds dropping
-// against the repack's copies, as drop describes.
-func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece) error {
+// against the repack's copies, as drop describes, and answers the extents it
+// listed. took are the placements the cut's own loss records took before it
+// waited: a piece over one of them is listed even when its loss answers the
+// already-taken no-op, for the cut's record took it.
+func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece, took []index.Piece) ([]core.Extent, error) {
+	var listed []core.Extent
 	c := a.c
 	marks := c.index.HoldMarks(id)
 	owner, _ := c.index.Owner(id)
@@ -343,7 +398,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 				c.liveness.SetDeferred(l.Seg, true)
 			}
 		} else if err := a.ready(ctx, id); err != nil {
-			return err
+			return listed, err
 		}
 		// The loss record first, the piece's own cut after it: Lose answers
 		// once the record is synced, or appends nothing and hands the piece
@@ -355,18 +410,44 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// content the record replaced. The record's marker cuts what lies
 		// below the dropped record's version; the piece itself leaves the
 		// index here.
-		if _, err := c.dur.Lose(ctx, l); err != nil {
+		// ponytail: a Lose that takes the piece and then answers an error —
+		// its record placed but not synced, or synced with the marker's cut
+		// failing — keeps the piece taken, so neither this call nor a retry
+		// lists the extent; the loss record and its event are the trace.
+		// Listing on the event alone would list a refused record's extent
+		// too, whose piece Lose hands back undropped. Have Lose answer
+		// whether the piece stays taken, and list on that, if a report must
+		// be complete after an I/O error.
+		ev, err := c.dur.Lose(ctx, l)
+		if err != nil {
 			if counted {
 				c.liveness.SetDeferred(l.Seg, false)
 			}
-			return err
+			return listed, err
+		}
+		// A published event says this call took the piece: its loss record
+		// is synced, or deferred to the retiring copy, so the extent is
+		// gone whether or not the cut below succeeds. The zero event is a
+		// piece already taken: by this cut's own placement record before a
+		// repack unit it waited out abandoned — listed here, with the bit
+		// read now, as the record's and the counter's own — or by an earlier
+		// call — a corrupt read, or this acknowledgement's own first try on
+		// this journal before a failed cut — which reported it.
+		if ev.SeqNum != 0 || slices.ContainsFunc(took, func(q index.Piece) bool { return extentOverlaps(q.Extent, p.Extent) }) {
+			a.list(id, p.Extent, p.Offloaded)
+			listed = append(listed, p.Extent)
+		}
+		if c.ackAfterLose != nil {
+			if err := c.ackAfterLose(id, p.Extent); err != nil {
+				return listed, err
+			}
 		}
 		unlock := c.domains.Lock(id)
 		hd, _, err := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
 		c.Account(hd)
 		unlock()
 		if err != nil {
-			return err
+			return listed, err
 		}
 		// Counted once the cut lands, whatever record named the piece: this
 		// call's own, a deferral, a placement record the cut wrote before
@@ -379,7 +460,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			c.ackDataLoss.Add(1)
 		}
 	}
-	return nil
+	return listed, nil
 }
 
 // deferredAlready reports whether the directory's registry already holds the
@@ -527,43 +608,94 @@ func extentOverlaps(a, b core.Extent) bool {
 // carry moved, or never sealed — answers an error naming it.
 //
 // decision: a segment already gone when this call first looks is taken as
-// retired, whatever its own retirement's sync answered: the acknowledgement
-// registers its wait before every look, so only a retirement that completed
-// before the call's own drops returned could have been missed, and its
-// directory sync's answer reached nobody this call can ask. The ceiling is a
-// worker's unlink, between the drops and the first look, whose sync failed:
-// the call answers success over a name a crash can resurrect. Overturned by
+// retired, whatever its own retirement's sync answered, unless that answer
+// already reached the call: the acknowledgement registers once, before its
+// first look, and holds that registration until it returns, so every
+// retirement answer for the segment in between reaches it (retiredWaits'
+// invariant). Only a retirement that took the segment out of the set before
+// the first look can go unanswered: its answer may have come before the
+// registration, and the look cannot tell it from one still to come. The
+// ceiling is a worker's unlink, between the drops and the first look, whose
+// sync failed: the call answers success over a name a crash can resurrect. Overturned by
 // a retirer that keeps a retired segment's sync answer for a later caller to
 // read.
 //
 // decision: the wait ends on the retirement's answer, on a claim released
 // without one (which looks again, the segment having become retirable or
 // held), on the core's close, on the journal turning read-only or on the
-// caller's context, never on a timer. A hand-over or requeue signals
-// nothing: that retirement is still to come. A read-only journal retries
+// caller's context, never on a timer. A hand-over signals nothing: that
+// retirement is still to come. The worker's requeue signals as a release
+// only on the two refusals whose next pass may wait on what only this call
+// ends — a record left unread, or a frozen tail whose record no sync reaches
+// — and the call then looks again and retires the segment itself, past its
+// own wait for the pending records, which covers the frozen tail. The
+// worker's other refusals stay silent, for this call checks none of them: an
+// offered location not yet durable, an ended segment's open window or
+// reclaim block, the prompt-only tick and an identity class already in
+// flight; each normally ends with a later pass of the worker's own, whose
+// retirement answers the call. The exception is a class-mate whose unlink
+// keeps failing: its mark stands, and only the context, the core's close or
+// the read-only switch ends the wait. A read-only journal retries
 // nothing, so the switch ends the wait whoever holds the claim. The ceiling
 // is a retirement already past its read-only check, which unlinks after the
 // call answered: the operation stays running and its resume finds the
 // segment gone (ErrNotInSet answers nil).
 // Overturned by a retirer that signals every refusal it or its worker gives,
 // which would let the call answer the refusal at once.
+//
+// decision: the call takes no in-flight class mark before it unlinks, which
+// the worker and the pass both take, so a record standing in this segment and
+// a class-mate whose retirement is in flight can lose both placements. The
+// ceiling is that race, an acknowledgement beside a class-mate's retirement.
+// Overturned by the call taking the marks and waiting out a refusal, as the
+// pass does.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
-	for steps := 0; steps < ackRetireSteps; {
-		gone := c.ackWaits.wait(seg)
+	// One registration for the whole call, so every retirement answer for
+	// seg from here until the call returns reaches it (retiredWaits).
+	gone := c.ackWaits.wait(seg)
+	defer c.ackWaits.cancel(seg, gone)
+	settled := false
+	first := true
+	for steps := 0; ; {
 		st, err := c.set.State(seg)
+		firstLook := first
+		first = false
 		if errors.Is(err, segment.ErrNotInSet) {
-			c.ackWaits.cancel(seg, gone)
-			return nil
+			if firstLook {
+				// Gone before the call could look: an answer already
+				// delivered is taken, and otherwise the segment is taken as
+				// retired, by the first decision above.
+				if r, ok := answered(gone); ok {
+					return retiredResult(seg, r)
+				}
+				return nil
+			}
+			// The segment stood at an earlier look, after the registration:
+			// the retirement that took it answers gone, even when it has not
+			// yet, for the set gives the segment up before the retirer
+			// reports its directory sync.
+			if c.ackParked != nil {
+				c.ackParked(seg)
+			}
+			again, werr := c.waitRetired(ctx, seg, gone)
+			if again {
+				continue
+			}
+			return werr
 		}
 		if err != nil {
-			c.ackWaits.cancel(seg, gone)
 			return err
+		}
+		// The budget is spent only on a segment still standing: one that a
+		// last close or repack took out of the set is answered by the look
+		// above, its retirement's answer owed to gone.
+		if steps >= ackRetireSteps {
+			return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 		}
 		if st == segment.Active {
 			// An acknowledged segment still open to appends is closed first:
 			// a retirement takes only a sealed or an ended one.
 			steps++
-			c.ackWaits.cancel(seg, gone)
 			if err := c.closeAcked(seg); err != nil {
 				return err
 			}
@@ -571,15 +703,41 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
 			steps++
-			c.ackWaits.cancel(seg, gone)
+			// Held again since a settle wait — a failed window re-holding
+			// older bytes — the segment owes a new wait once the repack
+			// moves them, for a retried write over them may be pending.
+			settled = false
 			// The copy draws a spare of the repack reserve, which a pass reads
 			// once: a reserve the pool has not refilled yet would answer a
 			// pass that copies nothing.
 			if err := c.pool.WaitReserveSpare(ctx); err != nil {
 				return err
 			}
+			// A retirement of the segment by the repack's own pass answers
+			// gone, which the next look waits for.
 			if _, err := c.Repack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
 				return err
+			}
+			continue
+		}
+		if !settled {
+			// A segment is unlinked only once the records that may describe
+			// its removal are durable (RFC 1 §3.5): a release or loss record
+			// still unsynced would let a crash bring back what the segment's
+			// records superseded. The records pending now are waited on once,
+			// as the retirement worker freezes its pending tail once: the
+			// segment is sealed or ended, so a record appended later cannot
+			// touch its content. A record that can never land, lost to a
+			// failed window, ends its own wait, as it leaves the worker's
+			// tail. The state may change while the call waits: it looks
+			// again, and a retirement another path completes meanwhile
+			// answers gone, a failed directory sync included.
+			settled = true
+			if werr := c.dur.WaitSettled(ctx, c.dur.Pending()); werr != nil {
+				if r, ok := answered(gone); ok {
+					return retiredResult(seg, r)
+				}
+				return werr
 			}
 			continue
 		}
@@ -589,27 +747,27 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		}
 		// decision: the retirement goes through RetireIfPresent, so a segment
 		// another path retired between the look above and this call answers
-		// ErrNotInSet uncounted and the wait registered before the look
-		// takes that retirement's answer. The quiet claim is held by the
-		// segment tier's own row; this call site has none, for forcing the
-		// race here needs a hook inside Retire, between its read-only check
-		// and its claim, and the retirer's one hook there must be installed
-		// before any Retire can run beside it, which a journal whose worker
-		// already runs cannot promise. Overturned by a hook settable on a
-		// running journal, which would let a row retire the segment from the
-		// other path at exactly that point.
+		// ErrNotInSet uncounted and the call's registration takes that
+		// retirement's answer. The quiet claim is held by the segment tier's
+		// own row; this call site has none, for forcing the race here needs a
+		// hook inside Retire, between its read-only check and its claim, and
+		// the retirer's one hook there must be installed before any Retire
+		// can run beside it, which a journal whose worker already runs cannot
+		// promise. Overturned by a hook settable on a running journal, which
+		// would let a row retire the segment from the other path at exactly
+		// that point.
 		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
 		switch {
 		case rerr == nil:
-			c.ackWaits.cancel(seg, gone)
+			// The call's own retirement: its answer reaches gone too, and
+			// the deferred cancel drops the waiter it emptied.
 			if !ret.Durable {
 				return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
 			}
 			return nil
 		case errors.Is(rerr, segment.ErrClaimed), errors.Is(rerr, segment.ErrNotInSet):
 			// Another path's retirement holds the segment, or took it since
-			// the look above: its sync's answer reaches the wait registered
-			// before the look.
+			// the look above: its sync's answer reaches gone.
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
@@ -621,18 +779,13 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return werr
 		default:
-			c.ackWaits.cancel(seg, gone)
 			return rerr
 		}
 	}
-	if _, err := c.set.State(seg); errors.Is(err, segment.ErrNotInSet) {
-		return nil
-	}
-	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 }
 
-// waitRetired parks the call on gone, the wait registered for seg's
-// retirement, until that retirement answers, the core closes, the journal
+// waitRetired parks the call on gone, the call's registration for seg's
+// retirement, until that retirement answers or a claim release wakes it, the core closes, the journal
 // turns read-only or ctx ends. again reports a claim released without a
 // retirement: the caller looks at the segment again.
 //
@@ -649,6 +802,7 @@ func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan re
 	case r := <-gone:
 		return r == retiredReleased, retiredResult(seg, r)
 	case <-ctx.Done():
+		// A terminal answer: the call returns, so its registration goes.
 		c.ackWaits.cancel(seg, gone)
 		return false, ctx.Err()
 	case <-c.dur.ReadOnlyCh():
@@ -740,6 +894,15 @@ const (
 )
 
 // retiredWaits hands each waiter of a segment its retirement's answer.
+//
+// The invariant: from a waiter's registration until it is cancelled, every
+// retirement answer for its segment reaches it. A claim release is a wake,
+// not an answer: it is delivered only to a waiter holding nothing unread and
+// leaves the waiter registered. A retirement answer — durable, not durable,
+// or the close — is delivered once and unregisters the waiter, for a segment
+// retires once. The channel holds two, so an unread wake never keeps a
+// retirement answer out, and every send happens under mu, which no send can
+// block.
 type retiredWaits struct {
 	// decision: mu is a leaf: it guards the map and the closed flag alone,
 	// and nothing is called while it is held. Overturned by a waiter
@@ -749,11 +912,14 @@ type retiredWaits struct {
 	closed bool
 }
 
-// wait registers a waiter for seg's retirement and returns its channel,
-// which receives the retirement's answer once. A waiter registered after the
-// close receives retiredClosed at once.
+// retiredRoom is a waiter's channel capacity: one unread wake and the
+// retirement answer behind it.
+const retiredRoom = 2
+
+// wait registers a waiter for seg's retirement and returns its channel. A
+// waiter registered after the close receives retiredClosed at once.
 func (w *retiredWaits) wait(seg core.SegmentID) chan retiredAnswer {
-	ch := make(chan retiredAnswer, 1)
+	ch := make(chan retiredAnswer, retiredRoom)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -767,8 +933,8 @@ func (w *retiredWaits) wait(seg core.SegmentID) chan retiredAnswer {
 	return ch
 }
 
-// cancel drops the waiter ch of seg, which no longer waits. After the close
-// there is nothing to drop: the close answered and released every waiter.
+// cancel drops the waiter ch of seg, which no longer waits; a waiter a
+// retirement answer or the close already unregistered has nothing to drop.
 func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -781,13 +947,22 @@ func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	}
 }
 
-// done hands every waiter of seg the answer r: its retirement's, or the
-// claim-released one that makes the waiter look again.
+// done hands every waiter of seg the answer r. A claim release wakes each
+// waiter holding nothing unread and keeps it registered; a retirement answer
+// reaches every waiter and unregisters them.
 func (w *retiredWaits) done(seg core.SegmentID, r retiredAnswer) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	chs := w.waits[seg]
+	if r == retiredReleased {
+		for _, ch := range chs {
+			if len(ch) == 0 {
+				ch <- r
+			}
+		}
+		return
+	}
 	delete(w.waits, seg)
-	w.mu.Unlock()
 	for _, ch := range chs {
 		ch <- r
 	}
@@ -796,13 +971,27 @@ func (w *retiredWaits) done(seg core.SegmentID, r retiredAnswer) {
 // closeAll hands every waiter retiredClosed and every later one too.
 func (w *retiredWaits) closeAll() {
 	w.mu.Lock()
-	all := w.waits
-	w.waits = nil
-	w.closed = true
-	w.mu.Unlock()
-	for _, chs := range all {
+	defer w.mu.Unlock()
+	for _, chs := range w.waits {
 		for _, ch := range chs {
 			ch <- retiredClosed
+		}
+	}
+	w.waits = nil
+	w.closed = true
+}
+
+// answered reports a retirement answer gone already holds, passing over the
+// wakes ahead of it, without waiting.
+func answered(gone chan retiredAnswer) (retiredAnswer, bool) {
+	for {
+		select {
+		case r := <-gone:
+			if r != retiredReleased {
+				return r, true
+			}
+		default:
+			return 0, false
 		}
 	}
 }
@@ -828,3 +1017,13 @@ func (c *Core) SetAckParked(f func(core.SegmentID)) { c.ackParked = f }
 // reason SetAckParked is one. Overturned when those rows move into this
 // package.
 func (c *Core) SetAckBeforeHolders(f func([]core.SegmentID)) { c.ackBeforeHolders = f }
+
+// SetAckAfterLose installs f, run once an acknowledgement's loss record has
+// taken a piece and before the piece's index cut; an error f answers fails
+// the drop there, as a failed cut does, so a test can fail or cancel an
+// acknowledgement partway. It must be installed before any Acknowledge runs.
+//
+// decision: an exported setter with no production caller, for the same
+// reason SetAckParked is one. Overturned when those rows move into this
+// package.
+func (c *Core) SetAckAfterLose(f func(core.FileID, core.Extent) error) { c.ackAfterLose = f }

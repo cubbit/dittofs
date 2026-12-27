@@ -16,7 +16,7 @@ groups:              # `dt run GROUP` runs every suite in it
   journal: [journal-conformance]
   engine: [engine-conformance, engine-soak, engine-offload]
   vfs: [vfs-stress]
-  syncer: [syncer-fairness]
+  syncer: [syncer-fairness, syncer-bench, syncer-bench-smoke]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
   carver: [carver-bench, carver-fault-sweep]
@@ -235,7 +235,7 @@ suites:
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.
@@ -267,9 +267,10 @@ suites:
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
       # The remote tier's and the transforms' allocation checks, their recorders', the block
-      # codec's and the S3 client's per request, which skip under -race.
+      # codec's and the S3 client's per request, and the syncer's per fetched chunk, which skip
+      # under -race.
       remote-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/ ./pkg/remote/s3/
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/ ./pkg/remote/s3/ ./pkg/syncer/pool/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
       # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
       # name digest every lookup computes, which allocates nothing, and the store's decode of a
@@ -295,17 +296,19 @@ suites:
   # The generated corpus is not kept between nights.
   # decision: five minutes a target, so six codec targets joined the eleven before them within
   # the two hours the cell had for ten minutes each of the eleven: with each line's build, about
-  # 95 of the 115 minutes the test limit allows. The night, whose longest cell is journal-soak
+  # 95 minutes, inside the test limit. The night, whose longest cell is journal-soak
   # at about two hours, ends no later. fuzz-weekly gives every target an hour a week.
   # decision: the NFSv3 and NFSv4 codecs run only in fuzz-weekly. A target replays its seeds
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, fuzz two minutes each: each reads a few fixed-width fields, and fuzz-weekly gives them
-  # their hour. That brings the cell to about 102 of the 115 minutes.
-  # ponytail: about two five-minute targets more fill the test limit, and past it the cell
-  # outlasts journal-soak. Split it then into options, one cell per owner, rather than cut each
-  # target's time again.
+  # ref, SMB1's NEGOTIATE, the codec of SMB's commands, SMB's names and NTLM's messages fuzz two
+  # minutes each: each reads a few fixed-width fields, short lists or one name, and fuzz-weekly
+  # gives them their hour. The shard record, as short, fuzzes one minute. That brings the cell to
+  # about 116 of the 125 minutes.
+  # ponytail: one five-minute target more fits the test limit, and past it the cell outlasts
+  # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
+  # time again.
   fuzz:
     tier: nightly
     cmd:
@@ -336,6 +339,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzBlockRecord$ -fuzztime=5m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzShardRecord$ -fuzztime=1m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - go test -run=^$ -fuzz=^FuzzSched$ -fuzztime=5m ./pkg/syncer/pool/internal/sched/
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's: decode, encode and decode
@@ -346,8 +350,16 @@ suites:
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/nfs/ops/nsm/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/nfs/ops/cb/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=5m ./internal/adapter/smb/wire/
+      # The security descriptor both ways: decode, encode and decode again to the same value.
+      - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
+      - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/
+      - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
+      # The mapping between stored names and the names SMB shows.
+      - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
+      # Minimization is off for a sign-in's: it stalls their run and they find less.
+      - go test -run=^$ -fuzz=^FuzzNTLMMessage$ -fuzztime=2m -fuzzminimizetime=0 ./internal/adapter/gss/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
-    timeout: { test: 115m, cell: 120m }
+    timeout: { test: 125m, cell: 130m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
   # cell, because it runs on tmpfs and is non-blocking: it currently finds a deterministic
   # "acknowledged writes lost" divergence on develop (#7939), so it would turn the
@@ -366,8 +378,8 @@ suites:
       - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
-  # The weekly fuzz campaign: every target of fuzz and the NFSv3 codec for an hour, the NFSv4
-  # codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
+  # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec and DCE/RPC for an hour, the
+  # NFSv4 codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
   # line per target: its package directory and name, owner= for who triages what it finds, a
   # limit of its own where it runs longer, and after -- its own go test flags, which come after
   # the -fuzztime here and so win.
@@ -505,6 +517,44 @@ suites:
     cmd: go test -race -tags=syncer_fairness -run=^TestFairWorkerTimePerFlow$ -timeout=10m ./pkg/syncer/pool/
     known: test/syncer/fairness-known.yaml
     tier: pr
+  # The syncer's benchmarks (RFC 3 §7.4) on the real clock, by hand; test/syncer/bench.sh says
+  # what each test runs and what its guard checks. No -race: it changes the latency measured.
+  # decision: manual, and it gates nothing: no figure is compared with a baseline (RFC 3 §7.4,
+  # §8.4). A test fails only when go test does or the result lines are not the expected names,
+  # one per count; B3's own checks fail inside B3 and leave its line missing, and at ten counts
+  # B3 has ten chances to fail them.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  syncer-bench:
+    cmd: test/syncer/bench.sh {test} {out}
+    tests: [pool, sched]
+    format: exit
+    metrics: go-bench
+    tier: manual
+    timeout: { test: 120m, cell: 245m } # the two tests run one after the other
+  # The syncer's benchmarks, B1 to B3 and B4 once it lands, once per pull request through
+  # syncer-bench's script and guard, so none rots while unit stays green: go test never runs a
+  # benchmark function.
+  # decision: a suite of its own, not an option of syncer-bench, which would inherit its metrics:
+  # one-count figures stay out of the history.
+  # decision: non-blocking on pull requests, as settings-scan-smoke is, and blocking after a merge
+  # and nightly. B3's wait-p99/round reads an order, but how often B parks past one transfer
+  # follows the real time its puts take, so it exceeds 1 when more than 1% of B's waits run past
+  # one transfer while B is parked in debt; its failure line names how many. After a merge dt's
+  # retry runs pool again on the same runner: a one-off stall passes as flaky and files a flaky
+  # issue, a slow runner fails both.
+  # Once pool is flaky twice in a week on develop (RFC 29 §4.7), give B3 a switch that only
+  # reports its wait and set it here, its removal the flaky issue's to do since nothing checks
+  # it as dt doctor checks a quarantine's expiry, rather than quarantine pool: a quarantine entry
+  # names the whole test, and would hide B1 and a-over-cap.
+  syncer-bench-smoke:
+    cmd: test/syncer/bench.sh {test} {out}
+    tests: [pool, sched]
+    env: { SYNCER_BENCH_COUNT: "1" }
+    format: exit
+    tier: pr
+    blocking: { pr: false }
+    timeout: { test: 20m, cell: 65m } # pool, sched and a retry of pool
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
   # disk and the real journal, through a driver shaped as an NFSv3 client. Figures are logged,
@@ -1669,9 +1719,10 @@ suites:
         cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
         tests: test/scenarios/[0-9][0-9]-*.sh
         # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
-        # (roadmap v1.1): v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB
-        # scenarios fail at their first SMB call on every develop commit. The nightly keeps the long
-        # 9x ones an NFS scenario may add. Drop both selects when RFC 22's rows land.
+        # (roadmap v1.1): v2's SMB adapter negotiates a dialect and answers every other command
+        # NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at their first SMB call on every
+        # develop commit. The nightly keeps the long 9x ones an NFS scenario may add. Drop both
+        # selects when RFC 22's rows land.
         select: { merge: "[0-8][0-9]-nfs-*.sh", nightly: "[0-9][0-9]-nfs-*.sh" }
         # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past
         # its cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's

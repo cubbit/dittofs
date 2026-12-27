@@ -329,14 +329,10 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // piece per visible run inside the part. It returns once the charge passes
 // limit; a released file writes none.
 //
-// ponytail: a plan that counts from Covering would see refs under a newer
-// overwrite as one uncarved span and charge one Replaced, while each is a
-// cut here, and each cut keeping nothing is charged a retirement even when
-// their chunks share one block, so a file with more such refs than K less
-// the block, fence and new ref holds, at 5 keys a cut, is left out on every
-// pass. Have Covering report the refs under an uncarved span, and the plan
-// charge each, before the engine plans from it;
-// charge one retirement per block when such files are seen held back.
+// ponytail: each cut keeping nothing is charged a retirement even when
+// their chunks share one block, which the plan's Replaced also counts per
+// ref, so a commit over many refs of one block is charged a retirement per
+// ref. Charge one retirement per block when such files are seen held back.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err

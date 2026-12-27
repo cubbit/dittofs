@@ -32,6 +32,7 @@ type (
 	Unsynced       = core.Unsynced
 	SegmentRange   = core.SegmentRange
 	AckResult      = core.AckResult
+	AckDrop        = core.AckDrop
 )
 
 // The journal format versions this binary reads and writes; see

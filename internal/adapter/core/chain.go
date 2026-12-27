@@ -14,7 +14,7 @@ import (
 type entry struct {
 	off       int
 	tr        *track
-	h, u      Header // as Decode and Unwrap returned them
+	h, u      Header // as Decode and Unwrap returned them; u is nil where Decode refused
 	unwrapped bool   // Unwrap ran, and a refusal was mapped, on the reader, for the first member
 	cancel    bool   // it cancels a hold, and is answered nothing
 	key       uint64 // with cancel, the key of the request it cancels
@@ -23,6 +23,15 @@ type entry struct {
 	s         Status // with err, the status its refusal maps to
 	send      bool   // with err, whether that status is sent
 	release   func() // its admission
+}
+
+// next is the offset of the member after e, 0 for none: what the header Unwrap
+// returned says, which an encrypted record's first header hides.
+func (e *entry) next() int {
+	if e.u != nil {
+		return e.u.Next()
+	}
+	return e.h.Next()
 }
 
 // held is one member's reply in the record a chain is building.
@@ -63,45 +72,31 @@ type chain struct {
 	then func() // the member's answer, come before that goroutine let go
 }
 
-// serveChain takes a record whose messages chain (§4.7). On the reader it
-// unwraps the first member and admits it, blocking in Admit as serve does,
-// so a connection at its bound is not read; the chain runs on a goroutine of
-// its own from there. A refusal of the first member, at Decode, Unwrap or
+// serveChain takes a record whose messages chain (§4.7), its first member
+// unwrapped to u, or refused with err: by Decode where u is nil, else by
+// Unwrap. On the reader it admits the first member, blocking in Admit as serve
+// does, so a connection at its bound is not read; the chain runs on a goroutine
+// of its own from there. A refusal of the first member, at Decode, Unwrap or
 // Admit, goes to the chain too, which answers it and runs on.
-func (p *pipeline) serveChain(tr *track, rec *resources.Buf, h Header, derr error) {
-	tr.bytes = memberBytes(rec, 0, h.Next())
-	e := entry{tr: tr, h: h, unwrapped: true}
+func (p *pipeline) serveChain(tr *track, rec *resources.Buf, h, u Header, err error) {
+	e := entry{tr: tr, h: h, u: u, unwrapped: true}
+	tr.bytes = memberBytes(rec, 0, e.next())
 	switch {
-	case derr != nil:
-		e.st, e.err = stageDecodeHeader, fmt.Errorf("%w: %v", ErrDecode, derr)
+	case u == nil:
+		e.st, e.err = stageDecodeHeader, fmt.Errorf("%w: %v", ErrDecode, err)
+	case err != nil:
+		e.st, e.err = stageUnwrap, err
 	default:
-		u, err := p.st.Security.Unwrap(h, rec, nil)
-		p.lap(tr, stageUnwrap)
-		if u == nil {
-			if err == nil {
-				err = errUnwrapNeither
-			} else {
-				err = fmt.Errorf("%w: %w", errUnwrapClose, err)
-			}
-			p.drop(tr, rec, err)
-			return
+		if key, ok := p.st.Hold.Cancels(u); ok {
+			e.cancel, e.key = true, key
+			break
 		}
-		e.u = u
-		switch {
-		case err != nil:
-			e.st, e.err = stageUnwrap, err
-		default:
-			if key, ok := p.st.Hold.Cancels(u); ok {
-				e.cancel, e.key = true, key
-				break
-			}
-			release, err := p.st.Flow.Admit(tr.ctx, u)
-			p.lap(tr, stageAdmit)
-			if err != nil {
-				e.st, e.err = stageAdmit, err
-			} else {
-				e.release = release
-			}
+		release, err := p.st.Flow.Admit(tr.ctx, u)
+		p.lap(tr, stageAdmit)
+		if err != nil {
+			e.st, e.err = stageAdmit, err
+		} else {
+			e.release = release
 		}
 	}
 	// A first member refused is mapped and takes the connection's one status
@@ -174,7 +169,7 @@ func (c *chain) next(e *entry) bool {
 	if c.stopped {
 		return false
 	}
-	next := e.h.Next()
+	next := e.next()
 	if next == 0 {
 		c.flush(splits, nil)
 		return false
@@ -660,7 +655,7 @@ var laterHeaders = sync.Pool{New: func() any { s := make([]Header, 0, 8); return
 // not forward inside the record, ends them.
 func (c *chain) later(hs []Header) []Header {
 	p := c.p
-	off, next := c.cur.off, c.cur.h.Next()
+	off, next := c.cur.off, c.cur.next()
 	for next > off && next < len(c.rec.B) {
 		h, err := p.decodeMember(c.rec, next)
 		if h == nil || err != nil {

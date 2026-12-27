@@ -65,6 +65,10 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			_, err := s.SecInfo(ctx, admin, h, []byte(".."))
 			return err
 		}},
+		{"LookupEntry", notDir, func(h vfs.Handle) error {
+			_, err := s.LookupEntry(ctx, admin, h, []byte("x"), vfs.EntryHandle|vfs.EntryFile)
+			return err
+		}},
 		{"ReadDir", notDir, func(h vfs.Handle) error {
 			_, err := s.ReadDir(ctx, admin, h, 0, 0, vfs.EntryHandle|vfs.EntryFile)
 			return err

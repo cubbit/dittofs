@@ -107,7 +107,7 @@ func ValidateName(name []byte, rule NameRule, fold FoldRule, maxBytes int) error
 	if rule != NamesWindows {
 		return nil
 	}
-	if !utf8.Valid(name) || bytes.ContainsAny(name, `"*:<>?\|`) {
+	if !utf8.Valid(name) || bytes.ContainsAny(name, reservedChars) {
 		return ErrInvalidName
 	}
 	for _, c := range name {

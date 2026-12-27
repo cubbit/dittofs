@@ -54,24 +54,21 @@ var upcase = func() *[1 << 16]uint16 {
 	return &t
 }()
 
-// Fold is name's key under rule. Bytes that are not valid UTF-8, which
-// ValidateName refuses on a share folded by FoldUpcase, are kept as they
-// are, so every name still has one key.
+// Fold is name's key under rule: two names are the same under it exactly when
+// their folds are equal. A name that is not valid UTF-8, which has no UTF-16
+// code units and which ValidateName refuses on a share folded by FoldUpcase,
+// folds to itself, whole, so it matches only its own bytes.
 func (r FoldRule) Fold(name []byte) []byte {
-	if r != FoldUpcase {
+	if r != FoldUpcase || !utf8.Valid(name) {
 		return name
 	}
 	out := make([]byte, 0, len(name))
 	for len(name) > 0 {
 		c, n := utf8.DecodeRune(name)
-		switch {
-		case c == utf8.RuneError && n <= 1:
-			out = append(out, name[0])
-		case c <= 0xFFFF:
-			out = utf8.AppendRune(out, rune(upcase[c]))
-		default:
-			out = append(out, name[:n]...)
+		if c <= 0xFFFF {
+			c = rune(upcase[c])
 		}
+		out = utf8.AppendRune(out, c)
 		name = name[n:]
 	}
 	return out
@@ -123,6 +120,23 @@ func PrincipalUserPart(name string) string {
 
 // DigestKeyLen is the length of a share's digest key.
 const DigestKeyLen = 32
+
+// fileIDContext begins the input of a share's file ID digest. No name holds a
+// slash, so no entry's digest is taken over the same input.
+const fileIDContext = "/file-id/"
+
+// FileIDHigh is the high half of the 128-bit ID a protocol reports for each
+// of s's files, whose low half is the file's Number: the first 8 bytes of
+// keyed BLAKE3 over fileIDContext and s's ID, read big-endian, under s's
+// digest key. It never changes, and reveals neither the ID nor the key.
+//
+// ponytail: builds a hasher on each call. Keep the digest with the share as
+// admission caches it when StatFS shows in a profile.
+func (s Share) FileIDHigh() uint64 {
+	h := blake3.New(digestBytes, s.DigestKey[:])
+	_, _ = h.Write(append([]byte(fileIDContext), s.ID[:]...)) // a hash never fails a write
+	return binary.BigEndian.Uint64(h.Sum(nil))
+}
 
 // digestBytes is the length of a digest, the shortest blake3 output.
 const digestBytes = 8

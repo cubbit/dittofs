@@ -50,7 +50,7 @@ func fuzzShare(f *testing.F, names entity.NameRule) (*Filesystem, vfs.Call, vfs.
 		}
 	}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: st, Clients: st.Clients(), Opens: st.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	tab, err := openstate.New(openstate.Deps{Records: st, Clients: st.Clients(), Opens: st.Opens(), Entries: st.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -154,6 +154,9 @@ func fuzzName(t *testing.T, s *Filesystem, admin vfs.Call, root vfs.Handle, name
 			for _, given := range []string{string(name), stored} {
 				if _, _, err := s.Lookup(ctx, admin, d.Handle, []byte(given)); err != nil {
 					t.Fatalf("%s of %q accepted, then Lookup of %q: %v", op, name, given, err)
+				}
+				if e, err := s.LookupEntry(ctx, admin, d.Handle, []byte(given), 0); err != nil || string(e.Name) != stored {
+					t.Fatalf("%s of %q accepted, then LookupEntry of %q: %q, %v; want %q", op, name, given, e.Name, err, stored)
 				}
 			}
 		}

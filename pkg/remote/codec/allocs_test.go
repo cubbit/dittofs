@@ -151,24 +151,24 @@ type gate struct {
 
 // gates are the operations measured over small and large: an Attempt, and,
 // whose read the checksum mode does not change, a whole-block Get under
-// ChecksumNone. An Attempt allocates nothing per chunk, so half of one is
-// its ceiling; a Get allocates one per chunk, so one and a half is its.
+// ChecksumNone. Neither allocates anything per chunk, so the ceiling of each
+// is half of one.
 func gates(t *testing.T, small, large *allocRig) []gate {
 	n := [2]int{len(small.cs), len(large.cs)}
 	out := []gate{{fmt.Sprintf("Attempt under checksum %d", small.kind), small.attempt(t), large.attempt(t), n, 0.5}}
 	if small.kind == remote.ChecksumNone {
-		out = append(out, gate{"Get", small.get(t), large.get(t), n, 1.5})
+		out = append(out, gate{"Get", small.get(t), large.get(t), n, 0.5})
 	}
 	return out
 }
 
 // TestAllocsPerChunkDoNotGrow holds, under the empty chain, the allocations
 // each chunk past the 64th adds at 1,024 chunks to an Attempt, in each
-// checksum mode, and to a whole-block Get, to near today's count: under half
-// of one for an Attempt, under one and a half for a Get. Catches an
-// allocation added per chunk, such as a slice grown one chunk at a time in
-// the put or a body buffer made per chunk in the get; a single allocation
-// that grows with the block is the bytes gate's.
+// checksum mode, and to a whole-block Get, to under half of one: neither
+// allocates per chunk. Catches an allocation added per chunk, such as a
+// slice grown one chunk at a time in the put, or a body buffer or a reader
+// made per chunk in the get; a single allocation that grows with the block is
+// the bytes gate's.
 func TestAllocsPerChunkDoNotGrow(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the race detector allocates on its own; unit/remote-allocs runs this without it")

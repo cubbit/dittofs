@@ -327,7 +327,7 @@ func sameNamespaces(r kv.Reader, src, dst entity.ShareID) error {
 func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, m *entity.Removal, batch entity.Extent, ms masks, nss shareNamespaces, deltas map[uint32]counts) error {
 	sp := m.Clone
 	srcBatch := entity.Extent{Offset: batch.Offset - sp.DstOff + sp.SrcOff, Length: batch.Length}
-	spans, err := covering(tx, sp.SrcShare, sp.Src, srcBatch)
+	spans, err := covering(tx, sp.SrcShare, sp.Src, srcBatch, false)
 	if err != nil {
 		return err
 	}

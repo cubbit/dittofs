@@ -565,7 +565,7 @@ func (r *soakRun) startProcess() {
 		// test clock.
 		for try := 0; errors.Is(err, vfs.ErrGrace) && try < 3; try++ {
 			if try > 0 {
-				r.c.Clock.Advance(2 * time.Minute)
+				r.mustMove(2 * time.Minute)
 			}
 
 			ctx, cancel := r.bounded()
@@ -927,7 +927,57 @@ func (r *soakRun) step() {
 		op.mtime, op.version = attr.Modify, r.pending(h)
 	}
 
-	r.c.Clock.Advance(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
+	r.mustMove(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
+}
+
+// move advances the clock by d between two waits for the engine's group
+// commit and removal loop to go idle. The self-fence times a store write
+// transaction on this clock, so one in flight across a move reads as
+// outstanding that long and fences the node. The wait after runs what the
+// move made due, a failed commit's retry among them, before the next call
+// reads the fence.
+//
+// decision: a call that waiting runs beside a move can still start a
+// transaction between the first wait and the move, or make one itself. It
+// read the fence at its entry, and the wait after drains a loop's batch, so
+// only a later gate of the same call could see it. The lifecycle raises are
+// not waited on either (Engine.Idle). Wait on the fence's own count if a soak
+// call is seen fenced with no store fault behind it.
+func (r *soakRun) move(ctx context.Context, d time.Duration) error {
+	if err := r.idle(ctx); err != nil {
+		return err
+	}
+
+	r.clock.Advance(d)
+
+	return r.idle(ctx)
+}
+
+// idle returns once the engine's loops wait with nothing due. Idle cannot
+// reach the loops of a share the engine does not serve now, unbound or
+// quiesced, and a run with no composition has none.
+func (r *soakRun) idle(ctx context.Context) error {
+	if r.c == nil {
+		return nil
+	}
+
+	err := r.c.E.Idle(ctx, r.c.Share.ID)
+	if errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}) {
+		return nil
+	}
+
+	return err
+}
+
+// mustMove is move on the test goroutine, under a call's bound: a loop that
+// never goes idle is a wedge.
+func (r *soakRun) mustMove(d time.Duration) {
+	ctx, cancel := r.bounded()
+	defer cancel()
+
+	if err := r.move(ctx, d); err != nil {
+		r.fail("process %d, after call %d: the engine's loops did not go idle around a clock move of %v: %v", r.proc, r.calls, d, err)
+	}
 }
 
 // resend is the NFS client's answer to a Commit of file i that answered
@@ -1137,32 +1187,40 @@ func truncateGrows(size int64, reported vfs.File) bool {
 }
 
 // waiting runs call, a client call, and moves the test clock while it waits:
-// every soakTick of real time, by a step the seed's clock stream draws, up to
-// twice ExistenceAge as between calls. A call waiting on the engine's timers,
-// such as an existence commit it retries after the store failed it, gets them
-// as it would on a running clock; a call waiting on anything else still meets
-// its own deadline.
+// every soakTick of real time, through move, by a step the seed's clock
+// stream draws, up to twice ExistenceAge as between calls. A call waiting on
+// the engine's timers, such as an existence commit it retries after the store
+// failed it, gets them as it would on a running clock; a call waiting on
+// anything else still meets its own deadline.
 func (r *soakRun) waiting(call func()) {
-	done, moved := make(chan struct{}), make(chan struct{})
+	// Ended when the call returns, or at the call's own backstop.
+	ctx, cancel := context.WithTimeout(context.Background(), soakCallBound)
+	moved := make(chan struct{})
 
 	go func() {
 		defer close(moved)
 
 		for {
 			select {
-			case <-done:
+			case <-ctx.Done():
 				return
 			case <-time.After(soakTick):
-				r.clock.Advance(
-					time.Duration(r.clockSteps.Int64N(int64(2 * enginetest.Settings.ExistenceAge))),
-				)
+				d := time.Duration(r.clockSteps.Int64N(int64(2 * enginetest.Settings.ExistenceAge)))
+				// Ended by the call's return or backstop, or by an Idle
+				// error, which mustMove below meets again and reports.
+				if r.move(ctx, d) != nil {
+					return
+				}
 			}
 		}
 	}()
 
 	call()
-	close(done)
+	cancel()
 	<-moved
+	// A move the mover made as the call returned is drained before the next
+	// call, which may follow at once (resend).
+	r.mustMove(0)
 }
 
 // check reads every file back after a restart: its size and modify time
@@ -1646,6 +1704,7 @@ func TestSoakWaitingMovesTheClock(t *testing.T) {
 		clock:      sim.NewTestClock(time.Unix(1000, 0)),
 		clockSteps: rand.New(rand.NewPCG(1, 1)),
 		rng:        rand.New(rand.NewPCG(1, 0)),
+		t:          t,
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), soakCallBound)

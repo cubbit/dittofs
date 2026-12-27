@@ -47,10 +47,6 @@ type Settings struct {
 // identity.nfs4_domain takes.
 const maxNFS4Domain = 253
 
-// maxNetBIOSName is a NetBIOS name's length in bytes; the sixteenth byte of
-// the wire name is its suffix, never the installation's to choose.
-const maxNetBIOSName = 15
-
 // defaultSettings is the section's value where no row sets a key.
 func defaultSettings() Settings {
 	return Settings{
@@ -331,10 +327,11 @@ const (
 	KeyNetBIOSDomain = "identity.directory.netbios_domain"
 )
 
-// The directory record's keys identity.id_source's rules read.
+// The directory record's keys identity.id_source's rules read, and its realm's.
 const (
 	KeyDirectoryAddress = DirectorySectionName + ".address"
 	KeyDirectorySchema  = DirectorySectionName + ".schema"
+	KeyDirectoryRealm   = DirectorySectionName + ".realm"
 )
 
 // checkDirectory is the directory section's write check: a write of any key
@@ -342,7 +339,9 @@ const (
 // dry run runs (remapRunning), and reads identity.id_source tracked and, under sssd, refuses a
 // record of schema rfc2307, whose directory has no domain SID to map; a write
 // of the record's NetBIOS domain reads identity.netbios_name in the write's
-// transaction, tracked, and refuses a domain equal to it.
+// transaction, tracked, and refuses a domain equal to it. A write that leaves
+// the realm or the NetBIOS domain empty is refused while the installation is
+// joined, as a join is refused without them (domainNamed).
 //
 // decision: a delete of the record under sssd is not judged here, since no
 // write removes the record: its address is Required and Record.Validate
@@ -362,6 +361,16 @@ func checkDirectory(tx entity.ControlPlaneTx, w settings.Write, r directory.Reco
 	if src.Source == identity.SourceSSSD && r.Schema == directory.SchemaRFC2307 {
 		return w.Refuse(fmt.Sprintf("schema %s has no domain SID, and %s is sssd, which maps SIDs",
 			directory.SchemaRFC2307, identity.IDSourceSetting))
+	}
+	if w.Key == KeyDirectoryRealm && r.Realm == "" || w.Key == KeyNetBIOSDomain && r.NetBIOSDomain == "" {
+		in, err := tx.Installation()
+		if err != nil {
+			return err
+		}
+		if in.Join.Joined {
+			return w.Refuse("cannot be empty while the installation is joined, as " + in.Join.Account +
+				": a domain user's sign-in is matched against it")
+		}
 	}
 	if w.Key != KeyNetBIOSDomain {
 		return nil
@@ -495,8 +504,8 @@ func validNetBIOSName(n string) error {
 	if n == "" {
 		return errors.New("empty")
 	}
-	if len(n) > maxNetBIOSName {
-		return fmt.Errorf("%q is longer than %d bytes", n, maxNetBIOSName)
+	if len(n) > directory.MaxNetBIOSName {
+		return fmt.Errorf("%q is longer than %d bytes", n, directory.MaxNetBIOSName)
 	}
 	for i := range len(n) {
 		c := n[i]

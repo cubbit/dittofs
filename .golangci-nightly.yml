@@ -495,9 +495,6 @@ linters:
       - path: "(^|/)\\Qpkg/engine/repack.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qgained = int64(st.Counters.FreedBytes - n.freed)\\E\\s*$"
-      - path: "(^|/)\\Qpkg/engine/share.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qif ShareState(b.state.Load()) == Quiesced {\\E\\s*$"
       - path: "(^|/)\\Qpkg/identity/identitytest/dcsuite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint16(b, uint16(aceSize))\\E\\s*$"

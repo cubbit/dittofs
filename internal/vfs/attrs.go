@@ -67,6 +67,31 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 	return fs.file(ctx, a, h)
 }
 
+// DeletePending reports whether h's file is marked for delete, whichever open
+// marked it, to a caller GetAttr would answer. A pseudo-filesystem node never
+// is.
+func (fs *Filesystem) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	a, release, err := fs.admitHandle(ctx, c, h)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if a == nil {
+		_, err := fs.pseudoNode(ctx, h)
+		return false, err
+	}
+	if err := fs.authz.Decide(ctx, a.caller, vfs.OpDeletePending, h, nil, nil, entity.ReadAttributes); err != nil {
+		return false, storeErr(err)
+	}
+	pending, err := fs.opens.DeletePending(ctx, openstate.FileKey{Share: a.share.ID, ID: fileOf(h)})
+	return pending, openErr(err)
+}
+
 // file is h's record joined with the engine's overlay and with the access
 // time a read moved and the store does not hold yet, both read first: a commit
 // folds staged operations into the store before it takes them out of the
@@ -309,13 +334,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	// Refused before anything is decided or recalled, as the store refuses
-	// them: an ACL set it cannot store as given and a mask with no mode.
+	// them: an ACL set it cannot store as given and a mask with nothing to mask.
 	if ch.ACL != nil {
 		if err := ch.ACL.Check(); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 	}
-	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) || ch.FlagMask != nil && !ch.Changes(entity.AttrFlags) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	size := ch.Changes(entity.AttrSize)
@@ -356,13 +381,24 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	if want != 0 {
-		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
+		var err error
+		if !viaOpen && turnsLockFlags(f, ch) {
+			err = fs.authz.DecideLockFlags(ctx, a.caller, t.H)
+		} else {
+			err = fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want)
+		}
+		if err != nil {
 			err = storeErr(err)
 			if ownerOnly(a.caller.Identity, f, ch, want) && errors.Is(err, vfs.ErrAccess) {
 				err = vfs.ErrPerm
 			}
 			return vfs.WCC{}, err
 		}
+	}
+	if f.IsDir() && ch.Names(entity.FlagSparse) {
+		// The store refuses it too; refused here, the change recalls and marks
+		// nothing first.
+		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
 	}
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open or
@@ -493,6 +529,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	w := fs.wcc(ctx, a, t.H, f)
 	fs.entryChanged(ctx, a, t.Open, f, changeIn(ch))
 	return w, nil
+}
+
+// turnsLockFlags reports whether ch changes no more of f than its immutable and
+// append-only flags, f holding one: the one SetAttr it accepts.
+func turnsLockFlags(f vfs.File, ch vfs.AttrChange) bool {
+	const lock = entity.FlagImmutable | entity.FlagAppendOnly
+	return f.Flags&lock != 0 && ch.Mask == entity.AttrFlags && ch.ACL == nil && (ch.FlagsOver(f.Flags)^f.Flags)&^lock == 0
 }
 
 // partRights is what the parts named of an ACL ask of the chokepoint: access,
@@ -769,6 +812,15 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 				}
 			}
 			return storeErr(fs.meta.Files().SetXattr(ctx, a.caller.Identity, t.H, x))
+		})
+}
+
+// ChangeXattrs applies xs to t's file in one change of it, all or none, as the
+// store's Files.ChangeXattrs matches and bounds them.
+func (fs *Filesystem) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	return fs.change(ctx, c, t, vfs.OpChangeXattrs, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
+		func(a *admitted, _ vfs.File) error {
+			return storeErr(fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, t.H, xs))
 		})
 }
 

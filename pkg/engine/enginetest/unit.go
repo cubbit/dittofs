@@ -47,6 +47,7 @@ type UnitOptions struct {
 	KV         func(kv.KV) kv.KV                 // wraps the store's kv.KV; nil for none
 	StoreClock func() time.Time                  // the in-memory kv.KV's clock, which stamps its versions; nil is time.Now
 	Unbound    bool                              // leaves the share unbound: the test binds what it needs
+	HeapSlack  uint64                            // the live heap growth the test may leave; 0 is prof's default
 	Unstarted  bool                              // leaves the engine unstarted, and so the share unbound
 	// OpenState composes the real open-state table as the engine's
 	// CloneHold. Its sweep waits on the unit's clock, so a test counting the
@@ -60,7 +61,7 @@ type UnitOptions struct {
 // NewUnit is the unit as o asks.
 func NewUnit(t *testing.T, o UnitOptions) *Unit {
 	t.Helper()
-	prof.Watch(t, prof.Options{})
+	prof.Watch(t, prof.Options{HeapSlack: o.HeapSlack})
 
 	u := &Unit{
 		J:     NewFakeJournal(),
@@ -101,7 +102,7 @@ func NewUnit(t *testing.T, o UnitOptions) *Unit {
 
 	if o.OpenState {
 		u.Sink = &Sink{}
-		tb, err := openstate.New(openstate.Deps{Records: u.FS.Store, Clients: u.FS.Store.Clients(), Opens: u.FS.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: u.Clock, Rand: rand.Reader,
+		tb, err := openstate.New(openstate.Deps{Records: u.FS.Store, Clients: u.FS.Store.Clients(), Opens: u.FS.Store.Opens(), Entries: u.FS.Store.Namespace(), Node: entity.NodeID{15: 1}, Clock: u.Clock, Rand: rand.Reader,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		if err != nil {
 			t.Fatalf("unit: open state: %v", err)

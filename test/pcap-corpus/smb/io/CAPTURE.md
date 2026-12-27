@@ -56,3 +56,4 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/io/reference.pcap <frame> sm
 | `samba-io-create-sd-{request,reply}.hex` | 261 | 262 |
 | `samba-io-create-contexts-{request,reply}.hex` | 65 | 66 |
 | `samba-io-create-ea-{request,reply}.hex` | 231 | 232 |
+| `samba-io-setinfo-times-{request,reply}.hex` | 235 | 236 |

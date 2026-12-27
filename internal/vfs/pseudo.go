@@ -232,6 +232,9 @@ func (fs *Filesystem) mountParent(ctx context.Context, c vfs.Call, share entity.
 // SECINFO there, and a path is all a walk learns. Hide a path from a lookup
 // too if share paths are found to be secret.
 func (fs *Filesystem) pseudoLookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
+	if hostRefused(c, 0) {
+		return nil, vfs.File{}, vfs.ErrInvalid
+	}
 	n, t, err := fs.pseudoChild(ctx, c, dir, name)
 	if err != nil {
 		return nil, vfs.File{}, err
@@ -268,13 +271,77 @@ func (fs *Filesystem) cross(ctx context.Context, a *admitted, op vfs.Op, name []
 }
 
 // pseudoReadDir is ReadDir of a pseudo directory: its children after the
-// cursor, in cursor order, each listed only when it leads to a share the
-// caller would be admitted to. A share's mount lists as the share's root,
+// cursor, in cursor order, each listed as pseudoEntry says. A failure of any
+// share's reads fails the listing.
+//
+// ponytail: each listing admits the caller to every share below each child,
+// O(shares) admissions a page, and reads each mounted share's root again.
+// Keep the admitted set per caller with admission's cache once one exists.
+func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
+	if hostRefused(c, 0) {
+		return vfs.Page{}, vfs.ErrInvalid
+	}
+	t, err := fs.tree(ctx)
+	if err != nil {
+		return vfs.Page{}, err
+	}
+	n, ok := t.Node(dir)
+	if !ok {
+		return vfs.Page{}, vfs.ErrStale
+	}
+	var page vfs.Page
+	from := sort.Search(len(n.Children), func(i int) bool { return n.Children[i].Cursor() > uint64(after) })
+	page.EOF = true
+	for _, child := range n.Children[from:] {
+		if max > 0 && len(page.Entries) == max {
+			page.EOF = false
+			break
+		}
+		e, listed, err := fs.pseudoEntry(ctx, c, vfs.OpReadDir, t, child, want)
+		if err != nil {
+			return vfs.Page{}, err
+		}
+		if !listed {
+			continue
+		}
+		page.Entries = append(page.Entries, e)
+		page.Next = e.Cursor
+	}
+	return page, nil
+}
+
+// pseudoLookupEntry is LookupEntry in a pseudo directory: the child name
+// names, as pseudoReadDir lists it, and ErrNotFound for one it leaves out.
+func (fs *Filesystem) pseudoLookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	if hostRefused(c, 0) {
+		return vfs.DirEntry{}, vfs.ErrInvalid
+	}
+	t, err := fs.tree(ctx)
+	if err != nil {
+		return vfs.DirEntry{}, err
+	}
+	n, ok := t.Node(dir)
+	if !ok {
+		return vfs.DirEntry{}, vfs.ErrStale
+	}
+	child := n.Child(string(name))
+	if child == nil {
+		return vfs.DirEntry{}, vfs.ErrNotFound
+	}
+	e, listed, err := fs.pseudoEntry(ctx, c, vfs.OpLookupEntry, t, child, want)
+	if err == nil && !listed {
+		err = vfs.ErrNotFound
+	}
+	return e, err
+}
+
+// pseudoEntry is a pseudo directory's child as op lists it to the call c,
+// and false where it is left out: it is listed only when it leads to a share
+// the caller would be admitted to. A share's mount lists as the share's root,
 // its File as the caller may read it, and is left out where the crossing
 // into it is refused, whatever the listing asks of its entries; a paused
 // share's mount, which the caller reaches after a retry, is crossed the same
-// way and lists as its pseudo directory, its handle and File both. A failure
-// of any share's reads fails the listing.
+// way and lists as its pseudo directory, its handle and File both.
 //
 // decision: a paused share's mount is listed, as ListShares lists the share,
 // since its admission's ErrDelay is a retry and not a refusal, and it lists
@@ -294,69 +361,43 @@ func (fs *Filesystem) cross(ctx context.Context, a *admitted, op vfs.Op, name []
 // mount. A lookup reaches any pseudo directory anyway, so this hides nothing
 // a walk does not learn. Check the grants below a pseudo directory too if
 // share paths are found to be secret.
-//
-// ponytail: each listing admits the caller to every share below each child,
-// O(shares) admissions a page, and reads each mounted share's root again.
-// Keep the admitted set per caller with admission's cache once one exists.
-func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
-	t, err := fs.tree(ctx)
-	if err != nil {
-		return vfs.Page{}, err
+func (fs *Filesystem) pseudoEntry(ctx context.Context, c vfs.Call, op vfs.Op, t *pseudofs.Tree, child *pseudofs.Node, want vfs.EntryFields) (vfs.DirEntry, bool, error) {
+	e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
+	admitted, err := fs.reaching(ctx, c, 0, child)
+	if err != nil || admitted == nil {
+		return vfs.DirEntry{}, false, err
 	}
-	n, ok := t.Node(dir)
-	if !ok {
-		return vfs.Page{}, vfs.ErrStale
-	}
-	var page vfs.Page
-	from := sort.Search(len(n.Children), func(i int) bool { return n.Children[i].Cursor() > uint64(after) })
-	page.EOF = true
-	for _, child := range n.Children[from:] {
-		if max > 0 && len(page.Entries) == max {
-			page.EOF = false
-			break
+	// A mount's number is its pseudo directory's, the file id it is
+	// mounted on, never the share root's.
+	e.Number = child.Number()
+	var f vfs.File
+	if child.Share == nil {
+		e.Handle = child.Handle()
+		if want&vfs.EntryFile != 0 {
+			f = fs.pseudoFile(ctx, c, 0, t, child)
 		}
-		e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
-		admitted, err := fs.reaching(ctx, c, 0, child)
+	} else {
+		paused := admitted.share.State == entity.ShareQuiesced
+		h, root, err := fs.cross(ctx, admitted, op, e.Name, want&vfs.EntryFile != 0 && !paused)
+		if authz.Refused(err) {
+			return vfs.DirEntry{}, false, nil
+		}
 		if err != nil {
-			return vfs.Page{}, err
+			return vfs.DirEntry{}, false, storeErr(err)
 		}
-		if admitted == nil {
-			continue
-		}
-		// A mount's number is its pseudo directory's, the file id it is
-		// mounted on, never the share root's.
-		e.Number = child.Number()
-		var f vfs.File
-		if child.Share == nil {
+		e.Handle, f = h, root
+		if paused {
 			e.Handle = child.Handle()
 			if want&vfs.EntryFile != 0 {
 				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
-		} else {
-			paused := admitted.share.State == entity.ShareQuiesced
-			h, root, err := fs.cross(ctx, admitted, vfs.OpReadDir, e.Name, want&vfs.EntryFile != 0 && !paused)
-			if authz.Refused(err) {
-				continue
-			}
-			if err != nil {
-				return vfs.Page{}, storeErr(err)
-			}
-			e.Handle, f = h, root
-			if paused {
-				e.Handle = child.Handle()
-				if want&vfs.EntryFile != 0 {
-					f = fs.pseudoFile(ctx, c, 0, t, child)
-				}
-			}
 		}
-		if want&vfs.EntryFile != 0 {
-			e.File = &f
-		}
-		if want&vfs.EntryHandle == 0 {
-			e.Handle = nil
-		}
-		page.Entries = append(page.Entries, e)
-		page.Next = e.Cursor
 	}
-	return page, nil
+	if want&vfs.EntryFile != 0 {
+		e.File = &f
+	}
+	if want&vfs.EntryHandle == 0 {
+		e.Handle = nil
+	}
+	return e, true, nil
 }

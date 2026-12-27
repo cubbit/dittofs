@@ -137,8 +137,11 @@ type Stats struct {
 	// engine_fetch_bytes_total, both unset until the first fetch.
 	Fetches    map[string]int64
 	FetchBytes int64
-	// Fills is engine_fills_total by its result label.
-	Fills map[string]int64
+	// Fills is engine_fills_total by its result label, and FillDeclines its
+	// declined fills by their reason label, both unset until the first fill
+	// is counted.
+	Fills        map[string]int64
+	FillDeclines map[string]int64
 	// SpeculationBytes is engine_speculation_bytes_total, and
 	// SpeculationUsedBytes engine_speculation_used_bytes_total.
 	SpeculationBytes     int64

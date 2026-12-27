@@ -18,7 +18,7 @@ const (
 
 // Table's errors answer core's refusals as SMB does: a malformed message
 // STATUS_INVALID_PARAMETER, a command the table lacks STATUS_NOT_SUPPORTED,
-// a CANCEL nothing, and any other error STATUS_INTERNAL_ERROR, each also
+// a CANCEL and a second NEGOTIATE nothing, and any other error STATUS_INTERNAL_ERROR, each also
 // when wrapped.
 func TestTableAnswersCoreRefusals(t *testing.T) {
 	errs := Table(&Handlers{}).Errors
@@ -31,6 +31,7 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 		{"a malformed message", core.ErrDecode, statusInvalidParameter, true},
 		{"a command the table lacks", core.ErrNotSupported, statusNotSupported, true},
 		{"a CANCEL", protocol.ErrCancel, 0, false},
+		{"a second NEGOTIATE", protocol.ErrNegotiated, 0, false},
 		{"another error", errors.New("other"), statusInternalError, true},
 	} {
 		for _, err := range []error{c.err, fmt.Errorf("wrapped: %w", c.err)} {

@@ -106,6 +106,9 @@ func (i *KerberosInitiator) Step(_ context.Context, in []byte) ([]byte, bool, er
 // Wrap and Unwrap under the initiator's key usages.
 func (i *KerberosInitiator) Context() *gss.Context { return i.ctx }
 
+// Size is its AP-REQ's length, most of what it keeps until the AP-REP.
+func (i *KerberosInitiator) Size() int64 { return int64(len(i.apReq)) }
+
 func frame(inner []byte, id uint16) []byte {
 	n := len(krb5OID) + 2 + len(inner)
 	out := []byte{0x60}

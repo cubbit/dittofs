@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -1640,5 +1641,58 @@ func TestJournalFullAnOlderVerdictKeepsANewerRefusal(t *testing.T) {
 
 	if n := len(fullConds(u.e)); n != 1 {
 		t.Errorf("%d journal_full conditions after an older verdict of room, want the newer refusal's 1", n)
+	}
+}
+
+// journal_full names the device whose journal refused the write, here the
+// second of two, and clears on that device's free space, not the first's.
+func TestAFullJournalIsNamedAndJudgedByItsOwnDevice(t *testing.T) {
+	const first, mine = "spare", "unit" // the unit's journal is on the second device
+	free := map[string]*atomic.Int64{first: {}, mine: {}}
+	u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
+		d.Devices, d.JournalPerDevice = []string{first, mine}, true
+		d.FreeSpace = func(dir string) (int64, error) { return free[dir].Load(), nil }
+		open := d.Open
+		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+			if dir == first {
+				return enginetest.NewFakeJournal(), nil
+			}
+			return open(ctx, dir, floor, expect, marks)
+		}
+	}}})
+	for dir, id := range map[string]journal.JournalID{first: {1}, mine: {2}} {
+		if err := u.fs.Store.RecordJournal(t.Context(), id, entity.NodeID{1}, entity.JournalDir(dir)); err != nil {
+			t.Fatalf("RecordJournal of %s: %v", dir, err)
+		}
+	}
+	if err := metadatatest.PlaceShard(t.Context(), u.fs.Counts, u.fs.Store, u.share.ID, u.share.Shard, journal.JournalID{2}); err != nil {
+		t.Fatalf("PlaceShard: %v", err)
+	}
+	if err := u.e.Start(t.Context(), []engine.Share{u.share}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := u.e.Bind(t.Context(), u.share); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	u.j.SegmentCap(engine.DeviceRoomBytes, 0)
+	judged := fullJudges(u)
+	if err := u.j.Refuse(enginetest.CallWriteAt, fullDevice()); err != nil {
+		t.Fatal(err)
+	}
+	refuseOnFullDevice(t, u)
+	awaitJudged(t, u, u.share, judged)
+	if got := fullConds(u.e)[0].Subject.Name; got != mine {
+		t.Errorf("journal_full names device %q, want %q, whose journal refused the write", got, mine)
+	}
+
+	free[first].Store(engine.DeviceRoomBytes)
+	rejudge(t, u, judged)
+	if n := len(fullConds(u.e)); n != 1 {
+		t.Errorf("%d journal_full conditions with room on device %s alone, want 1", n, first)
+	}
+	free[mine].Store(engine.DeviceRoomBytes)
+	rejudge(t, u, judged)
+	if n := len(fullConds(u.e)); n != 0 {
+		t.Errorf("%d journal_full conditions with room on device %s, want none", n, mine)
 	}
 }

@@ -1,6 +1,6 @@
 // Package translate is the neutral to wire values the protocols share: times,
-// access masks, file types, the fold of a share's ID and the room a limit
-// leaves, each a pure function, so NFSv3, NFSv4 and SMB spell one value one
+// access masks, file types, file names, the fold of a share's ID and the room
+// a limit leaves, each a pure function, so NFSv3, NFSv4 and SMB spell one value one
 // way (RFC 20 section 4.9). It imports only the standard library and pkg/vfs;
 // a handler is never shared between protocols, only these values.
 package translate
@@ -35,4 +35,24 @@ func FromTime32(sec, nsec uint32) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(int64(sec), int64(nsec)), true
+}
+
+// Filetime is t as SMB's FILETIME: the 100-nanosecond intervals since 1601
+// began, UTC (MS-DTYP 2.3.3). A time before 1601 is 0, and one past the year
+// 30828 the most a client reads, which takes the number as signed.
+func Filetime(t time.Time) uint64 {
+	const (
+		unixEpoch      = 11_644_473_600 // seconds from 1601 to 1970
+		tick           = 100 * time.Nanosecond
+		ticksPerSecond = int64(time.Second / tick)
+		last           = math.MaxInt64/ticksPerSecond - unixEpoch // the second whose ticks may pass an int64
+	)
+	switch s := t.Unix(); {
+	case s < -unixEpoch:
+		return 0
+	case s >= last:
+		return math.MaxInt64
+	default:
+		return uint64((s+unixEpoch)*ticksPerSecond + int64(t.Nanosecond())/int64(tick)) //nolint:gosec // from 1601 on, so not negative
+	}
 }

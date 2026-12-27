@@ -88,6 +88,7 @@ type groupCommit struct {
 // matches.
 type marks struct {
 	journal   [16]byte          // the journal's identity
+	dir       string            // the device the journal lives on, as Deps.Devices names it
 	gen       entity.OpenGen    // the open generation of the journal's current open
 	recorded  []entity.SyncMark // what the last committed marks write recorded
 	reads     uint64            // the marks reads made so far
@@ -595,6 +596,76 @@ func (g *groupCommit) park(seen uint64, timer <-chan struct{}) {
 	g.mu.Unlock()
 }
 
+// Idle returns once the share's journal's group commit and removal loop both
+// wait with nothing due: no batch in flight, no poke or timer fire the group
+// commit has not looked at, and no removal running or past its backoff. It
+// waits on the loops' parks, never on time, and answers ctx's error when ctx
+// ends first; an ended ctx asks whether they are idle now.
+//
+// decision: the group commit is checked again after the removal loop, since
+// a removal step that ended between the two checks may have noted a file.
+//
+// decision: exported for tests outside the package, the soak among them. It
+// waits on two owners of the self-fence's write transactions only, not on
+// the lifecycle raises, a clone or a caller's own store write, and it needs
+// a clock whose After closes its channel (idleOrPark), which Clock does not
+// require. Drop it once no test calls it.
+func (e *Engine) Idle(ctx context.Context, s entity.ShareID) error {
+	b, err := e.bindingOf(s)
+	if err != nil {
+		return err
+	}
+
+	g, l := b.gc, b.gc.removals
+	for {
+		gp, lp := g.idleOrPark(), l.idleOrPark()
+		if gp == nil && lp == nil {
+			if gp = g.idleOrPark(); gp == nil {
+				return nil
+			}
+		}
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		select {
+		case <-gp:
+		case <-lp:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// idleOrPark is nil when the loop waits with nothing to look at, else a
+// channel closed at its next park.
+func (g *groupCommit) idleOrPark() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	fired := false
+
+	// This read takes nothing from the loop only because the clock's After
+	// closes its channel, as the test clock does: a channel that sent one value
+	// would hand the fire to this read, and the loop would never wake to it.
+	select {
+	case <-g.parkTimer:
+		fired = true
+	default:
+	}
+
+	if g.parked && !fired && len(g.wake) == 0 && g.pokes.Load() == g.parkSeen {
+		return nil
+	}
+
+	if g.parkedCh == nil {
+		g.parkedCh = make(chan struct{})
+	}
+
+	return g.parkedCh
+}
+
 // groupSettings is existence_age and group_commit.max_files, or, before the
 // first Apply, no age that makes a file due and batches of one.
 func (e *Engine) groupSettings() (age time.Duration, maxFiles int) {
@@ -866,7 +937,7 @@ func (g *groupCommit) widen(err error, files int, timedOut bool) time.Time {
 		g.e.raiseCondition(condKey{conditionExistenceCommitFailing, g}, raising{
 			Condition: Condition{
 				Name:    conditionExistenceCommitFailing,
-				Subject: g.e.journalSubject(),
+				Subject: journalSubject(g.marks.dir),
 				Cause:   err,
 				Detail:  fmt.Sprintf("a batch of %d files failed and no file is blamed: the group commit backs off whole", files),
 			},
@@ -1607,7 +1678,7 @@ func (e *Engine) commitThrough(ctx context.Context, b *binding, f entity.FileID,
 			return errLost
 		}
 		if ro := b.j.Stats().ReadOnly; ro.ReadOnly {
-			return e.journalErr(readOnly(ro))
+			return e.journalErr(b.dev, readOnly(ro))
 		}
 		// A removal holding f's guard commits f's operations below it in its
 		// own phase 1, and no batch captures f meanwhile: wait for the guard

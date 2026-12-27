@@ -1401,8 +1401,10 @@ the waiter, so no lock is granted for it afterwards, or reports that the lock wa
 granted first, and the adapter then answers the request as granted. Without the
 order, a lock is granted after its request was answered as failed: a lock no
 client knows it holds, which refuses every other client until its owner's state
-ends. A wait that `Revoked` ended needs no `CancelLock`: its waiter is already
-gone.
+ends. An owner's last wait, if it ended with no lock, is reported not granted,
+though the owner, one whose locks stack, held a lock over the range before it; only
+a grant since is reported granted. A wait that `Revoked` ended needs no
+`CancelLock`: its waiter is already gone.
 
 ### 2.11 State references
 
@@ -2380,7 +2382,8 @@ past the budget is treated as one at it:
   new one until its count falls below the budget.
 
 The count is the primary's alone and volatile: a client may hold up to the
-budget at each primary it reaches, and a new primary starts every count at zero.
+budget at each primary it reaches, or past it where a restart, a takeover or a
+move takes it there as above, and a new primary starts every count at zero.
 
 > ponytail: at the budget a client gets no new grants and keeps its old ones;
 > nothing tracks which it uses. Add a per-grant last-use time and recall the
@@ -3092,9 +3095,21 @@ rode on has been answered or had none behind it: it is logged and counted
 A delete with POSIX semantics (`FILE_DISPOSITION_POSIX_SEMANTICS`) is not
 delete pending: it unlinks the name at once, and the opens keep the file alive
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), exactly as an NFS
-`REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). Delete pending is not a holder
+`REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). The service runs it as an
+unlink of the entry `Opens.Entry` answers, through the asking open
+([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)): open state is asked `CheckChange` and told
+`Renamed`, as for any unlink, and `Opens.Update` is not called, so no mark is
+set. `CheckChange` for a remove refuses a stream's open `ErrInvalid`, as
+`Opens.Update` refuses its disposition: the entry is the base file's. Delete pending is not a holder
 ([RFC 7 §4.4](rfc-7-namespace-metadata.md#4.4%20There%20is%20no%20third%20holder)):
 it keeps nothing alive; it is an unlink waiting for the opens to end.
+
+> decision: a delete with POSIX semantics removes the name when it is asked.
+> MS-FSCC 2.4.12 removes it when the asking handle closes. Rejected: a second
+> kind of mark that runs at that one open's close, which every close path would
+> have to carry for a window a client spends between two requests. The cost: a
+> client that clears the disposition before it closes finds the name already
+> gone. Overturned by a client seen to do that.
 
 **Durability.** Delete pending is volatile with the opens that cause it. While
 the file has a persistent open it **MUST** be durable: a `DeleteRecord`,
@@ -3215,7 +3230,7 @@ type Deps struct {
 
 // Entries is the one read open state makes of the namespace.
 type Entries interface {
-	HasEntries(ctx context.Context, dir FileID) (bool, error) // any entry, whoever may list it; reads at most one
+	HasEntries(ctx context.Context, share ShareID, dir FileID) (bool, error) // any entry, whoever may list it; reads at most one
 }
 
 // Clock is the subset of the node's clock the table reads, declared here as
@@ -3354,6 +3369,7 @@ type Clients interface {
 	DropShards(ctx, c ClientID) error                         // deletes every mark: an administrator's revoke (§5.3)
 	Delete(ctx, c ClientID) error                             // the record, its marks and its name index
 	ByShard(ctx, s ShardID) iter.Seq2[ClientRecord, error]   // every record with a mark for s: a scan of CL (below)
+	All(ctx) iter.Seq2[ClientRecord, error]                  // every record, read once after a start for those a node that ended left (§2.1)
 }
 
 // Opens is the durable opens: F‖id‖op‖openID with its locks beneath it, the

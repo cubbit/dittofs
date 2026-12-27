@@ -12,7 +12,9 @@ Every request is signed and none is encrypted, but for `NEGOTIATE`, `ECHO` and t
 
 **Gaps:**
 
-- The SMB1 client's `NEGOTIATE` is in the capture and is not cut, as it is no SMB2 message.
+- The SMB1 client's `NEGOTIATE` and its reply, frames 93 and 94, are cut as
+  `multi-protocol-negotiate-*.hex`, outside the area's `samba-session-*` files, as the first is no
+  SMB2 message.
 - The anonymous session's 2 requests are unsigned: it has no key.
 
 ## Servers and client

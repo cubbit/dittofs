@@ -127,7 +127,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T17.1, T17.5, T17.6, T17.9 | the location join is tested in `kvstore` over each backend RFC 6's suite runs; the in-memory journal's `Fill` and `Extents` are held to the real journal by the fixture's agreement tests; T17.9's rows run over the real journal |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` moved to `fetch.go`'s `carvedErr` and narrowed to a share with no flow open, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` (with its block's `Encodings`) and `Span.Loc`, RFC 4's `remote.Census` and `remote.CensusEntry` (the census a fetch hands the codec, through the syncer's `Fetch`, `Prefetch` and `Store.Get`, which take it) and `syncertest.Put.Census`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` (with its block's `Encodings`) and `Span.Loc`, RFC 4's `remote.Census` and `remote.CensusEntry` (the census a fetch hands the codec, through the syncer's `Fetch`, `Prefetch` and `Store.Get`, which take it) and `syncertest.Put.Census`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, `enginetest`'s fault wrapper of a handle's `Fill` (`FillFaults`, which fails the next call or every call, or holds them) and the unit's `HeapSlack` (a fill test leaves its blocks and fills live until it ends), `Stats.FillDeclines` (`engine_fills_total`'s declines by `reason`), and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
 | rule 12, each subtask creates only what it declares | all | `Handle.Fill` joins `Deps` with T17.5 and `Handle.Extents` with T17.6, each with its first caller; each fixture control lands with its first test; the read state lands with T17.4, its first reader |
 
 ## 3. Requirements and invariants
@@ -186,23 +186,23 @@ can cite them. Rows of §15 the epic turns green are listed last.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R26 | `fill` decides per demanded extent: fill unless the journal's free capacity is below the fill low-water mark, or the read is part of a sequential scan longer than the read-ahead window | SHOULD | RFC 8 §7.3, §3.1 | T17.5 |
+| R26 | `fill` decides per demanded extent: fill unless the journal's free capacity is below the fill low-water mark, or the read is part of a sequential scan longer than the read-ahead cap (amended 2026-12-26, the user's choice) | SHOULD | RFC 8 §7.3, §3.1 | T17.5 |
 | R27 | `fill` takes plain inputs, does no I/O, holds no component, and calls no other policy function | MUST NOT | RFC 8 §3.1 | T17.5 |
 | R63 | `fill` is a gate, never what keeps a read correct: with the gates' switch off it fills every demanded extent, and the Group A rows still pass | MUST NOT | RFC 8 §3.2, E3; epic 16, D6 | T17.9 |
-| R28 | `Fill` is passed exactly the verified bytes fetched for one carved span, with that span's ref's `Newest` and the `asOf` the journal answered before the covering lookup that produced the fetched resolution: step 1's for a demand read and for its R64 re-fetch, the triggering read's step 1 for a hint, never one read after that lookup | MUST | RFC 8 §7.2; RFC 1 §3.4 | T17.5, T17.6 |
+| R28 | `Fill` is passed exactly the verified bytes fetched for one carved span, with that span's ref's `Newest` and the `asOf` the journal answered before the covering lookup that produced the fetched resolution: step 1's for a demand read and for its R64 re-fetch, never one read after that lookup; a hint carries the `asOf` of the triggering read's last pass, which the journal answered before the hint's lookup (amended 2026-12-26, the user's choice) | MUST | RFC 8 §7.2; RFC 1 §3.4 | T17.5, T17.6 |
 | R29 | A refused fill is not an error, and a fill never delays or fails the reply | MUST NOT | RFC 8 §7.2, E10; RFC 3 §4.2 | T17.5 |
 
 **The speculator**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R30 | The speculator is an unexported struct: it takes each read's `(file, off, len, time)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
+| R30 | The speculator is an unexported struct: it takes each read's `(file, off, len)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
 | R31 | §7.4 S1: every hint is issued through `Prefetch`, and the engine sets no other priority | MUST | RFC 8 §7.4, E25; RFC 3 §4.4 | T17.6 |
 | R32 | §7.4 S2: speculative fills stop while free capacity is below the low-water mark, and queued hints are cancelled when a write meets capacity pressure | invariant | RFC 8 §7.4, E25 | T17.7 |
-| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window | MUST | RFC 8 §7.4 | T17.6, T17.7 |
+| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window; a whole block fetched inside the window may also fill the file's bytes it carries past it, up to one more block (amended 2026-12-26, the user's choice) | MUST | RFC 8 §7.4 | T17.6, T17.7 |
 | R34 | §7.4 S4: speculation is memory only; a frontier lost to a restart is relearnt from the next reads | MUST | RFC 8 §7.4, §3.3 | T17.4, T17.6 |
 | R35 | §7.4 S5: no speculative fetch for a block the journal holds whole; for a block held in part, only the missing chunks unless the whole block costs fewer round trips | MUST NOT | RFC 8 §7.4, §7.8, E25 | T17.6 |
-| R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints | invariant | RFC 8 §7.4 | T17.6 |
+| R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints; the window is never more than 64 blocks, whatever the cap, and a read a client delivers out of order resets it too (amended 2026-12-26, the user's choice) | invariant | RFC 8 §7.4 | T17.6 |
 | R37 | A cancelled or abandoned speculative fetch fails no read | MUST | RFC 3 §4.4, §4.5 | T17.7 |
 
 **Clone**
@@ -325,8 +325,10 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   all cleared when the window resets, in a table sharded by file like the file table, each shard's lock held for the
   update only, never across I/O. The table holds at most 10⁴ files; the least recently read is
   dropped first, and its queued hints are cancelled with it. A binding's hint queue holds only the
-  queued hints of files in the table, at most one window, `readahead.max_blocks`, per file. That meets §1.1 (keyed by file) and §3.3 (memory). RFC 8 §7.4 keeps this state per
-  open file, but the engine sees no open (NFSv3 has none), so it keeps it per file: two readers
+  queued hints of files in the table, each hint at most `maxWindowBlocks` blocks ahead of its reader; a
+  hint its reader has passed stays queued until a consumer takes and skips it. That meets §1.1 (keyed
+  by file) and §3.3 (memory). The engine sees no open (NFSv3 has none), so it keeps this state per
+  file, as RFC 8 §7.4 now says (amended 2026-12-26, the user's choice): two readers
   streaming one file at different offsets reset each other's window on every read (R36), and neither
   is read ahead. A `ponytail:` names the ceilings, that one, a file dropped from the table
   relearning its window, and the table being engine-wide, so one share's churn of files can drop
@@ -341,7 +343,8 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
 - **D7, `fill`'s third rule and pre-warm are not built.** They need a pre-warm, which is deferred
   with `PreWarm` (the offload plan's §6.1 row); the function takes no pre-warm input, and adding one
   later changes an unexported signature only. Rule 2 compares the scan's length with the window's
-  cap, `readahead.max_blocks` and `readahead.max_bytes`, the most the window can be. No marker: the
+  cap, `readahead.max_blocks` and `readahead.max_bytes`, which the window never passes; the window also stops at 64 blocks, and
+  rule 2 still reads the whole cap (amended 2026-12-26, the user's choice). No marker: the
   ledger row records it. The speculator issues no hint for a file whose scan rule 2 would decline:
   its fetched chunks could not fill, so read-ahead would fetch each block once more. Past that point
   the scan is served by demand fetches, as RFC 8 §7.3's backup example says. As RFC 8 §7.8 stood,
@@ -695,7 +698,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - An 8 MiB cold read of 1 MiB chunks, its fills held, fills four spans, whichever reach the
     semaphore first, and declines the other four; a 16 MiB chunk fills alone.
   - A share unbound while one of its fills is held returns only once the fill has.
-  - Below the low-water mark, or in a sequential scan past the window's cap, the fill is `declined`,
+  - Below the low-water mark, or in a sequential scan past the read-ahead cap, the fill is `declined`,
     with `reason` `low_water` or `scan`; one the semaphore has no room for, with `reason` `bound`.
 - **Tests:** `fill` by table over free capacity at and either side of the mark and scan lengths
   either side of the cap (each row catches one inverted rule, R26), and at `Read` one cold read
@@ -727,8 +730,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Track:** B. **Depends on:** T17.5.
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
-  each read's `(file, off, len, time)` updates the window as R36 says, the only work on `Read`'s
-  goroutine; each hint is a `(binding, file, block)` carrying the triggering read's step-1 `asOf` (R28),
+  each read's `(file, off, len)` updates the window as R36 says, the only work on `Read`'s
+  goroutine; a read's hints are queued once the read has answered, its remote fetch included, and a read the journal never answered that planned hints resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
@@ -737,28 +740,28 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   chunk out of it by `Ref.Hash`, as T17.4 does for a demand read, and hands each span its own
   chunk's bytes to `fill`; each consumer runs inside its binding's gate, so `Unbind` and `Drop` wait
   for it, and a hint left on a binding whose gate has shut, by `Unbind` or `Drop`, is discarded
-  unissued;
+  unissued; a scan pays a few covering lookups past the file's end, until the first of them stops its read-ahead (amended 2026-12-26, the user's choice);
   no hint is issued for a file whose scan `fill`'s rule 2 would decline (D7's `decision:`); a read
   that does not continue cancels the file's queued hints, and so does a speculative fill refused as
   stale, which also resets the file's window, so a file appended while it is read (a log tail)
   stops being read ahead until a read continues it again with a fresh `asOf`. `Handle.Extents` joins `Deps`, its first
   caller here; the in-memory journal gains `Extents`, held to the real journal's by the agreement
   test. In `enginetest`, `WithoutReadahead() Option`, epic 12's D8 control for RFC 5's engine
-  rows, made real: read-ahead off for every share the fixture binds. Consumed by `Read`, and by
+  rows, made real: read-ahead off for every share the fixture binds. It binds a one-byte read-ahead cap, which also declines a continuing read's fill, so a row comparing read-ahead on and off compares both (amended 2026-12-26, the user's choice). Consumed by `Read`, and by
   T17.7.
 - **Acceptance criteria:**
-  - The window follows R36's example step by step.
+  - The window follows RFC 8 §7.4's example step by step.
   - A held file read sequentially twice issues no prefetch; with one block never written to the
     journal, only that block's chunks are prefetched.
   - After a restart the window starts at zero and opens on the first read that continues the last.
-  - A scan longer than the window's cap issues no further hint.
+  - A scan longer than the read-ahead cap issues no further hint.
 - **Tests:** RFC 8 §7.4's checks, `unit`, over RFC 3's syncer and RFC 4's in-memory store: §7.4 S3's
   window row, a sequential, a random and a strided replay with the hints asserted per read (catches
   a window opened for a stride or not reset, R36, R47); §7.4 S5's read leg over a file whose
   blocks the journal holds but one, which is only carved, with the fetch and speculation counters 0
   and `kv`'s counting wrapper seeing no read from a hint on the held reads, then exactly that
   block's chunks (catches a whole-block refetch of a held file, or a covering lookup run before
-  `Extents`, R35, R49); a sequential scan past the window's cap, `Stats.SpeculationBytes` unchanged
+  `Extents`, R35, R49); a sequential scan past the read-ahead cap, `Stats.SpeculationBytes` unchanged
   by the reads after it (catches hints whose chunks `fill` declines, D7), and its `FetchBytes`
   asserted equal to the scanned blocks' chunk bytes, each fetched once, and `Fetches` by shape all
   `chunks` (catches a declined read that still asks for the whole block, the multiplier D7 removes,
@@ -773,10 +776,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   arrival order and passes each call through, with more hints queued behind them; a demand read of
   another file is issued, one held prefetch released, and the next get to reach the store is the
   demand read's, not a queued hint's (catches a hint issued through `Fetch`, which would queue as
-  demand ahead of it, R31, R45); `Unbind` of a share with a consumer held mid-stream, returning only
-  after its release (catches a consumer outliving its share, E13); the agreement test for
+  demand ahead of it, R31, R45); `Unbind` of a share with a consumer held mid-stream, returning while the get is still held,
+  with no consumer left running (amended 2026-12-26, the user's choice) (catches a consumer outliving its share, E13); the agreement test for
   `Extents`; a sequential read under `WithoutReadahead`, no prefetch issued (catches a control that
-  leaves read-ahead on). The replays use the injected clock for `time`.
+  leaves read-ahead on).
 
 ### T17.7 Speculation budget, cancellation and its counters
 

@@ -503,7 +503,7 @@ from every flow on it ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 
 `name` is the block's name ([RFC 2 §4.2](rfc-2-carver.md#4.2%20A%20block)). With `want` it is everything
 [RFC 4 §3.4](rfc-4-remote-tier.md#3.4%20Every%20read%20is%20verified%20by%20the%20codec)'s verified read needs. The syncer passes both through and **MUST NOT**
-interpret them, except to sum the lengths of `want` for scheduling ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)).
+interpret them, except to sum the lengths of `want` for scheduling ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)), to resume a fetch ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) and to join one ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)).
 
 **Both directions stream, one chunk at a time.** The header indexes every
 chunk's body with its plaintext hash, each body decodes on its own
@@ -695,7 +695,7 @@ Both return a stream of chunks, and:
 - **`Bytes` is borrowed until the next iteration**, the same rule as
   the carver's `emit` ([RFC 2 §2.2](rfc-2-carver.md#2.2%20The%20bytes%20handed%20to%20%60emit%60%20are%20borrowed)). A caller that keeps bytes copies them;
 - **an error is yielded once and ends the stream; chunks already yielded stay
-  valid**, because each was verified on its own;
+  verified**, because each was verified on its own, their `Bytes` borrowed as above;
 - **leaving the loop, or cancelling `ctx`, detaches the caller** — from its own
   fetch, or only from a joined one ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)). There is no `Close` to forget.
 - **a loop body MUST NOT fetch from the block it is iterating.** Such a fetch
@@ -1076,7 +1076,9 @@ leave every healthy store's occasional transient failure reported instead of
 retried. Each
 retry waits a backoff with **full jitter** — a uniform draw between zero and an
 exponentially growing ceiling — so transfers that failed together do not retry
-together.
+together. *(Amended 2026-12-26, the user's choice.)* A verification re-get (below) waits none: a
+byte flipped in transit says nothing about the store's load, and the re-get is
+bounded at one per fetch transfer.
 
 > decision: slow-tail retries and verification re-gets are outside the retry
 > budget. The budget exists to stop retries piling onto a failing store;
@@ -1586,10 +1588,11 @@ Each half runs its own scheduler over its own pool:
   third flow's first call. Above both rules, a demand that would be refused
   evicts the **youngest queued speculative** entry, of any flow, and takes its
   place; that entry's caller gets a refusal, as a speculative caller can
-  ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation is queued is a demand refused.
-  Both rules pass over a transfer queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)):
-  it was admitted once, so it is never displaced or evicted, and a demand that
-  finds only such speculation queued is refused. Waiting
+  ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation that may be evicted is queued is a demand refused.
+  *(Amended 2026-12-17, after the user's acceptance.)* Both rules pass over
+  two kinds of transfer: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
+  which was admitted once, and one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
+  whose joined callers are waiters on their own flows, so refusing it frees no slot. Waiting
   outside the queue would be an unbounded queue under another name
   ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). The refusal travels back to whoever opened the flow — for a share's
   flow, that share's journal — and no other flow's work is refused because of
@@ -2006,7 +2009,9 @@ guess. Sharing one pool is permitted; sharing one arrival order is not. The rule
 holds across flows, not only within one: speculation is the lowest class of
 [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows), so no flow's guess is dispatched while any flow's reader waits, and a
 demand that finds its queue full evicts the youngest queued guess rather than
-being refused.
+being refused, passing over a guess queued again after a throttle or joined by
+another caller, as §2.9 states *(amended 2026-12-17, after the user's
+acceptance)*.
 
 ### 4.5 Speculation is executed here and decided elsewhere
 
@@ -2166,8 +2171,9 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 
 Conformance says the syncer is correct; these say what it costs. They use the
 real clock — a virtual clock makes time free, the opposite of what a benchmark
-wants — and the in-memory store with a simulated link: a per-call latency and a
-per-byte time, never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)). Each reports throughput, allocations and
+wants. B1, B3 and B4 use the in-memory store with a simulated link, B2 the
+scheduler alone and B5 a real store; the link's per-call latency and per-byte
+time are never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)). Each reports throughput, allocations and
 peak memory, and a result is recorded with the revision it measured.
 
 | # | Measures | Setup | Expect |
@@ -2178,8 +2184,10 @@ peak memory, and a result is recorded with the revision it measured.
 | B4 | joined fetches | N readers on one cold chunk | one transfer, whatever N ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | B5 | the real link | the syncer over a local emulator of the remote service and over a real service, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers` | within a few percent of the raw calls; the gap is what the syncer costs on a real link |
 
-Benchmarks run after a change merges and never gate one; what gates a change
-instead is in [§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing). B5 needs a real store and credentials, and runs where those are.
+Benchmarks never gate a change; they run by hand in the syncer's manual suite
+([§8.6](#8.6%20Recording%20results)), and what gates a change instead is in [§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing).
+`syncer-bench-smoke` runs B1 to B4 once each on every pull request without gating,
+so none rots unseen. B5 needs a real store and credentials, and runs where those are.
 
 B5 reports a fraction of the raw calls' throughput, with the pools' occupancy
 beside it: a low fraction with a pool that is not full means the limit is
@@ -2199,7 +2207,7 @@ section is the plan around it.
 | Scheduler model | S13, S17, S18 and S20 over arrivals no hand-written case thinks of | random flows, classes, block sizes, joins and arrival times on the virtual clock, checked after every dispatch against a reference: the highest class first, deficit round robin within it, who runs next, that no dispatch takes a flow or store past its cap or fair share, and that waiters stay within the bound. A failing run is shrunk and kept |
 | Memory | S2 | held-pool heap checks ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)) |
 | Structure | the dependency set of [§1.4](#1.4%20It%20is%20testable%20on%20its%20own) | an import test |
-| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1–B4 on the in-memory store with a simulated link, B5 on a real store; after merge, never gating ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)) |
+| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone, B5 on a real store; by hand in the syncer's manual suite, and B1 to B4 once per pull request in its smoke cell; never gating a change ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)), though the smoke cell blocks after a merge; B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order, not a speed, is within one round |
 | Soak | leaks and drift | hours, nightly, in the engine's soak on the composed node ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)), against a local emulator of the remote service with outages injected on a cycle, asserting tasks, open connections, `inflight_bytes` and queue depth return to idle after each |
 
 There is no crash test here. The syncer persists nothing (S7), so a crash leaves
@@ -2315,7 +2323,7 @@ B4 is a count, not a speed, and is fully checked in CI.
 
 Beside what [the RFC index](rfc-index.md#Test%20tiers) asks every result to record: the backend and its
 region, round-trip time, bandwidth, block size, the pool sizes and the raw
-calls' throughput (B5); for B1–B4, the in-memory store's simulated latency and per-byte time.
+calls' throughput (B5); for B1, B3 and B4, the in-memory store's simulated latency and per-byte time; B2 has no link.
 
 **Suites.** §7's Group A and B checks against the in-memory store and its fault wrapper and §8's model, memory,
 import, fault-sweep and counted checks run in `unit`, and an allocation count the race detector skews
@@ -2323,9 +2331,10 @@ in an option of `unit` of its own, the syncer's allocation gate, on pull request
 checks (the Group A checks and the lifecycle checks, over RFC 4's codec store on the real store against the local
 emulator behind a fault proxy) run in `integration`. The scheduler model's fuzz
 target, FuzzSched, joins the nightly `fuzz` suite every storage component shares, and its seeds
-run in `unit`. §7.4's benchmarks run in a manual
-suite of the syncer's own, B5 against a real service only where credentials are; §8.1's soak runs in
-the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). None of these but `unit`, `integration` and `fuzz` is registered yet.
+run in `unit`. §7.4's benchmarks run in `syncer-bench`, a manual
+suite of the syncer's own, B5 against a real service only where credentials are, and B1 to B4 once
+each on every pull request in `syncer-bench-smoke`, both in the group `syncer`; §8.1's soak runs in
+the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). The syncer's allocation gate and B5's real-link option are not registered yet, and §8.1's soak has no rows in the engine's soak suite yet.
 
 ## 9. Open questions
 

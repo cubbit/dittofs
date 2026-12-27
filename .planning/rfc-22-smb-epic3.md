@@ -1,6 +1,6 @@
 # Epic 3: Negotiation and the connection's stages
 
-**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §10 (the `IOCTL` header rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow`, `Replay` and `HoldCodec` stages), §5.5 and §7.3.
+**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §10 (the `IOCTL` header rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow` and `HoldCodec` stages), §5.5 and §7.3.
 **Track:** A.
 
 **Epic 3 estimate: 9 subtasks, 24 man-days.**
@@ -17,7 +17,7 @@ A connection negotiates its dialect and algorithms, signs and encrypts, accounts
 - The `NEGOTIATE` codec and its handling for SMB 2.1, 3.0, 3.0.2 and 3.1.1, and the refusal of SMB1 and SMB 2.0.2.
 - Signing, encryption and preauthentication integrity as the connection's `Security` stage.
 - `VALIDATE_NEGOTIATE_INFO`, with the `IOCTL` codec and the table that dispatches by control code.
-- Credits as the `Flow` stage and the message-ID window as the `Replay` stage.
+- Credits as the `Flow` stage, and the message-ID window in the `Security` stage, whose `Unwrap` takes each request's ID.
 - The `HoldCodec`: interim and final responses, `CANCEL` keys, the pending ceiling.
 - The SMB error table, total over the service's errors and `core`'s refusals.
 - `ECHO` and `CANCEL`.
@@ -66,7 +66,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | The server negotiates the highest of 3.1.1, 3.0.2, 3.0 and 2.1 offered inside `adapters.smb.dialects`. | MUST | RFC 22 §3.1 | T3.2 |
-| R2 | An SMB1 `NEGOTIATE` naming an SMB2 dialect string gets the SMB2 multi-protocol response; one naming none is closed. | MUST | RFC 22 §3.1 | T3.1, T3.2 |
+| R2 | An SMB1 `NEGOTIATE` naming `SMB 2.???` gets the SMB2 multi-protocol response; one that does not, `SMB 2.002` alone included, is closed. | MUST | RFC 22 §3.1 | T3.1, T3.2 |
 | R3 | A client offering only SMB 2.0.2 is answered `STATUS_NOT_SUPPORTED`. | MUST | RFC 22 §3.1, §17 S1 | T3.2 |
 | R4 | `Capabilities` holds exactly §3.1's table for the dialect; an "if asked" bit only when the request sets it. | MUST | RFC 22 §3.1 | T3.2 |
 | R5 | On 3.1.1 the server takes the first of its own order the client offers: SHA-512; AES-256-GCM, AES-128-GCM, AES-256-CCM, AES-128-CCM; AES-GMAC, AES-CMAC. 3.0, 3.0.2 and a 3.1.1 client that sends no signing context sign with AES-CMAC; 3.0 and 3.0.2 encrypt with AES-128-CCM. 2.1 signs with HMAC-SHA256. | MUST | RFC 22 §3.2; MS-SMB2 3.1.4.1, 3.1.4.3 | T3.1, T3.2, T3.3, T3.4 |
@@ -93,13 +93,13 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check, when the header names a tree `Unwrap` can resolve. For R39's tree made earlier in the chain, `Route` makes the check, equal IDs included. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
 | R19 | A chain is signed per member and encrypted once; the last reply is padded to 8 before it is signed. | MUST | RFC 20 §4.7 | T3.3, T3.4 |
 | R38 | A session's channels share one nonce sequence, a counter from a random start with random fill, that never restarts under its key. | MUST | RFC 22 §3.2 | T3.4 |
-| R39 | A related member whose session or tree, by ID, is not the one its signature and encryption were checked against is refused. A tree a `TREE_CONNECT` earlier in the chain made is accepted if the record met its encryption requirement, and otherwise refused. `Route` fills a state with no session with the session, its `FileId` table and the tree `Unwrap` checked, before it compares. A state with a session and no tree keeps none and is not a mismatch. A tree another request has disconnected is not a mismatch either: `Route` finds it gone by the lookup `Unwrap` resolves a tree with, and clears it from the state. Each refusal is `STATUS_ACCESS_DENIED`, which no RFC states for another session or tree: this document's choice. | MUST | RFC 22 §5.1 for the tree's encryption requirement; the rest is [the epic 1 document's T1.1](rfc-22-smb-epic1.md) | T3.4 |
+| R39 | A related member whose session or tree, by ID, is not the one its signature and encryption were checked against is refused. A tree a `TREE_CONNECT` earlier in the chain made is accepted if the record met its encryption requirement, and otherwise refused on a row that needs a tree. `Route` fills a state with no session with the session, its `FileId` table and the tree `Unwrap` checked, before it compares. A state with a session and no tree keeps none and is not a mismatch. A tree another request has disconnected is not a mismatch either: `Route` finds it gone by the lookup `Unwrap` resolves a tree with, and clears it from the state. Each refusal is `STATUS_ACCESS_DENIED`. | MUST | RFC 20 §5.5; RFC 22 §5.1 for the tree's encryption requirement; the rest is [the epic 1 document's T1.1](rfc-22-smb-epic1.md) | T3.4 |
 
 ### 3.3 Credits, sizes and held requests
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R20 | A connection targets 512 credits, counting those held and those a withheld interim's final response owes; a synchronous or interim response grants what is asked, at least 1, up to the target. | MUST | RFC 22 §3.3 | T3.6 |
+| R20 | A connection targets 512 credits, counting those held and those a withheld interim's final response owes; a synchronous or interim response grants what is asked, at least 1, up to the target, and no message ID 1024 or more past the lowest unused one. | MUST | RFC 22 §3.3 | T3.6 |
 | R21 | The server never grants past the target but for the one credit that keeps the balance at one, never revokes, and never lets the balance reach zero. | invariant | RFC 22 §3.3 | T3.6 |
 | R22 | A request costs one credit per 64 KiB; windows, credits and outstanding requests are per connection. | MUST | RFC 22 §3.3, §17 S2 | T3.6 |
 | R23 | A held request's credits are granted in its interim response and its final response grants none, unless the interim withheld them. | invariant | RFC 22 §3.3, §17 S27 | T3.7 |
@@ -128,7 +128,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 - **D4, `ErrNoFH` and `ErrTooLong`.** `ErrNoFH` is `STATUS_INVALID_HANDLE`, the answer of MS-SMB2 3.3.5.2.7.2 to a related member with no file ID. `ErrTooLong` is raised only for a compound row's member cap, which SMB has none of, so its row is `STATUS_INTERNAL_ERROR`, as §16.5 treats `ErrReplyTooBig`. A `decision:` marker on each row says when it would become reachable. Prior art: none looked up.
 - **D5, where keys come from.** The `Security` stage reads keys through a small interface it declares; E5's registry implements it. The contract is pinned here because signing cannot be tested without it, and its conformance suite holds both implementations. Prior art: none looked up.
 - **D6, a `CANCEL` inside a chain.** `core` settles it: once `Cancels` (T3.7) answers for a `CANCEL`, it ends the hold after `Unwrap`, sends no reply and never reaches `Route`. The members after it run, a related one starting from no request (RFC 20 §4.7). T3.9 therefore removes the scaffold's `ErrCancel` refusal and its `NoReply` row.
-- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3). A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
+- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3) and a malformed header (T3.6), whose answer, though never signed, would go out under the target's message ID. A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
 
 ## 5. Target tree
 
@@ -138,8 +138,7 @@ internal/adapter/smb/
   protocol/negotiate.go    T3.2  dialect, capabilities, algorithms
   protocol/preauth.go      T3.5  SHA-512 hash per connection and session
   protocol/security.go     T3.3, T3.4  Unwrap and Wrap
-  protocol/window.go       T3.6  message-ID window (Replay)
-  protocol/credits.go      T3.6  Flow
+  protocol/credits.go      T3.6  Flow, and the message-ID window Unwrap takes from
   protocol/hold.go         T3.7  HoldCodec
   ops/errors.go            T3.8  the error table
   ops/negotiate.go         T3.1, T3.2  NEGOTIATE structs, contexts and handler
@@ -215,20 +214,21 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - `IOCTL` added to `FuzzCodec`, seeded with its golden vectors: catches an over-read on input offsets.
 - **Rules:** 1, 2, 7, 9, 12.
 
-### T3.6 `Flow` and `Replay`
+### T3.6 `Flow` and the message-ID window
 
 **Subtask T3.6 estimate: 3 man-days.**
 
 - **Track:** A. **Depends on:** S2.
 - **Covers:** R13, R20 to R22.
-- **Deliverables:** credits as a state machine behind `core`'s `FlowControl`, its grant written into reply headers, replacing the one-credit grant of the scaffold; the message-ID window behind `ReplayCache`, consulted by T3.3; SMB's `Flow` run through `adaptertest.FlowConformance`.
+- **Deliverables:** credits as a state machine behind `core`'s `FlowControl`, its grant written into reply headers, replacing the one-credit grant of the scaffold; the message-ID window, whose IDs `Unwrap` takes, so a chain's member answered with no call spends its own; SMB's `Flow` run through `adaptertest.FlowConformance`.
 - **Acceptance criteria:**
   - The balance never reaches zero, and passes the target only by the one credit that keeps it at one, under any sequence of requests, interims and finals.
   - `InFlight` reports the requests admitted and not released, with the credit target, 512, as its fixed limit, as `adaptertest.FlowConformance` asks; the credits a client really holds are enforced by the message-ID window. Under a context already ended, `Flow` tries once and returns.
-  - A message ID reused or outside the window is reported as such; a `CreditCharge` consumes that many IDs. A `CANCEL` is not checked against the window (T3.3).
+  - A message ID reused or outside the window is reported as such; a `CreditCharge` consumes that many IDs. A `CANCEL` is not checked against the window (T3.3). A malformed header takes its ID before it is answered, and a malformed `CANCEL` closes the connection (D7).
 - **Tests:**
-  - Property test over random request, grant and cancel sequences (unit): catches a balance of zero, or one past the target by more than that credit.
+  - Property test over random request, grant and cancel sequences (unit): catches a balance of zero, one past the target by more than that credit, or a window wider than 1024 IDs.
   - Window edges with multi-credit charges (unit): catches an off-by-charge window.
+  - A malformed header sent twice, and one under an ID never granted (loopback): each closes the connection; catches a refusal that skips the window.
   - `adaptertest` flow conformance: catches a `release` that returns nothing.
 - **Rules:** 1, 3, 10.
 
@@ -277,8 +277,9 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - Two 3.0 sessions given the same session key start their counters at different values.
 - **Tests:**
   - Vectors (unit): catches a wrong additional-data range.
-  - A related member after a `TREE_CONNECT`, to a plain share (accepted), to an encrypting share in an encrypted record (accepted) and to one in a plain record (refused) (unit): catches a rule that refuses every such chain, one that refuses every encrypting share, or one that accepts every such chain.
-  - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): catches a `Route` that does not compare them.
+  - A related member after a `TREE_CONNECT`, to a plain share (accepted), to an encrypting share in an encrypted record (accepted) and to one in a plain record (refused, also where its header names the new tree's ID, and its message ID, sent again, closes the connection as used (R13)) (unit): catches a rule that refuses every such chain, one that refuses every encrypting share, one that accepts every such chain, or a refusal that gives the ID back.
+  - Two `TREE_CONNECT`s in one plain chain, the first to an encrypting share (unit): each connects. Catches a tree's requirement applied to a request that needs no tree.
+  - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): each is refused, and its message ID, which the window consumed before `Route` ran, closes the connection as used when sent again (R13). Catches a `Route` that does not compare them, or a refusal that gives the ID back.
   - A tree the state marks as made in the chain, used by the second related member after the one that made it (accepted) (unit): catches a `Route` that knows the new tree only from `prev`.
   - A related member whose state holds no tree passes `Route`'s comparison (unit): catches a missing tree refused as a mismatch.
   - A related member whose state holds no session, as after a `CANCEL` in its chain, leaves `Route` with the session, its `FileId` table and the tree `Unwrap` checked (unit): catches a missing session refused as a mismatch, or a tree left empty, which refuses a related `CREATE`.
@@ -395,4 +396,3 @@ A suggestion only: one pull request per subtask works as well.
 - **O5, the `ops/ioctl/` table.** This document creates it in T3.5, with its first control code. The plan's epic 1 still delivers it empty; the change for #8655 moves it here.
 - **O6, errors with no stated status.** No RFC gives SMB's answer to `ErrCorrupt` and `ErrLost` outside `FLUSH`, or to `ErrUnknownPrincipal` outside a security descriptor (#5106). Nor does one say what the table answers for an `ErrState` (`NoRecall`), or for an `ErrUnknownPrincipal` in a descriptor, which §16.5 leaves to the handler. T3.8's totality test needs a row for each, so their statuses are settled before it starts.
 - **O7, the Windows captures** (T3.3, T3.4). Where Microsoft publishes no vector, their checks need a Windows client's capture, and the plan records Samba captures only (its subtask T2.2). Who records the Windows ones is settled before T3.3 starts.
-- **O8, RFC 20 §5.5 and R39's tree** (T3.4). §5.5 says a plain message where one is required is refused at unwrap, before the replay check. For a tree made earlier in the chain, R39 refuses it in `Route`, after the replay lookup. A docs pull request changes §5.5, and the `route` row of §4.1's table of refusals, before T3.4 starts.
