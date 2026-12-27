@@ -115,11 +115,24 @@ func (e *entry) grantOf(o *open) *CachingGrant {
 	return nil
 }
 
-// handleCached reports whether o is covered by a grant holding handle
-// caching, the one under which a durable open is kept.
-func (e *entry) handleCached(o *open) bool {
-	g := e.grants[o.Grant.Token]
-	return g != nil && g.id == o.Grant && g.fsm.Kind&GrantHandle != 0
+// caching is what the grant covering o caches, none where a break took it all
+// or no grant covers it.
+func (e *entry) caching(o *open) GrantKind {
+	if g := e.grants[o.Grant.Token]; g != nil && g.id == o.Grant {
+		return g.fsm.Kind
+	}
+	return GrantNone
+}
+
+// held is o as its client is told of it: with the durability a disconnect at
+// this moment leaves it. A durable open that no grant holding handle caching
+// covers says none, with no Timeout: MS-SMB2 3.3.5.9.7 refuses to reconnect it.
+func (e *entry) held(o *open) Open {
+	h := o.Open
+	if !o.persistent() && (o.Durability == entity.DurabilityNone || e.caching(o)&GrantHandle == 0) {
+		h.Durability, h.Durable.Timeout = entity.DurabilityNone, 0
+	}
+	return h
 }
 
 // sessionKey names one session of one client.
@@ -234,12 +247,12 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 		_ = t.step(h.file, func(e *entry) error {
 			switch o := e.opens[h.ref.Token]; {
 			case o == nil || o.Session != s || o.parked != 0:
-			case end.Logoff, o.Durability == entity.DurabilityNone, !o.persistent() && !e.handleCached(o):
-				// decision: a durable open without handle caching, which it
-				// was granted with and a break may have taken, is closed at
-				// disconnect, not parked: MS-SMB2 3.3.5.9.7 refuses to
-				// reconnect it, so parking would only hold its deny mode
-				// against others. Park it if a client is seen reconnecting one.
+			case end.Logoff, e.held(o).Durability == entity.DurabilityNone:
+				// decision: a durable open whose handle caching a break took
+				// is closed at disconnect, not parked: MS-SMB2 3.3.5.9.7
+				// refuses to reconnect it, so parking would only hold its
+				// deny mode against others. Park it if a client is seen
+				// reconnecting one.
 				t.closeByTable(ctx, e, o, &out)
 			default:
 				t.park(ctx, e, o, &out)

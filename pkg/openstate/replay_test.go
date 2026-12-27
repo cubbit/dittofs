@@ -32,8 +32,8 @@ func TestCreateReplay(t *testing.T) {
 	if err != nil || !again.Replayed || again.Open.ID != first.Open.ID || again.Grant == nil || again.Grant.ID != first.Grant.ID {
 		t.Errorf("the replay %+v, %v; want the first open and its lease, Replayed", again, err)
 	}
-	if _, err := f.Opens().Open(ctx, Caller{Client: a.Client, Principal: entity.NewUser(), Caps: a.Caps}, file, r); !errors.Is(err, ErrNotYours) {
-		t.Errorf("another principal's replay: %v, want ErrNotYours", err)
+	if _, err := f.Opens().Open(ctx, Caller{Client: a.Client, Principal: entity.NewUser(), Caps: a.Caps}, file, r); !errors.Is(err, ErrAccess) {
+		t.Errorf("another principal's replay: %v, want ErrAccess", err)
 	}
 	r.Session = s2
 	if res, err := f.Opens().Open(ctx, a, file, r); !errors.Is(err, ErrCreateInUse) {
@@ -607,8 +607,8 @@ func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	r := keep(OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rh}, entity.DurabilityDurable, s1, time.Minute, 7)
 	first := f.mustOpen(t, a, file, r)
 	r.Replay, r.Lease = true, LeaseKey{2}
-	if res, err := f.Opens().Open(ctx, a, file, r); err == nil {
-		t.Errorf("a replay under another lease key: Replayed %v, %v; want it refused", res.Replayed, err)
+	if res, err := f.Opens().Open(ctx, a, file, r); !errors.Is(err, ErrAccess) {
+		t.Errorf("a replay under another lease key: Replayed %v, %v; want ErrAccess", res.Replayed, err)
 	}
 	r.Lease, r.Want = LeaseKey{}, 0
 	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || !res.Replayed || res.Open.ID != first.ID {

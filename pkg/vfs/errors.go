@@ -54,6 +54,13 @@ var (
 // value of Errors, which lists each error matching its own sentinel alone.
 var ErrGuardFailed = fmt.Errorf("vfs: the ctime guard no longer holds: %w", ErrInvalid)
 
+// ErrInstanceVersion refuses an open whose app instance's version is not above
+// that of the open it names, held by another client. It wraps
+// ErrShareViolation, so a caller that maps ErrShareViolation needs no row of its
+// own, and one that tells the two apart, SMB's STATUS_FILE_FORCED_CLOSED,
+// matches it first. It is no value of Errors, for ErrGuardFailed's reason.
+var ErrInstanceVersion = fmt.Errorf("vfs: an app instance's version not above its open's: %w", ErrShareViolation)
+
 // PartialError answers a SetAttr that applied part of its change before a
 // later step failed: Applied names the attributes the store applied, and Err
 // is the failure. It unwraps to Err, so an adapter maps it as Err, and one

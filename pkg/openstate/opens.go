@@ -36,7 +36,7 @@ type Open struct {
 
 	Durability entity.Durability // none, durable, persistent: what it survives
 	Session    entity.SessionRef // the session that opened or last reconnected it; zero: none
-	Durable    DurableKeys       // what a reconnect matches; zero unless durable or persistent
+	Durable    DurableKeys       // what a reconnect or a replay matches; its Timeout is zero unless durable or persistent
 	Clone      *CloneSource      // a clone's hold on its source, an open of no client; nil for every other open
 	Channel    Channel           // the order of its requests across channels; Outstanding is volatile
 }
@@ -113,7 +113,7 @@ type OpenRequest struct {
 	SetID         bool               // the file's mode has the setuid or setgid bit, as the service read it: no write caching is offered
 	Reclaim       bool               // the open is one the client held before its shard lost its state
 
-	Durability entity.Durability // what the open survives; durable or persistent only with Durable's Timeout set, for a caller wanting OpenIDs
+	Durability entity.Durability // what the open survives, durable or persistent only with Durable's Timeout set, for a caller wanting OpenIDs; durable is granted only under handle caching
 	Durable    DurableKeys
 	Session    entity.SessionRef // the opening session
 	Replay     bool              // a create marked as a replay: one naming the caller's client's open by Durable.Create answers that open
@@ -130,7 +130,9 @@ func (r OpenRequest) keeps(access, deny entity.AccessMask) func(*grant) GrantKin
 	return func(g *grant) GrantKind { return conflict.GrantKeeps(access, deny, g.key != (LeaseKey{})) }
 }
 
-// OpenResult is what an open answers.
+// OpenResult is what an open answers. Open says the durability the open holds as
+// it is answered, a replay included: none, with no Timeout, for a durable open
+// under no handle caching.
 type OpenResult struct {
 	Open     Open
 	Grant    *CachingGrant // the grant covering the open, or offered with it; nil: none
@@ -190,7 +192,7 @@ type Opens interface {
 	Open(ctx context.Context, who Caller, f FileKey, r OpenRequest) (OpenResult, error)
 	// Replay answers a create on share whose create ID names an open the
 	// caller's client holds, of whichever file, as Open answers it: a replay
-	// with that open, Replayed, any other ErrCreateInUse or ErrNotYours. The
+	// with that open, Replayed, any other ErrCreateInUse or ErrAccess. The
 	// result is zero where no open is named, and nothing changes. The service
 	// asks it before it looks up the name or judges the create, both of which
 	// the first run passed. Of r it reads the create ID, the lease key, the
@@ -647,6 +649,11 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 			res.Grant = t.offer(e, f, who, granted, r, out)
 		}
 		if granted == o {
+			// Judged once, in the step that makes the open: handle caching
+			// that a later open under its lease key adds does not make it
+			// durable, as its client was told it is not, and it would keep its
+			// locks and deny mode for its whole Timeout after a disconnect.
+			o.Open = e.held(o)
 			if err := t.persistOpen(ctx, e, o); err != nil {
 				if mine != nil && e.grants[mine.id.Token] == mine {
 					mine.fsm = was
@@ -733,12 +740,16 @@ func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r Ope
 }
 
 // sameCreate answers, under e's step, a create on share naming by its create
-// ID an open of who's client: a replay of that open, on the session it is
-// attached to and usable by who, with the open, Replayed, unless both have a
-// lease key and they differ, ErrNotYours; any other, a create
-// that is no replay, one of an open disconnected, or one on another session,
-// another share or another file than e's, ErrCreateInUse. done is false when
-// no open is named, and the create is made as any other.
+// ID an open of who's client. A replay by who may use that open, on the
+// session it is attached to, is answered with it, Replayed. One by another
+// principal, one naming another lease key than the open's, or one naming a key
+// where an oplock covers the open is ErrAccess, wherever it comes from. Any
+// other, a create that is no replay, one of an open disconnected, or one on
+// another session, another share or another file than e's, is ErrCreateInUse.
+// done is false when no open is named, and the create is made as any other.
+//
+// A replay naming no key is answered whatever covers the open, and so is one
+// naming a key where nothing does: the create may have been refused that key.
 //
 // decision: replay eligibility is not kept. MS-SMB2 ends it on an open's
 // first LOCK and the other requests that clear IsReplayEligible, after which
@@ -763,12 +774,14 @@ func (t *Table) sameCreate(e *entry, who Caller, share entity.ShareID, r OpenReq
 	}
 	o := e.opens[k.token]
 	switch {
-	case o == nil || !r.Replay || o.parked != 0 || o.Session != r.Session || o.share != share:
+	case o == nil || !r.Replay:
 		return true, ErrCreateInUse
-	case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != (LeaseKey{}) && o.lease != r.Lease:
-		return true, ErrNotYours
+	case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != r.Lease && (o.lease != (LeaseKey{}) || e.caching(o) != GrantNone):
+		return true, ErrAccess
+	case o.parked != 0 || o.Session != r.Session || o.share != share:
+		return true, ErrCreateInUse
 	}
-	*res = OpenResult{Open: o.Open, Grant: e.grantOf(o), Replayed: true}
+	*res = OpenResult{Open: e.held(o), Grant: e.grantOf(o), Replayed: true}
 	return true, nil
 }
 
@@ -778,12 +791,6 @@ func (t *Table) sameCreate(e *entry, who Caller, share entity.ShareID, r OpenReq
 // open carrying one, a create carrying none included, is refused and closes
 // none, whatever the caller's access. What the close leaves the service goes
 // to out.
-//
-// decision: a create refused for its version is ErrInstanceVersion, which
-// errors.Is ErrShareViolation, so the service maps it as a deny conflict
-// unless it tells the two apart, as the SMB adapter will to answer
-// STATUS_FILE_FORCED_CLOSED. Give it a neutral error of its own if another
-// protocol is served that names it.
 //
 // decision: the open replaced is closed first, as MS-SMB2 closes it, so a
 // create refused after it, for another open's deny mode or a failed write,

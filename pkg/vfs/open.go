@@ -66,7 +66,7 @@ type OpenRequest struct {
 	Parent LeaseKey  // a v2 lease request's parent key
 	Epoch  *uint16   // a v2 lease request's epoch; nil: a v1 lease or an oplock
 
-	Durability Durability
+	Durability Durability    // asked for; durable is granted only under handle caching, and none on a directory
 	Timeout    time.Duration // a durable or persistent open's: how long it is kept once its session ends
 	CreateID   [16]byte      // the create's own ID, which a reconnect or a replay names; zero: none
 	Instance   AppInstance   // zero: none
@@ -83,15 +83,19 @@ type OpenRequest struct {
 // open, a maximal request's resolved to rights and never MaximumAllowed: a
 // reconnect and a replay answer it as stored, whatever the file's ACL became,
 // while MaximalAccess is what the caller could be granted now, on the file as
-// the open leaves it: read-only, it holds no write data, though Granted may. Dir is the
-// parent's WCC when it created. A refused open answers none of it, but for the
-// File of the link RefuseSymlink refused.
+// the open leaves it: read-only, it holds no write data, though Granted may.
+// Durability is what the open holds as it is answered, on a reconnect and a
+// replay too: none, with no Timeout, for a durable open under no handle
+// caching. Dir is the parent's WCC when it created. A refused open answers
+// none of it, but for the File of the link RefuseSymlink refused.
 type OpenResult struct {
 	Ref           OpenRef
 	File          File
 	Granted       Access
 	MaximalAccess Access
 	Grant         *CachingGrant // nil: none
+	Durability    Durability
+	Timeout       time.Duration // how long a durable or persistent open is kept once its session ends; zero: neither
 	Confirm       bool          // the owner must ConfirmOpen before any other request
 	Created       bool
 	Dir           *WCC
