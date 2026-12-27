@@ -230,5 +230,5 @@ func TestFlowConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adaptertest.FlowConformance(t, func() core.FlowControl { return New(newRouter().table).NewConn(nil).Flow }, h, 512)
+	adaptertest.FlowConformance(t, func() core.FlowControl { return New(newRouter().table, noSessions()).NewConn(nil).Flow }, h, 512)
 }

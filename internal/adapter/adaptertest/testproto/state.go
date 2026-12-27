@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +41,21 @@ type session struct {
 
 func newRegistry() *registry { return &registry{m: map[uint32]*session{}} }
 
+// show tells the connection the sessions it carries, which the client list
+// reports, each as the 8 hex digits of its wire ID. The caller holds the
+// registry's mu, so the calls come in the order of the changes. At the seam
+// there is no connection to tell.
+func (cs *connState) show() {
+	if cs.c == nil {
+		return
+	}
+	ids := make([]string, len(cs.sessions))
+	for i, id := range cs.sessions {
+		ids[i] = fmt.Sprintf("%08x", id)
+	}
+	cs.c.SetSession(strings.Join(ids, ","))
+}
+
 // join sets up session id, or joins it, on cs, with the credential's end and
 // the release of the keep cs took for it.
 func (g *registry) join(id uint32, cs *connState, expires time.Time, release func()) {
@@ -48,8 +66,12 @@ func (g *registry) join(id uint32, cs *connState, expires time.Time, release fun
 		g.m[id] = s
 	}
 	s.expires = expires
-	old := s.conns[cs]
+	old, carried := s.conns[cs]
 	s.conns[cs] = release
+	if !carried {
+		cs.sessions = append(cs.sessions, id)
+		cs.show()
+	}
 	g.mu.Unlock()
 	if old != nil {
 		old()
@@ -85,11 +107,16 @@ func (g *registry) addTree(id, tree uint32) {
 func (g *registry) end(id uint32) {
 	g.mu.Lock()
 	s := g.m[id]
-	delete(g.m, id)
-	g.mu.Unlock()
 	if s == nil {
+		g.mu.Unlock()
 		return
 	}
+	delete(g.m, id)
+	for cs := range s.conns {
+		cs.sessions = slices.DeleteFunc(cs.sessions, func(carried uint32) bool { return carried == id })
+		cs.show()
+	}
+	g.mu.Unlock()
 	for _, release := range s.conns {
 		if release != nil {
 			release()
@@ -115,6 +142,8 @@ func (g *registry) leave(cs *connState) {
 			delete(g.m, id)
 		}
 	}
+	cs.sessions = nil
+	cs.show()
 	g.mu.Unlock()
 	for _, release := range releases {
 		release()

@@ -475,6 +475,14 @@ func (t *Table) Stop() {
 	}
 }
 
+// Epoch is the node epoch Start raised, which names this node's sessions apart
+// from an earlier process's (RFC 22 §4.3); 0 before it has.
+func (t *Table) Epoch() uint64 {
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	return t.epoch
+}
+
 // current reports whether client c is current here: known, and its lease, if
 // it holds one, not ended. The caller holds idx or nothing.
 func (t *Table) current(c entity.ClientID) bool {

@@ -35,26 +35,30 @@ func (p signedIn) NewConn(c *core.Conn) core.Stages {
 	return st
 }
 
+func budgets() *resources.Budgets {
+	return &resources.Budgets{
+		Receive:    resources.NewWaitBudget("receive", 16<<20),
+		Reply:      resources.NewWaitBudget("reply", 8<<20),
+		Connection: resources.NewBudget("connection", 1<<20),
+		Hold:       resources.NewBudget("hold", 1<<20),
+		Conns:      resources.NewConnLimit(16),
+	}
+}
+
 // An encrypted chain sent to a server is answered whole in one encrypted record,
 // and a plain request on a tree that requires encryption refused under
 // encryption, after which a connection serves on. Catches a chain that core cuts
 // after its first message, whose next only the opened record tells, and a reply
 // buffer with no room for the transform header.
 func TestAServerAnswersAnEncryptedChain(t *testing.T) {
-	d := adapter.Deps{VFS: memory.New(t), Budgets: &resources.Budgets{
-		Receive:    resources.NewWaitBudget("receive", 16<<20),
-		Reply:      resources.NewWaitBudget("reply", 8<<20),
-		Connection: resources.NewBudget("connection", 1<<20),
-		Hold:       resources.NewBudget("hold", 1<<20),
-		Conns:      resources.NewConnLimit(16),
-	}}
+	d := adapter.Deps{VFS: memory.New(t), Budgets: budgets()}
 	adaptertest.CheckLeaks(t, d.Budgets)
 	s := settings.DefaultSMB()
 	s.Addrs, s.Port = []netip.Addr{netip.MustParseAddr("127.0.0.1")}, 0
 	e := newEnds()
 	tb := newRouter().table
 	tb.Protocol = "smb"
-	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedIn{New(tb), e}})
+	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedIn{New(tb, noSessions()), e}})
 	if err != nil {
 		t.Fatal(err)
 	}

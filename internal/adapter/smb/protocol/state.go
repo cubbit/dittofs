@@ -154,8 +154,9 @@ const (
 // told apart by Kind alone (RFC 22 §16.1). A Session never changes once a
 // State holds it: a re-authentication publishes a new one, with the same Trees.
 type Session struct {
-	ID   uint64
-	Kind SessionKind
+	ID    uint64 // from 1, and never given out twice in a process
+	Epoch uint64 // the node epoch it was started under, whatever the node's is since
+	Kind  SessionKind
 	// Trees finds the session's connected trees: nil has none. It is safe for
 	// concurrent use.
 	Trees interface {
@@ -163,6 +164,14 @@ type Session struct {
 		Get(id uint32) *Tree
 	}
 }
+
+// Ref names the session to the service, apart from one of the same ID that an
+// earlier process of the node gave out (RFC 22 §4.3).
+//
+// decision: the node is zero, as open state counts a single node, whose ID of 16
+// bytes a SessionRef's Node does not hold. Overturned by a second node, which
+// widens it.
+func (s *Session) Ref() vfs.SessionRef { return vfs.SessionRef{NodeEpoch: s.Epoch, ID: s.ID} }
 
 // Tree is one tree connect: its ID, its share's ID, the share's root handle
 // and the marks the adapter enforces on every request on it. It keeps no

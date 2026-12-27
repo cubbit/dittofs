@@ -689,8 +689,8 @@ func (s *Server) Health() adapter.Health {
 
 // Connections lists the connections open now, as the API's client list reads
 // them: each with its Protocol, the first service its listener names, its
-// remote address, an empty Session, which RFC 21 and RFC 22's sessions
-// name, and its accept time (RFC 20 section 3.4).
+// remote address, the sessions its protocol last said it carries, and its accept
+// time (RFC 20 section 3.4).
 func (s *Server) Connections() iter.Seq[adapter.ConnInfo] {
 	s.mu.RLock()
 	infos := make([]adapter.ConnInfo, 0, len(s.conns))
@@ -701,7 +701,11 @@ func (s *Server) Connections() iter.Seq[adapter.ConnInfo] {
 			// datagrams holds no connection.
 			continue
 		}
-		infos = append(infos, adapter.ConnInfo{Protocol: c.service, Remote: c.remoteAddr, Since: c.since})
+		info := adapter.ConnInfo{Protocol: c.service, Remote: c.remoteAddr, Since: c.since}
+		if s := c.session.Load(); s != nil {
+			info.Session = *s
+		}
+		infos = append(infos, info)
 	}
 	s.mu.RUnlock()
 	return func(yield func(adapter.ConnInfo) bool) {

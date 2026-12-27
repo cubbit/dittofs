@@ -36,7 +36,7 @@ func route(t *testing.T, r core.Router, cmd uint16, flags uint32, prev *core.Req
 // An open one request makes current is no other request's, and what the
 // connection negotiated is every request's on it and no other connection's.
 func TestARequestsStateIsItsOwnOnItsConnectionsConn(t *testing.T) {
-	p := New(newRouter().table)
+	p := New(newRouter().table, noSessions())
 	r := p.NewConn(&core.Conn{}).Router
 	_, first := route(t, r, cmdCreate, 0, nil)
 	first.Slot = Open{Tree: 7}

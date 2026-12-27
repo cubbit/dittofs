@@ -42,7 +42,7 @@ type Reply struct {
 // whose members a test runs one by one.
 func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Reply {
 	t.Helper()
-	header := protocol.New(tab).NewConn(nil).Header
+	header := protocol.New(tab, new(protocol.Registry)).NewConn(nil).Header
 	rec := &resources.Buf{B: q.Msg}
 	h, err := header.Decode(rec, 0)
 	if err == nil && h.Op() != protocol.OpMultiProtocol {

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -393,11 +394,16 @@ func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.C
 	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
 	row.Versions = tb.Ops[cmdEcho].Versions
 	tb.Ops[cmdEcho] = row
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb)})
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb, noSessions())})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return srv, ready(t, start(t, srv), credits)
+}
+
+// noSessions is the sessions of a server on which none is set up.
+func noSessions() *protocol.Registry {
+	return protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, nil, func(context.Context, *protocol.Session, bool) {})
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {
