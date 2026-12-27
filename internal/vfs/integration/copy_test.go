@@ -171,7 +171,10 @@ func TestV26(t *testing.T) {
 	})
 
 	t.Run("a copy past its deadline is short and its running chunk completes", func(t *testing.T) {
-		c := compose(t)
+		// The first writes below take a spare at each of the two streams'
+		// first roll, and each chunk of the copy reserves cloneSpares at once:
+		// a pool with room for both refuses no chunk while its refill lags.
+		c := compose(t, enginetest.WithSpares(2+cloneSpares))
 		const size = 200 << 20
 		// Each file holds a marker at the start and the end of each chunk,
 		// and holes between, so the share's small journal holds it.

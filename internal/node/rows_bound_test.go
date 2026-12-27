@@ -14,6 +14,7 @@ import (
 	iidentity "github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -88,8 +89,10 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 	skipped := []string{"remote.bucket", "remote.prefix", "encrypts"}
 
 	onBackends(t, func(t *testing.T, memory bool) {
+		folds := make(chan []metadata.Folded, 1024)
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
 			standIns(h)
+			h.Node().OnFold(func(calls []metadata.Folded) { folds <- calls })
 			h.Node().DeclareSections(
 				node.Declared{
 					Prefix: "rowns",
@@ -111,6 +114,11 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 				},
 			)
 		})
+		// The node folds once as it starts. That turn, come late, would fold
+		// the usage of the file committed below between the two reads of the
+		// rows around a refused write.
+		awaitFold(t, folds)
+
 		cp := w.h.Store().ControlPlane()
 		seed := func(kind entity.ScopeKind, id [16]byte, key, value string) {
 			t.Helper()
