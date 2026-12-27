@@ -53,7 +53,9 @@ type Locks interface {
 	// reclaim is answered with the lock state holding every range asked.
 	Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (LockResult, error)
 	// CancelLock drops o's waiter on f for r, or reports that its lock was
-	// granted first.
+	// granted first. A stacking owner's last wait, if it ended with no lock, is
+	// not granted, though o held a lock over r before it, unless a grant since
+	// covers r.
 	CancelLock(ctx context.Context, who Caller, f FileKey, o LockOwner, r ByteRange) (granted bool, err error)
 	// WaitAnswered takes the client's answer to a LockWaitOver grant: a
 	// refusal releases the lock as an unlock would, but for the parts the
@@ -96,6 +98,31 @@ type lockState struct {
 	// no answer has carried yet: a refusal for a conflict names no lock
 	// state, so its client knows none and names its owner new again.
 	unnamed bool
+	// unmet is the range of a stacking owner's last wait here, when it ended with
+	// no lock; nil once one later grant covers it. CancelLock asks about a wait,
+	// and a lock the owner held before it is another lock, which does not answer
+	// it. A merging owner's are one lock, so its unmet is always nil.
+	//
+	// ponytail: the last wait alone, told by its range, so a cancel of one ended
+	// before it, or of one whose range the owner holds under another open, is
+	// still answered by the lock held. A request id on the waiter tells each
+	// apart, once an adapter cancels such a wait.
+	unmet *ByteRange
+}
+
+// endedUnmet is whether the owner's last wait here was for r and ended with no
+// lock. An earlier grant of r whose answer is outstanding does not count: the
+// adapter ends and answers an open's wait before it asks for the next, so the
+// cancel is the last one's.
+func (ls *lockState) endedUnmet(r ByteRange) bool {
+	return ls.unmet != nil && *ls.unmet == r
+}
+
+// met forgets a wait that ended with no lock, once a grant of r covers it.
+func (ls *lockState) met(r ByteRange) {
+	if ls.unmet != nil && len(ranges.Minus(*ls.unmet, r)) == 0 {
+		ls.unmet = nil
+	}
 }
 
 // sessioned is whether ls was created on a session: its open's mark, as the
@@ -567,9 +594,13 @@ func (t *Table) relock(ctx context.Context, ls *lockState, next []LockRange, cap
 	return nil
 }
 
-// unwait drops e's waiter i, which its client no longer holds.
+// unwait drops e's waiter i, which its client no longer holds, a stacking
+// owner's wait unmet until a grant says otherwise.
 func (t *Table) unwait(e *entry, i int) *LockWaiter {
 	w := e.waiters[i]
+	if ls := e.lockState(w.Owner, w.Open); ls != nil && ls.owner.Stack {
+		ls.unmet = &w.Range.ByteRange
+	}
 	e.waiters = slices.Delete(e.waiters, i, i+1)
 	_ = t.charge(w.Owner.Client, cappedWaiters, -1, false)
 	return w
@@ -635,6 +666,7 @@ func (t *Table) serve(ctx context.Context, e *entry, out *outbox) {
 				})
 				if granted = t.relock(ctx, ls, ls.adding(w.Range), true, rec) == nil; granted {
 					stored()
+					ls.met(w.Range.ByteRange)
 					ls.offers = append(ls.offers, offer{w.Range, []ByteRange{w.Range.ByteRange}}) // only a callback waiter reaches here
 					if downgrade {
 						i = 0
@@ -934,10 +966,10 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 	switch {
 	case free:
 		for _, rg := range r.Ranges {
-			if ls.owner.Stack {
-				break // a stacking owner's lock is another lock, answering no grant
+			ls.met(rg.ByteRange)
+			if !ls.owner.Stack { // a stacking owner's lock is another lock, answering no grant
+				ls.dropOffers(rg.ByteRange) // this answer supersedes the callback's: its refusal releases nothing
 			}
-			ls.dropOffers(rg.ByteRange) // this answer supersedes the callback's: its refusal releases nothing
 		}
 		// A lock state no answer has named yet is new to its client, whose
 		// first lock stateid has seqid one (RFC 7530 §9.1.4.2), as minted.
@@ -1014,7 +1046,7 @@ func (v locks) CancelLock(ctx context.Context, who Caller, f FileKey, o LockOwne
 			return nil
 		}
 		for _, ls := range e.lstates {
-			granted = granted || sameOwner(ls.owner, o) && slices.ContainsFunc(ls.locks, func(l LockRange) bool {
+			granted = granted || sameOwner(ls.owner, o) && !ls.endedUnmet(r) && slices.ContainsFunc(ls.locks, func(l LockRange) bool {
 				return len(ranges.Minus(r, l.ByteRange)) == 0
 			})
 		}

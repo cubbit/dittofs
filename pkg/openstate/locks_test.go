@@ -1991,3 +1991,168 @@ func TestLockRetryOfANewOwnerRefusedWhileWaiting(t *testing.T) {
 		t.Errorf("the granted owner named new again: %v, want ErrBadSeqID", err)
 	}
 }
+
+// A cancel asks about its owner's wait: one that ended with no lock is answered
+// not granted though the owner holds the range by an earlier request, and one
+// that was granted, or whose range the owner's next request took, is granted.
+func TestACancelIsNotAnsweredByAnEarlierLock(t *testing.T) {
+	rg := br(0, 10)
+	type sides struct {
+		f    *fixture
+		a    Caller
+		file FileKey
+		ask  LockReq // a's shared request, waiting behind z's
+		drop func()  // ends z's wait, which serves a's
+		bar  func()  // has z wait again, which bars a's next
+	}
+	for _, c := range []struct {
+		name string
+		ends func(*testing.T, sides)
+		want bool
+	}{
+		{"refused past the client's ranges", func(t *testing.T, s sides) {
+			s.f.lower(cappedRanges, 1)
+			s.drop()
+			if ws := s.f.sink.takeWaits(); len(ws) != 1 || ws[0].granted {
+				t.Fatalf("a's wait: %+v, want it reported not granted", ws)
+			}
+		}, false},
+		{"ended with its session", func(t *testing.T, s sides) { s.f.disconnect(t, s.a, s1) }, false},
+		{"replaced by a wait of another range", func(t *testing.T, s sides) {
+			next := s.ask
+			next.Ranges = []LockRange{x(0, 5)}
+			s.f.mustLock(t, s.a, s.file, next)
+		}, false},
+		{"replaced by a lock of another range", func(t *testing.T, s sides) {
+			next := s.ask
+			next.Ranges, next.Wait = []LockRange{sh(20, 10)}, WaitNone
+			s.f.mustLock(t, s.a, s.file, next)
+		}, false},
+		{"cancelled before", func(t *testing.T, s sides) {
+			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, rg); g || err != nil {
+				t.Fatalf("the first cancel: granted %v, %v; want not granted", g, err)
+			}
+		}, false},
+		{"granted", func(_ *testing.T, s sides) { s.drop() }, true},
+		{"granted, its answer outstanding, then waited for again in vain", func(t *testing.T, s sides) {
+			s.drop()
+			s.bar()
+			if res := s.f.mustLock(t, s.a, s.file, s.ask); !res.Waiting {
+				t.Fatalf("a's next request behind z's wait: %+v, want it waiting", res)
+			}
+			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, rg); g || err != nil {
+				t.Fatalf("the cancel of the next wait: granted %v, %v; want not granted", g, err)
+			}
+		}, false},
+		{"granted, its answer outstanding, then refused past the client's ranges", func(t *testing.T, s sides) {
+			s.drop()
+			s.bar()
+			if res := s.f.mustLock(t, s.a, s.file, s.ask); !res.Waiting {
+				t.Fatalf("a's next request behind z's wait: %+v, want it waiting", res)
+			}
+			s.f.sink.takeWaits()
+			s.f.lower(cappedRanges, 2)
+			s.drop()
+			if ws := s.f.sink.takeWaits(); len(ws) != 1 || ws[0].granted {
+				t.Fatalf("a's next wait: %+v, want it reported not granted", ws)
+			}
+		}, false},
+		{"granted and answered, then another range waited for in vain", func(t *testing.T, s sides) {
+			s.drop()
+			ws := s.f.sink.takeWaits()
+			if len(ws) != 1 || !ws[0].granted {
+				t.Fatalf("a's wait: %+v, want it granted", ws)
+			}
+			if err := s.f.Locks().WaitAnswered(ctx, s.a, ws[0].w, false); err != nil {
+				t.Fatal(err)
+			}
+			s.bar()
+			next := s.ask
+			next.Ranges = []LockRange{sh(0, 5)}
+			s.f.mustLock(t, s.a, s.file, next)
+			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, br(0, 5)); g || err != nil {
+				t.Fatalf("the cancel of [0,5): granted %v, %v; want not granted", g, err)
+			}
+		}, true},
+		{"cancelled, then asked again, granted and answered", func(t *testing.T, s sides) {
+			if g, err := s.f.Locks().CancelLock(ctx, s.a, s.file, s.ask.Owner, rg); g || err != nil {
+				t.Fatalf("the first cancel: granted %v, %v; want not granted", g, err)
+			}
+			s.f.mustLock(t, s.a, s.file, s.ask)
+			s.drop()
+			ws := s.f.sink.takeWaits()
+			if len(ws) != 1 || !ws[0].granted {
+				t.Fatalf("a's second wait: %+v, want it granted", ws)
+			}
+			if err := s.f.Locks().WaitAnswered(ctx, s.a, ws[0].w, false); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"refused, then locked by a request of several ranges", func(t *testing.T, s sides) {
+			s.f.lower(cappedRanges, 1)
+			s.drop()
+			s.f.lower(cappedRanges, 3)
+			next := s.ask
+			next.Ranges, next.Wait = []LockRange{sh(20, 10), sh(0, 10)}, WaitNone
+			s.f.mustLock(t, s.a, s.file, next)
+		}, true},
+		{"refused, then locked by a request that does not wait", func(t *testing.T, s sides) {
+			s.f.lower(cappedRanges, 1)
+			s.drop()
+			s.f.lower(cappedRanges, 2)
+			next := s.ask
+			next.Wait = WaitNone
+			s.f.mustLock(t, s.a, s.file, next)
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			a, z := f.caller(t, smbMachine("pc-a")), f.caller(t, smbMachine("pc-z"))
+			file, r := f.fileIn(t, "disk")
+			r.Access = rd | wr
+			ao := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+			zo := f.mustOpen(t, z, file, OpenRequest{Access: rd | wr})
+			ask := LockReq{Owner: smbOwner(a, ao), Open: byID(ao), Ranges: []LockRange{sh(0, 10)}}
+			f.mustLock(t, a, file, ask)
+			// Beside another holder's shared lock, z's wait bars a's request too.
+			h := f.caller(t, smbMachine("pc-h"))
+			ho := f.mustOpen(t, h, file, OpenRequest{Access: rd | wr})
+			f.mustLock(t, h, file, LockReq{Owner: smbOwner(h, ho), Open: byID(ho), Ranges: []LockRange{sh(0, 10)}})
+			bar := func() {
+				f.mustLock(t, z, file, LockReq{Owner: smbOwner(z, zo), Open: byID(zo), Ranges: []LockRange{x(0, 10)}, Wait: WaitCallback})
+			}
+			bar()
+			ask.Wait = WaitCallback
+			if res := f.mustLock(t, a, file, ask); !res.Waiting {
+				t.Fatalf("a's request behind z's wait: %+v, want it waiting", res)
+			}
+			c.ends(t, sides{f, a, file, ask, func() {
+				if _, err := f.Locks().CancelLock(ctx, z, file, smbOwner(z, zo), rg); err != nil {
+					t.Fatal(err)
+				}
+			}, bar})
+			if got, err := f.Locks().CancelLock(ctx, a, file, ask.Owner, rg); got != c.want || err != nil {
+				t.Errorf("a cancel of a wait %s: granted %v, %v; want %v", c.name, got, err, c.want)
+			}
+		})
+	}
+}
+
+// A merging owner's locks over a range are one lock, so a cancel past its
+// wait's end is answered granted while it holds the range.
+func TestACancelIsAnsweredByAMergingOwnersLock(t *testing.T) {
+	f := newFixture(t)
+	a, h := f.host(t, "a", 1), f.host(t, "h", 1)
+	file := anyFile()
+	for _, c := range []Caller{a, h} {
+		f.mustLock(t, c, file, LockReq{Owner: owner(c, "o"), Ranges: []LockRange{sh(0, 10)}})
+	}
+	if res := f.mustLock(t, a, file, LockReq{Owner: owner(a, "o"), Ranges: []LockRange{x(0, 10)}, Wait: WaitCallback}); !res.Waiting {
+		t.Fatalf("a's exclusive request beside h's lock: %+v, want it waiting", res)
+	}
+	for i, want := range []bool{false, true} {
+		if g, err := f.Locks().CancelLock(ctx, a, file, owner(a, "o"), br(0, 10)); g != want || err != nil {
+			t.Errorf("cancel %d: granted %v, %v; want %v", i+1, g, err, want)
+		}
+	}
+}
