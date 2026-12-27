@@ -2018,7 +2018,7 @@ type Mechanism interface {
 type Context struct {
 	Evidence vfs.Evidence // RFC 18 §3.1 through RFC 17 §3.0's alias: principal, SIDs, expiry
 	Proof   vfs.ProofKind   // how the exchange proved it: Ticket by Kerberos, Secret by NTLM, None for a null or guest session; Identity answers it, so an NTLM context is never reported as a ticket
-	Guest   bool            // a guest session's context, not a null one's, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1); never in an Identity
+	Guest   string          // a guest session's user name as presented, empty in every other context, a null one's too, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1), and reports it (RFC 18 §3.6); never in an Identity
 	Keys    vfs.Keys        // RFC 18 §3.1's Session, Subkey and APRep; Session is NTLM's exported session key, or RFC 4121 §2's context key (the authenticator's subkey when present, since the acceptor sends none); never in an Identity
 	MIC     func(msg []byte) ([]byte, error)            // RFC 4121: krb5i, the RPCSEC_GSS verifier
 	VerifyMIC func(msg, tok []byte) error               // RFC 4121: a peer's MIC token, the RPCSEC_GSS verifier and krb5i

@@ -185,41 +185,41 @@ func encodeChallenge(asked uint32, nonce [ntlmNonceLen]byte, n vfs.ServerNames, 
 	return append(b, info...)
 }
 
-// decodeAuthenticate is the AUTHENTICATE msg, its responses and Raw slices of
-// msg. Its names are UTF-16, the only character set a CHALLENGE answers.
-func decodeAuthenticate(msg []byte) (*vfs.NTLMAuthenticate, error) {
+// decodeAuthenticate is the AUTHENTICATE msg and its LM response lm, which
+// proves no sign-in and only tells an anonymous one. The responses and Raw are
+// slices of msg; the names are UTF-16, the only character set a CHALLENGE
+// answers.
+func decodeAuthenticate(msg []byte) (a *vfs.NTLMAuthenticate, lm []byte, err error) {
 	if err := ntlmMessage(msg, ntlmAuthenticate, ntlmAuthenticateSize); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	a := &vfs.NTLMAuthenticate{Flags: binary.LittleEndian.Uint32(msg[authenticateFlags:]), Raw: msg}
+	a = &vfs.NTLMAuthenticate{Flags: binary.LittleEndian.Uint32(msg[authenticateFlags:]), Raw: msg}
 	var domain, user, workstation []byte
 	for _, f := range []struct {
 		at   int
 		into *[]byte
 	}{
-		{authenticateLM, new([]byte)}, // the LM response, which no sign-in is proven by
+		{authenticateLM, &lm},
 		{authenticateNT, &a.NTResponse},
 		{authenticateDomain, &domain},
 		{authenticateUser, &user},
 		{authenticateWorkstation, &workstation},
 		{authenticateSessionKey, &a.EncryptedSessionKey},
 	} {
-		v, err := ntlmField(msg, f.at)
-		if err != nil {
-			return nil, err
+		if *f.into, err = ntlmField(msg, f.at); err != nil {
+			return nil, nil, err
 		}
-		*f.into = v
 	}
 	for _, f := range []struct {
 		from []byte
 		into *string
 	}{{domain, &a.Domain}, {user, &a.User}, {workstation, &a.Workstation}} {
 		if len(f.from)%2 != 0 {
-			return nil, fmt.Errorf("a UTF-16 name of %d bytes", len(f.from))
+			return nil, nil, fmt.Errorf("a UTF-16 name of %d bytes", len(f.from))
 		}
 		*f.into = fromUTF16LE(f.from)
 	}
-	return a, nil
+	return a, lm, nil
 }
 
 // ntlmMessage wants msg to be an NTLMSSP message of type kind with at least
