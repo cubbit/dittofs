@@ -2976,13 +2976,14 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   speculation class, which the fetcher schedules after demand and background
   ([RFC 3 §4.4](rfc-3-syncer.md#4.4%20Speculation%20does%20not%20delay%20demand)). The engine sets no other priority.
 - **S2 — speculation never refuses a write.** Speculative fills stop while free
-  capacity is below the write low-water mark, and queued hints are cancelled when
-  a write meets capacity pressure.
+  capacity is below the write low-water mark, and when a write meets capacity
+  pressure, the queued hints whose fills that pressure bears on are cancelled
+  (amended 2026-12-27, a reviewer's finding).
 - **S3 — it is bounded.** Bytes of speculation in flight per share **MUST** stay
   within the share's speculation budget, and read-ahead ahead of one reader within
   its window. A whole block fetched inside the window may also fill the file's
   bytes it carries past the window, up to one more block. The window also has a fixed maximum the engine sets, whatever the share's cap (amended 2026-12-26, the user's choice). A speculative fetch's
-  bytes count until its fills have returned. A lowered budget applies to prefetches not yet issued; ones already in flight finish (amended 2026-12-27, the user's choice).
+  bytes count until its fills have returned. A lowered budget applies to prefetches not yet issued; ones already in flight finish (amended 2026-12-27, the user's choice). A block whose missing chunks do not fit an empty budget is not fetched ahead, so a budget below what one read-ahead block's chunks are charged (their encoded size, or the plaintext they fill where larger) leaves a cold sequential read with none.
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
   the node counts the pages done.
@@ -4373,7 +4374,7 @@ pipeline states, `count` for operations per commit.
 | reads, labelled `class` = `journal`, `hole`, `remote`, `lost`, `corrupt` or `unavailable`; read latency ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | `engine_reads_total`, `engine_read_seconds` | counter, histogram |
 | fetches, labelled `shape` = `chunks` or `block` ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)), and bytes fetched against bytes read | `engine_fetches_total`, `engine_fetch_bytes_total` | counter |
 | fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead cap) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
-| speculative bytes fetched, and those read before eviction; bytes of speculation in flight per share under the worst-n rule, against the share's speculation budget, the limit exported for the same shares, worst being the largest in flight ([§7.4](#7.4%20The%20speculator), S3) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, `engine_speculation_inflight_bytes`, `engine_speculation_inflight_bytes_limit` | counter, counter, gauge, gauge |
+| speculative bytes fetched, and those a later read reached; bytes of speculation in flight per share under the worst-n rule, against the share's speculation budget, the limit exported for the same shares, worst being the largest in flight ([§7.4](#7.4%20The%20speculator), S3) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, `engine_speculation_inflight_bytes`, `engine_speculation_inflight_bytes_limit` | counter, counter, gauge, gauge |
 | re-resolutions after an absent object ([§7.7](#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)) | `engine_reresolves_total` | counter |
 | evictions and bytes freed; pacing delays; refusals ([§10](#10.%20Local%20space)) | `engine_evicted_bytes_total`, `engine_pacing_seconds`, `engine_write_refusals_total` | counter, histogram, counter |
 | self-fences, labelled `reason` = `store` (a write transaction outstanding or failing for 30 s with none committed, [§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)) and, (cluster), `lease`, `unreachable` or `clock`; the one count of self-fences, which RFC 10 and RFC 11 read rather than count again | `engine_self_fences_total` | counter |

@@ -352,9 +352,10 @@ func TestAPrefetchIsChargedUntilItsLastFillReturns(t *testing.T) {
 	}
 }
 
-// A write refused for capacity cancels every hint not yet issued of its
-// journal's shares, the share it was refused in and another: those queued,
-// and those a consumer holds waiting for room in its budget, while the
+// A write refused by the spare segments, a limit of the journal's, cancels
+// every hint not yet issued of its journal's shares, the share it was
+// refused in and another: those queued, and those a consumer holds waiting
+// for room in its budget, while the
 // prefetches already issued are held at the remote: the waiting consumers
 // drop theirs at once. A share on another journal's device keeps its hints.
 // Demand reads once it has cancelled them are answered, and once the
@@ -403,7 +404,7 @@ func TestACapacityRefusalCancelsQueuedHints(t *testing.T) {
 		})
 	}
 
-	if err := r.j.Refuse(enginetest.CallWriteAt, &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitBytes}); err != nil {
+	if err := r.j.Refuse(enginetest.CallWriteAt, refusalErr(journal.LimitSpare)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.e.Write(t.Context(), r.share.ID, plain[0], specChunk, []byte("w"), engine.WriteOpts{Done: func() {}}); !isDelay(err, vfserr.DelayCapacity) {
@@ -632,5 +633,100 @@ func TestAShareWithNoFlowReportsNoSpeculation(t *testing.T) {
 	u := newUnit(t)
 	if sh := u.e.Stats().Shares[u.share.ID]; sh.SpeculationInflightBytes != 0 || sh.SpeculationInflightLimit != 0 {
 		t.Errorf("a share with no flow: speculation in flight %d, limit %d; want 0 and 0", sh.SpeculationInflightBytes, sh.SpeculationInflightLimit)
+	}
+}
+
+// A refusal cancels the hints whose fills it bears on: a share's own limit
+// that share's, the journal's or a full device every share's on it, and the
+// version limit, which no fill counts against, none.
+func TestARefusalCancelsOnlyTheHintsItBearsOn(t *testing.T) {
+	const (
+		queued = 2 // the hints each share leaves queued past its consumers
+		files  = engine.HintConsumers + queued
+		shares = 2 // the rig's share and another
+	)
+	for _, c := range []struct {
+		name       string
+		refusal    error
+		own, other int // the hints left queued of the refused share, and of another
+	}{
+		{"the share's own limit", refusalErr(journal.LimitShare), 0, queued},
+		{"the version limit", refusalErr(journal.LimitVersion), queued, queued},
+		{"the journal's limit", refusalErr(journal.LimitJournal), 0, 0},
+		{"a full device", fullDevice(), 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRemote(t, rigOpts{fills: true, fetchWorkers: shares * engine.HintConsumers})
+			sb, flowB := r.addShare(t, "b")
+			release := make(chan struct{})
+			r.w.Inject(memory.Rule{Op: "get"}, memory.Hold(0, release))
+			var once sync.Once
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			for i, s := range []engine.Share{r.share, sb} {
+				for _, f := range r.specFilesIn(t, s.ID, files, uint64(1+i*files)) {
+					r.openWindow(t, f)
+				}
+				eventually(t, fmt.Sprintf("share %v never left %d hints queued", s.ID, queued), func() bool {
+					return r.e.QueuedHintsForTest(s.ID) == queued
+				})
+			}
+
+			r.refuse(t, c.refusal)
+			if own, other := r.e.QueuedHintsForTest(r.share.ID), r.e.QueuedHintsForTest(sb.ID); own != c.own || other != c.other {
+				t.Errorf("hints queued after the refusal: %d of its share, %d of another; want %d and %d", own, other, c.own, c.other)
+			}
+			once.Do(func() { close(release) })
+			r.drain(t, r.share.ID, r.flow)
+			r.drain(t, sb.ID, flowB)
+		})
+	}
+}
+
+// A hint dropped once it has room, here as the journal is below its low-water
+// mark, gives its charge back: a charge kept would shrink the share's budget
+// for as long as it is bound.
+func TestADroppedHintKeepsNoCharge(t *testing.T) {
+	r := newRemote(t, rigOpts{fills: true})
+	r.j.SegmentCap(specChunk, 0)
+	f := r.specFilesIn(t, r.share.ID, 1, 1)[0]
+	r.j.SetMaxBytes(r.j.Stats().UsedBytes) // nothing of the journal is free
+	r.openWindow(t, f)
+	r.settle(t)
+	if w, _ := r.e.ReadWindowForTest(f.id); w == 0 {
+		t.Fatal("the window never opened: no hint was planned")
+	}
+	if pre := r.flow.prefetched(); len(pre) != 0 {
+		t.Fatalf("prefetches %v below the low-water mark, want none", pre)
+	}
+	if got, _ := r.inflight(r.share.ID); got != 0 {
+		t.Errorf("speculation in flight %d once the hint was dropped, want 0", got)
+	}
+}
+
+// Read-ahead goes on after a refusal: a file read once the write was refused
+// is prefetched as before it.
+func TestReadAheadGoesOnAfterARefusal(t *testing.T) {
+	r := newRemote(t, rigOpts{fills: true})
+	r.refuse(t, refusalErr(journal.LimitSpare))
+	f := r.specFilesIn(t, r.share.ID, 1, 1)[0]
+	r.openWindow(t, f)
+	r.settle(t)
+	if pre := r.flow.prefetched(); len(pre) != 1 {
+		t.Errorf("%d prefetches of a file read after the refusal, want 1", len(pre))
+	}
+}
+
+// refuse has one write of the rig's share refused with refusal.
+func (r *remoteRig) refuse(t *testing.T, refusal error) {
+	t.Helper()
+	f := r.x.Create(t, "refused")
+	if err := r.j.Refuse(enginetest.CallWriteAt, refusal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.e.Write(t.Context(), r.share.ID, f, 0, []byte("w"), engine.WriteOpts{Done: func() {}}); !errors.Is(err, vfserr.ErrDelay) && !errors.Is(err, vfserr.ErrNoSpace) {
+		t.Fatalf("write answered %v, want a capacity refusal's delay or no space", err)
+	}
+	if err := r.j.Refuse(enginetest.CallWriteAt, nil); err != nil {
+		t.Fatal(err)
 	}
 }

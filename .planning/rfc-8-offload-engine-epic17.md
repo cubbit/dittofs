@@ -198,8 +198,8 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | --- | --- | --- | --- | --- |
 | R30 | The speculator is an unexported struct: it takes each read's `(file, off, len)` and yields hints labelled speculation, and cancellations, to the flow's `Prefetch` | invariant | RFC 8 §7.4, §3.1 | T17.6 |
 | R31 | §7.4 S1: every hint is issued through `Prefetch`, and the engine sets no other priority | MUST | RFC 8 §7.4, E25; RFC 3 §4.4 | T17.6 |
-| R32 | §7.4 S2: speculative fills stop while free capacity is below the low-water mark, and queued hints are cancelled when a write meets capacity pressure | invariant | RFC 8 §7.4, E25 | T17.7 |
-| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window; a whole block fetched inside the window may also fill the file's bytes it carries past it, up to one more block (amended 2026-12-26, the user's choice) | MUST | RFC 8 §7.4 | T17.6, T17.7 |
+| R32 | §7.4 S2: speculative fills stop while free capacity is below the low-water mark, and when a write meets capacity pressure, the queued hints whose fills that pressure bears on are cancelled (amended 2026-12-27, a reviewer's finding) | invariant | RFC 8 §7.4, E25 | T17.7 |
+| R33 | §7.4 S3: speculative bytes in flight per share stay within its budget, and read-ahead of one reader within its window; a whole block fetched inside the window may also fill the file's bytes it carries past it, up to one more block (amended 2026-12-26, the user's choice); after a budget is lowered, prefetches already in flight finish (amended 2026-12-27, the user's choice) | MUST | RFC 8 §7.4 | T17.6, T17.7 |
 | R34 | §7.4 S4: speculation is memory only; a frontier lost to a restart is relearnt from the next reads | MUST | RFC 8 §7.4, §3.3 | T17.4, T17.6 |
 | R35 | §7.4 S5: no speculative fetch for a block the journal holds whole; for a block held in part, only the missing chunks unless the whole block costs fewer round trips | MUST NOT | RFC 8 §7.4, §7.8, E25 | T17.6 |
 | R36 | The window opens at one block on the first read that continues the last, doubles on each further one up to the smaller of `readahead.max_blocks` and `readahead.max_bytes`, and a read that does not continue resets it and cancels the file's queued hints; the window is never more than 64 blocks, whatever the cap, and a read a client delivers out of order resets it too (amended 2026-12-26, the user's choice) | invariant | RFC 8 §7.4 | T17.6 |
@@ -368,12 +368,18 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   syncer joins fetches internally and its `Fetch` reports no join. Each read opens its own
   `engine.fetch` span; a `decision:` at the span says so, and the offload plan's §6.1 gains the row
   in this pull request. Prior art: none found.
-- **D10, pressure cancels through one entry point.** `(*speculator).cancelQueued(j)` cancels every
-  queued hint of journal `j`'s shares. Hints queue per binding (T17.6), so it cancels the queues
-  of `j`'s bindings and never walks the read table. This epic calls it from the first part's
-  refusal path in `capacity.go`, the one place a write meets capacity pressure today; epic 18 calls
-  it from `write.go` for every write it paces or refuses (its T18.7), and may then drop this
-  epic's call, which a refused write would otherwise make twice, harmlessly. Prior art: none found.
+- **D10, pressure cancels through one entry point.** `(*speculator).cancelFor(b, r)` cancels the
+  hints not yet issued whose fills refusal `r` of share `b`'s call bears on: `b`'s own for its own
+  limit, none for the version limit, which no fill counts against, and every queued hint of `b`'s
+  journal's shares, through `cancelQueued(dev)`, for every other limit, the journal's (bytes,
+  index, headroom, spare) or a full device's (amended 2026-12-27, a reviewer's finding: one
+  share's limit says nothing of another's room). Hints queue per binding (T17.6), so it cancels
+  the queues of bindings and never walks the read table. This epic calls it from the first part's
+  refusal path in `capacity.go`, the one place a write meets capacity pressure today. Epic 18's
+  pacing path (its T18.7) has no refusal to pass, so it calls `cancelFor` with the limit whose
+  measure paced the write, `refusal{limit: journal.LimitShare}` or `journal.LimitJournal`, which
+  keeps the scope of every cancel in one function; the refusal path keeps its own call, as pacing
+  never meets the index, headroom, spare or device limits. Prior art: none found.
 - **D11, used speculative bytes are counted at the next demand read.** A speculative fill records
   its extent in the file's read state (D5); a demand read whose answer overlaps it adds the
   overlap to `engine_speculation_used_bytes_total` and forgets it. A `ponytail:` says an extent
@@ -418,7 +424,7 @@ pkg/engine/
   policy.go                         T17.5  fill (epic 15's file, or created here if this lands first)
   speculate.go (new)                T17.6  the speculator, windows, hints; T17.7 budget, cancellation, counters
   deps.go                           T17.5  Handle.Fill; T17.6 Handle.Extents; T17.9 CloneHold.Release takes the Orphaned
-  capacity.go                       T17.7  the refusal path's cancelQueued
+  capacity.go                       T17.7  the refusal path's cancelFor
   clone.go                          T17.8  copies narrowed to runs no live chunk covers
   types.go, health.go               T17.2 to T17.7  the Stats fields filled
   read_test.go                      T17.2  the stub-backed "carved after a hole" row stays as a no-flow row;
@@ -798,15 +804,18 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   names no series for it); the charge is released
   once its stream has ended and its last fill has returned or been declined, so the budget also
   bounds the copies speculative fills hold (D3); speculative fills skipped
-  below the low-water mark; `cancelQueued(j)` (D10), called from `capacity.go`'s refusal path;
+  below the low-water mark; `cancelFor(b, r)` (D10), called from `capacity.go`'s refusal path;
   `Stats.SpeculationBytes` and `SpeculationUsedBytes` (D11, its `ponytail:`); the atomic and
   `ShareSettings.SpeculationBudget` exported as R42's `engine_speculation_inflight_bytes` and
   `engine_speculation_inflight_bytes_limit`, per share under the worst-n rule. Consumed by epic 18,
-  which calls `cancelQueued` from `write.go` (its T18.7).
+  which cancels from `write.go`'s pacing path as D10 says (its T18.7).
 - **Acceptance criteria:**
-  - Speculative bytes in flight for a share never exceed its budget.
-  - A write refused for capacity cancels every queued hint of its journal's shares, and no read
-    fails for it.
+  - Speculative bytes in flight for a share never exceed its budget, except that after a budget is
+    lowered, prefetches already in flight finish (amended 2026-12-27, the user's choice).
+  - A write refused for capacity cancels the hints not yet issued whose fills the refusal bears on:
+    the share's own for its own limit, none for the version limit, and every hint of the journal's
+    shares for every other limit, the journal's or a full device's (amended 2026-12-27, a reviewer's finding). No
+    read fails for it.
   - A speculatively filled extent read later counts its bytes as used.
 - **Tests:** §7.4 S3's budget row, 10³ files read sequentially at once with every prefetch held at
   the fault wrapper, asserting the sum of the held prefetches' requested bytes never passes the
@@ -819,7 +828,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   charged until they return (catches a release before the fills, D3); a refusal
   through the first part's capacity fixture while hints are held, asserting each cancelled and every
   concurrent demand read answered (catches cancellation that fails a read or misses a share, R32,
-  R37); free capacity below the mark with a hint's chunks arriving, asserting no fill (R32);
+  R37); a refusal by each of the share's own limit, the version limit, the journal's limit and a
+  full device, asserting which shares' hints stay queued (catches a cancel broader or narrower
+  than the refusal, R32; amended 2026-12-27); free capacity below the mark with a hint's chunks
+  arriving, asserting no fill (R32);
   `Stats.SpeculationUsedBytes` equal to the overlap after a demand read of a speculated extent
   (catches the count missed or taken twice, R42); two shares speculating with one
   share's prefetches held, the other's still issued, consumed and filled, its bytes read back from

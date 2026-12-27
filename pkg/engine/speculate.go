@@ -133,12 +133,13 @@ func plainOf(parts []int, carved []part) int64 {
 }
 
 // cancelQueued discards every hint not yet issued of the shares on device
-// dev's journal, as a journal call there met capacity pressure: those queued,
-// and those a consumer took and has not issued, which it drops: no such hint
-// fetches bytes the journal must then find room for. A prefetch already
-// issued finishes, and its fills ask fill's low-water rule. The cancelled
-// bytes are not hinted again, as their files' frontiers are past them:
-// demand reads fetch them, and later reads plan only past the frontiers.
+// dev's journal, as a journal call there met a limit of the journal's or the
+// device's: those queued, and those a consumer took and has not issued, which
+// it drops: no such hint fetches bytes the journal must then find room for.
+// A prefetch already issued finishes, and its fills ask fill's low-water
+// rule. The cancelled bytes are not hinted again, as their files' frontiers
+// are past them: demand reads fetch them, and later reads plan only past the
+// frontiers.
 //
 // ponytail: each call walks the whole share table, on every pass of a
 // refused call, with no flow open too. Index the shares with a flow open by
@@ -148,12 +149,34 @@ func (s *speculator) cancelQueued(dev string) {
 		if b.holdsNoJournal() || b.flow == nil || b.dev != dev { // a share no flow is open on queues nothing
 			continue
 		}
-		b.hints.mu.Lock()
-		b.hints.q = nil
-		b.hints.cancels.Add(1)
-		b.hints.mu.Unlock()
-		b.spec.wake() // a consumer waiting for room drops its hint at once
+		b.cancelHints()
 	}
+}
+
+// cancelFor discards the hints not yet issued whose fills refusal r of a call
+// of share b's bears on: b's own for its own limit, none for the version
+// limit, which no fill counts against, and every share's on the journal's
+// device for a limit of the journal's (its bytes, index, headroom or spare
+// segments) or a full device, whose refusal names no limit: each refuses any
+// share's fills.
+func (s *speculator) cancelFor(b *binding, r refusal) {
+	switch r.limit {
+	case journal.LimitVersion: // no fill counts against it
+	case journal.LimitShare:
+		b.cancelHints()
+	default:
+		s.cancelQueued(b.dev)
+	}
+}
+
+// cancelHints discards share b's hints not yet issued: those queued, and
+// those a consumer took and has not issued, which it drops.
+func (b *binding) cancelHints() {
+	b.hints.mu.Lock()
+	b.hints.q = nil
+	b.hints.cancels.Add(1)
+	b.hints.mu.Unlock()
+	b.spec.wake() // a consumer waiting for room drops its hint at once
 }
 
 // hint is one block's worth of a file to read ahead: its file, the extent,
@@ -175,7 +198,7 @@ type hints struct {
 	mu      sync.Mutex
 	q       []hint
 	running int
-	// cancels counts cancelQueued's calls on the share, so a consumer
+	// cancels counts cancelHints' calls on the share, so a consumer
 	// holding a hint taken before one, unissued, drops it too.
 	cancels atomic.Uint64
 }
@@ -352,14 +375,14 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 //
 // decision: these checks only save work, so no test observes them: that a
 // hint is still wanted before its lookup, before each block's prefetch and
-// once the prefetch has room; that, once it has room, no cancel came, its
-// share is not quiesced and its journal is above the low-water mark; the
-// eager cancels of a file's queued hints on a stale refusal or at the file's
-// end; and the stop between blocks on a quiesced share. A cancel while the
-// prefetch waits for room ends the wait, and a test observes that. A hint the
-// checks skip would find its bytes held, past the end, or refused as stale,
-// would fill nothing below the mark, or would be a fetch issued just before
-// the cancel or the quiesce. Withdrawn if one comes to guard correctness,
+// once the prefetch has room; that, once it has room, no cancel came and its
+// share is not quiesced; the eager cancels of a file's queued hints on a
+// stale refusal or at the file's end; and the stop between blocks on a
+// quiesced share. A cancel while the prefetch waits for room ends the wait,
+// and the low-water check once it has room drops the hint and gives its
+// charge back, and tests observe both. A hint the checks skip would find its
+// bytes held, past the end, or refused as stale, or would be a fetch issued
+// just before the cancel or the quiesce. Withdrawn if one comes to guard correctness,
 // which then needs its own test. The journal's Extents asked again before
 // each block after the first is not one of them: it keeps a hint from
 // fetching a block the journal came to hold whole while the hint's earlier

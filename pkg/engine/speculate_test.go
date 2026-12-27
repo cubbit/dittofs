@@ -334,6 +334,9 @@ func TestAStaleSpeculativeFillResetsTheWindow(t *testing.T) {
 	if w, ok := r.e.ReadWindowForTest(f); !ok || w != 0 {
 		t.Errorf("window %d, remembered %v after the refusal; want 0, true", w, ok)
 	}
+	if got, _ := r.inflight(r.share.ID); got != 0 {
+		t.Errorf("speculation in flight %d once the refused prefetches ended, want 0", got)
+	}
 }
 
 // A read that continues nothing discards its file's queued hints at once,

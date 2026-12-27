@@ -204,7 +204,7 @@ var (
 	fetchBytes    = engineDesc("fetch_bytes_total", "Bytes demand fetches brought from the remote.")
 	fills         = engineDesc("fills_total", "Fills of remote bytes into the journal, by their result; a declined fill also by its reason.", "result", "reason")
 	specBytes     = engineDesc("speculation_bytes_total", "Speculative bytes fetched.")
-	specUsedBytes = engineDesc("speculation_used_bytes_total", "Speculative bytes a read used before eviction.")
+	specUsedBytes = engineDesc("speculation_used_bytes_total", "Speculative bytes a later read reached.")
 	reresolves    = engineDesc("reresolves_total", "Re-resolutions after an absent object.")
 	specInflight  = engineDesc(
 		"speculation_inflight_bytes",

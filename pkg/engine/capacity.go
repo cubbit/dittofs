@@ -242,7 +242,7 @@ func answeringRefusals[T any](
 			return got, err
 		}
 
-		e.spec.cancelQueued(b.dev)
+		e.spec.cancelFor(b, r)
 
 		if wait && e.mayWait(ctx, b, r, changed) && e.awaitRaise(ctx, changed, b.gate.shutdown()) {
 			if ctx.Err() != nil {

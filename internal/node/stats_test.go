@@ -491,7 +491,7 @@ dittofs_engine_reresolves_total 12
 # HELP dittofs_engine_speculation_bytes_total Speculative bytes fetched.
 # TYPE dittofs_engine_speculation_bytes_total counter
 dittofs_engine_speculation_bytes_total 10240
-# HELP dittofs_engine_speculation_used_bytes_total Speculative bytes a read used before eviction.
+# HELP dittofs_engine_speculation_used_bytes_total Speculative bytes a later read reached.
 # TYPE dittofs_engine_speculation_used_bytes_total counter
 dittofs_engine_speculation_used_bytes_total 11264
 `
