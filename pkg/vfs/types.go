@@ -259,6 +259,7 @@ type (
 	NTLMAuthenticate = identity.NTLMAuthenticate
 	SignInResult     = identity.SignInResult
 	ServerNames      = identity.ServerNames
+	KeylessSetup     = identity.KeylessSetup
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling

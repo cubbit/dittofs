@@ -288,6 +288,8 @@ func (Null) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
 	return vfs.ServerNames{}, nil
 }
 
+func (Null) Keyless(ctx context.Context, k vfs.KeylessSetup) {}
+
 func (Null) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {
 	return vfs.Principal{}, nil
 }

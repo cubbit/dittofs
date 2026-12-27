@@ -312,6 +312,9 @@ type Principals interface {
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)
 	// ServerNames is the names an NTLM CHALLENGE carries, read for each one.
 	ServerNames(ctx context.Context) (ServerNames, error)
+	// Keyless records an SMB session setup that made no SignIn: a null or a
+	// guest session, or the refusal of one that is neither. It decides nothing.
+	Keyless(ctx context.Context, k KeylessSetup)
 	// Find is the principal holding s; it mints a directory principal only
 	// for a proven id.
 	Find(ctx context.Context, c Call, s Spelling) (Principal, error)
@@ -391,6 +394,7 @@ const (
 	OpSignIn
 	OpSpell
 	OpServerNames
+	OpKeyless
 	OpFind
 
 	OpLease
@@ -415,7 +419,7 @@ var opNames = [...]string{
 	OpAckRecall: "AckRecall", OpWatch: "Watch", OpUnwatch: "Unwatch",
 	OpRoot: "Root", OpSecInfo: "SecInfo", OpListShares: "ListShares", OpStatFS: "StatFS", OpQuota: "Quota",
 	OpSnapshots: "Snapshots", OpMoveTarget: "MoveTarget",
-	OpSignIn: "SignIn", OpSpell: "Spell", OpServerNames: "ServerNames", OpFind: "Find",
+	OpSignIn: "SignIn", OpSpell: "Spell", OpServerNames: "ServerNames", OpKeyless: "Keyless", OpFind: "Find",
 	OpLease: "Lease",
 }
 

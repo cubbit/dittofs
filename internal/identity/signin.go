@@ -32,6 +32,8 @@ const (
 	outcomeThrottled     outcome = "throttled"
 	outcomeReplay        outcome = "replay"
 	outcomeNoPAC         outcome = "no_pac"
+	outcomeAnonymous     outcome = "anonymous" // a keyless setup's, as guest is
+	outcomeGuest         outcome = "guest"
 )
 
 // signInsSpec counts sign-in attempts (RFC 18 §9.2).
