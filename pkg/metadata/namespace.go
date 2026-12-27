@@ -490,18 +490,23 @@ func createGroup(r kv.Reader, id entity.Identity, d entity.File) (entity.Princip
 	return id.Principal, nil
 }
 
-// applyRequested applies the owner, group and times a create request names,
+// applyRequested applies the owner, group, times and markers a create request names,
 // as a change of them on the new file would be: a different owner only by a
 // privileged caller, a group only one the caller is in. A refused change
 // fails the create whole. A time set to the server's is the create's own,
-// which the new file already holds.
+// which the new file already holds. A create names every marker, so a flag mask
+// is ignored, and a flag that is no marker is invalid.
 func applyRequested(id entity.Identity, f entity.File, a entity.Attrs) (entity.File, error) {
 	for _, now := range []entity.AttrMask{entity.AttrAccess | entity.AttrAccessNow, entity.AttrModify | entity.AttrModifyNow} {
 		if a.Changes(now) {
 			a.Mask &^= now
 		}
 	}
-	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify
+	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrFlags
+	a.FlagMask = nil
+	if a.Changes(entity.AttrFlags) && a.Flags&^entity.Markers != 0 {
+		return f, merrs.NewInvalidArgumentError("a create names a flag that is no marker")
+	}
 	if err := JudgeNamedOwner(id, f.Owner, f.Group, a); err != nil {
 		return f, err
 	}

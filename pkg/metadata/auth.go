@@ -194,6 +194,17 @@ func (f Files) names(r kv.Reader, dir, file entity.File, name []byte) (bool, err
 // applied as Authorize applies them, delete through via included. It
 // refuses nothing: a right denied is left out.
 func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) (entity.AccessMask, error) {
+	return f.granted(ctx, id, h, via, want, false)
+}
+
+// GrantedUnmarked is Granted as if the file did not hold the read-only marker,
+// for the open that made the file: its rights are not judged against the
+// marker its own create stored (RFC 17 §5.3).
+func (f Files) GrantedUnmarked(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) (entity.AccessMask, error) {
+	return f.granted(ctx, id, h, via, want, true)
+}
+
+func (f Files) granted(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask, unmarked bool) (entity.AccessMask, error) {
 	var got entity.AccessMask
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
 		want := want // each run decides delete afresh
@@ -205,6 +216,9 @@ func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Ha
 		_, file, err := resolveIn(r, share, h)
 		if err != nil {
 			return err
+		}
+		if unmarked {
+			file.Flags &^= entity.FlagReadOnly
 		}
 		if want&entity.Delete != 0 {
 			// Granted names no entry: a maximal-access caller holds the file

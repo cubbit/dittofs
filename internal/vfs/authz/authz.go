@@ -104,6 +104,12 @@ func (a Authz) Rights(ctx context.Context, c Caller, h, via vfs.Handle, want vfs
 	return a.Files.Granted(ctx, c.Identity, h, via, want)
 }
 
+// RightsCreated is Rights for the open that made h's file, which the read-only
+// marker its create stored does not narrow.
+func (a Authz) RightsCreated(ctx context.Context, c Caller, h, via vfs.Handle, want vfs.Access) (vfs.Access, error) {
+	return a.Files.GrantedUnmarked(ctx, c.Identity, h, via, want)
+}
+
 func (a Authz) selects(share vfs.ShareID, op vfs.Op, allowed bool) bool {
 	if a.Policy == nil {
 		return false
