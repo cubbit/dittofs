@@ -216,7 +216,7 @@ func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 // A sequential scan past the read-ahead cap plans no more hints: the reads
 // after it change no speculation bytes, and the reads of what was not read
 // ahead each fetch only their own chunk, once, never the whole block.
-func TestAScanPastTheWindowsCapIsNotReadAhead(t *testing.T) {
+func TestAScanPastTheReadAheadCapIsNotReadAhead(t *testing.T) {
 	const blocks = 3
 	r := newAhead(t, blocks*aheadChunks, rigOpts{})
 	share := r.share
@@ -808,7 +808,7 @@ func TestAHintAsksAgainForABlockFilledSinceItResolved(t *testing.T) {
 
 			const (
 				reached = 3 // the read at this index comes after the hint's first prefetch, which the third read queued
-				passed  = 3 // the carved chunks the reader passes by demand, short of the hint's last block
+				passed  = 3 // the carved chunks the reader passes by demand, short of the hint's last chunk
 			)
 			for i := range aheadChunks + passed {
 				if i == reached {

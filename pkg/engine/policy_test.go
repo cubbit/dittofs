@@ -275,7 +275,7 @@ func TestFillDeclinesBelowTheLowWaterMarkAndPastTheWindow(t *testing.T) {
 		{"a scan one byte short of the window", 1, window - 1, true, ""},
 		{"a scan as long as the window", 1, window, true, ""},
 		{"a scan one byte past the window", 1, window + 1, false, declinedScan},
-		{"below the mark in a scan past the read-ahead cap", mark - 0.01, window + 1, false, declinedLowWater},
+		{"below the mark in a scan past the window", mark - 0.01, window + 1, false, declinedLowWater},
 	} {
 		fills, reason := fill(readInfo{Scan: c.scan, Window: window}, journalStats{Free: c.free, FillLowWater: mark})
 		if fills != c.fills || reason != c.reason {
