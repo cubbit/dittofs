@@ -1709,7 +1709,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | --- | --- | --- |
 | `ErrNotFound`, `ErrExist`, `ErrNotEmpty` | the name or entry is not as the call needs | — |
 | `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, or the file an `Open` opens, below; absent for any other entry met by name |
-| `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)); or a replayed create comes from another principal or its lease key fails the match of [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens), or a reconnect that nothing else refuses comes from another principal ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; absent otherwise |
+| `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)); or an open with `OverwriteMarkers` does not say a hidden or system file is one (§5.3); or a replayed create comes from another principal or its lease key fails the match of [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens), or a reconnect that nothing else refuses comes from another principal ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; absent otherwise |
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
@@ -2543,31 +2543,36 @@ file can write it (MS-FSA 2.1.5.1.1). A create of a
 read-only file with `DeleteOnClose` is refused `ErrAccess` with the cause
 `ReadOnly` before the file is made, so the refusal leaves nothing behind.
 
-An open with `OverwriteMarkers` that finds the file refuses it `ErrAccess` when
-the file is hidden or system and `Create.Attrs` does not say so too. That is
-judged once the caller's rights are, and before open state records the open.
+An open with `OverwriteMarkers` that finds the file is decided with write
+attributes beside the overwrite's write data, held by the open only if it asked
+them, and refuses it `ErrAccess` when the file is hidden or system and
+`Create.Attrs` does not say so too. That is judged once the caller's rights are,
+and before open state records the open.
 Otherwise the file's four markers become those of `Create.Attrs`, the sparse
-one staying, after every check and under the locks the overwrite's truncate
-holds. They are set before the truncate is staged, as a `SetAttr`'s attributes
-are (§5.5), and by the overwrite's right
+one staying, after every check, under the locks the overwrite's truncate holds
+and by the overwrite's right
 ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
-The same change clears setuid and setgid where the truncate would (§5.1 step 5),
-and the truncate then makes no such change of its own: made after a read-only
-marker, it would be refused by it. The rights the open is granted are those
-decided before the change.
+Hidden, system and archive are set before the truncate is staged, as a
+`SetAttr`'s attributes are (§5.5). A read-only marker is set alone, once the
+truncate has committed: set before it, it would refuse the truncate's clear of
+setuid and setgid (§5.1 step 5) and every later run of the same open. The
+rights the open is granted are those decided before either change.
 
 `MaximalAccess` answers for the file as the open leaves it: without write data
 and append data when a create or an overwrite left a file read-only, though the
 open itself may hold both. A directory's is unchanged by the marker (RFC 7 §7.9).
 
-> decision: if the truncate then fails, the open is undone and the markers, and
-> the cleared bits, stay. The two are separate commits, and putting the old
-> markers back is a third that can fail as well.
-> Truncating first would be worse: a failure after it leaves the content gone
-> and a hidden file shown. The cost: a failed overwrite can leave the old bytes
-> in a file now hidden or read-only, and a retry of one left read-only is refused
-> until the marker is cleared. Overturned if the store can commit the markers with
-> the truncate.
+> decision: if the truncate then fails, the open is undone and the hidden,
+> system and archive markers stay. The two are separate commits, and putting the
+> old markers back is a third that can fail as well. Truncating first would be
+> worse for these: a failure after it leaves the content gone and a hidden file
+> shown. The read-only marker waits, since a truncate can answer `ErrDelay` while
+> its removal goes on ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches))
+> and the open is then run again. The cost: a failed overwrite can leave the old
+> bytes in a file now hidden, or an empty file not read-only yet, and a retry
+> completes both. Only a failure to read the file again, after the marker, leaves
+> a retry refused. Overturned if the store can commit the markers with the
+> truncate.
 
 > decision: the service judges the mismatch, not the adapter, which would have
 > to read the file first and could see it change before the open. The cost is a
@@ -3457,7 +3462,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | §5.3 | A delete on close runs at the last close, through the marking open. | A backup-intent open with delete on close of a file whose DACL excludes its caller, and an EA set through it, succeed; with the parent made immutable before the close, the deferred unlink is refused, counted in `vfs_deferred_unlink_refusals_total`, and the file keeps its name. |
 | §5.3 | A disposition with `DeleteNow` unlinks the open's current name in the call; one with `IgnoreReadOnly` passes the read-only marker only through an open holding write attributes. | With a second open held, rename the file and set `DeleteNow` through the first: the new name is not found, the second open reads, `DeletePending` is false and a create of the name succeeds. On a directory with an entry, on a read-only file without `IgnoreReadOnly`, and through an open without delete: refused, the name there. A read-only file marked with `IgnoreReadOnly` goes at the close; through an open without write attributes the mark is refused. |
 | §5.3 | An open that states a type refuses any other for its type, before rights and deny modes. | Over a file, a directory, a symbolic link and a named stream of a directory, each of `RegularOnly`, `DirectoryOnly` and `NonDirectory`: the opens and the `TypeError`s §3.0 names. A file held open denying everything, by a caller with no right on it, with `DirectoryOnly`: `ErrNotDir`, and no recall starts. `CreateNew` with `DirectoryOnly` over a file: `ErrExist`. With `RefuseSymlink`, over a symbolic link, with each type field, a stream name and each disposition, `CreateNew` included: the `TypeError` with `Symlink`, the link's target in the result, no open recorded; over a file and a directory: as without it. |
-| §5.3 | A create stores its markers; an overwrite replaces them only when asked, and never clears hidden or system unasked. | Create a read-only file asking write data: granted, and a second open for write refused. With `DeleteOnClose` too: `ErrAccess` with the cause `ReadOnly`, and no file. Overwrite a hidden file with `OverwriteMarkers` and no hidden marker: `ErrAccess`, content and markers unchanged; with it, and archive, as a writer who does not own the file: truncated, hidden and archive set. The same without `OverwriteMarkers`: truncated, the markers unchanged. Overwrite a file mode 04755 with the read-only marker, as its unprivileged owner: truncated, read-only, setuid clear, `Granted` with write data and `MaximalAccess` without it. Create a read-only file with `MaximumAllowed`: the same two answers. |
+| §5.3 | A create stores its markers; an overwrite replaces them only when asked, and never clears hidden or system unasked. | Create a read-only file asking write data: granted, and a second open for write refused. With `DeleteOnClose` too: `ErrAccess` with the cause `ReadOnly`, and no file. Overwrite a hidden file with `OverwriteMarkers` and no hidden marker: `ErrAccess`, content and markers unchanged; with it, and archive, as a writer who does not own the file: truncated, hidden and archive set. The same without `OverwriteMarkers`: truncated, the markers unchanged. By a caller an ACL entry grants write data and not write attributes: `ErrAccess`, content and markers unchanged. Overwrite with the read-only marker while the first truncate answers `ErrDelay` (`DelayCommit`), then open the same way again: granted, empty, read-only. Overwrite a file mode 04755 with the read-only marker, as its unprivileged owner: truncated, read-only, setuid clear, `Granted` with write data and `MaximalAccess` without it. Create a read-only file with `MaximumAllowed`: the same two answers. |
 | §3.0 | An open answers the access stored with it, on a reconnect and a replay too. | Open with `MaximumAllowed`: `Granted` is the resolved mask without that bit. Open for read alone: `Granted` is read alone and `MaximalAccess` more. Withdraw write from the file's ACL, then reconnect and replay: `Granted` unchanged, `MaximalAccess` narrower. |
 | §3.0 | Names an adapter folds are the same exactly when a lookup finds one by the other. | Under `FoldUpcase` `a.txt` and `A.TXT` fold alike, `ß` and `SS` do not, and `a` 0xFF and `A` 0xFF do not; under the identity rule only equal bytes do. |
 | §3.0 | `StatFS` answers the share's name rule, not one read off its case rule. | On a case-insensitive share under the `posix` rule, `UTF8Only` is true and `Names` is `posix`; under the `windows` rule `Names` is `windows`. |

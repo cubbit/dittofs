@@ -1255,6 +1255,14 @@ up its cache, and how a reconnect finds its open.
   > `FILE_OPEN_REQUIRING_OPLOCK`, which neither page clears, are accepted.
   > Refuse them if a Windows server is shown to.
 
+  An overwrite or a supersede of a directory with neither option is
+  `STATUS_FILE_IS_A_DIRECTORY`, the service's `ErrIsDir`.
+
+  > decision: MS-FSA 2.1.5.1.2 answers it `STATUS_OBJECT_NAME_COLLISION`, and
+  > `STATUS_ACCESS_DENIED` on the share's root. The status that names the cause
+  > is kept, as the adapter would otherwise answer one `ErrIsDir` two ways.
+  > Overturned by a client shown to depend on the collision.
+
   MS-SMB2 3.3.5.9 clears `FILE_COMPLETE_IF_OPLOCKED`, both
   `FILE_SYNCHRONOUS_IO` options and `FILE_OPEN_FOR_FREE_SPACE_QUERY` before the
   open, so MS-FSA 2.1.5.1's refusals of those, such as one without
@@ -3186,9 +3194,11 @@ onto them and onto the file's type:
   replacing it is `STATUS_ACCESS_DENIED`. Reads, renames of it, EA and
   attribute sets, clearing the flag included, succeed.
 - **`FileAttributes` of a `CREATE`.** A bit of `0xFFFF8048` is
-  `STATUS_INVALID_PARAMETER` whatever the disposition (MS-FSA 2.1.5.1). So is
-  `TEMPORARY` on a directory: with `FILE_DIRECTORY_FILE` and a disposition that
-  may create, and on a set. MS-FSA has that check only where a directory is
+  `STATUS_INVALID_PARAMETER` whatever the disposition (MS-FSA 2.1.5.1 refuses a
+  value that is not valid and names none; this mask is what smbtorture's
+  `smb2.create.gentest` expects, and it holds six bits MS-FSCC 2.6 defines,
+  `RECALL_ON_OPEN` among them). So is `TEMPORARY` on a directory: with
+  `FILE_DIRECTORY_FILE` and a disposition that may create, and on a set. MS-FSA has that check only where a directory is
   made, so a `FILE_OPEN_IF` that would have found one is refused too: the
   adapter judges the request alone. Otherwise:
   - a file the `CREATE` makes takes the read-only, hidden, system and archive
@@ -3211,6 +3221,10 @@ onto them and onto the file's type:
   > the table above has them on a set. The cost is smbtorture `smb2.create.gentest`, which
   > reads both back and fails at v1 too (§18). Store them when a client is shown to
   > read one back.
+  >
+  > The sparse marker stays at an overwrite and a new named stream leaves its
+  > file's archive marker, where MS-FSA 2.1.5.1.2 drops the first and sets the
+  > second. Follow it when a client is shown to read either.
 - **Times.** In `FileBasicInformation`, 0 leaves a time unchanged and −1 and −2
   suspend and resume it (§9.3); a value below −2 is `STATUS_INVALID_PARAMETER`
   and changes nothing (MS-FSA 2.1.5.15.2); any other value is a client-given
@@ -4100,7 +4114,7 @@ Every share, whatever its policy:
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
 | `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
-| `FILE_RESERVE_OPFILTER`, and the undefined bit `0x80` | `STATUS_NOT_SUPPORTED` (MS-SMB2 3.3.5.9) |
+| `FILE_RESERVE_OPFILTER`, and the undefined bit `0x80` | `STATUS_NOT_SUPPORTED` (MS-SMB2 2.2.13 for the first; smbtorture's `smb2.create.gentest` expects it of the second) |
 | an option bit of `0xFF000000` | `STATUS_INVALID_PARAMETER` |
 | every other option | nothing: a hint the open accepts, but for one refused beside `FILE_DIRECTORY_FILE` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |

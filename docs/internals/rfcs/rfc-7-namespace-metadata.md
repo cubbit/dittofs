@@ -440,8 +440,12 @@ changed only by an explicit set.
 append-only, are rules this component applies to every caller and protocol
 ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)). The **stored markers** — hidden, system, archive, read-only and sparse
 — are an attribute set the namespace stores, returns and changes on a
-set-attribute. Hidden, system, archive and sparse are never interpreted beyond
-that; read-only is the one marker that refuses anything, the writes and deletes
+set-attribute, a create or an overwrite
+([§7.7](#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
+This component interprets none of hidden, system, archive and sparse; the
+service refuses an SMB overwrite that does not say a hidden or system file is
+one ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). Read-only is the
+one marker enforced here, against the writes and deletes
 [§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)
 names, for every protocol. An adapter maps its
 protocol's attribute bits onto them ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)); a protocol with no spelling
@@ -2020,21 +2024,23 @@ with `via` is keyed on it ([§7.5](#7.5%20A%20cached%20decision%20is%20keyed%20b
 **An overwrite's markers go with its content.** An open that replaces a file's
 content may replace its hidden, system, archive and read-only markers in the
 same request ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). That
-change needs the **write data** the overwrite already needs, and not ownership:
+change needs **write attributes** beside the **write data** the overwrite
+already needs, and not ownership. A mode's write bit grants both
+([RFC 19 §4.1](rfc-19-authorization.md#4.1%20The%20ACL%20a%20mode%20implies)).
 `SetAttrs` is told by `OpenGrant.Overwrite`
 ([§11.1](#11.1%20Interface)), which the service sets for that change alone. It
 covers those four markers and nothing else, and every other change of a flag
-keeps its rule. The same change clears setuid and setgid for an unprivileged
-caller, as the overwrite's truncate must
-([§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)): a clear made after it would meet the
-read-only marker it may have set.
+keeps its rule.
 
 > decision: a writer who is not the owner replaces the markers by overwriting
-> the file, as MS-FSA 2.1.5.1.2 has it, since the overwrite makes the content
-> theirs. The cost: such a writer can leave another user's file hidden or
-> read-only, which the owner can undo. Ask ownership instead if that is
-> reported as harm; a group member's save by overwrite would then be refused,
-> or keep the old markers.
+> the file, since the overwrite makes the content theirs. MS-FSA 2.1.5.1.2 asks
+> no ownership either: it asks write attributes and write extended attributes
+> beside write data, or beside delete for a supersede. This asks write
+> attributes and write data for both, since an overwrite changes no extended
+> attribute and removes no name. The cost: such a writer can leave another user's
+> file hidden or read-only, which the owner can undo. Ask ownership instead if
+> that is reported as harm; a group member's save by overwrite would then be
+> refused, or keep the old markers.
 
 **Setting times.** A caller with **write data** on a file may set its `Access`
 and `Modify` to the server's time, as `utimensat` with `UTIME_NOW` allows a
@@ -2662,7 +2668,7 @@ type OpenGrant struct {
 	Privileged     bool
 	Via            Handle
 	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it (§7.9)
-	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data right covers the markers, and setuid and setgid are cleared as a truncate clears them (§7.7)
+	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data and write attributes cover the markers (§7.7)
 }
 
 // Orphaned names the file an operation left with no entry; zero when none.
