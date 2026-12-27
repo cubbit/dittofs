@@ -33,6 +33,7 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
 		core.ErrorRow{Err: errStreamTarget, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
+		core.ErrorRow{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
 		// A CREATE's last name, or the stream it names, is missing.
 		core.ErrorRow{Err: vfs.ErrNotFound, Ops: []uint32{wire.CommandCreate}, Status: wire.StatusObjectNameNotFound},
 		core.ErrorRow{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},

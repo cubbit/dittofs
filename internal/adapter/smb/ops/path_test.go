@@ -19,6 +19,7 @@ const (
 	statusObjectNameNotFound  core.Status = 0xC0000034
 	statusObjectPathNotFound  core.Status = 0xC000003A
 	statusObjectPathSyntaxBad core.Status = 0xC000003B
+	statusStoppedOnSymlink    core.Status = 0x8000002D
 )
 
 // maxName is the bound the tests judge a name by, as a share reports it.
@@ -173,23 +174,29 @@ func smbCall(t *testing.T, s *memory.Service) vfs.Call {
 
 // A path is walked from the tree's root to the directory and the last name an
 // open takes, so a missing directory and a missing file are told apart, and
-// the empty path is the root by its handle.
+// the empty path is the root by its handle. A file on the way is a directory
+// not found, and so is a symlink for a rename, while a CREATE is told the
+// target of the first one met.
 func TestPathResolves(t *testing.T) {
 	s := memory.New(t)
 	maker, c := s.Admin(), smbCall(t, s) // an SMB call holds no privilege, which the root's mode asks of a create
 	h := &Handlers{VFS: s}
 	root := s.Store.Root
-	mk := func(dir vfs.Handle, name string, kind vfs.CreateKind) vfs.Handle {
+	mk := func(dir vfs.Handle, name string, args vfs.CreateArgs) vfs.Handle {
 		t.Helper()
-		r, err := s.Create(t.Context(), maker, dir, []byte(name), vfs.CreateArgs{Kind: kind, Attrs: vfs.Attrs{}.WithMode(0o755)})
+		r, err := s.Create(t.Context(), maker, dir, []byte(name), args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r.Handle
 	}
-	a := mk(root, "a", vfs.CreateDir)
-	b := mk(a, "b", vfs.CreateDir)
-	f := mk(b, "f*", vfs.CreateRegular)
+	mode := vfs.Attrs{}.WithMode(0o755)
+	dir := vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: mode}
+	a := mk(root, "a", dir)
+	b := mk(a, "b", dir)
+	f := mk(b, "f*", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: mode})
+	mk(a, "up", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("../a/b")})
+	mk(b, "abs", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("/srv/x")})
 
 	open := func(path string) (vfs.OpenResult, error) {
 		t.Helper()
@@ -197,7 +204,7 @@ func TestPathResolves(t *testing.T) {
 		if err := form.create(); err != nil {
 			t.Fatalf("a CREATE of %q is refused: %v", path, err)
 		}
-		at, err := h.resolve(t.Context(), c, root, p)
+		at, err := h.resolve(t.Context(), c, root, p, true)
 		if err != nil {
 			return vfs.OpenResult{}, err
 		}
@@ -208,9 +215,9 @@ func TestPathResolves(t *testing.T) {
 			t.Errorf("an open of %q: %v, handle %x; want %x", path, err, r.Ref.Handle, want)
 		}
 	}
-	for _, path := range []string{`none\f`, `a\none\f`, `a\none\none\f`} {
+	for _, path := range []string{`none\f`, `a\none\f`, `a\none\none\f`, "a\\b\\f\uf021\\x", "a\\b\\f\uf021\\x\\y"} {
 		if _, err := open(path); statusOf(err) != statusObjectPathNotFound {
-			t.Errorf("an open of %q, whose directory is missing: %v, want STATUS_OBJECT_PATH_NOT_FOUND", path, err)
+			t.Errorf("an open of %q, whose directory is missing or a file: %v, want STATUS_OBJECT_PATH_NOT_FOUND", path, err)
 		}
 	}
 	for _, path := range []string{"none", `a\none`, `a\b\none`} {
@@ -218,8 +225,16 @@ func TestPathResolves(t *testing.T) {
 			t.Errorf("an open of %q, whose last name is missing: %v, answered %#x, want STATUS_OBJECT_NAME_NOT_FOUND", path, err, uint32(statusOf(err)))
 		}
 	}
-	if _, err := open("a\\b\\f\uf021\\x\\y"); !errors.Is(err, vfs.ErrNotDir) {
-		t.Errorf("an open through a file: %v, want ErrNotDir", err)
+	for path, target := range map[string]string{`a\up\f`: "../a/b", `a\up\b\f`: "../a/b", `a\b\abs\f`: "/srv/x"} {
+		_, err := open(path)
+		link, ok := errors.AsType[*symlinkError](err)
+		if !ok || string(link.target) != target || statusOf(err) != statusStoppedOnSymlink {
+			t.Errorf("an open of %q: %#v, answered %#x; want STATUS_STOPPED_ON_SYMLINK with the target %q", path, err, uint32(statusOf(err)), target)
+		}
+		p, _ := parsePath(path, vfs.NamesPOSIX, maxName, true)
+		if _, err := h.resolve(t.Context(), c, root, p, false); statusOf(err) != statusObjectPathNotFound {
+			t.Errorf("a rename to %q, through a symlink: %v, want STATUS_OBJECT_PATH_NOT_FOUND", path, err)
+		}
 	}
 }
 

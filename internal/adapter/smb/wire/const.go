@@ -101,6 +101,7 @@ const (
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
+	StatusStoppedOnSymlink      = 0x8000002D
 	StatusInvalidParameter      = 0xC000000D
 	StatusAccessDenied          = 0xC0000022
 	StatusObjectNameInvalid     = 0xC0000033
