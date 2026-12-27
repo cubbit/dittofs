@@ -337,8 +337,8 @@ internal/adapter/smb/dcerpc/
   - `\\server\`, `\\server`, an empty path and an offset at the 3.1.1 extension are
     `STATUS_INVALID_PARAMETER`; the extension with a true offset connects.
   - The 1,025th tree is refused, and connects after one is disconnected. So is a tree the
-    connection-state pool, or its address's quarter of it, cannot charge, and a tree's cost is
-    given back however it ends.
+    connection-state pool cannot charge, or that would take the address the session was set up
+    from past its quarter of it, and a tree's cost is given back however it ends.
   - A session whose kind was never set is refused everywhere, `IPC$` included.
   - Of two disconnects of one tree, one succeeds and the other is `STATUS_NETWORK_NAME_DELETED`.
   - Every refusal leaves no tree, no ID in the `FileId` table and no `TreeMade`.

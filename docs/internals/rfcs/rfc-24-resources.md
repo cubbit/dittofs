@@ -1254,9 +1254,14 @@ the bytes held by SMB's named pipes (§5.1). What would take an address past a
 quarter of the pool's ceiling **MUST** be refused, as the pool itself refuses
 it: `CREATE_SESSION` is granted fewer slots, then answered `NFS4ERR_DELAY`;
 `SESSION_SETUP`, `TREE_CONNECT` and a pipe's request or reply are answered
-`STATUS_INSUFFICIENT_RESOURCES`. A session and its trees count for the address
-of the connection that set the session up, and a pipe for that of the
-connection that opened it. Nothing already set up is ended for this.
+`STATUS_INSUFFICIENT_RESOURCES`, except that a share list is cut to what fits,
+with `ERROR_MORE_DATA`
+([RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services)). A
+session and its trees count for the address of the connection that set the
+session up, whichever connection a tree is asked for on. A sign-in that waits
+counts for that of the connection that carries it, a binding's or a
+re-authentication's too, and a pipe for that of the connection that opened it.
+Nothing already set up is ended for this.
 
 > decision: a quarter of the pool per address, as of the connection limit
 > (§4.4). With no such bound, one client that keeps setting up sessions fills

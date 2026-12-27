@@ -773,9 +773,10 @@ one gateway node's memory; a client that loses the node signs in again.
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
   `STATUS_USER_SESSION_DELETED`. A re-authentication's and a binding's
-  unfinished sign-in are held and timed out the same way, outside the count of
-  64 and at most one a session on each connection, and one abandoned and timed out leaves the established session as it was. A
-  later leg of one that timed out has no exchange it can finish, so it is a
+  unfinished sign-in are held and timed out the same way, and count for the
+  address of the connection that carries them. They are outside the count of 64,
+  at most one a session on each connection, and one abandoned and timed out
+  leaves the established session as it was. A later leg of one that timed out has no exchange it can finish, so it is a
   failed re-authentication or binding, as any leg the mechanism refuses. Until the
   connection's first session is set up, a null or guest one included, the
   handshake deadline also bounds it
@@ -1154,8 +1155,8 @@ Its response carries the share's `ExportPolicy.SMB`:
 A session holds at most 1,024 trees, `IPC$` included; the next `TREE_CONNECT`
 is `STATUS_INSUFFICIENT_RESOURCES`
 ([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)), and so is
-one the node's connection-state pool, or its client address's quarter of it,
-cannot charge
+one that the node's connection-state pool cannot charge, or that would take the
+address the session was set up from past its quarter of the pool
 ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 
 The flags every share reports whatever its policy are listed in
