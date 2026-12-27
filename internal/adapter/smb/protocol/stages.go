@@ -52,6 +52,8 @@ type header struct {
 	flaw    error // what is wrong with it, for Unwrap to refuse
 	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
+
+	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -259,10 +261,11 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		s = &q.state
 		s.Conn = r.smb
 	}
-	q.req.State = s
 	if v, ok := h.(*header); ok {
+		s.Charge = v.h.CreditCharge()
 		v.state = s
 	}
+	q.req.State = s
 	return r.table, &q.req, nil
 }
 

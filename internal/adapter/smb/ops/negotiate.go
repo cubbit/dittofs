@@ -1,6 +1,6 @@
 package ops
 
-//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go
+//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go ioctl.go
 
 import (
 	"context"
@@ -112,11 +112,6 @@ type signingCapabilities struct {
 // (MS-SMB2 2.2.3.1.1).
 const hashSHA512 = 1
 
-// signingRequired is the SecurityMode every response carries,
-// SMB2_NEGOTIATE_SIGNING_ENABLED and _REQUIRED: every client signs from
-// session setup on (RFC 22 §4.1).
-const signingRequired = 0x0001 | 0x0002
-
 // saltLen is the length of the salt each response carries. MS-SMB2 leaves it
 // open, and 32 bytes is what Windows and the reference server send.
 const saltLen = 32
@@ -146,7 +141,8 @@ func (h *Handlers) negotiate(_ context.Context, r *core.Request, a negotiateRequ
 			return negotiateResponse{}, err
 		}
 	}
-	n := protocol.NewNegotiated(dialect, a.Capabilities, a.ClientGUID, o.ciphers, o.signing)
+	client := protocol.Client{GUID: a.ClientGUID, SecurityMode: a.SecurityMode, Capabilities: a.Capabilities, Dialects: a.Dialects}
+	n := protocol.NewNegotiated(dialect, client, o.ciphers, o.signing)
 	res := h.negotiateReply(dialect, n.Capabilities())
 	if dialect == wire.Dialect311 {
 		res.Contexts = o.answer(n.Caps)
@@ -183,7 +179,7 @@ func (h *Handlers) multiProtocol(context.Context, *core.Request, multiProtocolRe
 // the SPNEGO hint naming the server's mechanisms once a session can be set up.
 func (h *Handlers) negotiateReply(dialect uint16, capabilities uint32) negotiateResponse {
 	return negotiateResponse{
-		SecurityMode:    signingRequired,
+		SecurityMode:    protocol.SecurityMode,
 		DialectRevision: dialect,
 		ServerGUID:      h.Installation,
 		Capabilities:    capabilities,

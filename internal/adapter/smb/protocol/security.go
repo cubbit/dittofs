@@ -11,7 +11,9 @@ import (
 var _ core.Security = security{}
 
 // security is SMB's core.Security on one connection: it takes each request's
-// message IDs from the connection's window. It checks and signs nothing yet.
+// message IDs from the connection's window, and a 3.1.1 connection's NEGOTIATE
+// and the reply into its preauthentication hash. It checks and signs nothing
+// yet.
 type security struct{ conn *Conn }
 
 // Unwrap takes h's message IDs from the window, and returns no header for a
@@ -23,7 +25,12 @@ type security struct{ conn *Conn }
 //
 // A malformed header is refused here, once its ID is taken. A malformed CANCEL
 // closes the connection: its answer would go out under its target's message ID.
-func (s security) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.Header, error) {
+//
+// It hashes a record that a NEGOTIATE opens, before the connection has a
+// dialect, and keeps the hash with the request, whose reply Wrap adds. A
+// NEGOTIATE later in a chain is not hashed, which bounds the work to the
+// record's bytes, and its connection, with no hash, sets up no 3.1.1 session.
+func (s security) Unwrap(h core.Header, rec *resources.Buf, _ core.Header) (core.Header, error) {
 	v, ok := h.(*header)
 	if !ok {
 		return nil, errForeign
@@ -36,8 +43,19 @@ func (s security) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.H
 	case v.flaw != nil:
 		return v, fmt.Errorf("%w: %v", core.ErrDecode, v.flaw)
 	}
+	if v.off == 0 && v.Op() == wire.CommandNegotiate {
+		v.preauth = Preauth{}.Add(rec.B)
+	}
 	return v, nil
 }
 
-// Wrap leaves the reply as it is.
-func (security) Wrap(core.Header, *resources.Buf) error { return nil }
+// Wrap takes the reply to the NEGOTIATE that chose 3.1.1 into the connection's
+// hash, before the reply is sent, so the hash is there for the client's next
+// request.
+func (s security) Wrap(h core.Header, reply *resources.Buf) error {
+	if v, ok := h.(*header); ok && v.preauth != (Preauth{}) && s.conn.dialect() == wire.Dialect311 {
+		sum := v.preauth.Add(reply.B)
+		s.conn.preauth.Store(&sum)
+	}
+	return nil
+}

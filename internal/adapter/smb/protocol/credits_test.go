@@ -181,7 +181,7 @@ func TestChargeIsTheHeaders(t *testing.T) {
 	}{{0, 9, 1}, {0x0210, 0, 1}, {0x0210, 1, 1}, {0x0311, 128, 128}} {
 		conn := &Conn{}
 		if c.dialect != 0 {
-			conn.Negotiated.Store(NewNegotiated(c.dialect, 0, [16]byte{}, nil, nil))
+			conn.Negotiated.Store(NewNegotiated(c.dialect, Client{}, nil, nil))
 		}
 		msg := request(cmdRead, 0, 0, 1, 8, 0)
 		msg[6] = c.field

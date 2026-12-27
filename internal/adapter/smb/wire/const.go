@@ -33,6 +33,7 @@ const (
 	// it made (MS-SMB2 3.3.5.7).
 	CommandTreeConnect    = 0x0003
 	CommandTreeDisconnect = 0x0004
+	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
 	// the protocol's router refuses it, ErrCancel in hand.
 	CommandCancel = 0x000C
