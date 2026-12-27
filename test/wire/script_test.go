@@ -22,7 +22,7 @@ type script struct {
 }
 
 // catalogue is every script.
-var catalogue = []script{negotiate(), session(), sealed(), tree(), opens(), leases(), durable(), locks(), notify(), listing(), info()}
+var catalogue = []script{negotiate(), session(), sealed(), tree(), opens(), leases(), durable(), locks(), notify(), listing(), info(), failures(), refused()}
 
 // A send is a step of a script, with what it does and what the reference server answers.
 type send struct {
@@ -257,6 +257,7 @@ const (
 	cmdRead           = 0x08
 	cmdWrite          = 0x09
 	cmdLock           = 0x0a
+	cmdIoctl          = 0x0b
 	cmdCancel         = 0x0c
 	cmdChangeNotify   = 0x0f
 	cmdQueryInfo      = 0x10
