@@ -213,7 +213,7 @@ func TestReadAheadFetchesOnlyWhatTheJournalDoesNotHold(t *testing.T) {
 	}
 }
 
-// A sequential scan past the window's cap plans no more hints: the reads
+// A sequential scan past the read-ahead cap plans no more hints: the reads
 // after it change no speculation bytes, and the reads of what was not read
 // ahead each fetch only their own chunk, once, never the whole block.
 func TestAScanPastTheWindowsCapIsNotReadAhead(t *testing.T) {
@@ -778,36 +778,55 @@ func (r *remoteRig) keyCount(t *testing.T) int {
 	return n
 }
 
-// A hint asks for no block the journal came to hold whole while the hint's
-// earlier block streamed. The reader passes three of the hint's four blocks
-// by demand, and their fills land, while its first prefetch is held at the
-// store.
-func TestAHintSkipsABlockFilledSinceItResolved(t *testing.T) {
-	r := newAhead(t, 2*aheadChunks, rigOpts{})
-	share := r.share
-	share.Settings.ReadaheadBlocks = 2 // the cap's edge is the file's end: one hint of carved bytes
-	if err := r.e.Bind(t.Context(), share); err != nil {
-		t.Fatal(err)
-	}
-	f, want, blocks := r.layout(t, "filled since", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: 1}, seg{chunks: 1}, seg{chunks: 1}, seg{chunks: 1})
-	arrived, hold := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(hold) })
-	t.Cleanup(release)
-	first := sync.OnceFunc(func() { close(arrived) })
-	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blocks[0]), Count: 1, When: func(memory.Match) bool { first(); return true }}, memory.Hold(0, hold))
+// A hint asks again before each block after its first, as the reader may
+// pass the hint's blocks by demand while its first prefetch is held at the
+// store: a block the journal came to hold whole is skipped, and one it holds
+// only in part is still asked for.
+func TestAHintAsksAgainForABlockFilledSinceItResolved(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		segs []seg // the carved blocks after the held one
+		want []int // the indexes of the carved blocks prefetched
+		why  string
+	}{
+		{"held whole", []seg{{chunks: 1}, {chunks: 1}, {chunks: 1}, {chunks: 1}}, []int{0, 3}, "the journal held the others whole"},
+		{"held in part", []seg{{chunks: 2}, {chunks: 2}}, []int{0, 1}, "the journal held only half the second"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newAhead(t, 2*aheadChunks, rigOpts{})
+			share := r.share
+			share.Settings.ReadaheadBlocks = 2 // the cap's edge is the file's end: one hint of carved bytes
+			if err := r.e.Bind(t.Context(), share); err != nil {
+				t.Fatal(err)
+			}
+			f, want, blocks := r.layout(t, c.name, 1, append([]seg{{held: true, chunks: aheadChunks}}, c.segs...)...)
+			arrived, hold := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			t.Cleanup(release)
+			first := sync.OnceFunc(func() { close(arrived) })
+			r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blocks[0]), Count: 1, When: func(memory.Match) bool { first(); return true }}, memory.Hold(0, hold))
 
-	const reached = 3 // the third read's window reaches the carved blocks
-	for i := range 2*aheadChunks - 1 {
-		if i == reached {
-			within(t, "the hint's first prefetch never reached the store", arrived)
-		}
-		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
-	}
-	r.waitFills(t, 3, 0) // the journal holds every block of the hint but the last
-	release()
-	r.settle(t)
-	if names, _ := r.prefetchedBlocks(); !slices.Equal(names, []entity.BlockName{blocks[0], blocks[3]}) {
-		t.Errorf("prefetches %v, want only the first and the last of the hint's blocks %v: the journal held the others whole", names, blocks)
+			const (
+				reached = 3 // the read at this index comes after the hint's first prefetch, which the third read queued
+				passed  = 3 // the carved chunks the reader passes by demand, short of the hint's last block
+			)
+			for i := range aheadChunks + passed {
+				if i == reached {
+					within(t, "the hint's first prefetch never reached the store", arrived)
+				}
+				r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
+			}
+			r.waitFills(t, passed, 0)
+			release()
+			r.settle(t)
+			var wantNames []entity.BlockName
+			for _, i := range c.want {
+				wantNames = append(wantNames, blocks[i])
+			}
+			if names, _ := r.prefetchedBlocks(); !slices.Equal(names, wantNames) {
+				t.Errorf("prefetches %v, want %v of the hint's blocks %v: %s", names, wantNames, blocks, c.why)
+			}
+		})
 	}
 }
 
@@ -898,37 +917,5 @@ func TestCloseEndsAConsumerMidStream(t *testing.T) {
 	}
 	if !r.e.FillingIdleForTest() {
 		t.Error("a read-ahead consumer still runs once Close returned")
-	}
-}
-
-// A hint still asks for a block the journal came to hold only in part while
-// the hint's earlier block streamed: the reader has passed the first chunk of
-// the hint's second block, not its last.
-func TestAHintKeepsABlockHeldInPartSinceItResolved(t *testing.T) {
-	r := newAhead(t, 2*aheadChunks, rigOpts{})
-	share := r.share
-	share.Settings.ReadaheadBlocks = 2 // the cap's edge is the file's end: one hint of carved bytes
-	if err := r.e.Bind(t.Context(), share); err != nil {
-		t.Fatal(err)
-	}
-	f, want, blocks := r.layout(t, "part held since", 1, seg{held: true, chunks: aheadChunks}, seg{chunks: 2}, seg{chunks: 2})
-	arrived, hold := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(hold) })
-	t.Cleanup(release)
-	first := sync.OnceFunc(func() { close(arrived) })
-	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blocks[0]), Count: 1, When: func(memory.Match) bool { first(); return true }}, memory.Hold(0, hold))
-
-	const reached = 3 // the third read's window reaches the carved blocks
-	for i := range 2*aheadChunks - 1 {
-		if i == reached {
-			within(t, "the hint's first prefetch never reached the store", arrived)
-		}
-		r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
-	}
-	r.waitFills(t, 3, 0) // the journal holds the first block and half the second
-	release()
-	r.settle(t)
-	if names, _ := r.prefetchedBlocks(); !slices.Equal(names, blocks) {
-		t.Errorf("prefetches %v, want both of the hint's blocks %v: the journal held only half the second", names, blocks)
 	}
 }

@@ -347,7 +347,7 @@ func TestCloseWaitsForAHeldFill(t *testing.T) {
 }
 
 // Below the low-water mark a demanded extent is declined under the low_water
-// reason, and in a sequential scan past the window's cap under the scan
+// reason, and in a sequential scan past the read-ahead cap under the scan
 // reason; neither reaches the journal.
 func TestADeclinedFillCountsItsReason(t *testing.T) {
 	t.Run("low water", func(t *testing.T) {
