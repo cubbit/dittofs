@@ -766,13 +766,17 @@ one gateway node's memory; a client that loses the node signs in again.
   challenge or a Kerberos exchange, on the connection that set it up and
   nowhere else. A connection holds at most **64** sessions in setup: a first
   `SESSION_SETUP` that would start one more is answered
-  `STATUS_INSUFFICIENT_RESOURCES`. A session in setup whose next leg does not
+  `STATUS_INSUFFICIENT_RESOURCES`. So is one that would take what its client
+  address's sessions hold, set up or not, past a quarter of the connection-state
+  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
+  A session in setup whose next leg does not
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
   `STATUS_USER_SESSION_DELETED`. A re-authentication's and a binding's
-  unfinished sign-in are held and timed out the same way, outside the count of
-  64 and at most one a session on each connection, and one abandoned and timed out leaves the established session as it was. A
-  later leg of one that timed out has no exchange it can finish, so it is a
+  unfinished sign-in are held and timed out the same way, and count for the
+  address of the connection that carries them. They are outside the count of 64,
+  at most one a session on each connection, and one abandoned and timed out
+  leaves the established session as it was. A later leg of one that timed out has no exchange it can finish, so it is a
   failed re-authentication or binding, as any leg the mechanism refuses. Until the
   connection's first session is set up, a null or guest one included, the
   handshake deadline also bounds it
@@ -1151,7 +1155,8 @@ Its response carries the share's `ExportPolicy.SMB`:
 A session holds at most 1,024 trees, `IPC$` included; the next `TREE_CONNECT`
 is `STATUS_INSUFFICIENT_RESOURCES`
 ([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)), and so is
-one the node's connection-state pool cannot charge
+one that the node's connection-state pool cannot charge, or that would take the
+address the session was set up from past its quarter of the pool
 ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 
 The flags every share reports whatever its policy are listed in
@@ -1181,8 +1186,8 @@ a reply not yet read, and all the pipes of a connection at most 2 MiB of
 requests and replies together, of which the pipes of all its null and guest
 sessions hold at most 128 KiB. A pipe counts on the connection that opened it.
 Every byte a pipe holds is
-charged to the connection-state pool
-([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)). Past a
+charged to the connection-state pool, and counts in its client address's quarter
+of it ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)). Past a
 bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 `NetShareEnumAll` returns the shares that fit with `ERROR_MORE_DATA`.
 
@@ -1192,7 +1197,7 @@ bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 > credentials. New connections are charged to the same pool, 512 MiB on an 8 GiB
 > node, and one address holds at most 1,024 connections: at 2 MiB each their
 > pipes could fill it, and at 128 KiB they take a quarter of it. A signed-in
-> client can still fill it from about 250 connections. Raise a figure when a supported client is refused by it.
+> client's stop at its address's quarter too. Raise a figure when a supported client is refused by it.
 
 > ponytail: three services, the subset Explorer, `net view` and the security tab
 > call. Any other management tool that needs a fourth fails. Add a service when
