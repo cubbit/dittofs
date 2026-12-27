@@ -40,8 +40,8 @@ type File struct {
 
 // Listing is a serving service whose share asks access-based enumeration, a
 // call under SMB's profile that may list and traverse Dir, a directory of the
-// share, and the names Dir holds: those the caller can read something of, and
-// those it can read nothing of.
+// share, and the names Dir holds: those the caller can read, and those it
+// cannot.
 type Listing struct {
 	vfs.Service
 	Call          vfs.Call

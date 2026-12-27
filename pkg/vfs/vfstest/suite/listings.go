@@ -10,8 +10,8 @@ import (
 )
 
 func accessBasedEnumeration(t *testing.T, newListing func(t *testing.T) Listing) {
-	// ReadDir and LookupEntry name only the entries the caller can read
-	// something of, whatever the page and the fields asked, and a listing under
+	// ReadDir and LookupEntry name only the entries the caller can read,
+	// whatever the page and the fields asked, and a listing under
 	// NFS's profile, which states ListsEveryEntry, names every one.
 	t.Run("ListsWhatTheCallerCanRead", func(t *testing.T) {
 		l := newListing(t)

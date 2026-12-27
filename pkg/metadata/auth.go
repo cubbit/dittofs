@@ -442,13 +442,13 @@ func storedGrants(id entity.Identity, f entity.File, stored []byte, want entity.
 	return got | aclGranted(id, f, acl, want), nil
 }
 
-// listedRights are the rights any one of which lists a file to its caller in
+// listedRights are the rights a file must all grant its caller to be listed in
 // a listing that hides what the caller cannot read.
 const listedRights = entity.ReadData | entity.ReadAttributes | entity.ReadNamedAttrs | entity.ReadACL
 
 // listedTo reports whether a listing that hides what the caller cannot read
 // lists f, whose stored ACL is stored, nil for none, to a caller that is not
-// privileged: whether the file grants it any of listedRights. The listing's
+// privileged: whether the file grants it every one of listedRights. The listing's
 // own check has decided the share grant, and no flag or narrowing withholds a
 // right to read.
 //
@@ -460,7 +460,7 @@ const listedRights = entity.ReadData | entity.ReadAttributes | entity.ReadNamedA
 // the file alone.
 func listedTo(id entity.Identity, f entity.File, stored []byte) (bool, error) {
 	got, err := storedGrants(id, f, stored, listedRights)
-	return got != 0, err
+	return got == listedRights, err
 }
 
 // aclGrants reports whether the file's stored ACL gives the caller every

@@ -27,7 +27,7 @@ type Namespace struct {
 func (s *Store) Namespace() Namespace { return Namespace{s: s} }
 
 // HidingUnreadable is n whose Entries, EntriesPlus and LookupEntry leave out
-// each entry of a file that grants the caller none of read data, read
+// each entry of a file that does not grant the caller all of read data, read
 // attributes, read extended attributes and read the ACL, as if dir did not
 // hold it. Each entry is decided in the transaction that lists it, and a
 // cookie resumes as in n, one of an entry left out included. Its other calls

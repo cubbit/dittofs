@@ -70,8 +70,8 @@ func (f *FS) Create(t *testing.T, id entity.Identity, dir entity.Handle, name st
 }
 
 // Unreadable turns on the share's access-based enumeration, adds a user to
-// the share and fills its root with files, some of which that user can read
-// nothing of. It answers the user, and the names a listing filtered for it
+// the share and fills its root with files, some of which that user cannot
+// read. It answers the user, and the names a listing filtered for it
 // shows and hides.
 func (f *FS) Unreadable(t *testing.T) (user entity.Principal, shown, hidden []string) {
 	t.Helper()
@@ -98,12 +98,15 @@ func (f *FS) Unreadable(t *testing.T) (user entity.Principal, shown, hidden []st
 		show bool
 	}{
 		{"world-readable", metadata.Regular(0o644), false, nil, true},
-		{"traverse-only", metadata.Dir(0o711), false, nil, true}, // any bit grants the attributes
-		{"own-000", metadata.Regular(0), true, nil, true},        // an owner reads its file's ACL
-		{"acl-data", metadata.Regular(0o600), false, acl(allow(entity.ReadData)), true},
-		{"acl-attributes", metadata.Regular(0o600), false, acl(allow(entity.ReadAttributes)), true},
-		{"acl-xattrs", metadata.Regular(0o600), false, acl(allow(entity.ReadNamedAttrs)), true},
-		{"acl-acl", metadata.Regular(0o600), false, acl(allow(entity.ReadACL)), true},
+		{"public-dir", metadata.Dir(0o755), false, nil, true},
+		{"acl-reads", metadata.Regular(0o600), false, acl(allow(reads)), true},
+		{"traverse-only", metadata.Dir(0o711), false, nil, false},
+		{"own-000", metadata.Regular(0), true, nil, false},                                   // an owner's implicit rights lack the data
+		{"own-no-acl", metadata.Regular(0), true, acl(allow(reads &^ entity.ReadACL)), true}, // and hold the ACL
+		{"no-data", metadata.Regular(0o600), false, acl(allow(reads &^ entity.ReadData)), false},
+		{"no-attributes", metadata.Regular(0o600), false, acl(allow(reads &^ entity.ReadAttributes)), false},
+		{"no-xattrs", metadata.Regular(0o600), false, acl(allow(reads &^ entity.ReadNamedAttrs)), false},
+		{"no-acl", metadata.Regular(0o600), false, acl(allow(reads &^ entity.ReadACL)), false},
 		{"private", metadata.Regular(0o600), false, nil, false},
 		{"private-dir", metadata.Dir(0o700), false, nil, false},
 		{"acl-write", metadata.Regular(0o644), false, acl(allow(entity.WriteData | entity.Synchronize)), false},
