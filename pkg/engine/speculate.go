@@ -442,12 +442,12 @@ resolving:
 		// not fit the budget empty is dropped: the budget bounds the bytes in
 		// flight, and a dropped hint's bytes are never hinted again. A Bind
 		// that lowers the budget below a waiting charge drops the rest of the
-		// hint, as a cancel does; it recalls no prefetch already issued, so
-		// the bytes in flight may pass it until those end. At most
-		// hintConsumers consumers of a share wait, holding no lock. Withdrawn
-		// if waiting consumers are measured delaying a share's newer hints
-		// more than dropping them would cost demand fetches, or if a Bind
-		// must bound the bytes in flight at once.
+		// hint, as a cancel does; it recalls no prefetch already issued, as
+		// RFC 8 §7.4 S3 lets those in flight finish. At most hintConsumers
+		// consumers of a share wait, holding no lock. Withdrawn if waiting
+		// consumers are measured delaying a share's newer hints more than
+		// dropping them would cost demand fetches, or if S3 comes to bound
+		// the bytes in flight at once.
 		if !b.spec.take(ctx, charge, budgetNow, cancelled) {
 			if budget := budgetNow(); charge > budget {
 				s.e.d.Logger.Debug("read-ahead dropped: larger than the speculation budget", "share", b.share.ID, "file", h.f, "block", g.name, "bytes", charge, "budget", budget)

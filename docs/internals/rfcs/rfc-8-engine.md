@@ -2982,7 +2982,7 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   within the share's speculation budget, and read-ahead ahead of one reader within
   its window. A whole block fetched inside the window may also fill the file's
   bytes it carries past the window, up to one more block. The window also has a fixed maximum the engine sets, whatever the share's cap (amended 2026-12-26, the user's choice). A speculative fetch's
-  bytes count until its fills have returned.
+  bytes count until its fills have returned. A lowered budget applies to prefetches not yet issued; ones already in flight finish (amended 2026-12-27, the user's choice).
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
   the node counts the pages done.
