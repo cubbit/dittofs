@@ -375,11 +375,12 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   it from `write.go` for every write it paces or refuses (its T18.7), and may then drop this
   epic's call, which a refused write would otherwise make twice, harmlessly. Prior art: none found.
 - **D11, used speculative bytes are counted at the next demand read.** A speculative fill records
-  its extent in the file's read state (D5); a demand read answered from held bytes overlapping it
-  adds the overlap to `engine_speculation_used_bytes_total` and forgets it. A `ponytail:` says an
-  extent dropped with its file's state, or evicted unread, is counted neither way, at most D5's 10⁴
-  files' worth, and names the upgrade, a count from the journal's eviction report, if B4 needs the
-  figure exact. Prior art: none found.
+  its extent in the file's read state (D5); a demand read whose answer overlaps it adds the
+  overlap to `engine_speculation_used_bytes_total` and forgets it. A `ponytail:` says an extent
+  dropped with its file's state is counted neither way, at most D5's 10⁴ files' worth. One evicted
+  unread, or replaced by a write, still counts as used when a read reaches its bytes (amended
+  2026-12-27). The `ponytail:` names the upgrade, a count from the journal's eviction report, if B4
+  needs the figure exact. Prior art: none found.
 - **D12, §7.8's quarter compares encoded bytes.** The missing bytes are counted as the sum of the
   wanted chunks' `Loc.Length`, each distinct chunk once (R25), and compared with `Loc.BlockSize`, both encoded, so the quarter holds
   like for like whatever the block compresses to. The quarter's `decision:` (rule 9) says so. Prior

@@ -357,6 +357,7 @@ func (b *binding) change(s Share) error {
 	default:
 		b.state.Store(uint32(s.State))
 		b.settings.Store(&s.Settings)
+		b.spec.wake() // a consumer waiting for room tries the new budget
 
 		return nil
 	}

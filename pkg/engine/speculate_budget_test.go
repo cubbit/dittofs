@@ -135,12 +135,22 @@ func (r *remoteRig) inflight(s entity.ShareID) (int64, int64) {
 	return sh.SpeculationInflightBytes, sh.SpeculationInflightLimit
 }
 
-// addShare binds a second share on the rig's journal, its flow open, and
+// addShare binds another share on the rig's journal, its flow open, and
 // answers it, for a row that rebinds it with its own budget.
 func (r *remoteRig) addShare(t *testing.T, name string) (engine.Share, *recFlow) {
 	t.Helper()
+	return r.addShareOn(t, name, nil)
+}
+
+// addShareOn is addShare with the share placed by place before its Bind,
+// on a rig of two devices.
+func (r *remoteRig) addShareOn(t *testing.T, name string, place func(engine.Share)) (engine.Share, *recFlow) {
+	t.Helper()
 	s := enginetest.AddShare(t, r.fs.Store, name, 1<<30)
 	s.Namespace = r.ns
+	if place != nil {
+		place(s)
+	}
 	if err := r.e.Bind(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -346,26 +356,30 @@ func TestAPrefetchIsChargedUntilItsLastFillReturns(t *testing.T) {
 // journal's shares, the share it was refused in and another: those queued,
 // and those a consumer holds waiting for room in its budget, while the
 // prefetches already issued are held at the remote: the waiting consumers
-// drop theirs at once. Demand reads once it has cancelled them are answered,
-// and once the prefetches are released the files whose hints were cancelled
-// are read whole, their bytes fetched.
+// drop theirs at once. A share on another journal's device keeps its hints.
+// Demand reads once it has cancelled them are answered, and once the
+// prefetches are released the files whose hints were cancelled are read
+// whole, their bytes fetched, and the other device's share issues every one.
 func TestACapacityRefusalCancelsQueuedHints(t *testing.T) {
 	const (
 		fit    = 2 // the whole-block prefetches each share's budget fits
 		queued = 2 // the hints each share leaves queued past its consumers
 		files  = engine.HintConsumers + queued
+		held   = 3 // the shares whose prefetches the remote holds at once
 	)
-	r := newRemote(t, rigOpts{fills: true})
-	sb, flowB := r.addShare(t, "b")
-	shares := []struct {
+	r := newRemote(t, rigOpts{fills: true, fetchWorkers: held * fit, second: true})
+	sb, flowB := r.addShareOn(t, "b", func(s engine.Share) { r.placeOn(t, s, 0) })
+	sc, flowC := r.addShareOn(t, "c", func(s engine.Share) { r.placeOn(t, s, 1) }) // the second device's journal
+	every := []struct {
 		s    engine.Share
 		flow *recFlow
-	}{{r.share, r.flow}, {sb, flowB}}
+	}{{r.share, r.flow}, {sb, flowB}, {sc, flowC}}
+	shares := every[:2] // the shares on the refused journal's device
 	var all []specFile
-	for _, sh := range shares {
+	for _, sh := range every {
 		all = append(all, r.specFilesIn(t, sh.s.ID, files, uint64(len(all)+1))...)
 	}
-	for _, sh := range shares {
+	for _, sh := range every {
 		r.rebind(t, sh.s, fit*all[0].size+all[0].size/2, sh.flow)
 	}
 	// Files read after the refusal, each once: no read of them plans a hint.
@@ -382,7 +396,7 @@ func TestACapacityRefusalCancelsQueuedHints(t *testing.T) {
 	for _, f := range all {
 		r.openWindow(t, f)
 	}
-	for _, sh := range shares {
+	for _, sh := range every {
 		id := sh.s.ID
 		eventually(t, fmt.Sprintf("share %v's consumers never all held a prefetch or waited for room", id), func() bool {
 			return len(sh.flow.prefetched()) == fit && r.e.SpeculationWaitingForTest(id) == engine.HintConsumers-fit && r.e.QueuedHintsForTest(id) == queued
@@ -417,6 +431,9 @@ func TestACapacityRefusalCancelsQueuedHints(t *testing.T) {
 			return r.e.SpeculationWaitingForTest(sh.s.ID) == 0
 		})
 	}
+	if got, waiting := r.e.QueuedHintsForTest(sc.ID), r.e.SpeculationWaitingForTest(sc.ID); got != queued || waiting != engine.HintConsumers-fit {
+		t.Errorf("share %v on another device has %d hints queued and %d consumers waiting after the refusal, want %d and %d", sc.ID, got, waiting, queued, engine.HintConsumers-fit)
+	}
 	for range plain {
 		if err := within(t, "a demand read after the refusal never answered", reads); err != nil {
 			t.Errorf("a demand read after the refusal: %v", err)
@@ -430,8 +447,67 @@ func TestACapacityRefusalCancelsQueuedHints(t *testing.T) {
 			t.Errorf("share %v issued %d prefetches, want the %d issued before the refusal alone", sh.s.ID, len(pre), fit)
 		}
 	}
+	r.drain(t, sc.ID, flowC)
+	if pre := flowC.prefetched(); len(pre) != files {
+		t.Errorf("share %v on another device issued %d prefetches, want one per file, %d", sc.ID, len(pre), files)
+	}
 	for _, f := range all {
 		r.readIn(t, f.share, f.id, specHeld*specChunk, f.want[specHeld*specChunk:])
+	}
+}
+
+// A prefetch waiting for room takes the budget a Bind sets meanwhile, so
+// the share's bytes in flight stay within it: a budget lowered below its
+// charge drops it at once, and the demand reads fetch its bytes; a budget
+// raised to fit it issues it at once, beside the prefetch the remote holds.
+func TestAWaitingPrefetchTakesTheBudgetABindSets(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		budget  func(size int64) int64 // the new budget, given a block's charge
+		issued  int                    // the prefetches made before the held one is released
+		waiting string                 // what the waiting consumer failed to do, for the failure message
+	}{
+		{"lowered", func(size int64) int64 { return size / 2 }, 1, "drop its hint"},
+		{"raised", func(size int64) int64 { return 2 * size }, 2, "issue its hint"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRemote(t, rigOpts{fills: true})
+			files := r.specFilesIn(t, r.share.ID, 2, 1)
+			size := files[0].size
+			r.rebind(t, r.share, size, r.flow) // one prefetch at a time
+			release := make(chan struct{})
+			r.w.Inject(memory.Rule{Op: "get"}, memory.Hold(0, release))
+			var once sync.Once
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			r.openWindow(t, files[0])
+			eventually(t, "the first prefetch was never issued", func() bool { return len(r.flow.prefetched()) == 1 })
+			r.openWindow(t, files[1])
+			eventually(t, "the second hint's consumer never waited for room", func() bool {
+				return r.e.SpeculationWaitingForTest(r.share.ID) == 1
+			})
+
+			share := r.share
+			share.Settings.SpeculationBudget = c.budget(size)
+			if err := r.e.Bind(t.Context(), share); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the waiting consumer did not "+c.waiting+" under the new budget", func() bool {
+				return r.e.SpeculationWaitingForTest(r.share.ID) == 0 && len(r.flow.prefetched()) == c.issued
+			})
+
+			once.Do(func() { close(release) })
+			r.drain(t, r.share.ID, r.flow)
+			if got := len(r.flow.prefetched()); got != c.issued {
+				t.Errorf("%d prefetches once released, want %d", got, c.issued)
+			}
+			before := r.fetches()
+			for _, f := range files {
+				r.readIn(t, f.share, f.id, specHeld*specChunk, f.want[specHeld*specChunk:])
+			}
+			if got, want := r.fetches()-before, int64(len(files)-c.issued); got != want {
+				t.Errorf("demand fetches of the carved bytes = %d, want %d: one per file no prefetch filled", got, want)
+			}
+		})
 	}
 }
 

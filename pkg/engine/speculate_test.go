@@ -602,6 +602,53 @@ func TestAWholeBlockFillsItsTailPastTheHint(t *testing.T) {
 	}
 }
 
+// A whole block whose tail would charge it past the speculation budget is
+// still issued, and the reads find its bytes held: the block's file parts
+// past the hint read its chunks a second time, so its plaintext outgrows its
+// encoded size, and a tail taken whole would charge the hint past the budget
+// and drop it, leaving its bytes to demand fetches. Where in the tail the
+// first hint stops is not pinned: later hints prefetch the rest.
+func TestAWholeBlockFillsItsTailWithinTheBudget(t *testing.T) {
+	const (
+		held     = aheadChunks + aheadChunks/2 // the file's run in the block starts mid-block
+		distinct = aheadChunks / 2             // the block's chunks: the hint's, which the tail reads again
+		carved   = 2 * distinct                // the file's chunks the block serves
+	)
+	r := newAhead(t, held+carved, rigOpts{})
+	f := r.x.Create(t, "tail budget")
+	chunks := make([][]byte, distinct)
+	for i := range chunks {
+		chunks[i] = payload(aheadChunk, byte(100+i))
+	}
+	want := payload(held*aheadChunk, 1)
+	var refs []cref
+	for i := range carved {
+		refs = append(refs, cref{off: int64(held+i) * aheadChunk, n: aheadChunk, c: i % distinct})
+		want = append(want, chunks[i%distinct]...)
+	}
+	r.exist(t, r.share.ID, f, 0, int64(len(want)))
+	block, at := r.carve(t, r.share.ID, f, chunks, refs...)
+	r.write(t, f, 0, want[:held*aheadChunk])
+	var size int64
+	for _, a := range at {
+		size = max(size, a.Position+a.Length)
+	}
+	// The block and the hint's own plaintext fit, and half the tail with
+	// them; the whole tail does not.
+	share := r.share
+	share.Settings.SpeculationBudget = size + aheadChunk*distinct/2
+	if err := r.e.Bind(t.Context(), share); err != nil {
+		t.Fatal(err)
+	}
+	r.readChunks(t, f, want, 0, held+carved)
+	if names, whole := r.prefetchedBlocks(); len(names) == 0 || names[0] != block || !whole[0] {
+		t.Errorf("prefetches %v, whole %v; want the first a whole prefetch of block %v", names, whole, block)
+	}
+	if got := r.fetches(); got != 0 {
+		t.Errorf("demand fetches after a sequential read of the file = %d, want 0: read-ahead held every carved byte", got)
+	}
+}
+
 // A whole block's tail is not filled past where the scan crosses the cap,
 // though the hint ends on a block's edge: fill would decline those bytes.
 func TestAWholeBlockFillsNoTailPastTheCap(t *testing.T) {

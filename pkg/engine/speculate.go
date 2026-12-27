@@ -51,11 +51,10 @@ type specBudget struct {
 	waiting atomic.Int32 // the consumers waiting for room, which only tests read
 }
 
-// take takes n bytes once they fit beside the bytes held within limit,
-// waiting for room until ctx ends or stale answers true, either of which
-// answers false. The caller drops a charge over limit, so n fits once nothing
-// is held.
-func (sb *specBudget) take(ctx context.Context, n, limit int64, stale func() bool) bool {
+// take takes n bytes once they fit beside those held, reading the budget
+// from limit on each try as a Bind may change it. It answers false when ctx
+// ends, stale answers true, or n passes the budget and so never fits.
+func (sb *specBudget) take(ctx context.Context, n int64, limit func() int64, stale func() bool) bool {
 	for {
 		sb.mu.Lock()
 		if sb.freed == nil {
@@ -63,7 +62,11 @@ func (sb *specBudget) take(ctx context.Context, n, limit int64, stale func() boo
 		}
 		freed := sb.freed // taken before the tries, so a give or wake after them ends this wait
 		sb.mu.Unlock()
-		for h := sb.held.Load(); h+n <= limit; h = sb.held.Load() {
+		l := limit()
+		if n > l {
+			return false
+		}
+		for h := sb.held.Load(); h+n <= l; h = sb.held.Load() {
 			if sb.held.CompareAndSwap(h, h+n) {
 				return true
 			}
@@ -102,8 +105,8 @@ func (sb *specBudget) wake() {
 // specCharge is what a prefetch of block g in shape sh is charged: the
 // larger of the bytes it transfers, encoded, the whole block's size or its
 // wanted chunks' lengths, each distinct chunk once, and the plaintext its
-// fills copy, its carved parts' lengths, so data that compresses holds no
-// more of the budget than its encoded size says.
+// fills copy, its carved parts' lengths, so data that compresses is charged
+// its plaintext, more than its encoded size.
 func specCharge(sh shape, g *blockFetch, carved []part) int64 {
 	encoded := g.missing
 	if sh == shapeBlock {
@@ -405,6 +408,8 @@ resolving:
 			}
 		}
 	}
+	cancelled := func() bool { return b.hints.cancels.Load() != h.taken }
+	budgetNow := func() int64 { return b.settings.Load().SpeculationBudget }
 	for n, g := range blocksOf(carved) {
 		if !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.quiesced() {
 			return
@@ -416,7 +421,7 @@ resolving:
 		// read's start of a block makes: the hint resolved every byte it reads
 		// ahead, so a block held in part costs its missing chunks only. A
 		// whole block that would not fit the budget empty asks its chunks.
-		budget := b.settings.Load().SpeculationBudget
+		budget := budgetNow()
 		sh := blockShape(g.missing, g.size, false, false, true)
 		if sh == shapeBlock && specCharge(sh, g, carved) > budget {
 			sh = shapeChunks
@@ -433,15 +438,20 @@ resolving:
 			continue
 		}
 		// decision: a prefetch that does not fit beside those in flight
-		// waits for room rather than being dropped, the user's choice of
-		// 2026-12-27, as only one that would not fit the budget empty is
-		// dropped: the budget bounds the bytes in flight, and a dropped
-		// hint's bytes are never hinted again. At most hintConsumers
-		// consumers of a share wait, holding no lock. Withdrawn if waiting
-		// consumers are measured delaying a share's newer hints more than
-		// dropping them would cost demand fetches.
-		cancelled := func() bool { return b.hints.cancels.Load() != h.taken }
-		if !b.spec.take(ctx, charge, budget, cancelled) {
+		// waits for room rather than being dropped, as only one that would
+		// not fit the budget empty is dropped: the budget bounds the bytes in
+		// flight, and a dropped hint's bytes are never hinted again. A Bind
+		// that lowers the budget below a waiting charge drops the rest of the
+		// hint, as a cancel does; it recalls no prefetch already issued, so
+		// the bytes in flight may pass it until those end. At most
+		// hintConsumers consumers of a share wait, holding no lock. Withdrawn
+		// if waiting consumers are measured delaying a share's newer hints
+		// more than dropping them would cost demand fetches, or if a Bind
+		// must bound the bytes in flight at once.
+		if !b.spec.take(ctx, charge, budgetNow, cancelled) {
+			if budget := budgetNow(); charge > budget {
+				s.e.d.Logger.Debug("read-ahead dropped: larger than the speculation budget", "share", b.share.ID, "file", h.f, "block", g.name, "bytes", charge, "budget", budget)
+			}
 			return
 		}
 		// What may have changed while it waited: a cancel, a reset, a

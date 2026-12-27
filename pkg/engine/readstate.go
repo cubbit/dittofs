@@ -227,9 +227,9 @@ func (st *readState) read(x entity.Extent) int64 {
 // nor as wasted, at most capBytes per file of the table's files; one the
 // journal evicted or a write replaced before a read reaches it, or held
 // already when the fill came, still counts as used when the read answers;
-// and a read landing between a fill and this record counts nothing of it. Count
-// from the journal's eviction report and the read's own answer if the figure
-// must be exact.
+// and a read landing between a fill and this record counts nothing of it.
+// Count from the journal's eviction report and the read's own answer if the
+// figure must be exact.
 func (t *readTable) filled(f entity.FileID, gen uint64, x entity.Extent, capBytes int64) {
 	sh := t.shard(f)
 	sh.mu.Lock()
