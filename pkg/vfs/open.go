@@ -32,6 +32,13 @@ const MaximumAllowed Access = 0x02000000
 //
 // An open of a directory is granted no caching grant and no durability,
 // whatever it asks: its session's end closes it, and no reconnect finds it.
+//
+// RegularOnly, DirectoryOnly and NonDirectory state the type opened: any other
+// is refused a TypeError, before the caller's rights and the deny modes held,
+// though a CreateNew of a name that exists is ErrExist first. RefuseSymlink is
+// judged before them and that ErrExist. DirectoryOnly beside another of the
+// three, or an open that may create a file of a type it refuses, a link under
+// RefuseSymlink included, is ErrInvalid before any lookup.
 type OpenRequest struct {
 	Dir         Handle
 	Name        []byte
@@ -43,7 +50,10 @@ type OpenRequest struct {
 	Access, Deny  Access
 	DeleteOnClose bool
 	Backup        bool // backup or restore intent: privileged when the caller is, else an ordinary open
-	RegularOnly   bool // open a regular file alone: any other is refused for its type, before open state records the open
+	RegularOnly   bool // open a regular file alone: a directory is ErrIsDir, any other ErrInvalid
+	DirectoryOnly bool // open a directory alone: any other is ErrNotDir
+	NonDirectory  bool // open anything but a directory, a symbolic link too: a directory is ErrIsDir
+	RefuseSymlink bool // refuse a symbolic link ErrInvalid, a TypeError whose Symlink no other refusal of the open sets, with the link's File in the result
 
 	Want   GrantKind // the caching grant asked for; GrantNone: none
 	Lease  LeaseKey  // the lease to cover the open; zero: none
@@ -67,7 +77,8 @@ type OpenRequest struct {
 // open, a maximal request's resolved to rights and never MaximumAllowed: a
 // reconnect and a replay answer it as stored, whatever the file's ACL became,
 // while MaximalAccess is what the caller could be granted now. Dir is the
-// parent's WCC when it created.
+// parent's WCC when it created. A refused open answers none of it, but for the
+// File of the link RefuseSymlink refused.
 type OpenResult struct {
 	Ref           OpenRef
 	File          File
