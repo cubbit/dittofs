@@ -43,6 +43,7 @@ type Conn struct {
 	Negotiated atomic.Pointer[Negotiated]
 
 	dialects []uint16 // those the operator's range admits, the highest first
+	credits  credits
 }
 
 // dialect is the dialect the connection negotiated, 0 until it has.

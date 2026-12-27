@@ -345,8 +345,8 @@ func TestEachResponsesSaltIsItsOwn(t *testing.T) {
 
 // The reference server's client gets from this server what it got from that
 // one, but for what the two decide apart: the security mode, the GUID, the
-// capabilities, the time, the security buffer, and on 3.1.1 the salt and the
-// cipher.
+// capabilities, the time, the security buffer, the credits, and on 3.1.1 the
+// salt and the cipher.
 func TestNegotiateAgainstTheReferenceServer(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	for d, version := range map[string]core.Version{"210": 0x0210, "300": 0x0300, "302": 0x0302, "311": 0x0311} {
@@ -359,8 +359,8 @@ func TestNegotiateAgainstTheReferenceServer(t *testing.T) {
 			t.Errorf("%s: status %#x", d, uint32(rep.Status))
 			continue
 		}
-		if !bytes.Equal(rep.Msg[:64], want[:64]) {
-			t.Errorf("%s: the header is\n% x\nwant\n% x", d, rep.Msg[:64], want[:64])
+		if diff := smbharness.Diff(rep.Msg[:64], want[:64], smbharness.At("CreditResponse", 14, 2)); diff != "" {
+			t.Errorf("%s: the header: %s", d, diff)
 		}
 		got, ref := readReply(t, rep.Msg[64:]), readReply(t, want[64:])
 		if got.DialectRevision != ref.DialectRevision || got.MaxReadSize != ref.MaxReadSize || got.MaxWriteSize != ref.MaxWriteSize ||

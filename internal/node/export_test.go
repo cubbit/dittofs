@@ -43,9 +43,9 @@ func FreeLoopbackPort(t testing.TB) uint16 { return freeLoopbackPort(t) }
 // everything under them.
 func HashTree(t *testing.T, root string, skip ...string) string { return hashTree(t, root, skip...) }
 
-// Negotiate sends an SMB2 NEGOTIATE under message ID id on c and returns nil
+// Negotiate sends an SMB2 NEGOTIATE on c, its first message, and returns nil
 // once SMB answers it.
-func Negotiate(c net.Conn, id uint64) error { return negotiate(c, id) }
+func Negotiate(c net.Conn) error { return negotiate(c) }
 
 // Null sends an RPC call to NFS's NULL procedure of version vers under xid on
 // c and returns the accepted reply's accept state and the words after it.
