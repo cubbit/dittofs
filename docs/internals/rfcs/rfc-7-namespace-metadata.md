@@ -735,7 +735,9 @@ against the owner and group the file has after the set, read in the set's
 transaction. So the caller reads no owner
 first, which its right to write the ACL need not allow, and no `chown` can
 commit between such a read and the set. SMB's security set and a `CREATE`'s
-descriptor name it. NFSv4 does not: it folds its own literal pairs
+descriptor name it. It adds no entry: a set stores what it was sent, whatever
+auto-inherit request came with it, which only decides whether a list keeps its
+auto-inherited flag. NFSv4 does not name it: it folds its own literal pairs
 ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
 
 **`Mode` and the ACL always agree, and neither is updated alone.**

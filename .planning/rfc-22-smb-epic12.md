@@ -189,8 +189,9 @@ Sources are RFC 22 sections unless they name another document.
 - **D5. A quota query follows the service's rule on who may ask.** The code lets a caller who may
   read the file's attributes read any principal's quota, as its `decision:` says. The adapter adds no
   check (O1).
-- **D6. A quota query with no SID list answers no entry.** The service has no call that lists
-  quotas, so `STATUS_NO_MORE_ENTRIES` is answered with a `ponytail:` marker until O2 settles.
+- **D6. A quota query with no SID list, a start SID given or not, answers no entry.** The service
+  has no call that lists quotas, so `STATUS_NO_MORE_ENTRIES` is answered with a `ponytail:` marker
+  until O2 settles.
 
 ## 5. Target tree
 
@@ -496,7 +497,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     looked up for an answer that holds one.
   - A SID list whose length passes the buffer, or whose next offset points back:
     `STATUS_INVALID_PARAMETER`. The list is fuzzed. Catches an endless loop.
-  - No SID list: `STATUS_NO_MORE_ENTRIES`. Catches an answer that says success with no entry.
+  - No SID list, then a start SID in its place: `STATUS_NO_MORE_ENTRIES`. Catches an answer that
+    says success with no entry.
   - A quota set and an `FsControl` set by an administrator: `STATUS_ACCESS_DENIED` and no call.
     Catches a set that reports success and stores nothing.
   - The SMB half of the §18 rows on `memory.New`; the NFS half and the real clients are T16.6's and
@@ -554,7 +556,8 @@ A suggestion only: one pull request per subtask works as well.
   call that lists them. D6 answers that there is none. Owner: unowned; the RFC 17 change that adds
   the call.
 - **O3.** `Find` can mint a principal record before the `SetAttr` that needs it is authorised, so a
-  refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect.
+  refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect,
+  and the quota query's lookups can each ask the directory, with no cap for a signed-in caller.
   Owner: the RFC 18 plan, before T12.4b's `SET_INFO`, T12.4c's `SecD` and T12.5's quota rows close,
   as the SMB plan's table of deferred points says.
 - **O4.** The status of a refused system-security right. RFC 22 §11 answers
