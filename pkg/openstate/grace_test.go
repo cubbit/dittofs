@@ -1556,7 +1556,8 @@ func TestRestartLeasesListedClients(t *testing.T) {
 
 // The serve of a shard leases no NLM host or SMB client it lists, and leaves
 // a lease already held where it ends. The NLM and SMB half pins leaseEnd,
-// which gives either no end, rather than the serve's own protocol check.
+// which gives either no end, rather than the serve's own protocol check:
+// neither is ended by the sweeps a lease would lapse at.
 func TestServeLeasesOnlyUnleasedNFSv4Clients(t *testing.T) {
 	f := newFixture(t)
 	h, s := f.host(t, "h", 1), f.caller(t, smb("pc"))
@@ -1582,10 +1583,17 @@ func TestServeLeasesOnlyUnleasedNFSv4Clients(t *testing.T) {
 	}
 	g.pass(t, 3*leasePeriod)
 	g.sweep(ctx)
+	g.Stop() // waits for the steps the sweep started
 	for _, c := range []Caller{h, s} {
-		if _, err := f.fs.Store.Clients().Get(ctx, c.Client); err != nil || len(g.sink.endedOf(c.Client)) != 0 {
-			t.Errorf("the NLM host or SMB client %d: record %v, ended %v; want it kept", c.Client, err, g.sink.endedOf(c.Client))
+		if got := g.sink.endedOf(c.Client); len(got) != 0 {
+			t.Errorf("the NLM host or SMB client %d: ended %v; want no lease end", c.Client, got)
 		}
+	}
+	// The SMB client's record goes as a record the stopped process left behind,
+	// once its unreclaimed open is closed, with no ClientEnded; the NLM host's
+	// is not one of those.
+	if !g.recorded(t, h) {
+		t.Error("the NLM host's record is released, want it kept")
 	}
 }
 
