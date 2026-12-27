@@ -17,14 +17,16 @@ import (
 
 // An entry is a recorded divergence (RFC 20 §8.4): in one script, one field whose value is not
 // the reference's because a rule of RFC 22 makes DittoFS differ. It excuses these two values
-// alone. The note says where the reference departs from the specification, or from Windows.
+// alone, in each of the steps it names, and in each of them they must be there. The note says where
+// the reference departs from the specification, or from Windows.
 type entry struct {
-	Script    string `yaml:"script"`
-	Field     string `yaml:"field"`
-	Reference string `yaml:"reference"`
-	DittoFS   string `yaml:"dittofs"`
-	Rule      string `yaml:"rule"`
-	Note      string `yaml:"note"`
+	Script    string   `yaml:"script"`
+	Steps     []string `yaml:"steps"`
+	Field     string   `yaml:"field"` // from the step on: <message>/<field>
+	Reference string   `yaml:"reference"`
+	DittoFS   string   `yaml:"dittofs"`
+	Rule      string   `yaml:"rule"`
+	Note      string   `yaml:"note"`
 }
 
 // headingRE is a numbered heading of an RFC: a section, an appendix, or a section of one.
@@ -57,58 +59,60 @@ func divergences(list, rfc22 []byte) ([]entry, error) {
 		return nil, err
 	}
 
-	known, fields := rules(rfc22), map[[2]string]bool{}
+	known, fields := rules(rfc22), map[[3]string]bool{}
 
 	for _, e := range es {
-		field := [2]string{e.Script, e.Field}
-
 		var bad string
 
 		switch {
-		case e.Script == "" || e.Field == "" || e.Reference == "" || e.DittoFS == "":
-			bad = "it names no script, no field or not both values"
+		case e.Script == "" || len(e.Steps) == 0 || e.Field == "" || e.Reference == "" || e.DittoFS == "":
+			bad = "it names no script, no step, no field or not both values"
 		case e.Reference == e.DittoFS:
 			bad = "its two values are the same"
 		case !known[e.Rule]:
 			bad = fmt.Sprintf("its rule %q is no section or appendix of RFC 22", e.Rule)
-		case fields[field]:
-			bad = "its field has another entry"
+		}
+
+		for _, step := range e.Steps {
+			field := [3]string{e.Script, step, e.Field}
+			if fields[field] {
+				bad = "its field has another entry in " + step
+			}
+
+			fields[field] = true
 		}
 
 		if bad != "" {
 			return nil, fmt.Errorf("the entry of %s for %s: %s", e.Script, e.Field, bad)
 		}
-
-		fields[field] = true
 	}
 
 	return es, nil
 }
 
 // check is what is red in a script: those of its differences ds, in the order of its steps, that no
-// entry excuses, and the entries whose difference is not there. A step that was not sent is red
+// entry excuses, and those that an entry says are there and are not. A step that was not sent is red
 // unless an earlier red difference stops the script; one that an entry excuses never does, so it
 // ends no script unseen.
-func check(script string, ds []difference, es []entry) (red []difference, stale []entry) {
-	excused := map[difference]bool{}
-
+func check(script string, ds []difference, es []entry) (red, stale []difference) {
 	for _, e := range es {
-		if e.Script == script {
-			excused[difference{e.Field, e.Reference, e.DittoFS}] = false
+		if e.Script != script {
+			continue
+		}
+
+		for _, step := range e.Steps {
+			stale = append(stale, difference{step + "/" + e.Field, e.Reference, e.DittoFS})
 		}
 	}
 
 	for _, d := range ds {
-		if _, ok := excused[d]; ok {
-			excused[d] = true
-		} else if !d.unsent() || !slices.ContainsFunc(red, difference.stops) {
-			red = append(red, d)
+		if i := slices.Index(stale, d); i >= 0 {
+			stale = slices.Delete(stale, i, i+1)
+			continue
 		}
-	}
 
-	for _, e := range es {
-		if e.Script == script && !excused[difference{e.Field, e.Reference, e.DittoFS}] {
-			stale = append(stale, e)
+		if !d.unsent() || !slices.ContainsFunc(red, difference.stops) {
+			red = append(red, d)
 		}
 	}
 
@@ -133,16 +137,59 @@ func (d difference) stops() bool {
 		(what == "reply" && d.reference != absent)
 }
 
-// The list holds only whole entries that cite a rule of RFC 22, one for a field. Catches a
-// divergence recorded with no decision behind it, a misspelt key that says nothing, and two
-// entries of which one is out of date.
-func TestDivergences(t *testing.T) {
-	rfc22, err := os.ReadFile(filepath.Join("..", "..", "docs", "internals", "rfcs", "rfc-22-smb.md"))
+// rfc22 is the text of RFC 22.
+func rfc22(t *testing.T) []byte {
+	t.Helper()
+
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "internals", "rfcs", "rfc-22-smb.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	const entry = "- {script: info, field: a/reply/b, reference: x, dittofs: y, rule: %s}\n"
+	return b
+}
+
+// recorded is the list of divergences.
+func recorded(t *testing.T) []entry {
+	t.Helper()
+
+	list, err := os.ReadFile(filepath.Join("testdata", "divergences.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	es, err := divergences(list, rfc22(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return es
+}
+
+// The list holds only whole entries that cite a rule of RFC 22, one for a field, each of a step of
+// a script. Catches a divergence recorded with no decision behind it, a misspelt key that says
+// nothing, two entries of which one is out of date, and one for a script or a step there is not,
+// which no run would find.
+func TestDivergences(t *testing.T) {
+	steps := map[[2]string]bool{}
+
+	for _, s := range catalogue {
+		for _, p := range s.steps {
+			steps[[2]string{s.name, p.name}] = true
+		}
+	}
+
+	for _, e := range recorded(t) {
+		for _, step := range e.Steps {
+			if !steps[[2]string{e.Script, step}] {
+				t.Errorf("the entry of %s for %s: there is no step %q", e.Script, e.Field, step)
+			}
+		}
+	}
+
+	rfc22 := rfc22(t)
+
+	const entry = "- {script: info, steps: [a, b], field: reply/b, reference: x, dittofs: y, rule: %s}\n"
 
 	for _, rule := range []string{"RFC 22 §18", "RFC 22 §9.2", "RFC 22 Appendix F", "RFC 22 Appendix E.2"} {
 		if es, err := divergences(fmt.Appendf(nil, entry, rule), rfc22); err != nil || len(es) != 1 {
@@ -156,10 +203,12 @@ func TestDivergences(t *testing.T) {
 		"a section there is not":  {fmt.Sprintf(entry, "RFC 22 §9.99"), "no section"},
 		"another RFC's section":   {fmt.Sprintf(entry, "RFC 21 §9.2"), "no section"},
 		"no rule":                 {strings.Replace(whole, ", rule: RFC 22 §9.2", "", 1), "no section"},
+		"no step":                 {strings.Replace(whole, "steps: [a, b], ", "", 1), "no step"},
 		"no value":                {strings.Replace(whole, "reference: x, ", "", 1), "not both values"},
 		"one value":               {strings.Replace(whole, "dittofs: y", "dittofs: x", 1), "the same"},
 		"an unknown key":          {strings.Replace(whole, "rule:", "why: so, rule:", 1), "why"},
-		"two entries for a field": {whole + strings.Replace(whole, "dittofs: y", "dittofs: z", 1), "another entry"},
+		"two entries for a field": {whole + strings.Replace(whole, "[a, b], field: reply/b, reference: x", "[b, c], field: reply/b, reference: z", 1), "another entry in b"},
+		"a step twice":            {strings.Replace(whole, "[a, b]", "[a, a]", 1), "another entry in a"},
 	} {
 		if _, err := divergences([]byte(c.list), rfc22); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want an error saying %q", name, err, c.want)
@@ -167,12 +216,12 @@ func TestDivergences(t *testing.T) {
 	}
 }
 
-// An entry excuses the one difference it names, with its two values, in its script. Catches one
-// that excuses more, by its field's start, by a wildcard or whatever the values, and one kept
-// after its difference is gone.
+// An entry excuses the one difference it names, with its two values, in its steps of its script.
+// Catches one that excuses more, by its field's start, by a wildcard, in another step or whatever
+// the values, and one kept after its difference is gone from one of its steps.
 func TestCheck(t *testing.T) {
 	ds := []difference{{"a/reply/b", "x", "y"}, {"a/reply/b.c", "x", "y"}}
-	first := entry{Script: "info", Field: "a/reply/b", Reference: "x", DittoFS: "y"}
+	first := entry{Script: "info", Steps: []string{"a"}, Field: "reply/b", Reference: "x", DittoFS: "y"}
 	changed := func(change func(*entry)) entry {
 		e := first
 		change(&e)
@@ -187,12 +236,14 @@ func TestCheck(t *testing.T) {
 	}{
 		"no entry":               {nil, ds, 0},
 		"its entry":              {[]entry{first}, ds[1:], 0},
-		"both":                   {[]entry{first, changed(func(e *entry) { e.Field = "a/reply/b.c" })}, nil, 0},
+		"both":                   {[]entry{first, changed(func(e *entry) { e.Field = "reply/b.c" })}, nil, 0},
 		"another script's":       {[]entry{changed(func(e *entry) { e.Script = "open" })}, ds, 0},
 		"another value":          {[]entry{changed(func(e *entry) { e.DittoFS = "z" })}, ds, 1},
-		"the start of its field": {[]entry{changed(func(e *entry) { e.Field = "a/reply" })}, ds, 1},
-		"a wildcard":             {[]entry{changed(func(e *entry) { e.Field = "a/reply/*" })}, ds, 1},
-		"a difference gone":      {[]entry{first, changed(func(e *entry) { e.Field = "a/reply/d" })}, ds[1:], 1},
+		"the start of its field": {[]entry{changed(func(e *entry) { e.Field = "reply" })}, ds, 1},
+		"a wildcard":             {[]entry{changed(func(e *entry) { e.Field = "reply/*" })}, ds, 1},
+		"a difference gone":      {[]entry{first, changed(func(e *entry) { e.Field = "reply/d" })}, ds[1:], 1},
+		"gone from a step":       {[]entry{changed(func(e *entry) { e.Steps = []string{"a", "c"} })}, ds[1:], 1},
+		"another step's":         {[]entry{changed(func(e *entry) { e.Steps = []string{"c"} })}, ds, 1},
 	} {
 		if red, stale := check("info", ds, c.es); !slices.Equal(red, c.red) || len(stale) != c.stale {
 			t.Errorf("%s: red %+v and %d out of date, want %+v and %d", name, red, len(stale), c.red, c.stale)

@@ -1,0 +1,163 @@
+# The steps that are red against DittoFS today, one row each, with the issue that turns it green. A
+# step that starts to pass fails the run: remove its row in the change that turned it green. A step
+# that differs because a rule of RFC 22 makes it is no failure: it goes in testdata/divergences.yaml.
+- test: 'TestWire/session/dittofs/a_signed_request'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/session/dittofs/a_request_of_no_session'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/session/dittofs/a_request_after_it'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/session/dittofs/a_request_of_a_null_session'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/sealed/dittofs/a_request'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/sealed/dittofs/a_request_that_is_not_encrypted'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/tree/dittofs/a_share'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/tree/dittofs/the_share_of_pipes'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/tree/dittofs/a_share_there_is_not'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/tree/dittofs/a_share_to_read'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/tree/dittofs/a_share_of_another''s'
+  message: 'the other''s STATUS_NOT_SUPPORTED (0xc00000bb)'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'TREE_CONNECT is not served yet.'
+  issue: '#8984'
+
+- test: 'TestWire/open/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/lease/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/durable/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/lock/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/notify/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/listing/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/info/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/errors/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+
+- test: 'TestWire/refused/dittofs'
+  message: 'no share, or no answer'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The script starts by opening files, and no share can be connected to yet.'
+  issue: '#8984'
+

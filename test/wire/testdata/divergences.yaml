@@ -1,0 +1,263 @@
+# What RFC 22 makes DittoFS answer otherwise than Samba (RFC 20 section 8.4): in each of the steps
+# of a script, one field and its two values. An entry excuses nothing else, and it is red once one
+# of its steps no longer differs so. Without a rule there is no entry: the difference is a bug, or
+# RFC 22 lacks the rule.
+
+- script: negotiate
+  steps: ["3.0", "3.0.2", "3.1.1", "every dialect", "an unknown dialect and 3.0", "a hash alone",
+    "AES-128-CCM", "AES-128-GCM", "AES-256-CCM", "AES-256-GCM", "an unknown cipher", "HMAC-SHA256",
+    "AES-CMAC", "AES-GMAC", "an unknown signing algorithm", "compression", "a server's name",
+    "security of the transport", "transforms over RDMA", "an unknown context", "SMB2 after SMB1",
+    "a first NEGOTIATE"]
+  field: "reply/smb2.capabilities.persistent_handles"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §3.1
+  note: "Samba has no persistent handles. DittoFS sets the bit for a client that asks."
+
+- script: negotiate
+  steps: ["3.1.1", "every dialect", "SMB2 after SMB1", "a first NEGOTIATE"]
+  field: "reply/SMB2_ENCRYPTION_CAPABILITIES (0x0002)/smb2.negotiate_context.cipher_id"
+  reference: "AES-128-GCM (0x0002)"
+  dittofs: "AES-256-GCM (0x0004)"
+  rule: RFC 22 §3.2
+  note: "Each server takes the first of its own order."
+
+- script: negotiate
+  steps: ["3.1.1 with no capability"]
+  field: "reply/smb2.negotiate_context.count"
+  reference: "2"
+  dittofs: "3"
+  rule: RFC 22 §3.1
+  note: "On 3.1.1 the context alone asks for a cipher (MS-SMB2 3.3.5.4). Samba also wants the capability."
+
+- script: negotiate
+  steps: ["3.1.1 with no capability"]
+  field: "reply/SMB2_ENCRYPTION_CAPABILITIES (0x0002)"
+  reference: "absent"
+  dittofs: "present"
+  rule: RFC 22 §3.1
+  note: "On 3.1.1 the context alone asks for a cipher (MS-SMB2 3.3.5.4). Samba also wants the capability."
+
+- script: negotiate
+  steps: ["two contexts of hashes"]
+  field: "reply/smb2.nt_status"
+  reference: "STATUS_SUCCESS (0x00000000)"
+  dittofs: "STATUS_INVALID_PARAMETER (0xc000000d)"
+  rule: RFC 22 §3.2
+  note: "MS-SMB2 3.3.5.4 refuses a second context of the kind. Samba reads the first."
+
+- script: negotiate
+  steps: ["a hash alone", "HMAC-SHA256", "AES-CMAC", "AES-GMAC", "an unknown signing algorithm",
+    "compression", "a server's name", "security of the transport", "transforms over RDMA",
+    "an unknown context"]
+  field: "reply/smb2.capabilities.encryption"
+  reference: "True"
+  dittofs: "False"
+  rule: RFC 22 §3.1
+  note: "On 3.1.1 a cipher is agreed on by its context, and MS-SMB2 3.3.5.4 sets this bit for 3.0 and 3.0.2 only. Samba sets it when the client sends no such context."
+
+- script: negotiate
+  steps: ["HMAC-SHA256"]
+  field: "reply/SMB2_SIGNING_CAPABILITIES (0x0008)/smb2.negotiate_context.signing_id"
+  reference: "HMAC-SHA256 (0x0000)"
+  dittofs: "AES-CMAC (0x0001)"
+  rule: RFC 22 §3.2
+  note: "HMAC-SHA256 is for 2.1 only. With no algorithm in common it is AES-CMAC."
+
+- script: negotiate
+  steps: ["an unknown signing algorithm"]
+  field: "reply/smb2.negotiate_context.count"
+  reference: "1"
+  dittofs: "2"
+  rule: RFC 22 §3.2
+  note: "With no algorithm in common it is AES-CMAC, and the reply says so. Samba leaves the context out."
+
+- script: negotiate
+  steps: ["an unknown signing algorithm"]
+  field: "reply/SMB2_SIGNING_CAPABILITIES (0x0008)"
+  reference: "absent"
+  dittofs: "present"
+  rule: RFC 22 §3.2
+  note: "With no algorithm in common it is AES-CMAC, and the reply says so. Samba leaves the context out."
+
+- script: negotiate
+  steps: ["SMB1 alone", "SMB1 and SMB 2.002"]
+  field: "reply"
+  reference: "a reply in SMB1"
+  dittofs: "closed"
+  rule: RFC 22 §3.1
+  note: "SMB1 is refused by closing the connection. Samba answers in SMB1 that it has no dialect of the client's."
+
+- script: session
+  steps: ["NEGOTIATE"]
+  field: "reply/smb2.capabilities.persistent_handles"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §3.1
+  note: "Samba has no persistent handles. DittoFS sets the bit for a client that asks."
+
+- script: session
+  steps: ["NEGOTIATE"]
+  field: "reply/SMB2_ENCRYPTION_CAPABILITIES (0x0002)/smb2.negotiate_context.cipher_id"
+  reference: "AES-128-GCM (0x0002)"
+  dittofs: "AES-256-GCM (0x0004)"
+  rule: RFC 22 §3.2
+  note: "Each server takes the first of its own order."
+
+- script: session
+  steps: ["a sign-in, first leg", "the sign-in renewed, first leg", "a wrong password, first leg",
+    "no name, first leg", "a sign-in in place of bob's, first leg"]
+  field: "reply/ntlmssp.targettypeserver"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §4.1
+  note: "The node is of no domain, and the servers it is compared with are."
+
+- script: session
+  steps: ["a sign-in, first leg", "the sign-in renewed, first leg", "a wrong password, first leg",
+    "no name, first leg", "a sign-in in place of bob's, first leg"]
+  field: "reply/ntlmssp.targettypedomain"
+  reference: "True"
+  dittofs: "False"
+  rule: RFC 22 §4.1
+  note: "The node is of no domain, and the servers it is compared with are."
+
+- script: session
+  steps: ["a sign-in, first leg", "the sign-in renewed, first leg", "a wrong password, first leg",
+    "no name, first leg", "a sign-in in place of bob's, first leg"]
+  field: "reply/ntlmssp.challenge.target_info.item.type"
+  reference: "NetBIOS domain name (0x0002), NetBIOS computer name (0x0001), DNS computer name (0x0003), Timestamp (0x0007), End of list (0x0000)"
+  dittofs: "NetBIOS computer name (0x0001), NetBIOS domain name (0x0002), DNS computer name (0x0003), Timestamp (0x0007), End of list (0x0000)"
+  rule: RFC 22 §4.1
+  note: "The node says its own name first. A client looks a name up by its type."
+
+- script: session
+  steps: ["a sign-in, first leg"]
+  field: "reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name"
+  reference: "<name of reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name>"
+  dittofs: "<name of reply/ntlmssp.challenge.target_name>"
+  rule: RFC 22 §4.1
+  note: "The target of a node of no domain is the node."
+
+- script: session
+  steps: ["a sign-in, first leg", "the sign-in renewed, first leg", "a wrong password, first leg",
+    "no name, first leg", "a sign-in in place of bob's, first leg"]
+  field: "reply/DNS domain name (0x0004)"
+  reference: "present"
+  dittofs: "absent"
+  rule: RFC 22 §4.1
+  note: "A node of no domain leaves it out when its host's name has none."
+
+- script: session
+  steps: ["an unsigned request"]
+  field: "reply/smb2.flags.signature"
+  reference: "True"
+  dittofs: "False"
+  rule: RFC 22 §4.1
+  note: "A refusal of an unsigned request is not signed (MS-SMB2 3.3.4.1.1). Samba signs it."
+
+- script: session
+  steps: ["a request after the LOGOFF", "a request of the session replaced"]
+  field: "reply/smb2.flags.signature"
+  reference: "True"
+  dittofs: "False"
+  rule: RFC 22 §4.1
+  note: "A session that is over has no key to sign with. Samba signs with the key it had."
+
+- script: session
+  steps: ["an unsigned request"]
+  field: "reply/smb2.signature"
+  reference: "<signature>"
+  dittofs: "zero"
+  rule: RFC 22 §4.1
+  note: "A refusal of an unsigned request is not signed (MS-SMB2 3.3.4.1.1). Samba signs it."
+
+- script: session
+  steps: ["a request after the LOGOFF", "a request of the session replaced"]
+  field: "reply/smb2.signature"
+  reference: "<signature>"
+  dittofs: "zero"
+  rule: RFC 22 §4.1
+  note: "A session that is over has no key to sign with. Samba signs with the key it had."
+
+- script: session
+  steps: ["the sign-in renewed, first leg", "a wrong password, first leg", "no name, first leg",
+    "a sign-in in place of bob's, first leg"]
+  field: "reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name"
+  reference: "<name of a sign-in, first leg/reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name>"
+  dittofs: "<name of a sign-in, first leg/reply/ntlmssp.challenge.target_name>"
+  rule: RFC 22 §4.1
+  note: "The target of a node of no domain is the node."
+
+- script: session
+  steps: ["no name, second leg"]
+  field: "reply/smb2.ses_flags.null"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §4.1
+  note: "MS-SMB2 3.3.5.5.3 has the flag for a null session. Samba does not set it."
+
+- script: sealed
+  steps: ["NEGOTIATE"]
+  field: "reply/smb2.capabilities.persistent_handles"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §3.1
+  note: "Samba has no persistent handles. DittoFS sets the bit for a client that asks."
+
+- script: sealed
+  steps: ["NEGOTIATE"]
+  field: "reply/SMB2_ENCRYPTION_CAPABILITIES (0x0002)/smb2.negotiate_context.cipher_id"
+  reference: "AES-128-GCM (0x0002)"
+  dittofs: "AES-256-GCM (0x0004)"
+  rule: RFC 22 §3.2
+  note: "Each server takes the first of its own order."
+
+- script: sealed
+  steps: ["the sign-in, first leg", "the sign-in renewed, first leg"]
+  field: "reply/ntlmssp.targettypeserver"
+  reference: "False"
+  dittofs: "True"
+  rule: RFC 22 §4.1
+  note: "The node is of no domain, and the servers it is compared with are."
+
+- script: sealed
+  steps: ["the sign-in, first leg", "the sign-in renewed, first leg"]
+  field: "reply/ntlmssp.targettypedomain"
+  reference: "True"
+  dittofs: "False"
+  rule: RFC 22 §4.1
+  note: "The node is of no domain, and the servers it is compared with are."
+
+- script: sealed
+  steps: ["the sign-in, first leg", "the sign-in renewed, first leg"]
+  field: "reply/ntlmssp.challenge.target_info.item.type"
+  reference: "NetBIOS domain name (0x0002), NetBIOS computer name (0x0001), DNS computer name (0x0003), Timestamp (0x0007), End of list (0x0000)"
+  dittofs: "NetBIOS computer name (0x0001), NetBIOS domain name (0x0002), DNS computer name (0x0003), Timestamp (0x0007), End of list (0x0000)"
+  rule: RFC 22 §4.1
+  note: "The node says its own name first. A client looks a name up by its type."
+
+- script: sealed
+  steps: ["the sign-in, first leg"]
+  field: "reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name"
+  reference: "<name of reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name>"
+  dittofs: "<name of reply/ntlmssp.challenge.target_name>"
+  rule: RFC 22 §4.1
+  note: "The target of a node of no domain is the node."
+
+- script: sealed
+  steps: ["the sign-in, first leg", "the sign-in renewed, first leg"]
+  field: "reply/DNS domain name (0x0004)"
+  reference: "present"
+  dittofs: "absent"
+  rule: RFC 22 §4.1
+  note: "A node of no domain leaves it out when its host's name has none."
+
+- script: sealed
+  steps: ["the sign-in renewed, first leg"]
+  field: "reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name"
+  reference: "<name of the sign-in, first leg/reply/NetBIOS computer name (0x0001)/ntlmssp.challenge.target_info.nb_computer_name>"
+  dittofs: "<name of the sign-in, first leg/reply/ntlmssp.challenge.target_name>"
+  rule: RFC 22 §4.1
+  note: "The target of a node of no domain is the node."

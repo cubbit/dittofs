@@ -114,6 +114,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `settings-scan-smoke` | the reconcile scan benchmark once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
+| `smb-wire` | scripts of SMB requests against Samba and a node, their replies compared field by field; non-blocking | nightly | Linux with sudo and Docker |
 | `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, eight of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
 | `fuzz-weekly` | every target of `fuzz`, the NFSv3 and NFSv4 codecs, DCE/RPC, a CREATE's contexts, SMB's paths, masks and security descriptors, a link's target and a copy's chunks, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
 | `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
@@ -990,6 +991,7 @@ Localstack. The table comes from the registry:
 | `syncer-fairness` | none | none | none | `pr` | [`test/syncer/fairness-known.yaml`](../../test/syncer/fairness-known.yaml) |
 | `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
+| `smb-wire` | none | none | none | `nightly` | [`test/wire/known.yaml`](../../test/wire/known.yaml) |
 | `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
 | `xfstests` | NFS | `badger` | none | `merge` | [`test/xfstests/known.yaml`](../../test/xfstests/known.yaml) |
 | `pynfs` | NFS | `badger`, `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
@@ -1126,6 +1128,27 @@ it holds on. The client setup, and how to compare with the Linux kernel's server
 ```bash
 test/harness/bin/dt run clients/macos          # on a Mac, against the memory profile
 ```
+
+### SMB wire tests
+
+`smb-wire` sends the scripts of [`test/wire`](../../test/wire) to Samba and to a node, captures both
+and compares the replies field by field. It starts the servers and the node itself, and needs Linux,
+Docker, `tcpdump`, `tshark` and passwordless sudo.
+
+```bash
+test/harness/bin/dt run smb-wire TestWire/lock             # one script, against a second Samba and the node
+test/harness/bin/dt run smb-wire TestWire/lock/dittofs     # against the node alone
+```
+
+- **The control:** `TestWire/<script>/samba` runs a script against two Samba servers. A difference
+  there is a value that no rule of RFC 20 §8.3 covers yet, not a bug.
+- **A red step** of `TestWire/<script>/dittofs` is a bug, or a rule of RFC 22 makes DittoFS differ.
+  Then it takes an entry in [`divergences.yaml`](../../test/wire/testdata/divergences.yaml), with
+  the rule. An entry whose difference is gone is red too.
+- **What a run leaves:** both captures and `differences.txt`, in a folder of each script's under the
+  run's `_artifacts`.
+
+Known failures: [`test/wire/known.yaml`](../../test/wire/known.yaml), a row for each red step.
 
 ### Spec citations
 
