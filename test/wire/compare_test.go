@@ -24,6 +24,7 @@ type part struct {
 	path, step string
 	is         string // a status, or one of the words above; "" is not to be compared
 	lines      []line
+	header     int      // how many of the lines, the first ones, are the message's header
 	pages      []string // the steps a listing took
 }
 
@@ -136,7 +137,7 @@ func (t *transcriber) part(step, what string, m *message) {
 	}
 
 	if m != nil {
-		p.lines = t.writer.write(p.path, m)
+		p.lines, p.header = t.writer.write(p.path, m)
 
 		switch what {
 		case "request":
@@ -322,23 +323,15 @@ func compare(reference, dittofs transcript) []difference {
 			differs[p.step] = true
 		default:
 			// decision: where the statuses differ, the status is the one difference reported for
-			// the body, since the two bodies are different structures. The flags are compared all
-			// the same, and so are the credits, which are a part of their own. Withdraw it if two
-			// statuses are found that share one body.
-			ds = append(ds, difference{p.path + "/smb2.nt_status", a.is, b.is})
-			ds = append(ds, compareLines(a.flags(), b.flags())...)
+			// the body, since the two bodies are different structures. The header, which holds the
+			// status, is compared all the same, and so are the credits, a part of their own.
+			// Withdraw it if two statuses are found that share one body.
+			ds = append(ds, compareLines(a.lines[:a.header], b.lines[:b.header])...)
 			differs[p.step] = true
 		}
 	}
 
 	return ds
-}
-
-// flags is the lines of p's header that hold its flags.
-func (p *part) flags() []line {
-	return slices.DeleteFunc(slices.Clone(p.lines), func(l line) bool {
-		return !strings.HasPrefix(l.path, p.path+"/smb2.flags")
-	})
 }
 
 // compareLines is what differs between two lists of lines.
@@ -474,14 +467,16 @@ func TestOneChange(t *testing.T) {
 			drop(ps[frame(t, ps, "86")], func(n *node) bool { return strings.HasPrefix(n.Name, "smb2.create.") })
 			return ps
 		}, []difference{{"open-c/reply/smb2.nt_status", success, denied}}},
-		"a flag beside a status": {"lease", func(t *testing.T, ps []*node) []*node {
+		"the header beside a status": {"lease", func(t *testing.T, ps []*node) []*node {
 			field(t, ps[frame(t, ps, "86")], "smb2.nt_status").ShowName = "NT Status: " + denied
 			field(t, ps[frame(t, ps, "86")], "smb2.nt_status").Show = "0xc0000022"
 			field(t, ps[frame(t, ps, "86")], "smb2.flags.signature").Show = "False"
+			put(t, ps[frame(t, ps, "86")], "smb2.tid", "0x00000007", "07000000")
 			return ps
 		}, []difference{
 			{"open-c/reply/smb2.nt_status", success, denied},
 			{"open-c/reply/smb2.flags.signature", "True", "False"},
+			{"open-c/reply/smb2.tid", "0xac29321f", "<tree of open-c/reply/smb2.tid>"},
 		}},
 		"a credit": {"lease", func(t *testing.T, ps []*node) []*node {
 			put(t, ps[frame(t, ps, "86")], "smb2.credits.granted", "1", "0100")
@@ -529,8 +524,17 @@ func TestOneChange(t *testing.T) {
 			return ps
 		}, []difference{{"list/reply/smb2.nt_status", success, denied}}},
 		"a break too many": {"lease", func(t *testing.T, ps []*node) []*node {
-			return append(ps, ps[frame(t, ps, "84")])
+			return slices.Insert(ps, frame(t, ps, "84"), ps[frame(t, ps, "84")])
 		}, []difference{{"unexpected/break", absent, present}}},
+		"a break after the open it holds back": {"lease", func(t *testing.T, ps []*node) []*node {
+			late := ps[frame(t, ps, "84")]
+			return append(slices.Delete(ps, frame(t, ps, "84"), frame(t, ps, "84")+1), late)
+		}, []difference{{"open-b/break", present, absent}, {"unexpected/break", absent, present}}},
+		"a break before the open that causes it": {"lease", func(t *testing.T, ps []*node) []*node {
+			i := frame(t, ps, "83")
+			ps[i], ps[i+1] = ps[i+1], ps[i]
+			return ps
+		}, []difference{{"open-b/break", present, absent}, {"unexpected/break", absent, present}}},
 		"no break": {"lease", func(t *testing.T, ps []*node) []*node {
 			return slices.Delete(ps, frame(t, ps, "84"), frame(t, ps, "84")+1)
 		}, []difference{{"open-b/break", present, absent}}},
@@ -599,18 +603,22 @@ func TestAClosedConnection(t *testing.T) {
 }
 
 // What tshark works out itself, such as the frame a request's reply is in and the time it took, is
-// no part of a message. Catches it compared, which no two runs would pass.
+// no part of a message. Catches it compared, which no two runs would pass, the frames it gives the
+// size of a file's handle included.
 func TestWhatTsharkAdds(t *testing.T) {
 	other := piece(t, "open")
 
-	added := 0
+	added, frames := 0, 0
 
 	var change func(ns []*node)
 
 	change = func(ns []*node) {
 		for _, n := range ns {
-			if n.Size == "0" && len(n.Nodes) == 0 {
+			switch {
+			case n.Size == "0" && len(n.Nodes) == 0:
 				n.Show, added = "another", added+1
+			case strings.HasSuffix(n.Name, "_frame"):
+				n.Show, frames = "1000", frames+1
 			}
 
 			change(n.Nodes)
@@ -621,8 +629,8 @@ func TestWhatTsharkAdds(t *testing.T) {
 		change(p.child("smb2").Nodes)
 	}
 
-	if added == 0 {
-		t.Fatal("the piece holds nothing tshark added")
+	if added == 0 || frames == 0 {
+		t.Fatalf("the piece holds %d fields tshark added with no size and %d frames with one", added, frames)
 	}
 
 	reference := transcribed(t, piece(t, "open"), scripts["open"])
