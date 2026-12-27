@@ -296,17 +296,17 @@ suites:
   # The generated corpus is not kept between nights.
   # decision: five minutes a target, so six codec targets joined the eleven before them within
   # the two hours the cell had for ten minutes each of the eleven: with each line's build, about
-  # 95 of the 115 minutes the test limit allows. The night, whose longest cell is journal-soak
+  # 95 minutes, inside the test limit. The night, whose longest cell is journal-soak
   # at about two hours, ends no later. fuzz-weekly gives every target an hour a week.
   # decision: the NFSv3 and NFSv4 codecs run only in fuzz-weekly. A target replays its seeds
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, SMB1's NEGOTIATE, the codec of SMB's commands and SMB's names fuzz two minutes each: each
-  # reads a few fixed-width fields, short lists or one name, and fuzz-weekly gives them their hour.
-  # The shard record, as short, fuzzes one minute. That brings the cell to about 114 of the 115
-  # minutes.
-  # ponytail: one more one-minute target fills the test limit, and past it the cell outlasts
+  # ref, SMB1's NEGOTIATE, the codec of SMB's commands, SMB's names and NTLM's messages fuzz two
+  # minutes each: each reads a few fixed-width fields, short lists or one name, and fuzz-weekly
+  # gives them their hour. The shard record, as short, fuzzes one minute. That brings the cell to
+  # about 116 of the 125 minutes.
+  # ponytail: one five-minute target more fits the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
   fuzz:
@@ -356,8 +356,10 @@ suites:
       - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
       # The mapping between stored names and the names SMB shows.
       - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
+      # Minimization is off for a sign-in's: it stalls their run and they find less.
+      - go test -run=^$ -fuzz=^FuzzNTLMMessage$ -fuzztime=2m -fuzzminimizetime=0 ./internal/adapter/gss/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
-    timeout: { test: 115m, cell: 120m }
+    timeout: { test: 125m, cell: 130m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
   # cell, because it runs on tmpfs and is non-blocking: it currently finds a deterministic
   # "acknowledged writes lost" divergence on develop (#7939), so it would turn the
