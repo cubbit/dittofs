@@ -152,10 +152,16 @@ const (
 // kind. The caller's identity and session reference travel in the request's
 // vfs.Call, so a guest and a null session, which carry the same identity, are
 // told apart by Kind alone (RFC 22 §16.1). A Session never changes once a
-// State holds it: a re-authentication publishes a new one.
+// State holds it: a re-authentication publishes a new one, with the same Trees.
 type Session struct {
 	ID   uint64
 	Kind SessionKind
+	// Trees finds the session's connected trees: nil has none. It is safe for
+	// concurrent use.
+	Trees interface {
+		// Get is the tree of this ID, nil once it is disconnected.
+		Get(id uint32) *Tree
+	}
 }
 
 // Tree is one tree connect: its ID, its share's ID, the share's root handle

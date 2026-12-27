@@ -4547,7 +4547,7 @@ func (b *Buf) Attach(seg *Buf)                               // §5.3: ends b's 
 func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers     // §6.2: b's bytes in order, its own and every segment Attach lent, appended to dst with no copy: what the writer gathers into its one net.Buffers write, the framing aside
 func (b *Buf) Head() []byte                                  // §5.5: b's first part, the bytes before its first Attach, or B when it never attached: where a reply's header lies
 func (b *Buf) GrowHead(n int) bool                           // §5.5: the first part n bytes longer, b's own bytes after it moved n along its array, no segment moved; false, nothing changed, without the room
-func (b *Buf) Join() bool                                    // §5.5: b one part, B, its segments copied into its own array in send order, still retained to its release; false, nothing changed, without the room
+func (b *Buf) Join(front int) bool                           // §5.5: b one part, B, its segments copied into its own array in send order behind front bytes for the caller, a transform header's, still retained to its release; false, nothing changed, without the room
 ```
 
 - **Each `Server` builds its own.** `core` builds a `BufPool` over each budget

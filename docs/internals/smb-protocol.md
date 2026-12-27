@@ -495,16 +495,20 @@ Encrypted messages use the `0xFD 'S' 'M' 'B'` magic (vs `0xFE 'S' 'M' 'B'` for u
 Transform Header (52 bytes):
   ProtocolID:         0xFD534D42 (4 bytes)
   Signature:          AES-GCM/CCM authentication tag (16 bytes)
-  Nonce:              AES-GCM/CCM nonce (16 bytes, left-padded with zeros)
+  Nonce:              AES-GCM/CCM nonce (16 bytes: the cipher's 12 or 11, then zeros)
   OriginalMessageSize: uint32 (4 bytes)
   Reserved:           uint16 (2 bytes)
   Flags:              uint16 (2 bytes) -- 0x0001 = encrypted
   SessionId:          uint64 (8 bytes)
 ```
 
-The **AAD (Additional Authenticated Data)** for the AEAD cipher is the 20 bytes of the
+The **AAD (Additional Authenticated Data)** for the AEAD cipher is the 32 bytes of the
 transform header starting from the Nonce field through SessionId (bytes 20-51). This ensures
 the session binding and message size cannot be tampered with.
+
+A session has one **nonce sequence**, shared by every connection it is bound to and kept across
+a re-authentication: a 64-bit counter that starts at a random value, then random bytes drawn
+once for the session. An encrypted record that does not decrypt closes its connection unanswered.
 
 ### Cipher Suites
 
@@ -520,16 +524,13 @@ modern CPUs. **AES-CCM** is the mandatory cipher for SMB 3.0 and 3.0.2 compatibi
 
 ### Encryption Enforcement Details
 
-**Per-session encryption** (`Session.EncryptData`): When mode is `required`, sessions
-negotiating SMB 3.x have `SMB2_SESSION_FLAG_ENCRYPT_DATA` set in the SESSION_SETUP response
-and all subsequent messages on the session are encrypted. When mode is `preferred`, AEAD keys
-are still derived for SMB 3.x sessions (so per-share encryption can use them), but the session
-flag is **not** set — whole-session message encryption is only enforced in `required` mode or
-for shares with `encrypt_data=true`.
+**Per-share encryption**: a share can require encryption, and its TREE_CONNECT response then
+carries `SMB2_SHAREFLAG_ENCRYPT_DATA`. Every later request on that tree must come encrypted. One
+that comes plain is refused `STATUS_ACCESS_DENIED`, in an encrypted reply, but for a CANCEL, and
+for a command that runs on no tree, such as an ECHO.
 
-**Per-share encryption** (`Share.EncryptData`): Individual shares can require encryption via
-the `encrypt_data` flag in share configuration. When set,
-`SMB2_SHAREFLAG_ENCRYPT_DATA` is returned in TREE_CONNECT response.
+**Per session**: there is no such setting. A client may encrypt any message of a session that has
+a key, and the reply to an encrypted request is encrypted, its interim response too.
 
 **Guest sessions**: Never encrypted because guest sessions have no session key for key
 derivation.
@@ -584,8 +585,8 @@ Where:
   the reply to a signed request is signed. An anonymous or a guest session has no key and
   signs nothing
 - **Interim responses** (`STATUS_PENDING`): Never signed; the final response is
-- **Encrypted messages**: Signing is redundant when encryption is active (AEAD provides
-  integrity), but DittoFS still signs to match Windows Server behaviour
+- **Encrypted messages**: Never signed, and a signature inside one is not checked: the
+  cipher's tag already proves who sent it
 
 ---
 

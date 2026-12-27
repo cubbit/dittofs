@@ -27,6 +27,13 @@ type entry struct {
 
 // next is the offset of the member after e, 0 for none: what the header Unwrap
 // returned says, which an encrypted record's first header hides.
+//
+// decision: core does not check that a hidden member's next clears its wrapping:
+// the first member's offset is 0, so a next that points back into the wrapping
+// passes the walk. The protocol refuses one, as SMB's Decode refuses a
+// NextCommand under 64, unaligned or past the record. Only a first header may
+// hide a chain, since later reads a later member's next before its Unwrap.
+// Overturned if a protocol wraps each member on its own.
 func (e *entry) next() int {
 	if e.u != nil {
 		return e.u.Next()

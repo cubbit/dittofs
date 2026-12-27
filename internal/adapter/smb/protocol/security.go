@@ -21,8 +21,15 @@ var (
 	// errUnsigned one with no signature on a session that has a key.
 	errSignature = fmt.Errorf("smb: a signature that does not verify: %w", vfs.ErrAccess)
 	errUnsigned  = fmt.Errorf("smb: an unsigned request on a session that signs: %w", vfs.ErrAccess)
+	// errSealed is an encrypted record that is not its session's client's, and
+	// errInner a message that its record's session cannot answer: either closes
+	// the connection.
+	errSealed = errors.New("smb: an encrypted message that its session's key does not open")
+	errInner  = errors.New("smb: an encrypted message out of place in its record")
+	// errPlain is a request that came plain on a tree that requires encryption.
+	errPlain = fmt.Errorf("smb: a plain request on a tree that requires encryption: %w", vfs.ErrAccess)
 	// errRoom is a reply too long for its buffer to hold in one piece.
-	errRoom = errors.New("smb: a reply whose lent segments its own room cannot hold to sign")
+	errRoom = errors.New("smb: a reply its own room cannot hold in one piece to sign or encrypt")
 )
 
 // Sessions finds the sessions one connection holds: those set up on it, and
@@ -41,30 +48,55 @@ type Held struct {
 	// the session is being set up, and for good on an anonymous or a guest one,
 	// which has no key (RFC 22 §4.1).
 	Signer *Signer
+	// Sealer encrypts the session's messages, the same one on every connection
+	// that holds it. It is nil where Signer is, and where the connection
+	// negotiated no cipher.
+	Sealer *Sealer
+	// Session is the session as its handlers read it, nil while it is being set
+	// up. Files is its opens.
+	Session *Session
+	Files   *FileIDs
 }
 
-// security is SMB's core.Security on one connection: it takes each request's
-// message IDs from the connection's window, checks its signature and signs its
-// reply, and takes a 3.1.1 connection's NEGOTIATE and the reply into its
-// preauthentication hash. It decrypts and encrypts nothing yet.
+// tree is the session's tree of this ID, nil where it has none.
+func (h *Held) tree(id uint32) *Tree {
+	if h == nil || h.Session == nil || h.Session.Trees == nil {
+		return nil
+	}
+	return h.Session.Trees.Get(id)
+}
+
+// security is SMB's core.Security on one connection: it decrypts a request, takes
+// its message IDs from the connection's window, checks its signature and what
+// its tree requires, and signs or encrypts its reply. It takes a 3.1.1
+// connection's NEGOTIATE and the reply into its preauthentication hash.
 type security struct{ conn *Conn }
 
 // Unwrap returns no header, which closes the connection, for a command before
-// NEGOTIATE and for a request outside the window. The window comes before the
-// signature: a refusal is signed under its request's message ID, which then
-// signs no other message, since AES-GMAC's nonce is made of it (RFC 22 §4.1).
-// Every request that reaches the server is unwrapped once, a related one that
-// is answered the failure before it included, so no ID is left behind for the
-// window to wait on. A CANCEL spends none: it carries its target's ID, or in
-// the async form any (MS-SMB2 3.3.5.2.3).
+// NEGOTIATE, for a request outside the window and for what unseal cannot open or
+// place. The window comes before every refusal that is answered: a refusal is
+// signed under its request's message ID, which then signs no other message,
+// since AES-GMAC's nonce is made of it (RFC 22 §4.1). Every request that reaches
+// the server is unwrapped once, a related one that is answered the failure
+// before it included, so no ID is left behind for the window to wait on. A
+// CANCEL spends none: it carries its target's ID, or in the async form any
+// (MS-SMB2 3.3.5.2.3).
 //
-// A malformed header is refused once its ID is taken, and under no key, since
-// nothing has proved the session it names. A malformed CANCEL closes the
-// connection: its answer would go out under its target's message ID.
+// A malformed header is refused once its ID is taken: under no key where it
+// came plain, since nothing has proved the session it names, and encrypted where
+// it came encrypted. A malformed CANCEL closes the connection: its answer would
+// go out under its target's message ID.
 func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (core.Header, error) {
 	v, ok := h.(*header)
 	if !ok {
 		return nil, errForeign
+	}
+	p, _ := prev.(*header) // the one before a related member
+	if v.h == &transform || v.sealed {
+		var err error
+		if v, err = s.unseal(v, rec, p); err != nil {
+			return nil, err
+		}
 	}
 	op := v.Op()
 	cancel, hello := op == wire.CommandCancel, op == wire.CommandNegotiate || op == OpMultiProtocol
@@ -80,7 +112,65 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 	case hello:
 		return v, s.negotiate(v, rec)
 	}
-	return s.verify(v, rec, prev)
+	s.place(v, p)
+	if v.sealed { // which proves it, so it needs no signature (MS-SMB2 3.3.5.2.4)
+		return v, nil
+	}
+	if err := s.verify(v, rec); err != nil {
+		if err == errSignature && op == wire.CommandCancel {
+			return nil, err
+		}
+		return v, err
+	}
+	// A tree that requires encryption refuses a request that came plain, under
+	// encryption, which MS-SMB2 3.3.4.1.4 asks of every reply on it.
+	if v.tree != nil && v.tree.Encrypt && v.needsTree() {
+		v.sealer = v.held.Sealer
+		return v, errPlain
+	}
+	return v, nil
+}
+
+// unseal returns a header of an encrypted record with the sealer its reply goes
+// out under. The record's own opens the record first, in place, and returns the
+// header of the first message in it. An error closes the connection (MS-SMB2
+// 3.3.5.2.1.1, RFC 22 §4.1): a record that its session's client did not encrypt
+// on this connection, a header in it that no reply can be addressed to, a chain
+// that opens related, and an unrelated message of another session than the
+// record's.
+func (s security) unseal(v *header, rec *resources.Buf, p *header) (*header, error) {
+	var sealer *Sealer
+	switch {
+	case v.h == &transform:
+		t, err := wire.DecodeTransform(rec.B)
+		if err != nil {
+			return nil, err
+		}
+		held := s.conn.held(t.SessionID())
+		if held == nil || held.Sealer == nil || !held.Sealer.Open(rec.B, t) {
+			return nil, errSealed
+		}
+		h, err := headerStage(s).Decode(rec, wire.TransformLen)
+		if h == nil {
+			return nil, err
+		}
+		if v = h.(*header); v.Related() {
+			return nil, errInner
+		}
+		sealer = held.Sealer
+	case p != nil:
+		sealer = p.sealer
+	default:
+		if held := s.conn.held((*wire.Transform)(rec.B).SessionID()); held != nil {
+			sealer = held.Sealer
+		}
+	}
+	v.session = (*wire.Transform)(rec.B).SessionID()
+	if sealer == nil || !v.Related() && v.h.SessionID() != v.session {
+		return nil, errInner
+	}
+	v.sealer = sealer
+	return v, nil
 }
 
 // negotiate hashes a record that a NEGOTIATE opens, before the connection has a
@@ -99,6 +189,26 @@ func (s security) negotiate(v *header, rec *resources.Buf) error {
 	return nil
 }
 
+// place finds the session and the tree v runs under: those of p, the one before
+// a related member, and else those its header names. A TREE_CONNECT names no tree,
+// nor does a header in the async form, which has no field for one.
+func (s security) place(v, p *header) {
+	switch {
+	case v.sealed: // unseal has its session
+	case p != nil:
+		v.session = p.session
+	default:
+		v.session = v.h.SessionID()
+	}
+	v.held = s.conn.held(v.session)
+	switch {
+	case p != nil:
+		v.tree = p.tree
+	case v.Op() != wire.CommandTreeConnect && v.h.Flags()&wire.FlagAsyncCommand == 0:
+		v.tree = v.held.tree(v.h.TreeID())
+	}
+}
+
 // verify checks a request's signature against its session's key, and refuses
 // one that a session with a key was sent unsigned (RFC 22 §4.1, MS-SMB2
 // 3.3.5.2.4). The refusal is signed only where the client signed and the server
@@ -110,47 +220,52 @@ func (s security) negotiate(v *header, rec *resources.Buf) error {
 // goes on to its handler unchecked: it is a bind, whose session, dialect and
 // signature are checked in an order of their own (RFC 22 §4.2), or it names a
 // session that is gone. Overturned if a bind is ever told apart here.
-func (s security) verify(v *header, rec *resources.Buf, prev core.Header) (core.Header, error) {
-	v.session = v.h.SessionID()
-	if p, ok := prev.(*header); ok { // the one before a related member
-		v.session = p.session
-	}
-	held := s.conn.held(v.session)
+func (s security) verify(v *header, rec *resources.Buf) error {
 	switch {
-	case !v.signed() && held != nil && held.Signer != nil:
-		return v, errUnsigned
-	case !v.signed(), held == nil && v.Op() == wire.CommandSessionSetup:
-		return v, nil
-	case held == nil:
-		return v, core.ErrNoSession
-	case held.Signer == nil: // a session with no key, or none yet
-		return v, core.ErrNotSupported
+	case !v.signed() && v.held != nil && v.held.Signer != nil:
+		return errUnsigned
+	case !v.signed(), v.held == nil && v.Op() == wire.CommandSessionSetup:
+		return nil
+	case v.held == nil:
+		return core.ErrNoSession
+	case v.held.Signer == nil: // a session with no key, or none yet
+		return core.ErrNotSupported
 	}
-	ok, cancel := held.Signer.Check(v.message(rec)), v.Op() == wire.CommandCancel
-	if !ok && cancel {
-		return nil, errSignature
-	}
-	v.signer = held.Signer
-	if v.inChain() && !cancel { // which has no reply to sign
-		s.conn.chained.add(v.h.MessageID(), held.Signer)
+	ok := v.held.Signer.Check(v.message(rec))
+	v.signer = v.held.Signer
+	if v.inChain() && v.Op() != wire.CommandCancel { // which has no reply to sign
+		s.conn.chained.add(v.h.MessageID(), v.signer)
 	}
 	if !ok {
-		return v, errSignature
+		return errSignature
 	}
-	return v, nil
+	return nil
 }
 
 // signed reports SMB2_FLAGS_SIGNED.
 func (v *header) signed() bool { return v.h.Flags()&wire.FlagSigned != 0 }
 
-// inChain reports whether its record has another message.
-func (v *header) inChain() bool { return v.off != 0 || v.next != 0 }
+// inChain reports whether its record has another message. A later one lies past
+// the first, and the first at 0 or behind a transform header.
+func (v *header) inChain() bool { return v.off >= wire.HeaderLen || v.next != 0 }
 
-// Wrap signs the replies in reply, each over its own bytes, where the client
-// signed the request (MS-SMB2 3.3.4.1.1). core passes a chain's record once,
-// under the header of its first reply, so the others are signed as chained has
-// them. It is also where a NEGOTIATE's reply is taken into the connection's
-// hash, before it is sent, so the hash is there for the client's next request.
+// needsTree reports whether its command runs on a tree (MS-SMB2 3.3.5.2.11).
+func (v *header) needsTree() bool {
+	switch v.Op() {
+	case wire.CommandNegotiate, wire.CommandSessionSetup, wire.CommandLogoff,
+		wire.CommandTreeConnect, wire.CommandEcho, wire.CommandCancel:
+		return false
+	}
+	return true
+}
+
+// Wrap encrypts reply where its request came encrypted, or was refused for not
+// having. Otherwise it signs the replies in it, each over its own bytes, where
+// the client signed the request (MS-SMB2 3.3.4.1.1). core passes a chain's
+// record once, under the header of its first reply: an encrypted one is of one
+// session, and the others of a signed one are signed as chained has them. It is
+// also where a NEGOTIATE's reply is taken into the connection's hash, before it
+// is sent, so the hash is there for the client's next request.
 func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
@@ -160,19 +275,23 @@ func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 		sum := v.preauth.Add(reply.B)
 		s.conn.preauth.Store(&sum)
 	}
-	if v.signer == nil && !v.inChain() {
+	if v.signer == nil && v.sealer == nil && !v.inChain() {
 		return nil
 	}
+	front := 0
+	if v.sealer != nil {
+		front = wire.TransformLen
+	}
 	// ponytail: a READ's data, lent to the reply in the segments it was read
-	// to, is copied into the reply's own buffer to be signed: Go's GCM takes
-	// what it authenticates in one piece. The row that lends counts the data in
+	// to, is copied into the reply's own buffer to be signed or encrypted: Go's
+	// GCM takes a message in one piece. The row that lends counts the data in
 	// its Bound, so the reply has the room. Checksum the segments where they lie,
 	// with a GHASH that takes parts, if a profile of large signed READs shows the
 	// copy.
-	if !reply.Join() {
+	if !reply.Join(front) {
 		return errRoom
 	}
-	for at := 0; ; {
+	for at := front; ; {
 		r := (*wire.Header)(reply.B[at:])
 		next := int(r.NextCommand())
 		signer := v.signer
@@ -181,13 +300,13 @@ func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 		if r.Status() == wire.StatusPending {
 			signer = nil
 		} else if v.inChain() {
-			if s := s.conn.chained.take(r.MessageID()); at != 0 {
+			if s := s.conn.chained.take(r.MessageID()); at != front {
 				signer = s
 			}
 		}
 		end := at + next
 		if next == 0 {
-			if at != 0 { // a chain's last reply is padded too, before it is signed
+			if at != front { // a chain's last reply is padded too, before it is signed
 				var err error
 				if reply.B, err = wire.Chain(reply.B, at, false); err != nil {
 					return err
@@ -195,14 +314,18 @@ func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 			}
 			end = len(reply.B)
 		}
-		if signer != nil {
+		if signer != nil && v.sealer == nil {
 			signer.Sign(reply.B[at:end])
 		}
 		if next == 0 {
-			return nil
+			break
 		}
 		at = end
 	}
+	if v.sealer != nil && !v.sealer.Seal(reply.B, v.session) {
+		return errRoom
+	}
+	return nil
 }
 
 // chained is what signs the reply to each signed member of a connection's

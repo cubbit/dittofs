@@ -6,11 +6,13 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 var (
@@ -42,6 +44,7 @@ type header struct {
 	off  int // where it lies in its record
 	next int // the record's offset of the next member: 0 for the last, pastEnd for a refused step
 
+	sealed  bool  // it came encrypted, in a record Unwrap has opened
 	flaw    error // what is wrong with it, for Unwrap to refuse
 	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
@@ -51,7 +54,10 @@ type header struct {
 	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
 
 	session uint64  // the session it runs under: a related member's is that of the member before it
+	held    *Held   // what the connection held of that session at Unwrap; nil for none
+	tree    *Tree   // the tree Unwrap checked it against: nil where it names none, or none the session has
 	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
+	sealer  *Sealer // encrypts its reply, which is then not signed; nil for a plain one
 }
 
 // message is h's message in its record, from its header to the next member or
@@ -98,6 +104,10 @@ const pastEnd = wire.MaxRecord + 1
 // MS-SMB2 3.3.5.3.1 describes. Nothing writes it.
 var multiProtocol = wire.Header{0xFE, 'S', 'M', 'B', wire.HeaderLen}
 
+// transform stands for the header of an encrypted record, which says nothing of
+// the messages in it until Unwrap opens it. Nothing reads or writes it.
+var transform wire.Header
+
 // headerStage is SMB2's core.HeaderCodec on one connection.
 type headerStage struct{ conn *Conn }
 
@@ -107,7 +117,15 @@ type headerStage struct{ conn *Conn }
 // with no error: Unwrap refuses it, once it has taken its message ID. An SMB1
 // NEGOTIATE naming "SMB 2.???" is a record of its own, and every other SMB1
 // message is closed on (RFC 22 §3.1).
+//
+// The header of an encrypted record is a stand-in, for Unwrap to open the record
+// and return its first message's. One inside it whose NextCommand is no step
+// closes the connection (RFC 22 §4.1).
 func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
+	sealed := wire.IsTransform(rec.B)
+	if sealed && off == 0 {
+		return &header{h: &transform, conn: s.conn}, nil
+	}
 	h, err := wire.DecodeHeader(rec.B, off)
 	if h == nil {
 		if off == 0 && wire.IsMultiProtocolNegotiate(rec.B) {
@@ -115,7 +133,10 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 		}
 		return nil, err
 	}
-	v := &header{h: h, conn: s.conn, off: off, flaw: err}
+	if sealed && errors.Is(err, wire.ErrNextCommand) {
+		return nil, err
+	}
+	v := &header{h: h, conn: s.conn, off: off, sealed: sealed, flaw: err}
 	switch {
 	case errors.Is(err, wire.ErrNextCommand):
 		v.next = pastEnd
@@ -199,9 +220,14 @@ func (headerStage) HasResult(core.Status) bool { return true }
 // most 7 bytes of padding to 8.
 const replyLen = wire.HeaderLen + wire.ErrorLen + 7
 
-// ReplyLen is the most Encode writes for any header, with Chain's padding
-// (RFC 20 §4.7). No transform is added in place: none is served yet.
-func (headerStage) ReplyLen(core.Header) int { return replyLen }
+// ReplyLen is the most Encode writes for any header, with Chain's padding, and
+// what Wrap adds to encrypt the reply to h (RFC 20 §4.7).
+func (headerStage) ReplyLen(h core.Header) int {
+	if v, ok := h.(*header); ok && v.sealer != nil {
+		return replyLen + sealRoom
+	}
+	return replyLen
+}
 
 // router is SMB's core.Router for one connection: SMB has one table for every
 // dialect (RFC 20 §4.8), and the connection's Conn, which every State it
@@ -236,12 +262,9 @@ type routed struct {
 // Route returns the table and a Request of the request's own, whose State is
 // prev's for a related member and a new one on the router's Conn for every
 // other request, a related member with no prev included (RFC 20 §4.7). The
-// request's version is its connection's dialect, 0 until NEGOTIATE fixes one.
-//
-// decision: a request reaches no further than its connection's NEGOTIATE, and
-// a new State holds no session, tree or open: no stage keeps a session or a
-// tree yet, so a row that needs one is refused for its session. Withdrawn once
-// a request's session and tree are resolved here.
+// request's version is its connection's dialect, 0 until NEGOTIATE fixes one, and
+// its level is what its State then holds, so a row that needs a session or a tree
+// the State lacks is refused for it.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	if h.Op() == wire.CommandNegotiate && r.negotiated.Swap(true) {
 		r.conn.Close(ErrNegotiated)
@@ -258,9 +281,56 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 	}
 	if v, ok := h.(*header); ok {
 		s.Charge = v.h.CreditCharge()
+		if err := s.settle(v); err != nil {
+			return r.table, nil, err
+		}
+	}
+	switch {
+	case s.Tree != nil:
+		q.req.Level = core.NeedsTree
+	case s.Session != nil:
+		q.req.Level = core.NeedsSession
 	}
 	q.req.State = s
 	return r.table, &q.req, nil
+}
+
+// errState is a related member that would run under another session or tree than
+// the one Unwrap checked it against.
+var errState = fmt.Errorf("smb: a related request under a session or a tree it was not checked against: %w", vfs.ErrAccess)
+
+// settle gives s, where it has no session, the session and the tree v was
+// unwrapped under. For a related member it checks those the members before it
+// left there (RFC 20 §5.5). Another session than v's is refused. So is another
+// tree, unless the chain connected it, which Unwrap could not know: that one is
+// refused only where it requires encryption, v came plain and v needs a tree. A
+// tree disconnected since is no mismatch: s lets go of it, and a row that needs
+// one says so.
+func (s *State) settle(v *header) error {
+	if s.Session == nil {
+		if v.held == nil {
+			return nil
+		}
+		s.Session, s.Files, s.Tree, s.TreeMade = v.held.Session, v.held.Files, v.tree, false
+	} else if s.Session.ID != v.session {
+		return errState
+	}
+	if s.Tree == nil {
+		return nil
+	}
+	if s.Session.Trees == nil || s.Session.Trees.Get(s.Tree.ID) == nil {
+		s.Tree, s.TreeMade = nil, false
+		return nil
+	}
+	switch {
+	case s.TreeMade:
+		if s.Tree.Encrypt && !v.sealed && v.needsTree() {
+			return errPlain
+		}
+	case v.tree == nil || v.tree.ID != s.Tree.ID:
+		return errState
+	}
+	return nil
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

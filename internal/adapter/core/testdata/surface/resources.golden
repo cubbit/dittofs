@@ -12,7 +12,7 @@ func (b *Buf) GrowHead(n int) bool
 
 func (b *Buf) Head() []byte
 
-func (b *Buf) Join() bool
+func (b *Buf) Join(front int) bool
 
 func (b *Buf) Recharge(to *Budget) error
 
