@@ -132,7 +132,8 @@ type piece struct {
 	b     []byte
 	v     journal.Version
 	mtime int64
-	seg   *fseg // the segment holding it, with the segment model on
+	seg   *fseg  // the segment holding it, with the segment model on
+	rec   uint64 // the sequence number of the record holding it
 	// offloaded is the piece's offloaded bit, set by an offer's report: it
 	// stays held and is no longer dirty, so no later offer carries it.
 	offloaded bool
@@ -574,7 +575,9 @@ func (j *FakeJournal) Forget(ctx context.Context, tag journal.ShareTag) error {
 
 // Strand marks tag as claimed by no share. Like the journal's it refuses tag
 // 0, and keeps the mark in memory only: a reopen forgets it (RFC 1 §3). The
-// fake does not change what a read of the tag's extents answers.
+// tag's own open handle then refuses OffloadMany and Release with
+// ErrStranded; the fake does not change what a read of the tag's extents
+// answers.
 func (j *FakeJournal) Strand(tag journal.ShareTag) error {
 	j.mu.Lock()
 
@@ -812,7 +815,7 @@ func (h *FakeHandle) writeAt(
 		seg.live[h.tag] += n
 	}
 
-	f.pieces = append(f.pieces, piece{off, slices.Clone(p), v, mtime, seg, false})
+	f.pieces = append(f.pieces, piece{off: off, b: slices.Clone(p), v: v, mtime: mtime, seg: seg, rec: j.seq})
 	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
 	j.held[h.tag] += int64(len(p))
 	f.asOf = v
@@ -904,7 +907,7 @@ func (h *FakeHandle) Fill(_ context.Context, id journal.FileID, off int64, p []b
 	}
 	for _, g := range gaps {
 		j.appendRecord(f, g.Len)
-		f.pieces = append(f.pieces, piece{off: g.Off, b: slices.Clone(p[g.Off-off : g.Off-off+g.Len]), v: v, offloaded: true})
+		f.pieces = append(f.pieces, piece{off: g.Off, b: slices.Clone(p[g.Off-off : g.Off-off+g.Len]), v: v, rec: j.seq, offloaded: true})
 	}
 	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
 	j.held[h.tag] += n
