@@ -16,19 +16,19 @@ import (
 // offloaded bit unset, it answers a NotOffloadedError listing every such part,
 // joined and in offset order, and releases nothing. A part the file does not
 // hold is passed over, a zero-length extent names nothing, and a done context
-// is refused first. Release frees
-// no storage: with the segment model on, the released bytes stay on their
-// segment's record bytes and become unreclaimed there at once, until a
-// repack retires the segment.
+// is refused first. Release frees no storage: with the segment model on, the
+// released bytes stay on their segment and become unreclaimed there at once,
+// even with the sync timer held, until a repack retires the segment.
 //
-// ponytail: it appends no release record and draws no headroom, so a Sync's
-// marks never cover one, the headroom never refuses it, a release never rolls
-// a segment or adds record bytes to a share's on-disk figure, and no live
-// release record holds a segment back from a repack's retirement; without the
-// segment model a release also frees room under the share's limit, which
-// counts held bytes there. Model them when an engine test depends on a
-// release's place on the stream, its refusal, or its effect on a limit or a
-// retirement.
+// ponytail: it appends no release record and draws no headroom. So a Sync's
+// marks never cover one, neither the headroom nor the index's cap refuses it,
+// it never rolls a segment or adds record bytes to a share's on-disk figure,
+// a crash never loses it, and a segment it empties waits for a repack, where
+// the journal offers it for retirement at once once its release is durable.
+// Without the segment model it also frees room under the share's limit, which
+// counts held bytes there. Model these when an engine test depends on a
+// release's place on the stream, its refusal, a crash, or its effect on a
+// limit or a retirement.
 func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -96,6 +96,10 @@ func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []j
 // zero-length extent is refused with ErrZeroLength and a malformed one with
 // ErrInvalidExtent, clearing nothing; a read-only journal, then a done
 // context, are refused first.
+//
+// ponytail: it appends no unmark record and draws no headroom, so the
+// headroom never refuses it and there is no durability wait to fail. Model
+// them when an engine test depends on Unmark's refusal or its retry.
 func (h *FakeHandle) Unmark(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
 	j := h.j
 	j.mu.Lock()
@@ -163,8 +167,8 @@ type FakeInspector struct{ j *FakeJournal }
 // Segments returns, with the segment model on, the accounting of every
 // segment not retired, in segment order: the held bytes still on it, its
 // seal and failed flags and its allocation. Without the model it returns
-// nothing. The fake holds no superseded extent and reads no segment, so a
-// row's retained bytes are zero and it is never damaged or suspect.
+// nothing. The fake settles superseded bytes at once and reads no segment, so
+// a row's retained bytes are zero and it is never damaged or suspect.
 //
 // decision: SyncedThrough is -1 on every row, the journal's figure for a
 // segment no stream owes a sync, because every call of the fake is durable on

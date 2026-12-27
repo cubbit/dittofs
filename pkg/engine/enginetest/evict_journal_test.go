@@ -6,6 +6,7 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -294,25 +295,27 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 			done, cancel := context.WithCancel(ctx)
 			cancel()
 
+			// Each call runs as its row is built, in order, before the checks below.
 			var owner *journal.OtherShareError
+			is := func(want error) func(error) bool { return func(err error) bool { return errors.Is(err, want) } }
 			for _, r := range []struct {
-				name string
-				err  error
-				ok   func(error) bool
+				name, want string
+				err        error
+				ok         func(error) bool
 			}{
-				{"Release under a done context", ev.Release(done, id, []journal.Extent{x}), func(err error) bool { return errors.Is(err, context.Canceled) }},
-				{"Unmark under a done context", ev.Unmark(done, id, []journal.Extent{x}), func(err error) bool { return errors.Is(err, context.Canceled) }},
-				{"Release of another share's file", ev.Release(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
-				{"Unmark of another share's file", ev.Unmark(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
-				{"Release of a negative length", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), func(err error) bool { return errors.Is(err, journal.ErrInvalidExtent) }},
-				{"Unmark of a negative length", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), func(err error) bool { return errors.Is(err, journal.ErrInvalidExtent) }},
-				{"Unmark of a zero length", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), func(err error) bool { return errors.Is(err, journal.ErrZeroLength) }},
-				{"Release of a zero length", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), func(err error) bool { return err == nil }},
-				{"Release of a file held nothing of", ev.Release(ctx, none, []journal.Extent{x}), func(err error) bool { return err == nil }},
-				{"Unmark of a file held nothing of", ev.Unmark(ctx, none, []journal.Extent{x}), func(err error) bool { return err == nil }},
+				{"Release under a done context", "context.Canceled", ev.Release(done, id, []journal.Extent{x}), is(context.Canceled)},
+				{"Unmark under a done context", "context.Canceled", ev.Unmark(done, id, []journal.Extent{x}), is(context.Canceled)},
+				{"Release of another share's file", "an OtherShareError", ev.Release(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
+				{"Unmark of another share's file", "an OtherShareError", ev.Unmark(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
+				{"Release of a negative length", "ErrInvalidExtent", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), is(journal.ErrInvalidExtent)},
+				{"Unmark of a negative length", "ErrInvalidExtent", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), is(journal.ErrInvalidExtent)},
+				{"Unmark of a zero length", "ErrZeroLength", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), is(journal.ErrZeroLength)},
+				{"Release of a zero length", "nil", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), is(nil)},
+				{"Release of a file held nothing of", "nil", ev.Release(ctx, none, []journal.Extent{x}), is(nil)},
+				{"Unmark of a file held nothing of", "nil", ev.Unmark(ctx, none, []journal.Extent{x}), is(nil)},
 			} {
 				if !r.ok(r.err) {
-					t.Errorf("%s = %v", r.name, r.err)
+					t.Errorf("%s = %v, want %s", r.name, r.err, r.want)
 				}
 			}
 			if es := entriesOf(in, id); len(es) != 1 || !es[0].Offloaded || es[0].Extent != x {
@@ -342,5 +345,42 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 				t.Errorf("a closed journal's inspection = %d segments and %d files, want none", len(segs), n)
 			}
 		})
+	}
+}
+
+// The fake's own refusals and flags no agreement row can reach, since the
+// journal fixture cannot be made read-only or fail a segment on cue: a
+// read-only journal refuses both calls, Unmark before it looks at the
+// context, and a failed segment reads failed.
+func TestTheFakesEvictionReadOnlyAndFailedSegment(t *testing.T) {
+	j := openedFakeWithSegments(t).(*FakeJournal)
+	h, ev := evictShare(t, j)
+	id := journal.NewFileID([16]byte{'o'})
+	v := write(t, h, id, 0, "offload!")
+	x := journal.Extent{Off: 0, Len: 8}
+	markOffloaded(t, h, id, v, x)
+	j.AddFailed(1, 4, false)
+
+	var failed int
+	for _, s := range j.Inspect().Segments() {
+		if s.Failed {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("Segments lists %d failed segments, want the 1 AddFailed made", failed)
+	}
+
+	j.ReadOnly(syscall.EROFS)
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ev.Release(t.Context(), id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Release on a read-only journal = %v, want ErrJournalReadOnly", err)
+	}
+	if err := ev.Unmark(done, id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Unmark on a read-only journal under a done context = %v, want ErrJournalReadOnly first", err)
+	}
+	if got := entriesOf(j.Inspect(), id); len(got) != 1 || !got[0].Offloaded {
+		t.Errorf("All's entries after the read-only refusals = %+v, want %v held, offloaded", got, x)
 	}
 }
