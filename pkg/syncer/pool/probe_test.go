@@ -659,9 +659,13 @@ func TestTurnRefusesTheQueuedFetchAndLetsTheRunningFinish(t *testing.T) {
 		r := newProbeRig(t, 1)
 		a := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
 		se := a.suite(t)
-		p := blockOf(se, 1, 1, 100)
+		// Two blocks, so the second fetch queues rather than joins the first.
+		p, q := blockOf(se, 1, 1, 100), blockOf(se, 2, 1, 100)
 		if err := a.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
-			t.Fatalf("Upload of the block = %v, want nil", err)
+			t.Fatalf("Upload of the first block = %v, want nil", err)
+		}
+		if err := a.f.Upload(t.Context(), q.Name, 1, q.Attempt); err != nil {
+			t.Fatalf("Upload of the second block = %v, want nil", err)
 		}
 		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
 		if !ok {
@@ -670,7 +674,7 @@ func TestTurnRefusesTheQueuedFetchAndLetsTheRunningFinish(t *testing.T) {
 		running := fetchAsync(a.f.Fetch(t.Context(), p.Name, nil, p.Census()))
 		synctest.Wait()
 		gets := callsOf(a.mem, "get")
-		queued := fetchAsync(a.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		queued := fetchAsync(a.f.Fetch(t.Context(), q.Name, nil, q.Census()))
 		synctest.Wait()
 
 		failHealth(a, remote.DirGet, remote.ErrTransient)

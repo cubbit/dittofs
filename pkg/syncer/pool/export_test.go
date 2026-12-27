@@ -292,6 +292,22 @@ const (
 // starts, before its get loop. Call it before any transfer.
 func SetFlightHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].flightHook = hook }
 
+// Flights is the flights half i lists, under its lock.
+func Flights(s syncer.Syncer, i int) int {
+	h := s.(*pool).halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, fls := range h.flights {
+		n += len(fls)
+	}
+	return n
+}
+
+// SetStartHook makes half i run hook under its lock as a call that found no
+// flight to join starts its own.
+func SetStartHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].startHook = hook }
+
 // SetHandHook makes half i run hook on each flight's goroutine as it is
 // about to hand a chunk to the callers attached. Call it before any transfer.
 func SetHandHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handHook = hook }
@@ -300,6 +316,12 @@ func SetHandHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].hand
 // caller handed a chunk moved past it or left, before the next pull. Call it
 // before any transfer.
 func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handedHook = hook }
+
+// SetDoneHook makes half i hand hook, at each transfer's end, the flow its
+// worker-time is billed to and that worker-time. Call it before any transfer.
+func SetDoneHook(s syncer.Syncer, i int, hook func(flow syncer.FlowID, held time.Duration)) {
+	s.(*pool).halves[i].doneHook = func(f sched.FlowKey, held time.Duration) { hook(syncer.FlowID(f), held) }
+}
 
 // SetEndHook makes half i run hook on each flight's goroutine once the
 // store's stream has ended whole, before the flight gives its worker back.

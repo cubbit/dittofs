@@ -329,7 +329,7 @@ func (l *loop) run(ctx context.Context) error {
 			// allows.
 			l.last = fmt.Errorf("syncer: %w: store %q: %s of block %x: cancelled as a slow tail", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name)
 			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, slowTailRetry, l.t.errors)) {
-				return l.ended(ctx, l.last)
+				return l.ended(ctx, l.stopped(l.last))
 			}
 			continue
 		}
@@ -362,7 +362,7 @@ func (l *loop) run(ctx context.Context) error {
 		switch v.retry {
 		case errorRetry:
 			if !l.retry(ctx, rule) {
-				return l.ended(ctx, err)
+				return l.ended(ctx, l.stopped(err))
 			}
 		case verifyRetry:
 			// decision: the re-get takes no budget token and waits no
@@ -395,17 +395,30 @@ func (l *loop) op() string {
 	return "put"
 }
 
-// closed is the transfer's error once a close stopped it before a try: the
-// last try's error, which wraps remote.ErrTransient after a slow tail since
-// the cut try's put may still have landed, or, before any try, the flow's
-// closed refusal, nothing having been sent, counted as a refusal like one
-// at admission.
+// closed is the transfer's error once a close stopped it before a try or in
+// a retry's backoff (see stopped): for a put that tried, the last try's
+// error, which wraps remote.ErrTransient after a slow tail since the cut
+// try's put may still have landed; otherwise the flow's closed refusal,
+// counted as a refusal like one at admission. A get landed nothing whatever
+// it tried, and its callers tell a close from its refusal (see foreign).
 func (l *loop) closed() error {
-	if l.last != nil {
+	if l.last != nil && l.dir != remote.DirGet {
 		return l.last
 	}
 	l.cl.sh.refused[sched.Closed].Add(1)
 	return l.cl.f.refusal(sched.Closed)
+}
+
+// stopped is the transfer's error once a retry did not start: closed's
+// once its flow closed, which stops a backoff, so a get stopped there by a
+// close ends with the closed refusal; otherwise err, the last try's. A close
+// wins over a retry refused for its attempts or budget at the same moment:
+// a get then ends refused, which sends other flows' callers to fetch again.
+func (l *loop) stopped(err error) error {
+	if l.cl.f.closed.Load() {
+		return l.closed()
+	}
+	return err
 }
 
 // ended is the transfer's error once its retries stopped short: err, the
@@ -517,7 +530,7 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 	}
 	sh.retries[retryThrottled].Add(1)
 	h.waiting[&cl.e] = cl
-	cl.fh.depth[cl.e.Class].Add(1)
+	h.queued(cl, 1)
 	requeued := h.clock.Elapsed()
 	cl.since = requeued
 	h.dispatch()

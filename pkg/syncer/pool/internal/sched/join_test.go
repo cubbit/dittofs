@@ -12,126 +12,94 @@ import (
 func (r *rig) join(f FlowKey, c Class, to *Entry) {
 	r.t.Helper()
 
-	if v, err := r.s.Join(f, c, to); err != nil || v != nil {
-		r.t.Fatalf("Join of flow %d class %d = %v, %v; want no victim and nil", f, c, v, err)
+	if err := r.s.Join(f, c, to); err != nil {
+		r.t.Fatalf("Join of flow %d class %d = %v, want nil", f, c, err)
 	}
 
 	r.checkWaiters("after a join")
 }
 
-// A join at a full bound, its flow under its share, displaces another flow's
-// youngest entry not joined, never the entry it joins; from a flow at its
-// share it is refused, displacing nothing (a join that skips the waiter
-// count passes the bound; one that displaces its own target refuses its
-// starter).
-func TestJoinAtFullBound(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		joiner FlowKey
-		victim int // index of flow 1's entry displaced, or -1 for a refusal
-	}{
-		{"under its share", 3, 2},
-		{"at its share", 2, -1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
-			r.store(1, 1, 2, 3)
-			es := r.add(1, Background, block, 4)
-			r.add(2, Background, block, 4)
+// A flow's joined callers of a class are bounded by the queue length, past
+// which a join is refused as QueueFull, and take no slot of the waiter
+// bound: once one flow holds its cap of joins, the half still counts only
+// its queued entries, and another flow's call is admitted (a join counted
+// against the bound raises the count past them; one past the cap is
+// admitted).
+func TestJoinsHaveAPerFlowCap(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2, 3, 4)
+	r.add(1, Background, block, 4)
+	r.add(2, Background, block, 4)
+	running := r.next() // joins of a running entry convert nothing
 
-			v, err := r.s.Join(tc.joiner, Background, es[3])
-			r.checkWaiters("after the join")
+	for range 4 {
+		r.join(3, Background, running)
+	}
 
-			if tc.victim < 0 {
-				if !errors.Is(err, WaitersFull) || v != nil || r.s.waiters != 8 || es[3].joined {
-					t.Fatalf("Join = %v, %v with %d waiters, target joined %v; want refused as WaitersFull, no victim, 8 waiters, target not joined", v, err, r.s.waiters, es[3].joined)
-				}
+	if err := r.s.Join(3, Background, running); !errors.Is(err, QueueFull) {
+		t.Fatalf("a fifth join of flow 3's background = %v, want QueueFull at its cap of 4", err)
+	}
 
-				return
-			}
+	r.checkWaiters("after the refused join")
 
-			if err != nil || len(v) != 1 || v[0] != es[tc.victim] || v[0].Refused != Displaced {
-				t.Fatalf("Join = %v, %v; want flow 1's entry %d displaced", v, err, tc.victim)
-			}
+	if got, w := r.fc(3, Background).joined, r.s.waiters; got != 4 || w != 7 {
+		t.Fatalf("flow 3 counts %d joined callers and the half %d waiters, want the cap of 4 and 7, the queued entries", got, w)
+	}
 
-			if es[3].state != waiting || r.s.waiters != 8 {
-				t.Fatalf("joined entry in state %d, %d waiters; want it still queued and the bound of 8", es[3].state, r.s.waiters)
-			}
-		})
+	if _, v, err := r.try(4, Background); err != nil || v != nil {
+		t.Fatalf("flow 4's call beside flow 3's joins = %v, %v; want admitted, refusing nothing", v, err)
 	}
 }
 
-// A demand join evicts the youngest queued speculation no caller joined, so
-// never the entry it joins, and with only joined speculation queued it is
-// refused (a join that evicts its own target).
-func TestDemandJoinEvicts(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		spec int // speculative entries flow 2 queues, beside background
-	}{
-		{"another queued", 2},
-		{"only its target", 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
-			r.store(1, 1, 2)
-			r.add(1, Demand, block, 4)
-			r.add(2, Background, block, 4-tc.spec)
-			spec := r.add(2, Speculation, block, tc.spec)
-			to := spec[len(spec)-1]
-
-			v, err := r.s.Join(1, Demand, to)
-			r.checkWaiters("after the join")
-
-			if tc.spec == 1 {
-				if !errors.Is(err, WaitersFull) || v != nil || to.state != waiting {
-					t.Fatalf("Join = %v, %v, target state %d; want refused as WaitersFull and its target still queued", v, err, to.state)
-				}
-
-				return
-			}
-
-			if err != nil || len(v) != 1 || v[0] != spec[0] || v[0].Refused != Evicted || to.state != waiting {
-				t.Fatalf("Join = %v, %v, target state %d; want the other speculation evicted and the target queued", v, err, to.state)
-			}
-		})
-	}
-}
-
-// At a full bound an Add under its share displaces no entry a caller joined:
-// with only joined entries to take, it is refused (a displacement that takes
-// a joined entry refuses its joined callers for the bound).
+// At a full bound an Add under its share displaces no entry a caller joined,
+// passing over the youngest when it is joined: it takes the youngest not
+// joined (a displacement that takes a joined entry refuses its joined
+// callers and frees no slot).
 func TestAddPassesOverJoinedEntries(t *testing.T) {
 	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
-	r.store(1, 1, 2, 3)
+	r.store(1, 1, 2, 3, 4)
+	spec := r.add(1, Speculation, block, 4)
+	r.join(2, Speculation, spec[3])
+	r.join(2, Speculation, spec[2])
+	r.add(1, Background, block, 4)
+	r.add(4, Background, block, 2)
 
-	for _, e := range r.add(1, Background, block, 4) {
-		r.join(2, Background, e)
-	}
-
-	r.refused(3, Background, WaitersFull)
-
-	if got := r.fc(1, Background).len; got != 4 {
-		t.Fatalf("flow 1 holds %d joined entries after the refused call, want its 4", got)
+	if v := r.victim(3, Speculation, Displaced); v != spec[1] {
+		t.Fatalf("the displaced entry is %p, want flow 1's youngest speculation not joined, %p", v, spec[1])
 	}
 }
 
-// Eviction passes over every joined speculation, not only the join's
-// target: the youngest is joined, so the older one is evicted (an eviction
-// that skips only its target takes the joined one).
-func TestDemandJoinEvictsPastJoinedSpeculation(t *testing.T) {
-	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 5, Waiters: 10, MaxBlock: block})
-	r.store(1, 1, 2)
-	r.add(1, Demand, block, 5)
-	r.add(2, Background, block, 1)
-	spec := r.add(2, Speculation, block, 3)
-	r.join(2, Speculation, spec[1])
+// A demand at its full queue evicts the youngest queued speculation no
+// caller joined, passing over a younger joined one, and with only joined
+// speculation queued it is refused (an eviction that takes a joined entry
+// refuses its joined callers).
+func TestDemandEvictsPastJoinedSpeculation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		joined int // flow 2's speculation joined, youngest first
+	}{
+		{"an older one not joined", 1},
+		{"all joined", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := boundRig(t)
+			r.store(1, 1, 2, 3)
+			r.add(1, Demand, block, 4)
+			spec := r.add(2, Speculation, block, 3)
+			for i := range tc.joined {
+				r.join(3, Speculation, spec[len(spec)-1-i])
+			}
 
-	v, err := r.s.Join(1, Demand, spec[2])
-	r.checkWaiters("after the join")
+			if tc.joined == len(spec) {
+				r.refused(1, Demand, QueueFull)
 
-	if err != nil || len(v) != 1 || v[0] != spec[0] || v[0].Refused != Evicted {
-		t.Fatalf("Join = %v, %v, oldest speculation refused as %v; want the oldest %p evicted, passing over the joined %p", v, err, spec[0].Refused, spec[0], spec[1])
+				return
+			}
+
+			if v := r.victim(1, Demand, Evicted); v != spec[1] {
+				t.Fatalf("the evicted entry is %p, want the youngest speculation not joined, %p", v, spec[1])
+			}
+		})
 	}
 }
 
@@ -181,26 +149,20 @@ func TestRehomeIntoFullDemandQueue(t *testing.T) {
 	}
 }
 
-// A starter leaving a queued entry another caller joined drops one waiter of
-// its flow and leaves the entry queued, to be dispatched (a leave that removes
-// the entry others wait on).
-func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
+// The first join of a queued entry converts it: its starter's waiter leaves
+// the bound and is counted nowhere in the scheduler, and the entry stays
+// queued, to be dispatched (a conversion that keeps the
+// starter's waiter counts a caller twice; one that counts it a joined caller
+// takes a slot of its flow's cap).
+func TestConvertedStarterIsCountedNowhere(t *testing.T) {
 	r := newRig(t, 1, 1)
 	r.store(1, 1, 2)
 	e := r.add(1, Background, block, 1)[0]
 	r.join(2, Background, e)
 
-	// The starter's waiter is now a joined caller of its flow, not the entry's.
-	if fc := r.fc(1, Background); fc.joined != 1 || !e.converted {
-		t.Fatalf("after the first join flow 1 holds %d joined callers, entry converted %v; want 1 and true", fc.joined, e.converted)
-	}
-
-	before := r.s.FlowWaiters(1)
-	r.s.Leave(1, Background)
-	r.checkWaiters("after the leave")
-
-	if got := r.s.FlowWaiters(1); got != before-1 || e.state != waiting {
-		t.Fatalf("after the starter's Leave flow 1 counts %d waiters, entry state %d; want %d and still queued", got, e.state, before-1)
+	r.checkWaiters("after the first join")
+	if fc := r.fc(1, Background); fc.joined != 0 || r.s.FlowWaiters(1) != 0 || !e.converted || e.state != waiting {
+		t.Fatalf("after the first join flow 1 holds %d joined callers and %d waiters, entry converted %v in state %d; want 0, 0, true and still queued", fc.joined, r.s.FlowWaiters(1), e.converted, e.state)
 	}
 
 	if got := r.next(); got != e {
@@ -268,7 +230,7 @@ func TestPromoteWithNothingQueued(t *testing.T) {
 }
 
 // A requeue adds no waiter for an entry whose first join found it queued
-// fresh, its starter a joined caller already, and its starter's waiter for
+// fresh, its starter out of the bound already, and its starter's waiter for
 // any other, whatever its joins; a requeued entry re-homed goes to its new
 // flow's demand queue in backoff, holding it until Release, its own waiter,
 // if any, moving with it (a requeue that counts a converted entry again lets
@@ -368,7 +330,6 @@ func TestReAddedEntryIsFresh(t *testing.T) {
 	es := r.add(1, Background, block, 4)
 	r.join(2, Background, es[3])
 	r.s.Leave(2, Background)
-	r.s.Leave(1, Background)
 	r.s.Remove(es[3])
 
 	if v, err := r.s.Add(es[3]); err != nil || v != nil || es[3].joined || es[3].converted {
@@ -383,10 +344,10 @@ func TestReAddedEntryIsFresh(t *testing.T) {
 	}
 }
 
-// Closing a flow drops its joined callers' waiters, and a later Leave of the
-// closed flow does nothing (a close that keeps them shrinks the bound for
-// good).
-func TestCloseFlowDropsJoinedCallers(t *testing.T) {
+// A Leave of a flow closed after its callers joined does nothing: it does
+// not panic, and the entry they joined stays queued (a Leave that looks the
+// closed flow up panics on it).
+func TestLeaveOfAClosedFlowDoesNothing(t *testing.T) {
 	r := newRig(t, 1, 1)
 	r.store(1, 1, 2)
 	e := r.add(1, Background, block, 1)[0]
@@ -395,22 +356,18 @@ func TestCloseFlowDropsJoinedCallers(t *testing.T) {
 
 	r.s.CloseFlow(2)
 	r.checkWaiters("after the close")
-
-	if r.s.waiters != 1 {
-		t.Fatalf("after closing the joiner's flow the half counts %d waiters, want 1, the starter's", r.s.waiters)
-	}
-
 	r.s.Leave(2, Background)
 	r.checkWaiters("after a Leave of the closed flow")
 
-	if r.s.waiters != 1 || e.state != waiting {
-		t.Fatalf("after a Leave of the closed flow: %d waiters, entry state %d; want 1 and still queued", r.s.waiters, e.state)
+	if e.state != waiting {
+		t.Fatalf("after a Leave of the closed flow the entry is in state %d, want still queued", e.state)
 	}
 }
 
-// One join below the waiter bound costs the same operations at 1, 10, 100 and
-// 1,000 waiting flows: no scan of the flows. At a full bound it displaces as
-// Add does, by its scan (the ponytail: at displaceable).
+// One join costs the same operations at 1, 10, 100 and 1,000 waiting flows:
+// no scan of the flows. The entry joined is its flow's only one, so the
+// conversion unlinks that flow from the flows holding waiters, a cost the
+// counter sees.
 func TestOperationsPerJoinAreFlat(t *testing.T) {
 	var want uint64
 
@@ -423,10 +380,9 @@ func TestOperationsPerJoinAreFlat(t *testing.T) {
 			r.add(FlowKey(f), Background, block, 3)
 		}
 
-		// The joiner holds no waiter yet, so the join links it among the
-		// flows holding some: a cost the counter sees.
 		r.s.AddFlow(1, FlowKey(n))
-		to := r.fc(0, Background).head()
+		r.s.AddFlow(1, FlowKey(n+1))
+		to := r.add(FlowKey(n+1), Background, block, 1)[0]
 		before := r.s.ops
 		r.join(FlowKey(n), Demand, to)
 
@@ -442,3 +398,60 @@ func TestOperationsPerJoinAreFlat(t *testing.T) {
 }
 
 func className(c Class) string { return [...]string{"demand", "background", "speculation"}[c] }
+
+// Promote changes nothing for an entry already a demand, or holding no worker:
+// a second demand joining a promoted flight must not charge its flow a block
+// it does not owe.
+func TestPromoteChangesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		class    Class
+		dispatch bool
+	}{
+		{"already a demand", Demand, true},
+		{"queued", Speculation, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 2, 1)
+			r.store(1, 1)
+			e := r.add(1, tc.class, block, 1)[0]
+			if tc.dispatch {
+				r.next()
+			}
+
+			d := r.fc(1, Demand)
+			running, deficit := d.running, d.deficit
+			r.s.Promote(e)
+
+			if e.Class != tc.class || d.running != running || d.deficit != deficit {
+				t.Fatalf("Promote left class %d, %d demands running, demand deficit %d; want %d, %d, %d unchanged", e.Class, d.running, d.deficit, tc.class, running, deficit)
+			}
+		})
+	}
+}
+
+// A released guess re-homed to the head of a flow on its ring in debt: the
+// flow no longer covers its head, so it parks.
+func TestRehomeJudgesTheNewHead(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1, 2)
+	guess := r.add(1, Speculation, block, 1)[0]
+	r.next()
+	r.s.Requeue(guess)
+	r.s.Release(guess)
+
+	r.add(2, Demand, block, 1)
+	r.add(2, Demand, 0, 1)
+	r.over(r.next(), 1)
+
+	if fc := r.fc(2, Demand); fc.where != onRing || fc.deficit >= 0 {
+		t.Fatalf("flow 2's demand is placed %d with a deficit of %d, want it on its ring in debt, its 0-byte head covered", fc.where, fc.deficit)
+	}
+
+	r.join(2, Demand, guess)
+	r.s.Rehome(guess, 2)
+
+	if !r.s.Parked(2, Demand) {
+		t.Fatalf("flow 2's demand is placed %d with a deficit of %d before a block of %d, want it parked for its new head", r.fc(2, Demand).where, r.fc(2, Demand).deficit, block)
+	}
+}

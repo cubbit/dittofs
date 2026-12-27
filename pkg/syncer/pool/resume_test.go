@@ -594,3 +594,34 @@ func TestFetchWireBytes(t *testing.T) {
 		})
 	})
 }
+
+// A joined caller of an encrypted block's ranged fetch is yielded every chunk
+// after the starter left in the retry's backoff and cleared its census: the
+// flight reads its own copy (a flight that reads the starter's census decodes
+// the retry's bodies against none, and fails them as corrupt).
+func TestStarterClearingItsCensusBreaksNoJoinersRetry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		k := keystest.NewMemory()
+		k.Give(codecNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
+		e := newCodecChain(t, smallMax, remote.ChecksumNone, []transform.Config{{Name: "aes-gcm"}}, k)
+		startEnv(t, e, 1, 1, slog.New(slog.DiscardHandler))
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		_, f, _ := e.recorded(t)
+		undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
+		defer undo()
+		mine := slices.Clone(census)
+		ctx, cancel := context.WithCancel(t.Context())
+		starter := fetchAsync(f.Fetch(ctx, name, ranges, mine))
+		synctest.Wait() // its first try failed, its backoff running
+		joiner := fetchAsync(f.Fetch(t.Context(), name, ranges, census))
+		synctest.Wait()
+		cancel()
+		<-starter
+		clear(mine)
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the joiner was yielded %x and %v once the starter cleared its census, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+	})
+}
