@@ -71,6 +71,7 @@ type ReconnectMatch struct {
 	Lease  LeaseKey        // zero: none presented
 	Name   []byte          // the last component the reconnect names; nil: none compared, while an empty one is another name
 	Fold   entity.FoldRule // the share's rule for comparing Name
+	Adopt  bool            // the caller's client may receive another client's open, one under no lease key, which moves to it
 }
 
 // OpenMode is what an open may do, and what it refuses other opens.
@@ -302,10 +303,13 @@ type Opens interface {
 	// within its Timeout, to session s, answering it with the lease covering
 	// it. It matches only the open's client, its share, its create ID and its
 	// lease key; anything else is ErrNoReclaim, as for an open that does not
-	// exist. One that matches is ErrInvalid when the open is under a lease and
-	// m names another file, unless the open is delete on close or its entry is
-	// gone, and ErrAccess when only its principal is another. A refusal changes
-	// nothing.
+	// exist. With m.Adopt an open under no lease key matches whichever client
+	// holds it, and is who's client's from then on, with its grant and its
+	// locks, past that client's caps too; ErrNoReclaim when that client holds
+	// an open under its create ID. One that matches is ErrInvalid when the open
+	// is under a lease and m names another file, unless the open is delete on
+	// close or its entry is gone, and ErrAccess when only its principal is
+	// another. A refusal changes nothing.
 	Reconnect(ctx context.Context, who Caller, o entity.OpenID, m ReconnectMatch, s entity.SessionRef) (OpenResult, error)
 	// Flushed reports a flush through open o, at the file's loss sequence
 	// loss: ErrLost, once, when a loss happened since the open was made or
@@ -1097,7 +1101,7 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 // whose end releases the client's record, so the timer looks at it. Its locks and its
 // grant are gone by then, so the timer finds what else the client holds.
 func (t *Table) dropOpen(e *entry, o *open) {
-	t.unowe(o)
+	t.unowe(o, o.Client)
 	delete(e.opens, o.Ref.Token)
 	// The create ID goes before the reference it names, so a replay that
 	// finds the ID finds the file too.

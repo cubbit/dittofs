@@ -582,13 +582,19 @@ func (t *Table) recount(g *grant) bool {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	if held {
-		t.granted[g.client]++
-		return t.granted[g.client] == maxGrants
+		return t.countGrantLocked(g.client, 1)
 	}
-	if t.granted[g.client]--; t.granted[g.client] <= 0 {
-		delete(t.granted, g.client)
-	}
+	t.countGrantLocked(g.client, -1)
 	return false
+}
+
+// countGrantLocked adds n, 1 or -1, to the grants client c's budget counts,
+// and reports whether they are now the whole budget; the caller holds idx.
+func (t *Table) countGrantLocked(c entity.ClientID, n int) bool {
+	if t.granted[c] += n; t.granted[c] <= 0 {
+		delete(t.granted, c)
+	}
+	return t.granted[c] == maxGrants
 }
 
 // recallEnded records that a recall of g on e's file ended: the file is

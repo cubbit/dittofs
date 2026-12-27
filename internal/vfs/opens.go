@@ -624,7 +624,7 @@ func (fs *Filesystem) reconnect(ctx context.Context, a *admitted, c vfs.Call, re
 	m := openstate.ReconnectMatch{
 		Share: a.share.ID, Create: req.CreateID, Lease: req.Lease,
 		Name: append([]byte{}, req.Name...), // never nil: a reconnect naming nothing names another file than a lease's
-		Fold: a.share.Fold,
+		Fold: a.share.Fold, Adopt: req.Adopt,
 	}
 	o, err := fs.opens.Reconnect(ctx, a.who(), req.Reconnect.Open, m, c.Session)
 	if err != nil {

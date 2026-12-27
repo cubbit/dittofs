@@ -26,11 +26,14 @@ const MaximumAllowed Access = 0x02000000
 //
 // A reconnect matches the open Reconnect names on the call's client, the share
 // Dir or H lies in, CreateID and Lease; anything else is refused as an open
-// that does not exist. One that matches is ErrInvalid when the open is under a
-// lease and Name, compared under the share's fold rule, is not the name the
-// file now has, unless the open is delete on close or that name is gone; then
-// ErrAccess when the caller is not the open's principal. A refusal leaves the
-// open as it was. What else the request asks is ignored.
+// that does not exist. With Adopt, an open under no lease matches whichever
+// client holds it, and moves to the call's with its oplock and locks, unless
+// that client holds an open under the same CreateID. One that matches is
+// ErrInvalid when the open is under a lease and Name, compared under the
+// share's fold rule, is not the name the file now has, unless the open is
+// delete on close or that name is gone; then ErrAccess when the caller is not
+// the open's principal. A refusal leaves the open as it was. What else the
+// request asks is ignored.
 //
 // An open of a directory is granted no caching grant and no durability,
 // whatever it asks: its session's end closes it, and no reconnect finds it.
@@ -75,6 +78,7 @@ type OpenRequest struct {
 	Instance   AppInstance   // zero: none
 	Replay     bool          // a create marked as a replay: one whose CreateID names an open its client holds answers that open and changes nothing
 	Reconnect  *OpenRef      // a durable reconnect: the open its FileId names, as DecodeFileID reads it; nil: a new open
+	Adopt      bool          // a reconnect may move another client's open to the call's client: one a later session can come back as
 	Reclaim    bool          // an open the client held before its shard lost its state
 	Snapshot   []byte        // the snapshot opened; nil: the live file
 

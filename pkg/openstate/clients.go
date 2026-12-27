@@ -1441,6 +1441,9 @@ func (t *Table) holdsAnyLocked(c entity.ClientID) bool {
 func (t *Table) releaseClient(ctx context.Context, c entity.ClientID, out *outbox) {
 	for _, h := range t.heldBy(c) {
 		_ = t.step(h.file, func(e *entry) error {
+			if now, _ := t.refs.get(refKey{h.ref.Shard, h.ref.Token}); now.client != c {
+				return nil // released, or moved by another client's reconnect, since it was listed
+			}
 			if ls := e.lstates[h.ref.Token]; h.ref.Type == StateLock && ls != nil {
 				t.dropLockState(e, ls)
 				t.serve(ctx, e, out)
