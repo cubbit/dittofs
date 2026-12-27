@@ -292,6 +292,7 @@ func TestATreeConnectsPathNamesAShare(t *testing.T) {
 		{`\\server`, connect(t, `\\nas`), statusInvalidParameter},
 		{`\\\share`, connect(t, `\\`+f.share()[len(`\\nas`):]), statusInvalidParameter},
 		{`\server\share`, connect(t, f.share()[1:]), statusInvalidParameter},
+		{`server\share`, connect(t, f.share()[2:]), statusInvalidParameter},
 		{`\\server\share\directory`, connect(t, f.share()+`\directory`), statusInvalidParameter},
 	} {
 		s := f.state(protocol.SessionAuthenticated, sealed())
@@ -436,6 +437,15 @@ func TestATreeConnectReportsTheSharesFlags(t *testing.T) {
 			s.Session.Trees.RemoveAll()
 		}
 	}
+
+	// A client that asks for no persistent handle is told of availability too.
+	f.Mem.SMBFlags(t, f.Mem.Store.Share.ID, vfs.SMBContinuouslyAvailable)
+	s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(0x0311, 0, [16]byte{}, nil, nil))
+	rep, _ := f.run(t, s, f.signedIn(), connect(t, f.share()))
+	if res := connected(t, rep, s); res.Capabilities != 0x10|0x40 {
+		t.Errorf("a 3.1.1 client that asks for no capability: capabilities %#x, want 0x50", res.Capabilities)
+	}
+	s.Session.Trees.RemoveAll()
 }
 
 // A share whose policy asks for a Kerberos ticket refuses a session signed in

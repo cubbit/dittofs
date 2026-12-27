@@ -30,9 +30,11 @@ const (
 	treePathOffsetAt = 4 // PathOffset, after Flags
 	treeFixedLen     = 8 // the body up to its variable part
 
-	// treeExtensionLen is the extension before its path:
-	// TreeConnectContextOffset, TreeConnectContextCount and Reserved.
-	treeExtensionLen = 4 + 2 + 10
+	// The extension before its path.
+	treeContextOffsetLen = 4 // TreeConnectContextOffset
+	treeContextCountLen  = 2 // TreeConnectContextCount
+	treeReservedLen      = 10
+	treeExtensionLen     = treeContextOffsetLen + treeContextCountLen + treeReservedLen
 
 	treeExtensionPresent = 0x0004 // EXTENSION_PRESENT
 )

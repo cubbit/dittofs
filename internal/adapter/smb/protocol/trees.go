@@ -68,6 +68,10 @@ func NewTrees(pool *resources.Budget, files *FileIDs) *Trees {
 // share. 0 is what a request with no tree carries, and is not issued. A
 // session that has used every ID connects no more trees until its client signs
 // in again. Overturned if a client is found that needs small or reused IDs.
+//
+// ponytail: a tree is charged to the pool alone and not to its client's
+// address, so one address's sessions may fill the pool with trees. Charge it
+// through the pool's ReserveFor, once that exists.
 func (t *Trees) Add(tree Tree) (*Tree, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
