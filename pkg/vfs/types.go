@@ -571,7 +571,11 @@ const (
 // applied in the create's transaction: an access list it names takes the
 // inherited one's place and gives the file its permission bits, umask or
 // not, and naming the audit list asks the system-security right, ErrAccess
-// without it.
+// without it. Xattrs are the new file's xattrs, applied in order in the
+// create's transaction as ChangeXattrs applies a list, with no right asked on
+// the new file: a list it refuses creates nothing, with the same error, and a
+// create or an open that finds the file, overwriting it or not, leaves that
+// file's xattrs as they are.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
@@ -582,6 +586,7 @@ type CreateArgs struct {
 	Unchecked bool
 	Umask     uint32
 	ACL       *ACLSet
+	Xattrs    []Xattr
 }
 
 // ReadResult is what Read answers: N, the bytes read, whether they reach the

@@ -889,8 +889,8 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 
 // newFile is what the store creates for ca: its mode from ca's attributes, a
 // symlink's 0777 where they name none, a device number's major in its high
-// 32 bits, as NFS's specdata pairs them, and ca's umask and ACL set, which
-// the store's create applies in its transaction. A symlink with no target
+// 32 bits, as NFS's specdata pairs them, and ca's umask, ACL set and xattrs,
+// which the store's create applies in its transaction. A symlink with no target
 // is invalid.
 func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
@@ -900,7 +900,7 @@ func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	nf := metadata.NewFile{
 		Type: t, Mode: ca.Attrs.Mode, Attrs: ca.Attrs, Target: ca.Target,
 		Device: entity.DeviceID{Major: uint32(ca.Dev >> 32), Minor: uint32(ca.Dev)},
-		Umask:  ca.Umask, ACL: ca.ACL,
+		Umask:  ca.Umask, ACL: ca.ACL, Xattrs: ca.Xattrs,
 	}
 	if t == entity.Symlink && !ca.Attrs.Changes(entity.AttrMode) {
 		nf.Mode = 0o777

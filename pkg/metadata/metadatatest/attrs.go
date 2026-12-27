@@ -685,6 +685,75 @@ func testChangeXattrsBounds(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §2.7: a create applies its xattrs to the new file by ChangeXattrs's
+// rule, asking no right on that file, in its own transaction: a list
+// ChangeXattrs refuses, one found past the count only once applied included,
+// is refused with the same error and makes no file.
+func testCreateWithXattrs(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	alice := f.member("alice", f.group("eng"))
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	half := strings.Repeat("v", 64<<10/2)
+	var full []entity.Xattr
+	for i := range xattrsPerFile {
+		full = append(full, attr(fmt.Sprintf("k%04d", i), "v"))
+	}
+
+	for _, c := range []struct {
+		what string
+		list []entity.Xattr
+		want []string
+		held int // where set, how many the file holds, in place of want
+	}{
+		{"two spellings of one name", []entity.Xattr{attr("Foo", "1"), attr("foo", "2")}, []string{"Foo=2"}, 0},
+		{"a set, then an empty value", []entity.Xattr{attr("Bar", "1"), attr("bar", "")}, nil, 0},
+		{"names at the count", append(slices.Clone(full), attr("K0000", "w")), nil, xattrsPerFile},
+	} {
+		// The mode grants its owner nothing, so a right asked would refuse her.
+		h, made, err := ns.Create(ctx, alice, pub, []byte(c.what), metadata.NewFile{Type: entity.Regular, Xattrs: c.list})
+		if err != nil {
+			t.Errorf("a create with %s: %v", c.what, err)
+			continue
+		}
+		got := f.heldXattrs(h)
+		if c.held != 0 {
+			if len(got) != c.held {
+				t.Errorf("a create with %s made a file holding %d xattrs, want %d", c.what, len(got), c.held)
+			}
+		} else if !slices.Equal(got, c.want) {
+			t.Errorf("a create with %s made a file holding %q, want %q", c.what, got, c.want)
+		}
+		if stored, err := files.Get(ctx, f.admin, h); err != nil || stored.Version != made.Version {
+			t.Errorf("a create with %s answered Version %v, the file has %v (%v)", c.what, made.Version, stored.Version, err)
+		}
+	}
+
+	being := func(want error) func(error) bool {
+		return func(err error) bool { return errors.Is(err, want) }
+	}
+	first := attr("a", "1")
+	for _, c := range []struct {
+		what string
+		list []entity.Xattr
+		want string
+		is   func(error) bool
+	}{
+		{"an empty name last", []entity.Xattr{first, attr("", "v")}, "ErrInvalidName", being(entity.ErrInvalidName)},
+		{"a name of 256 bytes last", []entity.Xattr{first, attr(strings.Repeat("n", 256), "v")}, "ErrNameTooLong", being(entity.ErrNameTooLong)},
+		{"values past the bound together", []entity.Xattr{attr("a", half), attr("b", half), attr("c", "v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig)},
+		{"values past the bound together, one name repeated", []entity.Xattr{attr("a", half), attr("A", half), attr("a", "v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig)},
+		{"names past the count", append(slices.Clone(full), attr("past", "v")), "no space", func(err error) bool { return isCode(err, merrs.ErrNoSpace) }},
+	} {
+		if _, _, err := ns.Create(ctx, alice, pub, []byte("refused"), metadata.NewFile{Type: entity.Regular, Mode: 0o644, Xattrs: c.list}); !c.is(err) {
+			t.Errorf("a create with %s: %v, want %s", c.what, err, c.want)
+		}
+		if _, _, err := ns.Lookup(ctx, f.admin, pub, []byte("refused")); !merrs.IsNotFoundError(err) {
+			t.Fatalf("a create with %s left its name: %v, want not found", c.what, err)
+		}
+	}
+}
+
 // RFC 6 §8.3 and RFC 7 §9.4: the version floor is the highest Version any
 // file of the share reports, a directory's deltas and a chmod included, so a
 // journal opened above it never reissues a change attribute.

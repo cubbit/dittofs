@@ -27,7 +27,7 @@ func TestSuiteOnFile(t *testing.T) {
 		c := compose(t)
 		h, id := c.File("f")
 		return suite.File{
-			Service: c.fs, Call: c.admin, H: h,
+			Service: c.fs, Call: c.admin, H: h, Dir: c.FS.Root,
 			Lose: func(t *testing.T, off, n int64) {
 				p := make([]byte, n)
 				if got, err := c.E.Read(t.Context(), c.Share.ID, id, off, p); err != nil || got != len(p) {
