@@ -244,8 +244,13 @@ func TestStartChild(t *testing.T) {
 
 // childBound is how long a child runs before the test kills it: the one
 // bound on every wait for it, so a child that never logs or answers what the
-// test waits for ends its output, and so the test's read.
-const childBound = 60 * time.Second
+// test waits for ends its output, and so the test's read. A start syncs its
+// store many times over, each sync taking seconds on a disk another process is
+// filling, so the bound is far past a slow start: it ends one that is stuck.
+const childBound = 3 * time.Minute
+
+// quitGrace is how long a child quit at childBound has to print its stacks.
+const quitGrace = 10 * time.Second
 
 // startChild runs dfs start over the bootstrap at config, its output, both
 // streams, piped back; with config empty it passes no --config, and the env
@@ -296,12 +301,23 @@ func startChildIn(t *testing.T, config, dir string, env ...string) (*exec.Cmd, i
 		t.Fatalf("start the child: %v", err)
 	}
 	go func() { _ = w.CloseWithError(cmd.Wait()) }()
-	backstop := time.AfterFunc(childBound, func() { _ = cmd.Process.Kill() })
+	boundChild(t, cmd)
+	return cmd, r
+}
+
+// boundChild ends cmd, a child already started, once childBound has passed,
+// and at the test's end. At the bound it is quit, not killed: Go prints each
+// goroutine's stack to the output the test reads, so the failure shows where
+// the child was. One that has not ended quitGrace later is killed.
+func boundChild(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	kill := time.AfterFunc(childBound+quitGrace, func() { _ = cmd.Process.Kill() })
+	quit := time.AfterFunc(childBound, func() { _ = cmd.Process.Signal(syscall.SIGQUIT) })
 	t.Cleanup(func() {
-		backstop.Stop()
+		quit.Stop()
+		kill.Stop()
 		_ = cmd.Process.Kill()
 	})
-	return cmd, r
 }
 
 // runChild runs dfs start over config to its end, returning its exit code
