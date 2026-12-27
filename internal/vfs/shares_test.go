@@ -1454,7 +1454,8 @@ func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
 // UTF8Only is false on a case-sensitive share under the posix name rule
 // alone, the one share that stores a name that is not UTF-8: the windows
 // rule refuses such a name, and so does a case-insensitive share under
-// either rule (RFC 17 §3.0, RFC 7 §3.8, RFC 21 §7.3).
+// either rule (RFC 17 §3.0, RFC 7 §3.8, RFC 21 §7.3). Names is the share's
+// name rule itself.
 func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 	s := newShares(t, nil, nil)
 	admin := proven(s.fs.Admin.Principal, inLab)
@@ -1473,6 +1474,9 @@ func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 		info, err := s.StatFS(t.Context(), admin, root)
 		if err != nil || info.Capabilities.UTF8Only != c.want {
 			t.Errorf("fold %v, names %v: UTF8Only %v, %v; want %v", c.fold, c.names, info.Capabilities.UTF8Only, err, c.want)
+		}
+		if info.Capabilities.Names != c.names {
+			t.Errorf("fold %v, names %v: Names %v, want the share's", c.fold, c.names, info.Capabilities.Names)
 		}
 		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
 		if stored := err == nil; stored == c.want {

@@ -316,7 +316,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, Names: a.share.Names, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
 			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},

@@ -461,6 +461,7 @@ type FilesystemInfo struct {
 type Capabilities struct {
 	CaseSensitive, CasePreserving bool
 	Fold                          FoldRule // how the share compares file names
+	Names                         NameRule // the share's name rule, by which SMB spells its file names; zero for a pseudo directory
 	MaxNameBytes                  int
 	ACLs, Xattrs, Streams, Links  bool
 	TimeGranularity               time.Duration
