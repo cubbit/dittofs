@@ -17,14 +17,12 @@ import (
 const nonceLen = 16
 
 // intendTries is how many times a block's put intent is tried before its
-// attempt is abandoned.
+// attempt is abandoned. A try whose reply was lost recorded the intent, and
+// the store accepts the same intent again, so the next try succeeds.
 //
 // ponytail: a fixed count of tries back to back, with no pause and no
-// deadline; and a try whose reply was lost leaves the intent recorded, so the
-// next is refused as already recorded and the attempt is abandoned unput.
-// Bound the tries by the metadata deadline on the clock once the pipeline's
-// states carry deadlines, and take an intent found recorded under this
-// attempt's name as recorded.
+// deadline. Bound the tries by the metadata deadline on the clock once the
+// pipeline's states carry deadlines.
 const intendTries = 3
 
 // errNamespaceMoved refuses a plan whose captured namespace is no longer the

@@ -38,3 +38,36 @@ func testCommitRefusesRepeatedChunk(t *testing.T, kvo Opener) {
 		t.Fatalf("the corrected commit after a refusal: %v", err)
 	}
 }
+
+// An intent recorded again under its name, identical, succeeds and leaves
+// the one record a commit consumes, so a writer whose reply was lost can try
+// again in place; a different intent under the name is refused.
+func testIntendAcceptsTheSameIntentAgain(t *testing.T, kvo Opener) {
+	const mib = 1 << 20
+	f := newFS(t, kvo, entity.FoldIdentity)
+	_, file := f.create(f.admin, f.root, "data", regular(0o644))
+	ns := shareNamespace(t, f.s, f.share.ID)
+	var name entity.BlockName
+	name[31] = 2
+	i := metadata.Intent{Domain: metadata.DomainShard, ID: 1, Epoch: 2, Node: [16]byte{3}, NodeEpoch: 4}
+	must(t, f.s.Content().Intend(ctx, ns, name, i))
+	if err := f.s.Content().Intend(ctx, ns, name, i); err != nil {
+		t.Fatalf("the same intent recorded again: %v, want success", err)
+	}
+	other := i
+	other.Epoch++
+	if err := f.s.Content().Intend(ctx, ns, name, other); !errors.Is(err, metadata.ErrInconsistent) {
+		t.Fatalf("a different intent under an intended name: %v, want ErrInconsistent", err)
+	}
+
+	var a entity.ChunkHash
+	a[31] = 1
+	v := entity.VersionOf(1)
+	commit := metadata.BlockCommit{Namespace: ns, Name: name, Size: mib,
+		Chunks: []metadata.ChunkAt{{Hash: a, Length: mib}},
+		Files: []metadata.FileCommit{{Share: f.share.ID, File: file.ID, Refs: []entity.ChunkRef{
+			{Length: mib, Chunk: a, Oldest: v, Newest: v}}}}}
+	if _, err := f.s.Content().Commit(ctx, commit); err != nil {
+		t.Fatalf("the commit after the intent recorded twice: %v", err)
+	}
+}

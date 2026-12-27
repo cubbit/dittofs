@@ -577,3 +577,52 @@ func TestThrottledPutIsThrottled(t *testing.T) {
 		}
 	})
 }
+
+// errReplyLost is what lostReplies answers an intent the store recorded with.
+var errReplyLost = errors.New("an injected lost reply to a recorded put intent")
+
+// lostReplies is the metadata store's content view with the reply to its
+// first intent lost: the store records it, and the caller sees a failure.
+type lostReplies struct {
+	offload.Store
+	mu   sync.Mutex
+	lost bool
+}
+
+func (s *lostReplies) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error {
+	err := s.Store.Intend(ctx, ns, name, i)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && !s.lost {
+		s.lost = true
+		return errReplyLost
+	}
+	return err
+}
+
+// RFC 8 §6.3 (Intent), RFC 6 §7.6: an intent whose reply was lost was
+// recorded, and the next try in place records the same intent again and
+// succeeds, so the plan is put under its name: two tries, one Upload, one
+// block. A store that refused the intent as already recorded would abandon
+// the attempt unput.
+func TestIntentWhoseReplyWasLostIsTriedAgainInPlace(t *testing.T) {
+	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 73, shortFile)
+	in := recordIntents(c)
+	c.d.Store = &lostReplies{Store: in}
+	rs := offload.Run(t.Context(), c.d, c.p)
+
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
+		t.Fatalf("results %v, want the file Retry with no error: the second try found its intent recorded", rs)
+	}
+	got := in.all()
+	if len(got) != 2 || got[0].err != nil || got[1].err != nil || got[0].name != got[1].name {
+		t.Fatalf("intents %v, want two tries under one name, both recorded", got)
+	}
+	names := c.puts.Flow.Names()
+	if len(names) != 1 || names[0] != remote.Name(got[0].name) {
+		t.Errorf("Upload called for names %x, want one call under the intent's name %x", names, got[0].name)
+	}
+	if objs := objects(t, c.puts.Remote); len(objs) != 1 {
+		t.Errorf("the store holds %d blocks, want one", len(objs))
+	}
+}

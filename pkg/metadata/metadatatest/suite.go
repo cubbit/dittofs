@@ -27,6 +27,7 @@ func Run(t *testing.T, open Opener) {
 		{"WriteACLAndClearSetID", testWriteACLAndClearSetID},
 		{"TakeOwnership", testTakeOwnership},
 		{"CommitRefusesRepeatedChunk", testCommitRefusesRepeatedChunk},
+		{"IntendAcceptsTheSameIntentAgain", testIntendAcceptsTheSameIntentAgain},
 		{"ExistenceVersions", testExistenceVersions},
 		{"PrivilegedReadOnlyGrant", testPrivilegedReadOnlyGrant},
 		{"Times", testTimes},
