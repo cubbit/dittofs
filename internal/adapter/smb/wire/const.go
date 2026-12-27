@@ -101,6 +101,9 @@ const (
 const (
 	StatusInvalidParameter      = 0xC000000D
 	StatusAccessDenied          = 0xC0000022
+	StatusObjectNameInvalid     = 0xC0000033
+	StatusObjectPathNotFound    = 0xC000003A
+	StatusObjectPathSyntaxBad   = 0xC000003B
 	StatusInsufficientResources = 0xC000009A
 	StatusNotSupported          = 0xC00000BB
 	StatusNetworkNameDeleted    = 0xC00000C9

@@ -27,6 +27,11 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrStale, Ops: treeConnect, Status: wire.StatusBadNetworkName},
 		core.ErrorRow{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		core.ErrorRow{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
+		core.ErrorRow{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
+		core.ErrorRow{Err: errLeadingBackslash, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
+		core.ErrorRow{Err: errStreamTarget, Status: wire.StatusNotSupported},
+		core.ErrorRow{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
 		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		core.ErrorRow{Err: protocol.ErrNegotiated, NoReply: true},
