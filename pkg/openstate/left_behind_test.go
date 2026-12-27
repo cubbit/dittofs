@@ -1,6 +1,7 @@
 package openstate
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -64,16 +65,18 @@ func TestRecordsAnEndedProcessLeftAreReleased(t *testing.T) {
 		t.Error("a client that came back and was left again keeps its record")
 	}
 	h.idle(time.Hour)
+	h.releaseLeftBehind(ctx)
 	if h.recorded(t, held) {
-		t.Error("a record outlives its last open's Timeout, want it released then")
+		t.Error("a record outlives its last open's Timeout, want it released at the next sweep")
 	}
 }
 
 // A record waits for every shard it marks, whose restored opens may be its
-// client's, and is released at the first sweep after the last of them is served.
-// Catches a record released while a share is still starting, one forgotten since
-// it could not be released at once, and every client's record read again at each
-// sweep while one waits.
+// client's, though its open in a served one ends meanwhile, and is released at the
+// first sweep after the last of them is served. Catches a record released while a
+// share is still starting, by one failed read of it too, one forgotten since it could
+// not be released at once, and every client's record read again at each sweep while
+// one waits.
 func TestALeftRecordWaitsForItsShards(t *testing.T) {
 	fs, st := failingFS(t)
 	f := reopen(t, fs, &fakeClock{})
@@ -81,16 +84,31 @@ func TestALeftRecordWaitsForItsShards(t *testing.T) {
 	for _, s := range []ShardID{1, 7} {
 		f.mustOpen(t, pc, in(s), OpenRequest{Access: rd, Session: entity.SessionRef{ID: 1}})
 	}
+	file, r := f.fileIn(t, "disk")
+	r.Access = rd
+	f.mustOpen(t, pc, file, keep(r, entity.DurabilityPersistent, entity.SessionRef{ID: 1}, time.Hour, 1))
 	f.Stop()
 	g := reopenServing(t, fs, f.clock, []ShardID{0, 1})
 	g.releaseLeftBehind(ctx)
 	st.reads.Store(0)
-	st.readAt.Store(1 << 40) // counts reads
+	st.readAt.Store(1 << 40) // never reached: the store only counts its reads
 	g.releaseLeftBehind(ctx)
 	st.readAt.Store(0)
 	if n := st.reads.Load(); n != 0 {
 		t.Errorf("a sweep that can release nothing read the store %d times, want none once the records are listed", n)
 	}
+	g.idle(time.Hour) // the restored open's Timeout
+	st.reads.Store(0)
+	st.once.Store(true)
+	st.readAt.Store(1)
+	g.releaseLeftBehind(ctx)
+	if st.readAt.Swap(0) != 0 {
+		t.Fatal("the sweep after an open's end read no record")
+	}
+	if !g.recorded(t, pc) {
+		t.Fatal("a record that could not be read is taken for one that marks no shard")
+	}
+	g.releaseLeftBehind(ctx)
 	if !g.recorded(t, pc) {
 		t.Fatal("the record is released with a shard it marks not served")
 	}
@@ -103,27 +121,125 @@ func TestALeftRecordWaitsForItsShards(t *testing.T) {
 	}
 }
 
+// taking makes r an open under one app instance at version, which a later version's
+// open takes over.
+func taking(r OpenRequest, version uint64) OpenRequest {
+	r.Durable.Instance, r.MaxRead = AppInstance{ID: [16]byte{9}, Version: [2]uint64{1, version}}, true
+	return r
+}
+
+// A client whose last session ended with a durable open disconnected has no
+// Disconnect left to release its record, so the sweep after that open ends does,
+// whatever ended it. Catches a record kept until the node restarts, and one released
+// under its open.
+func TestARecordGoesWithItsDisconnectedOpen(t *testing.T) {
+	const timeout = time.Hour
+	on := entity.SessionRef{ID: 1}
+	for name, c := range map[string]struct {
+		kept entity.Durability
+		ends func(*testing.T, *fixture, FileKey, OpenRequest)
+	}{
+		"its Timeout passed": {entity.DurabilityDurable, func(_ *testing.T, f *fixture, _ FileKey, _ OpenRequest) {
+			f.idle(timeout)
+		}},
+		"another client's open broke its grant": {entity.DurabilityDurable, func(t *testing.T, f *fixture, file FileKey, r OpenRequest) {
+			f.mustOpen(t, f.caller(t, smbMachine("other")), file, keep(r, entity.DurabilityNone, on, 0, 0))
+		}},
+		"another client took its app instance over": {entity.DurabilityPersistent, func(t *testing.T, f *fixture, file FileKey, r OpenRequest) {
+			f.mustOpen(t, f.caller(t, smbMachine("other")), file, taking(keep(r, entity.DurabilityPersistent, on, timeout, 2), 6))
+		}},
+		"its share was removed": {entity.DurabilityDurable, func(t *testing.T, f *fixture, _ FileKey, _ OpenRequest) {
+			if err := f.Recovery().DropShare(ctx, f.fs.Share.ID, ShareRemoved, netip.Addr{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			file, r := f.fileIn(t, "disk")
+			r.Access, r.Want = rd|wr, rwh
+			pc := f.leaves(t, file, taking(keep(r, c.kept, on, timeout, 1), 5))
+			f.releaseLeftBehind(ctx)
+			if !f.recorded(t, pc) {
+				t.Fatal("the record is released while its client's open can be reconnected")
+			}
+			c.ends(t, f, file, r)
+			f.releaseLeftBehind(ctx)
+			if f.recorded(t, pc) {
+				t.Error("the record is kept with its client's last open ended and no session left")
+			}
+		})
+	}
+}
+
+// leaves is a machine that opened file as r and ended its last session, r's.
+func (f *fixture) leaves(t *testing.T, file FileKey, r OpenRequest) Caller {
+	t.Helper()
+	pc := f.caller(t, smbMachine("pc"))
+	f.mustOpen(t, pc, file, r)
+	rec, err := f.Record(ctx, pc.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Disconnect(ctx, pc.Client, r.Session, SessionEnd{Last: true, Gen: rec.Reach.GenOf(nodeOf(r.Session))}); err != nil {
+		t.Fatal(err)
+	}
+	return pc
+}
+
+// A record that could not be read once its client's open ended is read at the next
+// sweep, and no sweep reads one with nothing to release. Catches a failed read that
+// leaves the record until a restart, and a read at each sweep for every client that
+// closed a file.
+func TestAFailedReadOfAnIdleRecordIsRepeated(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	on := entity.SessionRef{ID: 1}
+	file, r := f.fileIn(t, "disk")
+	r.Access, r.Want = rd|wr, rwh
+	pc := f.leaves(t, file, keep(r, entity.DurabilityDurable, on, time.Hour, 1))
+	f.releaseLeftBehind(ctx) // lists the records, as the first sweep does
+	f.idle(time.Hour)
+	st.readAt.Store(1)
+	f.releaseLeftBehind(ctx)
+	st.readAt.Store(0)
+	if !f.recorded(t, pc) {
+		t.Fatal("the record is gone with its read failing")
+	}
+	f.releaseLeftBehind(ctx)
+	if f.recorded(t, pc) {
+		t.Error("the record is kept once the store works again")
+	}
+
+	live := f.caller(t, smbMachine("live"))
+	f.close(t, live, f.mustOpen(t, live, anyFile(), OpenRequest{Access: rd, Session: on}))
+	st.reads.Store(0)
+	st.readAt.Store(1 << 40) // never reached: the store only counts its reads
+	f.releaseLeftBehind(ctx)
+	st.readAt.Store(0)
+	if n := st.reads.Load(); n != 0 {
+		t.Errorf("a sweep with nothing to release read the store %d times, want none", n)
+	}
+}
+
 // A left record that holds a restored open is released at the sweep after that open
-// closes, though no Timeout's close releases it: another client's create took the
-// open's app instance over, or the store refused the release at the Timeout. Catches
-// a record let go of while it held something, which nothing looks at again.
+// closes: another client's create took the open's app instance over, or its Timeout
+// passed, and the store refused the first release. Catches a record let go of while
+// it held something, which nothing looks at again.
 func TestALeftRecordGoesOnceItsOpenCloses(t *testing.T) {
 	const timeout = time.Hour
-	instance := func(r OpenRequest, version uint64) OpenRequest {
-		r.Durable.Instance, r.MaxRead = AppInstance{ID: [16]byte{9}, Version: [2]uint64{1, version}}, true
-		return r
-	}
 	for name, closes := range map[string]func(*testing.T, *fixture, *failing, FileKey, OpenRequest){
 		"taken over": func(t *testing.T, g *fixture, _ *failing, file FileKey, r OpenRequest) {
 			other := g.caller(t, smbMachine("other"))
-			g.mustOpen(t, other, file, instance(keep(r, entity.DurabilityPersistent, s1, timeout, 2), 6))
+			g.mustOpen(t, other, file, taking(keep(r, entity.DurabilityPersistent, s1, timeout, 2), 6))
 		},
 		"timed out, the release refused": func(t *testing.T, g *fixture, st *failing, _ FileKey, _ OpenRequest) {
-			leaveReachHook = func() { st.fail.Store(true) }
-			defer func() { leaveReachHook = nil }()
 			g.idle(timeout)
+			g.onLeaving(func() { st.fail.Store(true) })
+			g.releaseLeftBehind(ctx)
+			g.onLeaving(nil)
 			if !st.fail.Swap(false) {
-				t.Fatal("no release was tried at the Timeout")
+				t.Fatal("no release was tried at the sweep after the Timeout")
 			}
 		},
 	} {
@@ -133,7 +249,7 @@ func TestALeftRecordGoesOnceItsOpenCloses(t *testing.T) {
 			pc := f.caller(t, smbMachine("pc"))
 			file, r := f.fileIn(t, "disk")
 			r.Access = rd
-			f.mustOpen(t, pc, file, instance(keep(r, entity.DurabilityPersistent, s1, timeout, 1), 5))
+			f.mustOpen(t, pc, file, taking(keep(r, entity.DurabilityPersistent, s1, timeout, 1), 5))
 			g := f.restart(t)
 			g.idle(leasePeriod) // past grace, inside the open's Timeout
 			g.releaseLeftBehind(ctx)
@@ -155,8 +271,9 @@ func TestAConnectKeepsALeftRecord(t *testing.T) {
 	f := newFixture(t)
 	pc := f.caller(t, smbMachine("pc"))
 	g := f.restart(t)
-	leaveReachHook = func() {
-		leaveReachHook = nil
+	raced := false
+	g.onLeaving(func() {
+		raced = true
 		rec, err := g.fs.Store.Clients().Get(ctx, pc.Client)
 		if err == nil {
 			_, err = g.AddSession(ctx, pc.Client, entity.NodeID{}, rec.Adapter, rec.Adapter)
@@ -164,10 +281,9 @@ func TestAConnectKeepsALeftRecord(t *testing.T) {
 		if err != nil {
 			t.Errorf("the racing listing: %v", err)
 		}
-	}
-	t.Cleanup(func() { leaveReachHook = nil })
+	})
 	g.releaseLeftBehind(ctx)
-	if leaveReachHook != nil {
+	if !raced {
 		t.Fatal("no release was tried")
 	}
 	if !g.recorded(t, pc) {

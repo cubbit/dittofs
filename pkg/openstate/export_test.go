@@ -258,6 +258,10 @@ func (t *Table) onNameRead(f func()) { t.nameRead = f }
 // check and its answer.
 func (t *Table) onChecked(f func()) { t.checked = f }
 
+// onLeaving runs f before each release of a client record, once its
+// Reach.Sessions is written.
+func (t *Table) onLeaving(f func()) { t.leaving = f }
+
 // The default lease and its renewal interval, under the names the tests
 // read them by: a table the test does not set a lease on arms these.
 const (

@@ -1080,6 +1080,9 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 
 // dropOpen removes o from e, its file's entry, under its step: its
 // reference, its ID, its create ID, its count under Via and its hold on its lease key.
+// The client of a disconnected one is noted, whatever ended it: no session may be left
+// whose end releases the client's record, so the timer looks at it. Its locks and its
+// grant are gone by then, so the timer finds what else the client holds.
 func (t *Table) dropOpen(e *entry, o *open) {
 	t.unowe(o)
 	delete(e.opens, o.Ref.Token)
@@ -1097,6 +1100,9 @@ func (t *Table) dropOpen(e *entry, o *open) {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	delete(t.byID, o.ID)
+	if o.parked != 0 {
+		t.unparked[o.Client] = struct{}{}
+	}
 	_ = t.chargeLocked(o.Client, cappedOpens, -1, false)
 	if o.lease != (LeaseKey{}) {
 		ck := clientKey{o.Client, o.lease}
