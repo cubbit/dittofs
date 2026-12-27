@@ -2,6 +2,8 @@ package wire
 
 //go:generate go run ./gen -o codec_gen.go info.go dirinfo.go lock.go notify.go break.go tree.go
 
+import "errors"
+
 // The file and file system information classes of RFC 22 Appendix E.1 but the
 // security, quota and FileFsControlInformation ones, each MS-FSCC 2.4's or
 // 2.5's layout field by field: what a QUERY_INFO reply's buffer holds and what
@@ -90,6 +92,25 @@ type FilePositionInformation struct {
 // ExtA context the same bytes.
 type FileFullEaInformation struct {
 	EAs []FullEa `smb2:"max=8388608,align=4,chain=NextEntryOffset"`
+}
+
+// ErrEaCount is a list of more extended attributes than its caller takes.
+var ErrEaCount = errors.New("smb: more extended attributes than a list may hold")
+
+// eaAlign is what an entry's step is a multiple of, and eaFixed the length of
+// its fixed part: NextEntryOffset, Flags, EaNameLength and EaValueLength.
+const (
+	eaAlign = 4
+	eaFixed = 4 + 1 + 1 + 2
+)
+
+// DecodeWithin is DecodeWire with the entries held to limit, refused with
+// ErrEaCount before the list is made.
+func (x *FileFullEaInformation) DecodeWithin(limit int, b []byte, v uint32) (int, error) {
+	if Links(b, eaAlign, eaFixed) > limit {
+		return 0, ErrEaCount
+	}
+	return x.DecodeWire(b, v)
 }
 
 // FullEa is MS-FSCC 2.4.16's FILE_FULL_EA_INFORMATION. Its name and value are

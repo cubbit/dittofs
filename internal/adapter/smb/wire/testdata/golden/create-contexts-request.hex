@@ -1,0 +1,99 @@
+# A CREATE request written by hand from MS-SMB2 2.2.13 and 2.2.13.2, with the
+# contexts the captures do not hold. Each byte of a number is another, so a field
+# read at another's place differs.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 5, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 05 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+39 00                       # [64,66)    StructureSize 57
+00                          # [66,67)    SecurityFlags
+09                          # [67,68)    RequestedOplockLevel: batch
+01 02 03 04                 # [68,72)    ImpersonationLevel
+00 00 00 00 00 00 00 00     # [72,80)    SmbCreateFlags
+00 00 00 00 00 00 00 00     # [80,88)    Reserved
+05 06 07 08                 # [88,92)    DesiredAccess
+09 0a 0b 0c                 # [92,96)    FileAttributes
+0d 0e 0f 10                 # [96,100)   ShareAccess
+11 12 13 14                 # [100,104)  CreateDisposition
+15 16 17 18                 # [104,108)  CreateOptions
+78 00                       # [108,110)  NameOffset 120
+02 00                       # [110,112)  NameLength 2
+80 00 00 00                 # [112,116)  CreateContextsOffset 128
+18 01 00 00                 # [116,120)  CreateContextsLength 280
+61 00                       # [120,122)  "a" in UTF-16LE
+00 00 00 00 00 00           # [122,128)  padding to 8
+20 00 00 00                 # [128,132)  Next 32
+10 00                       # [132,134)  NameOffset 16
+04 00                       # [134,136)  NameLength 4
+00 00                       # [136,138)  Reserved
+18 00                       # [138,140)  DataOffset 24
+08 00 00 00                 # [140,144)  DataLength 8
+54 57 72 70                 # [144,148)  Name "TWrp"
+00 00 00 00                 # [148,152)  padding to 8
+01 02 03 04 05 06 07 08     # [152,160)  Timestamp (2.2.13.2.7)
+20 00 00 00                 # [160,164)  Next 32
+10 00                       # [164,166)  NameOffset 16
+04 00                       # [166,168)  NameLength 4
+00 00                       # [168,170)  Reserved
+18 00                       # [170,172)  DataOffset 24
+08 00 00 00                 # [172,176)  DataLength 8
+41 6c 53 69                 # [176,180)  Name "AlSi"
+00 00 00 00                 # [180,184)  padding to 8
+71 72 73 74 75 76 77 78     # [184,192)  AllocationSize (2.2.13.2.6)
+18 00 00 00                 # [192,196)  Next 24
+10 00                       # [196,198)  NameOffset 16
+04 00                       # [198,200)  NameLength 4
+00 00                       # [200,202)  Reserved
+00 00                       # [202,204)  DataOffset 0
+00 00 00 00                 # [204,208)  DataLength 0
+51 46 69 64                 # [208,212)  Name "QFid", which carries no data (2.2.13.2.9)
+00 00 00 00                 # [212,216)  padding to 8
+20 00 00 00                 # [216,220)  Next 32
+10 00                       # [220,222)  NameOffset 16
+04 00                       # [222,224)  NameLength 4
+00 00                       # [224,226)  Reserved
+18 00                       # [226,228)  DataOffset 24
+08 00 00 00                 # [228,232)  DataLength 8
+4d 78 41 63                 # [232,236)  Name "MxAc"
+00 00 00 00                 # [236,240)  padding to 8
+11 12 13 14 15 16 17 18     # [240,248)  Timestamp (2.2.13.2.5)
+40 00 00 00                 # [248,252)  Next 64
+10 00                       # [252,254)  NameOffset 16
+04 00                       # [254,256)  NameLength 4
+00 00                       # [256,258)  Reserved
+18 00                       # [258,260)  DataOffset 24
+24 00 00 00                 # [260,264)  DataLength 36
+44 48 32 43                 # [264,268)  Name "DH2C"
+00 00 00 00                 # [268,272)  padding to 8
+21 22 23 24 25 26 27 28     # [272,280)  FileId.Persistent (2.2.13.2.12)
+31 32 33 34 35 36 37 38     # [280,288)  FileId.Volatile
+41 42 43 44 45 46 47 48     # [288,304)  CreateGuid
+49 4a 4b 4c 4d 4e 4f 50
+02 00 00 00                 # [304,308)  Flags: PERSISTENT
+00 00 00 00                 # [308,312)  padding to 8
+38 00 00 00                 # [312,316)  Next 56
+10 00                       # [316,318)  NameOffset 16
+10 00                       # [318,320)  NameLength 16
+00 00                       # [320,322)  Reserved
+20 00                       # [322,324)  DataOffset 32
+18 00 00 00                 # [324,328)  DataLength 24
+b9 82 d0 b7 3b 56 07 4f     # [328,344)  Name SMB2_CREATE_APP_INSTANCE_VERSION
+a0 7b 52 4a 81 16 a0 10
+18 00                       # [344,346)  StructureSize 24 (2.2.13.2.15)
+00 00                       # [346,348)  Reserved
+00 00 00 00                 # [348,352)  Padding
+51 52 53 54 55 56 57 58     # [352,360)  AppInstanceVersionHigh
+61 62 63 64 65 66 67 68     # [360,368)  AppInstanceVersionLow
+00 00 00 00                 # [368,372)  Next 0
+10 00                       # [372,374)  NameOffset 16
+10 00                       # [374,376)  NameLength 16
+00 00                       # [376,378)  Reserved
+20 00                       # [378,380)  DataOffset 32
+08 00 00 00                 # [380,384)  DataLength 8
+9c cb cf 9e 04 c1 e6 43     # [384,400)  Name SVHDX_OPEN_DEVICE_CONTEXT, which the server refuses unread
+98 0e 15 8d a1 f6 ec 83
+01 02 03 04 05 06 07 08     # [400,408)  Data

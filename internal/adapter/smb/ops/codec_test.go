@@ -57,6 +57,82 @@ func sambaReply(dialect uint16, capabilities uint32, at uint64, cs ...negotiateC
 // vectors is the codec's golden suite: the reference server's captured
 // messages, and one more of each kind for every row Table gains.
 var vectors = []vector{
+	{"CREATE", false, "samba-durable-durable1-request", 0x0311, &createRequest{
+		RequestedOplockLevel: 9, ImpersonationLevel: 2, DesiredAccess: 0x001f01ff, FileAttributes: 0x80, CreateDisposition: 3, CreateOptions: 0x00200064,
+		Name: "durable_open_reopen1_GW77#zI4.dat", Contexts: []createContext{{Name: []byte("DHnQ")}},
+	}},
+	{"CREATE", false, "samba-io-create-ea-request", 0x0311, &createRequest{
+		DesiredAccess: 0x02000000, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 5, Name: `smb2_open\torture_ntcreatex.txt`,
+		Contexts: []createContext{{Name: []byte("ExtA"), Data: capturedEAs}},
+	}},
+	{"CREATE", false, "samba-io-create-sd-request", 0x0311, &createRequest{
+		DesiredAccess: 0x02000000, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 2, CreateOptions: 0x00200060, Name: "test_create.dat",
+		Contexts: []createContext{{Name: []byte("SecD"), Data: capturedDescriptor}},
+	}},
+	{"CREATE", false, "samba-durable-reconnect1-request", 0x0311, &createRequest{
+		Name:     "durable_open_reopen2_FiA_2UCf.dat",
+		Contexts: []createContext{{Name: []byte("DHnC"), Reconnect: durableReconnect{0xef0988c6, 0x9036cd1a}}},
+	}},
+	{"CREATE", false, "samba-durable-appinstance-request", 0x0311, &createRequest{
+		RequestedOplockLevel: 9, ImpersonationLevel: 2, DesiredAccess: 0x001f01ff, FileAttributes: 0x80, CreateDisposition: 3, CreateOptions: 0x00200064,
+		Name: "durable_v2_open_app_instance_wtvVh6#y.dat",
+		Contexts: []createContext{
+			{Name: []byte("DH2Q"), DurableV2: durableRequestV2{Timeout: 0xffffffff, CreateGUID: id16("eae9b32ed78c6c4faa2cd357f4b371c0")}},
+			{Name: unhex("45bca66aefa7f74a9008fa462e144d74"), Instance: appInstance{ID: id16("71da4b8908a98040b2b5e22d182bedfd")}},
+		},
+	}},
+	{"CREATE", false, "samba-lease-create-lease1-request", 0x0311, &createRequest{
+		RequestedOplockLevel: 0xff, ImpersonationLevel: 2, DesiredAccess: 0x001f01ff, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 3, CreateOptions: 0x00200064,
+		Name: "lease_request.dat", Contexts: []createContext{{Name: []byte("RqLs"), Data: capturedLease}},
+	}},
+	{"CREATE", false, "samba-lease-create-lease2-request", 0x0311, &createRequest{
+		RequestedOplockLevel: 0xff, ImpersonationLevel: 2, DesiredAccess: 0x001f01ff, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 3, CreateOptions: 0x00200064,
+		Name: "lease_v2_epoch1.dat", Contexts: []createContext{{Name: []byte("RqLs"), Data: capturedLeaseV2}},
+	}},
+	{"CREATE", false, "create-contexts-request", 0x0311, &createRequest{
+		RequestedOplockLevel: 9, ImpersonationLevel: 0x04030201, DesiredAccess: 0x08070605, FileAttributes: 0x0c0b0a09, ShareAccess: 0x100f0e0d,
+		CreateDisposition: 0x14131211, CreateOptions: 0x18171615, Name: "a",
+		Contexts: []createContext{
+			{Name: []byte("TWrp"), TimeWarp: timeWarp{0x0807060504030201}},
+			{Name: []byte("AlSi"), AllocationSize: allocationSize{0x7877767574737271}},
+			{Name: []byte("QFid")},
+			{Name: []byte("MxAc"), Data: unhex("1112131415161718")},
+			{Name: []byte("DH2C"), ReconnectV2: durableReconnectV2{0x2827262524232221, 0x3837363534333231, id16("4142434445464748494a4b4c4d4e4f50"), 2}},
+			{Name: unhex("b982d0b73b56074fa07b524a8116a010"), InstanceVersion: appInstanceVersion{High: 0x5857565554535251, Low: 0x6867666564636261}},
+			{Name: unhex("9ccbcf9e04c1e643980e158da1f6ec83"), Data: unhex("0102030405060708")},
+		},
+	}},
+	{"CREATE", true, "samba-io-create-contexts-reply", 0x0311, &createResponse{
+		CreateAction: 3, CreationTime: 0x01dd932a4cb098ab, LastAccessTime: 0x01dd932a4cb098ab, LastWriteTime: 0x01dd932a4cb0c550, ChangeTime: 0x01dd932a4cb0c550,
+		AllocationSize: 1 << 20, FileAttributes: 0x20, FileIDPersistent: 0x6fc19bc9, FileIDVolatile: 0x1dc39a9c,
+		Contexts: []createReplyContext{{Name: []byte("MxAc"), MaximalAccess: maximalAccessReply{MaximalAccess: 0x001f01ff}}},
+	}},
+	{"CREATE", true, "samba-io-create-ea-reply", 0x0311, sambaCreated(0, 0x01dd932a4cc00cba, 0x1000, 0x2af3ec7d, 0x7cf6210f)},
+	{"CREATE", true, "samba-durable-durable1-reply", 0x0311, sambaCreated(9, 0x01dd932a6c72f4ea, 0, 0xa5415f64, 0x4b42b4e2,
+		createReplyContext{Name: []byte("DHnQ")})},
+	{"CREATE", true, "samba-durable-appinstance-reply", 0x0311, sambaCreated(9, 0x01dd932a6d0a3d07, 0, 0xa538507d, 0x052d3b19,
+		createReplyContext{Name: []byte("DH2Q"), DurableV2: durableReplyV2{Timeout: 300000}})},
+	{"CREATE", true, "samba-lease-create-lease1-reply", 0x0311, sambaCreated(0xff, 0x01dd932a55a22277, 0, 0x86ca243e, 0x8b96b1c3,
+		createReplyContext{Name: []byte("RqLs"), Data: capturedLease})},
+	{"CREATE", true, "create-contexts-reply", 0x0311, &createResponse{
+		OplockLevel: 0xff, Flags: 1, CreateAction: 0x68676665,
+		CreationTime: 0x0807060504030201, LastAccessTime: 0x1817161514131211, LastWriteTime: 0x2827262524232221, ChangeTime: 0x3837363534333231,
+		AllocationSize: 0x4847464544434241, EndOfFile: 0x5857565554535251, FileAttributes: 0x64636261,
+		FileIDPersistent: 0x7877767574737271, FileIDVolatile: 0x8887868584838281,
+		Contexts: []createReplyContext{
+			{Name: []byte("MxAc"), MaximalAccess: maximalAccessReply{QueryStatus: 0x04030201, MaximalAccess: 0x08070605}},
+			{Name: []byte("QFid"), DiskID: diskIDReply{DiskFileID: 0x1817161514131211, VolumeID: 0x2827262524232221}},
+			{Name: []byte("DH2Q"), DurableV2: durableReplyV2{Timeout: 0x34333231, Flags: 0x38373635}},
+			{Name: []byte("RqLs"), Data: leaseReplyV2},
+		},
+	}},
+	{"CLOSE", false, "samba-io-close-request", 0x0311, &closeRequest{FileIDPersistent: 0x56043216, FileIDVolatile: 0x617f4504}},
+	{"CLOSE", false, "close-attributes-request", 0x0311, &closeRequest{Flags: 1, FileIDPersistent: 0x0807060504030201, FileIDVolatile: 0x1817161514131211}},
+	{"CLOSE", true, "samba-io-close-reply", 0x0311, &closeResponse{}},
+	{"CLOSE", true, "close-attributes-reply", 0x0311, &closeResponse{
+		Flags: 1, CreationTime: 0x0807060504030201, LastAccessTime: 0x1817161514131211, LastWriteTime: 0x2827262524232221, ChangeTime: 0x3837363534333231,
+		AllocationSize: 0x4847464544434241, EndOfFile: 0x5857565554535251, FileAttributes: 0x64636261,
+	}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},

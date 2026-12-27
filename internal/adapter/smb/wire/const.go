@@ -76,6 +76,20 @@ const (
 // it.
 const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
 
+// The bits of a CREATE's CreateOptions the server acts on or refuses (MS-SMB2
+// 2.2.13, RFC 22 Appendix D); any other is a hint.
+const (
+	FileDirectoryFile       = 0x00000001
+	FileWriteThrough        = 0x00000002
+	FileNonDirectoryFile    = 0x00000040
+	FileNoEaKnowledge       = 0x00000200
+	FileDeleteOnClose       = 0x00001000
+	FileOpenByFileID        = 0x00002000
+	FileOpenForBackupIntent = 0x00004000
+	FileReserveOpfilter     = 0x00100000
+	FileOpenReparsePoint    = 0x00200000
+)
+
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
 	StatusInvalidParameter      = 0xC000000D

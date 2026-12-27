@@ -1,0 +1,15 @@
+# A CLOSE request written by hand from MS-SMB2 2.2.15, asking for the
+# attributes.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 6, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 06 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+18 00                       # [64,66)    StructureSize 24
+01 00                       # [66,68)    Flags: POSTQUERY_ATTRIB
+00 00 00 00                 # [68,72)    Reserved
+01 02 03 04 05 06 07 08     # [72,80)    FileId.Persistent
+11 12 13 14 15 16 17 18     # [80,88)    FileId.Volatile
