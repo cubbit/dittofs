@@ -389,17 +389,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		}
 		// Asking delete on close is decided as the unlink it defers too, so a
 		// sticky directory refuses the open, not the close, which could tell no
-		// client. The read-only marker has its own refusal below, and a
-		// directory that holds an entry is not marked at its close.
-		marks := req.DeleteOnClose && via != nil && !f.IsReadOnly()
-		if marks && f.IsDir() {
-			held, err := fs.meta.Namespace().HasEntries(ctx, f.Share, f.ID)
-			if err != nil {
-				return vfs.OpenResult{}, nil, storeErr(err)
-			}
-			marks = !held
-		}
-		if marks {
+		// client. A directory that holds an entry is no exception: it may hold
+		// none by its close. The read-only marker has its own refusal below.
+		if req.DeleteOnClose && via != nil && !f.IsReadOnly() {
 			g := entity.OpenGrant{File: f.ID, Granted: access, Privileged: req.Backup && cp.Privileged, Via: via}
 			err = fs.authz.DecideMarking(ctx, cp, g, h, via, req.Name, need)
 		} else {
@@ -1006,9 +998,6 @@ func (fs *Filesystem) marker(ctx context.Context, c vfs.Call, share entity.Share
 		return nil, err
 	}
 	a.caller.Mapped = r.Mapped
-	// Privileged only when the marking open's record is: an admin's open
-	// without backup intent marks as anyone's does.
-	a.caller.Privileged = d.Privileged
 	return a, nil
 }
 

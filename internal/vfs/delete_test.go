@@ -488,9 +488,9 @@ func TestABackupOpensDeleteOnCloseInAStickyDirectory(t *testing.T) {
 }
 
 // An open asking delete on close in another's sticky directory is refused for
-// the reason that comes first, a file's read-only marker, and not at all for a
-// directory that holds an entry, which its close does not mark. Refused or
-// granted, it is one decision in the audit.
+// the reason that comes first, a file's read-only marker, a directory that
+// holds an entry included, which may hold none by its close. It is one decision
+// in the audit.
 func TestAnOpenAskingDeleteOnCloseIsOneDecision(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -501,7 +501,7 @@ func TestAnOpenAskingDeleteOnCloseIsOneDecision(t *testing.T) {
 		{name: "a file", want: vfs.ErrAccess},
 		{name: "a read-only file", readOnly: true, want: vfs.ErrAccess},
 		{name: "an empty directory", dir: true, want: vfs.ErrAccess},
-		{name: "a directory that holds an entry", dir: true, entry: true},
+		{name: "a directory that holds an entry", dir: true, entry: true, want: vfs.ErrAccess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
@@ -538,11 +538,24 @@ func TestAnOpenAskingDeleteOnCloseIsOneDecision(t *testing.T) {
 				}
 			}
 			// The marker's refusal is no access decision: the one before it allowed.
-			if want := tc.want == nil || tc.readOnly; !slices.Equal(events, []bool{want}) {
+			if want := tc.readOnly; !slices.Equal(events, []bool{want}) {
 				t.Errorf("the open's events, allowed or not: %v, want one %v", events, want)
 			}
 		})
 	}
+}
+
+// A mark accepted before its directory turned sticky is refused at the close,
+// and the file opens again.
+func TestAMarkMeetsAStickyBitSetSince(t *testing.T) {
+	d := newDeleter(t)
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
+	ref := d.opened(t, "f", entity.Delete)
+	d.must(t, errOf(d.SetAttr(t.Context(), d.pc, vfs.Target{H: h, Open: &ref}, deletion(false, false))))
+	d.set(t, d.dir, entity.Attrs{}.WithMode(entity.ModeSticky|0o777))
+	d.must(t, errOf(d.Close(t.Context(), d.pc, ref, vfs.Seqs{})))
+	d.pendingIs(t, d.admin, h, false)
+	d.opened(t, "f", entity.ReadData)
 }
 
 // An unlink through no open whose directory is removed while it waits for its
