@@ -1505,12 +1505,15 @@ func (f *Fixture) startOrErr() error {
 	if len(f.others) > 0 || f.handSecond {
 		shares = append(shares, f.Second) // on its own device every start serves it; else a restart hands it as bound
 	}
-	served := shares // each shard once, as a node serves every share it starts; the refusing copies below add none
 	if f.refuseFirst.Load() {
 		refused := f.Share
 		refused.Settings.MaxAge = 0
 		shares = []engine.Share{refused, f.Second}
 	}
+	// Every share Start is handed has its shard served, as a node serves the
+	// shard of every share it holds, refused or not; the zero-tag copy below
+	// names a shard already in the list.
+	served := slices.Clone(shares)
 	if f.refuseSecond {
 		refused := f.Second
 		refused.Tag = 0

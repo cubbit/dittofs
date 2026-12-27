@@ -113,15 +113,20 @@ func TestCrashAllFinishesACloneOfTheSecondShare(t *testing.T) {
 	}
 	f.AwaitSpares(1)
 	entered, release := f.HoldNextClone()
-	e, cloned := f.E, make(chan struct{})
+	e, cloned := f.E, make(chan error, 1)
 	go func() {
-		defer close(cloned)
-		_ = e.Clone(ctx, f.Second.ID, src.ID, f.Second.ID, dst.ID, vfserr.Extent{Len: size}) // the crashed process's answer, of no matter
+		cloned <- e.Clone(ctx, f.Second.ID, src.ID, f.Second.ID, dst.ID, vfserr.Extent{Len: size})
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-cloned:
+		t.Fatalf("Clone answered %v before its phase 1, want it held there", err)
+	}
 	f.CrashAll()
 	release()
-	<-cloned
+	if err := <-cloned; err != nil {
+		t.Logf("the crashed process's clone answered %v, the crash's answer, of no matter", err)
+	}
 
 	// The resumption runs on the engine's own goroutine, so the wait polls
 	// the destination's read, the real condition.
@@ -133,7 +138,10 @@ func TestCrashAllFinishesACloneOfTheSecondShare(t *testing.T) {
 		}
 		f.Clock.Advance(time.Second)
 	}
-	if err != nil || !bytes.Equal(got, p) {
-		t.Errorf("the resumed clone's destination read = %v, or other bytes than the source's; want the source's %d bytes", err, size)
+	if err != nil {
+		t.Fatalf("the resumed clone's destination read = %v, want nil within %v", err, resumeBackstop)
+	}
+	if !bytes.Equal(got, p) {
+		t.Errorf("the resumed clone's destination = %q..., want the source's %d bytes of %q", got[:1], size, p[:1])
 	}
 }
