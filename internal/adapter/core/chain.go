@@ -675,7 +675,7 @@ func (c *chain) hold(m held) {
 		c.p.end(m.tr, false, 0, 0, m.err)
 		return
 	}
-	m.n = len(m.reply.B)
+	m.n = recordLen(m.reply)
 	c.held = append(c.held, m)
 	c.charge += m.reply.Charge()
 }
@@ -758,7 +758,8 @@ const chainPadding = 7
 
 // join makes one record of the held replies: one alone as it is, more
 // through resources.Join, each appended after HeaderCodec.Chain points the
-// one before at it, and released once copied, so its bytes are held past its
+// one before at it, every part of it, a lent segment's bytes too, and
+// released once copied, so its bytes are held past its
 // charge for that copy alone (RFC 24 §2.5). The record's room is its
 // replies' bytes, Chain's padding between them, and what Wrap adds in place,
 // which the first member's ReplyLen bounds, never past the members' charges,
@@ -773,19 +774,22 @@ func (c *chain) join() (*resources.Buf, error) {
 	n := 0
 	bufs := make([]*resources.Buf, len(c.held))
 	for i, m := range c.held {
-		n += len(m.reply.B)
+		n += m.n
 		bufs[i] = m.reply
 	}
 	n += chainPadding*(len(c.held)-1) + c.p.st.Header.ReplyLen(c.held[0].h)
 	rec := resources.Join(min(n, int(c.charge)), bufs...)
 	prev := 0
+	var parts [8][]byte // so a reply of few parts allocates no list
 	var err error
 	for i, m := range c.held {
 		if i > 0 && err == nil {
 			err = c.p.st.Header.Chain(rec, prev)
 		}
 		prev = len(rec.B)
-		rec.B = append(rec.B, m.reply.B...)
+		for _, part := range m.reply.AppendBuffers(parts[:0]) {
+			rec.B = append(rec.B, part...)
+		}
 		m.reply.Release()
 	}
 	return rec, err

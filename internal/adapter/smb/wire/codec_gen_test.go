@@ -734,3 +734,126 @@ func (*EchoRequest) MaxWire(v uint32) int {
 func (x *EchoRequest) IsZero() bool {
 	return true
 }
+
+func (x *ReadResponse) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b, Base: wire.HeaderLen}
+	x.decodeSMB2(&d, v)
+	return max(d.N, 17), d.Err
+}
+
+func (x *ReadResponse) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		return nil
+	}
+	e := wire.Encoder{B: out.B, Origin: len(out.B) - wire.HeaderLen}
+	x.encodeSMB2(&e, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	if e.Lent != nil {
+		out.Attach(e.Lent)
+	}
+	return nil
+}
+
+func (x *ReadResponse) decodeSMB2(d *wire.Decoder, v uint32) {
+	var lDataOffset, lDataLength int
+	d.Size(17, 17)
+	lDataOffset = int(d.Uint8())
+	d.Skip(1)
+	lDataLength = int(d.Uint32())
+	x.DataRemaining = d.Uint32()
+	x.Flags = d.Uint32()
+	x.Data = &resources.Buf{B: d.At(lDataOffset, lDataLength, 8388608, 1)}
+}
+
+func (x *ReadResponse) encodeSMB2(e *wire.Encoder, v uint32) {
+	var pDataOffset, pDataLength int
+	start := e.Pos()
+	e.Uint16(17)
+	pDataOffset = e.Hole(1)
+	e.Zero(1)
+	pDataLength = e.Hole(4)
+	e.Uint32(x.DataRemaining)
+	e.Uint32(x.Flags)
+	{
+		begin, at := e.Begin(1)
+		e.Lend(x.Data)
+		e.Len(pDataLength, 4, e.Pos()-at, 8388608)
+		e.Off(pDataOffset, 1, begin, at)
+	}
+	e.Fill(start, 17)
+}
+
+func (*ReadResponse) MaxWire(v uint32) int {
+	n := 16
+	n += 8388608
+	return max(n, 17)
+}
+
+func (x *ReadResponse) IsZero() bool {
+	return x.DataRemaining == 0 &&
+		x.Flags == 0 &&
+		x.Data == nil
+}
+
+func (x *CopiedReadResponse) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b, Base: wire.HeaderLen}
+	x.decodeSMB2(&d, v)
+	return max(d.N, 17), d.Err
+}
+
+func (x *CopiedReadResponse) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		return nil
+	}
+	e := wire.Encoder{B: out.B, Origin: len(out.B) - wire.HeaderLen}
+	x.encodeSMB2(&e, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *CopiedReadResponse) decodeSMB2(d *wire.Decoder, v uint32) {
+	var lDataOffset, lDataLength int
+	d.Size(17, 17)
+	lDataOffset = int(d.Uint8())
+	d.Skip(1)
+	lDataLength = int(d.Uint32())
+	x.DataRemaining = d.Uint32()
+	x.Flags = d.Uint32()
+	x.Data = d.At(lDataOffset, lDataLength, 8388608, 1)
+}
+
+func (x *CopiedReadResponse) encodeSMB2(e *wire.Encoder, v uint32) {
+	var pDataOffset, pDataLength int
+	start := e.Pos()
+	e.Uint16(17)
+	pDataOffset = e.Hole(1)
+	e.Zero(1)
+	pDataLength = e.Hole(4)
+	e.Uint32(x.DataRemaining)
+	e.Uint32(x.Flags)
+	{
+		begin, at := e.Begin(1)
+		e.Bytes(x.Data)
+		e.Len(pDataLength, 4, e.Pos()-at, 8388608)
+		e.Off(pDataOffset, 1, begin, at)
+	}
+	e.Fill(start, 17)
+}
+
+func (*CopiedReadResponse) MaxWire(v uint32) int {
+	n := 16
+	n += 8388608
+	return max(n, 17)
+}
+
+func (x *CopiedReadResponse) IsZero() bool {
+	return x.DataRemaining == 0 &&
+		x.Flags == 0 &&
+		len(x.Data) == 0
+}

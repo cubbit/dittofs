@@ -104,6 +104,12 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct {\n" + chain + "D []uint16 `smb2:\"count=N,max=4\"`\nM []T `smb2:\"offset=O,count=C,max=2,align=8,chain,if=D\"`\n}\n" + arm, "S.M: tag if=D is not L:V, a field and the uint16 it may hold"},
 		{"type S struct {\n" + chain + "B []byte `smb2:\"len=N,max=4\"`\nM []T `smb2:\"offset=O,count=C,max=2,align=8,chain,if=B:0x311\"`\n}\n" + arm, "S.M: if=B names no []uint16 field before it"},
 		{"type S struct {\n" + chain + "M []T `smb2:\"offset=O,count=C,max=2,align=8,chain,if=D:0x311\"`\nD []uint16 `smb2:\"count=N,max=4\"`\n}\n" + arm, "S.M: if=D names no []uint16 field before it"},
+		{"type S struct {\n" + layout + "B *T `smb2:\"len=L,max=4\"`\n}\n" + arm, "S.B: a pointer to a type other than resources.Buf"},
+		{"type S struct {\n" + layout + "B *resources.Buf `smb2:\"len=L\"`\n}", "S.B: a variable-length field with no maximum"},
+		{"type S struct {\n" + layout + "B *resources.Buf `smb2:\"max=4\"`\n}", "S.B: a variable-length field with no len"},
+		{"type S struct {\n" + layout + "_ uint16 `smb2:\"name=M\"`\nB *resources.Buf `smb2:\"len=L,max=4\"`\nC []byte `smb2:\"len=M,max=4\"`\n}", "S.C: a field after a lent one"},
+		{"type S struct {\n_ uint16 `smb2:\"size=6\"`\n" + layout + "B *resources.Buf `smb2:\"len=L,max=4\"`\n}", "S.B: a lent field in a structure whose StructureSize counts more than its first byte"},
+		{"type S struct {\n" + union + "A T `smb2:\"len=L,case=1\"`\n" + def + "}\ntype T struct {\n_ uint16 `smb2:\"name=N\"`\nB *resources.Buf `smb2:\"len=N,max=2\"`\n}", "S.A: a type holding a lent field"},
 		// A largest encoding past 2^31-1 bytes: 8 + 7 + 2147483633 with the
 		// padding its align may need; 2 + 2*1073741823; 8 + 7 + 2147483640 for a
 		// linked chain, its members' own maxima apart; 13 + 65536*(7 + 65540) for a
