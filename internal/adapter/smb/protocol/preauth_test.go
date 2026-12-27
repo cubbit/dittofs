@@ -176,35 +176,41 @@ func TestAPreauthHashIsNotPrinted(t *testing.T) {
 	p := Preauth{}.Add([]byte("a message"))
 	conn := &Conn{}
 	conn.preauth.Store(&p)
-	secret := []string{hex.EncodeToString(p.sum[:4]), strings.ToUpper(hex.EncodeToString(p.sum[:4])), strings.Trim(fmt.Sprintf("%d", p.sum[:4]), "[]"), string(p.sum[:4])}
+	isNotPrinted(t, p, p.sum[:], conn)
+}
+
+// isNotPrinted checks that v prints and logs as redacted, and that neither a
+// struct that holds it nor holder, printed whole, shows the start of its secret.
+func isNotPrinted(t *testing.T, v any, secret []byte, holder any) {
+	t.Helper()
+	start := secret[:4]
+	forms := []string{hex.EncodeToString(start), strings.ToUpper(hex.EncodeToString(start)), strings.Trim(fmt.Sprintf("%d", start), "[]"), string(start)}
 	shown := func(what, out string) {
-		for _, s := range secret {
+		t.Helper()
+		for _, s := range forms {
 			if strings.Contains(out, s) {
-				t.Errorf("%s shows the hash: %q", what, out)
+				t.Errorf("%s shows the secret: %q", what, out)
 			}
 		}
 	}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
-		if got := fmt.Sprintf(verb, p); got != "[redacted]" {
-			t.Errorf("%s prints %q, want [redacted]", verb, got)
+		if got := fmt.Sprintf(verb, v); got != "[redacted]" {
+			t.Errorf("%T under %s prints %q, want [redacted]", v, verb, got)
 		}
 	}
 	for _, verb := range []string{"%v", "%+v", "%#v"} {
-		shown("a session's struct under "+verb, fmt.Sprintf(verb, struct {
-			Hash Preauth
-			hash Preauth
-		}{p, p}))
-		shown("a connection under "+verb, fmt.Sprintf(verb, conn))
+		shown(fmt.Sprintf("a struct that holds a %T under %s", v, verb), fmt.Sprintf(verb, struct{ Secret, secret any }{v, v}))
+		shown("a connection under "+verb, fmt.Sprintf(verb, holder))
 	}
 	for _, l := range []struct {
 		name, want string
 		handler    func(io.Writer) slog.Handler
 	}{
-		{"text", ` hash=[redacted] `, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"JSON", `"hash":"[redacted]",`, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"text", ` secret=[redacted] `, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"JSON", `"secret":"[redacted]",`, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
 	} {
 		var out bytes.Buffer
-		slog.New(l.handler(&out)).Info("signed in", "hash", p, "session", struct{ Hash Preauth }{p})
+		slog.New(l.handler(&out)).Info("signed in", "secret", v, "session", struct{ Secret any }{v})
 		shown(l.name+" logging", out.String())
 		if !strings.Contains(out.String(), l.want) {
 			t.Errorf("%s logging writes %q, want it to hold %q", l.name, out.String(), l.want)

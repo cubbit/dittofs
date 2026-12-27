@@ -10,6 +10,8 @@ const (
 	// HeaderLen is the SMB2 header's length, which its StructureSize states
 	// (MS-SMB2 2.2.1).
 	HeaderLen = 64
+	// SignatureLen is a message's signature's length (MS-SMB2 2.2.1.2).
+	SignatureLen = 16
 	// ErrorLen is the length of the ERROR response's body AppendError
 	// writes: its StructureSize of 9 counts one byte of ErrorData (MS-SMB2
 	// 2.2.2).
@@ -65,6 +67,7 @@ const (
 	FlagServerToRedir     = 0x00000001 // the message is a response
 	FlagAsyncCommand      = 0x00000002 // the header is in its async form
 	FlagRelatedOperations = 0x00000004 // the request is a related member of a chain
+	FlagSigned            = 0x00000008 // the message carries a signature
 )
 
 // replyFlags is the request's flag bits a reply carries: RELATED_OPERATIONS,

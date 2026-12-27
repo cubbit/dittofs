@@ -30,6 +30,14 @@ func decoded(t *testing.T, conn *Conn, msg []byte) core.Header {
 	return h
 }
 
+// talking is a connection that has negotiated dialect with a client that names
+// no cipher and the signing algorithms in signing.
+func talking(dialect uint16, signing ...SigningAlg) *Conn {
+	conn := &Conn{}
+	conn.Negotiated.Store(NewNegotiated(dialect, Client{}, nil, signing))
+	return conn
+}
+
 // received is a READ under message ID id that asks for ask credits, taken from
 // conn's window.
 func received(t *testing.T, conn *Conn, id uint64, ask uint16) core.Header {
@@ -149,7 +157,7 @@ func TestAPutOffRequestsReplies(t *testing.T) {
 // 22 §3.3). Catches a client left with no credit, credits lost, and credits
 // granted twice.
 func TestAnInterimThatWithholdsLeavesTheRestToTheFinalReply(t *testing.T) {
-	conn := &Conn{}
+	conn := talking(0x0311)
 	first := received(t, conn, 0, 100)
 	if got := granted(interim(t, first, false)); got != 1 {
 		t.Fatalf("a client with no credit is granted %d by an interim that withholds, want 1", got)
@@ -199,7 +207,7 @@ func TestADrainsRefusalGrantsForTheMembersAfterIt(t *testing.T) {
 	}
 	held := func(conn *Conn) uint64 { _, n := conn.credits.span(); return n }
 	granted20 := func() *Conn {
-		conn := &Conn{}
+		conn := talking(0x0311)
 		if got := granted(interim(t, received(t, conn, 0, 20), true)); got != 20 {
 			t.Fatalf("the first interim grants %d, want 20", got)
 		}

@@ -52,8 +52,13 @@ type Conn struct {
 	// on a goroutine of its own, read it without a lock.
 	Negotiated atomic.Pointer[Negotiated]
 
+	// Sessions finds the sessions the connection holds: nil holds none. It is
+	// set, if at all, before the connection reads a request.
+	Sessions Sessions
+
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
+	chained  chained
 
 	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
 	// about to be sent, and never changes after.
@@ -75,6 +80,15 @@ func (c *Conn) dialect() uint16 {
 		return n.dialect
 	}
 	return 0
+}
+
+// held is what the connection holds of session: nil where it holds no such
+// session.
+func (c *Conn) held(session uint64) *Held {
+	if c.Sessions == nil {
+		return nil
+	}
+	return c.Sessions.Held(session)
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a

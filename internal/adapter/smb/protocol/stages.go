@@ -49,6 +49,19 @@ type header struct {
 	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
 	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
+
+	session uint64  // the session it runs under: a related member's is that of the member before it
+	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
+}
+
+// message is h's message in its record, from its header to the next member or
+// the record's end, its padding included.
+func (v *header) message(rec *resources.Buf) []byte {
+	end := v.next
+	if end == 0 || end > len(rec.B) {
+		end = len(rec.B)
+	}
+	return rec.B[v.off:end]
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -160,9 +173,6 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 // member's pad (MS-SMB2 3.3.4.1.3, a SHOULD) is this stage's own once the
 // record is complete, written by SMB's Wrap before it signs, as RFC 20
 // section 4.7 calls Wrap once on the joined record.
-//
-// ponytail: a chain's last reply goes out unpadded, since no Wrap is served
-// yet. The Wrap that signs pads it first, with wire.Chain's more false.
 func (headerStage) Chain(out *resources.Buf, prev int) error {
 	var err error
 	out.B, err = wire.Chain(out.B, prev, true)
@@ -177,11 +187,7 @@ func (headerStage) Args(rec *resources.Buf, h core.Header) []byte {
 	if !ok || v.h == &multiProtocol {
 		return nil
 	}
-	end := v.next
-	if end == 0 || end > len(rec.B) {
-		end = len(rec.B)
-	}
-	return rec.B[v.off+wire.HeaderLen : end]
+	return v.message(rec)[wire.HeaderLen:]
 }
 
 // HasResult is true: a row's reply follows every SMB2 header, its error

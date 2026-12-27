@@ -51,7 +51,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 4, Leaks, allocations and profiles | T3.3, T3.4, T3.9 | Sign, verify, seal and open have allocation benchmarks; loopback tests end in `adaptertest.CheckLeaks`. |
 | rule 5, Known failures shrink | T3.9 | A negotiate or credit test of `smbtorture` or `wpts` that turns green leaves the known-failure list; none is added. |
 | rule 6, v2 ignores v1 | all | Nothing is copied from v1. |
-| rule 7, Real dependencies for properties of those dependencies | T3.3, T3.4, T3.5, T3.9 | Signing, encryption and the preauthentication hash are checked against Microsoft's published vectors, and against a Windows client's captures where none is published; the dialect rows against a real client. |
+| rule 7, Real dependencies for properties of those dependencies | T3.3, T3.4, T3.5, T3.9 | Signing, encryption and the preauthentication hash are checked against Microsoft's published vectors, and against Samba captures where none is published; the dialect rows against a real client. |
 | rule 8, Translate, never decide | T3.8, T3.9 | The table maps errors; no handler here calls a mutating service method. |
 | rule 9, Code comment conventions | all | As `CLAUDE.md`, "Code comments". |
 | rule 10, A test must be able to fail | all | Each test below names the defect it catches. |
@@ -240,7 +240,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 - **Covers:** R5, R11 to R15, R19.
 - **Deliverables:** key derivation per dialect (3.1.1 from the preauthentication hash), used by E5 at setup; HMAC-SHA256, AES-CMAC and AES-GMAC signing and checking; the key source interface, its conformance suite and in-memory implementation, the interface implemented by E5; the `Security` stage's signing half, which closes on a command sent before `NEGOTIATE` (D3).
 - **Acceptance criteria:**
-  - Every dialect and signing algorithm passes Microsoft's published vectors, or a Windows client's capture where none is published.
+  - Every dialect and signing algorithm passes Microsoft's published vectors, or a Samba capture where none is published.
   - Signing uses the session key's first 16 bytes, the whole key only for AES-256 encryption (MS-SMB2 3.3.5.5.3); a 32-byte Kerberos key's vector passes under AES-128 and AES-256.
   - An unsigned request is refused with a zero signature; a bad signature, on any request but a `CANCEL`, is refused signed, its message ID consumed; a `CANCEL` with a bad signature closes the connection with nothing sent (D7); an ID outside the window, on any request but a `CANCEL`, closes the connection with nothing sent.
   - A command sent before `NEGOTIATE`, `CANCEL` included, closes the connection with nothing sent.
@@ -267,7 +267,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 - **Covers:** R5, R16 to R19, R38, R39.
 - **Deliverables:** the transform header codec; AES-128 and AES-256, CCM and GCM, sealing and opening in place, with room for the header in reply buffers; the nonce counter (D2); the encryption half of the `Security` stage; the check of R39, in `Route`.
 - **Acceptance criteria:**
-  - Each of the four ciphers passes Microsoft's published vectors, or a Windows client's capture where none is published.
+  - Each of the four ciphers passes Microsoft's published vectors, or a Samba capture where none is published.
   - A message that fails to decrypt closes the connection with nothing sent.
   - Inner headers are answered or closed as R17 says.
   - A tree that requires encryption refuses a plain request before replay is consulted, when the header names a tree `Unwrap` can resolve, and a signed, plain `CANCEL` there passes; for R39's tree made earlier in the chain, `Route` makes the check, equal IDs included.
@@ -395,4 +395,4 @@ A suggestion only: one pull request per subtask works as well.
 - **O4, §16.6's four chain checks.** RFC 22 names them and no epic's test rows claim them (#5106). T3.7 covers only what `Pends` decides; the rest needs an owner.
 - **O5, the `ops/ioctl/` table.** This document creates it in T3.5, with its first control code. The plan's epic 1 still delivers it empty; the change for #8655 moves it here.
 - **O6, errors with no stated status.** No RFC gives SMB's answer to `ErrCorrupt` and `ErrLost` outside `FLUSH`, or to `ErrUnknownPrincipal` outside a security descriptor (#5106). Nor does one say what the table answers for an `ErrState` (`NoRecall`), or for an `ErrUnknownPrincipal` in a descriptor, which §16.5 leaves to the handler. T3.8's totality test needs a row for each, so their statuses are settled before it starts.
-- **O7, the Windows captures** (T3.3, T3.4). Where Microsoft publishes no vector, their checks need a Windows client's capture, and the plan records Samba captures only (its subtask T2.2). Who records the Windows ones is settled before T3.3 starts.
+- **O7, the Windows captures** (T3.3, T3.4), settled. Where Microsoft publishes no vector, as for AES-GMAC and AES-256, their checks take Samba captures. Epic 16's runs with a Windows client cover Windows itself.
