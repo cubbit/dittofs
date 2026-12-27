@@ -141,7 +141,7 @@ Prior art is given where one was looked for: D1 is the choice of approach, and t
 
 **D7. Requests are plain structs written with `encoding/binary`, with no codec of the adapter's.** A script must not share a codec with the server it checks. Prior art: the NFS scripts do the same. *Marker:* `decision:` at the request bodies.
 
-**D8. Every script signs, and one also seals.** RFC 22 §4.1 requires signing of every authenticated session, so it can't be off. A signed message is still readable, and only its signature is a token. The `sealed` script is decrypted by `tshark` with the session's keys, which the runner writes for it.
+**D8. Every script signs, and one also seals.** RFC 22 §4.1 requires signing of every authenticated session, so it can't be off. A signed message is still readable, and only its signature is a token. The `sealed` script is decrypted by `tshark`, which works the keys out from the sign-in and the test user's password.
 
 **D9. The opening of a script is compared once**, as RFC 20 §8.3 allows. Every script negotiates and signs in the same way. Those replies are compared in the scripts `negotiate`, `session` and `sealed`; in the others they have to succeed. The node is not in the fixture's domain, so its NTLM challenge differs from Samba's (RFC 22 §4.1), and the list would otherwise need the same entries for every script. *Marker:* `decision:` where a script marks its opening.
 
@@ -257,7 +257,7 @@ Rules: 1, 7, 9, 12.
 
 **Acceptance criteria:** the control is green for each. In `sealed`, `tshark` reads every message of both directions.
 
-**Tests:** the control, live. A run of `sealed` decoded with a wrong key fails (an encrypted run that compares nothing).
+**Tests:** the control, live. A run of `sealed` decoded with a wrong password fails (an encrypted run that compares nothing).
 
 Rules: 7, 10.
 
@@ -386,5 +386,5 @@ A suggestion only: one pull request per subtask works as well.
 
 1. **What T5.8's client must offer.** Its text says it signs in through `gsstest`, but the import test refuses `gsstest` to a file that is not a test's, the client's own among them. The client has to be given the sign-in by its caller, as `nfsclient` is given each token. This epic also needs from it: a chosen `MessageId`, credit charge and credit request for each member of a chain; raw bytes, for SMB1; a bad signature; each message as it arrives, interims, breaks and the server's close included. T5.8 will probably take more than its 1.5 man-days. To settle in epic 5, before T5.8 is written.
 2. **Offsets, padding and the order of create contexts.** RFC 20 §8.3 compares them, and RFC 22 has no rule to cite where they only place another field. If the first run on the node shows such a difference, propose RFC 20 §8.3 to leave that field out, by name.
-3. **Decrypting `sealed`.** `tshark` takes a table of SMB2 session keys, but this has not been tried on a capture of ours. If it does not read 3.1.1's AES-256-GCM, the script asks for a cipher it does read, and if it reads none, the runner writes the messages its client decrypted into the capture file.
+3. **Decrypting `sealed` with AES-256.** `tshark` 4.6.4 reads the AES-128-GCM Samba picks. AES-256-GCM hasn't been tried: Samba picked AES-128-GCM though the client named AES-256-GCM first. If the node picks AES-256-GCM in T14.7 and `tshark` can't read it, the script offers AES-128-GCM alone.
 4. **The estimates least certain:** T14.1, for how many fields need a rule before two Samba servers agree, and T14.7, for how many differences the first run shows.
