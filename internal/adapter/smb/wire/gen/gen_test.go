@@ -110,6 +110,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct {\n" + layout + "_ uint16 `smb2:\"name=M\"`\nB *resources.Buf `smb2:\"len=L,max=4\"`\nC []byte `smb2:\"len=M,max=4\"`\n}", "S.C: a field after a lent one"},
 		{"type S struct {\n_ uint16 `smb2:\"size=6\"`\n" + layout + "B *resources.Buf `smb2:\"len=L,max=4\"`\n}", "S.B: a lent field in a structure whose StructureSize counts more than its first byte"},
 		{"type S struct {\n" + union + "A T `smb2:\"len=L,case=1\"`\n" + def + "}\ntype T struct {\n_ uint16 `smb2:\"name=N\"`\nB *resources.Buf `smb2:\"len=N,max=2\"`\n}", "S.A: a type holding a lent field"},
+		{"type S struct {\n" + counted + "M []T `smb2:\"offset=O,count=C,max=2,align=8,chain\"`\n}\ntype T struct {\n_ uint16 `smb2:\"name=N\"`\nB *resources.Buf `smb2:\"len=N,max=2\"`\n}", "S.M: a type holding a lent field"},
 		// A largest encoding past 2^31-1 bytes: 8 + 7 + 2147483633 with the
 		// padding its align may need; 2 + 2*1073741823; 8 + 7 + 2147483640 for a
 		// linked chain, its members' own maxima apart; 13 + 65536*(7 + 65540) for a

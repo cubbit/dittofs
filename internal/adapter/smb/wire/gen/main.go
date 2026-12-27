@@ -51,9 +51,9 @@
 // An empty tag states nothing but that its struct, of plain fixed fields alone,
 // is a wire struct: one with no tag at all gains no codec.
 //
-// []byte, string, []uint16 (with count), []T and an arm T take tags; a field
-// the generator cannot honour fails generation, naming the field, and nothing
-// is written.
+// []byte, string, []uint16 (with count), []T, an arm T and a *resources.Buf, the
+// bytes a structure lends last, take tags; a field the generator cannot honour
+// fails generation, naming the field, and nothing is written.
 package main
 
 import (

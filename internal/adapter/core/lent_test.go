@@ -378,3 +378,28 @@ func TestALentBodyGoesBackWithAnUnsentReply(t *testing.T) {
 		})
 	}
 }
+
+// A parked reply whose encoder writes past the small buffer the park kept, with
+// no error, is answered the fault status alone.
+func TestAParkWrittenPastItsBufferIsAnsweredTheFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newChainedOn(t, 1<<20, adapter.Deps{}, func(p core.Protocol) core.Protocol {
+			return wrapRows(p, func(inv core.Invocation) core.Invocation {
+				enc := inv.Encode
+				inv.Encode = func(out *resources.Buf, v core.Version) error {
+					err := enc(out, v)
+					if string(out.B[headerLen:]) == "f" { // the Park's name
+						out.B = append(out.B, make([]byte, smallCharge)...)
+					}
+					return err
+				}
+				return inv
+			})
+		})
+		synctest.Wait()
+		core.SetClock(s.sh, newManualClock())
+		if r := s.parkedReply("f"); r.Status != testproto.StatusFault || len(r.Body) != 0 {
+			t.Errorf("the park is answered %d with %d bytes, want the fault status alone", r.Status, len(r.Body))
+		}
+	})
+}
