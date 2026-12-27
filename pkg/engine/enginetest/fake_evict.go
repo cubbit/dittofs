@@ -179,10 +179,12 @@ func (j *FakeJournal) Inspect() FakeInspector { return FakeInspector{j} }
 type FakeInspector struct{ j *FakeJournal }
 
 // Segments returns, with the segment model on, the accounting of every
-// segment not retired, in segment order: the held bytes still on it, its
-// seal and failed flags and its allocation. Without the model it returns
-// nothing. The fake settles superseded bytes at once and reads no segment, so
-// a row's retained bytes are zero and it is never damaged or suspect.
+// segment not retired, in segment order: the held bytes still on it, the
+// superseded bytes it retains until their superseding write syncs, its seal
+// and failed flags and its allocation. Without the model it returns nothing.
+// The fake settles superseded bytes at once unless the sync timer is held, so
+// a row retains bytes only then, and, reading no segment, it is never damaged
+// or suspect.
 //
 // decision: SyncedThrough is -1 on every row, the journal's figure for a
 // segment no stream owes a sync, because every call of the fake is durable on
@@ -195,6 +197,12 @@ func (in FakeInspector) Segments() []journal.SegmentInfo {
 	if j.closed || j.sm == nil {
 		return nil
 	}
+	retained := map[*fseg]int64{}
+	for _, f := range j.files {
+		for _, p := range f.pending {
+			retained[p.seg] += p.n
+		}
+	}
 	var out []journal.SegmentInfo
 	for _, s := range j.sm.segs {
 		if s.retired {
@@ -202,7 +210,8 @@ func (in FakeInspector) Segments() []journal.SegmentInfo {
 		}
 		out = append(out, journal.SegmentInfo{
 			ID: s.id, Stream: s.stream, Sealed: s.sealed, Failed: s.failed,
-			Allocated: s.alloc, HeldBytes: sum(s.live), SyncedThrough: -1,
+			Allocated: s.alloc, HeldBytes: sum(s.live), RetainedBytes: retained[s],
+			SyncedThrough: -1,
 		})
 	}
 

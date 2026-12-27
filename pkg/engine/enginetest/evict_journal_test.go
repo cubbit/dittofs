@@ -6,12 +6,14 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // evictor is the handle's two eviction calls, which the fake's handle and the
@@ -313,6 +315,7 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 				{"Unmark of another share's file", "an OtherShareError", ev.Unmark(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
 				{"Release of a negative length", "ErrInvalidExtent", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), is(journal.ErrInvalidExtent)},
 				{"Unmark of a negative length", "ErrInvalidExtent", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), is(journal.ErrInvalidExtent)},
+				{"Unmark of a good and a malformed extent", "ErrInvalidExtent", ev.Unmark(ctx, id, []journal.Extent{x, {Off: 0, Len: -1}}), is(journal.ErrInvalidExtent)},
 				{"Unmark of a zero length", "ErrZeroLength", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), is(journal.ErrZeroLength)},
 				{"Release of a zero length", "nil", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), is(nil)},
 				{"Release of a file held nothing of", "nil", ev.Release(ctx, none, []journal.Extent{x}), is(nil)},
@@ -352,49 +355,150 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 	}
 }
 
-// The fake's own refusals and flags no agreement row can reach, since the
-// journal fixture cannot be made read-only or fail a segment on cue: a
-// read-only journal refuses both calls, Release after the extents' shape and
-// before their bits, Unmark before the context and the shape; and a failed
-// segment reads failed.
-func TestTheFakesEvictionReadOnlyAndFailedSegment(t *testing.T) {
-	j := openedFakeWithSegments(t).(*FakeJournal)
-	h, ev := evictShare(t, j)
-	id := journal.NewFileID([16]byte{'o'})
-	v := write(t, h, id, 0, "offload!")
-	write(t, h, id, 8, "dirtyyyy")
-	x, dirty := journal.Extent{Off: 0, Len: 8}, journal.Extent{Off: 8, Len: 8}
-	markOffloaded(t, h, id, v, x)
-	j.AddFailed(1, 4, false)
+// A read-only journal refuses both calls, Release after the extents' shape
+// and before their bits, Unmark before the context and the shape; and a
+// failed segment reads failed. Each journal is turned read-only and fails a
+// segment its own way: the fake on cue, the journal through its storage
+// faults and its next failed window.
+func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
+	other := journal.NewFileID([16]byte{'w'})
+	unsynced := func(t *testing.T, h engine.Handle) { write(t, h, other, 0, "unsynced") }
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T) (engine.Journal, inspector, func(engine.Handle), func(engine.Handle))
+	}{
+		{"fake", func(t *testing.T) (engine.Journal, inspector, func(engine.Handle), func(engine.Handle)) {
+			j := openedFakeWithSegments(t).(*FakeJournal)
+			fail := func(engine.Handle) { j.AddFailed(1, 4, false) }
+			readOnly := func(engine.Handle) { j.ReadOnly(syscall.EROFS) }
+			return j, j.Inspect(), fail, readOnly
+		}},
+		{"journal", func(t *testing.T) (engine.Journal, inspector, func(engine.Handle), func(engine.Handle)) {
+			f := journaltest.New(t)
+			fail := func(h engine.Handle) {
+				unsynced(t, h)
+				if _, ok := f.FailNextWindow(); !ok {
+					t.Fatal("FailNextWindow armed nothing behind an unsynced write")
+				}
+				if _, err := h.Sync(t.Context(), other); err == nil {
+					t.Fatal("a Sync over the armed window = nil, want its failure")
+				}
+			}
+			readOnly := func(h engine.Handle) {
+				unsynced(t, h)
+				if err := f.Seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.EROFS), kit.Failing(kit.OpSync, "*", 0, syscall.EROFS)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.Sync(t.Context(), other); !errors.Is(err, journal.ErrJournalReadOnly) {
+					t.Fatalf("a Sync whose sync failed with EROFS = %v, want ErrJournalReadOnly", err)
+				}
+			}
+			return engine.JournalOf(f.J), f.J.Inspect(), fail, readOnly
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			j, in, fail, readOnly := c.open(t)
+			h, ev := evictShare(t, j)
+			id := journal.NewFileID([16]byte{'o'})
+			v := write(t, h, id, 0, "offload!")
+			write(t, h, id, 8, "dirtyyyy")
+			x, dirty := journal.Extent{Off: 0, Len: 8}, journal.Extent{Off: 8, Len: 8}
+			markOffloaded(t, h, id, v, x)
+			if _, err := h.Sync(t.Context(), id); err != nil {
+				t.Fatalf("Sync of the file the row reads: %v", err)
+			}
 
-	var failed int
-	for _, s := range j.Inspect().Segments() {
-		if s.Failed {
-			failed++
+			fail(h)
+			failed := 0
+			for _, s := range in.Segments() {
+				if s.Failed {
+					failed++
+				}
+			}
+			if failed != 1 {
+				t.Errorf("Segments lists %d failed segments, want 1", failed)
+			}
+
+			readOnly(h)
+			done, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := ev.Release(t.Context(), id, []journal.Extent{x, dirty}); !errors.Is(err, journal.ErrJournalReadOnly) {
+				t.Errorf("Release of an offloaded and a dirty extent on a read-only journal = %v, want ErrJournalReadOnly before the bits are probed", err)
+			}
+			if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrInvalidExtent) {
+				t.Errorf("Release of a negative length on a read-only journal = %v, want ErrInvalidExtent before the read-only refusal", err)
+			}
+			if err := ev.Unmark(done, id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
+				t.Errorf("Unmark on a read-only journal under a done context = %v, want ErrJournalReadOnly first", err)
+			}
+			if err := ev.Unmark(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrJournalReadOnly) {
+				t.Errorf("Unmark of a negative length on a read-only journal = %v, want ErrJournalReadOnly before the shape", err)
+			}
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: x, Offloaded: true}, {Extent: dirty}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after the read-only refusals = %+v, want %+v, both held", got, want)
+			}
+		})
+	}
+}
+
+// RFC 1 §3.8: an overwritten write's bytes stay on their segment as a
+// retained extent until the superseding write syncs. The fake holds its sync
+// timer, as the journal's timer has not fired inside the row.
+func TestSegmentsRetainAsTheJournalDoes(t *testing.T) {
+	for _, c := range evictJournals {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			if fj, ok := j.(*FakeJournal); ok {
+				fj.HoldSyncTimer(true)
+			}
+			h, _ := evictShare(t, j)
+			id := journal.NewFileID([16]byte{'t'})
+			write(t, h, id, 0, "original")
+			write(t, h, id, 0, "rewrite!")
+			seg := entriesOf(in, id)[0].Location.Segment
+			if s := segmentOf(t, in, seg); s.HeldBytes != 8 || s.RetainedBytes != 8 {
+				t.Errorf("segment %d after an unsynced overwrite: held %d, retained %d; want 8 and 8", seg, s.HeldBytes, s.RetainedBytes)
+			}
+			if _, err := h.Sync(t.Context(), id); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if s := segmentOf(t, in, seg); s.HeldBytes != 8 || s.RetainedBytes != 0 {
+				t.Errorf("segment %d once the overwrite synced: held %d, retained %d; want 8 and 0", seg, s.HeldBytes, s.RetainedBytes)
+			}
+		})
+	}
+}
+
+// The fake's segment rows after a roll and a repack, which no agreement row
+// reaches cheaply: a rolled segment reads sealed with what it holds, and a
+// repack's retired segment leaves the rows while the bytes it kept move to a
+// listed one.
+func TestTheFakesSegmentsAfterARollAndARepack(t *testing.T) {
+	j, h := segFake(t, 0)
+	in := j.Inspect()
+	v := write(t, h, fileA, 0, strings.Repeat("a", 60))
+	write(t, h, fileA, 60, strings.Repeat("b", 60)) // rolls past the 100-byte segment
+	old := entriesOf(in, fileA)[0].Location.Segment
+	if s := segmentOf(t, in, old); !s.Sealed || s.HeldBytes != 60 {
+		t.Errorf("the rolled segment %d: sealed %v, held %d; want sealed, holding 60", old, s.Sealed, s.HeldBytes)
+	}
+	markOffloaded(t, h, fileA, v, ext(0, 60))
+	if err := h.(evictor).Release(t.Context(), fileA, []journal.Extent{ext(0, 40)}); err != nil {
+		t.Fatalf("Release [0, 40): %v", err)
+	}
+	if _, err := j.Repack(t.Context(), 100, journal.RepackScope{Segments: []journal.SegmentID{old}}); err != nil {
+		t.Fatalf("Repack of segment %d: %v", old, err)
+	}
+	for _, s := range in.Segments() {
+		if s.ID == old {
+			t.Errorf("Segments still lists the retired segment %d: %+v", old, s)
 		}
 	}
-	if failed != 1 {
-		t.Errorf("Segments lists %d failed segments, want the 1 AddFailed made", failed)
+	es := entriesOf(in, fileA)
+	if len(es) == 0 || es[0].Extent != ext(40, 20) {
+		t.Fatalf("All after the repack = %+v, want the kept [40, 60) first", es)
 	}
-
-	j.ReadOnly(syscall.EROFS)
-	done, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := ev.Release(t.Context(), id, []journal.Extent{x, dirty}); !errors.Is(err, journal.ErrJournalReadOnly) {
-		t.Errorf("Release of an offloaded and a dirty extent on a read-only journal = %v, want ErrJournalReadOnly before the bits are probed", err)
-	}
-	if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrInvalidExtent) {
-		t.Errorf("Release of a negative length on a read-only journal = %v, want ErrInvalidExtent before the read-only refusal", err)
-	}
-	if err := ev.Unmark(done, id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
-		t.Errorf("Unmark on a read-only journal under a done context = %v, want ErrJournalReadOnly first", err)
-	}
-	if err := ev.Unmark(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrJournalReadOnly) {
-		t.Errorf("Unmark of a negative length on a read-only journal = %v, want ErrJournalReadOnly before the shape", err)
-	}
-	if got := entriesOf(j.Inspect(), id); len(got) != 2 || !got[0].Offloaded || got[1].Offloaded {
-		t.Errorf("All's entries after the read-only refusals = %+v, want %v offloaded and %v dirty, both held", got, x, dirty)
-	}
+	segmentOf(t, in, es[0].Location.Segment) // fails the test when the kept bytes' segment is unlisted
 }
 
 // bits is each of id's entries in All as its extent and offloaded bit.
