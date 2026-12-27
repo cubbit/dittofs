@@ -692,10 +692,11 @@ func TestPassFailureLeavesReportedFilesDone(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3, RFC 1 §3.3: files whose offer the limit cut are Retry, even
-// when every byte they were offered was reported: the first file's offer
-// ends at the limit, and the file after it is offered nothing. Read as
-// Done, both would leave the queue with dirty bytes never offered.
+// RFC 8 §6.3, RFC 1 §3.3: files whose offer the limit cut are Retry: the
+// first file's offer ends at the limit, and the file after it, offered in
+// capture order, is offered nothing, so every byte it was offered is
+// reported. Read as Done, it would leave the queue with dirty bytes never
+// offered. A pass that never reaches the limit ends its files Done.
 func TestOfferCutByTheLimitIsRetry(t *testing.T) {
 	f := enginetest.New(t)
 	_, a := f.File("a")
@@ -704,8 +705,17 @@ func TestOfferCutByTheLimitIsRetry(t *testing.T) {
 	write(t, f, a, 0, random(99, size))
 	write(t, f, b, 0, random(100, shortFile))
 	c := newCarving(t, f, limit, a, b)
+	var offered []journal.Offer
+	c.p.Register = func(offers []journal.Offer) func() {
+		offered = slices.Clone(offers)
+		return func() {}
+	}
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
+
+	if len(offered) != 2 || offered[1].ID != journal.NewFileID(b) || len(offered[1].Dirty) != 0 {
+		t.Fatalf("offers %+v, want a's then b's, b's with no dirty extent: the limit was spent on a", offered)
+	}
 
 	if len(rs) != 2 {
 		t.Fatalf("%d results, want 2", len(rs))
@@ -720,5 +730,23 @@ func TestOfferCutByTheLimitIsRetry(t *testing.T) {
 	}
 	if got := f.Offloaded(b); len(got) != 0 {
 		t.Errorf("file b: Offloaded %v, want nothing: the limit was spent before it", got)
+	}
+}
+
+// RFC 8 §6.3: a pass whose offered bytes stay under the limit ends each file
+// Done once every byte is reported. A limit read as spent below it would end
+// every limited pass Retry.
+func TestOfferUnderTheLimitIsDone(t *testing.T) {
+	const size = 2 * carver.MinBlockTarget
+	f := enginetest.New(t)
+	_, id := f.File("a")
+	write(t, f, id, 0, random(101, size))
+	c := newCarving(t, f, 2*size, id)
+	f.Clock.Advance(maxAge)
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Fatalf("results %v, want the file Done: its bytes never reached the limit %d", rs, 2*size)
+	}
+	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
+		t.Errorf("Offloaded %v, want the whole file", got)
 	}
 }

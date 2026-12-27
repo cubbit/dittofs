@@ -1035,7 +1035,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
   gives up its intent at once. A pass that fails after some commits landed still ends `Done`
   each file whose offered content was all reported or held; an offer the limit may have cut is
-  `Retry` however much of it was reported (a `decision:` at `limitCut`). `Pass.Guard` is required, as
+  `Retry` however much of it was reported (a `decision:` at `limitCut`, relying on the order
+  `OffloadMany`'s contract now states); and a throttled file is `Retry` with the pass's failure
+  only when that failure stopped bytes of it before any plan took them. `Pass.Guard` is required, as
   `Capture` is: epic 16's source fills it with the engine's `offerGuard`, which `OffloadPass`
   in the engine's tests hands a pass today. The rows R46's spec names past the outcome itself
   (not counted toward O6, offered again by `offloadDue`) are handed to T15.10 by this note.

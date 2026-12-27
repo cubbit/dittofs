@@ -46,7 +46,7 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 				t.Errorf("planKeys %d, want %d", got, r.keys)
 			}
 			var handed []carver.BlockPlan
-			as := &assembly{budget: b, failed: failures{}, land: func(carver.BlockPlan) error { return nil }, planned: func(pl carver.BlockPlan) error {
+			as := &assembly{budget: b, failed: failures{}, taken: map[entity.FileID][]entity.Extent{}, land: func(carver.BlockPlan) error { return nil }, planned: func(pl carver.BlockPlan) error {
 				handed = append(handed, pl)
 				return nil
 			}}

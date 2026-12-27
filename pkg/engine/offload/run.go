@@ -18,7 +18,8 @@ import (
 // every extent it was offered was reported offloaded, or left Dirty by rule:
 // in the held last plan, or in a tail held at its young end. It is Retry with
 // its own first failure, or Throttled when its only failures were throttled
-// puts (O6), and Retry with the pass's failure, or no error, when anything
+// puts (O6) and the pass's failure, if any, stopped none of its bytes, and
+// Retry with the pass's failure, or no error, when anything
 // else stays unreported: an extent a commit left out, an offer the limit may
 // have cut, or the whole file when the offer left it out. A pass whose offered content was
 // wholly removed ends every file Done. The pipeline retries nothing across
@@ -85,13 +86,12 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			// store's trouble off its files' counts. Tell them apart if a
 			// store that throttles for good is seen to keep its files from
 			// ever being reported.
-			// A pass failure that stopped the file is a failure besides its
-			// throttled put, so the file is Retry with it.
 			if errors.Is(rs[i].Err, remote.ErrThrottled) {
-				if err != nil {
-					rs[i].Err = err
-				} else {
-					rs[i].Outcome = workqueue.Throttled
+				rs[i].Outcome = workqueue.Throttled
+				// A pass failure that stopped bytes of the file before any
+				// plan took them is a failure besides its throttled put.
+				if err != nil && (!offered || !covered(o.Dirty, slices.Concat(a.reported[f.ID], a.held[f.ID], a.taken[f.ID]))) {
+					rs[i] = workqueue.Result{Outcome: workqueue.Retry, Err: err}
 				}
 			}
 		case offered && !cut[o.ID] && covered(o.Dirty, slices.Concat(a.reported[f.ID], a.held[f.ID])):
@@ -107,10 +107,13 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 //
 // decision: the limit is read as spent when the offered bytes reach it, so a
 // pass whose dirty bytes land on it exactly ends its last files Retry, one
-// pass more than they needed. Dirty bytes the journal passes over without
-// spending the limit, a segment a repack holds, are not seen: such a file is
-// Done and waits for the next offloadDue. Have the journal mark an offer it
-// cut if either is seen to cost passes or to strand bytes.
+// pass more than they needed. Dirty bytes the journal leaves out of an offer
+// without the offered sum showing it are not seen: those it passes over
+// without spending the limit, in a segment a repack holds or past the pin
+// bounds, and those it spent the limit on and then dropped as unreadable.
+// Such a file is Done, its bytes still Dirty, and waits for the next
+// offloadDue. Have the journal mark an offer it cut if any of these is seen
+// to cost passes or to strand bytes.
 func limitCut(limit int64, offers []journal.Offer) map[journal.FileID]bool {
 	if limit <= 0 {
 		return nil
@@ -118,7 +121,10 @@ func limitCut(limit int64, offers []journal.Offer) map[journal.FileID]bool {
 	var sum int64
 	last := 0
 	for i, o := range offers {
-		for _, x := range slices.Concat(o.Dirty, o.Superseded) {
+		for _, x := range o.Dirty {
+			sum += x.Extent.Len
+		}
+		for _, x := range o.Superseded {
 			sum += x.Extent.Len
 		}
 		if len(o.Dirty)+len(o.Superseded) > 0 {

@@ -28,8 +28,8 @@ var errOverK = errors.New("offload: a plan's commit passes K")
 // assembly is a pass's Assemble state (RFC 8 §6.3; RFC 2 §5): one fold, which
 // takes every chunk the pass carves, and what became of the plans it took
 // on: each file's extents reported offloaded, those left Dirty by rule, a
-// held last plan's or a tail held at the file's young end, and its first
-// failure.
+// held last plan's or a tail held at the file's young end, those of every
+// plan taken, whatever its end, and its first failure.
 type assembly struct {
 	fold     Fold
 	budget   entity.Budget
@@ -38,6 +38,7 @@ type assembly struct {
 	report   func(journal.FileID, []journal.Extent) error
 	reported map[entity.FileID][]entity.Extent
 	held     map[entity.FileID][]entity.Extent
+	taken    map[entity.FileID][]entity.Extent
 	failed   failures
 }
 
@@ -59,7 +60,8 @@ func assemble(d Deps, p Pass, report func(journal.FileID, []journal.Extent) erro
 		return nil, fmt.Errorf("offload: the pass's fold: %w", err)
 	}
 	return &assembly{fold: fold, budget: b, planned: p.planned, land: land, report: report,
-		reported: map[entity.FileID][]entity.Extent{}, held: map[entity.FileID][]entity.Extent{}, failed: failures{}}, nil
+		reported: map[entity.FileID][]entity.Extent{}, held: map[entity.FileID][]entity.Extent{},
+		taken: map[entity.FileID][]entity.Extent{}, failed: failures{}}, nil
 }
 
 // add folds in the next chunk, in file order, and takes on each plan it
@@ -108,6 +110,7 @@ func (a *assembly) finish(now time.Time) error {
 // such a chunk.
 func (a *assembly) take(pl carver.BlockPlan) error {
 	if n := planKeys(pl, a.budget); n > a.budget.K {
+		a.taking(pl)
 		a.failed.add(pl, fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K))
 		return nil
 	}
@@ -116,8 +119,16 @@ func (a *assembly) take(pl carver.BlockPlan) error {
 			return err
 		}
 	}
+	a.taking(pl)
 	a.failed.add(pl, a.land(pl))
 	return nil
+}
+
+// taking records pl's refs as taken, whatever its end.
+func (a *assembly) taking(pl carver.BlockPlan) {
+	for _, r := range pl.Refs {
+		a.taken[r.File] = append(a.taken[r.File], entity.Extent{Offset: r.Offset, Length: int64(r.Length)})
+	}
 }
 
 // hold records extent e of file f as left Dirty by rule, for a later pass.

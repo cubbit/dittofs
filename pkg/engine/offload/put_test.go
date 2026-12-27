@@ -593,6 +593,32 @@ func TestThrottledPutIsThrottled(t *testing.T) {
 			t.Fatalf("results %v, want the file Retry with its failed put", rs)
 		}
 	})
+	t.Run("throttled, then a pass failure stopped another file", func(t *testing.T) {
+		f := enginetest.New(t)
+		_, a := f.File("a")
+		_, b := f.File("b")
+		const size = 2 * carver.MinBlockTarget
+		write(t, f, a, 0, random(74, size))
+		write(t, f, b, 0, random(75, size))
+		c := newCarving(t, f, 0, a, b)
+		const tries = 8 // more than a's plans: every put of the pass throttled
+		c.puts.Flow.Fail(slices.Repeat([]error{throttled}, tries)...)
+		offload.OnPlanned(&c.p, func(pl carver.BlockPlan) error {
+			if !slices.ContainsFunc(pl.Refs, func(r carver.ChunkInfo) bool { return r.File == a }) {
+				return errPass // the first plan past a's last
+			}
+			return nil
+		})
+		f.Clock.Advance(maxAge)
+		rs := offload.Run(t.Context(), c.d, c.p)
+
+		if len(rs) != 2 || rs[0].Outcome != workqueue.Throttled || !errors.Is(rs[0].Err, remote.ErrThrottled) {
+			t.Fatalf("results %v, want file a Throttled: every plan of it was taken before the failure", rs)
+		}
+		if rs[1].Outcome != workqueue.Retry || !errors.Is(rs[1].Err, errPass) {
+			t.Errorf("file b: %v, %v; want Retry with the pass's failure", rs[1].Outcome, rs[1].Err)
+		}
+	})
 	t.Run("throttled, then the pass failed", func(t *testing.T) {
 		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 73, 2*carver.MinBlockTarget+shortFile)
 		c.puts.Flow.Fail(throttled)

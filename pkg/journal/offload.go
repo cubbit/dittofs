@@ -96,7 +96,10 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // What is offered: extents whose offloaded bit is unset, in offset order,
 // until the next would pass limit, the bound on the dirty bytes offered across
 // all the files; an extent larger than what remains is offered as a prefix
-// ending at the limit. With widen above zero, each offer also carries the
+// ending at the limit. Files are offered in the order of files, each filled
+// before the next, and a superseded version spends the limit as a dirty
+// extent does, so once it is spent no later file is offered an extent. With
+// widen above zero, each offer also carries the
 // offloaded held extents contiguous with an offered one, up to widen bytes on
 // each side, frozen like the dirty bytes. An offer stops adding extents once
 // the segments it pins would pass a fixed per-call bound, or the segments all
