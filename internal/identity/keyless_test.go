@@ -92,16 +92,16 @@ func TestKeylessSetupsAreRecordedAndFolded(t *testing.T) {
 
 	// The guest's and the refusal's windows saw no more and closed, and the
 	// anonymous one's second runs.
-	wait(t, "the quiet windows closed", func() bool { return r.clock.Pending() == 1 })
+	wait(t, "the quiet windows closed", func() bool { return r.srv.KeylessWindows() == 1 })
 	n := r.logons.len()
 	r.srv.Keyless(ctx, anonymous(addrA))
 	r.srv.Keyless(ctx, pid.KeylessSetup{Outcome: pid.KeylessGuest, Name: "guest", Client: addrA})
 	told("a setup in the second window, and one after a quiet one", n, event(begun.Add(time.Minute), "guest", "guest", 0))
 	r.clock.Advance(time.Minute)
 	told("the second window's end", n+1, event(begun.Add(2*time.Minute), "anonymous", "", 1))
-	wait(t, "the guest's second window closed", func() bool { return r.clock.Pending() == 1 })
+	wait(t, "the guest's second window closed", func() bool { return r.srv.KeylessWindows() == 1 })
 	r.clock.Advance(time.Minute)
-	wait(t, "every window closed", func() bool { return r.clock.Pending() == 0 })
+	wait(t, "every window closed", func() bool { return r.srv.KeylessWindows() == 0 })
 	told("two quiet minutes", n+2)
 }
 
@@ -143,7 +143,7 @@ func TestKeylessSetupsFromManyClientsAreBounded(t *testing.T) {
 	}
 
 	// Closed windows free their places: the shared one and the first's run on.
-	wait(t, "the windows that saw no more closed", func() bool { return r.clock.Pending() == 2 })
+	wait(t, "the windows that saw no more closed", func() bool { return r.srv.KeylessWindows() == 2 })
 	n := r.logons.len()
 	r.srv.Keyless(t.Context(), anonymous(addrA))
 	if got := r.logons.since(n); len(got) != 1 || got[0].Client != addrA {

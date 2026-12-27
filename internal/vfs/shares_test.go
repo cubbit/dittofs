@@ -714,7 +714,7 @@ func TestKeylessPassesThroughToAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := startShares(t, newFixtureOver(t, Deps{Auth: srv}, store), nil)
-	s.Keyless(t.Context(), vfs.KeylessSetup{Outcome: identity.KeylessGuest, Client: inLab})
+	s.Keyless(t.Context(), vfs.KeylessSetup{Outcome: vfs.KeylessGuest, Client: inLab})
 	if err := srv.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}

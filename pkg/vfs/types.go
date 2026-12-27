@@ -260,6 +260,7 @@ type (
 	SignInResult     = identity.SignInResult
 	ServerNames      = identity.ServerNames
 	KeylessSetup     = identity.KeylessSetup
+	KeylessOutcome   = identity.KeylessOutcome
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
@@ -271,6 +272,10 @@ const (
 	ProofClaimed = identity.ProofClaimed
 	ProofSecret  = identity.ProofSecret
 	ProofTicket  = identity.ProofTicket
+
+	KeylessInvalid   = identity.KeylessInvalid
+	KeylessAnonymous = identity.KeylessAnonymous
+	KeylessGuest     = identity.KeylessGuest
 
 	ProtectionNone      = identity.ProtectionNone
 	ProtectionIntegrity = identity.ProtectionIntegrity
