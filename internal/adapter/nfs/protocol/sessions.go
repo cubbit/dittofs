@@ -282,6 +282,10 @@ const (
 	slotCost    int64 = 256
 )
 
+// leftShare is the part one session's slots may take of what its address still
+// has of the connection-state pool: one in leftShare (RFC 24 section 4.5).
+const leftShare = 64
+
 // SessionID is a session's ID on the wire: 16 bytes drawn from the
 // registry's random source.
 type SessionID [16]byte
@@ -378,11 +382,13 @@ func cost(n, cached uint32) int64 {
 // lesser of each value asked and its cap, but for the back channel's slots and
 // operations, answered as offered (RFC 21 section 3.1), and charges it
 // to the connection-state pool, in the quarter of it that sp.Addr's sessions
-// may hold: the session's cost, and each slot's with its cache. Where the pool
-// or the quarter cannot take the slots asked, the back channel gives way first,
-// down to none, then the fore channel down to one slot; where it cannot take
-// that, the error is a delay of resources and nothing is kept (RFC 24 section
-// 4.5).
+// may hold: the session's cost, and each slot's with its cache. The fore
+// channel gets no more slots than fit in the session's share of what the
+// address has left, and at least one, so that later sessions find room. Where
+// the pool or the quarter cannot take even those, the back channel gives way
+// first, down to none, then the fore channel down to one slot; where it cannot
+// take that, the error is a delay of resources and nothing is kept (RFC 24
+// section 4.5).
 //
 // decision: a back channel given way to none still answers the call OK, with
 // CONN_BACK_CHAN clear and no callbacks registered, where a client that asked
@@ -501,16 +507,23 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 }
 
 // charge reserves the session's cost and its slots for addr's sessions,
-// lowering back then fore until the pool takes them: the one reservation of the
-// session.
+// lowering fore until the session takes no more than its share of what addr has
+// left, then back and fore until the pool takes them: the one reservation of
+// the session.
 func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backCached uint32) (
 	resources.Reservation,
 	error,
 ) {
-	for {
-		n := sessionCost + cost(*fore, foreCached) + cost(*back, backCached)
+	n := func() int64 { return sessionCost + cost(*fore, foreCached) + cost(*back, backCached) }
 
-		res, err := s.budget.ReserveFor(addr, n)
+	if addr.IsValid() {
+		for most := s.budget.Left(addr) / leftShare; *fore > 1 && n() > most; {
+			*fore--
+		}
+	}
+
+	for {
+		res, err := s.budget.ReserveFor(addr, n())
 		if err == nil {
 			return res, nil
 		}

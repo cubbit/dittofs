@@ -1,3 +1,5 @@
+func (b *Budget) Left(addr netip.Addr) int64
+
 func (b *Budget) Reserve(n int64) (Reservation, error)
 
 func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error)

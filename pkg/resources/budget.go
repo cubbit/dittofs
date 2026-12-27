@@ -202,6 +202,20 @@ func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error) {
 	return Reservation{b: b, key: addr, n: n}, nil
 }
 
+// Left is what ReserveFor would still charge for addr now: the rest of its
+// quarter, or of the ceiling where that is less. For the zero Addr it is the
+// rest of the ceiling.
+func (b *Budget) Left(addr netip.Addr) int64 {
+	c := &b.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	left := c.ceiling - c.reserved
+	if addr.IsValid() {
+		left = min(left, c.ceiling/addressShare-b.addrs[addr].held)
+	}
+	return left
+}
+
 // refuseLocked counts one refusal of addr, whose share is s, at now. It reports
 // whether to log it, and how many before it were not.
 func (b *Budget) refuseLocked(addr netip.Addr, s share, now time.Time) (logs bool, unlogged int64) {

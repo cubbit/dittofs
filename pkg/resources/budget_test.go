@@ -128,6 +128,31 @@ func TestReserveForIsReserveOutsideTheQuarter(t *testing.T) {
 	}
 }
 
+// Left is the most ReserveFor still charges for an address: the rest of its
+// quarter, or of the ceiling where others left less. For no address it is the
+// rest of the ceiling.
+func TestLeftIsWhatReserveForStillCharges(t *testing.T) {
+	b := quiet(40)
+	left := func(addr netip.Addr, want int64) {
+		t.Helper()
+		if got := b.Left(addr); got != want {
+			t.Errorf("Left(%s) = %d with %d reserved, want %d", addr, got, b.Reserved(), want)
+		}
+	}
+	left(client, 10)
+	mine := mustReserve(t, forAddr(b, client), 4)
+	left(client, 6)
+	left(other, 10)
+	left(netip.Addr{}, 36)
+	mustReserve(t, b.Reserve, 33)
+	left(client, 3)
+	left(other, 3)
+	mustReserve(t, forAddr(b, client), 3)
+	left(client, 0)
+	mine.Release()
+	left(client, 4)
+}
+
 // An address that holds nothing takes no memory: a budget lives as long as its
 // node, and any number of addresses connect to it.
 func TestAnAddressIsForgottenOnceItHoldsNothing(t *testing.T) {
