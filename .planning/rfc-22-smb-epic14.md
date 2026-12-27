@@ -145,7 +145,7 @@ Prior art is given where one was looked for: D1 is the choice of approach, and t
 
 **D9. The opening of a script is compared once**, as RFC 20 §8.3 allows. Every script negotiates and signs in the same way. Those replies are compared in the scripts `negotiate`, `session` and `sealed`; in the others they have to succeed. The node is not in the fixture's domain, so its NTLM challenge differs from Samba's (RFC 22 §4.1), and the list would otherwise need the same entries for every script. *Marker:* `decision:` where a script marks its opening.
 
-**D10. The reference is the fixture `fs-fuzz` runs, with a mode for the wire tests.** In that mode it mounts nothing, and its members serve three more shares, each with a stored descriptor on its root: `wire`, one that is read-only, and one the second user can't enter. It also sets what puts Samba where RFC 22 puts DittoFS: signing mandatory and no DFS, which are settings of the whole server, and `kernel share modes` and `posix locking` off, without which this Samba grants no durable handle. `fs-fuzz` keeps its own configuration. Each script empties the shares first. The alternative, a script of its own that starts Samba as `smb-record.sh` does, is a second way to do one thing.
+**D10. The reference is the fixture `fs-fuzz` runs, with a mode for the wire tests.** In that mode it mounts nothing, and its members serve three more shares, each with a stored descriptor on its root: `wire`, one that is read-only, and one the second user can't enter. It also sets what puts Samba where RFC 22 puts DittoFS: signing mandatory and no DFS, which are settings of the whole server, and `kernel share modes` and `posix locking` off, without which this Samba grants no durable handle. `fs-fuzz` keeps its own configuration. A script names what it makes in `wire`, and the runner takes that away before each run, outside the capture. The alternative, a script of its own that starts Samba as `smb-record.sh` does, is a second way to do one thing.
 
 **D11. The control compares the fixture's two Samba servers.** One server compared with itself has the same name and `ServerGuid` both times, so a missing rule for either would only show on DittoFS, as a false bug.
 
@@ -273,12 +273,12 @@ Rules: 7, 10.
 | Script | Steps |
 | --- | --- |
 | `open` | each disposition on a missing and on an existing file; each create option; each create context of RFC 22 Appendix D; share modes across two opens; delete on close; a chain of `CREATE`, `WRITE`, `FLUSH`, `READ` and `CLOSE`; a read across the end of the file and one past it |
-| `lease` | each lease state, versions 1 and 2, and each oplock level; a break by a second client, acknowledged, acknowledged late and with a wrong state; an upgrade; a lease asked for on a directory |
+| `lease` | each lease state, versions 1 and 2, and each oplock level; a break by a second client, acknowledged, acknowledged a second time and with a wrong state; an upgrade; a lease asked for on a directory |
 | `durable` | each durable request, a reconnect by both contexts, and one with the wrong lease key |
 | `lock` | shared and exclusive; a conflict; a wait that is granted and one that is cancelled; a list of ranges; an unlock of a range not held; length zero |
 | `notify` | a change of each filter; a reply too large for its buffer; a `CANCEL`; the directory closed under it |
 
-**Acceptance criteria:** the control is green for each. Each step that waits has its interim compared.
+**Acceptance criteria:** the control is green for each. Each step that waits has its interim compared. An interim or a break the script expects and the reference does not send is red, and so is one that no step expects: two servers of one kind would leave it out alike.
 
 **Tests:** the control, live (a break or an interim matched to the wrong step).
 
