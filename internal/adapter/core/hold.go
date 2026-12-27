@@ -32,9 +32,10 @@ import (
 type HoldCodec interface {
 	Key(h Header) uint64 // never 0, which Conn.Send's before reserves for none
 	// Interim encodes STATUS_PENDING: it grants the request's credits if
-	// grant, else only what keeps the client's balance at one, and always
-	// those of chain members answered before it. For a drain's refusal it is
-	// handed the headers of the members after, and grants theirs too.
+	// grant, else only what keeps the client's balance at one. Chain members
+	// answered before it are granted theirs by their own replies, sent with
+	// it. For a drain's refusal it is handed the headers of the members
+	// after, and grants theirs too.
 	//
 	// decision: the credits of the members after a refused one are granted
 	// from headers no Security stage verified, since those members are never

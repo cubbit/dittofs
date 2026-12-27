@@ -111,6 +111,39 @@ func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 	}
 }
 
+// A NEGOTIATE put off after it chose its dialect leaves its connection the hash
+// of its final reply, its interim's taken in no further, though the record it
+// came in is another's by then (MS-SMB2 3.3.5.4). Catches a final header that
+// lost the request's hash, and an interim hashed into it.
+func TestAPutOffNegotiatesHash(t *testing.T) {
+	legs := published(t)
+	conn := greeted(t)
+	rec := &resources.Buf{B: bytes.Clone(legs[0].msg)}
+	h, err := (headerStage{conn}).Decode(rec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err = (security{conn}).Unwrap(h, rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	conn.Negotiated.Store(NewNegotiated(0x0311, Client{}, nil, nil))
+	var out resources.Buf
+	if err := (hold{}).Interim(h, true, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := (security{conn}).Wrap(h, &out); err != nil {
+		t.Fatal(err)
+	}
+	final := hold{}.Final(h, false)
+	clear(rec.B)
+	if err := (security{conn}).Wrap(final, &resources.Buf{B: legs[1].msg}); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.Preauth(); got.sum == nil || !bytes.Equal(got.sum[:], legs[1].hash) {
+		t.Errorf("the connection's hash is %x, want %x", got.sum, legs[1].hash)
+	}
+}
+
 // A connection keeps no hash on a dialect before 3.1.1, after a NEGOTIATE that
 // settled nothing, or after one that is not its record's first message.
 func TestAConnectionWithNoPreauthHash(t *testing.T) {

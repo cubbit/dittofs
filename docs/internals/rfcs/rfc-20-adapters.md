@@ -2306,9 +2306,9 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   once with `ErrTooManyPending`. A call whose interim the timer sends while it
   is still in the service goes pending past it, and past the hold floor with
   the hold pool full; its interim then withholds its own credits but for what
-  keeps the client's balance at one, and its final reply grants the rest. The
-  credits of chain members answered before it ride on that interim and are
-  granted in full. Where its call then returns an error whose row holds, it is
+  keeps the client's balance at one, and its final reply grants the rest. A
+  chain member answered before it is granted its credits in full by its own
+  reply, which goes out with that interim. Where its call then returns an error whose row holds, it is
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
@@ -3443,8 +3443,8 @@ type HoldCodec interface {
 	// Interim encodes STATUS_PENDING. It grants the request's credits if grant;
 	// if not (a call in the service past MaxPending, or past the hold floor
 	// with the hold pool full, §4.6), only what keeps the client's balance at
-	// one. Either way it grants the credits of the chain members answered
-	// before it, which ride on its header. For a NoReply row (a drain's
+	// one. The chain members answered before it are granted theirs by their own
+	// replies, sent with it. For a NoReply row (a drain's
 	// refusal) it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and

@@ -564,8 +564,9 @@ flight.
   and what bounds them is bytes — the floor, the hold pool and their receive
   reservations. The balance never reaches zero (MS-SMB2 3.3.1.2), a drain's
   refusals included (§16.5), so the client can still acknowledge a lease
-  break the call may be waiting on. Credits of chain members answered before
-  it ride on its interim and are granted in full.
+  break the call may be waiting on. A chain member answered before it is
+  granted its credits in full by its own reply, which goes out with that
+  interim.
 
 > ponytail: one credit target and one hold floor per connection, neither a
 > setting, over RFC 24's one hold pool per node. 512 credits keep a client's

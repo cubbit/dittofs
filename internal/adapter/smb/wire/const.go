@@ -29,9 +29,10 @@ const ProtocolSMB2 = 0x424D53FE
 const (
 	// CommandNegotiate is NEGOTIATE, which a connection serves once.
 	CommandNegotiate = 0x0000
-	CommandIoctl     = 0x000B
-	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
-	// the protocol's router refuses it, ErrCancel in hand.
+	// CommandCreate is CREATE, which alone waits before its chain's last member.
+	CommandCreate = 0x0005
+	CommandIoctl  = 0x000B
+	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
 	CommandCancel = 0x000C
 )
 
@@ -75,9 +76,12 @@ const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
-	StatusInvalidParameter = 0xC000000D
-	StatusNotSupported     = 0xC00000BB
-	StatusInternalError    = 0xC00000E5
+	StatusPending               = 0x00000103
+	StatusInvalidParameter      = 0xC000000D
+	StatusInsufficientResources = 0xC000009A
+	StatusNotSupported          = 0xC00000BB
+	StatusInternalError         = 0xC00000E5
+	StatusCancelled             = 0xC0000120
 	// StatusUserSessionDeleted answers a request of no session.
 	StatusUserSessionDeleted = 0xC0000203
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
