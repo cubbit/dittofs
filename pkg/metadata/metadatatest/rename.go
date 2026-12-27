@@ -6,6 +6,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 )
 
 func isCode(err error, code merrs.ErrorCode) bool {
@@ -86,6 +88,133 @@ func testRenameOver(t *testing.T, kvo Opener) {
 		if _, _, err := ns.Lookup(ctx, f.admin, f.root, []byte(n)); err != nil {
 			t.Errorf("%s gone after a rename onto its own link: %v", n, err)
 		}
+	}
+}
+
+// The open records a rename is given are written in its transaction: the moved
+// file's whether or not it replaces another, and the replaced file's only when
+// it loses its last entry. A rename refused writes none.
+func testRenameWritesTheMovedOpens(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldUpcase)
+	ns := f.s.Namespace()
+	stored := func(file entity.File) string {
+		t.Helper()
+		got, err := f.s.Opens().Of(ctx, f.share.ID, file.ID)
+		must(t, err)
+		if len(got) == 0 {
+			return ""
+		}
+		return string(got[0].Name)
+	}
+	named := func(file entity.File, name string) entity.OpenRecord {
+		o := f.newOpen(file.ID)
+		o.Durability, o.Name = entity.DurabilityPersistent, []byte(name)
+		return o
+	}
+	_, a := f.create(f.admin, f.root, "a", regular(0o644))
+	held := named(a, "a")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, held))
+	moved := func(name string) entity.OpenRecord {
+		held.Name = []byte(name)
+		return held
+	}
+
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("gone"), f.root, []byte("b"), moved("b")); !merrs.IsNotFoundError(err) || stored(a) != "a" {
+		t.Errorf("a refused rename: %v, its record stored under %q; want a", err, stored(a))
+	}
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), moved("b")); err != nil || stored(a) != "b" {
+		t.Errorf("a rename onto a free name: %v, its record stored under %q; want b", err, stored(a))
+	}
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+		t.Errorf("a respelling: %v, its record stored under %q; want B", err, stored(a))
+	}
+	held.Name = []byte("b")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, held))
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+		t.Errorf("a respelling the entry already has: %v, its record stored under %q; want B", err, stored(a))
+	}
+
+	linked, l := f.create(f.admin, f.root, "linked", regular(0o644))
+	must(t, ns.Link(ctx, f.admin, f.root, []byte("link"), linked))
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), f.root, []byte("linked"), moved("linked"), named(l, "linked")); err != nil || !o.File.IsZero() || stored(a) != "linked" || stored(l) != "" {
+		t.Errorf("a rename over one of two names: %v, %v, the records stored under %q and %q; want the moved file's alone", o, err, stored(a), stored(l))
+	}
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("linked"), f.root, []byte("link"), moved("link"), named(l, "link")); err != nil || o.File != l.ID || stored(a) != "link" || stored(l) != "link" {
+		t.Errorf("a rename over a last name: %v, %v, the records stored under %q and %q; want both", o, err, stored(a), stored(l))
+	}
+}
+
+// RenameLanded tells a rename that was committed from one that was not, by
+// what its old entry names, whatever has taken the name since.
+func testRenameLanded(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldUpcase)
+	ns := f.s.Namespace()
+	d, _ := f.create(f.admin, f.root, "d", directory(0o755))
+	h, file := f.create(f.admin, d, "a", regular(0o644))
+	landed := func(what string, from entity.Handle, fromName string, to entity.Handle, toName string, want bool) {
+		t.Helper()
+		if got, err := ns.RenameLanded(ctx, file.ID, from, []byte(fromName), to, []byte(toName)); err != nil || got != want {
+			t.Errorf("%s: landed %v, %v; want %v", what, got, err, want)
+		}
+	}
+	landed("a rename not made", d, "a", f.root, "b", false)
+	landed("a respelling not made", d, "a", d, "A", false)
+	if _, got, err := ns.Lookup(ctx, f.admin, d, []byte("a")); err != nil || got.ID != file.ID {
+		t.Fatalf("the entry after it was looked at: %v, %v", got.ID, err)
+	}
+	rename := func(from entity.Handle, fromName string, to entity.Handle, toName string) {
+		t.Helper()
+		_, err := ns.Rename(ctx, f.admin, from, []byte(fromName), to, []byte(toName))
+		must(t, err)
+	}
+	rename(d, "a", d, "A")
+	landed("a respelling", d, "a", d, "A", true)
+	rename(d, "A", f.root, "A")
+	landed("a move that keeps the spelling", d, "A", f.root, "A", true)
+	must(t, ns.Link(ctx, f.admin, d, []byte("A"), h))
+	landed("a move whose old name is the file's again", d, "A", f.root, "A", false)
+	if _, err := ns.Unlink(ctx, f.admin, d, []byte("A"), nil); err != nil {
+		t.Fatal(err)
+	}
+	f.create(f.admin, d, "a", regular(0o644))
+	landed("a move whose old name is another file's", d, "a", f.root, "A", true)
+	if _, err := ns.Unlink(ctx, f.admin, d, []byte("a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"), nil)
+	must(t, err)
+	landed("a move whose old directory is gone", d, "a", f.root, "A", true)
+}
+
+// A rename whose commit is still to come when RenameLanded answers that it has
+// not landed never lands: the commit conflicts, and the entry and the file's
+// record keep the old name.
+func testRenameLandedStopsALateCommit(t *testing.T, kvo Opener) {
+	var store *kvtest.FaultKV
+	f := newFS(t, func(tb testing.TB) kv.KV { store = kvtest.NewFaultKV(kvo(tb)); return store }, entity.FoldIdentity)
+	ns := f.s.Namespace()
+	_, file := f.create(f.admin, f.root, "a", regular(0o644))
+	o := f.newOpen(file.ID)
+	o.Durability, o.Name = entity.DurabilityPersistent, []byte("a")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, o))
+	o.Name = []byte("b")
+
+	late := errors.New("no reply yet")
+	release := store.HoldCommit(late)
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), o); !errors.Is(err, late) || !errors.Is(err, kv.ErrInDoubt) {
+		t.Errorf("a rename whose commit is still to come: %v, want it in doubt", err)
+	}
+	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
+		t.Errorf("before its commit: landed %v, %v", landed, err)
+	}
+	if err := release(); !errors.Is(err, kv.ErrConflict) {
+		t.Errorf("its commit after that answer: %v, want a conflict", err)
+	}
+	if _, got, err := ns.Lookup(ctx, f.admin, f.root, []byte("a")); err != nil || got.ID != file.ID {
+		t.Errorf("the entry after it: %v, %v", got.ID, err)
+	}
+	if got, err := f.s.Opens().Of(ctx, f.share.ID, file.ID); err != nil || len(got) != 1 || string(got[0].Name) != "a" {
+		t.Errorf("the record after it: %+v, %v; want a", got, err)
 	}
 }
 

@@ -311,6 +311,7 @@ func (t *Table) lose(in func(ShardID) bool) map[entity.ClientID]struct{} {
 			if len(e.opens) == 0 {
 				e.pending = nil
 			}
+			e.dropRenaming()
 			return nil
 		})
 	}

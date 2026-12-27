@@ -61,8 +61,8 @@ func TestFailedSyncStopsAcknowledging(t *testing.T) {
 	was := s.sync.synced.Load()
 
 	failNext.Store(true)
-	if err := set(s, "failed"); !errors.Is(err, syscall.EIO) {
-		t.Errorf("commit whose sync failed = %v, want EIO", err)
+	if err := set(s, "failed"); !errors.Is(err, syscall.EIO) || !errors.Is(err, kv.ErrInDoubt) {
+		t.Errorf("commit whose sync failed = %v, want EIO and in doubt: it is written, and may be read after a reopen", err)
 	}
 	if err := set(s, "after"); !errors.Is(err, syscall.EIO) {
 		t.Errorf("commit after the failed sync = %v, want EIO: it was acknowledged though its sync could not cover the lost pages", err)

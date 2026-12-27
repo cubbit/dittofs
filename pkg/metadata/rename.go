@@ -3,6 +3,7 @@ package metadata
 import (
 	"bytes"
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -19,21 +20,24 @@ import (
 // reading each, so two renames that would each put a directory under the
 // other conflict and the second is refused, in either commit order.
 //
-// open is the opens of the file a rename replaces, as for Unlink: made
-// durable when the rename takes that file's last entry.
-func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
+// recs is the open records written with it: those of the moved file and its
+// named streams, which already carry the entry's new name, so a crash leaves
+// the entry and the records under one name; and those of the file a rename
+// replaces, as for Unlink, made durable when the rename takes that file's
+// last entry.
+func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, recs ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "rename", from, fromName)
 	var out Orphaned
 	n.s.beginDirWrite(from, to)
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
-		out, err = n.rename(tx, id, from, fromName, to, toName, open)
+		out, err = n.rename(tx, id, from, fromName, to, toName, recs)
 		return err
 	})
 	n.s.endDirWrite(from, to)
 	return out, err
 }
 
-func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, open []entity.OpenRecord) (Orphaned, error) {
+func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, recs []entity.OpenRecord) (Orphaned, error) {
 	share, sd, err := dirIn(tx, from)
 	if err != nil {
 		return Orphaned{}, err
@@ -75,13 +79,19 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 	if err := mayRemove(tx, id, sd, child); err != nil {
 		return Orphaned{}, err
 	}
+	own, open, err := splitRecords(tx, child, recs)
+	if err != nil {
+		return Orphaned{}, err
+	}
 
 	// The destination: the same entry under a new spelling, another name of
 	// the same file, or an entry to replace.
 	var replaced *entity.File
 	if bytes.Equal(srcKey, dstKey) {
 		if bytes.Equal(src.Name, toName) {
-			return Orphaned{}, nil
+			// The entry is spelled so already, but an open may have been
+			// made under another spelling.
+			return Orphaned{}, own.put(tx, share)
 		}
 	} else if v, ok, err := get(tx, dstKey); err != nil {
 		return Orphaned{}, err
@@ -154,6 +164,9 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 	if err := tx.Set(dstKey, encodeEntry(entity.Entry{Parent: dd.ID, Name: toName, Child: child.ID, Type: child.Type, Number: child.Number})); err != nil {
 		return Orphaned{}, err
 	}
+	if err := own.put(tx, share); err != nil {
+		return Orphaned{}, err
+	}
 	if moved {
 		child.Parent = dd.ID
 	}
@@ -179,6 +192,92 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 		return Orphaned{}, err
 	}
 	return out, nil
+}
+
+// shardedOpens is open records, each beside the shard of the file it opens.
+type shardedOpens []struct {
+	shard uint64
+	op    entity.OpenRecord
+}
+
+func (o shardedOpens) put(tx kv.Txn, share entity.ShareID) error {
+	for _, r := range o {
+		if err := putOpen(tx, share, r.shard, r.op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitRecords is the records of recs that open child, a file being moved,
+// or one of its named streams, and the rest, which open what it replaces.
+func splitRecords(tx kv.Txn, child entity.File, recs []entity.OpenRecord) (own shardedOpens, rest []entity.OpenRecord, err error) {
+	for _, op := range recs {
+		f := child
+		if op.File != child.ID {
+			if f, err = fileIn(tx, child.Share, op.File); err != nil {
+				return nil, nil, err
+			}
+		}
+		if f.ID != child.ID && f.StreamOf != child.ID {
+			rest = append(rest, op)
+			continue
+		}
+		own = append(own, struct {
+			shard uint64
+			op    entity.OpenRecord
+		}{f.Shard, op})
+	}
+	return own, rest, nil
+}
+
+// RenameLanded reports whether a rename of file from the entry fromName in
+// from to toName in to, whose Rename answered an error that wraps
+// kv.ErrInDoubt, was committed after all. An entry it finds where it was is
+// written back unchanged: that rename read the entry, so a commit of it still
+// in flight then conflicts and aborts, and false is final. Nothing else may
+// move or remove the entry between the two calls.
+func (n Namespace) RenameLanded(ctx context.Context, file entity.FileID, from entity.Handle, fromName []byte, to entity.Handle, toName []byte) (landed bool, err error) {
+	defer opError(&err, "settle rename", from, fromName)
+	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
+		landed = false
+		share, d, err := dirIn(tx, from)
+		if errors.Is(err, entity.ErrStale) {
+			landed = true // the directory is gone, so it held no entry
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b, err := n.s.bound(tx, share)
+		if err != nil {
+			return err
+		}
+		key, err := b.entryKeyFor(share, d.ID, fromName)
+		if err != nil {
+			return err
+		}
+		v, ok, err := get(tx, key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			landed = true
+			return nil
+		}
+		e, err := decodeEntry(d.ID, v)
+		if err != nil {
+			return err
+		}
+		// A respelling leaves the entry under its key, with its new name.
+		respelled := bytes.Equal(from, to) && bytes.Equal(e.Name, toName)
+		if e.Child != file || respelled {
+			landed = true
+			return nil
+		}
+		return tx.Set(key, v)
+	})
+	return landed, err
 }
 
 // replaceable is whether child may replace f at a name: a directory only an

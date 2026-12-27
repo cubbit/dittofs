@@ -321,6 +321,9 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 	keep := who.keepsNames()
 	var out outbox
 	err = t.step(f.ID, func(e *entry) error {
+		if err := e.unsettled(); err != nil {
+			return err
+		}
 		own := func(g *grant) bool { return g.client == who.Client && (!g.covers() || e.openedBy(g, who.Principal)) }
 		var through *open // the open the change comes through
 		if via != nil {

@@ -577,16 +577,16 @@ func (t *Table) reserveLock(e *entry, r LockReq, op *open, key LeaseKey) (ranges
 	}, waiter, nil
 }
 
-// relock sets ls's locks to next, charging its client for the ranges next
+// relock sets the locks of ls, on e, to next, charging its client for the ranges next
 // adds, refused past the cap where capped, and writing them first where ls
 // is under a persistent open, so a refusal of either changes nothing.
 // rec, when set, is the open's new record, written with the locks.
-func (t *Table) relock(ctx context.Context, ls *lockState, next []LockRange, capped bool, rec *entity.OpenRecord) error {
+func (t *Table) relock(ctx context.Context, e *entry, ls *lockState, next []LockRange, capped bool, rec *entity.OpenRecord) error {
 	n := len(next) - len(ls.locks)
 	if err := t.charge(ls.owner.Client, cappedRanges, n, capped); err != nil {
 		return err
 	}
-	if err := t.keepLocks(ctx, ls.open, ls.owner, ls.locks, next, rec); err != nil {
+	if err := t.keepLocks(ctx, e, ls.open, ls.owner, ls.locks, next, rec); err != nil {
 		_ = t.charge(ls.owner.Client, cappedRanges, -n, false)
 		return err
 	}
@@ -664,7 +664,7 @@ func (t *Table) serve(ctx context.Context, e *entry, out *outbox) {
 				downgrade := !ls.owner.Stack && !w.Range.Exclusive && slices.ContainsFunc(ls.locks, func(l LockRange) bool {
 					return l.Exclusive && ranges.Overlap(l.ByteRange, w.Range.ByteRange)
 				})
-				if granted = t.relock(ctx, ls, ls.adding(w.Range), true, rec) == nil; granted {
+				if granted = t.relock(ctx, e, ls, ls.adding(w.Range), true, rec) == nil; granted {
 					stored()
 					ls.met(w.Range.ByteRange)
 					ls.offers = append(ls.offers, offer{w.Range, []ByteRange{w.Range.ByteRange}}) // only a callback waiter reaches here
@@ -944,7 +944,7 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 		// locks, once for every range, and only when they are granted.
 		rec, stored := t.lockSeqRecord(e, op, r.Replay)
 		// Held before the earlier waiter goes, so its drop keeps ls.
-		if err := t.relock(ctx, ls, ls.adding(r.Ranges...), false, rec); err != nil {
+		if err := t.relock(ctx, e, ls, ls.adding(r.Ranges...), false, rec); err != nil {
 			if minted {
 				t.dropLockState(e, ls)
 			}
@@ -1087,7 +1087,7 @@ func (v locks) WaitAnswered(ctx context.Context, who Caller, w LockWaiter, refus
 		if refused {
 			// An answer is never refused for the ranges a refusal splits.
 			next, _ := ls.removing(ls.unoffered(o.left, others))
-			if err := t.relock(ctx, ls, next.locks, false, nil); err != nil {
+			if err := t.relock(ctx, e, ls, next.locks, false, nil); err != nil {
 				return err // the grant stays offered, for the client's answer again
 			}
 			ls.offers = others
@@ -1218,7 +1218,7 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 			if err == nil {
 				rec, stored = t.lockSeqRecord(e, op, replay)
 			}
-			if werr := t.relock(ctx, ls, next.locks, true, rec); werr != nil {
+			if werr := t.relock(ctx, e, ls, next.locks, true, rec); werr != nil {
 				return werr
 			}
 			stored()

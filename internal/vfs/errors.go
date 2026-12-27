@@ -79,6 +79,10 @@ func storeErr(err error) error {
 		return &vfs.CrossError{Kind: vfs.CrossProject}
 	case errors.Is(err, entity.ErrDelay):
 		return &vfs.Delay{Cause: vfs.DelayFrozen}
+	case errors.Is(err, merrs.ErrTxnConflict) && !errors.Is(err, merrs.ErrInDoubt):
+		// Still in conflict at the call's deadline, with nothing committed. A
+		// call that may have committed is not one to run again.
+		return fmt.Errorf("%w: %v", &vfs.Delay{Cause: vfs.DelayConflict}, err)
 	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, metadata.ErrInconsistent):
 		return fmt.Errorf("%w: %v", vfs.ErrInconsistent, err)
 	case errors.Is(err, syscall.ENOSPC): // the store's device is full

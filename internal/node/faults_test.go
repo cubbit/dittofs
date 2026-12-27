@@ -3,7 +3,9 @@ package node_test
 import (
 	"bytes"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -12,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // faultNode is a started node built with nodetest.Faults, serving one share
@@ -88,6 +91,60 @@ func TestCrashKeepsOnlyTheSyncedWrite(t *testing.T) {
 	// crashed node's stop could leave, reads as acknowledged writes lost.
 	if rd, err := fs.Read(ctx, rootCall(), vfs.Anonymous(unsynced.Handle), 0, got); err != nil || rd.N != 0 {
 		t.Errorf("read of unsynced after the crash: got %q, %v; want no bytes and no error, the write lost whole", got[:rd.N], err)
+	}
+}
+
+// afterEntry fails every update that starts once a directory entry is written:
+// a store that takes nothing after the transaction that wrote it.
+type afterEntry struct{ written atomic.Bool }
+
+func (a *afterEntry) At(op string, key []byte) (time.Duration, int, error) {
+	if op == kvtest.OpSet && bytes.Contains(key, []byte("‖e‖")) {
+		a.written.Store(true)
+	}
+	if op == kvtest.OpUpdate && a.written.Load() {
+		return 0, 0, errIndex
+	}
+	return 0, 0, nil
+}
+
+// A rename writes the new name in the record of each persistent open of the
+// file with the entry itself: a node that crashes when nothing after that
+// transaction was stored finds the open under the name the entry has. A record
+// written on its own would keep the old name, and a reconnected client's delete
+// on close would remove nothing.
+func TestCrashAfterARenameKeepsTheOpensNewName(t *testing.T) {
+	n := newFaultNode(t)
+	ctx := t.Context()
+	doc := n.file(t, "doc")
+	alice := entity.User{Principal: entity.NewUser(), Name: "alice"}
+	if _, err := n.h.Store().ControlPlane().PutUser(ctx, alice, 0, entity.Alloc{}); err != nil {
+		t.Fatal(err)
+	}
+	caughtUp(t, n.h)
+	fs := n.h.Node().Service()
+	call := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofTicket, Protection: vfs.ProtectionPrivacy, Evidence: vfs.Evidence{Principal: alice.Principal}, Client: aClient}, Caps: vfs.SMBCaps, Session: vfs.SessionRef{ID: 1}}
+	info := vfs.ClientInfo{Protocol: entity.ProtocolSMB, Name: []byte("alice-pc"), Boot: [8]byte{1}, Recovery: entity.RecoverReconnect}
+	var err error
+	if call.Client, _, err = fs.Connect(ctx, call, info, &vfstest.Callbacks{}); err != nil {
+		t.Fatalf("connect alice's client: %v", err)
+	}
+	if _, err := fs.Open(ctx, call, vfs.OpenRequest{Dir: n.root, Name: []byte("doc"), Disposition: vfs.OpenExisting, Access: entity.ReadData,
+		Durability: entity.DurabilityPersistent, Timeout: time.Hour, CreateID: [16]byte{1}}); err != nil {
+		t.Fatalf("alice's persistent open: %v", err)
+	}
+
+	n.h.KV().SetFault(&afterEntry{})
+	if _, err := fs.Rename(ctx, rootCall(), vfs.Target{H: n.root}, []byte("doc"), n.root, []byte("moved"), false); err != nil {
+		t.Fatalf("the rename: %v", err)
+	}
+	n.h.Crash(t)
+	if err := n.h.Node().Start(ctx); err != nil {
+		t.Fatalf("Start after the crash: %v", err)
+	}
+	got, err := n.h.Store().Opens().Of(ctx, n.sh.ID, doc.File.ID)
+	if err != nil || len(got) != 1 || string(got[0].Name) != "moved" {
+		t.Errorf("the open's record after the crash: %+v, %v; want the entry's new name, moved", got, err)
 	}
 }
 

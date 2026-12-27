@@ -322,8 +322,8 @@ func TestCommitErrorWaitsForRound(t *testing.T) {
 
 		return nil
 	})
-	if err == nil || errors.Is(err, kv.ErrConflict) {
-		t.Fatalf("update = %v, want a commit error that is no conflict", err)
+	if err == nil || errors.Is(err, kv.ErrConflict) || !errors.Is(err, kv.ErrInDoubt) {
+		t.Fatalf("update = %v, want a commit error that is no conflict and in doubt", err)
 	}
 
 	if n := s.sync.syncs.Load() - before; n != 1 {

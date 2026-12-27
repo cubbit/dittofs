@@ -152,7 +152,7 @@ func TestOpenGrantIsTheOpensOwn(t *testing.T) {
 	file, from, to := anyFile(), entity.NewFileID(), entity.NewFileID()
 	file.Share = entity.NewShareID()
 	o := f.mustOpen(t, a, file, OpenRequest{Via: from, Name: []byte("x"), Access: rd | del, Privileged: true})
-	if err := f.Opens().Renamed(ctx, file, from, []byte("x"), to, []byte("y")); err != nil {
+	if err := f.Opens().Renamed(ctx, file, from, []byte("x"), to, []byte("y"), entity.FoldIdentity, nil); err != nil {
 		t.Fatal(err)
 	}
 	g, name, err := f.Opens().OpenGrant(ctx, a, refOf(o))

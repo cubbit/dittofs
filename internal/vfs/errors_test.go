@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -35,6 +37,20 @@ func TestTheStoresRetryAndLockCodesAreTheirOwn(t *testing.T) {
 		if got := storeErr(&merrs.StoreError{Code: code, Message: "m"}); !is(got) || errors.Is(got, vfs.ErrUnavailable) {
 			t.Errorf("storeErr of code %v: %v", code, got)
 		}
+	}
+}
+
+// A transaction still in conflict at its call's deadline committed nothing, so
+// the call is one to run again; one whose commit has an unknown outcome is not,
+// though what ended it was a conflict.
+func TestAConflictPastItsDeadlineIsADelay(t *testing.T) {
+	conflict := fmt.Errorf("%w: %w", kv.ErrConflict, context.DeadlineExceeded)
+	if got := storeErr(conflict); !errors.Is(got, &vfs.Delay{Cause: vfs.DelayConflict}) {
+		t.Errorf("storeErr(%v): %v, want ErrDelay with the cause conflict", conflict, got)
+	}
+	unknown := fmt.Errorf("%w: %w", kv.ErrInDoubt, conflict)
+	if got := storeErr(unknown); !errors.Is(got, vfs.ErrUnavailable) || errors.Is(got, vfs.ErrDelay) {
+		t.Errorf("storeErr(%v): %v, want ErrUnavailable", unknown, got)
 	}
 }
 

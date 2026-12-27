@@ -270,10 +270,10 @@ func TestTimedOutLeaseIsWrittenAgain(t *testing.T) {
 	}
 }
 
-// A committed rename over a refusing store is answered, its open left
-// unsaved for the timer to write again, after which a restart installs the
-// new name.
-func TestRenameIsWrittenAgain(t *testing.T) {
+// An entry's removal over a store that then refuses writes is answered, the
+// open made through it left unsaved for the timer to write again, after which
+// a restart installs it with no name.
+func TestRemovedNameIsWrittenAgain(t *testing.T) {
 	fs, st := failingFS(t)
 	f := reopen(t, fs, &fakeClock{})
 	a := f.caller(t, smbMachine("pc-a"))
@@ -281,10 +281,10 @@ func TestRenameIsWrittenAgain(t *testing.T) {
 	r.Access = rd
 	o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
 	st.fail.Store(true)
-	err := f.Opens().Renamed(ctx, file, r.Via, r.Name, r.Via, []byte("moved"))
+	err := f.Opens().Renamed(ctx, file, r.Via, r.Name, entity.FileID{}, nil, entity.FoldIdentity, nil)
 	st.fail.Store(false)
 	if err != nil {
-		t.Errorf("Renamed over a refusing store: %v, want the committed rename answered", err)
+		t.Errorf("Renamed over a refusing store: %v, want the committed removal answered", err)
 	}
 	f.disconnect(t, a, s1)
 	m := ReconnectMatch{Share: file.Share, Create: [16]byte{1}}
@@ -293,8 +293,8 @@ func TestRenameIsWrittenAgain(t *testing.T) {
 	}
 	f.idle(0)
 	g := f.restart(t)
-	if back, err := g.reconnect(a, o, m, s2); err != nil || string(back.Open.Name) != "moved" {
-		t.Errorf("reconnected %+v, %v; want the new name", back.Open, err)
+	if back, err := g.reconnect(a, o, m, s2); err != nil || back.Open.Name != nil || !back.Open.Via.IsZero() {
+		t.Errorf("reconnected %+v, %v; want no entry", back.Open, err)
 	}
 }
 

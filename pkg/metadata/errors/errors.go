@@ -357,6 +357,12 @@ var (
 	// does not match it. The text keeps the prefix kv first gave it, and
 	// kv.ErrConflict aliases this value.
 	ErrTxnConflict = goerrors.New("kv: transaction conflict")
+
+	// ErrInDoubt marks a store transaction that may have committed: a commit
+	// was sent and its outcome was never learnt. Once one was, every error the
+	// transaction returns wraps ErrInDoubt beside its own cause, whatever
+	// raised it. An error that does not wrap it committed nothing.
+	ErrInDoubt = goerrors.New("kv: commit outcome unknown")
 	// ErrClosed is a call on a store after its Close.
 	ErrClosed = goerrors.New("kv: store closed")
 )

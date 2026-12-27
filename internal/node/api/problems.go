@@ -60,6 +60,12 @@ var components = []struct {
 	err error
 	answerOf
 }{
+	// A commit whose outcome was never learnt answers before what the
+	// transaction met after it, which may be that commit's own change. The
+	// request may be sent again: if it was carried out, its key's record or its
+	// precondition tells.
+	{kv.ErrInDoubt, answerOf{http.StatusServiceUnavailable, "in_doubt", true}},
+	{merrs.ErrInDoubt, answerOf{http.StatusServiceUnavailable, "in_doubt", true}},
 	{entity.ErrGenerationMismatch, answerOf{http.StatusPreconditionFailed, "generation_mismatch", false}},
 	{entity.ErrIdempotencyMismatch, answerOf{http.StatusUnprocessableEntity, "idempotency_mismatch", false}},
 	{entity.ErrOperationRunning, answerOf{http.StatusConflict, apiv1.CodeOperationRunning, true}},

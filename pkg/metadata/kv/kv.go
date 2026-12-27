@@ -141,6 +141,11 @@ var (
 	// caller only joined with ctx's error, once ctx is done. It is the metadata
 	// error contract's, so a caller tells it apart without importing kv.
 	ErrConflict = merrs.ErrTxnConflict
+	// ErrInDoubt marks an Update that may have committed: once it has sent a
+	// commit whose outcome it does not know, every error it returns wraps
+	// ErrInDoubt beside its own cause, whatever raised it. An error that does
+	// not wrap it committed nothing. It is the metadata error contract's.
+	ErrInDoubt  = merrs.ErrInDoubt
 	ErrTooLarge = errors.New("kv: transaction exceeds limits")
 	// ErrUncommittedVersion is Versions of a key the transaction wrote.
 	ErrUncommittedVersion = errors.New("kv: version of a key written in this transaction")

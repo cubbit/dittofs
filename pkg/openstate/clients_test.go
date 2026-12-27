@@ -1193,7 +1193,9 @@ func TestStartAndStop(t *testing.T) {
 			return err
 		},
 		"Flushed": func() error { return g.Opens().Flushed(ctx, Caller{Client: id}, 1, 0) },
-		"Renamed": func() error { return g.Opens().Renamed(ctx, file, entity.FileID{}, nil, entity.FileID{}, nil) },
+		"Renamed": func() error {
+			return g.Opens().Renamed(ctx, file, entity.FileID{}, nil, entity.FileID{}, nil, entity.FoldIdentity, nil)
+		},
 		"Entry": func() error {
 			_, _, err := g.Opens().Entry(ctx, Caller{Client: id}, file, OpenRef{Kind: RefAnonymous})
 			return err

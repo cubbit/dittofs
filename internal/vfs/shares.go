@@ -161,12 +161,13 @@ func (fs *Filesystem) listed(ctx context.Context, name string) ([]entity.ShareID
 // wouldAdmit reports whether the call c would be admitted to share, now
 // or, for a paused share, once it resumes: its security minimums, client
 // rules and resolution run as for an enabled share. It answers the share and
-// its policy as read; w is as admit takes it. It
-// counts nothing, and errs wherever admission failed rather than refused.
+// its policy as read; w is as admit takes it. It counts nothing, and errs
+// wherever admission failed rather than refused, a share it could not read for
+// a conflict included.
 func (fs *Filesystem) wouldAdmit(ctx context.Context, c vfs.Call, share entity.ShareID, w how) (*admitted, bool, error) {
 	a, err := fs.check(ctx, c, share, true, false, w)
 	switch {
-	case err == nil, errors.Is(err, vfs.ErrDelay):
+	case err == nil, errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}):
 		return a, true, nil
 	case refused(err):
 		return a, false, nil
