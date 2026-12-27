@@ -1,0 +1,116 @@
+# RFC 22 section 16.5: the status each service error and each refusal of core's
+# is answered, written by hand from the RFC. A line is a status, the commands it
+# is for, * for every one no other line of that error names, and the error.
+
+# Names, files and access.
+STATUS_OBJECT_NAME_NOT_FOUND * vfs: no such entry
+STATUS_BAD_NETWORK_NAME TREE_CONNECT vfs: no such entry
+STATUS_OBJECT_NAME_COLLISION * vfs: entry exists
+STATUS_DIRECTORY_NOT_EMPTY * vfs: directory not empty
+STATUS_NOT_A_DIRECTORY * vfs: not a directory
+STATUS_NOT_A_DIRECTORY * vfs: not a directory: the symbolic link the call acts on
+STATUS_NOT_A_DIRECTORY * vfs: not a directory: the file the call acts on
+STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory
+STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory: the file the call acts on
+STATUS_ACCESS_DENIED * vfs: access denied
+STATUS_CANNOT_DELETE * vfs: access denied: read-only
+STATUS_ACCESS_DENIED * vfs: not permitted whatever the caller's access
+STATUS_NETWORK_NAME_DELETED * vfs: handle names nothing
+STATUS_BAD_NETWORK_NAME TREE_CONNECT vfs: handle names nothing
+STATUS_MEDIA_WRITE_PROTECTED * vfs: mutation where only reading is admitted
+STATUS_OBJECT_NAME_INVALID * vfs: name too long
+STATUS_INVALID_PARAMETER * vfs: arguments cannot be honoured as given
+STATUS_INVALID_PARAMETER * vfs: arguments cannot be honoured as given: the symbolic link the call acts on
+STATUS_INVALID_PARAMETER * vfs: arguments cannot be honoured as given: the file the call acts on
+STATUS_EA_TOO_LARGE * vfs: arguments cannot be honoured as given: too big
+STATUS_OBJECT_NAME_INVALID * vfs: arguments cannot be honoured as given: bad name
+STATUS_ACCESS_DENIED * vfs: flavour not admitted by the share
+STATUS_LOGON_FAILURE * vfs: sign-in credential wrong, or its account cannot sign in
+STATUS_NONE_MAPPED * vfs: no principal holds the spelling, or none in the scheme asked
+
+# Space.
+STATUS_DISK_FULL * vfs: no space without operator action
+STATUS_DISK_FULL * vfs: quota exceeded
+STATUS_DISK_FULL * vfs: quota exceeded: share
+STATUS_DISK_FULL * vfs: quota exceeded: project
+STATUS_DISK_QUOTA_EXCEEDED * vfs: quota exceeded: user
+STATUS_DISK_QUOTA_EXCEEDED * vfs: quota exceeded: group
+
+# Opens, locks and the client's record.
+STATUS_FILE_LOCK_CONFLICT * vfs: range locked by another
+STATUS_LOCK_NOT_GRANTED LOCK vfs: range locked by another
+STATUS_RANGE_NOT_LOCKED * vfs: unlock of a range the owner does not hold
+STATUS_SHARING_VIOLATION * vfs: deny mode conflict
+STATUS_DELETE_PENDING * vfs: file is delete pending
+STATUS_INTERNAL_ERROR * vfs: lock waits, granted through LockWaitOver
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: client in use
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: client busy
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: record changed
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: adapter version
+STATUS_FILE_CLOSED * vfs: state cannot be used as given: stale client
+STATUS_FILE_CLOSED * vfs: state cannot be used as given: stale state
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: old state
+STATUS_FILE_CLOSED * vfs: state cannot be used as given: bad state
+STATUS_OBJECT_NAME_NOT_FOUND * vfs: state cannot be used as given: no reclaim
+STATUS_OBJECT_NAME_NOT_FOUND * vfs: state cannot be used as given: no grace
+STATUS_OBJECT_NAME_NOT_FOUND * vfs: state cannot be used as given: reclaim conflict
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: locks held
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: bad seqid
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: no recall
+STATUS_DUPLICATE_OBJECTID * vfs: state cannot be used as given: create in use
+STATUS_FILE_CLOSED * vfs: state cannot be used as given: not yours
+STATUS_ACCESS_DENIED CREATE vfs: state cannot be used as given: not yours
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: not yours, created on a session, presented without one
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: revoked
+STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: revoked by an administrator
+STATUS_ACCESS_DENIED * vfs: state cannot be used as given: open mode
+
+# Delays, each the status its hold ends with.
+STATUS_FILE_NOT_AVAILABLE * vfs: in grace period
+STATUS_INTERNAL_ERROR * vfs: retry shortly
+STATUS_INTERNAL_ERROR * vfs: retry shortly: unknown
+STATUS_FILE_NOT_AVAILABLE * vfs: retry shortly: recall
+STATUS_FILE_LOCK_CONFLICT * vfs: retry shortly: clone
+STATUS_FILE_NOT_AVAILABLE * vfs: retry shortly: conflict
+STATUS_FILE_NOT_AVAILABLE * vfs: retry shortly: frozen
+STATUS_NETWORK_NAME_DELETED * vfs: retry shortly: frozen, moved away
+STATUS_DISK_FULL * vfs: retry shortly: capacity
+STATUS_UNEXPECTED_IO_ERROR * vfs: retry shortly: commit
+STATUS_INSUFFICIENT_RESOURCES * vfs: retry shortly: resources
+STATUS_UNEXPECTED_IO_ERROR * vfs: retry shortly: journal
+
+# Calls that span what cannot be spanned.
+STATUS_INTERNAL_ERROR * vfs: call spans what cannot be spanned
+STATUS_NOT_SUPPORTED * vfs: call spans what cannot be spanned: namespace
+STATUS_NOT_SAME_DEVICE * vfs: call spans what cannot be spanned: share
+STATUS_NOT_SAME_DEVICE * vfs: call spans what cannot be spanned: project
+STATUS_NOT_SAME_DEVICE * vfs: call spans what cannot be spanned: other shard
+
+# Content.
+STATUS_UNEXPECTED_IO_ERROR * vfs: file incomplete in its snapshot
+STATUS_UNEXPECTED_IO_ERROR * vfs: store invariant broken
+STATUS_INTERNAL_ERROR * vfs: acknowledged writes lost
+STATUS_UNEXPECTED_IO_ERROR READ,IOCTL,FLUSH vfs: acknowledged writes lost
+STATUS_UNEXPECTED_IO_ERROR * vfs: unavailable
+STATUS_INTERNAL_ERROR * vfs: content corrupt
+STATUS_UNEXPECTED_IO_ERROR READ,IOCTL vfs: content corrupt
+STATUS_UNEXPECTED_IO_ERROR * vfs: the local device failed a read
+STATUS_INTERNAL_ERROR * vfs: offset at or past the end of the file
+
+# core's refusals.
+STATUS_NOT_SUPPORTED * core: operation not supported
+STATUS_NOT_SUPPORTED * core: version not served
+STATUS_INTERNAL_ERROR * core: not negotiated
+STATUS_USER_SESSION_DELETED * core: no session
+STATUS_NETWORK_NAME_DELETED * core: no tree
+STATUS_INVALID_HANDLE * core: no current filehandle
+STATUS_INTERNAL_ERROR * core: compound past its cap
+STATUS_INTERNAL_ERROR * core: reply past a quarter of the reply pool
+STATUS_NETWORK_SESSION_EXPIRED * core: credential expired
+STATUS_INTERNAL_ERROR * core: not the last member of a chain
+STATUS_INSUFFICIENT_RESOURCES * core: too many pending requests
+STATUS_INVALID_PARAMETER * core: cannot decode
+STATUS_CANCELLED * core: cancelled by its client
+NO_REPLY * core: moved
+NO_REPLY * core: draining
