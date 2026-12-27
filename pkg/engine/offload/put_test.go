@@ -382,7 +382,7 @@ func TestEachAttemptMintsItsNameFromAFreshNonce(t *testing.T) {
 	failed := errors.New("an injected failed put")
 	c.puts.Flow.Fail(failed)
 	for pass, want := range []error{failed, nil} {
-		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, want) || want == nil && rs[0].Err != nil {
+		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, want) {
 			t.Fatalf("pass %d: results %v, want the error %v", pass, rs, want)
 		}
 	}

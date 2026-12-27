@@ -1026,7 +1026,13 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   with no error, as a file the offer left out does (a `decision:` at the hold). The T15.6 rows
   that ran two passes over one file now run
   each pass on a fixture of its own, since the first commits; the 10⁴-run row takes
-  `enginetest.WithHeapSlack`, and the K row `enginetest.NewWithCountedBatches`.
+  `enginetest.WithHeapSlack`, and the K row `enginetest.NewWithCountedBatches`. The failed,
+  lost-reply and refused commits are faults on the `Store` port, around the real store, rather
+  than in its `kv.KV`: the store's own conflict retry is `kvtest`'s and `metadatatest`'s. Born is
+  checked against hand-built offers in an internal test, since the journal stamps no cut until
+  snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
+  gives up its intent at once. The rows R46's spec names past the outcome itself (not counted
+  toward O6, offered again by `offloadDue`) wait for T15.10's failure counts and epic 16's source.
 
 ### T15.10 Deadlines, outcomes and the checks
 

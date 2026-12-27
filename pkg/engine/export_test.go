@@ -633,7 +633,7 @@ func (e *Engine) GuardHeld(f entity.FileID) bool {
 
 // OffloadPass is an offload pass over share s's files, at limit, as the
 // engine hands one to offload.Run: its Offers the share's handle, its Store
-// the engine's content view, its Capture the engine's own, and its files
+// the engine's content view, its Capture and Guard the engine's own, and its files
 // each as old as the zero time, so every tail is cut. Register, Removed, the
 // carver, its settings and the block target are the caller's.
 //
@@ -659,6 +659,7 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
 			return e.offerCapture(ctx, b, files)
 		},
+		Guard: e.offerGuard,
 	}, nil
 }
 

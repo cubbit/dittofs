@@ -16,8 +16,9 @@ import (
 
 // commit is one plan's Commit and Mark (RFC 8 §6.3): one metadata transaction
 // under the guards of the plan's files, recording block name as put stored
-// it, or, with no put, the zero-ref commit, which records no block. Each file's extents the commit names offloaded are reported as it
-// lands, refs found already committed among them; a file it leaves out, at K
+// it, or, with no put, the zero-ref commit, which records no block. Each
+// file's extents the commit names offloaded are reported as it lands, refs
+// found already committed among them; a file it leaves out, at K
 // or released, stays Dirty for a later pass. A failed report leaves its
 // file's extents Dirty and fails that file alone. It answers an error only
 // when the commit itself failed, which conflicts the store retries first; the
@@ -27,19 +28,22 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	bc := entity.BlockCommit{Namespace: p.Namespace, Name: name}
 	var err error
 	if put != nil {
-		if bc.Size, bc.Chunks, bc.Encodings, err = stored(put); err != nil {
+		if bc.Size, bc.Chunks, bc.Encodings, err = stored(put, pl.Carried); err != nil {
 			return err
 		}
 	}
 	if bc.Files, err = fileCommits(p, offers, pl.Refs); err != nil {
 		return err
 	}
-	files := bc.Files
-	ids := make([]entity.FileID, len(files))
-	for i, fc := range files {
+	ids := make([]entity.FileID, len(bc.Files))
+	for i, fc := range bc.Files {
 		ids[i] = fc.File
 	}
 	slices.SortFunc(ids, func(x, y entity.FileID) int { return bytes.Compare(x[:], y[:]) })
+	// decision: the commit waits on a guard a removal holds, as the capture
+	// does, until the removal ends or ctx does; a wait that ctx ends fails
+	// the commit and abandons its attempt. Take the guards without waiting,
+	// and answer the file Retry, if removals are seen to stall passes.
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
@@ -49,7 +53,7 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	if err != nil {
 		return fmt.Errorf("offload: commit block %x: %w", name, err)
 	}
-	for _, fc := range files {
+	for _, fc := range bc.Files {
 		done := res[fc.File]
 		if len(done) == 0 {
 			continue
@@ -69,14 +73,18 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 
 // stored is what a stored put's commit records of its block: its encoded
 // size, the place of each chunk's body in it, and its census as the block
-// record keeps it (RFC 6 §2.3).
-func stored(put Put) (size int64, chunks []entity.ChunkAt, encs []entity.Encoding, err error) {
+// record keeps it (RFC 6 §2.3). A put whose chunks are not carried, one for
+// one in block order, is refused, so no ref names a chunk its block lacks.
+func stored(put Put, carried []carver.ChunkInfo) (size int64, chunks []entity.ChunkAt, encs []entity.Encoding, err error) {
 	ranges, census := put.Stored()
-	if len(ranges) == 0 {
-		return 0, nil, nil, errors.New("offload: a stored put answers no chunk")
+	if len(ranges) != len(carried) {
+		return 0, nil, nil, fmt.Errorf("offload: a stored put answers %d chunks, want the %d carried", len(ranges), len(carried))
 	}
 	chunks = make([]entity.ChunkAt, len(ranges))
 	for i, r := range ranges {
+		if r.Hash != carried[i].Hash {
+			return 0, nil, nil, fmt.Errorf("offload: a stored put's chunk %d is %s, want the carried %s", i, entity.ChunkHash(r.Hash), carried[i].Hash)
+		}
 		chunks[i] = entity.ChunkAt{Hash: r.Hash, Position: r.Range.Off, Length: r.Range.Len}
 		// The bodies follow the header in index order, so the block ends
 		// where its last body does.
@@ -106,8 +114,9 @@ func encodings(census []transform.Encoded) []entity.Encoding {
 // its dirty extents.
 //
 // decision: an extent offered unstamped gives born the zero cut rather than
-// one rebuilt from the file's record, since no snapshot cut exists to rebuild
-// it from and every stamp is the zero cut until one does, so the two agree.
+// one rebuilt from the file's record, and so does a ref over neighbours
+// alone, since no snapshot cut exists to rebuild it from and every stamp is
+// the zero cut until one does, so the two agree.
 // Rebuild it by RFC 1 §3.11's rule once snapshots create cuts.
 func fileCommits(p Pass, offers map[journal.FileID]journal.Offer, refs []carver.ChunkInfo) ([]entity.FileCommit, error) {
 	var out []entity.FileCommit
@@ -166,9 +175,13 @@ func overlap[T any](xs []T, ext func(T) journal.Extent, off, end int64) []T {
 // recorded, is abandoned at once through the store (RFC 8 §6.3 O4), so its
 // object, if any landed, is deleted without waiting for the shard's epoch. A
 // commit that landed with its reply lost consumed the intent, so the abandon
-// finds none and leaves the block and its refs as they are.
+// finds none and leaves the block and its refs as they are. It runs past
+// ctx's end, since an attempt that ctx's deadline failed is abandoned too.
+//
+// ponytail: the abandon has no deadline of its own, as the store's local
+// transaction ends on its own. Bound it when the store is remote.
 func abandon(ctx context.Context, d Deps, p Pass, name entity.BlockName, cause error) error {
-	if err := d.Store.Abandon(ctx, p.Namespace, []entity.BlockName{name}); err != nil {
+	if err := d.Store.Abandon(context.WithoutCancel(ctx), p.Namespace, []entity.BlockName{name}); err != nil {
 		return errors.Join(cause, fmt.Errorf("offload: abandon block %x's put intent: %w", name, err))
 	}
 	return cause

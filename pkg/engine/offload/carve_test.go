@@ -413,9 +413,10 @@ func TestCarveEndsAStretchAsItsEndSays(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.7, E20, RFC 2 §2.4: an offer cut by the limit holds its tail,
+// RFC 8 §6.7, RFC 2 §2.4: an offer cut by the limit holds its tail,
 // cuts as one pass over the whole file would up to it, and counts the bytes it
-// cut and the tail it held; it reports a prefix of its chunks, never the tail,
+// cut and the tail it held; it reports a prefix of its chunks, at least its
+// first block's, never the tail,
 // which stays Dirty, so the file is Retry. Once the file ages, the next pass
 // starts at the first byte left Dirty, one of the whole file's chunk
 // boundaries, and cuts as one pass over the whole file would from there. A
@@ -426,14 +427,16 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	content := random(3, size)
 	// One pass over the whole aged file, on a fixture of its own.
 	var whole *carving
-	t.Run("whole", func(t *testing.T) {
+	if !t.Run("whole", func(t *testing.T) {
 		wf := enginetest.New(t)
 		_, wid := wf.File("a")
 		write(t, wf, wid, 0, content)
 		whole = newCarving(t, wf, 0, wid)
 		wf.Clock.Advance(maxAge)
 		whole.run(t)
-	})
+	}) {
+		t.FailNow()
+	}
 
 	f := enginetest.New(t)
 	_, id := f.File("a")
@@ -457,12 +460,11 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 		t.Errorf("carver_ bytes %d, held %d, chunks %d; want %d offered less the tail, the tail %d, %d",
 			st.Bytes, st.HeldBytes, st.Chunks, held, limit-held, len(cut.chunks))
 	}
-	var from int64 // the first byte the pass left Dirty
-	if got := f.Offloaded(id); len(got) > 1 || len(got) == 1 && got[0].Offset != 0 {
+	got := f.Offloaded(id)
+	if len(got) != 1 || got[0].Offset != 0 {
 		t.Fatalf("Offloaded after the pass = %v, want a prefix of the file", got)
-	} else if len(got) == 1 {
-		from = got[0].End()
 	}
+	from := got[0].End() // the first byte the pass left Dirty
 	if from > held {
 		t.Fatalf("offloaded up to %d, want nothing past the held tail at %d", from, held)
 	}

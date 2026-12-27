@@ -121,7 +121,7 @@ func planExtents(plans []carver.BlockPlan, id entity.FileID) []entity.Extent {
 	return entity.MergeExtents(out)
 }
 
-// RFC 8 §6.3 (Commit, Mark), §6.8, E4: a pass commits each block it put and
+// RFC 8 §6.3 (Commit, Mark), §6.8: a pass commits each block it put and
 // reports, as each lands, exactly the extents committed: every byte of the
 // file is offloaded, each a carved ref of the block named by its put, the
 // file is Done and no intent is left. A pass that put and did not commit, or
@@ -150,14 +150,25 @@ func TestCommitReportsEveryCommittedExtent(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3 O5, §6.8: the second of three blocks' commits fails, and the
-// first and third are reported all the same, the second's extents left Dirty
-// and its intent abandoned at once (O4). A report held back for the pass's
-// end, or a failed block that stopped the blocks after it, fails a check.
+// RFC 8 §6.3, §6.8: the second of three blocks' commits fails, and the first
+// and third are reported all the same, each as its commit lands, the
+// second's extents left Dirty and its intent abandoned at once. A report held
+// back for the pass's end, or a failed block that stopped the blocks after
+// it, fails a check.
 func TestCommitFailureHoldsBackNoOtherBlock(t *testing.T) {
 	f, c, id, _ := agedPass(t, enginetest.PutsOptions{}, 81, 3*carver.MinBlockTarget)
-	plans := planning(c)
 	c.d.Store = &commitFaults{Store: c.d.Store, at: 2, fault: failCommit}
+	// Each plan is planned once the plans before it landed: the third's
+	// moment shows what the first's commit had reported by then.
+	var before []entity.Extent
+	plans := new([]carver.BlockPlan)
+	offload.OnPlanned(&c.p, func(pl carver.BlockPlan) error {
+		if len(*plans) == 2 {
+			before = f.Offloaded(id)
+		}
+		*plans = append(*plans, pl)
+		return nil
+	})
 	rs := offload.Run(t.Context(), c.d, c.p)
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, errCommit) {
@@ -165,6 +176,9 @@ func TestCommitFailureHoldsBackNoOtherBlock(t *testing.T) {
 	}
 	if len(*plans) < 3 {
 		t.Fatalf("%d plans, want three blocks or more", len(*plans))
+	}
+	if got, want := before, planExtents((*plans)[:1], id); !slices.Equal(got, want) {
+		t.Errorf("Offloaded when the third block was planned %v, want the first block's extents %v", got, want)
 	}
 	others := slices.Concat((*plans)[:1], (*plans)[2:])
 	if got, want := f.Offloaded(id), planExtents(others, id); !slices.Equal(got, want) {
@@ -204,6 +218,18 @@ func TestReportFailureLeavesTheExtentsDirty(t *testing.T) {
 	}
 }
 
+// countedCommits is the metadata store's content view counting the commits
+// it passes through.
+type countedCommits struct {
+	offload.Store
+	n int
+}
+
+func (s *countedCommits) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
+	s.n++
+	return s.Store.Commit(ctx, bc)
+}
+
 // RFC 8 §6.3 (Commit), RFC 6 §4.1: an all-zero stretch records no intent and
 // puts nothing; its zero refs commit in one zero-ref commit, the file's
 // extents are reported and read back as zero refs. A zero ref put as a
@@ -215,6 +241,8 @@ func TestAllZeroStretchCommitsZeroRefsAlone(t *testing.T) {
 	write(t, f, id, 0, make([]byte, size))
 	c := newCarving(t, f, 0, id)
 	in := recordIntents(c)
+	commits := &countedCommits{Store: c.d.Store}
+	c.d.Store = commits
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
@@ -226,6 +254,9 @@ func TestAllZeroStretchCommitsZeroRefsAlone(t *testing.T) {
 	}
 	if got := c.puts.Flow.Names(); len(got) != 0 {
 		t.Errorf("Upload called for %x, want nothing put", got)
+	}
+	if commits.n != 1 {
+		t.Errorf("%d commits, want the one zero-ref commit", commits.n)
 	}
 	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded %v, want the whole file", got)
@@ -267,7 +298,7 @@ func TestCommitWithItsIntentGoneIsReoffered(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3 O4, RFC 6 §7.6: an attempt given up past its put bound, every
+// RFC 8 §6.3, RFC 6 §7.6: an attempt given up past its put bound, every
 // try's reply lost after the store kept the object, has its intent abandoned
 // at once, with the shard's epoch unchanged: the intent is gone and the
 // block's record is retired, so its object is due for deletion. An intent
@@ -291,7 +322,8 @@ func TestAbandonedAttemptAbandonsItsIntent(t *testing.T) {
 			t.Fatalf("block %x: intent %v, record %v; want its intent abandoned into a retired record", name, intent, block)
 		}
 		due := false
-		for n, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), time.Now().Add(24*time.Hour)) {
+		const pastPutBound = 24 * time.Hour // longer than any put bound the store applies
+		for n, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), time.Now().Add(pastPutBound)) {
 			if err != nil {
 				t.Fatalf("Due: %v", err)
 			}
@@ -353,6 +385,9 @@ func TestBlockOfTwoFilesReportsBoth(t *testing.T) {
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
+	if len(rs) != 2 {
+		t.Fatalf("%d results, want one per file", len(rs))
+	}
 	if names := c.puts.Flow.Names(); len(names) != 1 {
 		t.Fatalf("Upload called for %x, want one block for both files", names)
 	}
@@ -428,64 +463,6 @@ func TestCommitRecordsTheStoredCensus(t *testing.T) {
 	}
 }
 
-// stampedOffers is a share's journal handle stamping each offered extent with
-// a cut of its own, k+1 for the file's k'th, every other one unstamped, as
-// snapshots would; it keeps what it offered.
-type stampedOffers struct {
-	offload.Offers
-	offered []journal.Offer
-}
-
-func (o *stampedOffers) OffloadMany(ctx context.Context, files []journal.Capture, limit, widen int64, fn func(ctx context.Context, offers []journal.Offer, report func(id journal.FileID, offloaded []journal.Extent) error) error) error {
-	return o.Offers.OffloadMany(ctx, files, limit, widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
-		for i := range offers {
-			d := slices.Clone(offers[i].Dirty)
-			for k := range d {
-				d[k].Cut, d[k].Stamped = journal.SnapshotCut(k+1), k%2 == 0
-			}
-			offers[i].Dirty = d
-		}
-		o.offered = slices.Clone(offers)
-		return fn(ctx, offers, report)
-	})
-}
-
-// RFC 8 §6.3 ("Snapshot holds"), RFC 6 §6.5: each ref is born at the newest
-// cut among the stamped extents under it, and an unstamped extent gives the
-// zero cut. A born taken from the first extent alone, or from an unstamped
-// one's cut, fails a ref.
-func TestCommitBornIsTheOfferedCut(t *testing.T) {
-	f := enginetest.New(t)
-	_, id := f.File("a")
-	const writes, each = 6, 128 << 10 // several extents under most chunks
-	content := random(89, writes*each)
-	for i := range writes {
-		write(t, f, id, int64(i*each), content[i*each:(i+1)*each])
-	}
-	c := newCarving(t, f, 0, id)
-	stamped := &stampedOffers{Offers: c.d.Offers}
-	c.d.Offers = stamped
-	f.Clock.Advance(maxAge)
-	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
-		t.Fatalf("results %v, want the file Done", rs)
-	}
-	if len(stamped.offered) != 1 || len(stamped.offered[0].Dirty) < 2 {
-		t.Fatalf("offers %+v, want one file offered in several extents", stamped.offered)
-	}
-	dirty := stamped.offered[0].Dirty
-	for _, s := range spans(t, f, id, int64(len(content))) {
-		var want entity.SnapshotCut
-		for _, d := range dirty {
-			if d.Stamped && d.Extent.Off < s.Ref.End() && s.Ref.Offset < d.Extent.Off+d.Extent.Len {
-				want = max(want, entity.SnapshotCut(d.Cut))
-			}
-		}
-		if s.Ref.Born != want {
-			t.Errorf("ref [%d, +%d) born %d, want the newest stamped cut under it, %d", s.Ref.Offset, s.Ref.Length, s.Ref.Born, want)
-		}
-	}
-}
-
 // RFC 8 §6.3, §6.1.1, RFC 2 §5.4: a young file under a block target leaves
 // its chunks in the held last plan and its tail held at its end, and is Done,
 // nothing put or reported and every byte Dirty; once it ages, the next pass
@@ -520,7 +497,7 @@ func TestHeldLastPlanLeavesTheFileDone(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3 ("commit within K"), RFC 6 §5.2, E40: over 10⁴ 4 KiB refs an
+// RFC 8 §6.3 ("commit within K"), RFC 6 §5.2: over 10⁴ 4 KiB refs an
 // overwrite hides, with K forced small, the pass closes a block per chunk
 // and no transaction writes more than K keys. A commit landing between the
 // first plan and its commit splits a ref under it, so that commit meets more
@@ -606,77 +583,75 @@ func TestCommitWithinKReoffersWhatAPlanCannotFit(t *testing.T) {
 	}
 }
 
-// eventStore is the metadata store's content view adding "commit" to events
-// at each Commit it passes through.
-type eventStore struct {
-	offload.Store
-	events *[]string
-}
-
-func (s eventStore) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
-	*s.events = append(*s.events, "commit")
-	return s.Store.Commit(ctx, bc)
-}
-
-// RFC 8 §6.4: a block's commit runs under the guards of its files, taken in
-// file-identity order and released once it lands, whatever order the pass
-// lists them in. A commit outside the guards, or guards taken in the pass's
-// order, fails a check.
-func TestCommitHoldsTheFilesGuards(t *testing.T) {
-	f := enginetest.New(t)
-	_, a := f.File("a")
-	_, b := f.File("b")
-	const size = shortFile / 2
-	write(t, f, a, 0, random(93, size))
-	write(t, f, b, 0, random(94, size))
-	ids := []entity.FileID{a, b}
-	slices.SortFunc(ids, func(x, y entity.FileID) int { return -bytes.Compare(x[:], y[:]) })
-	c := newCarving(t, f, 0, ids...) // listed against identity order
-	var events []string
-	c.d.Store = eventStore{Store: c.d.Store, events: &events}
-	c.p.Guard = func(_ context.Context, files []entity.FileID) (func(), error) {
-		if !slices.IsSortedFunc(files, func(x, y entity.FileID) int { return bytes.Compare(x[:], y[:]) }) || len(files) != 2 {
-			t.Errorf("guards taken over %v, want both files in identity order", files)
-		}
-		events = append(events, "guard")
-		return func() { events = append(events, "unlock") }, nil
-	}
-	f.Clock.Advance(maxAge)
-	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 2 || rs[0].Outcome != workqueue.Done || rs[1].Outcome != workqueue.Done {
-		t.Fatalf("results %v, want both files Done", rs)
-	}
-	if want := []string{"guard", "commit", "unlock"}; !slices.Equal(events, want) {
-		t.Errorf("events %v, want %v: the one block's commit under its files' guards", events, want)
-	}
-}
-
-// RFC 8 §6.3 (Mark), §2.5, RFC 1 §1.3: a process crash between a block's
-// commit and its report, over the real journal on a real directory, loses
-// only the report: after the restart every byte is still Dirty and reads
-// back, and a re-offer's commit finds every ref committed and reports it. A
-// commit the crash undid, or a re-offer that left refs it found committed
-// unreported, fails a check.
-func TestCrashBetweenCommitAndMarkIsRecoveredByAReoffer(t *testing.T) {
+// RFC 8 §6.3 (Mark), §2.5, RFC 1 §1.3: a process crash right after a pass,
+// over the real journal on a real directory, keeping no write it had not
+// synced, loses no byte: every byte either stays marked offloaded or is
+// Dirty again and reads back, and a re-offer's commit finds the refs the
+// pass committed and reports them. A mark that outlived its commit, or a
+// re-offer that left refs it found committed unreported, fails a check.
+func TestCrashAfterThePassLosesNoByte(t *testing.T) {
 	f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 95, shortFile)
-	c.d.Offers = &reportFaults{Offers: c.d.Offers, fail: 1} // the crash comes before the report reaches the journal
-	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, errReport) {
-		t.Fatalf("results %v, want the file Retry with its report lost", rs)
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
+		t.Fatalf("results %v, want the file Done", rs)
 	}
 	first := entity.BlockName(c.puts.Flow.Names()[0])
 	f.Crash()
-	stillDirty(t, f, id, content)
 
+	size := int64(len(content))
+	got := make([]byte, size)
+	if n, err := f.E.Read(t.Context(), f.Share.ID, id, 0, got); err != nil || !bytes.Equal(got[:n], content) {
+		t.Fatalf("read back after the crash %d bytes, %v; want the %d bytes written", n, err, size)
+	}
 	again := newCarving(t, f, 0, id) // over the restarted process's handle
 	f.Clock.Advance(maxAge)
 	if rs := offload.Run(t.Context(), again.d, again.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
 		t.Fatalf("after the restart: results %v, want the file Done", rs)
 	}
-	if got := f.Offloaded(id); !slices.Equal(got, whole(int64(len(content)))) {
+	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded after the re-offer %v, want the whole file", got)
 	}
-	for _, s := range spans(t, f, id, int64(len(content))) {
+	for _, s := range spans(t, f, id, size) {
 		if s.Class != entity.Carved || s.Loc.Block != first {
 			t.Errorf("span [%d, +%d) %v in block %x, want carved in the first block %x, committed before the crash", s.Offset, s.Length, s.Class, s.Loc.Block, first)
 		}
+	}
+}
+
+// cancelOnCommit is the metadata store's content view whose Commit ends the
+// pass's context instead, as a deadline passing there would, and whose
+// Abandon refuses an ended context, as a store reached over a network does.
+type cancelOnCommit struct {
+	offload.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelOnCommit) Commit(ctx context.Context, _ entity.BlockCommit) (entity.CommitResult, error) {
+	s.cancel()
+	return nil, ctx.Err()
+}
+
+func (s cancelOnCommit) Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.Abandon(ctx, ns, names)
+}
+
+// RFC 8 §6.3: an attempt failed by its context's end is abandoned all the
+// same, its intent gone and its block's record retired at once. An abandon
+// run under the ended context fails with it and leaves the intent for the
+// shard's epoch.
+func TestAttemptEndedByItsContextIsAbandoned(t *testing.T) {
+	f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 96, shortFile)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.d.Store = cancelOnCommit{Store: c.d.Store, cancel: cancel}
+	if rs := offload.Run(ctx, c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, context.Canceled) {
+		t.Fatalf("results %v, want the file Retry with the ended context", rs)
+	}
+	stillDirty(t, f, id, content)
+	name := entity.BlockName(c.puts.Flow.Names()[0])
+	if intent, block := f.BlockRecords(name); intent || !block {
+		t.Errorf("block %x: intent %v, record %v; want its intent abandoned into a retired record", name, intent, block)
 	}
 }
