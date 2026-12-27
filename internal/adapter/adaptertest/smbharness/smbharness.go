@@ -36,13 +36,15 @@ type Reply struct {
 }
 
 // Row runs q on the row of tab its header's command names. The header stage
-// a connection is served with reads the header and writes the reply's, so
-// both are the server's own. It fails t as adaptertest's Run does, and stops
-// it on a malformed header, which reaches no row, and on a chain,
+// a connection is served with reads the header and writes the reply's, from
+// the state its router gives the request, q's, so both are the server's own.
+// It fails t as adaptertest's Run does, and stops it on a malformed header,
+// which reaches no row, and on a chain,
 // whose members a test runs one by one.
 func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Reply {
 	t.Helper()
-	header := protocol.New(tab).NewConn(nil).Header
+	stages := protocol.New(tab).NewConn(nil)
+	header := stages.Header
 	rec := &resources.Buf{B: q.Msg}
 	h, err := header.Decode(rec, 0)
 	if err == nil && h.Op() != protocol.OpMultiProtocol {
@@ -53,6 +55,9 @@ func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Rep
 	}
 	if h.Next() != 0 {
 		t.Fatalf("smbharness: the message is a chain, its next member at %d", h.Next())
+	}
+	if _, _, err := stages.Router.Route(h, &core.Request{State: q.State}); err != nil {
+		t.Fatalf("smbharness: the request's route: %v", err)
 	}
 	r := &core.Request{Call: q.Call, Version: q.Version, State: q.State}
 	rep := rn.Run(t, tab, h.Op(), r, header.Args(rec, h), q.Expect)
