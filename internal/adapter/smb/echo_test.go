@@ -17,7 +17,7 @@ func echoing(id uint64, flags, next uint32) []byte {
 // echoed reports whether r is an ECHO's success under message ID id: 4 bytes,
 // and no ERROR body.
 func echoed(r reply, id uint64) bool {
-	return r.status == 0 && r.id == id && r.flags&^flagRelated == flagServerToRedir && len(r.body) >= 4 && string(r.body[:4]) == "\x04\x00\x00\x00"
+	return r.Status == 0 && r.ID == id && r.Flags&^flagRelated == flagServerToRedir && len(r.Body) >= 4 && string(r.Body[:4]) == "\x04\x00\x00\x00"
 }
 
 // The reference client's own ECHO is answered on a connection of each dialect,
@@ -32,7 +32,7 @@ func TestAnEchoIsAnsweredAtEachDialect(t *testing.T) {
 		c := dial(t, a)
 		negotiated(t, c, captured(t, "samba-session-negotiate"+dialect+"-request"))
 		send(t, c, withID(captured(t, "samba-session-echo-request"), 1))
-		if rs := recv(t, c); len(rs) != 1 || !echoed(rs[0], 1) || string(rs[0].body) != string(want) {
+		if rs := recv(t, c); len(rs) != 1 || !echoed(rs[0], 1) || string(rs[0].Body) != string(want) {
 			t.Errorf("an ECHO at %s was answered %+v; want one success under message ID 1 with the body % x", dialect, rs, want)
 		}
 	}
@@ -82,14 +82,14 @@ func TestAnEchoRunsAfterACancel(t *testing.T) {
 	seen := map[uint64]bool{}
 	for len(seen) < 3 {
 		for _, r := range recv(t, c) {
-			if !echoed(r, r.id) || r.id == 0 || r.id > 3 || seen[r.id] {
+			if !echoed(r, r.ID) || r.ID == 0 || r.ID > 3 || seen[r.ID] {
 				t.Fatalf("a chain of ECHOs around a CANCEL was answered %+v; want one success under each of message IDs 1 to 3", r)
 			}
-			seen[r.id] = true
+			seen[r.ID] = true
 		}
 	}
 	send(t, c, slices.Concat(request(cmdUnserved, 0, 64, 4), echoing(5, flagRelated, 0)))
-	if rs := recv(t, c); len(rs) != 2 || rs[0].status != statusNotSupported || rs[1].status != statusNotSupported {
+	if rs := recv(t, c); len(rs) != 2 || rs[0].Status != statusNotSupported || rs[1].Status != statusNotSupported {
 		t.Errorf("an ECHO related to a command that failed was answered %+v; want both STATUS_NOT_SUPPORTED", rs)
 	}
 	if err := srv.Stop(t.Context()); err != nil {

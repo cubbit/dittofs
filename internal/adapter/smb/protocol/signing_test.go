@@ -163,35 +163,32 @@ func signedVectors(t testing.TB) []vector {
 	return vs
 }
 
-// Every algorithm signs what Windows and Samba signed as they did, and takes
-// what their clients signed, a CANCEL's included, leaving the message as it was.
+// Every algorithm signs what Windows and Samba signed as they did, their servers and
+// their clients, and each end takes what the other signed, a CANCEL's included,
+// leaving the message as it was.
 // Catches a wrong algorithm, a nonce that takes the sender, the message ID or
 // the CANCEL bit wrong, a signature not zeroed first, and a chain's member
 // signed without its padding.
 func TestSignaturesAreTheirs(t *testing.T) {
 	seen := map[string]bool{}
 	for _, v := range signedVectors(t) {
-		s, msg := v.signer(), bytes.Clone(v.msg)
-		sender := senderClient
-		if v.server {
-			sender = senderServer
-			unsigned := bytes.Clone(v.msg)
-			unsigned[16] &^= 0x08 // SMB2_FLAGS_SIGNED
-			clear(unsigned[48:64])
-			s.Sign(unsigned)
-			if !bytes.Equal(unsigned, v.msg) {
-				t.Errorf("%s: signed as\n%x\nwant\n%x", v.name, unsigned[:64], v.msg[:64])
-			}
-		} else if !s.Check(msg) {
-			t.Errorf("%s: its signature does not verify", v.name)
+		by, other := v.signer(), v.signer().Client()
+		if !v.server {
+			by, other = other, by
 		}
-		if got := s.signature(msg, sender); !bytes.Equal(got[:], v.msg[48:64]) {
-			t.Errorf("%s: signature %x, want %x", v.name, got, v.msg[48:64])
+		unsigned, msg := bytes.Clone(v.msg), bytes.Clone(v.msg)
+		unsigned[16] &^= 0x08 // SMB2_FLAGS_SIGNED
+		clear(unsigned[48:64])
+		if by.Sign(unsigned); !bytes.Equal(unsigned, v.msg) {
+			t.Errorf("%s: signed as\n%x\nwant\n%x", v.name, unsigned[:64], v.msg[:64])
+		}
+		if !other.Check(msg) {
+			t.Errorf("%s: its signature does not verify", v.name)
 		}
 		if !bytes.Equal(msg, v.msg) {
 			t.Errorf("%s: checking it changed it", v.name)
 		}
-		if msg[len(msg)-1] ^= 1; !v.server && s.Check(msg) {
+		if msg[len(msg)-1] ^= 1; other.Check(msg) {
 			t.Errorf("%s: it verifies with its last byte changed", v.name)
 		}
 		seen[fmt.Sprintf("%x %d", v.dialect, v.alg)] = true

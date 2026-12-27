@@ -10,13 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
@@ -106,27 +106,26 @@ func start(t *testing.T, srv *core.Server) netip.AddrPort {
 	return as[0]
 }
 
-// dial connects to a, every read and write bounded by a deadline well short
-// of the settings' handshake and read timeouts, 30 s each: a read that meets
-// it is a server that kept the connection and sent nothing, never one that
-// either timeout closed.
-func dial(t *testing.T, a netip.AddrPort) net.Conn {
+// dial connects to a.
+func dial(t *testing.T, a netip.AddrPort) *smbclient.Client {
 	t.Helper()
-	c, err := net.Dial("tcp", a.String())
+	c, err := smbclient.Dial(t.Context(), a)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	return c
 }
+
+// patience bounds each read, well short of the settings' handshake and read
+// timeouts, 30 s each: a read that meets it is of a server that kept the connection
+// and sent nothing, never of one that either timeout closed.
+const patience = 10 * time.Second
 
 // ready is a new connection to a that has negotiated 3.1.1 under message ID 0,
 // which every other command needs: the client holds credits credits, the message
 // IDs from 1 on.
-func ready(t *testing.T, a netip.AddrPort, credits uint16) net.Conn {
+func ready(t *testing.T, a netip.AddrPort, credits uint16) *smbclient.Client {
 	t.Helper()
 	msg := captured(t, "samba-session-negotiate311-request")
 	binary.LittleEndian.PutUint16(msg[14:], credits)
@@ -135,120 +134,45 @@ func ready(t *testing.T, a netip.AddrPort, credits uint16) net.Conn {
 	return c
 }
 
-// request is an SMB2 request in the sync form, its header written field by
-// field from MS-SMB2 2.2.1.2, independent of wire, then body. It asks for 8
-// credits, so a reply that echoes the ask is told from one that grants 1.
+// request is an SMB2 request in the sync form, then body, whose NextCommand is next.
+// It asks for 8 credits, so a reply that echoes the ask is told from one that
+// grants 1.
 func request(cmd uint16, flags, next uint32, id uint64, body ...byte) []byte {
-	b := make([]byte, 64, 64+len(body))
-	copy(b, "\xfeSMB")                           // ProtocolId
-	binary.LittleEndian.PutUint16(b[4:], 64)     // StructureSize
-	binary.LittleEndian.PutUint16(b[6:], 1)      // CreditCharge
-	binary.LittleEndian.PutUint16(b[12:], cmd)   // Command
-	binary.LittleEndian.PutUint16(b[14:], 8)     // CreditRequest
-	binary.LittleEndian.PutUint32(b[16:], flags) // Flags
-	binary.LittleEndian.PutUint32(b[20:], next)  // NextCommand
-	binary.LittleEndian.PutUint64(b[24:], id)    // MessageId
-	return append(b, body...)
-}
-
-// frame is msg in a record of its own: its Direct TCP header, a zero byte and
-// msg's length in three big-endian bytes (MS-SMB2 2.1), then msg.
-func frame(msg []byte) []byte {
-	n := len(msg)
-	return append([]byte{0, byte(n >> 16), byte(n >> 8), byte(n)}, msg...)
+	b := smbclient.Encode(smbclient.Request{Command: cmd, Flags: flags, Charge: 1, Credits: 8, ID: id, Body: body})
+	binary.LittleEndian.PutUint32(b[20:], next)
+	return b
 }
 
 // send writes each of msgs to c in a record of its own.
-func send(t *testing.T, c net.Conn, msgs ...[]byte) {
+func send(t *testing.T, c *smbclient.Client, msgs ...[]byte) {
 	t.Helper()
-	var b []byte
-	for _, m := range msgs {
-		b = append(b, frame(m)...)
-	}
-	if _, err := c.Write(b); err != nil {
+	if err := c.Send(msgs...); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// reply is what a test reads of a reply: its header's fields, from MS-SMB2
-// 2.2.1.2's layout, and its body, the bytes past its header to the next reply
-// or the record's end.
-type reply struct {
-	status  uint32
-	credits uint16
-	flags   uint32
-	id      uint64
-	async   uint64 // the async form's AsyncId, or the sync form's Reserved and TreeId
-	session uint64
-	msg     []byte // the whole of it, its header first
-	body    []byte
-}
+// reply is one message a test reads from the server.
+type reply = smbclient.Message
 
-// recv reads one record from c and returns the replies its NextCommand fields
-// chain in it.
-func recv(t *testing.T, c net.Conn) []reply {
+// recv reads one record from c and returns the replies in it.
+func recv(t *testing.T, c *smbclient.Client) []reply {
 	t.Helper()
-	return replies(t, record(t, c))
-}
-
-// record reads one record from c, as long as its Direct TCP header says.
-func record(t *testing.T, c net.Conn) []byte {
-	t.Helper()
-	var hdr [4]byte
-	if _, err := io.ReadFull(c, hdr[:]); err != nil {
-		t.Fatalf("reading a record's Direct TCP header: %v; a message ID not granted, or taken before, closes the connection, and a CANCEL takes none", err)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	rs, err := c.Read(ctx)
+	if err != nil {
+		t.Fatalf("%v; a message ID not granted, or taken before, closes the connection, and a CANCEL takes none", err)
 	}
-	if hdr[0] != 0 {
-		t.Fatalf("a Direct TCP header whose first byte is %#x, want 0", hdr[0])
-	}
-	rec := make([]byte, int(hdr[1])<<16|int(hdr[2])<<8|int(hdr[3]))
-	if _, err := io.ReadFull(c, rec); err != nil {
-		t.Fatalf("reading a record of %d bytes: %v", len(rec), err)
-	}
-	return rec
-}
-
-// replies is the replies chained in rec.
-func replies(t *testing.T, rec []byte) []reply {
-	t.Helper()
-	var rs []reply
-	for off := 0; ; {
-		m := rec[off:]
-		if len(m) < 64 || string(m[:4]) != "\xfeSMB" {
-			t.Fatalf("no SMB2 header at offset %d of a %d-byte record", off, len(rec))
-		}
-		next := int(binary.LittleEndian.Uint32(m[20:]))
-		if next != 0 && (next < 64 || next > len(m)) {
-			t.Fatalf("a reply at offset %d whose NextCommand %d lies outside the record", off, next)
-		}
-		end := len(m)
-		if next != 0 {
-			end = next
-		}
-		rs = append(rs, reply{
-			status:  binary.LittleEndian.Uint32(m[8:]),
-			credits: binary.LittleEndian.Uint16(m[14:]),
-			flags:   binary.LittleEndian.Uint32(m[16:]),
-			id:      binary.LittleEndian.Uint64(m[24:]),
-			async:   binary.LittleEndian.Uint64(m[32:]),
-			session: binary.LittleEndian.Uint64(m[40:]),
-			msg:     m[:end],
-			body:    m[64:end],
-		})
-		if next == 0 {
-			return rs
-		}
-		off += next
-	}
+	return rs
 }
 
 // closed is nil when c's server closed it with nothing sent: a read meets the
-// stream's end before a byte. A read that meets the deadline dial set instead
-// is a server that kept it open.
-func closed(c net.Conn) error {
-	var b [1]byte
-	if n, err := c.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read %d bytes, %v; want the end of the stream", n, err)
+// stream's end before a byte.
+func closed(c *smbclient.Client) error {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	if rs, err := c.Read(ctx); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read %+v, %v; want the end of the stream", rs, err)
 	}
 	return nil
 }
@@ -281,9 +205,9 @@ func TestAnUnservedCommandIsNotSupported(t *testing.T) {
 			t.Fatalf("message ID %d was answered %d replies, want 1", id, len(rs))
 		}
 		r := rs[0]
-		if r.status != statusNotSupported || r.id != id || r.credits != 8 || r.flags&flagServerToRedir == 0 || string(r.body) != string(errorBody) {
+		if r.Status != statusNotSupported || r.ID != id || r.Credits != 8 || r.Flags&flagServerToRedir == 0 || string(r.Body) != string(errorBody) {
 			t.Errorf("the reply: status %#x, message ID %d, %d credits, flags %#x, body % x; want %#x, %d, 8, SERVER_TO_REDIR set, % x",
-				r.status, r.id, r.credits, r.flags, r.body, statusNotSupported, id, errorBody)
+				r.Status, r.ID, r.Credits, r.Flags, r.Body, statusNotSupported, id, errorBody)
 		}
 	}
 }
@@ -298,11 +222,11 @@ func TestAMalformedHeaderIsAnsweredAndTheConnectionKept(t *testing.T) {
 	bad := request(cmdUnserved, 0, 0, 1)
 	binary.LittleEndian.PutUint16(bad[4:], 65) // StructureSize
 	send(t, c, bad)
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInvalidParameter || rs[0].id != 1 {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusInvalidParameter || rs[0].ID != 1 {
 		t.Fatalf("a header whose StructureSize is 65 was answered %+v, want STATUS_INVALID_PARAMETER under message ID 1", rs)
 	}
 	send(t, c, request(cmdUnserved, 0, 0, 2))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 2 {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusNotSupported || rs[0].ID != 2 {
 		t.Errorf("a command after the malformed header was answered %+v, want STATUS_NOT_SUPPORTED under message ID 2", rs)
 	}
 }
@@ -322,7 +246,7 @@ func TestACancelIsAnsweredNothing(t *testing.T) {
 	async := request(cmdCancel, flagAsyncCommand, 0, 600)
 	binary.LittleEndian.PutUint64(async[32:], 9) // AsyncId, in the async form's place of Reserved and TreeId
 	send(t, c, request(cmdCancel, 0, 0, 5), async, request(cmdUnserved, 0, 0, 1))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 1 {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusNotSupported || rs[0].ID != 1 {
 		t.Fatalf("the first record read after two CANCELs and a command holds %+v, want the command's STATUS_NOT_SUPPORTED under message ID 1 alone", rs)
 	}
 	// Stop drains: it returns once the CANCELs, read before the command,
@@ -354,7 +278,7 @@ func TestARefusedNextCommandEndsTheChainAndTheConnection(t *testing.T) {
 	for len(rs) < 2 {
 		rs = append(rs, recv(t, c)...)
 	}
-	if len(rs) != 2 || rs[0].status != statusNotSupported || rs[0].id != 1 || rs[1].status != statusInvalidParameter || rs[1].id != 2 {
+	if len(rs) != 2 || rs[0].Status != statusNotSupported || rs[0].ID != 1 || rs[1].Status != statusInvalidParameter || rs[1].ID != 2 {
 		t.Fatalf("the chain was answered %+v; want STATUS_NOT_SUPPORTED under message ID 1, then STATUS_INVALID_PARAMETER under 2", rs)
 	}
 	if err := closed(c); err != nil {
@@ -373,20 +297,20 @@ func TestUnaddressableRecordsCloseTheConnection(t *testing.T) {
 	_, a := serve(t, d)
 	foreign := request(cmdNegotiate, 0, 0, 0)
 	foreign[0] = 0xFC
-	notZero := frame(request(cmdNegotiate, 0, 0, 0))
-	notZero[0] = 1
+	// framed is msg behind a Direct TCP header whose first byte is first.
+	framed := func(first byte, msg []byte) []byte { return append([]byte{first, 0, 0, byte(len(msg))}, msg...) }
 	for _, cs := range []struct {
 		name string
 		b    []byte
 	}{
-		{"a message of 63 bytes", frame(request(cmdNegotiate, 0, 0, 0)[:63])},
-		{"a command code of 0x0013", frame(request(0x0013, 0, 0, 0))},
-		{"a protocol ID of 0xFC 'SMB'", frame(foreign)},
-		{"a Direct TCP header whose first byte is not zero", notZero},
+		{"a message of 63 bytes", framed(0, request(cmdNegotiate, 0, 0, 0)[:63])},
+		{"a command code of 0x0013", framed(0, request(0x0013, 0, 0, 0))},
+		{"a protocol ID of 0xFC 'SMB'", framed(0, foreign)},
+		{"a Direct TCP header whose first byte is not zero", framed(1, request(cmdNegotiate, 0, 0, 0))},
 		{"a Direct TCP header past the cap", []byte{0, 0x80, 0x10, 0x01}},
 	} {
 		c := dial(t, a)
-		if _, err := c.Write(cs.b); err != nil {
+		if err := c.Write(cs.b); err != nil {
 			t.Fatal(err)
 		}
 		if err := closed(c); err != nil {
@@ -410,7 +334,7 @@ type echoResponse struct {
 // serveEcho serves SMB's own table over d but for its ECHO, answered by call,
 // and returns the server and a connection to it that is ready with credits
 // credits.
-func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, net.Conn) {
+func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, *smbclient.Client) {
 	t.Helper()
 	srv, _ := echoServer(t, d, call)
 	return srv, ready(t, start(t, srv), credits)
@@ -461,7 +385,7 @@ func TestAFailedRowIsAnsweredTheErrorBodyAlone(t *testing.T) {
 	_, c := serveEcho(t, d, 1, failedEcho)
 	for id := uint64(1); id <= 2; id++ {
 		send(t, c, request(cmdEcho, 0, 0, id, 4, 0, 0, 0))
-		if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInternalError || rs[0].id != id || string(rs[0].body) != string(errorBody) {
+		if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusInternalError || rs[0].ID != id || string(rs[0].Body) != string(errorBody) {
 			t.Errorf("a failed ECHO was answered %+v; want STATUS_INTERNAL_ERROR under message ID %d with the ERROR body alone, % x", rs, id, errorBody)
 		}
 	}

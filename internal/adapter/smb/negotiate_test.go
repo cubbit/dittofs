@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
-	"net"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -37,11 +37,11 @@ func captured(t *testing.T, name string) []byte {
 }
 
 // The fields of a NEGOTIATE response's body (MS-SMB2 2.2.4).
-func revision(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[4:]) }
-func contexts(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[6:]) }
-func guid(r reply) string         { return string(r.body[8:24]) }
-func capabilities(r reply) uint32 { return binary.LittleEndian.Uint32(r.body[24:]) }
-func mechanisms(r reply) []byte   { return r.body[64:][:binary.LittleEndian.Uint16(r.body[58:])] }
+func revision(r reply) uint16     { return binary.LittleEndian.Uint16(r.Body[4:]) }
+func contexts(r reply) uint16     { return binary.LittleEndian.Uint16(r.Body[6:]) }
+func guid(r reply) string         { return string(r.Body[8:24]) }
+func capabilities(r reply) uint32 { return binary.LittleEndian.Uint32(r.Body[24:]) }
+func mechanisms(r reply) []byte   { return r.Body[64:][:binary.LittleEndian.Uint16(r.Body[58:])] }
 
 // withID is a captured message under message ID id.
 func withID(msg []byte, id uint64) []byte {
@@ -52,7 +52,7 @@ func withID(msg []byte, id uint64) []byte {
 
 // negotiated sends msg on c and returns its one reply, a success with a body
 // that grants the credits msg asks, and one to SMB1's, which cannot ask.
-func negotiated(t *testing.T, c net.Conn, msg []byte) reply {
+func negotiated(t *testing.T, c *smbclient.Client, msg []byte) reply {
 	t.Helper()
 	asked := uint16(1)
 	if msg[0] == 0xFE {
@@ -60,7 +60,7 @@ func negotiated(t *testing.T, c net.Conn, msg []byte) reply {
 	}
 	send(t, c, msg)
 	rs := recv(t, c)
-	if len(rs) != 1 || rs[0].status != 0 || rs[0].credits != asked || rs[0].flags != flagServerToRedir || len(rs[0].body) < 64 {
+	if len(rs) != 1 || rs[0].Status != 0 || rs[0].Credits != asked || rs[0].Flags != flagServerToRedir || len(rs[0].Body) < 64 {
 		t.Fatalf("a NEGOTIATE was answered %+v; want one success of %d credits, flagged a response, with a body", rs, asked)
 	}
 	return rs[0]
@@ -90,7 +90,7 @@ func TestNegotiateOverTheWire(t *testing.T) {
 			t.Errorf("%s: answered revision %#x, %d contexts, capabilities %#x; want %#x, %d, %#x", c.request, revision(r), contexts(r), capabilities(r), c.revision, c.contexts, c.caps)
 		}
 		send(t, conn, request(cmdUnserved, 0, 0, 1))
-		if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].id != 1 {
+		if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != statusNotSupported || rs[0].ID != 1 {
 			t.Errorf("%s: the command after it was answered %+v, want STATUS_NOT_SUPPORTED under message ID 1", c.request, rs)
 		}
 	}
@@ -172,7 +172,7 @@ func TestAMessageIDIsReceivedOnce(t *testing.T) {
 		negotiated(t, conn, first)
 		for _, msg := range c.answered {
 			send(t, conn, request(cmdCancel, 0, 0, binary.LittleEndian.Uint64(msg[24:])), msg)
-			if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusNotSupported || rs[0].credits != 1 {
+			if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != statusNotSupported || rs[0].Credits != 1 {
 				t.Fatalf("%s: a message ID granted and not received was answered %+v, want STATUS_NOT_SUPPORTED granting one credit", c.name, rs)
 			}
 		}
@@ -213,7 +213,7 @@ func TestAMalformedHeaderTakesItsMessageID(t *testing.T) {
 		conn := dial(t, a)
 		negotiated(t, conn, first)
 		send(t, conn, c.answered)
-		if rs := recv(t, conn); len(rs) != 1 || rs[0].status != c.status {
+		if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != c.status {
 			t.Fatalf("%s: the request before it was answered %+v, want status %#x", c.name, rs, c.status)
 		}
 		send(t, conn, c.last)
@@ -234,7 +234,7 @@ func TestAChainSpendsEachMembersMessageID(t *testing.T) {
 		conn := dial(t, a)
 		negotiated(t, conn, captured(t, "samba-session-negotiate311-request"))
 		send(t, conn, append(request(cmdUnserved, 0, 64, 1), request(cmdUnserved, flagRelated, 0, 2)...))
-		if rs := recv(t, conn); len(rs) != 2 || rs[0].status != statusNotSupported || rs[1].status != statusNotSupported {
+		if rs := recv(t, conn); len(rs) != 2 || rs[0].Status != statusNotSupported || rs[1].Status != statusNotSupported {
 			t.Fatalf("a chain of two commands the table lacks was answered %+v, want STATUS_NOT_SUPPORTED twice", rs)
 		}
 		send(t, conn, request(cmdUnserved, 0, 0, id))
@@ -257,8 +257,8 @@ func TestAnSMB1Negotiate(t *testing.T) {
 
 	conn := dial(t, a)
 	r := negotiated(t, conn, smb1)
-	if revision(r) != 0x02FF || r.id != 0 || contexts(r) != 0 || capabilities(r) != 0x06 || !bytes.Equal(mechanisms(r), gss.Mechanisms(false)) {
-		t.Errorf("answered revision %#x under message ID %d with %d contexts, capabilities %#x and mechanisms %x; want 0x2ff, 0, 0, 0x6 and NTLM", revision(r), r.id, contexts(r), capabilities(r), mechanisms(r))
+	if revision(r) != 0x02FF || r.ID != 0 || contexts(r) != 0 || capabilities(r) != 0x06 || !bytes.Equal(mechanisms(r), gss.Mechanisms(false)) {
+		t.Errorf("answered revision %#x under message ID %d with %d contexts, capabilities %#x and mechanisms %x; want 0x2ff, 0, 0, 0x6 and NTLM", revision(r), r.ID, contexts(r), capabilities(r), mechanisms(r))
 	}
 	if r := negotiated(t, conn, withID(captured(t, "samba-session-negotiate311-request"), 1)); revision(r) != 0x0311 {
 		t.Errorf("the SMB2 NEGOTIATE after it was answered revision %#x, want 0x311", revision(r))

@@ -3,10 +3,10 @@ package smb_test
 import (
 	"context"
 	"encoding/binary"
-	"net"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/adapter"
 )
@@ -19,7 +19,7 @@ const (
 
 // serveParking is serveEcho of an ECHO that parks until its cancel is called
 // and then until end is closed. cancelled is sent to at each cancel.
-func serveParking(t *testing.T, d adapter.Deps, credits uint16, end <-chan struct{}) (srv *core.Server, c net.Conn, cancelled <-chan struct{}) {
+func serveParking(t *testing.T, d adapter.Deps, credits uint16, end <-chan struct{}) (srv *core.Server, c *smbclient.Client, cancelled <-chan struct{}) {
 	t.Helper()
 	cancels := make(chan struct{}, 512)
 	srv, c = serveEcho(t, d, credits, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
@@ -68,10 +68,10 @@ func TestAConnectionPutsOff511Requests(t *testing.T) {
 	send(t, c, waiting...)
 	for range waiting {
 		rs := recv(t, c)
-		if len(rs) != 1 || rs[0].status != statusPending || rs[0].flags&flagAsyncCommand == 0 || rs[0].async == 0 || rs[0].credits != 1 || string(rs[0].body) != string(errorBody) {
+		if len(rs) != 1 || rs[0].Status != statusPending || rs[0].Flags&flagAsyncCommand == 0 || rs[0].Async == 0 || rs[0].Credits != 1 || string(rs[0].Body) != string(errorBody) {
 			t.Fatalf("a request that waits was answered %+v, want STATUS_PENDING in the async form with 1 credit", rs)
 		}
-		pending[rs[0].id] = rs[0].async
+		pending[rs[0].ID] = rs[0].Async
 	}
 	seen := map[uint64]bool{}
 	for _, async := range pending {
@@ -82,7 +82,7 @@ func TestAConnectionPutsOff511Requests(t *testing.T) {
 	}
 
 	send(t, c, asking(512, 1))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusInsufficientResources || rs[0].id != 512 || rs[0].flags&flagAsyncCommand != 0 {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusInsufficientResources || rs[0].ID != 512 || rs[0].Flags&flagAsyncCommand != 0 {
 		t.Fatalf("the 512th request to wait was answered %+v, want STATUS_INSUFFICIENT_RESOURCES in the sync form", rs)
 	}
 
@@ -93,7 +93,7 @@ func TestAConnectionPutsOff511Requests(t *testing.T) {
 		id  uint64
 	}{{async, 1}, {request(cmdCancel, 0, 0, 5, 4, 0, 0, 0), 5}} {
 		send(t, c, cancel.msg)
-		if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusCancelled || rs[0].id != cancel.id || rs[0].flags&flagAsyncCommand == 0 || rs[0].async != pending[cancel.id] || rs[0].credits != 0 {
+		if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusCancelled || rs[0].ID != cancel.id || rs[0].Flags&flagAsyncCommand == 0 || rs[0].Async != pending[cancel.id] || rs[0].Credits != 0 {
 			t.Errorf("after its CANCEL, message ID %d was answered %+v; want STATUS_CANCELLED under AsyncId %d with no credits", cancel.id, rs, pending[cancel.id])
 		}
 	}
@@ -110,7 +110,7 @@ func TestADrainPutsOffWhatItRefusesForGood(t *testing.T) {
 	end := make(chan struct{})
 	srv, c, cancelled := serveParking(t, d, 3, end)
 	send(t, c, asking(1, 8))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusPending {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusPending {
 		t.Fatalf("the request that parks was answered %+v, want STATUS_PENDING", rs)
 	}
 	stopped := make(chan error, 1)
@@ -122,7 +122,7 @@ func TestADrainPutsOffWhatItRefusesForGood(t *testing.T) {
 	chain = append(append(chain, 0, 0, 0, 0), first[:64]...)
 	binary.LittleEndian.PutUint32(chain[72+20:], 0)
 	send(t, c, chain)
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusPending || rs[0].id != 2 || rs[0].flags&flagAsyncCommand == 0 || rs[0].credits != 3+8 {
+	if rs := recv(t, c); len(rs) != 1 || rs[0].Status != statusPending || rs[0].ID != 2 || rs[0].Flags&flagAsyncCommand == 0 || rs[0].Credits != 3+8 {
 		t.Errorf("a chain sent while the server drains was answered %+v, want one STATUS_PENDING under message ID 2 with 11 credits", rs)
 	}
 	close(end)
@@ -150,7 +150,7 @@ func TestTheMembersAroundACancelAreAnswered(t *testing.T) {
 	for len(rs) < 2 {
 		rs = append(rs, recv(t, c)...)
 	}
-	if len(rs) != 2 || rs[0].id != 1 || rs[1].id != 2 || rs[0].status != statusNotSupported || rs[1].status != statusNotSupported {
+	if len(rs) != 2 || rs[0].ID != 1 || rs[1].ID != 2 || rs[0].Status != statusNotSupported || rs[1].Status != statusNotSupported {
 		t.Errorf("the chain was answered %+v, want STATUS_NOT_SUPPORTED under message IDs 1 and 2", rs)
 	}
 }

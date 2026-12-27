@@ -3,11 +3,11 @@ package smb_test
 import (
 	"bytes"
 	"encoding/binary"
-	"net"
 	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -79,7 +79,7 @@ func repeats(neg []byte) []byte {
 }
 
 // established is a new connection to a that sent neg, and the reply.
-func established(t *testing.T, a netip.AddrPort, neg []byte) (net.Conn, reply) {
+func established(t *testing.T, a netip.AddrPort, neg []byte) (*smbclient.Client, reply) {
 	t.Helper()
 	c := dial(t, a)
 	return c, negotiated(t, c, neg)
@@ -95,11 +95,11 @@ func TestAValidateIsAnsweredWhatTheNegotiateWas(t *testing.T) {
 		neg := captured(t, name)
 		c, r := established(t, a, neg)
 		// The response's Capabilities, Guid, SecurityMode and Dialect (2.2.32.6), from the NEGOTIATE response's (2.2.4).
-		want := bytes.Join([][]byte{r.body[24:28], r.body[8:24], r.body[2:4], r.body[4:6]}, nil)
+		want := bytes.Join([][]byte{r.Body[24:28], r.Body[8:24], r.Body[2:4], r.Body[4:6]}, nil)
 		for id := range uint64(2) {
 			send(t, c, request(cmdIoctl, 0, 0, id+1, ioctl(validateNegotiate, 0xFF, 24, 1, repeats(neg))...))
 			rs := recv(t, c)
-			if len(rs) != 1 || rs[0].status != 0 || rs[0].id != id+1 || len(rs[0].body) != 48+24 || !bytes.Equal(rs[0].body[48:], want) {
+			if len(rs) != 1 || rs[0].Status != 0 || rs[0].ID != id+1 || len(rs[0].Body) != 48+24 || !bytes.Equal(rs[0].Body[48:], want) {
 				t.Fatalf("%s: validate %d was answered %+v, want a success with % x", name, id+1, rs, want)
 			}
 		}
@@ -168,7 +168,7 @@ func TestARefusedIoctlKeepsTheConnection(t *testing.T) {
 	} {
 		id := uint64(i + 1)
 		send(t, conn, request(cmdIoctl, 0, 0, id, c.body...))
-		if rs := recv(t, conn); len(rs) != 1 || rs[0].status != c.status || rs[0].id != id || !bytes.Equal(rs[0].body, errorBody) {
+		if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != c.status || rs[0].ID != id || !bytes.Equal(rs[0].Body, errorBody) {
 			t.Errorf("an IOCTL %s was answered %+v, want status %#x alone", c.name, rs, c.status)
 		}
 	}
@@ -185,7 +185,7 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 	validate := ioctl(validateNegotiate, 0xFF, 24, 1, repeats(neg))
 	conn, _ := established(t, a, neg)
 	send(t, conn, request(cmdIoctl, 0, 0, 1, validate...))
-	if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusSessionDeleted {
+	if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != statusSessionDeleted {
 		t.Errorf("an IOCTL with no session was answered %+v, want STATUS_USER_SESSION_DELETED", rs)
 	}
 	conn = dial(t, a)

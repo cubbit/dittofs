@@ -18,9 +18,7 @@ func asked(cmd uint16, flags, next uint32, id, session uint64, s *Signer) []byte
 	msg := request(cmd, flags, next, id, 8, 0xa5)
 	binary.LittleEndian.PutUint64(msg[40:], session)
 	if s != nil {
-		msg[16] |= 0x08 // SMB2_FLAGS_SIGNED
-		sig := s.signature(msg, senderClient)
-		copy(msg[48:], sig[:])
+		s.Client().Sign(msg)
 	}
 	return msg
 }
@@ -33,8 +31,7 @@ func spoiled(msg []byte) []byte {
 
 // signs reports whether reply is signed as s signs it.
 func signs(s *Signer, reply []byte) bool {
-	sig := s.signature(reply, senderServer)
-	return reply[16]&0x08 != 0 && bytes.Equal(reply[48:64], sig[:])
+	return reply[16]&0x08 != 0 && s.Client().Check(reply)
 }
 
 // replied is what h's request is answered with status once the security stage

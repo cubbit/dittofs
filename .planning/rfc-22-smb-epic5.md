@@ -294,7 +294,7 @@ Rules: 8, 9.
 
 **Covers:** R9, R15, and RFC 20 §4.4's SMB handshake end to end.
 
-**Deliverables:** `adaptertest/smbclient`: sends what a test gives it, signs and seals through the stages' functions, signs in through `gsstest`, holds a fixed number of requests in flight.
+**Deliverables:** `adaptertest/smbclient`: sends the bytes a test gives it, or requests whose header fields the test chooses, alone or chained; signs and seals through the stages' own functions, from the client's end (`Signer.Client`, `Sealer.Client`); signs in through an initiator its caller gives it, `gsstest`'s in tests, which no file of the client imports; and returns each record as it arrives, interims, breaks and the server's close included. Sending and reading are separate calls, so how many requests are in flight is its caller's choice.
 
 **Acceptance criteria:** over loopback, a guest session, an NTLMv2 session and, with T4.3 and S6b, a Kerberos session complete and their replies verify; a request with `SessionId` 0 is refused; after a sign-in, an unsigned `ECHO` with `SessionId` 0 succeeds, one with a `SessionId` never issued is `STATUS_USER_SESSION_DELETED`, and an unsigned `CANCEL` with `SessionId` 0 gets no reply.
 
