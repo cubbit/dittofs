@@ -791,7 +791,9 @@ does, at the primary of the open's file, through `Opens.Channel`, which counts
 the call in flight until it returns; a call another primary coordinates, a
 `Rename` say, is checked there in its prepare and counted until its hold ends,
 by the outcome or at the hold's deadline. A stale call with `Refuse` set is
-answered `StateError` `StaleChannel` and changes nothing; without it the call
+answered `StateError` `StaleChannel` and changes nothing but the open's
+sequence and counts, which a refused replay under a newer sequence still moves
+([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)); without it the call
 runs. An error of `Opens.Channel` is the call's.
 
 **Each call is judged by itself**, so nothing is kept between two calls of one

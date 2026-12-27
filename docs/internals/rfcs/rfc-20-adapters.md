@@ -1745,7 +1745,7 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `Disconnect` with `Last` repeated at the newer `Gen` the previous one
   returned, in any handler. §7.2's test exempts every call this section places
   outside the rule by the request's context, not by its operation.
-- Except for SMB's `TREE_CONNECT` below, it **MAY** make further read-only
+- Except for the two SMB cases below, it **MAY** make further read-only
   calls only to fill fields the reply
   carries, and only where the service's mutating call does not already return
   them. Every mutating call returns the `WCC` of each object it changed —
@@ -1755,9 +1755,13 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `change_info4` come from it ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)).
   The one read-only call after a mutation is for an attribute no result
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
-  answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
-  nothing and makes a second read that fills no reply field: `StatFS`, for the
-  share's ID, file id digest, fold rule and name rule its tree keeps (§4.10).
+  answered by `GetACL`. The two exceptions are SMB's, and neither fills a reply
+  field. `TREE_CONNECT`, which changes nothing, makes a second read, `StatFS`,
+  for the share's ID, file id digest, fold rule and name rule its tree keeps
+  (§4.10). A `SET_INFO` of the position or an `IOCTL` the adapter answers itself
+  makes one `DeletePending`, its only service call, so that the primary checks
+  the request's channel sequence
+  ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
 - SMB's `Close` calls in two cases are outside the single changing call.
   `TREE_DISCONNECT` calls `Close` once for each open of the tree, since closing
   a tree's opens is the protocol's own rule and no service operation names a

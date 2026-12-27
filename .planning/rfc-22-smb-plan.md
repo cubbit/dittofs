@@ -1238,7 +1238,8 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
   no app instance passed for a session with a record of its own (RFC 22 §4.4); `ErrInstanceVersion`
-  added to `pkg/vfs` and answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
+  added to `pkg/vfs`, open state's mapped onto it by `internal/vfs` where it is a plain
+  `ErrShareViolation` today (RFC 14 §11), and answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
   reconnect, the matching rules, a reconnect after a rename (the old name of a leased file is
   refused, unless the open is delete on close), app instance takeover,

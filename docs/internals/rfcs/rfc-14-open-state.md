@@ -3824,7 +3824,9 @@ var (
 )
 ```
 
-`ErrUnavailable`, `ErrInvalid` and `ErrAccess` map onto RFC 17's errors of the same names.
+`ErrUnavailable`, `ErrInvalid`, `ErrAccess` and `ErrInstanceVersion` map onto
+RFC 17's errors of the same names, the last matched before `ErrShareViolation`,
+which it also is.
 The service answers a layout or asynchronous-copy operation not supported
 itself (§2.6, §2.7): the table declares no error for it.
 
