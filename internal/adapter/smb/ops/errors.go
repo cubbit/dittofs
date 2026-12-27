@@ -4,6 +4,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -32,6 +33,11 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
 		core.ErrorRow{Err: errStreamTarget, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
+		core.ErrorRow{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
+		core.ErrorRow{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		core.ErrorRow{Err: protocol.ErrNegotiated, NoReply: true},

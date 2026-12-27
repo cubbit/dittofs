@@ -1,0 +1,124 @@
+package ops
+
+import (
+	"encoding/binary"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
+)
+
+// statusBadImpersonation is STATUS_BAD_IMPERSONATION_LEVEL, written from
+// MS-ERREF 2.3, not from wire.
+const statusBadImpersonation core.Status = 0xC00000A5
+
+// translate reads the bits of CreateOptions by values of its own: each of
+// wire's asks what its name says.
+func TestCreateOptionsAreWires(t *testing.T) {
+	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}}
+	dir, only, deleted, backup := regular, regular, regular, regular
+	dir.Create.Kind, only.RegularOnly, deleted.DeleteOnClose, backup.Backup = vfs.CreateDir, true, true, true
+	for _, c := range []struct {
+		name    string
+		options uint32
+		want    vfs.OpenRequest
+		status  core.Status
+	}{
+		{"FileDirectoryFile", wire.FileDirectoryFile, dir, 0},
+		{"FileNonDirectoryFile", wire.FileNonDirectoryFile, only, 0},
+		{"FileNonDirectoryFile and FileOpenReparsePoint", wire.FileNonDirectoryFile | wire.FileOpenReparsePoint, regular, 0},
+		{"FileDeleteOnClose", wire.FileDeleteOnClose, deleted, 0},
+		{"FileOpenForBackupIntent", wire.FileOpenForBackupIntent, backup, 0},
+		{"FileWriteThrough", wire.FileWriteThrough, regular, 0},
+		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, regular, 0},
+		{"FileOpenByFileID", wire.FileOpenByFileID, vfs.OpenRequest{}, statusNotSupported},
+		{"FileReserveOpfilter", wire.FileReserveOpfilter, vfs.OpenRequest{}, statusNotSupported},
+	} {
+		var got vfs.OpenRequest
+		if s := statusOf(translate.CreateOptions(c.options, &got)); s != c.status || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s asks %+v, status %#x; want %+v, %#x", c.name, got, uint32(s), c.want, uint32(c.status))
+		}
+	}
+}
+
+// Each value of a CREATE's fields nothing maps is refused with its status.
+func TestUnmappedCreateFieldsStatus(t *testing.T) {
+	share := func(v uint32) error { _, err := translate.DenyMode(v); return err }
+	disposition := func(v uint32) error { _, err := translate.Disposition(v); return err }
+	options := func(v uint32) error { return translate.CreateOptions(v, new(vfs.OpenRequest)) }
+	for _, c := range []struct {
+		field string
+		judge func(uint32) error
+		value uint32
+		want  core.Status
+	}{
+		{"ShareAccess", share, 7, 0},
+		{"ShareAccess", share, 8, statusInvalidParameter},
+		{"CreateDisposition", disposition, 5, 0},
+		{"CreateDisposition", disposition, 6, statusInvalidParameter},
+		{"CreateOptions", options, 0x00800000, 0},
+		{"CreateOptions", options, 0x01000000, statusInvalidParameter},
+		{"CreateOptions", options, 0x80000000, statusInvalidParameter},
+		{"CreateOptions", options, 0x00000080, statusNotSupported},
+		{"ImpersonationLevel", translate.Impersonation, 3, 0},
+		{"ImpersonationLevel", translate.Impersonation, 4, statusBadImpersonation},
+	} {
+		if got := statusOf(c.judge(c.value)); got != c.want {
+			t.Errorf("%s %#x is answered %#x, want %#x", c.field, c.value, uint32(got), uint32(c.want))
+		}
+	}
+}
+
+// The generic mapping from the bytes of DesiredAccess, through what the
+// service is asked, to the bytes FileAccessInformation answers with the
+// rights it granted, against testdata/generic-rights.golden, so a change to
+// the mapping shows in review as a change to that file. The opens are an
+// administrator's with backup intent, to whom the service grants every right of
+// a file with an execute bit, so the grant is what was asked.
+func TestGenericRightsGolden(t *testing.T) {
+	const golden = "testdata/generic-rights.golden"
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := memory.New(t)
+	c := smbCall(t, s)
+	made, err := s.Create(t.Context(), s.Admin(), s.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o700)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	for line := range strings.Lines(string(want)) {
+		if strings.HasPrefix(line, "#") {
+			got.WriteString(line)
+			continue
+		}
+		sent, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		_, name, _ = strings.Cut(name, "  ")
+		desired := binary.LittleEndian.Uint32(unhex(sent))
+		req := vfs.OpenRequest{H: made.Handle, Disposition: vfs.OpenExisting, Access: translate.FileRights(desired)}
+		if err := translate.CreateOptions(wire.FileOpenForBackupIntent, &req); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Open(t.Context(), c, req)
+		if err != nil {
+			t.Fatalf("an open asking %s, %#x: %v", name, req.Access, err)
+		}
+		var reply resources.Buf
+		if err := (&wire.FileAccessInformation{AccessFlags: uint32(r.Granted)}).EncodeWire(0, &reply); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&got, "%s 0x%08x %x  %s\n", sent, uint32(req.Access), reply.B, name)
+	}
+	if got.String() != string(want) {
+		t.Errorf("the generic mapping is\n%s\nwant %s\n%s", got.String(), golden, want)
+	}
+}

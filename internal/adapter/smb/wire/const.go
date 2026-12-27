@@ -105,6 +105,7 @@ const (
 	StatusObjectPathNotFound    = 0xC000003A
 	StatusObjectPathSyntaxBad   = 0xC000003B
 	StatusInsufficientResources = 0xC000009A
+	StatusBadImpersonation      = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
 	StatusNotSupported          = 0xC00000BB
 	StatusNetworkNameDeleted    = 0xC00000C9
 	StatusBadNetworkName        = 0xC00000CC
