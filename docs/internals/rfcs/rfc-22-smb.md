@@ -1231,14 +1231,43 @@ up its cache, and how a reconnect finds its open.
   the first makes a create's kind a directory. So a file of the wrong type is
   `STATUS_NOT_A_DIRECTORY` or `STATUS_FILE_IS_A_DIRECTORY` before its access
   and share modes are judged (MS-FSA 2.1.5.1), and `FILE_CREATE` over any
-  existing name is `STATUS_OBJECT_NAME_COLLISION`. Both options together, and
-  `FILE_DIRECTORY_FILE` with a disposition other than `FILE_CREATE`,
-  `FILE_OPEN` or `FILE_OPEN_IF`, are `STATUS_INVALID_PARAMETER` from the
-  request alone. A named stream of a directory opens with
-  `FILE_NON_DIRECTORY_FILE`, as MS-FSA has it. A symlink met with
-  `FILE_DIRECTORY_FILE` and without `FILE_OPEN_REPARSE_POINT` is
-  `STATUS_STOPPED_ON_SYMLINK` (§12.4), which the `CREATE` handler decides from
-  the refusal's `Symlink`: the link may lead to a directory.
+  existing name but a symlink's (below) is `STATUS_OBJECT_NAME_COLLISION`. A
+  named stream of a directory opens with `FILE_NON_DIRECTORY_FILE`, as MS-FSA
+  has it. From the request alone, `STATUS_INVALID_PARAMETER` is the answer to:
+  - both options together;
+  - `FILE_DIRECTORY_FILE` with a disposition other than `FILE_CREATE`,
+    `FILE_OPEN` or `FILE_OPEN_IF`;
+  - `FILE_DIRECTORY_FILE` with an option outside MS-FSA 2.1.5.1's
+    `ValidDirectoryCreateOptions`: `FILE_WRITE_THROUGH`,
+    `FILE_SYNCHRONOUS_IO_ALERT`, `FILE_SYNCHRONOUS_IO_NONALERT`,
+    `FILE_COMPLETE_IF_OPLOCKED`, `FILE_OPEN_REMOTE_INSTANCE`,
+    `FILE_DELETE_ON_CLOSE`, `FILE_OPEN_BY_FILE_ID`,
+    `FILE_OPEN_FOR_BACKUP_INTENT`, `FILE_NO_COMPRESSION`,
+    `FILE_OPEN_REQUIRING_OPLOCK`, `FILE_OPEN_REPARSE_POINT` and
+    `FILE_OPEN_FOR_FREE_SPACE_QUERY`. An option Appendix D answers
+    `STATUS_NOT_SUPPORTED` keeps that status.
+
+  > decision: the list is MS-FSA's, not the four options MS-SMB2 2.2.13 calls
+  > valid beside `FILE_DIRECTORY_FILE`. MS-SMB2 3.3.5.9 has the server clear some
+  > of the others rather than refuse them, and 2.2.13 itself says
+  > `FILE_NO_COMPRESSION` is ignored there, so its four are not what a server
+  > refuses by. The cost: `FILE_OPEN_REMOTE_INSTANCE` and
+  > `FILE_OPEN_REQUIRING_OPLOCK`, which neither page clears, are accepted.
+  > Refuse them if a Windows server is shown to.
+- **A symlink stops a `CREATE` that does not ask for it.** Without
+  `FILE_OPEN_REPARSE_POINT` the adapter sets `OpenRequest.RefuseSymlink`, and a
+  path whose last component is a symlink is `STATUS_STOPPED_ON_SYMLINK`
+  (§12.4), whatever the type options, the stream named and the disposition,
+  `FILE_CREATE` included: MS-SMB2 3.3.5.9 judges the path before it carries out
+  the open.
+- **An access is asked, and append is not asked unbuffered.** With
+  `FILE_NO_INTERMEDIATE_BUFFERING`, `FILE_APPEND_DATA` is cleared from
+  `DesiredAccess` (MS-SMB2 3.3.5.9). A `DesiredAccess` that is 0, as sent or once
+  that bit is cleared, is `STATUS_ACCESS_DENIED` with no service call
+  (MS-SMB2 3.3.5.9, MS-FSA 2.1.5.1). The bit cleared is the request's own,
+  before generic rights are mapped (below), since both documents name the
+  field's bit: a `GENERIC_WRITE` or `MAXIMUM_ALLOWED` beside the option still
+  grants append.
 - The FileId's persistent half **MUST** be derived from the RFC 14 open's
   `OpenID`, which every open by a call stating `SMBCaps` gets, as it holds `WantOpenID`, unique across the installation
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
@@ -2193,6 +2222,15 @@ and nothing else: every file may have holes, sparse or not, and holes are
   `SMB2_GLOBAL_CAP_PERSISTENT_HANDLES`, whatever the client asked
   (MS-SMB2 3.3.5.9). On a persistent open the mode a query returns always has
   write-through, whatever a set asked.
+
+  > decision: a `WRITE` with `SMB2_WRITEFLAG_WRITE_THROUGH` through an open made
+  > without `FILE_NO_INTERMEDIATE_BUFFERING` is served, stable. MS-SMB2 3.3.5.13
+  > fails it with `STATUS_INVALID_PARAMETER` on 2.1 and 3.0, and on 3.0.2 and
+  > 3.1.1 when `SMB2_WRITEFLAG_WRITE_UNBUFFERED` is clear. The write asks for more
+  > safety than its open did, and is given it; refusing it would keep the option
+  > with the open, at its primary, for that check alone. The cost: a client or a
+  > suite that expects the error gets a success. Refuse it if one is shown to
+  > depend on it.
 - `FLUSH` is `Commit`.
 - **A stability reply waits for overwrites' existence and the marks.** A stable
   write, and a `FLUSH`, **MUST** be answered once the journal has synced every
@@ -2787,7 +2825,17 @@ link).
 > workload needs NFS-made links followed by default Windows clients.
 - Opening one without `FILE_OPEN_REPARSE_POINT` returns
   `STATUS_STOPPED_ON_SYMLINK` with the symlink error response (MS-SMB2
-  2.2.2.2.1), and the client resolves it.
+  2.2.2.2.1), and the client resolves it. The service refuses the open
+  (`OpenRequest.RefuseSymlink`, §6.1) and answers the link's `File` beside the
+  refusal, so the handler reads the target from the call that met the link.
+- **So does one in the middle of a `CREATE`'s path**, with that option or
+  without it (MS-SMB2 3.3.5.9). The adapter resolves a path one `Lookup` a
+  component, and judges each but the last by the `File` its `Lookup` answered: a
+  directory is walked, a symlink stops the walk with its own target, and any
+  other type is `STATUS_OBJECT_PATH_NOT_FOUND`, as a missing one is (MS-FSA
+  2.1.5.1). A rename target's path is walked the same, but a symlink in it is
+  `STATUS_OBJECT_PATH_NOT_FOUND` too, since only a `CREATE`'s reply carries a
+  target.
 - Other tags are refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)).
 - `GET_REPARSE_POINT` on a file that is no reparse point is
   `STATUS_NOT_A_REPARSE_POINT`, and with an output buffer smaller than the
@@ -3095,7 +3143,7 @@ onto them and onto the file's type:
 | marker archive | `FILE_ATTRIBUTE_ARCHIVE` |
 | marker sparse | `FILE_ATTRIBUTE_SPARSE_FILE`, set by `FSCTL_SET_SPARSE` (§9.3) |
 | no marker and not a directory | `FILE_ATTRIBUTE_NORMAL` |
-| none | every other bit — `TEMPORARY`, `OFFLINE`, `NOT_CONTENT_INDEXED`, `ENCRYPTED`, `COMPRESSED`, `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` — is ignored on a set and never reported |
+| none | every other bit — `TEMPORARY` on a file, `OFFLINE`, `NOT_CONTENT_INDEXED`, `ENCRYPTED`, `COMPRESSED`, `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` — is ignored on a set and never reported; `TEMPORARY` on a directory is refused (below) |
 | `Birth`, `Access`, `Modify`, `Change` | `CreationTime`, `LastAccessTime`, `LastWriteTime`, `ChangeTime` |
 | `Size`, `Charged` | `EndOfFile`; `AllocationSize`, rounded up to 4096 (§9.3) |
 | `Number`, and the wider id | the 64-bit file ids, and the 128-bit `FileIdInformation` id (§9.1) |
@@ -3129,19 +3177,21 @@ onto them and onto the file's type:
   - a file the `CREATE` makes takes the read-only, hidden, system and archive
     markers from the bits, and a new data file is marked archive always. The
     table's other bits are ignored, as on a set. Its own open may write a file
-    made read-only; made so with `FILE_DELETE_ON_CLOSE`, it is
-    `STATUS_CANNOT_DELETE` and nothing is made;
+    made read-only, with `MAXIMUM_ALLOWED` too; made so with
+    `FILE_DELETE_ON_CLOSE`, it is `STATUS_CANNOT_DELETE` and nothing is made;
   - a file it overwrites or supersedes takes the four markers the same way,
     archive always among them, and is `STATUS_ACCESS_DENIED`, unchanged, when it
     is hidden or system and the bits do not say so (MS-FSA 2.1.5.1.2);
   - a file it only opens, and the file of a named stream, keep theirs.
 
-  The adapter passes them in `Create.Attrs`, archive added, with
-  `OverwriteMarkers`; the service does the rest
-  ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)).
+  The adapter passes them in `Create.Attrs`, archive added unless
+  `FILE_DIRECTORY_FILE` is set, with `OverwriteMarkers`; the service does the rest
+  ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). `MaximalAccess` answers
+  for the file as the `CREATE` leaves it, so one it made or left read-only omits
+  the two rights, which the open itself holds.
 
-  > decision: `TEMPORARY` and `OFFLINE` stay ignored at a create, as the table
-  > above has them on a set. The cost is smbtorture `smb2.create.gentest`, which
+  > decision: `TEMPORARY` on a file, and `OFFLINE`, stay ignored at a create, as
+  > the table above has them on a set. The cost is smbtorture `smb2.create.gentest`, which
   > reads both back and fails at v1 too (§18). Store them when a client is shown to
   > read one back.
 - **Times.** In `FileBasicInformation`, 0 leaves a time unchanged and −1 and −2
@@ -3338,7 +3388,9 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_BAD_NETWORK_NAME` for a `TREE_CONNECT`'s share name; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
-| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY`; on a `CHANGE_NOTIFY`, `ErrNotDir` is `STATUS_INVALID_PARAMETER` (§8); on an `IOCTL`, `ErrIsDir` is `STATUS_INVALID_PARAMETER`, as MS-FSA has it for zeroing, allocated ranges and sparse; a copy or clone answers it too, where MS-FSA has `STATUS_NOT_SUPPORTED` for a clone onto a directory, since `ErrIsDir` does not say which of the two files is one |
+| a `TypeError` with `Symlink` of an `Open` with `RefuseSymlink` set (§6.1), which no other refusal of that call is | `STATUS_STOPPED_ON_SYMLINK`, with the symlink error response (§12.4) |
+| no service error — a component of a path but the last that is no directory | a symlink in a `CREATE`'s path: `STATUS_STOPPED_ON_SYMLINK`, with the symlink error response; any other: `STATUS_OBJECT_PATH_NOT_FOUND` (§12.4) |
+| `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY`, but for the two rows above; on a `CHANGE_NOTIFY`, `ErrNotDir` is `STATUS_INVALID_PARAMETER` (§8); on an `IOCTL`, `ErrIsDir` is `STATUS_INVALID_PARAMETER`, as MS-FSA has it for zeroing, allocated ranges and sparse; a copy or clone answers it too, where MS-FSA has `STATUS_NOT_SUPPORTED` for a clone onto a directory, since `ErrIsDir` does not say which of the two files is one |
 | `ErrAccess` | `STATUS_ACCESS_DENIED` |
 | `ErrAccess` with cause `ReadOnly` — the read-only marker refused a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `STATUS_CANNOT_DELETE` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | as `ErrStale` (the rows below), which it cannot be told from |
@@ -3354,7 +3406,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrIO` — a journal read the device could not complete, after its bounded retry ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)), on a `READ`, a `FLUSH`, a write-through `WRITE`, or a copychunk or duplicate-extents reading its source | `STATUS_UNEXPECTED_IO_ERROR` at once, never held; a `READ` with at least one verified byte, and as many as its `MinimumCount`, is answered with them |
 | `ErrUnavailable` — a read, query or control request meeting a remote outage on a block not held locally ([RFC 8 §7.5](rfc-8-engine.md#7.5%20An%20unreachable%20remote%20fails%20the%20read%2C%20distinguishably)) | held pending and re-run up to `pending_timeout`, as a store stall is; only there `STATUS_UNEXPECTED_IO_ERROR`. A `READ` with at least one verified byte, and as many as its `MinimumCount`, is answered with them at once, short; one with none, or with fewer than its `MinimumCount`, is held the same way, never answered short, since MS-SMB2 3.3.5.12 fails a read below `MinimumCount` and the client would see an error for a transient outage. `ErrLost` and `ErrCorrupt` are answered at once ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)) |
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file its cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a copychunk or duplicate-extents from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `STATUS_UNEXPECTED_IO_ERROR` at once |
-| no service error — a `READ` of a file that met no error and has fewer bytes than its `MinimumCount`, or, asking at least one byte, has none because its offset is at or past the end of file | `STATUS_END_OF_FILE` (MS-SMB2 3.3.5.12, MS-FSA 2.1.5.3). A `Length` below `MinimumCount` is one; a `Length` and a `MinimumCount` of 0 succeed at any offset. Bytes an error or the reply pool's room cut short are answered by that cause's row, never by this one |
+| no service error — a `READ` of a file that met no error and has fewer bytes than its `MinimumCount`, or, asking at least one byte, has none because its offset is at or past the end of file | `STATUS_END_OF_FILE` (MS-SMB2 3.3.5.12, MS-FSA 2.1.5.3). A `Length` below `MinimumCount` is one; a `Length` and a `MinimumCount` of 0 succeed at any offset. Bytes an error cut short are answered by that error's row, never by this one, and so is a count the reply pool's room lowered below `MinimumCount`, by the `DelayResources` row, when the request's `Length` and the file's size could have met `MinimumCount`; where they could not, this row answers |
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
@@ -3804,18 +3856,18 @@ name, a SID, a principal or a client address
 | §12.3 names | On a `posix` share, create over NFS a non-UTF-8 name and `a:b`; list over SMB. Assert the first absent, the second shown with U+F022 and openable. On a `windows` share, assert the non-UTF-8 NFS create refused as an invalid name, and `a:b` created, listed over SMB as `a` U+F022 `b` and openable. Create `x?` over SMB: assert `STATUS_OBJECT_NAME_INVALID`. On a `posix` share, create `x` followed by U+F025 over SMB and see `x?` over NFS; on a `windows` share, the same create succeeds and NFS sees the U+F025 code point itself. Create `CON`, `con.txt`, `CON .txt`, `CONIN$`, `LPT1` and `a:s*t` over SMB: assert each `STATUS_OBJECT_NAME_INVALID`; create `a:s:$DATA`, `a:s:$data` and `a:CON`: assert each created. On a `posix` share, create U+F029 U+F029 over SMB, which converts back to `..`: assert it refused, as `..` is; on a `posix` share, create `CON` over NFS and open it over SMB. | an escape that collides, a forbidden character accepted from SMB, a device name created from SMB, or NFS's `a:b` refused on a `windows` share |
 | §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one refused name changes nothing, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
 | §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered `STATUS_NO_SUCH_FILE` as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
-| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
+| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `CREATE` of a name below each link: `STATUS_STOPPED_ON_SYMLINK` with that link's target; below a file, and below a missing name: `STATUS_OBJECT_PATH_NOT_FOUND`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
 | §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |
 | §14 Witness | **(cluster)** smbtorture `rpc.witness`; drain a node and assert a registered client receives `CLIENT_MOVE` and moves. | |
 | §15 snapshots | smbtorture `smb2.twrp`; Explorer's Previous Versions tab lists and restores a file. With subtree snapshots of two disjoint home directories sharing an ordinal, enumerate at each home and at the share root: assert each lists only the snapshots visible at its path, with no token twice, and a `TWrp` open at each home reaches its own subtree's snapshot. Query `FsVolume` and `FileIdInformation` for one file live and through two snapshots; assert three distinct volume serials and three distinct file ids. | a snapshot reporting the share's volume serial, so a client takes its file for the live one |
 | §3.1 capabilities | Negotiate 2.1, 3.0, 3.0.2 and 3.1.1, each once with every capability bit set in the request and once with none; assert `Capabilities` equals the §3.1 table's column for each dialect, the "if asked" bits clear when the request left them clear. On a continuously available share, a Windows client asks for a persistent handle. | a continuously available share whose clients ask only for durable handles |
 | §4.3 per-session disconnect | Bind two channels of one session; drop one: assert no volatile open closes and no durable timeout starts. On one `ClientGuid`, alice and bob each hold a durable open; alice reconnects with `PreviousSessionId`: assert bob's open stays connected. | a disconnect or previous-session teardown scoped to the machine |
-| §6.1 generic rights | Linux `mount.cifs` opens, reads and writes a file mode 0644 owned by its user; assert success. A `CREATE` with `GENERIC_READ` on a file the user may read: granted. As a member of the file's group, not its owner, `mount.cifs` opens, reads and writes a file mode 0664: assert success; set its DOS attributes through the open: assert `STATUS_ACCESS_DENIED`. As a group member, open a file mode 0620 with `GENERIC_WRITE`: assert granted, with `READ_CONTROL` and `SYNCHRONIZE`. | `GENERIC_*` passed through unmapped, a mapped set's minor rights granted to the owner only, or `READ_CONTROL` and `SYNCHRONIZE` granted from the read bit only |
+| §6.1 generic rights | Linux `mount.cifs` opens, reads and writes a file mode 0644 owned by its user; assert success. A `CREATE` with `GENERIC_READ` on a file the user may read: granted. As a member of the file's group, not its owner, `mount.cifs` opens, reads and writes a file mode 0664: assert success; set its DOS attributes through the open: assert `STATUS_ACCESS_DENIED`. As a group member, open a file mode 0620 with `GENERIC_WRITE`: assert granted, with `READ_CONTROL` and `SYNCHRONIZE`. With `FILE_NO_INTERMEDIATE_BUFFERING`: `FILE_READ_DATA` and `FILE_APPEND_DATA` are granted read alone, and `FILE_APPEND_DATA` alone, as a `DesiredAccess` of 0 is without the option, is `STATUS_ACCESS_DENIED`. | `GENERIC_*` passed through unmapped, a mapped set's minor rights granted to the owner only, or `READ_CONTROL` and `SYNCHRONIZE` granted from the read bit only |
 | §16.3 delete of a directory | Set the delete disposition on a directory with one child, then on one holding only a name SMB hides: assert `STATUS_DIRECTORY_NOT_EMPTY`, `DeletePending` 0 and that a create inside succeeds. Open it with `FILE_DELETE_ON_CLOSE` and close: assert both succeed and the directory stays. Set the disposition on an empty directory: assert `DeletePending` 1 through a second open. | |
 | §16.3 read-only attribute | Set `FILE_ATTRIBUTE_READONLY` on a file. `CREATE` asking `FILE_WRITE_DATA`, asking `FILE_APPEND_DATA`, and with `FILE_OVERWRITE_IF` and `FILE_SUPERSEDE`: assert each `STATUS_ACCESS_DENIED`; with `MAXIMUM_ALLOWED`: assert granted and `MaximalAccess` without either right. `CREATE` with `FILE_DELETE_ON_CLOSE`, and `SET_INFO` `FileDispositionInformation` with delete: assert `STATUS_CANNOT_DELETE`; `FileDispositionInformationEx` with `FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE` through an open holding `FILE_WRITE_ATTRIBUTES`: assert the file goes at close. Rename another file over it with `ReplaceIfExists`: `STATUS_ACCESS_DENIED`. Read it, rename it, set an EA, clear the flag: assert success. On a read-only directory, create a file in it: success; delete it: `STATUS_CANNOT_DELETE`. The same steps against a Windows server give the same statuses. | a read-only file written, truncated or deleted, a delete answered `STATUS_ACCESS_DENIED`, or the flag enforced on a directory's contents |
-| §6.1 type options | smbtorture `smb2.create.leading-slash`. Open a file, a directory, a symlink with `FILE_OPEN_REPARSE_POINT` and `dir:stream` with each option: assert `STATUS_NOT_A_DIRECTORY` for all but the directory with `FILE_DIRECTORY_FILE`, and `STATUS_FILE_IS_A_DIRECTORY` for the directory alone with `FILE_NON_DIRECTORY_FILE`; the symlink without the reparse option, with `FILE_DIRECTORY_FILE`: `STATUS_STOPPED_ON_SYMLINK`. Repeat the refused ones with `FILE_DELETE_ON_CLOSE` and `DELETE`: the same status, and the object still there. Both options, and `FILE_DIRECTORY_FILE` with `FILE_OVERWRITE_IF`: `STATUS_INVALID_PARAMETER`, nothing created. | an open, and so a delete, of an object of the other type |
-| §16.3 attributes at a create | smbtorture `smb2.openattr`, `smb2.winattr2`, `smb2.create.dosattr_tmp_dir`. `CREATE` a file with `HIDDEN` and `READONLY` asking `FILE_WRITE_DATA`: assert granted, a write through it stored, and `HIDDEN`, `READONLY` and `ARCHIVE` in its attributes. One with `NORMAL`: `ARCHIVE` alone. One with `READONLY` and `FILE_DELETE_ON_CLOSE`: `STATUS_CANNOT_DELETE` and no file. `FILE_OVERWRITE_IF` of a hidden file with `NORMAL`: `STATUS_ACCESS_DENIED`, its bytes unchanged; with `HIDDEN`: empty and still hidden. An NFSv4 `OPEN` that truncates a hidden file: it stays hidden. Each bit of `0xFFFF8048`: `STATUS_INVALID_PARAMETER`, nothing created. | an attribute asked at create lost, or a hidden file overwritten by a client that does not know it is hidden |
-| §16.5 end of file | smbtorture `smb2.read.eof`. On a 10-byte file, `READ` 1 byte at 10: `STATUS_END_OF_FILE`; 0 bytes at 10: success; 0 bytes with `MinimumCount` 1: `STATUS_END_OF_FILE`; 4 bytes at 8 with `MinimumCount` 0: 2 bytes. On a file whose blocks are evicted and the store unreachable, `READ` with `MinimumCount` 0: `STATUS_PENDING`, not an empty success nor an end of file. `READ` and `WRITE` 1 byte at 2^63 − 1: `STATUS_INVALID_PARAMETER`. | an empty success, which a client copying to the end reads for ever, or an outage taken for the end of the file |
+| §6.1 type options | smbtorture `smb2.create.leading-slash`. Open a file, a directory, a symlink with `FILE_OPEN_REPARSE_POINT` and `dir:stream` with each option: assert `STATUS_NOT_A_DIRECTORY` for all but the directory with `FILE_DIRECTORY_FILE`, and `STATUS_FILE_IS_A_DIRECTORY` for the directory alone with `FILE_NON_DIRECTORY_FILE`; the symlink without the reparse option, with each type option and none, and with `FILE_CREATE`: `STATUS_STOPPED_ON_SYMLINK`. Repeat the refused ones with `FILE_DELETE_ON_CLOSE` and `DELETE`: the same status, and the object still there. Both options, and `FILE_DIRECTORY_FILE` with `FILE_OVERWRITE_IF` or with `FILE_RANDOM_ACCESS`: `STATUS_INVALID_PARAMETER`, nothing created; with `FILE_SYNCHRONOUS_IO_NONALERT`: granted. | an open, and so a delete, of an object of the other type |
+| §16.3 attributes at a create | smbtorture `smb2.openattr`, `smb2.winattr2`, `smb2.create.dosattr_tmp_dir`. `CREATE` a file with `HIDDEN` and `READONLY` asking `FILE_WRITE_DATA`: assert granted, a write through it stored, and `HIDDEN`, `READONLY` and `ARCHIVE` in its attributes. The same with `MAXIMUM_ALLOWED`: granted write, and `MaximalAccess` without it. One with `NORMAL`: `ARCHIVE` alone; a directory: `DIRECTORY` alone. One with `READONLY` and `FILE_DELETE_ON_CLOSE`: `STATUS_CANNOT_DELETE` and no file. `FILE_OVERWRITE_IF` of a hidden file with `NORMAL`: `STATUS_ACCESS_DENIED`, its bytes unchanged; with `HIDDEN`: empty and still hidden. `FILE_OVERWRITE_IF` with `READONLY`, by its unprivileged owner, of a file mode 04755: granted, empty, read-only, mode 0755. An NFSv4 `OPEN` that truncates a hidden file: it stays hidden. Each bit of `0xFFFF8048`, and `TEMPORARY` with `FILE_DIRECTORY_FILE`: `STATUS_INVALID_PARAMETER`, nothing created. | an attribute asked at create lost, or a hidden file overwritten by a client that does not know it is hidden |
+| §16.5 end of file | smbtorture `smb2.read.eof`. On a 10-byte file, `READ` 1 byte at 10: `STATUS_END_OF_FILE`; 0 bytes at 10: success; 0 bytes with `MinimumCount` 1: `STATUS_END_OF_FILE`; 4 bytes at 8 with `MinimumCount` 0: 2 bytes. With the reply pool holding room for 2 bytes: 4 bytes at 0 with `MinimumCount` 4 is `STATUS_INSUFFICIENT_RESOURCES`, and with `MinimumCount` 10 `STATUS_END_OF_FILE`. On a file whose blocks are evicted and the store unreachable, `READ` with `MinimumCount` 0: `STATUS_PENDING`, not an empty success nor an end of file. `READ` and `WRITE` 1 byte at 2^63 − 1: `STATUS_INVALID_PARAMETER`. | an empty success, which a client copying to the end reads for ever, or an outage taken for the end of the file |
 | §16.3 disposition flags | Through one of two opens of a file, set `FILE_DISPOSITION_DELETE` with `FILE_DISPOSITION_POSIX_SEMANTICS`: assert a `CREATE` of the name `STATUS_OBJECT_NAME_NOT_FOUND` before either closes, the other open reading, and its `DeletePending` 0. The same on a read-only file: `STATUS_CANNOT_DELETE`; with the ignore flag too: gone. On a directory holding a file: `STATUS_DIRECTORY_NOT_EMPTY`. With `FILE_DISPOSITION_ON_CLOSE`, and with an undefined flag: `STATUS_NOT_SUPPORTED`, the name there. | the POSIX flag dropped, or a second delete path without the checks of the first |
 | §6.1 times through an open | On a 2775 directory, bob creates `report.docx` mode 0664 over NFS. As alice, a member of the group and not the owner, overwrite it with Explorer and with `robocopy /COPY:DT /IS`, then `SET_INFO` a past `LastWriteTime` through alice's open: assert each time she set is stored. Over NFS as alice, `touch -d` a past date on bob's file: assert `NFS4ERR_PERM`; as bob: assert success. | a non-owner writer refused a time set SMB cannot express any other way, or NFS's owner rule relaxed with it |
 | §13, §9.5 through the handle | As an `admin`, open with `FILE_OPEN_FOR_BACKUP_INTENT` and `FILE_DELETE_ON_CLOSE` a file whose DACL excludes the `admin`, set an EA through the handle, and close: assert the EA stored and the file gone. Make the deferred unlink fail at the close (the directory made immutable meanwhile): assert the `CLOSE` succeeded, the file stays, and `vfs_deferred_unlink_refusals_total` rose by one. | a delete-on-close or an EA set re-checked without the open's grant, or a refused deferred unlink lost silently |
@@ -4025,14 +4077,15 @@ Every share, whatever its policy:
 | `FILE_NON_DIRECTORY_FILE` | `OpenRequest.NonDirectory` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_DELETE_ON_CLOSE` | pending delete ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) |
 | `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)); the open keeps the mark at its primary, so it holds after a reconnect, through another gateway node too; a persistent open does not store it and always answers it set |
-| `FILE_OPEN_REPARSE_POINT` | the symlink itself, not its target |
+| `FILE_OPEN_REPARSE_POINT` | the symlink itself, not its target; without it, `OpenRequest.RefuseSymlink` ([§6.1](#6.1%20Opening%20a%20file)) |
+| `FILE_NO_INTERMEDIATE_BUFFERING` | clears `FILE_APPEND_DATA` from `DesiredAccess` ([§6.1](#6.1%20Opening%20a%20file)); otherwise nothing |
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
 | `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
 | `FILE_RESERVE_OPFILTER`, and the undefined bit `0x80` | `STATUS_NOT_SUPPORTED` (MS-SMB2 3.3.5.9) |
 | an option bit of `0xFF000000` | `STATUS_INVALID_PARAMETER` |
-| every other option | nothing: a hint the open accepts. `FILE_NO_INTERMEDIATE_BUFFERING` is one: the open keeps the `FILE_APPEND_DATA` it asked, which MS-SMB2 3.3.5.9 drops, since no cache of this server stands behind the option |
+| every other option | nothing: a hint the open accepts, but for one refused beside `FILE_DIRECTORY_FILE` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |
 | `QFid` (on-disk id) | the 64-bit `Number` as its `DiskFileId`, not the 128-bit id, and the volume serial `FsVolume` reports as its `VolumeId` (MS-SMB2 2.2.14.2.9; [§9.1](#9.1%20What%20is%20reported)) |
 | `RqLs` v1 and v2 (lease request) | a lease request ([§6.2](#6.2%20Oplocks%20are%20leases)) |

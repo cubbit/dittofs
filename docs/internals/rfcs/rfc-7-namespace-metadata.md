@@ -2024,7 +2024,10 @@ change needs the **write data** the overwrite already needs, and not ownership:
 `SetAttrs` is told by `OpenGrant.Overwrite`
 ([§11.1](#11.1%20Interface)), which the service sets for that change alone. It
 covers those four markers and nothing else, and every other change of a flag
-keeps its rule.
+keeps its rule. The same change clears setuid and setgid for an unprivileged
+caller, as the overwrite's truncate must
+([§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)): a clear made after it would meet the
+read-only marker it may have set.
 
 > decision: a writer who is not the owner replaces the markers by overwriting
 > the file, as MS-FSA 2.1.5.1.2 has it, since the overwrite makes the content
@@ -2659,7 +2662,7 @@ type OpenGrant struct {
 	Privileged     bool
 	Via            Handle
 	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it (§7.9)
-	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data right covers the markers (§7.7)
+	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data right covers the markers, and setuid and setgid are cleared as a truncate clears them (§7.7)
 }
 
 // Orphaned names the file an operation left with no entry; zero when none.
