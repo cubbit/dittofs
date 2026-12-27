@@ -161,9 +161,12 @@ func (c *carveState) run(ctx context.Context, f File, o journal.Offer, s journal
 		if err != nil {
 			return err
 		}
-		// No span holds the byte past the file's end: a tail held there
-		// waits for the file to age, as a held last plan does, while one
-		// held at dirty bytes the offer left out waits for a later offer.
+		// decision: a tail held at the file's end, where no span holds the
+		// byte past it, is left Dirty by rule, as a held last plan is, so
+		// it fails no pass: it waits only for the file to age. One held at
+		// dirty bytes the offer left out, at the limit, is not, and keeps
+		// its file Retry, as a file the offer left out is. Count it as held
+		// too if files cut at the limit are seen backed off for it.
 		if stop == end && !realEnd && !ok {
 			c.hold(f.ID, entity.ExtentOf(at+consumed, end))
 		}

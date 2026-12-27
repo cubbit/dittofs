@@ -78,8 +78,9 @@ func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 // ports composed with o. Its capture commits each file's existence and offers
 // all of its content; it registers nothing and nothing is removed.
 //
-// ponytail: the capture takes no guard and offers every version, as the
-// engine's capture is reachable only from the engine's own tests. So no
+// ponytail: the capture and the commit take no guard and the capture offers
+// every version, as the engine's capture and guard are reachable only from
+// the engine's own tests. So no
 // write lands above Through: no row reaches an end at dirty bytes the offer
 // left out other than the limit, nor a ref taken for carved under a write
 // not yet committed. Run these over the engine's capture once the offload

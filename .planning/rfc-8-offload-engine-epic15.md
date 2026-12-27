@@ -1015,6 +1015,18 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   `offloadDue` offers it again when its bytes reach the target or its age the maximum age (catches
   a held tail read as a failure, R46, D11).
 - **Rules:** rule 9, D9's `decision:`.
+- **As built (2026-12-27):** `BlockCommit`, `ChunkAt`, `FileCommit` and `CommitResult` move to
+  `entity`, aliased in `pkg/metadata` as `Budget` and `Intent` are, so the `Store` port types
+  over them; `Put` regains `Stored`. `Pass` gains `Guard(ctx, files) (unlock, err)`, the files
+  sorted by identity, which the engine's `offerGuard` already matches; no production caller
+  hands it until epic 16. The conflict retry is `kv.Update`'s, so the commit is one call, and any
+  failure of it abandons the attempt through `Store.Abandon`, a lost reply's abandon finding
+  the intent consumed. Besides the held last plan, a tail Carve held at the file's young end
+  counts as held, so a young file is `Done`; a tail held at the limit keeps its file `Retry`
+  with no error, as a file the offer left out does (a `decision:` at the hold). The T15.6 rows
+  that ran two passes over one file now run
+  each pass on a fixture of its own, since the first commits; the 10⁴-run row takes
+  `enginetest.WithHeapSlack`, and the K row `enginetest.NewWithCountedBatches`.
 
 ### T15.10 Deadlines, outcomes and the checks
 

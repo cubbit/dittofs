@@ -138,7 +138,6 @@ func TestAssembleHoldsAShortYoungBlock(t *testing.T) {
 	if len(*plans) != 0 {
 		t.Errorf("a young short block reached Intent as %d plans, want it held", len(*plans))
 	}
-	// Nothing reports before Commit; this holds the row once a pass does.
 	if got := f.Offloaded(id); len(got) != 0 {
 		t.Errorf("offloaded %v after a held block, want every extent still dirty", got)
 	}
