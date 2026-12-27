@@ -15,15 +15,24 @@ import (
 // nothing, as the journal does (RFC 1 §3.5): if any held part has its
 // offloaded bit unset, it answers a NotOffloadedError listing every such part,
 // joined and in offset order, and releases nothing. A part the file does not
-// hold is passed over, and a zero-length extent names nothing. Release frees
+// hold is passed over, a zero-length extent names nothing, and a done context
+// is refused first. Release frees
 // no storage: with the segment model on, the released bytes stay on their
-// segment's record bytes and become unreclaimed there at once, as no
-// superseding record has to sync first, until a repack retires the segment.
+// segment's record bytes and become unreclaimed there at once, until a
+// repack retires the segment.
 //
 // ponytail: it appends no release record and draws no headroom, so a Sync's
-// marks never cover one and the headroom never refuses it. Model them when an
-// engine test depends on a release's place on the stream or on its refusal.
-func (h *FakeHandle) Release(_ context.Context, id journal.FileID, extents []journal.Extent) error {
+// marks never cover one, the headroom never refuses it, a release never rolls
+// a segment or adds record bytes to a share's on-disk figure, and no live
+// release record holds a segment back from a repack's retirement; without the
+// segment model a release also frees room under the share's limit, which
+// counts held bytes there. Model them when an engine test depends on a
+// release's place on the stream, its refusal, or its effect on a limit or a
+// retirement.
+func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	j := h.j
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -85,15 +94,18 @@ func (h *FakeHandle) Release(_ context.Context, id journal.FileID, extents []jou
 // Unmark clears the offloaded bit over extents of the pieces file id holds,
 // as the journal does; a part the file does not hold is passed over. A
 // zero-length extent is refused with ErrZeroLength and a malformed one with
-// ErrInvalidExtent, clearing nothing. Every call of the fake is durable on
-// return, so a nil return survives a reopen.
-func (h *FakeHandle) Unmark(_ context.Context, id journal.FileID, extents []journal.Extent) error {
+// ErrInvalidExtent, clearing nothing; a read-only journal, then a done
+// context, are refused first.
+func (h *FakeHandle) Unmark(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
 	j := h.j
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	if j.refusal != nil {
 		return j.refusal
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	f, err := h.file(id, false)
 	if err != nil {
@@ -105,7 +117,7 @@ func (h *FakeHandle) Unmark(_ context.Context, id journal.FileID, extents []jour
 		}
 	}
 	for _, e := range extents {
-		f.pieces = setBits(f.pieces, e, false, func(piece) bool { return true })
+		f.pieces = setBits(f.pieces, e, false, func(p piece) bool { return p.offloaded })
 	}
 
 	return nil

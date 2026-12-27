@@ -151,13 +151,13 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 	return nil
 }
 
-// setBits sets the offloaded bit to on over x of the pieces at accepts,
-// splitting a piece x crosses at x's ends.
-func setBits(pieces []piece, x journal.Extent, on bool, at func(piece) bool) []piece {
+// setBits sets the offloaded bit to on over x of the pieces accept admits,
+// splitting such a piece x crosses at x's ends.
+func setBits(pieces []piece, x journal.Extent, on bool, accept func(piece) bool) []piece {
 	from, to := x.Off, x.Off+x.Len
 	var out []piece
 	for _, p := range pieces {
-		if !at(p) || p.end() <= from || p.off >= to {
+		if !accept(p) || p.end() <= from || p.off >= to {
 			out = append(out, p)
 			continue
 		}

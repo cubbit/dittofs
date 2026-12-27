@@ -109,8 +109,11 @@ func TestReleaseOfADirtyExtentAgreesWithTheJournal(t *testing.T) {
 
 			err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: 8}, {Off: 8, Len: 8}})
 			var no *journal.NotOffloadedError
-			if !errors.As(err, &no) || no.File != id || !slices.Equal(no.Extents, []journal.Extent{{Off: 8, Len: 8}}) {
-				t.Fatalf("Release of an offloaded and a dirty extent = %v, want a NotOffloadedError of %v listing [{8 8}]", err, id)
+			if !errors.As(err, &no) {
+				t.Fatalf("Release of an offloaded and a dirty extent = %v, want a NotOffloadedError", err)
+			}
+			if no.File != id || !slices.Equal(no.Extents, []journal.Extent{{Off: 8, Len: 8}}) {
+				t.Errorf("the refusal names file %v and extents %v, want %v and [{8 8}]", no.File, no.Extents, id)
 			}
 			if got, err := h.Extents(id); err != nil || !slices.Equal(got, []journal.Extent{{Off: 0, Len: 8}, {Off: 8, Len: 8}}) {
 				t.Errorf("Extents after the refused Release = %v, %v; want both extents still held", got, err)
@@ -125,8 +128,10 @@ func TestReleaseOfADirtyExtentAgreesWithTheJournal(t *testing.T) {
 
 // RFC 1 §3.5 and §4.4: a release frees no storage. The released bytes leave
 // the share's held bytes and their segment's, and become unreclaimed; the
-// journal's used bytes stay until a repack. All reports the entry gone and the
-// rest with its segment and bit. A fake that freed bytes on release, which
+// journal's used bytes stay until a repack. All reports the released entry
+// gone and the rest with its bit, on a segment Segments lists, and once synced
+// that segment reads unsealed, unfailed, undamaged, unsuspect, retaining
+// nothing and owing no sync. A fake that freed bytes on release, which
 // would let every eviction test pass without a repack, fails here.
 func TestReleaseFiguresAgreeWithTheJournal(t *testing.T) {
 	for _, c := range evictJournals {
@@ -175,6 +180,14 @@ func TestReleaseFiguresAgreeWithTheJournal(t *testing.T) {
 				t.Errorf("segment %d after the release: held %d, allocated %d; want held %d, allocated %d",
 					seg, segAfter.HeldBytes, segAfter.Allocated, segBefore.HeldBytes-8, segBefore.Allocated)
 			}
+			if _, err := h.Sync(t.Context(), id); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			synced := segmentOf(t, in, seg)
+			synced.HeldBytes, synced.Allocated = 0, 0
+			if want := (journal.SegmentInfo{ID: seg, SyncedThrough: -1}); !reflect.DeepEqual(synced, want) {
+				t.Errorf("segment %d once synced, its figures zeroed = %+v, want %+v", seg, synced, want)
+			}
 			if got := entriesOf(in, id); len(got) != 1 || got[0].Extent != (journal.Extent{Off: 8, Len: 8}) || got[0].Offloaded {
 				t.Errorf("All's entries after the release = %+v, want the dirty extent [8, 16) alone", got)
 			}
@@ -211,8 +224,122 @@ func TestUnmarkThenReleaseAgreesWithTheJournal(t *testing.T) {
 			if !errors.As(err, &no) || !slices.Equal(no.Extents, []journal.Extent{x}) {
 				t.Errorf("Release after Unmark = %v, want a NotOffloadedError listing %v", err, x)
 			}
-			if err := ev.Unmark(t.Context(), id, []journal.Extent{{Off: 0, Len: 0}}); !errors.Is(err, journal.ErrZeroLength) {
-				t.Errorf("Unmark of a zero-length extent = %v, want ErrZeroLength", err)
+		})
+	}
+}
+
+// RFC 1 §3.5: a refusal lists each dirty part once, joined and in offset
+// order, however the named extents overlap; a release inside one held entry
+// splits it, releasing the named bytes alone.
+func TestReleaseJoinsAndSplitsAsTheJournalDoes(t *testing.T) {
+	for _, c := range evictJournals {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			h, ev := evictShare(t, j)
+			id := journal.NewFileID([16]byte{'j'})
+			first := write(t, h, id, 0, "aaaa")
+			write(t, h, id, 4, "dirtydir")
+			markOffloaded(t, h, id, first, journal.Extent{Off: 0, Len: 4})
+
+			err := ev.Release(t.Context(), id, []journal.Extent{{Off: 8, Len: 4}, {Off: 0, Len: 12}, {Off: 6, Len: 1}})
+			var no *journal.NotOffloadedError
+			if !errors.As(err, &no) || !slices.Equal(no.Extents, []journal.Extent{{Off: 4, Len: 8}}) {
+				t.Fatalf("Release naming the dirty part three times = %v, want a NotOffloadedError listing [{4 8}] once", err)
+			}
+
+			before := j.Stats().Shares[1]
+			if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 1, Len: 2}}); err != nil {
+				t.Fatalf("Release of [1, 3) inside the offloaded entry: %v", err)
+			}
+			after := j.Stats().Shares[1]
+			if after.HeldBytes != before.HeldBytes-2 || after.UnreclaimedBytes != before.UnreclaimedBytes+2 {
+				t.Errorf("share after releasing two bytes: held %d, unreclaimed %d; want %d and %d",
+					after.HeldBytes, after.UnreclaimedBytes, before.HeldBytes-2, before.UnreclaimedBytes+2)
+			}
+			type bit struct {
+				x         journal.Extent
+				offloaded bool
+			}
+			var got []bit
+			for _, e := range entriesOf(in, id) {
+				got = append(got, bit{e.Extent, e.Offloaded})
+			}
+			want := []bit{{journal.Extent{Off: 0, Len: 1}, true}, {journal.Extent{Off: 3, Len: 1}, true}, {journal.Extent{Off: 4, Len: 8}, false}}
+			if !slices.Equal(got, want) {
+				t.Errorf("All's entries after the split release = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// The eviction calls refuse as the journal's do: a done context, a file of
+// another share, a malformed extent, a zero-length Unmark and a closed handle;
+// a zero-length Release and calls over a file the share holds nothing of
+// change nothing; and a closed journal's inspection reads nothing.
+func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
+	for _, c := range evictJournals {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			h, ev := evictShare(t, j)
+			ctx := t.Context()
+			id, theirs, none := journal.NewFileID([16]byte{'a'}), journal.NewFileID([16]byte{'b'}), journal.NewFileID([16]byte{'n'})
+			v := write(t, h, id, 0, "offload!")
+			x := journal.Extent{Off: 0, Len: 8}
+			markOffloaded(t, h, id, v, x)
+			other, err := j.Share(2, 0, journal.Version{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, other, theirs, 0, "theirs")
+			done, cancel := context.WithCancel(ctx)
+			cancel()
+
+			var owner *journal.OtherShareError
+			for _, r := range []struct {
+				name string
+				err  error
+				ok   func(error) bool
+			}{
+				{"Release under a done context", ev.Release(done, id, []journal.Extent{x}), func(err error) bool { return errors.Is(err, context.Canceled) }},
+				{"Unmark under a done context", ev.Unmark(done, id, []journal.Extent{x}), func(err error) bool { return errors.Is(err, context.Canceled) }},
+				{"Release of another share's file", ev.Release(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
+				{"Unmark of another share's file", ev.Unmark(ctx, theirs, []journal.Extent{x}), func(err error) bool { return errors.As(err, &owner) }},
+				{"Release of a negative length", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), func(err error) bool { return errors.Is(err, journal.ErrInvalidExtent) }},
+				{"Unmark of a negative length", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: -1}}), func(err error) bool { return errors.Is(err, journal.ErrInvalidExtent) }},
+				{"Unmark of a zero length", ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), func(err error) bool { return errors.Is(err, journal.ErrZeroLength) }},
+				{"Release of a zero length", ev.Release(ctx, id, []journal.Extent{{Off: 0, Len: 0}}), func(err error) bool { return err == nil }},
+				{"Release of a file held nothing of", ev.Release(ctx, none, []journal.Extent{x}), func(err error) bool { return err == nil }},
+				{"Unmark of a file held nothing of", ev.Unmark(ctx, none, []journal.Extent{x}), func(err error) bool { return err == nil }},
+			} {
+				if !r.ok(r.err) {
+					t.Errorf("%s = %v", r.name, r.err)
+				}
+			}
+			if es := entriesOf(in, id); len(es) != 1 || !es[0].Offloaded || es[0].Extent != x {
+				t.Errorf("All's entries after the refused calls = %+v, want %v held whole, offloaded", es, x)
+			}
+
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := ev.Release(ctx, id, []journal.Extent{x}); !errors.Is(err, journal.ErrClosed) {
+				t.Errorf("Release through a closed handle = %v, want ErrClosed", err)
+			}
+			if err := ev.Unmark(ctx, id, []journal.Extent{x}); !errors.Is(err, journal.ErrClosed) {
+				t.Errorf("Unmark through a closed handle = %v, want ErrClosed", err)
+			}
+			if err := other.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for range in.All() {
+				n++
+			}
+			if segs := in.Segments(); len(segs) != 0 || n != 0 {
+				t.Errorf("a closed journal's inspection = %d segments and %d files, want none", len(segs), n)
 			}
 		})
 	}
