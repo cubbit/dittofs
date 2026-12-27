@@ -19,9 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 )
 
 // underflow is a count's rule at a release past zero (RFC 24 section 2.7):
@@ -31,7 +33,7 @@ import (
 type underflow struct {
 	name   string       // the count's, in the panic and the record
 	panics bool         // a release past zero panics: set in a test binary, read once at construction
-	log    *slog.Logger // where a clamp is logged; nil is slog's default
+	log    *slog.Logger // where a clamp or a refused address is logged; nil is slog's default
 
 	pastZero bool // a release past zero was already logged, under the owner's mutex
 }
@@ -103,23 +105,42 @@ func (u *underflow) reportPastZero(first bool) {
 	// are given no registry and no logger; the counter replaces it when they
 	// can reach a registry.
 	if first {
-		log := u.log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Error("resources: release past zero, count clamped", "pool", u.name)
+		u.logger().Error("resources: release past zero, count clamped", "pool", u.name)
 	}
+}
+
+func (u *underflow) logger() *slog.Logger {
+	if u.log == nil {
+		return slog.Default()
+	}
+	return u.log
 }
 
 // Budget is a counter of bytes reserved that refuses at its ceiling: the
 // connection-state and hold budgets.
 type Budget struct {
-	c count
+	c     count
+	addrs map[netip.Addr]share // what ReserveFor charged, under c's mutex
+}
+
+// addressShare is the part of a Budget's ceiling one address's sessions may
+// hold: one in addressShare, a quarter (RFC 24 section 4.5).
+const addressShare = 4
+
+// lineEvery is how often one address's refusals are logged at most (RFC 25
+// section 5.2).
+const lineEvery = time.Minute
+
+// share is one address's part of a Budget.
+type share struct {
+	held     int64
+	logged   time.Time // when a refusal was last logged; zero for never
+	unlogged int64     // the refusals since
 }
 
 // NewBudget builds a refusing budget of ceiling bytes.
 func NewBudget(name string, ceiling int64) *Budget {
-	return &Budget{c: newCount(name, ceiling)}
+	return &Budget{c: newCount(name, ceiling), addrs: map[netip.Addr]share{}}
 }
 
 // Reserve charges n bytes, or refuses at once past the ceiling. It decides
@@ -130,14 +151,70 @@ func (b *Budget) Reserve(n int64) (Reservation, error) {
 		return Reservation{}, negative(c, n)
 	}
 	c.mu.Lock()
-	if n > c.ceiling-c.reserved {
-		reserved := c.reserved
-		c.mu.Unlock()
-		return Reservation{}, fmt.Errorf("resources: reserve %d bytes from %s: %d of %d reserved", n, c.name, reserved, c.ceiling)
+	defer c.mu.Unlock()
+	if err := b.fullLocked(n); err != nil {
+		return Reservation{}, err
 	}
 	c.reserved += n
-	c.mu.Unlock()
 	return Reservation{b: b, n: n}, nil
+}
+
+// fullLocked is the refusal of n bytes past the ceiling, nil where they fit.
+func (b *Budget) fullLocked(n int64) error {
+	if c := &b.c; n > c.ceiling-c.reserved {
+		return fmt.Errorf("resources: reserve %d bytes from %s: %d of %d reserved", n, c.name, c.reserved, c.ceiling)
+	}
+	return nil
+}
+
+// ReserveFor is Reserve for what addr's sessions hold: it also refuses, with
+// ErrAddrQuarter, what would take addr's charges past a quarter of the ceiling
+// (RFC 24 section 4.5), and logs that, naming addr, at most once a minute for
+// each address. For the zero Addr, a connection that has none, it is Reserve.
+//
+// decision: addr counts whole, as in ConnLimit.Take, so a host with several
+// IPv6 addresses has a quarter for each. Overturned with Take's.
+func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error) {
+	c := &b.c
+	if n < 0 || !addr.IsValid() {
+		return b.Reserve(n)
+	}
+	c.mu.Lock()
+	if err := b.fullLocked(n); err != nil {
+		c.mu.Unlock()
+		return Reservation{}, err
+	}
+	s, most := b.addrs[addr], c.ceiling/addressShare
+	if n > most-s.held {
+		logs, unlogged := b.refuseLocked(addr, s, time.Now())
+		c.mu.Unlock()
+		err := fmt.Errorf("resources: reserve %d bytes from %s: %d of an address's %d reserved: %w", n, c.name, s.held, most, ErrAddrQuarter)
+		if logs {
+			c.logger().Warn("resources: refused an address's sessions more of the pool",
+				"pool", c.name, "client", addr.String(), "error", err, "suppressed", unlogged)
+		}
+		return Reservation{}, err
+	}
+	s.held += n
+	b.addrs[addr] = s
+	c.reserved += n
+	c.mu.Unlock()
+	return Reservation{b: b, key: addr, n: n}, nil
+}
+
+// refuseLocked counts one refusal of addr, whose share is s, at now. It reports
+// whether to log it, and how many before it were not.
+func (b *Budget) refuseLocked(addr netip.Addr, s share, now time.Time) (logs bool, unlogged int64) {
+	if !s.logged.IsZero() && now.Sub(s.logged) < lineEvery {
+		s.unlogged++
+		b.addrs[addr] = s
+		return false, 0
+	}
+	// Those that hold nothing were kept for the minute since their line alone.
+	maps.DeleteFunc(b.addrs, func(_ netip.Addr, o share) bool { return o.held == 0 && now.Sub(o.logged) >= lineEvery })
+	unlogged, s.logged, s.unlogged = s.unlogged, now, 0
+	b.addrs[addr] = s
+	return true, unlogged
 }
 
 // Reserved is the bytes reserved now, for gauges and the leak check.
@@ -145,10 +222,27 @@ func (b *Budget) Reserved() int64 {
 	return b.c.read()
 }
 
-func (b *Budget) release(n int64) {
+// release returns n bytes, charged for addr where it is not the zero Addr.
+func (b *Budget) release(addr netip.Addr, n int64) {
+	var past, first bool
 	c := &b.c
 	c.mu.Lock()
-	past, first := c.lowerLocked(n)
+	if addr.IsValid() {
+		s := b.addrs[addr]
+		if n > s.held {
+			// A copy released twice: what addr does not hold is other charges'
+			// bytes, which stay counted.
+			past, first, n = true, c.pastLocked(), s.held
+		}
+		if s.held -= n; s == (share{}) {
+			delete(b.addrs, addr)
+		} else {
+			b.addrs[addr] = s
+		}
+	}
+	if p, f := c.lowerLocked(n); p {
+		past, first = p, f
+	}
 	c.mu.Unlock()
 	if past {
 		c.reportPastZero(first)
@@ -317,13 +411,14 @@ func (b *WaitBudget) releaseLocked(n int64) (past, first bool) {
 }
 
 // Reservation is bytes charged to one budget of either kind, for one key on
-// a WaitBudget. It is a value, moved and never copied, so a grant that does
-// not wait allocates nothing.
+// a WaitBudget, and for one address on a Budget where ReserveFor took it. It is
+// a value, moved and never copied, so a grant that does not wait allocates
+// nothing.
 type Reservation struct {
 	b *Budget
 	w *WaitBudget
-	// ponytail: the key is kept and no count per key is, since nothing reads
-	// one; RFC 24 §4.1's cap adds the count when the turns land.
+	// ponytail: a WaitBudget keeps no count per key, since nothing reads one;
+	// RFC 24 §4.1's cap adds the count when the turns land.
 	key netip.Addr
 	n   int64
 }
@@ -336,7 +431,7 @@ func (r *Reservation) Release() {
 	*r = Reservation{}
 	switch {
 	case was.b != nil:
-		was.b.release(was.n)
+		was.b.release(was.key, was.n)
 	case was.w != nil:
 		was.w.release(was.n)
 	}
@@ -354,7 +449,7 @@ func (r *Reservation) Shrink(n int64) {
 	r.n = n
 	switch {
 	case r.b != nil:
-		r.b.release(d)
+		r.b.release(r.key, d)
 	case r.w != nil:
 		r.w.release(d)
 	}
@@ -475,4 +570,7 @@ var (
 	// ErrConnQuarter is what Take refuses a connection from an address
 	// already holding a quarter of the limit with.
 	ErrConnQuarter = errors.New("resources: address at its quarter of the connection limit")
+	// ErrAddrQuarter is what ReserveFor refuses an address whose sessions would
+	// pass a quarter of the budget with.
+	ErrAddrQuarter = errors.New("resources: address's sessions at their quarter of the pool")
 )

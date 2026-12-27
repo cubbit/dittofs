@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -300,11 +301,12 @@ type Callback struct {
 
 // Spec is what CREATE_SESSION asks of Create: the minor version of its
 // COMPOUND, which every callback on the session carries (RFC 8881 section
-// 19.2.3), the channels as the client asked for them, the back channel's
-// callback (nil: none can be called), and the client record's protection and
-// bitmaps, which the session keeps.
+// 19.2.3), the address of the connection that asks, the channels as the client
+// asked for them, the back channel's callback (nil: none can be called), and
+// the client record's protection and bitmaps, which the session keeps.
 type Spec struct {
 	Minor       uint32
+	Addr        netip.Addr // the zero Addr for a connection that has none
 	Fore, Back  Channel
 	Callback    *Callback
 	Protect     bool
@@ -375,11 +377,12 @@ func cost(n, cached uint32) int64 {
 // Create registers a session of client cl asked for as sp says, granting the
 // lesser of each value asked and its cap, but for the back channel's slots and
 // operations, answered as offered (RFC 21 section 3.1), and charges it
-// to the connection-state pool: the session's cost, and each slot's with its
-// cache. Where the pool cannot charge the slots asked, the back channel gives
-// way first, down to none, then the fore channel down to one slot; where it
-// cannot charge that, the error is a delay of resources and nothing is kept
-// (RFC 24 section 4.5).
+// to the connection-state pool, in the quarter of it that sp.Addr's sessions
+// may hold: the session's cost, and each slot's with its cache. Where the pool
+// or the quarter cannot take the slots asked, the back channel gives way first,
+// down to none, then the fore channel down to one slot; where it cannot take
+// that, the error is a delay of resources and nothing is kept (RFC 24 section
+// 4.5).
 //
 // decision: a back channel given way to none still answers the call OK, with
 // CONN_BACK_CHAN clear and no callbacks registered, where a client that asked
@@ -389,10 +392,6 @@ func cost(n, cached uint32) int64 {
 //
 // Create takes the whole spec, and draws the session's ID itself, since the
 // back channel is named by the ID it is built under.
-//
-// ponytail: a client may hold any number of sessions: the pool is the only
-// bound. Add a cap of 16 sessions per source address, with its error row,
-// when a client is seen to exhaust the pool on its own (RFC 21 section 3.3).
 //
 // ponytail: one mutex guards every decision of every client, where the
 // service's own step is per client. Split it per client ID when a profile of
@@ -417,7 +416,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	foreSlots := fore.Slots
 
-	res, err := s.charge(&foreSlots, &backSlots, fore.MaxCached, back.MaxCached)
+	res, err := s.charge(sp.Addr, &foreSlots, &backSlots, fore.MaxCached, back.MaxCached)
 	if err != nil {
 		return nil, err
 	}
@@ -501,16 +500,17 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	return sess, nil
 }
 
-// charge reserves the session's cost and its slots, lowering back then fore
-// until the pool takes them: the one reservation of the session.
-func (s *Sessions) charge(fore, back *uint32, foreCached, backCached uint32) (
+// charge reserves the session's cost and its slots for addr's sessions,
+// lowering back then fore until the pool takes them: the one reservation of the
+// session.
+func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backCached uint32) (
 	resources.Reservation,
 	error,
 ) {
 	for {
 		n := sessionCost + cost(*fore, foreCached) + cost(*back, backCached)
 
-		res, err := s.budget.Reserve(n)
+		res, err := s.budget.ReserveFor(addr, n)
 		if err == nil {
 			return res, nil
 		}
