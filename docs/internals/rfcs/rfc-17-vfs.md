@@ -849,7 +849,10 @@ The request fields that already carry an intent state the rest:
 | `OpenRequest.Durability` with a timeout | SMB, for a durable or persistent handle | The open survives its connection for the timeout and is found again by its `OpenID` (so it needs `WantOpenID`), but for a directory's, for which the service asks open state none ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
 | `OpenRequest.WriteThrough` | SMB, for `FILE_WRITE_THROUGH`, and on a continuously available share as [RFC 22 §9.4](rfc-22-smb.md#9.4%20Writes%2C%20flushes%20and%20stability) says | Every write through the open is stable while it is write-through (§5.1); `SetAttr` changes it and a replayed create ignores it ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
 | `OpenRequest.Backup` | SMB, for `FILE_OPEN_FOR_BACKUP_INTENT` | Without `PrivilegeOnEveryCall`, the one open where a privileged caller's privilege counts. |
-| `OpenRequest.RegularOnly` | NFSv4, on every `OPEN` | A directory, a symbolic link or any other file that is not regular is refused for its type, before open state records the open, and the NFS status comes from the `TypeError` alone; an SMB open, which opens a directory, does not set it. |
+| `OpenRequest.RegularOnly` | NFSv4, on every `OPEN` | A directory, a symbolic link or any other file that is not regular is refused for its type, before open state records the open, and the NFS status comes from the `TypeError` alone; SMB does not set it, since its `FILE_NON_DIRECTORY_FILE` opens a symbolic link too. |
+| `OpenRequest.DirectoryOnly` | SMB, for `FILE_DIRECTORY_FILE` | Anything the open would open but a directory, a named stream included, is refused `ErrNotDir` for its type (§5.3). |
+| `OpenRequest.NonDirectory` | SMB, for `FILE_NON_DIRECTORY_FILE` | A directory is refused `ErrIsDir` for its type; a symbolic link and a directory's named stream open (§5.3). |
+| `OpenRequest.OverwriteMarkers` | SMB, on every `CREATE` with an overwrite or supersede disposition that names no stream | A file the open overwrites takes the hidden, system, archive and read-only markers of `Create.Attrs`, and one that is hidden or system where they are not is refused `ErrAccess` (§5.3). NFS does not set it: an NFSv4 `OPEN` that truncates a file leaves its other attributes (RFC 8881 §18.16.3). |
 | `Commit` through an `OpenRef` of an open named by its `OpenID`, for a caller stating `WantOpenID` | SMB `FLUSH` | A flush across a loss fails once with `ErrLost`, except as §5.8 says for a device re-initialisation; an NFS `COMMIT` names no open and learns of a loss from the verifier. |
 | `ClientInfo.Recovery` | every adapter that registers a client | Status or refusal (NFSv4): the client renews a lease. Reconnect (SMB): it holds no lease, must have proved who it is to connect, lists the nodes holding its sessions and is released with its last one. Notice (NLM): it holds no lease and is sent a restart notice ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)). |
 | `AttrChange.DeleteNow`, `AttrChange.IgnoreReadOnly`, beside `DeleteOnClose` true | SMB, for the POSIX semantics and ignore read-only flags of a disposition | The open's name is unlinked at once and no mark is set; a read-only file or directory is deleted when the open holds write attributes (§5.3). NFS sets neither. |
@@ -2496,6 +2499,43 @@ func (s *Filesystem) openLocked(ctx context.Context, c Caller, r OpenRequest, se
 }
 ```
 
+**An open may state the type it opens.** `RegularOnly`, `DirectoryOnly` and
+`NonDirectory` (§3.0) are judged on what the open opens, the named stream when
+the request names one, under the steps held: before the caller's rights and
+before open state's deny modes, so a refusal for the type starts no recall and
+records nothing. Each refusal is a `TypeError`
+([§4.3](#4.3%20Errors%20are%20neutral%20values)). A `CreateNew` of a name that
+exists is `ErrExist` first, whatever the type. `DirectoryOnly` beside either of
+the others, or with a disposition that may create and a `Create.Kind` other
+than a directory, is `ErrInvalid`, as is `NonDirectory` with one that would
+create a directory.
+
+> decision: two more fields, not one kind that replaces `RegularOnly`. The three
+> answer differently for a symbolic link and for a named stream, and NFSv4's is
+> served. Fold them into one field if a fourth is asked for.
+
+**A create's markers are judged before it, an overwrite's with it.** A create
+stores the hidden, system, archive and read-only markers `Create.Attrs` holds
+in its own transaction. The rights the open asks are not judged against the
+read-only one, so the open that makes a read-only file can write it. A create of a
+read-only file with `DeleteOnClose` is refused `ErrAccess` with the cause
+`ReadOnly` before the file is made, so the refusal leaves nothing behind.
+
+An open with `OverwriteMarkers` that finds the file refuses it `ErrAccess` when
+the file is hidden or system and `Create.Attrs` does not say so too. That is
+judged once the caller's rights are, and before open state records the open.
+Otherwise the file's four markers become those of `Create.Attrs`, the sparse
+one staying, after every check and under the locks the overwrite's truncate
+holds. They are set before the truncate is staged, as a `SetAttr`'s attributes
+are (§5.5), and by the overwrite's right
+([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
+If the truncate then fails, the open is undone and the markers stay.
+
+> decision: the service judges the mismatch, not the adapter, which would have
+> to read the file first and could see it change before the open. The cost is a
+> rule only SMB asks for, behind a field only SMB sets. Overturned if the answer
+> moves to the store's own transaction.
+
 **An open answered an error is undone.** A failure after open state recorded
 the open, an overwrite's truncate or the file read again, undoes it with
 `Opens.Abandon` under the steps still held, on a context the call's end does
@@ -3378,6 +3418,8 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | §4.6 | A privileged handle is privileged for every request through it. | A backup-intent handle sets owner, group and DACL on a file whose DACL excludes the caller, as `robocopy /B /SECFIX` does; without backup intent each is refused; a rename through a handle opened with `DELETE` succeeds without delete-child. |
 | §5.3 | A delete on close runs at the last close, through the marking open. | A backup-intent open with delete on close of a file whose DACL excludes its caller, and an EA set through it, succeed; with the parent made immutable before the close, the deferred unlink is refused, counted in `vfs_deferred_unlink_refusals_total`, and the file keeps its name. |
 | §5.3 | A disposition with `DeleteNow` unlinks the open's current name in the call; one with `IgnoreReadOnly` passes the read-only marker only through an open holding write attributes. | With a second open held, rename the file and set `DeleteNow` through the first: the new name is not found, the second open reads, `DeletePending` is false and a create of the name succeeds. On a directory with an entry, on a read-only file without `IgnoreReadOnly`, and through an open without delete: refused, the name there. A read-only file marked with `IgnoreReadOnly` goes at the close; through an open without write attributes the mark is refused. |
+| §5.3 | An open that states a type refuses any other for its type, before rights and deny modes. | Over a file, a directory, a symbolic link and a named stream of a directory, each of `RegularOnly`, `DirectoryOnly` and `NonDirectory`: the opens and the `TypeError`s §3.0 names. A file held open denying everything, by a caller with no right on it, with `DirectoryOnly`: `ErrNotDir`, and no recall starts. `CreateNew` with `DirectoryOnly` over a file: `ErrExist`. |
+| §5.3 | A create stores its markers; an overwrite replaces them only when asked, and never clears hidden or system unasked. | Create a read-only file asking write data: granted, and a second open for write refused. With `DeleteOnClose` too: `ErrAccess` with the cause `ReadOnly`, and no file. Overwrite a hidden file with `OverwriteMarkers` and no hidden marker: `ErrAccess`, content and markers unchanged; with it, and archive, as a writer who does not own the file: truncated, hidden and archive set. The same without `OverwriteMarkers`: truncated, the markers unchanged. |
 | §3.0 | An open answers the access stored with it, on a reconnect and a replay too. | Open with `MaximumAllowed`: `Granted` is the resolved mask without that bit. Open for read alone: `Granted` is read alone and `MaximalAccess` more. Withdraw write from the file's ACL, then reconnect and replay: `Granted` unchanged, `MaximalAccess` narrower. |
 | §3.0 | Names an adapter folds are the same exactly when a lookup finds one by the other. | Under `FoldUpcase` `a.txt` and `A.TXT` fold alike, `ß` and `SS` do not, and `a` 0xFF and `A` 0xFF do not; under the identity rule only equal bytes do. |
 | §3.0 | `StatFS` answers the share's name rule, not one read off its case rule. | On a case-insensitive share under the `posix` rule, `UTF8Only` is true and `Names` is `posix`; under the `windows` rule `Names` is `windows`. |

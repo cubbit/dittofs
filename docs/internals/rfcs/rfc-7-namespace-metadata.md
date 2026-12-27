@@ -2017,6 +2017,22 @@ or rename even her own file through such a protocol, since no mode bit implies *
 on a file and nothing here inherits an ACL that would. A cached decision made
 with `via` is keyed on it ([§7.5](#7.5%20A%20cached%20decision%20is%20keyed%20by%20everything%20it%20read)).
 
+**An overwrite's markers go with its content.** An open that replaces a file's
+content may replace its hidden, system, archive and read-only markers in the
+same request ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). That
+change needs the **write data** the overwrite already needs, and not ownership:
+`SetAttrs` is told by `OpenGrant.Overwrite`
+([§11.1](#11.1%20Interface)), which the service sets for that change alone. It
+covers those four markers and nothing else, and every other change of a flag
+keeps its rule.
+
+> decision: a writer who is not the owner replaces the markers by overwriting
+> the file, as MS-FSA 2.1.5.1.2 has it, since the overwrite makes the content
+> theirs. The cost: such a writer can leave another user's file hidden or
+> read-only, which the owner can undo. Ask ownership instead if that is
+> reported as harm; a group member's save by overwrite would then be refused,
+> or keep the old markers.
+
 **Setting times.** A caller with **write data** on a file may set its `Access`
 and `Modify` to the server's time, as `utimensat` with `UTIME_NOW` allows a
 writer. Setting them to a time the client gives needs ownership, **write
@@ -2643,6 +2659,7 @@ type OpenGrant struct {
 	Privileged     bool
 	Via            Handle
 	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it (§7.9)
+	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data right covers the markers (§7.7)
 }
 
 // Orphaned names the file an operation left with no entry; zero when none.
@@ -2695,8 +2712,9 @@ type Capacity interface {
 // store's clock, clamped by ServerTime (§9.4). FlagMask, when set, makes Flags
 // apply only to the flags it names, the rest staying as stored: an empty mask
 // changes none and is still a change of the flags, and nil replaces them all.
-// It is invalid without AttrFlags, as a mode mask is without AttrMode, and a
-// create ignores flags and mask alike. On a directory, a mask naming sparse,
+// It is invalid without AttrFlags, as a mode mask is without AttrMode. A create
+// stores the hidden, system, archive and read-only markers its flags hold and
+// ignores the mask; any other flag in it is ErrInvalid. On a directory, a mask naming sparse,
 // whichever way it sets it, and an unmasked change setting it are ErrIsDir,
 // and nothing changes.
 type Attrs struct {
