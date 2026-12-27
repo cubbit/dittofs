@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"net/netip"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -34,17 +36,18 @@ func (p *Protocol) Tables() []*core.OpTable { return []*core.OpTable{p.table} }
 // check of the stages, whose c is nil, serve no dialect.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	var s settings.SMB
+	var client netip.Addr
 	show := func(string) {}
 	if c != nil {
 		s, _ = c.Settings().(settings.SMB)
-		show = c.SetSession
+		show, client = c.SetSession, c.Remote()
 	}
 	conn, sessions := NewConn(s.Dialects), p.sessions.Connect(show)
 	conn.Sessions = sessions
 	return core.Stages{
 		Header:     headerStage{conn},
 		Security:   security{conn},
-		Router:     &router{table: p.table, conn: c, smb: conn},
+		Router:     &router{table: p.table, conn: c, smb: conn, client: client},
 		Flow:       newFlow(),
 		Hold:       hold{},
 		MaxPending: maxPending,

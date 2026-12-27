@@ -68,7 +68,9 @@ func (hold) Interim(h core.Header, grant bool, after []core.Header, out *resourc
 	} else {
 		now, v.owed = c.withhold(v.h.Credits())
 	}
+	at := len(out.B)
 	out.B = wire.AppendAsyncReply(out.B, v.h, wire.StatusPending, now, asyncID(v.h))
+	v.name(out.B[at:])
 	out.B = wire.AppendError(out.B)
 	return nil
 }

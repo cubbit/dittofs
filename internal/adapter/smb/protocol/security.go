@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -32,14 +33,6 @@ var (
 	errRoom = errors.New("smb: a reply its own room cannot hold in one piece to sign or encrypt")
 )
 
-// Sessions finds the sessions one connection holds: those set up on it, and
-// those it is bound to. It is safe for concurrent use.
-type Sessions interface {
-	// Held is what the connection holds of session: nil where it holds no such
-	// session, as for ID 0.
-	Held(session uint64) *Held
-}
-
 // Held is what a connection holds of one session. It never changes: a session
 // that changes is held anew. What it points at goes on working once the session
 // is gone, so the reply to a LOGOFF is signed.
@@ -56,6 +49,13 @@ type Held struct {
 	// up. Files is its opens.
 	Session *Session
 	Files   *FileIDs
+	setup   *setup // its sign-in, nil once it is set up
+}
+
+// setup is what a connection keeps of a session it is setting up.
+type setup struct {
+	session *Session
+	hash    atomic.Pointer[Preauth] // on 3.1.1, the session's hash up to the last reply; nil before the first
 }
 
 // tree is the session's tree of this ID, nil where it has none.
@@ -116,6 +116,9 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 	if v.sealed { // which proves it, so it needs no signature (MS-SMB2 3.3.5.2.4)
 		return v, nil
 	}
+	if !v.served() {
+		return v, core.ErrNoSession
+	}
 	if err := s.verify(v, rec); err != nil {
 		if err == errSignature && op == wire.CommandCancel {
 			return nil, err
@@ -128,7 +131,35 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 		v.sealer = v.held.Sealer
 		return v, errPlain
 	}
+	if op == wire.CommandSessionSetup {
+		return v, s.hash(v, rec)
+	}
 	return v, nil
+}
+
+// hash takes a SESSION_SETUP that signs a session in on 3.1.1 into that session's
+// hash, which goes on from its connection's and, past the first leg, over the
+// session's own replies (MS-SMB2 3.3.5.5). The session's keys derive from it. Wrap
+// adds the reply. A session that is set up keeps its keys, so its own is over.
+//
+// decision: one that does not open its record is refused, as is one that comes
+// before the reply to the leg before it has gone out, or on a connection whose
+// NEGOTIATE was not hashed. Wrap has one header a record, the first's, so the
+// hash would miss the reply and the client's keys would not be the server's.
+// Overturned by a client that signs in further on in a chain.
+func (s security) hash(v *header, rec *resources.Buf) error {
+	if s.conn.dialect() != wire.Dialect311 || v.held != nil && v.held.setup == nil {
+		return nil
+	}
+	from := s.conn.preauth.Load()
+	if v.held != nil {
+		from = v.held.setup.hash.Load()
+	}
+	if from == nil || v.off != 0 {
+		return fmt.Errorf("%w: a SESSION_SETUP out of its place in the sign-in", core.ErrDecode)
+	}
+	v.preauth = from.Add(v.message(rec))
+	return nil
 }
 
 // unseal returns a header of an encrypted record with the sealer its reply goes
@@ -196,7 +227,7 @@ func (s security) place(v, p *header) {
 	switch {
 	case v.sealed: // unseal has its session
 	case p != nil:
-		v.session = p.session
+		v.session = p.under()
 	default:
 		v.session = v.h.SessionID()
 	}
@@ -207,6 +238,28 @@ func (s security) place(v, p *header) {
 	case v.Op() != wire.CommandTreeConnect && v.h.Flags()&wire.FlagAsyncCommand == 0:
 		v.tree = v.held.tree(v.h.TreeID())
 	}
+}
+
+// served reports whether the session v runs under takes its command. One still
+// being set up takes LOGOFF, CLOSE and LOCK alone, besides what needs no session: a
+// SESSION_SETUP and a CANCEL that is not signed (MS-SMB2 3.3.5.2.9, 3.3.5.16). An
+// ECHO needs none either, but any it names is one the connection set up
+// (3.3.5.17). For every other command a session the connection does not hold is
+// refused where its row's level is checked.
+func (v *header) served() bool {
+	switch v.Op() {
+	case wire.CommandSessionSetup, wire.CommandLogoff, wire.CommandClose, wire.CommandLock:
+		return true
+	case wire.CommandCancel:
+		if !v.signed() {
+			return true
+		}
+	case wire.CommandEcho:
+		if v.held == nil {
+			return v.session == 0
+		}
+	}
+	return v.held == nil || v.held.setup == nil
 }
 
 // verify checks a request's signature against its session's key, and refuses
@@ -264,18 +317,20 @@ func (v *header) needsTree() bool {
 // the client signed the request (MS-SMB2 3.3.4.1.1). core passes a chain's
 // record once, under the header of its first reply: an encrypted one is of one
 // session, and the others of a signed one are signed as chained has them. It is
-// also where a NEGOTIATE's reply is taken into the connection's hash, before it
-// is sent, so the hash is there for the client's next request.
+// also where a reply is taken into the hash its request is in, before it is sent,
+// so the hash is there for the client's next request: a NEGOTIATE's into the
+// connection's, and that of a SESSION_SETUP that takes another leg into its
+// session's.
 func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
 		return nil
 	}
 	if v.preauth != (Preauth{}) && s.conn.dialect() == wire.Dialect311 {
-		sum := v.preauth.Add(reply.B)
-		s.conn.preauth.Store(&sum)
+		s.hashReply(v, reply.B)
 	}
-	if v.signer == nil && v.sealer == nil && !v.inChain() {
+	first := v.signs()
+	if first == nil && v.sealer == nil && !v.inChain() {
 		return nil
 	}
 	front := 0
@@ -294,7 +349,7 @@ func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 	for at := front; ; {
 		r := (*wire.Header)(reply.B[at:])
 		next := int(r.NextCommand())
-		signer := v.signer
+		signer := first
 		// An interim is not signed (MS-SMB2 3.3.4.1.1). It shares its message
 		// ID, and so its AES-GMAC nonce, with the final reply, which is.
 		if r.Status() == wire.StatusPending {
@@ -326,6 +381,36 @@ func (s security) Wrap(h core.Header, reply *resources.Buf) error {
 		return errRoom
 	}
 	return nil
+}
+
+// hashReply takes the reply to v, which opens reply, into the hash v is in.
+func (s security) hashReply(v *header, reply []byte) {
+	if v.Op() == wire.CommandNegotiate {
+		sum := v.preauth.Add(reply)
+		s.conn.preauth.Store(&sum)
+		return
+	}
+	r := (*wire.Header)(reply)
+	held := s.conn.held(v.under())
+	if r.Status() != wire.StatusMoreProcessingRequired || held == nil || held.setup == nil {
+		return
+	}
+	if next := r.NextCommand(); next != 0 {
+		reply = reply[:next]
+	}
+	sum := v.preauth.Add(reply)
+	held.setup.hash.Store(&sum)
+}
+
+// signs is what signs the reply to v: what its session was set up with, for the
+// SESSION_SETUP that did, and for any other what its client signed it with.
+func (v *header) signs() *Signer {
+	if v.made != nil {
+		if m := v.made.Load(); m != nil && m.signer != nil {
+			return m.signer
+		}
+	}
+	return v.signer
 }
 
 // chained is what signs the reply to each signed member of a connection's

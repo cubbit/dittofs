@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -156,6 +157,8 @@ func errorTable() *core.ErrorTable {
 
 		// The stages' and the handlers' own.
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
+		{Err: protocol.ErrTooManySessions, Status: wire.StatusInsufficientResources},
+		{Err: gss.ErrTooManyExchanges, Status: wire.StatusInsufficientResources},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).

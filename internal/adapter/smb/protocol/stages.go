@@ -7,9 +7,11 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -51,13 +53,46 @@ type header struct {
 	owed    uint16 // what its interim withheld, for its final reply to grant
 	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
-	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
+	preauth Preauth // on 3.1.1, the hash up to a NEGOTIATE or a SESSION_SETUP, that one taken in; zero for any other header
 
 	session uint64  // the session it runs under: a related member's is that of the member before it
 	held    *Held   // what the connection held of that session at Unwrap; nil for none
 	tree    *Tree   // the tree Unwrap checked it against: nil where it names none, or none the session has
 	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
 	sealer  *Sealer // encrypts its reply, which is then not signed; nil for a plain one
+
+	// made is what a SESSION_SETUP's handler makes of it, nil for any other
+	// header: a pointer the handler swaps, since the request's interim may be
+	// encoded and wrapped meanwhile, on another goroutine.
+	made *atomic.Pointer[made]
+}
+
+// made is the session a SESSION_SETUP starts or goes on with, which its reply and
+// a related member after it name, and what signs that reply: nil until the
+// session is set up, and for one with no key.
+type made struct {
+	session uint64
+	signer  *Signer
+}
+
+// under is the ID of the session v runs under: what its handler made of it, or
+// what Unwrap found.
+func (v *header) under() uint64 {
+	if v.made != nil {
+		if m := v.made.Load(); m != nil {
+			return m.session
+		}
+	}
+	return v.session
+}
+
+// name writes the session v runs under into its reply's header, which opens
+// reply: a SESSION_SETUP's names the session it made, and a related member's the
+// one of the member before it, where the request's own names neither.
+func (v *header) name(reply []byte) {
+	if id := v.under(); id != 0 {
+		(*wire.Header)(reply).SetSessionID(id)
+	}
 }
 
 // message is h's message in its record, from its header to the next member or
@@ -137,6 +172,9 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 		return nil, err
 	}
 	v := &header{h: h, conn: s.conn, off: off, sealed: sealed, flaw: err}
+	if h.Command() == wire.CommandSessionSetup {
+		v.made = new(atomic.Pointer[made])
+	}
 	switch {
 	case errors.Is(err, wire.ErrNextCommand):
 		v.next = pastEnd
@@ -170,19 +208,21 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 		}
 		v.granted = true
 	}
+	at := len(out.B)
 	if v.async != 0 {
 		out.B = wire.AppendAsyncReply(out.B, v.h, uint32(s), v.grant, v.async)
 	} else {
 		out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)
 	}
+	v.name(out.B[at:])
 	// decision: every status but success gets the ERROR body here, though RFC
 	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
-	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
-	// STATUS_MORE_PROCESSING_REQUIRED on SESSION_SETUP, and an error response
-	// carrying the command's error data, as STATUS_STOPPED_ON_SYMLINK's on
-	// CREATE. No command served here answers one. Overturned by the first that
-	// does: this codec then leaves that pair's body to the command's encoder.
-	if s != 0 {
+	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, and an error
+	// response carrying the command's error data, as STATUS_STOPPED_ON_SYMLINK's
+	// on CREATE. A SESSION_SETUP that takes another leg is the one pair a command
+	// served here answers. Overturned by the next that does, whose body this codec
+	// then leaves to its encoder too.
+	if s != 0 && (v.Op() != wire.CommandSessionSetup || s != wire.StatusMoreProcessingRequired) {
 		out.B = wire.AppendError(out.B)
 	}
 	return nil
@@ -233,9 +273,10 @@ func (headerStage) ReplyLen(h core.Header) int {
 // dialect (RFC 20 §4.8), and the connection's Conn, which every State it
 // builds shares.
 type router struct {
-	table *core.OpTable
-	conn  *core.Conn
-	smb   *Conn
+	table  *core.OpTable
+	conn   *core.Conn
+	smb    *Conn
+	client netip.Addr // the connection's client
 	// negotiated is set by the connection's first SMB2 NEGOTIATE. Requests are
 	// routed each on a goroutine of its own, and core routes each once. An SMB1
 	// NEGOTIATE needs no mark: its message ID is 0, which the window grants
@@ -264,7 +305,8 @@ type routed struct {
 // other request, a related member with no prev included (RFC 20 §4.7). The
 // request's version is its connection's dialect, 0 until NEGOTIATE fixes one, and
 // its level is what its State then holds, so a row that needs a session or a tree
-// the State lacks is refused for it.
+// the State lacks is refused for it. Its Call is its own, built of the session its
+// State holds and of how it came.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	if h.Op() == wire.CommandNegotiate && r.negotiated.Swap(true) {
 		r.conn.Close(ErrNegotiated)
@@ -280,8 +322,12 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		s.Conn = r.smb
 	}
 	if v, ok := h.(*header); ok {
-		s.Charge = v.h.CreditCharge()
+		s.Charge, s.header = v.h.CreditCharge(), v
 		if err := s.settle(v); err != nil {
+			return r.table, nil, err
+		}
+		var err error
+		if q.req.Call, err = s.call(v, r.client); err != nil {
 			return r.table, nil, err
 		}
 	}
@@ -331,6 +377,29 @@ func (s *State) settle(v *header) error {
 		return errState
 	}
 	return nil
+}
+
+// call is what the request v heads calls the service as: with SMB's rules, and
+// under a session as the client at from and what its sign-in proved, protected as v
+// came (RFC 22 §16.1). It is built anew for each request, from the session the
+// request runs under.
+func (s *State) call(v *header, from netip.Addr) (vfs.Call, error) {
+	c := vfs.Call{Caps: vfs.SMBCaps}
+	if s.Session == nil {
+		return c, nil
+	}
+	var err error
+	if c.Identity, err = gss.Identity(s.Session.Proof, from); err != nil {
+		return vfs.Call{}, err
+	}
+	switch {
+	case v.sealed:
+		c.Identity.Protection = vfs.ProtectionPrivacy
+	case v.signer != nil:
+		c.Identity.Protection = vfs.ProtectionIntegrity
+	}
+	c.Session, c.Client = s.Session.Ref(), s.Session.Client
+	return c, nil
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

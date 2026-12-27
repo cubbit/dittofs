@@ -90,6 +90,9 @@ func (h *Header) TreeID() uint32 { return binary.LittleEndian.Uint32(h[offTreeID
 // a signed reply up by (MS-SMB2 3.2.5.1.3).
 func (h *Header) SessionID() uint64 { return binary.LittleEndian.Uint64(h[offSessionID:]) }
 
+// SetSessionID writes the SessionId.
+func (h *Header) SetSessionID(id uint64) { binary.LittleEndian.PutUint64(h[offSessionID:], id) }
+
 // Status is a reply's Status; in a request its offset is ChannelSequence's.
 func (h *Header) Status() uint32 { return binary.LittleEndian.Uint32(h[offStatus:]) }
 

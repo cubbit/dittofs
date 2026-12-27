@@ -35,9 +35,10 @@ const exchangeCost = 512
 // the protocol's handle for it. NewExchanges makes one that holds none
 // between legs, and NewHeldExchanges one that does.
 type Exchanges struct {
-	max    int
-	wait   time.Duration
-	budget *resources.Budget
+	max     int
+	wait    time.Duration
+	budget  *resources.Budget
+	expired func(Key)
 
 	mu      sync.Mutex
 	held    map[Key]*exchange // waiting for a leg or running one; nil when none is ever held
@@ -64,9 +65,10 @@ func NewExchanges() *Exchanges { return &Exchanges{} }
 
 // NewHeldExchanges is an Exchanges that holds each exchange between its legs
 // for at most wait, up to max at once beside those of StepEstablished, each
-// charged to b. Its owner closes it.
-func NewHeldExchanges(max int, wait time.Duration, b *resources.Budget) *Exchanges {
-	return &Exchanges{max: max, wait: wait, budget: b, held: map[Key]*exchange{}}
+// charged to b. expired is told the key of each one whose wait ran out, once it
+// is removed. Its owner closes it.
+func NewHeldExchanges(max int, wait time.Duration, b *resources.Budget, expired func(Key)) *Exchanges {
+	return &Exchanges{max: max, wait: wait, budget: b, expired: expired, held: map[Key]*exchange{}}
 }
 
 // Step runs one leg under key on the peer's token in. It continues the
@@ -232,9 +234,14 @@ func (x *Exchanges) hold(e *exchange) error {
 // Stop, and by then another exchange may be held under the key.
 func (x *Exchanges) expire(key Key, n uint64) {
 	x.mu.Lock()
-	defer x.mu.Unlock()
-	if e := x.held[key]; e != nil && e.waiting == n {
+	e := x.held[key]
+	over := e != nil && e.waiting == n
+	if over {
 		x.removeLocked(e)
+	}
+	x.mu.Unlock()
+	if over {
+		x.expired(key)
 	}
 }
 

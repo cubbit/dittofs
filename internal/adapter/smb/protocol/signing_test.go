@@ -276,7 +276,7 @@ func TestKeysAreNotPrinted(t *testing.T) {
 	secret := []byte("zqjk456789abcdef") // letters first: the time in a log line can hold any digits
 	k := NewSessionKey(secret)
 	conn := talking(0x0210)
-	ss := newMemRegistry()
+	ss := serving{noSessions()}
 	conn.Sessions = ss.connect()
 	s := k.Signer(conn.Negotiated.Load(), Preauth{})
 	ss.setUp(conn.Sessions, Held{Signer: s})

@@ -84,7 +84,8 @@ func TestARequestsSignatureIsChecked(t *testing.T) {
 			{name: "a CANCEL, malformed", msg: asked(cmdCancel, 0, 68, 7, keyed, s), err: wire.ErrNextCommand, closes: true},
 		} {
 			conn := talking(0x0311)
-			ss := newMemRegistry()
+			conn.preauth.Store(&Preauth{}) // as NEGOTIATE leaves one
+			ss := serving{noSessions()}
 			conn.Sessions = ss.connect()
 			if ss.setUp(conn.Sessions, Held{Signer: s}) != keyed || ss.setUp(conn.Sessions, Held{}) != keyless {
 				t.Fatal("the sessions have other IDs")
@@ -153,7 +154,7 @@ func TestAChainIsSignedMemberByMember(t *testing.T) {
 	for name, s := range signers() {
 		other := newSigner(SigningAESCMAC, []byte("another key, 16b"))
 		conn := talking(0x0311)
-		ss := newMemRegistry()
+		ss := serving{noSessions()}
 		conn.Sessions = ss.connect()
 		first, second := ss.setUp(conn.Sessions, Held{Signer: s}), ss.setUp(conn.Sessions, Held{Signer: other})
 		keyless := ss.setUp(conn.Sessions, Held{})
@@ -229,7 +230,7 @@ func TestAChainIsSignedMemberByMember(t *testing.T) {
 func TestAnInterimIsNotSigned(t *testing.T) {
 	for name, s := range signers() {
 		conn := talking(0x0311)
-		ss := newMemRegistry()
+		ss := serving{noSessions()}
 		conn.Sessions = ss.connect()
 		rec := &resources.Buf{B: asked(cmdRead, 0, 0, 0, ss.setUp(conn.Sessions, Held{Signer: s}), s)}
 		h, err := (security{conn}).Unwrap(decoded(t, conn, rec.B), rec, nil)
@@ -256,7 +257,7 @@ func TestALentReplyIsSignedWhole(t *testing.T) {
 	for name, s := range signers() {
 		for _, room := range []int{1024, 0} {
 			conn := talking(0x0311)
-			ss := newMemRegistry()
+			ss := serving{noSessions()}
 			conn.Sessions = ss.connect()
 			rec := &resources.Buf{B: asked(cmdRead, 0, 0, 0, ss.setUp(conn.Sessions, Held{Signer: s}), s)}
 			h, err := (security{conn}).Unwrap(decoded(t, conn, rec.B), rec, nil)
