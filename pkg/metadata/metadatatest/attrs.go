@@ -711,10 +711,14 @@ func testCreateWithXattrs(t *testing.T, kvo Opener) {
 		{"names at the count", append(slices.Clone(full), attr("K0000", "w")), nil, xattrsPerFile},
 	} {
 		// The mode grants its owner nothing, so a right asked would refuse her.
+		f.c.TakeUpdates()
 		h, made, err := ns.Create(ctx, alice, pub, []byte(c.what), metadata.NewFile{Type: entity.Regular, Xattrs: c.list})
 		if err != nil {
 			t.Errorf("a create with %s: %v", c.what, err)
 			continue
+		}
+		if n := f.c.TakeUpdates().Updates; n != 1 {
+			t.Errorf("a create with %s ran %d transactions, want 1", c.what, n)
 		}
 		got := f.heldXattrs(h)
 		if c.held != 0 {
