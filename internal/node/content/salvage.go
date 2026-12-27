@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
 )
@@ -42,11 +44,6 @@ var _ engine.Salvage = Salvage{}
 // errNoMasterKey fails an export on an installation none of whose store
 // configurations holds a master key: a salvage export is never plaintext.
 var errNoMasterKey = fmt.Errorf("content: no store configuration holds a master key to wrap a salvage key under: %w", keys.ErrMaterialUnavailable)
-
-// errKeyServiceOnly fails an export on an installation whose only store
-// configurations holding a master key hold it in a key service, which a
-// salvage key is not wrapped under yet.
-var errKeyServiceOnly = fmt.Errorf("content: only key-service store configurations hold a master key, and a salvage key is not wrapped under one: %w", keys.ErrMaterialUnavailable)
 
 const (
 	salvageKeyLen = 32 // AES-256
@@ -114,23 +111,22 @@ func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 // with none, the installation's lowest store ID that holds one; and none at
 // all fails the export, never sealing it under nothing. So the export opens
 // with the key of whoever holds the journal's shares, else the
-// installation's, a key held in a key service aside (below). Nothing records which journal serves a share, and the engine
-// attaches every share to its one journal, so every share counts as served by
-// j; and the installation's configurations are the ones some namespace names,
-// since a store no namespace names is never listed without a scan of every
-// setting. Withdrawn when a share records its journal, or the node holds one
+// installation's, in a key file or a key service alike. Nothing records which
+// journal serves a share, and the engine attaches every share to its one
+// journal, so every share counts as served by j; and the installation's
+// configurations are the ones some namespace names, since a store no
+// namespace names is never listed without a scan of every setting. Withdrawn when a share records its journal, or the node holds one
 // running provider per store and names the configuration itself.
 //
 // ponytail: builds a provider for each export, as VerifyEscrow does: one KDF
 // per key file of the store, in the escrow checks' slot. Ask the store's
 // running provider once the node holds one.
 //
-// decision: a store whose master key lives in a key service counts as holding
-// none, so the choice passes over it to the next store: nothing here unseals
-// remote.kmip_client_key, and its provider would refuse the configuration
-// before dialing. Any other store's failure fails the export, so a failed read
-// never moves an export under another store's key. Withdrawn once the client
-// key is unsealed here, or the store's running provider is asked.
+// A store whose master key lives in a key service wraps through it, its
+// remote.kmip_client_key unsealed for the one export, so the provider can
+// dial. Any store's failure, a client key that does not unseal among them,
+// fails the export, so a failed read never moves an export under another
+// store's key.
 func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journal.ShareTag) (keys.SalvageWrapper, func(), error) {
 	if k.Records == nil || k.Settings == nil {
 		return nil, nil, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
@@ -139,39 +135,74 @@ func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journa
 	if err != nil {
 		return nil, nil, err
 	}
-	kmip := false
-	for _, store := range append(served, all...) {
+	for _, store := range slices.Concat(served, all) {
 		cfg, _, err := k.ProviderConfig(ctx, store)
 		if err != nil {
 			return nil, nil, err
 		}
-		if cfg.KMIP.Endpoint != "" {
-			kmip = true
+		switch {
+		case cfg.KMIP.Endpoint != "":
+			if cfg.KMIP.ClientKey, err = k.clientKey(ctx, store); err != nil {
+				return nil, nil, err
+			}
+		case cfg.KeyFile == "":
 			continue
+		default:
+			if err := k.noPassphrase(cfg); err != nil {
+				return nil, nil, err
+			}
 		}
-		if cfg.KeyFile == "" {
-			continue
-		}
-		if err := k.noPassphrase(cfg); err != nil {
-			return nil, nil, err
-		}
-		release, err := k.take(ctx)
+		p, err := k.salvageProvider(ctx, store, cfg)
+		// The provider keeps its own copy of the client key.
+		clear(cfg.KMIP.ClientKey)
 		if err != nil {
 			return nil, nil, err
-		}
-		p, err := provider.New(ctx, cfg, k.deps(store, func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
-			return nil, errors.New("content: a salvage wrap writes no keys object")
-		}))
-		release()
-		if err != nil {
-			return nil, nil, openFailed("", "", err)
 		}
 		return p, p.Close, nil
 	}
-	if kmip {
-		return nil, nil, errKeyServiceOnly
-	}
 	return nil, nil, errNoMasterKey
+}
+
+// salvageProvider is store's provider over cfg, built in the escrow checks'
+// slot, which writes no keys object.
+func (k *Keys) salvageProvider(ctx context.Context, store [16]byte, cfg provider.Config) (*provider.Provider, error) {
+	release, err := k.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	p, err := provider.New(ctx, cfg, k.deps(store, func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
+		return nil, errors.New("content: a salvage wrap writes no keys object")
+	}))
+	if err != nil {
+		return nil, openFailed("", "", err)
+	}
+	return p, nil
+}
+
+// clientKey is the KMIP client key store's remote.kmip_client_key names,
+// unsealed under the storage key as the secret that setting owns. The caller clears
+// it once used, and never keeps it.
+func (k *Keys) clientKey(ctx context.Context, store [16]byte) ([]byte, error) {
+	scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: store}
+	row, found, err := k.Settings.Setting(ctx, scope, keyKMIPClientKey)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("content: read %s: %w: %w", keyKMIPClientKey, keys.ErrMaterialUnavailable, err)
+	case !found:
+		return nil, fmt.Errorf("content: the store's master key lives in a key service and %s is unset: %w", keyKMIPClientKey, keys.ErrMaterialUnavailable)
+	case k.Secrets == nil:
+		return nil, fmt.Errorf("content: the node unseals no %s: %w", keyKMIPClientKey, keys.ErrMaterialUnavailable)
+	}
+	var ref entity.SecretRef
+	if err := json.Unmarshal(row.Value, &ref); err != nil {
+		return nil, fmt.Errorf("content: the stored %s does not decode: %w", keyKMIPClientKey, err)
+	}
+	key, err := k.Secrets.Resolve(ctx, secrets.Storage, entity.SecretKey, entity.SecretOwner{Scope: scope, Key: keyKMIPClientKey}, ref)
+	if err != nil {
+		return nil, fmt.Errorf("content: unseal %s: %w: %w", keyKMIPClientKey, keys.ErrMaterialUnavailable, err)
+	}
+	return key, nil
 }
 
 // salvageStores is the stores of the shares' namespaces, then those of the

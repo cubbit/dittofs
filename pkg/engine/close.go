@@ -270,8 +270,9 @@ func (e *Engine) stopRaise(b *stopBound) error {
 	return nil
 }
 
-// stopRetries cancels the retried open of a journal refused at Start and
-// joins it (RFC 8 §2.5 step 3). A retry that is inside Open when it is
+// stopRetries cancels the retried open of a journal refused at Start, and
+// the salvage loop, and joins them (RFC 8 §2.5 step 3), before any journal
+// closes. A retry that is inside Open when it is
 // cancelled sees the closed state when Open returns and closes what it
 // opened, so nothing it opened is left for the step that closes the journals.
 func (e *Engine) stopRetries(b *stopBound) error {
@@ -284,8 +285,8 @@ func (e *Engine) stopRetries(b *stopBound) error {
 		close(retried)
 	}()
 
-	if !b.join(retried, "a retried open") {
-		return stuck("a retried open")
+	if !b.join(retried, "a retried open or the salvage loop") {
+		return stuck("a retried open or the salvage loop")
 	}
 
 	return nil

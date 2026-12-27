@@ -276,16 +276,16 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   wiring refuses only when no such configuration has a master key (D8). A store configuration no
   namespace names is not a candidate, since nothing lists the stores without a scan of every
   setting; and nothing records which journal serves a share, so every share counts as served by
-  the journal. Until the node unseals `remote.kmip_client_key` (T20.3), a configuration whose
-  master key lives in a key service counts as holding none and is passed over, the export refused
-  as key-service-only when no other has one; any other configuration's failure fails the export,
-  so a failed read never moves it under another configuration's key. RFC 5 epic
+  the journal. A configuration whose master key lives in a key service wraps through it, its
+  `remote.kmip_client_key` unsealed for the one export (T20.3; T20.2 passed such a configuration
+  over until then); any configuration's failure, a client key that does not unseal among them,
+  fails the export, so a failed read never moves it under another configuration's key. RFC 5 epic
   6's D13 then reads "the configuration the content wiring names for the stranded tag's journal".
   This needs no new setting and keeps the export readable by whoever holds that journal's shares'
   key, or the installation's. Rejected: an installation-level salvage configuration named once in the bootstrap,
   explicit but a setting an operator must get right before any loss, which RFC 13 Appendix C would
   gain. Taking `journal` and `tag` keeps the choice in the wiring, so a later change rewrites one
-  adapter, not the engine. `decision:` markers at the wiring's choice and at the key-service skip.
+  adapter, not the engine. A `decision:` marker at the wiring's choice.
   Prior art: a KMS envelope encryption client, which hands the caller an encryptor and never the
   data key (from memory).
 - **D6, the salvage path check compares device, mount source and what shares free space, on each
@@ -352,8 +352,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   withdrawn when RFC 26's recovery import defines the reader, which then owns the format. The file
   is synced, renamed, and its directory synced, and the directory is synced into its parent on
   every export, not only the one that made it, before `Forget` runs; a failed sync after the rename
-  removes the renamed file. A failed attempt removes its `.tmp-` file, and the loop's first
-  round at each start removes any `.tmp-` file under `salvage.path` a crash left. The file calls go
+  removes the renamed file. A failed attempt removes its `.tmp-` file, and the first round that
+  finds the path accepted removes the `.tmp-` files a crash left in each open journal's directory; a
+  journal that opens later is swept in its own first round. The file calls go
   through a small interface over `os`, so a pass-through recorder asserts the syncs reach the
   filesystem before `Forget` (CLAUDE.md "Outputs are not interactions"). Prior art: the
   write-to-temporary-then-rename of `git`'s object store and `rsync` (from memory).
@@ -447,7 +448,10 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 - **D14, one background loop exports and re-asks every 30 s.** After serving starts, one goroutine
   per engine, beside the first part's `retryUnsuitable`, runs each round: each journal's stranded
   tags in turn, then every destroyed material still unknown or errored (D10). A tag whose export
-  fails raises `stranded_export_failed` and is tried again at the next round; one whose export is
+  fails raises `stranded_export_failed` and is tried again after a wait that starts at 30 s and
+  doubles with each failure in a row, to 8 minutes. A tag one of the journal's `TagConflicts`
+  names is refused, never exported or forgotten, since its export would miss the file recovery
+  lists under the other tag (RFC 1 §3). One whose export is
   complete but whose `Forget` failed (`ErrHandleOpen`, the headroom refused, the journal read-only)
   is retried with `Forget` alone, the condition standing, its cause the `Forget` error. The
   condition is raised only while its tag is still in the journal's `Stats().Shares`. A tag stranded
@@ -636,8 +640,8 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     that does not read each raise
     `stranded_export_failed` naming the tag, never fail a request, and are retried; the tag's held
     bytes stay in `Stats().Shares` until the export succeeds.
-  - Fixed while serving, the next round exports, forgets, and the condition is gone at the next
-    `Stats` with no restart; a `Forget` refused after a complete export is retried alone.
+  - Fixed while serving, the tag's next try, at most 8 minutes later, exports, forgets, and the
+    condition is gone at the next `Stats` with no restart; a `Forget` refused after a complete export is retried alone.
   - An installation whose only master key lives in a key service exports, its salvage key wrapped
     under that key; a client key the secret provider refuses to unseal fails the export, never
     moving it to another store.
@@ -657,7 +661,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     seam's fault rule, the same, `Forget` not called while it stands (catches a tag forgotten with
     a gap, R23).
   - A `Forget` refused once by a fault wrapper around the journal (kind 3): one export written,
-    `Forget` retried alone at the next round.
+    `Forget` retried alone at the tag's next try.
   - Over the first part's real journal on a real directory: a crash after the rename and before
     `Forget`, then a restart, strands and exports the tag again and forgets it, and a `.tmp-` file
     left by a crash is gone after the first round (catches a tag lost or forgotten unexported across

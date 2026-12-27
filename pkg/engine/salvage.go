@@ -71,13 +71,15 @@ const (
 	salvageFileMode fs.FileMode = 0o600
 )
 
-// salvageFS is the filesystem calls an export makes. osFS is the real one;
+// salvageFS is the filesystem calls an export or the sweep makes. osFS is the real one;
 // a check passes a recorder around it, so the syncs and the rename are
 // asserted to reach the filesystem.
 type salvageFS interface {
 	Mkdir(name string, perm fs.FileMode) error
 	// Lstat describes name, not following a symbolic link.
 	Lstat(name string) (fs.FileInfo, error)
+	// ReadDir lists directory name.
+	ReadDir(name string) ([]fs.DirEntry, error)
 	// Create creates name, which must not exist, for writing.
 	Create(name string) (salvageFile, error)
 	Rename(oldName, newName string) error
@@ -95,10 +97,11 @@ type salvageFile interface {
 
 type osFS struct{}
 
-func (osFS) Mkdir(name string, perm fs.FileMode) error { return os.Mkdir(name, perm) }
-func (osFS) Lstat(name string) (fs.FileInfo, error)    { return os.Lstat(name) }
-func (osFS) Rename(oldName, newName string) error      { return os.Rename(oldName, newName) }
-func (osFS) Remove(name string) error                  { return os.Remove(name) }
+func (osFS) Mkdir(name string, perm fs.FileMode) error  { return os.Mkdir(name, perm) }
+func (osFS) Lstat(name string) (fs.FileInfo, error)     { return os.Lstat(name) }
+func (osFS) ReadDir(name string) ([]fs.DirEntry, error) { return os.ReadDir(name) }
+func (osFS) Rename(oldName, newName string) error       { return os.Rename(oldName, newName) }
+func (osFS) Remove(name string) error                   { return os.Remove(name) }
 
 func (osFS) Create(name string) (salvageFile, error) {
 	return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, salvageFileMode)
@@ -165,15 +168,8 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 
 	jdir := filepath.Join(dir, hex.EncodeToString(id[:]))
 	if err := s.fsys.Mkdir(jdir, salvageDirMode); errors.Is(err, fs.ErrExist) {
-		// A directory found, not made, is used only as the export would make it.
-		fi, err := s.fsys.Lstat(jdir)
-		if err != nil {
+		if err := checkSalvageDir(s.fsys, jdir); err != nil {
 			return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
-		}
-		// Windows reports every directory's mode as 0777, so only the type is
-		// checked there.
-		if !fi.IsDir() || runtime.GOOS != "windows" && fi.Mode().Perm()&^salvageDirMode != 0 {
-			return fmt.Errorf("engine: salvage tag %d: %s is %v, want a directory of mode %v at most", tag, jdir, fi.Mode(), salvageDirMode)
 		}
 	} else if err != nil {
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
@@ -231,6 +227,22 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 		// The export is removed, as a crash may undo its rename, and the next
 		// export writes the tag again.
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, errors.Join(err, s.fsys.Remove(name)))
+	}
+	return nil
+}
+
+// checkSalvageDir refuses a journal's salvage directory that was found, not
+// made, unless it is one the export would make: a directory, not a symbolic
+// link, of mode salvageDirMode at most.
+func checkSalvageDir(fsys salvageFS, jdir string) error {
+	fi, err := fsys.Lstat(jdir)
+	if err != nil {
+		return err
+	}
+	// Windows reports every directory's mode as 0777, so only the type is
+	// checked there.
+	if !fi.IsDir() || runtime.GOOS != "windows" && fi.Mode().Perm()&^salvageDirMode != 0 {
+		return fmt.Errorf("%s is %v, want a directory of mode %v at most", jdir, fi.Mode(), salvageDirMode)
 	}
 	return nil
 }

@@ -724,6 +724,12 @@ read through a handle of the tag attached for the purpose — and only then
   tag stays stranded, its extents unevictable, and `Forget` of the tag waits for
   its export.
 
+> v1.0 meets this MUST only on a node with offload on. A node with offload off
+> runs no salvage: it keeps each stranded tag held and unevictable, as before,
+> and raises no `stranded_export_failed`. The RFC 8 offload plan's deferral
+> ledger (§6.1) holds the row that brings salvage to every node once offload is
+> on by default (amended 2026-12-24, the user's decision).
+
 The journal offers no shortcut: a tag forgotten unread would drop dirty bytes
 that may be the only copy of a lost share's content.
 
