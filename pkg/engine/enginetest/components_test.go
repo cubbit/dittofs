@@ -1,6 +1,10 @@
 package enginetest
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/engine"
+)
 
 // TestMissingIsInOrder checks, over every subset asked and every subset built,
 // that New's refusal names the first component asked and not built in the
@@ -76,5 +80,29 @@ func TestRefuseText(t *testing.T) {
 	const want = "fixture: the gates' switch is not built"
 	if got := refuse("the gates' switch"); got != want {
 		t.Errorf("refuse(%q) = %q, want %q", "the gates' switch", got, want)
+	}
+}
+
+// WithoutReadahead hands every start both of the fixture's shares with a
+// read-ahead cap below one block; without it both keep the node's cap.
+func TestWithoutReadaheadBindsEveryShareWithReadaheadOff(t *testing.T) {
+	// Each fixture runs in its own subtest, so one's profiler watch ends
+	// before the next begins.
+	for _, c := range []struct {
+		name string
+		opts []Option
+		want int64
+	}{
+		{"with the option", []Option{WithoutReadahead()}, NoReadaheadBytes},
+		{"without it", nil, ShareSettings.ReadaheadBytes},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := New(t, c.opts...)
+			for _, s := range []engine.Share{f.Share, f.Second} {
+				if s.Settings.ReadaheadBytes != c.want {
+					t.Errorf("share %v bound with readahead.max_bytes %d, want %d", s.ID, s.Settings.ReadaheadBytes, c.want)
+				}
+			}
+		})
 	}
 }

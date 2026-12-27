@@ -49,7 +49,12 @@ type binding struct {
 	flow syncer.Flow
 	// fillBound is the bytes of the share's demanded fills in flight.
 	fillBound fillBound
+	// hints is the share's queued read-ahead and its consumers.
+	hints hints
 }
+
+// quiesced answers whether the share is quiesced.
+func (b *binding) quiesced() bool { return b.state.Load() == uint32(Quiesced) }
 
 // holdsNoJournal reports whether b, which may be nil, is no share the engine
 // serves: a share with no binding, or a removed one that holds only its tag,
@@ -78,7 +83,7 @@ func (e *Engine) bindingOf(s entity.ShareID) (*binding, error) {
 		return nil, err
 	}
 
-	if ShareState(b.state.Load()) == Quiesced {
+	if b.quiesced() {
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
 	}
 

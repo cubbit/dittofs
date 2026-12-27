@@ -37,14 +37,54 @@ func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0
-	for i := range e.readState.shards {
-		sh := &e.readState.shards[i]
+	for i := range e.spec.reads.shards {
+		sh := &e.spec.reads.shards[i]
 		sh.mu.Lock()
 		n += len(sh.m)
 		sh.mu.Unlock()
 	}
 	return n
 }
+
+// SpeculationIdleForTest reports whether share s has no read-ahead hint
+// queued and no consumer running, and the engine no fill in flight.
+func (e *Engine) SpeculationIdleForTest(s entity.ShareID) bool {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q) == 0 && b.hints.running == 0 && e.FillingIdleForTest()
+}
+
+// FillingIdleForTest reports whether no fill and no read-ahead consumer runs
+// in the engine.
+func (e *Engine) FillingIdleForTest() bool { return e.filling.st.Load()&^shutBit == 0 }
+
+// ReadWindowForTest is file f's read-ahead window in blocks, and whether the
+// read table remembers f.
+func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
+	sh := e.spec.reads.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[f]
+	if !ok {
+		return 0, false
+	}
+	return el.Value.(*readState).window, true
+}
+
+// QueuedHintsForTest is how many read-ahead hints share s has queued.
+func (e *Engine) QueuedHintsForTest(s entity.ShareID) int {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q)
+}
+
+// ReadaheadBlock is the block the read-ahead window counts in.
+const ReadaheadBlock = readaheadBlock
+
+// HintConsumers is the most read-ahead consumers one share runs at once.
+const HintConsumers = hintConsumers
 
 // Quarter is how much of its block a read may miss, 1/Quarter of it, and
 // still ask for only its chunks.

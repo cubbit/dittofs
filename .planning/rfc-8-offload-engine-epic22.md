@@ -221,7 +221,7 @@ by T22.6's acceptance check, since a file that still holds a red row's entry pas
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R33 | Question 1: fill-always, the fill rule and fill-never compared on a large-file workload by hit rate and write refusals, the fill low-water mark taking the value that comparison selects; the scan threshold measured on a workload whose reads form scans past the read-ahead window | invariant | RFC 8 §16 (1), §7.3; RFC 13 Appendix B (fill low-water mark) | T22.3 |
+| R33 | Question 1: fill-always, the fill rule and fill-never compared on a large-file workload by hit rate and write refusals, the fill low-water mark taking the value that comparison selects; the scan threshold measured on a workload whose reads form scans past the read-ahead cap | invariant | RFC 8 §16 (1), §7.3; RFC 13 Appendix B (fill low-water mark) | T22.3 |
 | R34 | Question 4: the dirty-byte threshold and `offload.max_age` take the values a streaming workload (B1, B6) selects, by whether the age bound rather than the byte bound fragments blocks; `offload.retry_min`, `offload.retry_max` and `offload.retry_max_pressure` take the values failing-store and recovered-store runs select, the cap neither hammering a failing store nor leaving a recovered one idle | invariant | RFC 8 §16 (4), §6.2, §6.3; RFC 13 Appendix B | T22.3 |
 | R35 | Question 2's read-ahead cap: `readahead.max_blocks` and `readahead.max_bytes` measured across caps, by B4's sequential bytes fetched per byte read and B8's first-byte latency | invariant | RFC 8 §16 (2), §7.4; RFC 13 Appendix B | T22.3 |
 | R36 | A setting's default takes the value its settling measurement selects, with no headroom and no miss; the RFC 13 row records it. The one default whose selecting measure is a latency, the read-ahead cap, is recorded and not settled (D10) | invariant | RFC index, "A proposed target is replaced once" | T22.3 |
@@ -337,7 +337,7 @@ the emulator, by hand, which §1.2 records.
   - the fill low-water mark: the value with the highest hit rate among those with no more write
     refusals than fill-never, on B4's large file with writes beside its reads; fill-never is the mark
     at 100 % of the maximum footprint, fill-always at 0 %;
-  - the scan threshold: the smallest value at which B4's sequential scan past the window fills
+  - the scan threshold: the smallest value at which B4's sequential scan past the read-ahead cap fills
     nothing it does not read again, on B4's sequential workload;
   - the dirty-byte threshold and `offload.max_age`: the smallest age, and the smallest threshold, at
     which B6's stream closes no block below target except a file's last. A larger age fragments no

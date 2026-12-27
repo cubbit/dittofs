@@ -82,6 +82,7 @@ type remoteRig struct {
 	// fillFaults is each handle the fake journal opened, in order, the
 	// rig's share's first, under a fault wrapper of its Fill.
 	fillFaults []*enginetest.FillFaults
+	deps       engine.Deps // the engine's, as New was handed them
 }
 
 // rigOpts is what a test asks of newRemote.
@@ -98,6 +99,8 @@ type rigOpts struct {
 	// default: a test whose blocks and fills stay in the store and the
 	// journal until it ends gives room for both.
 	heapSlack uint64
+	// fetchWorkers is the syncer's fetch workers; zero is rigFetchWorkers.
+	fetchWorkers int
 }
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
@@ -109,6 +112,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		if o.content != nil {
 			d.Content = o.content(d.Content)
 		}
+		r.deps = *d
 	}}
 	wrap := func(h engine.Handle) engine.Handle {
 		ff := enginetest.NewFillFaults(h)
@@ -155,7 +159,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	}
 	r.clock = sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	r.sy, err = pool.New(pool.Config{
-		UploadWorkers: 1, FetchWorkers: rigFetchWorkers,
+		UploadWorkers: 1, FetchWorkers: cmp.Or(o.fetchWorkers, rigFetchWorkers),
 		Max: int64(poolMax), MaxDecodeLen: int64(c.MaxDecodeLen(poolMax)), HeaderCap: int64(hdr),
 		BlockTarget: rigBlockTarget, MaxChunks: rigMaxChunks, Clock: r.clock, Logger: discard,
 	})
@@ -456,6 +460,28 @@ type recFlow struct {
 	mu       sync.Mutex
 	wants    [][]remote.ChunkRange
 	censuses []remote.Census
+	pre      []prefetchCall // each Prefetch, in the order it was called
+}
+
+// prefetchCall is one Prefetch a flow was asked for: the block, and the
+// chunks wanted, none for the whole block.
+type prefetchCall struct {
+	name remote.Name
+	want []remote.ChunkRange
+}
+
+func (f *recFlow) Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
+	f.mu.Lock()
+	f.pre = append(f.pre, prefetchCall{name: name, want: slices.Clone(want)})
+	f.mu.Unlock()
+	return f.Flow.Prefetch(ctx, name, want, census)
+}
+
+// prefetched is every Prefetch the flow was asked for, in order.
+func (f *recFlow) prefetched() []prefetchCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pre)
 }
 
 func (f *recFlow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
