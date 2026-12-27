@@ -1505,6 +1505,7 @@ func (f *Fixture) startOrErr() error {
 	if len(f.others) > 0 || f.handSecond {
 		shares = append(shares, f.Second) // on its own device every start serves it; else a restart hands it as bound
 	}
+	served := shares // each shard once, as a node serves every share it starts; the refusing copies below add none
 	if f.refuseFirst.Load() {
 		refused := f.Share
 		refused.Settings.MaxAge = 0
@@ -1524,8 +1525,10 @@ func (f *Fixture) startOrErr() error {
 	f.E = e
 	if f.svc == nil {
 		f.starts++
-		if err := f.Opens.Recovery().ServeShard(ctx, f.Share.ID, f.Share.Shard, f.starts); err != nil {
-			t.Fatalf("fixture: serve shard: %v", err)
+		for _, s := range served {
+			if err := f.Opens.Recovery().ServeShard(ctx, s.ID, s.Shard, f.starts); err != nil {
+				t.Fatalf("fixture: serve shard: %v", err)
+			}
 		}
 	}
 

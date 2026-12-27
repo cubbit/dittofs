@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // Each restart that hands Start every bound share hands it the second share
@@ -76,5 +81,59 @@ func TestRestartAllAnsweringStartAnswersStartsError(t *testing.T) {
 	}
 	if f.E != nil {
 		t.Errorf("f.E after the failed Start = %v, want nil", f.E)
+	}
+}
+
+// resumeBackstop bounds the wait for a resumed clone to finish; resumePoll is
+// the pause between polls of its destination, each advancing the clock a
+// second so a retry the resumption waits on comes due.
+const (
+	resumeBackstop = 10 * time.Second
+	resumePoll     = 10 * time.Millisecond
+)
+
+// A clone inside the second share, crashed before its phase 1, finishes after
+// CrashAll: its phase 2 holds the source open, which needs the second share's
+// shard served, as a node serves the shard of every share it starts.
+func TestCrashAllFinishesACloneOfTheSecondShare(t *testing.T) {
+	f := New(t)
+	ctx := t.Context()
+	if err := f.E.Bind(ctx, f.Second); err != nil {
+		t.Fatalf("Bind the second share: %v", err)
+	}
+	_, src := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "src", metadata.Regular(0o644))
+	_, dst := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "dst", metadata.Regular(0o644))
+	const size = 4096
+	p := bytes.Repeat([]byte{'s'}, size)
+	if _, err := f.E.Write(ctx, f.Second.ID, src.ID, 0, p, engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("write the source: %v", err)
+	}
+	if _, err := f.HandleOf(f.Second.Tag).Sync(ctx, journal.NewFileID(src.ID)); err != nil {
+		t.Fatalf("Sync the source: %v", err)
+	}
+	f.AwaitSpares(1)
+	entered, release := f.HoldNextClone()
+	e, cloned := f.E, make(chan struct{})
+	go func() {
+		defer close(cloned)
+		_ = e.Clone(ctx, f.Second.ID, src.ID, f.Second.ID, dst.ID, vfserr.Extent{Len: size}) // the crashed process's answer, of no matter
+	}()
+	<-entered
+	f.CrashAll()
+	release()
+	<-cloned
+
+	// The resumption runs on the engine's own goroutine, so the wait polls
+	// the destination's read, the real condition.
+	got := make([]byte, size)
+	var err error
+	for end := time.Now().Add(resumeBackstop); time.Now().Before(end); time.Sleep(resumePoll) {
+		if _, err = f.E.Read(ctx, f.Second.ID, dst.ID, 0, got); err == nil {
+			break
+		}
+		f.Clock.Advance(time.Second)
+	}
+	if err != nil || !bytes.Equal(got, p) {
+		t.Errorf("the resumed clone's destination read = %v, or other bytes than the source's; want the source's %d bytes", err, size)
 	}
 }
