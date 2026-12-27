@@ -35,8 +35,9 @@ type readInfo struct {
 	// Scan is the bytes of the sequential scan the read continues, its own
 	// included; zero for a read that continues none.
 	Scan int64
-	// Window is the read-ahead window's cap in bytes, the most the window
-	// can be: readahead.max_blocks blocks or readahead.max_bytes, the smaller.
+	// Window is the share's read-ahead cap in bytes: readahead.max_blocks
+	// blocks or readahead.max_bytes, the smaller. The window never passes it,
+	// and stops short of it at maxWindowBlocks.
 	Window int64
 }
 
@@ -44,14 +45,14 @@ type readInfo struct {
 // them.
 const (
 	declinedLowWater = "low_water" // the journal's free capacity is below the low-water mark
-	declinedScan     = "scan"      // the read is part of a scan longer than the window's cap
+	declinedScan     = "scan"      // the read is part of a scan longer than the read-ahead cap
 	declinedBound    = "bound"     // the share's fills in flight have no room for it
 )
 
 // fill decides whether a demanded extent's fetched bytes fill the journal:
 // they do unless the journal's free capacity is below the fill low-water
 // mark, or the read is part of a sequential scan longer than the read-ahead
-// window can be. A declined extent answers the reason. It does no I/O and
+// cap. A declined extent answers the reason. It does no I/O and
 // keeps no state. A scan's first read is never declined as a scan, however
 // long.
 func fill(r readInfo, s journalStats) (fills bool, declined string) {
@@ -64,7 +65,7 @@ func fill(r readInfo, s journalStats) (fills bool, declined string) {
 	return true, ""
 }
 
-// windowCap is the read-ahead window's cap: blocks blocks of blockSize bytes,
+// windowCap is the share's read-ahead cap: blocks blocks of blockSize bytes,
 // or bytes when that is smaller. The product is never formed past bytes, so
 // it cannot overflow.
 func windowCap(blocks int, bytes, blockSize int64) int64 {

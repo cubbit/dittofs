@@ -290,8 +290,8 @@ func TestHeldExchangesTimeOut(t *testing.T) {
 }
 
 // An exchange is not timed out while a leg of it runs, however long: the leg
-// ends in its Context, and one place is free after it. Catches a wait's timer
-// left running through the next leg, which would remove the exchange under it.
+// ends in its Context, and one place is free after it. Catches a leg that does
+// not end the wait before it, whose timeout then removes the exchange.
 func TestARunningLegIsNotTimedOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
@@ -428,35 +428,46 @@ func TestAClosedExchangesRefusesEveryLeg(t *testing.T) {
 	refused(t, "an established session's first leg", x.StepEstablished, "established", never(t), nil, vfs.ErrLogonFailure)
 }
 
-// Exchanges begun, continued and dropped one after another leave no memory
-// behind, though each could have waited an hour. Catches a timer left running
-// when a leg begins or an exchange is removed: a client that signs in over and
-// over would have the server keep them all, charged to no one.
+// Exchanges begun, continued and removed one after another, each on a
+// connection of its own, leave no memory behind, though each could have waited
+// an hour. Catches a timer left running when a leg begins, an exchange is
+// dropped or its connection closes: a client that signs in over and over would
+// have the server keep them all, charged to no one.
 func TestRemovedExchangesLeaveNoTimers(t *testing.T) {
 	const rounds, keySize = 2000, 1 << 10
-	x := gss.NewHeldExchanges(1, time.Hour, resources.NewBudget("connection state", 1<<20))
-	m := &stalls{newFixture(t).twoLegs(t)}
 	inUse := func() uint64 {
 		runtime.GC()
 		var s runtime.MemStats
 		runtime.ReadMemStats(&s)
 		return s.HeapAlloc
 	}
-	before := inUse()
-	for range rounds {
-		key := gss.Key(bytes.Repeat([]byte{'k'}, keySize)) // which a timer left running keeps
-		for range 2 {
-			if _, _, err := x.Step(t.Context(), key, makes(m), nil); err != nil {
-				t.Fatalf("a leg = %v, want the exchange held", err)
+	for _, tc := range []struct {
+		name   string
+		remove func(*gss.Exchanges, gss.Key)
+	}{
+		{name: "dropped", remove: (*gss.Exchanges).Drop},
+		{name: "closed", remove: func(x *gss.Exchanges, _ gss.Key) { x.Close() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &stalls{newFixture(t).twoLegs(t)}
+			b := resources.NewBudget("connection state", 1<<20)
+			before := inUse()
+			for range rounds {
+				x := gss.NewHeldExchanges(1, time.Hour, b)
+				key := gss.Key(bytes.Repeat([]byte{'k'}, keySize)) // which a timer left running keeps
+				for range 2 {
+					if _, _, err := x.Step(t.Context(), key, makes(m), nil); err != nil {
+						t.Fatalf("a leg = %v, want the exchange held", err)
+					}
+				}
+				tc.remove(x, key)
+				runtime.Gosched() // so the runtime clears the timers stopped
 			}
-		}
-		x.Drop(key)
-		runtime.Gosched() // so the runtime clears the timers stopped
+			if after := inUse(); after > before+rounds*keySize/2 {
+				t.Errorf("%d exchanges %s left %d bytes in use, want under %d", rounds, tc.name, after-before, rounds*keySize/2)
+			}
+		})
 	}
-	if after := inUse(); after > before+rounds*keySize/2 {
-		t.Errorf("%d exchanges removed left %d bytes in use, want under %d", rounds, after-before, rounds*keySize/2)
-	}
-	runtime.KeepAlive(x)
 }
 
 // A leg sent on another connection, to its own Exchanges, finds none under the
@@ -483,6 +494,24 @@ func TestAnExchangeTheBudgetRefusesIsNotHeld(t *testing.T) {
 	empty(t, "after it", b)
 	refused(t, "its second leg", x.Step, handle, nil, nil, gss.ErrNoExchange)
 	last(t, x.Step, handle, makes(gss.Kerberos(f.svc, nfsStep)), firstToken(t, f.twoLegs(t)))
+}
+
+// A later leg whose growth the budget has no room for ends its exchange as short
+// of resources, and gives back all it was charged. Catches the growth held
+// uncharged, and the first leg's charge kept by an exchange no one can continue.
+func TestAnExchangeThatOutgrowsTheBudgetEnds(t *testing.T) {
+	f := newFixture(t)
+	x, b := held(1)
+	rep := f.first(t, x.Step, handle, &late{Mechanism: f.twoLegs(t)})
+	rest, err := b.Reserve(1<<20 - b.Reserved())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "a second leg that keeps its token", x.Step, handle, nil, rep, gss.ErrTooManyExchanges)
+	rest.Release()
+	empty(t, "after it", b)
+	refused(t, "a third leg", x.Step, handle, nil, nil, gss.ErrNoExchange)
+	f.first(t, x.Step, handle, f.twoLegs(t))
 }
 
 // A leg that leaves its exchange no larger gives up none of its charge: with

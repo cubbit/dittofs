@@ -13,9 +13,9 @@ import (
 
 // Deps is what the composition root hands New. Each interface holds exactly
 // the methods the engine calls on that component, and the root passes the
-// component's own type as it. Every member but VersionBlock and FreeSpace is
-// required: New refuses a missing one by name, so a fixture supplies stubs of
-// the whole interface, never nil.
+// component's own type as it. Every member but VersionBlock, FreeSpace,
+// Salvage and SalvageCheck is required: New refuses a missing one by name, so
+// a fixture supplies stubs of the whole interface, never nil.
 //
 // decision: Deps holds no carver, chain, puts or material yet, and New
 // refuses none, though the pipeline cuts through its Carver port: offload is
@@ -32,6 +32,18 @@ type Deps struct {
 	// exported (RFC 1 §3), empty when unset. Start checks it against every
 	// device; an unset or refused path does not stop the node.
 	SalvagePath string
+	// Salvage seals the exports of stranded tags. Nil runs no salvage: the
+	// stranded tags stay held and unexported, and no stranded_export_failed
+	// is raised.
+	//
+	// decision: the root passes none until the offload flag turns offload on,
+	// so a default node keeps its stranded tags held exactly as before the
+	// salvage rounds. Pass it on every node once offload is on by default.
+	Salvage Salvage
+	// SalvageCheck refuses a set salvage.path that shares storage with one of
+	// devices. Nil runs the real check; only a test sets it, to keep its
+	// journal and its salvage path on one disk.
+	SalvageCheck func(path string, devices []string) error
 	// JournalPerDevice serves a journal on each of Devices, each share on the
 	// journal its shards name. Off, the default, Start refuses more than one
 	// device and reads no share's journals, as before per-device journals.
@@ -141,8 +153,6 @@ type Handle interface {
 // wrapped under the installation's current master key and bound to export
 // (RFC 5 Appendix B.2). The engine never holds the key: the composition root
 // draws and wraps it, and hands back only what seals.
-//
-// decision: no engine path takes one yet, so a node runs no salvage.
 type Salvage interface {
 	NewSeal(ctx context.Context, journal journal.JournalID, tag journal.ShareTag, export []byte) (Seal, error)
 }

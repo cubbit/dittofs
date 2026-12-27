@@ -1340,7 +1340,7 @@ primary of the file's shard.
 | journal handle, one per share per journal | [RFC 1 §3](rfc-1-journal.md#3.%20Interface) | its journal | — | the journal's `Share` | engine → storage binding | `Close` then the tag's `Forget` in `Drop`; `Close` alone at node stop |
 | work queue, one per journal | one instance of the shared work scheduler with the engine's two sources, offload and removals ([§6.1](#6.1%20The%20work%20queue)) | journal statistics, the policy functions | the policy functions, the offload pipeline | internal | engine at `Start` step 6 → engine | its dispatch starts at step 7; `Close` stops and joins it |
 | offload pipeline | one state machine per pass ([§6.3](#6.3%20The%20offload%20pipeline)) | the offer, carver, assembler, flow, `Existence`, `Content` | the carver, assembler, flow, `Existence`, `Content` | internal | work queue → the pass | joined by `Close`; a pass outlives no component (E13) |
-| speculator | per-open-file frontiers, pre-warm plans ([§7.4](#7.4%20The%20speculator)) | journal statistics, the flow's `Prefetch` | the flow's `Prefetch` | internal | engine → engine | memory only; cancelled by `Close` |
+| speculator | per-file frontiers, pre-warm plans ([§7.4](#7.4%20The%20speculator)) | journal statistics, the flow's `Prefetch` | the flow's `Prefetch` | internal | engine → engine | memory only; cancelled by `Close` |
 | carver and block assembler | [RFC 2](rfc-2-carver.md) | — | — | `Deps.Carver` | a value, not a component | stateless; the offload pipeline calls `Cut` |
 | syncer | [RFC 3](rfc-3-syncer.md), shared pools | the remote block stores | the remote block stores | `Deps.Syncer` | root → root | the engine opens one flow per share at attach and closes it in `Drop` or `Close`; the root closes the syncer after the engine |
 | remote block store | [RFC 4](rfc-4-remote-tier.md)'s codec, [RFC 5](rfc-5-transforms.md)'s transforms | — | the remote service | reached only through the share's flow | root, registered with the syncer, ref-counted per configuration → root | open while any flow names it |
@@ -2508,7 +2508,7 @@ file for the scheduler ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)).
 | --- | --- | --- | --- |
 | **Capture** | under the files' guards ([§6.4](#6.4%20The%20offload%20guard%20is%20narrow)), syncs the files and commits their pending existence ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)) — behind a cut's closed gate, only up to the cut point; content above it waits for the gate to reopen — then opens the offer with `OffloadMany`, passing each file's `Through` as the version that commit covered, so the journal offers nothing whose existence it did not commit ([RFC 1 §3.3](rfc-1-journal.md#3.3%20Offload)), and recording with it the share's write namespace and that namespace's chunk-ID key, which the carve uses ([§6.6](#6.6%20A%20block%27s%20name%20is%20minted%2C%20and%20its%20intent%20recorded%2C%20before%20the%20put)) | guards, briefly; then the offer | nothing was offered; the pass is retried after backoff |
 | **Carve** | reads the covering lookup of each run, then runs the carver over each run of the offer ([§6.7](#6.7%20A%20run%20is%20what%20the%20journal%20offers%2C%20widened%20only%20to%20re-tile)) | the offer | a failed lookup or carve ends the pass; blocks already reported stay reported, the rest stay **Dirty**; retried |
-| **Assemble** | folds the chunks into block plans with the block assembler ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), every chunk carried ([§6.5](#6.5%20The%20dedup%20oracle), V1); the pass closes no block before it reaches the target or the count cap except its last, so a pass of many small files never yields short blocks mid-pass. It also closes a block early, at a chunk boundary, when its commit's worst-case keys — counting the existing refs each new ref replaces, from a covering lookup of the run — would pass the key budget `K` ([RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed)). The pass hands the fold each chunk's worst-case keys, each zero ref's keys (counting the refs it replaces), and a commit's per-block keys (the intent's delete, the block record, GC's index keys) and per-file keys (the offload fence), which the fold charges once per block and once per file ([RFC 2 §5.1](rfc-2-carver.md#5.1%20Interface)) | plans: hashes and positions, no bytes | pure; cannot fail |
+| **Assemble** | folds the chunks into block plans with the block assembler ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), every chunk carried ([§6.5](#6.5%20The%20dedup%20oracle), V1); the pass closes no block before it reaches the target or the count cap except its last, so a pass of many small files never yields short blocks mid-pass. It also closes a block early, at a chunk boundary, when its commit's worst-case keys — counting the existing refs each new ref replaces, from a covering lookup of the run — would pass the key budget `K` ([RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed)). The pass hands the fold each chunk's worst-case keys, each zero ref's keys (counting the refs it replaces), and a commit's per-block keys (the intent's delete, the block record, GC's index keys) and per-file keys (the offload fence), which the fold charges once per block and once per file ([RFC 2 §5.1](rfc-2-carver.md#5.1%20Interface)) | plans: hashes and positions, no bytes | pure; a fold the assembler refuses to build ends the pass; a plan whose keys, recounted from its refs, pass `K`, which a correct Carve never makes, is refused with its count, its extents stay **Dirty**, and the plans after it go on (amended 2026-12-26, the user's choice) |
 | **Intent** | refuses a plan whose captured namespace is no longer the share's write namespace, or whose pin finds the share's current material destroyed ([§10.4](#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)), before any put; mints the block's name and durably records its put intent ([§6.6](#6.6%20A%20block%27s%20name%20is%20minted%2C%20and%20its%20intent%20recorded%2C%20before%20the%20put)) | the intent | a plan refused for its namespace is re-offered and carved again under the current namespace; one refused for destroyed current material stays **Dirty** until new material is current; a failed record is retried in place, and past the step bound the block's attempt is abandoned |
 | **Put** | streams the block from the offer through the syncer ([RFC 3 §3.4](rfc-3-syncer.md#3.4%20One%20put%20per%20block)) | one chunk per worker | the syncer retries it under the same name within its own bound ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)); once `Upload` returns a failure the engine puts that name no more: the attempt is abandoned, and its content re-offered under a new name after the pass's backoff |
 | **Commit** | under the guard, one metadata transaction per block ([RFC 6 §4.1](rfc-6-block-metadata.md#4.1%20What%20one%20commit%20records)), always: the Carve state's key-budget end ([§6.7](#6.7%20A%20run%20is%20what%20the%20journal%20offers%2C%20widened%20only%20to%20re-tile)) keeps every chunk's commit within `K`, so every block holds at least one chunk and is never split ([RFC 2](rfc-2-carver.md) P2); zero refs with no block to ride commit in one zero-ref commit, with no Intent and no Put ([RFC 6 §4.1](rfc-6-block-metadata.md#4.1%20What%20one%20commit%20records)) | guard, briefly | a key record of the block's material marked destroyed ([§10.4](#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)): refused, the attempt abandoned and its extents re-offered under current material; conflict: retried; intent missing: abandoned and re-offered; over `K` because a commit landed since the plan: applies the block with the files that fit, reports only those, and re-offers the rest, which the next pass carves again from a new covering lookup, so the key-budget end then applies to the refs that commit added and no chunk is re-offered over `K` forever; stale epoch: the shard's pipeline stops. Adoption refused cannot occur while every chunk is carried; with deduplication, the rest applies and the adopting refs are re-offered |
@@ -2916,7 +2916,9 @@ demanded extent.
 **Proposal — fill a demanded extent unless:**
 
 1. the journal's free capacity is below a **low-water mark** reserved for writes;
-2. the read is part of a sequential scan longer than the read-ahead window;
+2. the read is part of a sequential scan longer than the share's read-ahead cap
+   (`readahead.max_blocks`, `readahead.max_bytes`), which the window never passes
+   though it may stop short of it (amended 2026-12-26, the user's choice);
 3. the fetch served a pre-warm that has been asked to yield ([§7.4](#7.4%20The%20speculator)); or
 4. the share's fills in flight are at their **bound**: a fixed 4 MiB, or one chunk
    when a chunk is larger. A read of any size fills span by span, a span being its
@@ -2940,7 +2942,7 @@ large-file workload.
 > - A user opens a 20 MiB spreadsheet evicted last week. Its reads fetch, and
 >   fill: the next open is local. This is the case fill exists for.
 > - A backup job reads a 2 TB disk image once, front to back. Once the scan runs
->   past the read-ahead window, rule 2 declines the fills: filling would push the
+>   past the read-ahead cap, rule 2 declines the fills: filling would push the
 >   whole working set out of the journal for bytes read once. The scan is served
 >   from the remote, and the working set stays.
 > - The journal is 92 % full and writes are being paced. Rule 1 declines every
@@ -2957,7 +2959,7 @@ reader it has seen go sequentially, and pre-warm of a set of files an operator
 names. It plans; the syncer's fetcher executes ([RFC 3 §4.5](rfc-3-syncer.md#4.5%20Speculation%20is%20executed%20here%20and%20decided%20elsewhere)); `fill`
 still decides whether each fetched extent fills ([§7.3](#7.3%20Filling%20is%20a%20decision)).
 
-**Inputs:** each read's `(file, off, len, time)`; pre-warm pages, each one
+**Inputs:** each read's `(file, off, len)`; pre-warm pages, each one
 `PreWarm` call's list of files, which the node enumerated from a share or a
 subtree and pages ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)); the share's speculation budget; the journal's
 free capacity and the write low-water mark. **Output:** fetch hints —
@@ -2965,7 +2967,7 @@ free capacity and the write low-water mark. **Output:** fetch hints —
 issued.
 
 The speculator is an unexported struct. It takes each read's
-`(file, off, len, time)` and a pre-warm's file list, and yields fetch hints
+`(file, off, len)` and a pre-warm's file list, and yields fetch hints
 labelled speculation, and cancellations, to the syncer's `Prefetch`.
 
 **Rules.**
@@ -2978,7 +2980,9 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   a write meets capacity pressure.
 - **S3 — it is bounded.** Bytes of speculation in flight per share **MUST** stay
   within the share's speculation budget, and read-ahead ahead of one reader within
-  its window. A speculative fetch's bytes count until its fills have returned.
+  its window. A whole block fetched inside the window may also fill the file's
+  bytes it carries past the window, up to one more block. The window also has a fixed maximum the engine sets, whatever the share's cap (amended 2026-12-26, the user's choice). A speculative fetch's
+  bytes count until its fills have returned.
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
   the node counts the pages done.
@@ -2988,21 +2992,24 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   chunks it does not hold, unless asking for the whole block costs fewer round
   trips ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)).
 
-**Read-ahead.** The speculator keeps, per open file, the end of the last read and
-a window.
+**Read-ahead.** The speculator keeps, per file, the end of the last read and
+a window: it sees no open, so a read a client delivers out of order resets the window. A read's hints are queued once the read has answered, its remote fetch included (amended 2026-12-26, the user's choice).
 
 > **Example — sequential detection.** A reader reads `f` at `[0, 1)`, `[1, 2)`,
 > `[2, 3)` MiB. The second read starts where the first ended, so the speculator
 > opens a window of one block ahead; each further read that continues where the
 > last ended doubles the window, up to its cap: the read-ahead cap settings
 > `readahead.max_blocks` and `readahead.max_bytes` ([RFC 13](rfc-13-configuration.md); proposal: 8 blocks or
-> 64 MiB, whichever is smaller). A read at 900 MiB does not continue, and resets
-> the window to zero; a second read continuing from 900 MiB opens it again.
+> 64 MiB, whichever is smaller). Each read hints from where the last hint ended
+> to the window's end past the read, rounded down to a block edge, so each byte
+> is hinted once and no hint passes the window. A read at 900 MiB does not
+> continue, and resets the window to zero; a second read continuing from 900 MiB
+> opens it again. With 4 MiB blocks (amended 2026-12-26, the user's choice):
 >
 >     read [0,1)    → window 0            (nothing known yet)
->     read [1,2)    → window 1 block      → hint block 1
->     read [2,3)    → window 2 blocks     → hint blocks 2, 3
->     read [3,4)    → window 4 blocks     → hint blocks 4–7
+>     read [1,2)    → window 1 block      → hint [2, 4) MiB
+>     read [2,3)    → window 2 blocks     → hint [4, 8) MiB
+>     read [3,4)    → window 4 blocks     → hint [8, 20) MiB
 >     read [900,901)→ window 0            → cancel queued hints for f
 
 **Pre-warm.** An explicit request over a set of files, run on a flow of its own so
@@ -4365,7 +4372,7 @@ pipeline states, `count` for operations per commit.
 | stability points, the operations each committed, and group-commit splits ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)) | `engine_stability_points_total`, `engine_pending_existence_ops`, `engine_group_commit_splits_total` | counter, histogram, counter |
 | reads, labelled `class` = `journal`, `hole`, `remote`, `lost`, `corrupt` or `unavailable`; read latency ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | `engine_reads_total`, `engine_read_seconds` | counter, histogram |
 | fetches, labelled `shape` = `chunks` or `block` ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)), and bytes fetched against bytes read | `engine_fetches_total`, `engine_fetch_bytes_total` | counter |
-| fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead window) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
+| fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead cap) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
 | speculative bytes fetched, and those read before eviction; bytes of speculation in flight per share under the worst-n rule, against the share's speculation budget, the limit exported for the same shares, worst being the largest in flight ([§7.4](#7.4%20The%20speculator), S3) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, `engine_speculation_inflight_bytes`, `engine_speculation_inflight_bytes_limit` | counter, counter, gauge, gauge |
 | re-resolutions after an absent object ([§7.7](#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)) | `engine_reresolves_total` | counter |
 | evictions and bytes freed; pacing delays; refusals ([§10](#10.%20Local%20space)) | `engine_evicted_bytes_total`, `engine_pacing_seconds`, `engine_write_refusals_total` | counter, histogram, counter |

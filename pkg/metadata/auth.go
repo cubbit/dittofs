@@ -59,6 +59,28 @@ func (f Files) AuthorizeOpened(ctx context.Context, id entity.Identity, h entity
 	return f.authorizeFile(ctx, id, h, nil, nil, want, true)
 }
 
+// AuthorizeLockFlags is Authorize for a change that turns the immutable and
+// append-only flags and nothing else, asking write attributes: a privileged
+// caller may make it on a file holding either (RFC 7 §7.8), where the share
+// grant allows a write. Any other caller is decided as Authorize decides it, so
+// a file holding neither may grant it here; SetAttrs refuses it the change.
+func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h entity.Handle) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		if id.Privileged {
+			return grantAllows(r, id, file.Share, entity.WriteAttributes)
+		}
+		return authorize(r, id, file, entity.WriteAttributes)
+	})
+}
+
 // authorizeFile is Authorize, or AuthorizeOpened when opened is set.
 func (f Files) authorizeFile(ctx context.Context, id entity.Identity, h, via entity.Handle, name []byte, want entity.AccessMask, opened bool) error {
 	return f.s.kv.View(ctx, func(r kv.Reader) error {

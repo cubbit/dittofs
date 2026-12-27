@@ -1,0 +1,8 @@
+# An oplock break to exclusive (MS-SMB2 2.2.23.1), written by hand from its
+# layout: no recorded break leaves an oplock exclusive.
+18 00                   # StructureSize 24
+08                      # OplockLevel, exclusive
+00                      # Reserved
+00 00 00 00             # Reserved2
+01 02 03 04 05 06 07 08 # FileId.Persistent
+11 12 13 14 15 16 17 18 # FileId.Volatile

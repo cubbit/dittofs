@@ -15,6 +15,10 @@ import (
 // errSalvageUnset refuses an export when the bootstrap sets no salvage.path.
 var errSalvageUnset = errors.New("engine: salvage.path is unset")
 
+// salvageShared is a refusal of a salvage.path that shares a device, a
+// filesystem or free space with a journal.
+type salvageShared struct{ error }
+
 // pathID is what a directory shares with another: its device, what shares its
 // free space by name, and the block devices beneath it. Two directories that
 // agree on any element share a device, a filesystem or free space (RFC 13
@@ -59,7 +63,7 @@ func checkSalvagePath(path string, journals []string, id func(string) (pathID, e
 			return fmt.Errorf("engine: salvage.path %s refused: journal %s: %w", path, dir, err)
 		}
 		if what := shared(p, j); what != "" {
-			return fmt.Errorf("engine: salvage.path %s refused: it shares %s with journal %s", path, what, dir)
+			return salvageShared{fmt.Errorf("engine: salvage.path %s refused: it shares %s with journal %s", path, what, dir)}
 		}
 	}
 	return nil

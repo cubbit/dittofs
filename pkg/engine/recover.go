@@ -81,6 +81,9 @@ type opened struct {
 	// tags is what the store records for each share's tag, read at step 1.
 	tags map[entity.ShareID]entity.TagRecord
 
+	// stranded is the tags step 5 stranded, which the salvage rounds export.
+	stranded []journal.ShareTag
+
 	// removals are the items steps 3 and 4 found, posted to their journal's
 	// loop once the table is published.
 	removals []queuedRemoval

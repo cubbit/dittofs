@@ -11,13 +11,15 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// Key is the protocol's handle for an exchange: an RPCSEC_GSS context
-// handle, an SMB session ID.
+// Key is the protocol's handle for an exchange, which the server gives it: an
+// RPCSEC_GSS context handle, or the ID of the SMB session it sets up, not the 0
+// the client's first request carries.
 type Key string
 
 // ErrNoExchange is a leg that finds no exchange waiting for it: none was
 // started under its key, it was removed, or its last leg is still running.
-// It is a logon failure, as every error of an exchange is.
+// It is a logon failure, as every error of an exchange but
+// ErrTooManyExchanges is.
 var ErrNoExchange = fmt.Errorf("%w: gss: no exchange in progress", vfs.ErrLogonFailure)
 
 // ErrTooManyExchanges is an exchange there is no room to hold: the count is
@@ -72,10 +74,12 @@ func NewHeldExchanges(max int, wait time.Duration, b *resources.Budget) *Exchang
 // newMech makes, or with a nil newMech is ErrNoExchange.
 //
 // A leg that is not the last answers the mechanism's token and a nil Context,
-// and the exchange is held for the next one; one there is no room for is
-// ErrTooManyExchanges, a full count before its mechanism is made. The last
+// and the exchange is held for the next one. With no room for it, it is
+// ErrTooManyExchanges and nothing is kept: a full count before its mechanism is
+// made, a full budget once the leg has run, a first or a later one. The last
 // answers the mechanism's token and its Context, and nothing is kept. A
-// mechanism's error comes back as it is, and nothing is kept either.
+// mechanism's error comes back as it is, and nothing is kept either. With
+// NewExchanges the first leg is the last or is refused.
 //
 // decision: a leg that arrives while another runs under its key is refused,
 // not queued. The two sides of an exchange take turns, so it answers no token
@@ -89,6 +93,7 @@ func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism,
 // re-authenticating or binding to this connection. Its exchange is held and
 // timed out as any other but is outside the count, so a connection with its
 // count full still re-authenticates its sessions, each at most once at a time.
+// An exchange's legs all go through the one it started with.
 func (x *Exchanges) StepEstablished(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error) {
 	return x.step(ctx, key, newMech, in, false)
 }

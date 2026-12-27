@@ -44,6 +44,23 @@ func WithSyncer() Option { return asking(syncer) }
 // refuses it by name until the fixture composes it.
 func WithRefs() Option { return asking(refs) }
 
+// NoReadaheadBytes is the read-ahead cap WithoutReadahead binds: one byte,
+// below any block the window counts in, so no window ever opens.
+const NoReadaheadBytes = 1
+
+// WithoutReadahead turns read-ahead off for every share the fixture binds,
+// the first share and the second, with a read-ahead cap below one block,
+// since the share settings refuse a zero one. A read continuing the last is
+// then a scan longer than the window, so its fetched bytes do not fill the
+// journal either.
+//
+// decision: one cap turns off both the window and the fill of a continuing
+// read, as the engine has no switch for read-ahead alone. The fixture sets
+// no flow, so until offload's attach composes one the option changes no
+// read. Withdrawn if a row comparing read-ahead on and off must keep a
+// continuing read's fill: that needs an engine switch for read-ahead alone.
+func WithoutReadahead() Option { return func(f *Fixture) { f.noReadahead = true } }
+
 func asking(c component) Option {
 	return func(f *Fixture) { f.asked = append(f.asked, c) }
 }

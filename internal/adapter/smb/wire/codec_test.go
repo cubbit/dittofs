@@ -157,6 +157,9 @@ func vectors(t testing.TB) []struct {
 	resp21 := resp
 	resp21.DialectRevision, resp21.Contexts = 0x210, nil
 	req := golden(t, "negotiate-request")
+	oplock := wire.OplockBreak{OplockLevel: wire.OplockLevelII, FileIDPersistent: 0x920ec683, FileIDVolatile: 0xecbbd485}
+	leaseKey := [16]byte{0x0d, 0xf0, 0xdd, 0xe0, 0xfe, 0x0f, 0xdc, 0xba, 0xf2, 0x0f, 0x22, 0x1f, 0x01, 0xf0, 0x23, 0x45}
+	leaseAck := wire.LeaseBreakAck{LeaseKey: leaseKey, LeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching}
 	return []struct {
 		name string
 		v    uint32
@@ -212,6 +215,30 @@ func vectors(t testing.TB) []struct {
 			{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
 			{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
 		}}},
+		{"samba-lease-oplockbreak-notification", 0x311, &oplock},
+		{"samba-lease-oplockbreak-request", 0x311, &oplock},
+		{"samba-lease-oplockbreak-reply", 0x311, &oplock},
+		{"oplock-break-exclusive", 0x311, &wire.OplockBreak{
+			OplockLevel: wire.OplockLevelExclusive, FileIDPersistent: 0x0807060504030201, FileIDVolatile: 0x1817161514131211,
+		}},
+		{"samba-lease-leasebreak-notification", 0x311, &wire.LeaseBreakNotification{
+			Flags: wire.LeaseBreakAckRequired, LeaseKey: leaseKey,
+			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching | wire.LeaseWriteCaching,
+			NewLeaseState:     wire.LeaseReadCaching | wire.LeaseHandleCaching,
+		}},
+		{"samba-lease-leasebreak-v2-notification", 0x311, &wire.LeaseBreakNotification{
+			NewEpoch: 20, Flags: wire.LeaseBreakAckRequired, LeaseKey: leaseKey,
+			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseWriteCaching,
+			NewLeaseState:     wire.LeaseReadCaching,
+		}},
+		{"lease-break-notification", 0x311, &wire.LeaseBreakNotification{
+			NewEpoch: 0x0102, Flags: wire.LeaseBreakAckRequired,
+			LeaseKey:          [16]byte{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f},
+			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching | wire.LeaseWriteCaching,
+			NewLeaseState:     wire.LeaseReadCaching,
+		}},
+		{"samba-lease-leasebreak-request", 0x311, &leaseAck},
+		{"samba-lease-leasebreak-reply", 0x311, &leaseAck},
 	}
 }
 
@@ -520,7 +547,8 @@ func TestCodecOddStructureSize(t *testing.T) {
 // reply for a request it refused (RFC 22 section 16.5, RFC 20 section 4.7).
 func TestCodecNilEncodesNothing(t *testing.T) {
 	for _, c := range []codec{&CloseRequest{}, &CreateRequest{}, &NegotiateRequest{}, &NegotiateResponse{}, &WriteRequest{}, &EchoRequest{},
-		&wire.LockRequest{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{}, &wire.ChangeNotifyResponse{}} {
+		&wire.LockRequest{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{}, &wire.ChangeNotifyResponse{},
+		&wire.OplockBreak{}, &wire.LeaseBreakNotification{}, &wire.LeaseBreakAck{}} {
 		var out resources.Buf
 		nilOf := reflect.Zero(reflect.TypeOf(c)).Interface().(codec)
 		if err := nilOf.EncodeWire(0x311, &out); err != nil || len(out.B) != 0 {
@@ -737,6 +765,9 @@ func TestCodecMaxWire(t *testing.T) {
 		{&wire.ChangeNotifyRequest{}, 32, 32},
 		{&wire.ChangeNotifyResponse{}, 8 + 3 + 8<<20, 8 + 3 + 8<<20},
 		{&wire.FileNotifyInformation{}, 12 + 65534, 12 + 65534},
+		{&wire.OplockBreak{}, 24, 24},
+		{&wire.LeaseBreakNotification{}, 44, 44},
+		{&wire.LeaseBreakAck{}, 36, 36},
 	} {
 		if n := c.of.MaxWire(0x210); n != c.v21 {
 			t.Errorf("%T at 2.1: %d, want %d", c.of, n, c.v21)
@@ -779,6 +810,7 @@ func TestCodecIsZero(t *testing.T) {
 		&EncryptionCapabilities{}, &WriteRequest{}, &EchoRequest{},
 		&wire.LockRequest{}, &wire.LockElement{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{},
 		&wire.ChangeNotifyResponse{}, &wire.FileNotifyInformation{},
+		&wire.OplockBreak{}, &wire.LeaseBreakNotification{}, &wire.LeaseBreakAck{},
 	}
 	for _, c := range infoSizes() {
 		shapes = append(shapes, c.of)

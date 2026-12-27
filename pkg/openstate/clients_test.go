@@ -1029,8 +1029,8 @@ func TestALastDisconnectRacingAListingKeepsTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	var second uint64
-	leaveReachHook = func() {
-		leaveReachHook = nil
+	f.onLeaving(func() {
+		f.onLeaving(nil)
 		rec, err := f.Record(ctx, id)
 		if err == nil {
 			rec, err = f.AddSession(ctx, id, entity.NodeID{}, rec.Adapter, rec.Adapter)
@@ -1039,8 +1039,7 @@ func TestALastDisconnectRacingAListingKeepsTheRecord(t *testing.T) {
 			t.Fatalf("the racing listing: %v", err)
 		}
 		second = rec.Reach.GenOf(entity.NodeID{})
-	}
-	t.Cleanup(func() { leaveReachHook = nil })
+	})
 	this := entity.SessionRef{ID: 1}
 	if gen, err := f.Disconnect(ctx, id, this, SessionEnd{Last: true, Gen: first}); err != nil || gen == 0 || gen != second {
 		t.Fatalf("a last Disconnect racing a listing: Gen %d, %v; want the listed Gen %d", gen, err, second)

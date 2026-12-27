@@ -354,6 +354,34 @@ func readNotifyResponse(r *sr, _ uint32) wire.ChangeNotifyResponse {
 	return n
 }
 
+// readOplockBreak reads 2.2.24.1, 2.2.23.1's and 2.2.25.1's layout too.
+func readOplockBreak(r *sr, _ uint32) wire.OplockBreak {
+	r.size(24, 24)
+	b := wire.OplockBreak{OplockLevel: wire.OplockLevel(r.u8())}
+	r.next(1 + 4)
+	b.FileIDPersistent, b.FileIDVolatile = r.u64(), r.u64()
+	return b
+}
+
+func readLeaseBreakNotification(r *sr, _ uint32) wire.LeaseBreakNotification { // 2.2.23.2
+	r.size(44, 44)
+	b := wire.LeaseBreakNotification{NewEpoch: r.u16(), Flags: wire.LeaseBreakFlags(r.u32())}
+	copy(b.LeaseKey[:], r.next(16))
+	b.CurrentLeaseState, b.NewLeaseState = wire.LeaseState(r.u32()), wire.LeaseState(r.u32())
+	r.next(4 + 4 + 4)
+	return b
+}
+
+func readLeaseBreakAck(r *sr, _ uint32) wire.LeaseBreakAck { // 2.2.24.2, 2.2.25.2's layout too
+	var b wire.LeaseBreakAck
+	r.size(36, 36)
+	r.next(2 + 4)
+	copy(b.LeaseKey[:], r.next(16))
+	b.LeaseState = wire.LeaseState(r.u32())
+	r.next(8)
+	return b
+}
+
 // u16s reads n 16-bit integers in order, at most limit of them.
 func u16s(r *sr, n, limit int) []uint16 {
 	if n > limit {
@@ -593,6 +621,9 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[wire.LockResponse](readLockResponse),
 	against[wire.ChangeNotifyRequest](readNotify),
 	against[wire.ChangeNotifyResponse](readNotifyResponse),
+	against[wire.OplockBreak](readOplockBreak),
+	against[wire.LeaseBreakNotification](readLeaseBreakNotification),
+	against[wire.LeaseBreakAck](readLeaseBreakAck),
 }
 
 // dialects are the ones an input's second byte names.
@@ -611,7 +642,8 @@ func FuzzCodec(f *testing.F) {
 		wire.FileBasicInformation{}, wire.FileRenameInformation{}, wire.FileLinkInformation{}, wire.FileDispositionInformation{},
 		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
 		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{},
-		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{}} {
+		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{},
+		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range append(infoLayouts(), infoCaptures(f)...) {

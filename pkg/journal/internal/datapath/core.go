@@ -1221,6 +1221,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// opens a flight before it appends.
 	c.cutGuard = reclaim.NewCutGuard()
 	c.repack.SetCutGuard(c.cutGuard)
+	// The withdrawals a refused or never-run abandon owed, and the sources
+	// a repoint left unretired, the rebuild found shadowed: a drop names them.
+	for id, ps := range state.Index.TakeShadowed() {
+		c.cutGuard.SeedShadowed(id, ps)
+	}
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through

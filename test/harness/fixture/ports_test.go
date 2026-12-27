@@ -64,9 +64,12 @@ func TestFreePortInSkipsAHeldPort(t *testing.T) {
 		held(t, l.Addr().(*net.TCPAddr).Port)
 	})
 	t.Run("a TCP listener on another address", func(t *testing.T) {
+		if runtime.GOOS == "darwin" {
+			t.Skip("macOS lets a listener bind every address beside one on another address")
+		}
 		l, err := listen(t, "127.0.0.2:0")
 		if err != nil {
-			t.Skipf("only Linux and Windows hold all of 127.0.0.0/8: %v", err)
+			t.Fatal(err)
 		}
 		held(t, l.Addr().(*net.TCPAddr).Port)
 	})

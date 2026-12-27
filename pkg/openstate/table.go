@@ -53,6 +53,7 @@ type Table struct {
 	parked    map[entity.FileID]struct{}      // the files holding a disconnected open or an unsaved record, which the timer visits
 	watched   map[entity.FileID]struct{}      // the directories holding a watch that handed changes since the timer last looked, which the timer visits
 	ended     map[sessionKey]time.Duration    // the sessions each client ended here, from the Elapsed reading of their end, for a lease period
+	unparked  map[entity.ClientID]struct{}    // the clients a disconnected open of ended, until the timer looks at their records
 	held      map[heldKey]int                 // what each client holds here of each capped kind
 	owners    map[ownerKey]int                // the lock states of each lock owner, which holds one per open or file it locks under
 	caps      [len(perClient)]int             // the most of each capped kind one client holds here
@@ -82,6 +83,10 @@ type Table struct {
 	// nameRead, set only by tests, runs after byName reads a record and
 	// before its caller reads the lease.
 	nameRead func()
+
+	// leaving, set only by tests, runs in leaveReach between its Reach
+	// write and its delete, where a listing outside the client step can land.
+	leaving func()
 
 	// cmu guards the client area: the clients this node serves, the
 	// proposals it answered, the shards it serves and the lifecycle. It is
@@ -246,7 +251,7 @@ func New(d Deps) (*Table, error) {
 	}
 	t := &Table{
 		d: d, refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, creates: map[createKey]refKey{}, via: map[entity.FileID]int{}, polls: map[entity.FileID]struct{}{},
-		revoked: map[refKey]revokedRef{}, granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, recalling: map[entity.FileID]struct{}{}, recalled: map[entity.FileID]time.Duration{}, parked: map[entity.FileID]struct{}{}, watched: map[entity.FileID]struct{}{}, ended: map[sessionKey]time.Duration{},
+		revoked: map[refKey]revokedRef{}, granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, recalling: map[entity.FileID]struct{}{}, recalled: map[entity.FileID]time.Duration{}, parked: map[entity.FileID]struct{}{}, watched: map[entity.FileID]struct{}{}, ended: map[sessionKey]time.Duration{}, unparked: map[entity.ClientID]struct{}{},
 		adopted: map[entity.ClientID]struct{}{}, held: map[heldKey]int{}, owners: map[ownerKey]int{},
 		seqs: sequence.Book{}, inflight: map[sequence.Owner]struct{}{},
 		leases: map[entity.ClientID]time.Duration{}, known: map[entity.ClientID]known{}, pending: map[nameKey]pending{}, sources: map[netip.Prefix]int{}, fenced: map[entity.ClientID]time.Duration{},

@@ -65,6 +65,8 @@ func (r *FSRecord) Mkdir(name string, perm fs.FileMode) error {
 
 func (r *FSRecord) Lstat(name string) (fs.FileInfo, error) { return r.fsys.Lstat(name) }
 
+func (r *FSRecord) ReadDir(name string) ([]fs.DirEntry, error) { return r.fsys.ReadDir(name) }
+
 func (r *FSRecord) Create(name string) (salvageFile, error) {
 	var f salvageFile
 	err := r.do(func() (err error) { f, err = r.fsys.Create(name); return err }, "create", name)
@@ -108,3 +110,17 @@ func (f recFile) Close() error {
 	}
 	return f.r.do(f.f.Close, "close", f.name)
 }
+
+// SalvageRetry is the interval of the salvage rounds.
+const SalvageRetry = salvageRetry
+
+// RecordSalvage has the engine's salvage rounds make their filesystem calls
+// through rec, around the os. Call it before Start.
+func (e *Engine) RecordSalvage(rec *FSRecord) {
+	rec.fsys = osFS{}
+	e.salvageFS = rec
+}
+
+// SharedRefusal is err as the path check refuses a salvage.path that shares
+// storage with a journal.
+func SharedRefusal(err error) error { return salvageShared{err} }

@@ -1279,6 +1279,7 @@ proposed targets: the first real-service run does (§6.1).
 | §11.2's metadata-store-lost row and the salvage's recovery-import side (epic 20) | RFC 26's | RFC 26 | the recovery import is built |
 | The census legs of relocation and import: RFC 6 §7.3's `Relocate` and a namespace or recovery import creating their block records through `kvstore`'s `newBlockRecord`, which writes the census delta (epic 19's D1), each with its leg of the census row (relocate, prune the sources, the material still counted) | neither writer exists in `kvstore` yet; epic 19's T19.1 covers the carrying commit's repoint, the one move `kvstore` has | RFC 9 (relocation); RFC 26 and RFC 27 (imports) | the first of those writers lands in `kvstore` |
 | The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0's files cannot change while v1.0 is under test, and the `engine_offload`-only build needs the copies | unowned (no plan owns the suites' fold after v1.0) | the suites fold after v1.0 |
+| Salvage of stranded tags, and its `stranded_export_failed` condition, on a node without offload (epic 20, T20.3) | the user's rule that a default v1.0 node acts as `develop` does (2026-12-24): the root passes the engine no `Salvage` until offload is on, so a default node keeps a stranded tag held, unevictable, and raises nothing | epic 21 (the offload flag) | offload is on by default |
 
 ## 7. RFC coverage
 

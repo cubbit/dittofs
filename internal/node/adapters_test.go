@@ -1445,7 +1445,7 @@ func TestPortRowMovesAdapter(t *testing.T) {
 		t.Errorf("after the move SMB's old port %d takes a dial, want it refusing", from)
 	}
 
-	if err := node.Negotiate(dialled(t, to), 1); err != nil {
+	if err := node.Negotiate(dialled(t, to)); err != nil {
 		t.Errorf("a NEGOTIATE on the port the row names: %v", err)
 	}
 
@@ -1574,7 +1574,7 @@ func TestRefusedSectionKeepsRunning(t *testing.T) {
 		entity.SettingRef(installation, "adapters.smb.enabled"),
 		entity.SettingRef(installation, "adapters.smb.port"))
 
-	if err := node.Negotiate(client, 1); err != nil {
+	if err := node.Negotiate(client); err != nil {
 		t.Errorf("a NEGOTIATE once the row is refused: %v, want SMB still serving", err)
 	}
 
@@ -1618,7 +1618,7 @@ func TestARefusedNodeRowIsReportedOnTheNodeRecord(t *testing.T) {
 		entity.SettingRef(installation, "adapters.smb.enabled"),
 		entity.SettingRef(installation, "adapters.smb.port"))
 
-	if err := node.Negotiate(client, 1); err != nil {
+	if err := node.Negotiate(client); err != nil {
 		t.Errorf("a NEGOTIATE once the node's row is refused: %v, want SMB still serving", err)
 	}
 }
@@ -1664,12 +1664,12 @@ func TestAdaptersOffByDefault(t *testing.T) {
 
 // connected dials from local, its NEGOTIATE answered, and holds the
 // connection open for the node to count, closed when the test ends.
-func connected(t *testing.T, id uint64, local, target string, port uint16) net.Conn {
+func connected(t *testing.T, local, target string, port uint16) net.Conn {
 	t.Helper()
 	c := dialFrom(t, local, target, port)
 
-	if err := node.Negotiate(c, id); err != nil {
-		t.Errorf("a NEGOTIATE from %s under message ID %d: %v", local, id, err)
+	if err := node.Negotiate(c); err != nil {
+		t.Errorf("a NEGOTIATE from %s: %v", local, err)
 	}
 
 	return c
@@ -1749,7 +1749,7 @@ func TestLimitShapeRefusedAtStartServesNoAdapter(t *testing.T) {
 	}
 
 	// The connection stays open: it is the one the address may hold at 2.
-	if err := node.Negotiate(dialled(t, smbPort), 1); err != nil {
+	if err := node.Negotiate(dialled(t, smbPort)); err != nil {
 		t.Errorf("a NEGOTIATE under the default: %v, want SMB serving", err)
 	}
 
@@ -1759,7 +1759,7 @@ func TestLimitShapeRefusedAtStartServesNoAdapter(t *testing.T) {
 
 	writeNodeRows(t, h, map[string]string{"connection_limit": "2"})
 
-	if err := node.Negotiate(dialled(t, smbPort), 2); err == nil {
+	if err := node.Negotiate(dialled(t, smbPort)); err == nil {
 		t.Error("a second connection from one address answered at the limit 2, want it closed")
 	}
 }
