@@ -271,6 +271,10 @@ suites:
       # under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/ ./pkg/remote/s3/ ./pkg/syncer/pool/
+      # The offload pipeline's allocation check, which skips under -race: a put's source holds
+      # one chunk per worker, so its bytes per put are flat from a 1 MiB block to a 64 MiB one.
+      engine-allocs:
+        cmd: go test -timeout=5m -run=^TestAllocs ./pkg/engine/offload/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
       # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
       # name digest every lookup computes, which allocates nothing, and the store's decode of a

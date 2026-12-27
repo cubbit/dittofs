@@ -283,10 +283,11 @@ func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
 // the plans after it go on. The first file, listed first, passes the block
 // target, so its block of several chunks closes before the second file's
 // and passes K; the second is one chunk of Max bytes, which fills a block by
-// itself, fits K, and is planned after the refusal. Nothing is put yet, so
-// the second file ends Retry with no error. A refusal handed to every file
-// of the pass fails the second file's check; one that stops the plans after
-// it fails the plan check.
+// itself, fits K, and is planned and put after the refusal, a block at the
+// store for each plan handed on. Nothing commits yet, so the second file ends Retry with no
+// error. A refusal handed to every file of the pass fails the second file's
+// check; one that stops the plans after it fails the plan check; a put built
+// for the refused plan fails the store's.
 func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
 	_, fits := f.File("fits")
@@ -315,5 +316,12 @@ func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	}
 	if rs[1].Outcome != workqueue.Retry || rs[1].Err != nil {
 		t.Errorf("the file whose plan fits K: %v, %v; want Retry with no refusal", rs[1].Outcome, rs[1].Err)
+	}
+	carrying := 0
+	for _, pl := range *plans {
+		carrying += int(count(len(pl.Carried) > 0))
+	}
+	if got := objects(t, c.puts.Remote); len(got) != carrying {
+		t.Errorf("the store holds %d blocks, want one per plan handed on, %d, and none for a refused plan", len(got), carrying)
 	}
 }

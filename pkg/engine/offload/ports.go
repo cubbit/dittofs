@@ -9,6 +9,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
 // Offers is a share's journal handle, as the pass calls it: one call offers
@@ -19,17 +23,22 @@ type Offers interface {
 }
 
 // Store is the metadata store's content view, as the pass calls it: what a
-// run's bytes cover now, and the key budget a commit is planned within.
+// run's bytes cover now, the put intent recorded before each block's put, and
+// the key budget a commit is planned within.
 type Store interface {
 	CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
+	Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error
 	Budget() entity.Budget
 }
 
-// Carver is the carver, as the pass calls it: one Cut per stretch, and one
-// fold per pass.
+// Carver is the carver, as the pass calls it: one Cut per stretch, one fold
+// per pass, a chunk's ID recomputed as its put reads it, and a block's name
+// minted per put attempt.
 type Carver interface {
 	Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
 		emit func(carver.Chunk, []byte) error) (consumed int64, err error)
+	ChunkID(s carver.Settings, p []byte) entity.ChunkHash
+	BlockName(scope entity.NamespaceID, nonce [nonceLen]byte, chain [32]byte, ids []entity.ChunkHash) entity.BlockName
 	NewFold(c carver.AssemblerConfig) (Fold, error)
 }
 
@@ -40,6 +49,38 @@ type Fold interface {
 	Finish(now time.Time) (last *carver.BlockPlan, held bool)
 }
 
+// Material is the key provider's Current, as the pass calls it: the
+// namespace's current material of one kind, read from its store
+// configuration's provider (RFC 5 §2.5).
+type Material interface {
+	Current(ctx context.Context, ns entity.NamespaceID, kind string) (keys.MaterialID, error)
+}
+
+// Chain is the transform chain of a namespace's store configuration, as the
+// pass calls it: pinned once per put attempt (RFC 5 §3.1).
+type Chain interface {
+	Pin(ctx context.Context, ns entity.NamespaceID) (transform.Attempt, error)
+}
+
+// Puts builds a block's put into one of its namespace's configuration's
+// stores, refusing a store that is not one of them (RFC 4 §4.3, RFC 5 §3.2).
+type Puts interface {
+	NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Name, nonce [nonceLen]byte,
+		pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) (Put, error)
+}
+
+// Put is one block's put across the syncer's tries: its Attempt is what the
+// flow's Upload runs.
+type Put interface {
+	Attempt(ctx context.Context, m remote.Meter) error
+}
+
+// Flow is the share's syncer flow, as the pass calls it: one Upload per put
+// attempt, which retries within the syncer's own bound (RFC 3 §1.3).
+type Flow interface {
+	Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
+}
+
 // Clock is the node's time, which a tail's age is measured on.
 type Clock interface {
 	Now() time.Time
@@ -47,10 +88,17 @@ type Clock interface {
 
 // Deps is what a pass runs over: the ports the binding's engine fills.
 type Deps struct {
-	Offers Offers
-	Store  Store
-	Carver Carver
-	Clock  Clock
+	Offers   Offers
+	Store    Store
+	Carver   Carver
+	Material Material
+	Chain    Chain
+	Puts     Puts
+	Clock    Clock
+	// Rand is the cryptographic source each put attempt's nonce is read
+	// from: crypto/rand.Reader, or a seeded source in a test. A short read
+	// fails the attempt, never a weaker nonce.
+	Rand io.Reader
 }
 
 // File is one file of a pass, with its oldest dirty write, which every chunk
@@ -77,7 +125,18 @@ type Pass struct {
 	// cut and named under them, whatever the share's records say meanwhile.
 	Namespace entity.NamespaceID
 	Settings  carver.Settings
-	MaxAge    time.Duration // the share's offload.max_age: a tail this old is cut, a short last block this old put
+	// WriteNamespace is the share's write namespace now, which each block's
+	// intent compares with Namespace.
+	WriteNamespace func() entity.NamespaceID
+	Store          syncer.StoreID // the store the share's binding puts into
+	Flow           Flow           // the binding's flow on Store
+	// HeaderCap is the block format's largest header, which each put's
+	// charge to the flow adds to its bodies' bound (RFC 3 §1.3).
+	HeaderCap int64
+	// Intent is the put intent each block records before its put: the
+	// shard, the primary epoch and the node epoch the pass runs under.
+	Intent entity.Intent
+	MaxAge time.Duration // the share's offload.max_age: a tail this old is cut, a short last block this old put
 	// BlockTarget is the carried bytes a block closes at: the remote
 	// settings' block_target, which the binding fills. The fold refuses
 	// one under carver.MinBlockTarget.
@@ -101,7 +160,7 @@ type Pass struct {
 
 	// carved, when a test sets it, is handed each chunk the pass carves.
 	carved func(carver.ChunkInfo) error
-	// planned, when a test sets it, is handed each plan the pass would take
-	// to Intent.
+	// planned, when a test sets it, is handed each plan the pass takes to
+	// Intent, before its intent.
 	planned func(carver.BlockPlan) error
 }

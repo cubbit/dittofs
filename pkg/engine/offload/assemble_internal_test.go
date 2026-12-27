@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // RFC 6 §5.2, RFC 8 E40: a plan's keys are recomputed from its refs, each
@@ -45,7 +46,7 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 				t.Errorf("planKeys %d, want %d", got, r.keys)
 			}
 			var handed []carver.BlockPlan
-			as := &assembly{budget: b, refused: map[entity.FileID]error{}, planned: func(pl carver.BlockPlan) error {
+			as := &assembly{budget: b, failed: failures{}, put: func(carver.BlockPlan) error { return nil }, planned: func(pl carver.BlockPlan) error {
 				handed = append(handed, pl)
 				return nil
 			}}
@@ -66,20 +67,50 @@ func TestTakeRefusesAPlanOverK(t *testing.T) {
 			if r.taken && !slices.Equal(handed[0].Refs, r.plan.Refs) {
 				t.Errorf("handed on refs %v, want the plan's own %v", handed[0].Refs, r.plan.Refs)
 			}
-			err := as.refused[a]
+			err := as.failed[a]
 			switch {
-			case r.taken && (err != nil || as.refused[c] != nil):
-				t.Errorf("refused %v, %v, want the plan taken", err, as.refused[c])
+			case r.taken && (err != nil || as.failed[c] != nil):
+				t.Errorf("refused %v, %v, want the plan taken", err, as.failed[c])
 			case !r.taken && !errors.Is(err, errOverK):
 				t.Errorf("file's refusal %v, want errOverK", err)
 			case !r.taken && !strings.Contains(fmt.Sprint(err), fmt.Sprintf("%d keys, over K %d", r.keys, b.K)):
 				t.Errorf("refusal %q, want it to name %d keys and K %d", err, r.keys, b.K)
 			}
 			for _, ref := range r.plan.Refs {
-				if !r.taken && !errors.Is(as.refused[ref.File], errOverK) {
-					t.Errorf("file %s of the refused plan: %v, want errOverK", ref.File, as.refused[ref.File])
+				if !r.taken && !errors.Is(as.failed[ref.File], errOverK) {
+					t.Errorf("file %s of the refused plan: %v, want errOverK", ref.File, as.failed[ref.File])
 				}
 			}
 		})
+	}
+}
+
+// RFC 8 §6.3 O6: a file keeps its first failure in a pass, but a throttled
+// put gives way to any other failure, so a file whose plans failed both ways
+// is a failed pass, and one throttled alone is not. Keeping the throttled
+// answer would spare a failing file its count; keeping the last failure
+// would let a later throttled put hide one.
+func TestFailuresKeepAFailureOverAThrottledPut(t *testing.T) {
+	a := entity.FileID{1}
+	pl := carver.BlockPlan{Refs: []carver.ChunkInfo{{File: a}}}
+	failed, throttled := errors.New("put failed"), fmt.Errorf("full queue: %w", remote.ErrThrottled)
+	for _, c := range []struct {
+		name string
+		errs []error
+		want error
+	}{
+		{"none", []error{nil, nil}, nil},
+		{"throttled alone", []error{throttled, nil}, throttled},
+		{"throttled then failed", []error{throttled, failed}, failed},
+		{"failed then throttled", []error{failed, throttled}, failed},
+		{"first failure kept", []error{failed, errOverK}, failed},
+	} {
+		f := failures{}
+		for _, err := range c.errs {
+			f.add(pl, err)
+		}
+		if got := f[a]; got != c.want {
+			t.Errorf("%s: file's failure %v, want %v", c.name, got, c.want)
+		}
 	}
 }
