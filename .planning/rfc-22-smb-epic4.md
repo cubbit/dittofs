@@ -177,7 +177,7 @@ test files, and the rest is a review rule.
 internal/adapter/gss/
   exchanges.go      T4.1  exchanges across legs, bounds, close
   ntlm.go           T4.2  NTLM mechanism
-  ntlmmsg.go        T4.2  NTLMSSP message codec and AV pairs
+  ntlmssp.go        T4.2  NTLMSSP message codec and AV pairs
   gss.go            T4.2  Context.Proof; T4.5 Context.Guest
   krb5.go           T4.2  Proof of a Kerberos context; T4.3 what SMB needs beyond the NFS use
   identity.go       T4.2  answers the context's proof; T4.5 the anonymous cases
