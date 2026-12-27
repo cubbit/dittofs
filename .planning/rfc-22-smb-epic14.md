@@ -298,9 +298,9 @@ Rules: 7, 10.
 | `listing` | each directory class; a buffer that holds exactly the first entry, and one byte less; a listing resumed, restarted, and with a new pattern; a pattern with no wildcard; a pattern that matches nothing; `SMB2_RETURN_SINGLE_ENTRY` |
 | `info` | each class of RFC 22 Appendix E, asked at its exact size and one byte short; each class that can be set, then asked again; owner, group, DACL and SACL, and an owner that does not exist |
 
-**Acceptance criteria:** the control is green for both. The script makes the files of its starting tree, so every server holds the same ones. Each server lists in its own order, so the steps at a buffer's edge use a directory whose names all have the same length: a page then has one size whichever entries it holds.
+**Acceptance criteria:** the control is green for both. The script makes the files of its starting tree, so every server holds the same ones. Each server lists in its own order, so the steps at a buffer's edge use a directory whose names all have the same length: a page then has one size whichever entries it holds. A page's length is compared as if its last entry were padded like the others, and a reply cut to its room is compared as far as it goes.
 
-**Tests:** the control, live (free space, a SID or a volume's serial number with no rule).
+**Tests:** the control, live (a volume's serial number with no rule). The two Samba servers share a disk and a domain, and may list in one order and number their files alike, so free space, a SID, a file's number and the length of a page are tested on pieces of Samba's captures, in `unit`.
 
 Rules: 7, 10.
 
