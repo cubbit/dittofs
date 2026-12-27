@@ -553,9 +553,11 @@ func TestOnlyPersistentOpensAreInstalled(t *testing.T) {
 // updateAt'th one counted from one, and every one from the failFrom'th, as a
 // node stopping there would leave the store. While lose is set, writes land
 // and are answered kv.ErrInDoubt all the same, as the loseAt'th one does; the
-// doubtAt'th is answered so and never lands.
+// doubtAt'th is answered so and never lands. meanwhile runs once, as the next
+// write is asked and before it is made.
 type failing struct {
 	kv.KV
+	meanwhile                                                   atomic.Pointer[func()]
 	fail, lose, once                                            atomic.Bool
 	readAt, reads, updateAt, updates, failFrom, loseAt, doubtAt atomic.Int64
 }
@@ -574,6 +576,9 @@ var errWrite = errors.New("store write refused")
 
 func (s *failing) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	n := s.updates.Add(1)
+	if run := s.meanwhile.Swap(nil); run != nil {
+		(*run)()
+	}
 	if s.fail.Load() || n == s.updateAt.Load() || s.failFrom.Load() > 0 && n >= s.failFrom.Load() {
 		return errWrite
 	}

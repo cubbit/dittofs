@@ -102,6 +102,43 @@ func TestAReconnectByAnotherUserIsDenied(t *testing.T) {
 	}
 }
 
+// A user who reconnects an oplock's open from another machine has it there, with
+// the lock taken before, only where the request says that machine may receive it.
+// Catches the request's word not reaching open state, and an open that moved
+// answered as the machine it left holds it.
+func TestAReconnectFromAnotherMachineTakesTheOpen(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
+	old, pc := n.smbClient(t, "old", n.fs.Admin.Principal), n.smbClient(t, "new", n.fs.Admin.Principal)
+	old.Session, pc.Session = vfs.SessionRef{ID: 1}, vfs.SessionRef{ID: 2}
+	req := durable(byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData|entity.WriteData), 1)
+	req.Want = openstate.GrantRead | openstate.GrantHandle | openstate.GrantWrite
+	first, err := n.Open(ctx, old, req)
+	n.must(t, err)
+	if first.Durability != entity.DurabilityDurable {
+		t.Fatalf("the open's durability is %v, want it durable under its oplock", first.Durability)
+	}
+	_, err = n.Disconnect(ctx, old, old.Client, old.Session, vfs.SessionEnd{})
+	n.must(t, err)
+
+	again := vfs.OpenRequest{Dir: n.fs.Root, Name: []byte("f"), Reconnect: &first.Ref, CreateID: req.CreateID}
+	if _, err := n.Open(ctx, pc, again); !errors.Is(err, &vfs.StateError{Kind: vfs.StateNoReclaim}) {
+		t.Errorf("a reconnect from a machine that may not receive it: %v, want ErrState NoReclaim", err)
+	}
+	again.Adopt = true
+	r, err := n.Open(ctx, pc, again)
+	if err != nil || r.Ref.Open != first.Ref.Open || r.Grant == nil || r.Grant.Client != pc.Client {
+		t.Fatalf("a reconnect from a machine that may: %+v, %v; want the open with its oplock", r, err)
+	}
+	if _, err := n.Write(ctx, pc, r.Ref, 0, []byte("new"), vfs.Unstable); err != nil {
+		t.Errorf("a write from the machine it moved to: %v", err)
+	}
+	if _, err := n.Write(ctx, old, first.Ref, 0, []byte("old"), vfs.Unstable); err == nil {
+		t.Error("a write from the machine it left is taken")
+	}
+}
+
 // A write through an open that is write-through is committed over its extent
 // before it is answered, though the write asks nothing and the share is not
 // continuously available: set by the create or by SetAttr, on a persistent open

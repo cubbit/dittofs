@@ -479,11 +479,7 @@ func (t *Table) lockStateFor(ctx context.Context, e *entry, o LockOwner, op *ope
 		// An owner is counted once, by its first lock state, never refused
 		// here: a lock took its place at reserveLock, and an installed open's
 		// owner is never refused.
-		k := ownerKey{o.Client, string(o.Name)}
-		if t.owners[k] == 0 {
-			_ = t.chargeLocked(o.Client, cappedOwners, 1, false)
-		}
-		t.owners[k]++
+		t.countOwnerLocked(o, 1)
 		return nil
 	})
 	if err != nil {
@@ -509,12 +505,21 @@ func (t *Table) dropLockState(e *entry, ls *lockState) {
 	t.release(e, ls.ref)
 	t.idx.Lock()
 	defer t.idx.Unlock()
-	c := ls.owner.Client
-	_ = t.chargeLocked(c, cappedRanges, -len(ls.locks), false)
-	k := ownerKey{c, string(ls.owner.Name)}
-	if t.owners[k]--; t.owners[k] <= 0 {
+	_ = t.chargeLocked(ls.owner.Client, cappedRanges, -len(ls.locks), false)
+	t.countOwnerLocked(ls.owner, -1)
+}
+
+// countOwnerLocked adds n, 1 or -1, to the lock states and reserved places of
+// owner o, the first of which charges its client for the owner and the last of
+// which gives that back; the caller holds idx.
+func (t *Table) countOwnerLocked(o LockOwner, n int) {
+	k := ownerKey{o.Client, string(o.Name)}
+	if t.owners[k] == 0 {
+		_ = t.chargeLocked(o.Client, cappedOwners, 1, false)
+	}
+	if t.owners[k] += n; t.owners[k] <= 0 {
 		delete(t.owners, k)
-		_ = t.chargeLocked(c, cappedOwners, -1, false)
+		_ = t.chargeLocked(o.Client, cappedOwners, -1, false)
 	}
 }
 
@@ -572,10 +577,7 @@ func (t *Table) reserveLock(e *entry, r LockReq, op *open, key LeaseKey) (ranges
 		_ = t.charge(c, cappedWaiters, -n[cappedWaiters], false)
 		t.idx.Lock()
 		defer t.idx.Unlock()
-		if t.owners[ok]--; t.owners[ok] <= 0 {
-			delete(t.owners, ok)
-			_ = t.chargeLocked(c, cappedOwners, -1, false)
-		}
+		t.countOwnerLocked(r.Owner, -1)
 	}, waiter, nil
 }
 

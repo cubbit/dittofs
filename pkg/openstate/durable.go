@@ -472,17 +472,13 @@ func (t *Table) park(ctx context.Context, e *entry, o *open, out *outbox) {
 }
 
 // reconnects reports whether m, presented at now by a caller of who's client,
-// is of o, whoever the caller is and whatever file m names.
-//
-// decision: the client is matched on every reconnect, an oplock's included,
-// as RFC 22 has every dialect served send its ClientGuid; MS-SMB2 3.3.5.9.7
-// matches it only for a lease, and smbtorture's durable_v2_open reopen1a
-// reconnects an oplock under a new ClientGuid. Match it only under a lease
-// if that test is to pass.
+// is of o, whoever the caller is and whatever file m names. A lease is named by
+// its client and key, so an open under one is only its own client's; one under
+// none may be any client's that can receive it (RFC 14 §8.1).
 func (o *open) reconnects(who Caller, m ReconnectMatch, now time.Duration) bool {
-	return o.parked != 0 && now < o.parked &&
-		o.Client == who.Client && o.share == m.Share &&
-		o.Durable.Create == m.Create && o.lease == m.Lease
+	return o.parked != 0 && now < o.parked && o.share == m.Share &&
+		o.Durable.Create == m.Create && o.lease == m.Lease &&
+		(o.Client == who.Client || (m.Adopt && o.lease == (LeaseKey{})))
 }
 
 // names reports whether m names o's file, or need not. Only an open under a
@@ -495,7 +491,8 @@ func (m *ReconnectMatch) names(o *open) bool {
 
 func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m ReconnectMatch, s entity.SessionRef) (OpenResult, error) {
 	t := v.t
-	if _, err := t.running(); err != nil {
+	sink, err := t.running()
+	if err != nil {
 		return OpenResult{}, err
 	}
 	k, h, ok := t.opened(id)
@@ -506,13 +503,17 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		return OpenResult{}, &DelayError{DelayFrozen} // its shard is being installed
 	}
 	var res OpenResult
-	err := t.step(h.file, func(e *entry) error {
+	var out outbox
+	err = t.step(h.file, func(e *entry) error {
 		o := e.opens[k.token]
+		if o == nil || !o.reconnects(who, m, t.d.Clock.Elapsed()) {
+			return ErrNoReclaim
+		}
 		t.idx.Lock()
-		ended := t.endedLocked(who.Client, s)
+		refused := t.endedLocked(who.Client, s) || t.takenLocked(who.Client, o)
 		t.idx.Unlock()
 		switch {
-		case o == nil || ended || !o.reconnects(who, m, t.d.Clock.Elapsed()):
+		case refused:
 			return ErrNoReclaim
 		case o.sessioned() && !who.Sessioned:
 			// Refused as mine refuses a reference to it: reconnected, it
@@ -527,25 +528,123 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		case o.unsaved:
 			return &DelayError{DelayCommit} // its record is written again by the timer first
 		}
-		if o.persistent() {
-			was := o.Session
-			o.Session = s
-			if err := t.persist(ctx, e, o); err != nil {
-				o.Session = was
-				return err
-			}
+		was := o.Client
+		if err := t.attach(ctx, e, o, who.Client, s, &out); err != nil {
+			return err
 		}
-		o.Session, o.parked = s, 0
-		t.unowe(o)
+		o.parked = 0
+		t.unowe(o, was)
+		if was != who.Client {
+			t.unadopt(was)
+		}
 		t.cmu.Lock()
-		delete(t.adopted, o.Client) // it came back: its installed state is its own again
+		delete(t.adopted, who.Client) // it came back: its installed state is its own again
 		t.cmu.Unlock()
 		// As recorded: a disconnect, and a break that ends after it, close a
 		// durable open that no handle caching covers, so none comes back.
 		res.Open, res.Grant = e.held(o), e.grantOf(o)
 		return nil
 	})
+	out.raise(t, sink)
 	return res, err
+}
+
+// attach makes o, of e's file, client c's on session s. Where o is another
+// client's, c's record lists its shard first and what is held under o moves
+// last, so all the store has to say is said before the table changes. An error
+// leaves o as it was, and its record too, once save has it written again.
+func (t *Table) attach(ctx context.Context, e *entry, o *open, c entity.ClientID, s entity.SessionRef, out *outbox) (err error) {
+	was, moves := o.Open, o.Client != c
+	if moves {
+		if err := t.markShard(ctx, c, o.Ref.Shard); err != nil {
+			return err
+		}
+	}
+	o.Client, o.Session = c, s
+	if o.persistent() {
+		err = t.persist(ctx, e, o)
+	}
+	if err == nil && moves {
+		err = t.handOver(e, o, was.Client, out)
+	}
+	if err != nil {
+		o.Client, o.Session = was.Client, was.Session
+		if o.persistent() && moves {
+			t.save(ctx, e, o) // its record may name c
+		}
+	}
+	return err
+}
+
+// takenLocked reports whether client c, not o's, holds an open under o's
+// create ID already, so that o cannot be c's too; the caller holds idx.
+func (t *Table) takenLocked(c entity.ClientID, o *open) bool {
+	_, taken := t.creates[createKey{c, o.Durable.Create}] // no open is listed under a zero ID
+	return taken && c != o.Client
+}
+
+// handOver gives o's client what was, the client it was until now, holds under o,
+// an open of e's file under no lease key: its references, its create ID, its
+// oplock, its lock states, and what was is charged for them, past o's client's
+// caps where they are more than those leave (RFC 14 §8.1). It is refused, with
+// nothing moved, where o's client or its session ended or it was granted an open
+// under o's create ID: all is judged in the critical section that moves the
+// references, as a client's or a session's end lists its state in one too, so
+// that end either finds o or is seen here.
+//
+// decision: the stored locks of a persistent open keep the client that took
+// them, as an install takes a stored lock's client from its open's record, and
+// an owner's locks can be more than one transaction holds. Write them again
+// here if anything comes to read a stored lock's client.
+func (t *Table) handOver(e *entry, o *open, was entity.ClientID, out *outbox) error {
+	t.idx.Lock()
+	defer t.idx.Unlock()
+	if !t.current(o.Client) {
+		return ErrStaleClient
+	}
+	from, to := createKey{was, o.Durable.Create}, createKey{o.Client, o.Durable.Create}
+	if _, taken := t.creates[to]; taken || t.endedLocked(o.Client, o.Session) {
+		return ErrNoReclaim
+	}
+	rehold := func(ref StateRef) {
+		k := refKey{ref.Shard, ref.Token}
+		h, _ := t.refs.get(k)
+		h.client = o.Client
+		t.refs.set(k, h)
+	}
+	recharge := func(k capped, n int) {
+		_ = t.chargeLocked(was, k, -n, false)
+		_ = t.chargeLocked(o.Client, k, n, false)
+	}
+
+	rehold(o.Ref)
+	recharge(cappedOpens, 1)
+	if ref := (refKey{o.Ref.Shard, o.Ref.Token}); t.creates[from] == ref {
+		delete(t.creates, from)
+		t.creates[to] = ref
+	}
+	if g := e.grants[o.Grant.Token]; g != nil && g.open == o {
+		g.client = o.Client
+		rehold(grantRef(g.id))
+		if g.counted {
+			t.countGrantLocked(was, -1)
+			if t.countGrantLocked(o.Client, 1) {
+				out.full = append(out.full, o.Client)
+			}
+		}
+	}
+	for _, ls := range e.lstates {
+		if ls.open != o {
+			continue
+		}
+		t.countOwnerLocked(ls.owner, -1)
+		ls.owner.Client = o.Client
+		t.countOwnerLocked(ls.owner, 1)
+		rehold(ls.ref)
+		recharge(cappedRanges, len(ls.locks))
+	}
+	t.unparked[was] = struct{}{} // no session may be left whose end releases its record
+	return nil
 }
 
 func (v opens) Flushed(ctx context.Context, who Caller, id entity.OpenID, loss uint64) error {
@@ -608,9 +707,9 @@ func (t *Table) timeouts(ctx context.Context, e *entry, out *outbox) {
 	}
 }
 
-// unowe ends o's place in its shard's grace: its client no longer waits on
-// it, as it reconnected or closed.
-func (t *Table) unowe(o *open) {
+// unowe ends o's place in its shard's grace, held as client c's: c no longer
+// waits on it, as it reconnected or closed.
+func (t *Table) unowe(o *open, c entity.ClientID) {
 	sh := o.owedTo
 	if sh == nil {
 		return
@@ -618,8 +717,8 @@ func (t *Table) unowe(o *open) {
 	o.owedTo = nil
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	if sh.owed[o.Client]--; sh.owed[o.Client] <= 0 {
-		delete(sh.owed, o.Client)
+	if sh.owed[c]--; sh.owed[c] <= 0 {
+		delete(sh.owed, c)
 	}
 	sh.settle()
 }

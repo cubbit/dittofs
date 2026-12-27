@@ -101,7 +101,8 @@ func BenchmarkChannel(b *testing.B) {
 						}
 						defer leave()
 					}
-					return tab.Checks().CheckIO(ctx, who, on[i], byID(opens[i]), br(0, 1), entity.ReadData)
+					_, err := tab.Checks().CheckIO(ctx, who, on[i], byID(opens[i]), br(0, 1), entity.ReadData)
+					return err
 				}
 				if c.departing {
 					away := benchMachine(b, tab, "away")
