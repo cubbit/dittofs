@@ -130,12 +130,16 @@ func token(t *testing.T, r reply) []byte {
 // sessionFlags is a SESSION_SETUP response's SessionFlags.
 func sessionFlags(r reply) uint16 { return binary.LittleEndian.Uint16(r.body[2:]) }
 
-// leg sends one leg of a sign-in and returns its reply.
+// leg sends one leg of a sign-in, signed on a session that has a key, and returns
+// its reply.
 func (c *client) leg(t *testing.T, tok []byte) reply {
 	t.Helper()
 	body := setup(0, tok)
 	binary.LittleEndian.PutUint64(body[16:], c.previous)
 	msg := c.asks(cmdSessionSetup, 0, 0, body...)
+	if c.session != 0 && c.by != nil {
+		c.by.Sign(msg)
+	}
 	c.hash = c.hash.Add(msg)
 	send(t, c, msg)
 	rec := record(t, c)
@@ -150,9 +154,14 @@ func (c *client) leg(t *testing.T, tok []byte) reply {
 }
 
 // signsIn runs the whole sign-in of init and returns the last reply. After a
-// success c signs with the key the two agreed, if init agreed one.
+// success c signs with the key the two agreed, if init agreed one. On a session c has
+// signed in already it runs another, after which c signs as before.
 func (c *client) signsIn(t *testing.T, init gsstest.Initiator) reply {
 	t.Helper()
+	anew := c.session != 0
+	if !anew {
+		c.by = nil
+	}
 	tok, over, err := init.Step(t.Context(), nil)
 	for range 4 {
 		if err != nil {
@@ -172,7 +181,9 @@ func (c *client) signsIn(t *testing.T, init gsstest.Initiator) reply {
 					t.Fatalf("the client, on the server's last token: done %v, %v", over, err)
 				}
 			}
-			c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
+			if !anew && sessionFlags(r) == 0 {
+				c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
+			}
 			return r
 		}
 		tok, over, err = init.Step(t.Context(), token(t, r))
@@ -215,15 +226,22 @@ func (c *client) sends(t *testing.T, cmd uint16, by *protocol.Signer) reply {
 // fails if its session holds a key that only its sign-in needed.
 func calling(t *testing.T, d adapter.Deps) (netip.AddrPort, <-chan vfs.Call) {
 	t.Helper()
-	calls := make(chan vfs.Call, 8)
-	srv, _ := serveEcho(t, d, 1, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
+	a, calls, _ := callingOn(t, d)
+	return a, calls
+}
+
+// callingOn is calling, and the server's sessions.
+func callingOn(t *testing.T, d adapter.Deps) (netip.AddrPort, <-chan vfs.Call, *protocol.Registry) {
+	t.Helper()
+	calls := make(chan vfs.Call, 64)
+	srv, sessions := echoServer(t, d, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
 		if p := r.State.(*protocol.State).Session.Proof; !reflect.DeepEqual(p.Keys, vfs.Keys{}) || p.MIC != nil {
 			t.Error("a session holds its sign-in's keys once it is set up")
 		}
 		calls <- r.Call
 		return echoResponse{}, nil
 	})
-	return srv.Addrs()[adapter.Socket{Service: "smb", Network: "tcp"}][0], calls
+	return start(t, srv), calls, sessions
 }
 
 // guidOf is the ClientGuid of neg, a NEGOTIATE (MS-SMB2 2.2.3).
@@ -527,7 +545,7 @@ func TestAConnectionHolds64SignInsAtOnce(t *testing.T) {
 	if now := d.Budgets.Connection.Reserved(); now != held {
 		t.Errorf("%d bytes are charged after the refusals, want %d as before them", now, held)
 	}
-	c.session = last
+	c.session, c.by = last, nil
 	if r := c.leg(t, []byte("NTLMSSP\x00junk")); r.status != statusLogonFailure {
 		t.Fatalf("a leg that is no AUTHENTICATE was answered %+v, want STATUS_LOGON_FAILURE", r)
 	}
@@ -658,9 +676,8 @@ func TestAnAdapterBuiltAgainNamesNoSessionTwice(t *testing.T) {
 
 // What a leg that no sign-in is waiting for is answered: a session the connection
 // never set up, or one another connection is setting up, is
-// STATUS_USER_SESSION_DELETED, and a session that is set up, whose client signs in
-// anew or binds it, is refused with nothing done to it. Catches a sign-in another
-// connection's client can finish, and a session replaced under its user.
+// STATUS_USER_SESSION_DELETED, and one that binds a session is refused with nothing
+// done to it. Catches a sign-in another connection's client can finish.
 func TestALegOfNoSignIn(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
@@ -681,16 +698,14 @@ func TestALegOfNoSignIn(t *testing.T) {
 	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
 		t.Fatalf("the sign-in was answered %+v, want a success", r)
 	}
-	for name, flags := range map[string]byte{"a sign-in anew": 0, "a bind": flagBinding} {
-		msg := c.asks(cmdSessionSetup, 0, 0, setup(flags, tok)...)
-		c.by.Sign(msg)
-		send(t, c, msg)
-		if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || !signed(c.by, rs[0]) {
-			t.Errorf("%s was answered %+v, want STATUS_NOT_SUPPORTED, signed", name, rs)
-		}
+	msg := c.asks(cmdSessionSetup, 0, 0, setup(flagBinding, tok)...)
+	c.by.Sign(msg)
+	send(t, c, msg)
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || !signed(c.by, rs[0]) {
+		t.Errorf("a bind was answered %+v, want STATUS_NOT_SUPPORTED, signed", rs)
 	}
 	if r := c.echoes(t, c.by); r.status != 0 {
-		t.Errorf("a request on the session after them was answered %+v, want a success", r)
+		t.Errorf("a request on the session after it was answered %+v, want a success", r)
 	}
 }
 

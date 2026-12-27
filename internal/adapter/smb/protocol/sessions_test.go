@@ -672,6 +672,14 @@ func TestThePreviousSessionIsTheSameUsers(t *testing.T) {
 			ended.are(t, tc.name)
 		}
 	}
+	var none endings
+	r := serving{endingWith(none.end)}
+	a := r.connect()
+	id := r.setUp(a, Held{})
+	s, _ := r.Find(id)
+	s.Proof.Evidence.Principal = user(1)
+	a.EndPrevious(t.Context(), id, s)
+	none.are(t, "a session that names itself")
 	synctest.Test(t, func(t *testing.T) {
 		var ended endings
 		answered := make(chan struct{})

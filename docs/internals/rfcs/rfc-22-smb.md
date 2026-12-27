@@ -779,7 +779,9 @@ one gateway node's memory; a client that loses the node signs in again.
   connection that closes; a later leg naming it is
   `STATUS_USER_SESSION_DELETED`. A re-authentication's and a binding's
   unfinished sign-in are held and timed out the same way, outside the count of
-  64 and at most one a session on each connection, and one abandoned and timed out leaves the established session as it was. A
+  64 and at most one a session on each connection. One abandoned and timed out, or
+  that the server has no room to hold for its next leg, leaves the established
+  session as it was: nothing was judged. A
   later leg of one that timed out has no exchange it can finish, so it is a
   failed re-authentication or binding, as any leg the mechanism refuses. Until the
   connection's first session is set up, a null or guest one included, the

@@ -278,7 +278,7 @@ Rules: 7, 8, 10.
 
 **Covers:** R11, R12, R13, R16, R26, R28, R31, R37, R40 to R42, R46, R47, R53, R59, R60.
 
-**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted. On success, the request's own `State.Session` is pointed at the new session, so the `Call` of a related member after it carries the new groups and evidence.
+**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` row: `core` already refuses every other request on an expired credential, releases such as `LOGOFF` excepted. On success, the request's own `State.Session` is pointed at the new session, so the `Call` of a related member after it carries the new groups and evidence.
 
 **Acceptance criteria:** success keeps keys, trees and opens and replaces the groups and the evidence; re-authenticating as another user, or changing between user, guest and null, is `STATUS_ACCESS_DENIED` and sends no `Connect`; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
 

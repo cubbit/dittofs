@@ -11,12 +11,18 @@ import (
 // once every open of it is closed (MS-SMB2 3.3.5.6). One still in setup ends too
 // (3.3.5.2.9). The related requests after it have no session.
 func (h *Handlers) logoff(ctx context.Context, r *core.Request, _ logoffRequest) (logoffResponse, error) {
-	st := r.State.(*protocol.State)
+	return logoffResponse{}, endSession(ctx, r.State.(*protocol.State))
+}
+
+// endSession ends the session st's request names as a LOGOFF does, and leaves the
+// related requests after it none. It is core.ErrNoSession where the connection holds
+// it no more.
+func endSession(ctx context.Context, st *protocol.State) error {
 	if err := st.Conn.Sessions.End(ctx, st.SessionID(), true); err != nil {
-		return logoffResponse{}, err
+		return err
 	}
 	st.Session, st.Files, st.Tree, st.Current = nil, nil, nil, nil
-	return logoffResponse{}, nil
+	return nil
 }
 
 // logoffRequest is MS-SMB2 2.2.7's LOGOFF request.
