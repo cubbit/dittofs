@@ -40,6 +40,7 @@ type ntlm struct {
 	// its connection's again once Step returns.
 	negotiate, challenge []byte
 	ctx                  *Context
+	marksMIC             bool // the client the context names marks its MICs
 }
 
 // Step takes the NEGOTIATE, then the AUTHENTICATE. Every error is
@@ -94,7 +95,13 @@ func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (
 	if err != nil {
 		return nil, err
 	}
-	return &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}, nil
+	// decision: MsvAvFlags is read once SignIn has accepted the response, so
+	// the bytes are the client's own and no one on the path can clear the mark.
+	// Overturned if SignIn ever answers the flags it read.
+	n.marksMIC = marksMIC(a.NTResponse)
+	c := &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}
+	c.MIC, c.VerifyMIC = ntlmMICs(res.Keys.Session, a.Flags)
+	return c, nil
 }
 
 // isGuest reports whether user is "guest", ASCII case ignored. EqualFold also

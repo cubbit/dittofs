@@ -70,6 +70,9 @@ type NTLMInitiator struct {
 	// Edit, when set, changes the finished AUTHENTICATE, its MIC computed,
 	// before it is sent: a client that is broken, or an attacker on the path.
 	Edit func(*NTLMAuthenticate)
+	// NoMIC has it send and mark no MIC though the CHALLENGE has a time, as
+	// clients older than MS-NLMP's MIC do.
+	NoMIC bool
 
 	user, password, domain string
 	workstation            string
@@ -115,6 +118,7 @@ func (i *NTLMInitiator) Step(_ context.Context, in []byte) ([]byte, bool, error)
 	if !marks {
 		stamp = make([]byte, ntlmTimeLen)
 	}
+	marks = marks && !i.NoMIC
 	blob := append([]byte{1, 1, 0, 0, 0, 0, 0, 0}, stamp...)
 	blob = append(blob, clientChallenge...)
 	blob = append(blob, 0, 0, 0, 0)
@@ -152,12 +156,40 @@ func (i *NTLMInitiator) Step(_ context.Context, in []byte) ([]byte, bool, error)
 	if i.Edit != nil {
 		i.Edit(a)
 	}
-	i.ctx = &gss.Context{Keys: vfs.Keys{Session: session}}
+	i.ctx = &gss.Context{
+		Keys: vfs.Keys{Session: session},
+		MIC: func(msg ...[]byte) ([]byte, error) {
+			return ntlmSignature(session, "client-to-server", string(bytes.Join(msg, nil)))
+		},
+		VerifyMIC: func(msg, tok []byte) error {
+			want, err := ntlmSignature(session, "server-to-client", string(msg))
+			if err == nil && !bytes.Equal(tok, want) {
+				err = fmt.Errorf("gsstest: an NTLM signature %x, want %x", tok, want)
+			}
+			return err
+		},
+	}
 	return a.Bytes(), true, nil
 }
 
+// ntlmSignature is the first signature of msg one side makes, the way it sends
+// (MS-NLMP 3.4.4.2), with the flags ntlmOffer asks for.
+func ntlmSignature(session []byte, way, msg string) ([]byte, error) {
+	sign := md5.Sum([]byte(string(session) + "session key to " + way + " signing key magic constant\x00"))
+	seal := md5.Sum([]byte(string(session) + "session key to " + way + " sealing key magic constant\x00"))
+	c, err := rc4.NewCipher(seal[:])
+	if err != nil {
+		return nil, err
+	}
+	const versionLen, checksumLen, sequenceLen = 4, 8, 4 // MS-NLMP 2.2.2.9.2
+	sealed := make([]byte, checksumLen)
+	c.XORKeyStream(sealed, hmacMD5(sign[:], make([]byte, sequenceLen), []byte(msg))[:checksumLen])
+	return slices.Concat(binary.LittleEndian.AppendUint32(make([]byte, 0, versionLen), 1), sealed, make([]byte, sequenceLen)), nil
+}
+
 // Context is the initiator's context once it has answered the CHALLENGE: the
-// session key alone. The acceptor's answer comes in its protocol's reply.
+// session key, and the two operations of a mechListMIC. The acceptor's answer
+// comes in its protocol's reply.
 func (i *NTLMInitiator) Context() *gss.Context { return i.ctx }
 
 // NTLMChallenge is a CHALLENGE as a client reads it (MS-NLMP 2.2.1.2).

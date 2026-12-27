@@ -1030,7 +1030,7 @@ type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)           // one verification round: a ticket or an NTLM response in, the Identity, the session keys and the reply token out
 	Keyless(ctx context.Context, k KeylessSetup)                                 // records an SMB session setup that reached no SignIn (RFC 18 §3.6); passed through as SignIn is
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)         // owner string, SID, uid: RFC 18's spelling of p
-	ServerNames(ctx context.Context) (ServerNames, error)                        // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+	ServerNames(ctx context.Context) (ServerNames, error)                        // the names an NTLM CHALLENGE carries, and whether a NEGOTIATE names Kerberos (RFC 22 §4.1)
 	Find(ctx context.Context, c Call, s Spelling) (Principal, error)       // the principal holding s; mints a directory principal only for a proven identity
 }
 ```

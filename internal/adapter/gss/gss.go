@@ -35,7 +35,9 @@ type Context struct {
 	// Identity.
 	Keys vfs.Keys
 
-	// The per-message operations are Kerberos's; NTLM's context has none.
+	// The per-message operations. Kerberos's context has all four. NTLM's has
+	// the first two, for the mechanism list's MIC alone (ntlmMICs), and a null
+	// or a guest session's has none.
 
 	// MIC is RFC 4121 §4.2.6.1's MIC token over msg's parts joined in order,
 	// each read where it lies: the RPCSEC_GSS verifier, and krb5i's checksum
