@@ -18,7 +18,8 @@ import (
 // every extent it was offered was reported offloaded, or left Dirty by rule:
 // in the held last plan, or in a tail held at its young end. It is Retry with
 // its own first failure, or Throttled when its only failures were throttled
-// puts (O6) and the pass's failure, if any, stopped none of its bytes, and
+// puts (O6) and the pass's failure, if any, stopped no byte of it before a
+// plan took it, and
 // Retry with the pass's failure, or no error, when anything
 // else stays unreported: an extent a commit left out, an offer the limit may
 // have cut, or the whole file when the offer left it out. A pass whose offered content was
@@ -90,7 +91,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				rs[i].Outcome = workqueue.Throttled
 				// A pass failure that stopped bytes of the file before any
 				// plan took them is a failure besides its throttled put.
-				if err != nil && (!offered || !covered(o.Dirty, slices.Concat(a.reported[f.ID], a.held[f.ID], a.taken[f.ID]))) {
+				if err != nil && (!offered || !covered(o.Dirty, slices.Concat(a.held[f.ID], a.taken[f.ID]))) {
 					rs[i] = workqueue.Result{Outcome: workqueue.Retry, Err: err}
 				}
 			}

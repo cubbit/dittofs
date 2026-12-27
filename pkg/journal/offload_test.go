@@ -519,11 +519,11 @@ func TestOffload_LimitCutsTheLastExtentInOffsetOrder(t *testing.T) {
 }
 
 // TestOffloadMany_LimitFillsFilesInOrder checks that the limit is spent on
-// the files in the order they are named, each filled before the next, a
-// superseded version spending it as a dirty extent does: a limit inside the
-// second file's bytes offers the first whole, a prefix of the second, and
-// the third nothing. A limit given to each file afresh offers the third
-// some.
+// the files in the order they are named, each filled before the next, the
+// live content a write above Through superseded spending it too: a limit
+// inside the second file's bytes offers the first whole, a prefix of the
+// second, and the third nothing. A limit given to each file afresh offers
+// the third some.
 func TestOffloadMany_LimitFillsFilesInOrder(t *testing.T) {
 	j := newTestJournal(t)
 	withLimit(t, j)

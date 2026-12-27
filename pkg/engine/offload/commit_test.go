@@ -713,7 +713,7 @@ func TestOfferCutByTheLimitIsRetry(t *testing.T) {
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(offered) != 2 || offered[1].ID != journal.NewFileID(b) || len(offered[1].Dirty) != 0 {
+	if len(offered) != 2 || offered[0].ID != journal.NewFileID(a) || offered[1].ID != journal.NewFileID(b) || len(offered[1].Dirty) != 0 {
 		t.Fatalf("offers %+v, want a's then b's, b's with no dirty extent: the limit was spent on a", offered)
 	}
 
@@ -737,14 +737,14 @@ func TestOfferCutByTheLimitIsRetry(t *testing.T) {
 // Done once every byte is reported. A limit read as spent below it would end
 // every limited pass Retry.
 func TestOfferUnderTheLimitIsDone(t *testing.T) {
-	const size = 2 * carver.MinBlockTarget
+	const size, limit = 2 * carver.MinBlockTarget, 4 * carver.MinBlockTarget
 	f := enginetest.New(t)
 	_, id := f.File("a")
 	write(t, f, id, 0, random(101, size))
-	c := newCarving(t, f, 2*size, id)
+	c := newCarving(t, f, limit, id)
 	f.Clock.Advance(maxAge)
 	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
-		t.Fatalf("results %v, want the file Done: its bytes never reached the limit %d", rs, 2*size)
+		t.Fatalf("results %v, want the file Done: its bytes never reached the limit %d", rs, limit)
 	}
 	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded %v, want the whole file", got)
