@@ -731,7 +731,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
   each read's `(file, off, len)` updates the window as R36 says, the only work on `Read`'s
-  goroutine; a read's hints are queued once the journal has answered it, and a read it never answered that planned hints resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
+  goroutine; a read's hints are queued once the read has answered, its remote fetch included, and a read the journal never answered that planned hints resets the window (amended 2026-12-26, the user's choice); each hint is a `(binding, file, block)` carrying the triggering read's last pass's `asOf` (R28, amended 2026-12-26, the user's choice),
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
@@ -740,7 +740,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   chunk out of it by `Ref.Hash`, as T17.4 does for a demand read, and hands each span its own
   chunk's bytes to `fill`; each consumer runs inside its binding's gate, so `Unbind` and `Drop` wait
   for it, and a hint left on a binding whose gate has shut, by `Unbind` or `Drop`, is discarded
-  unissued; a scan pays one covering lookup at the file's end, which stops its read-ahead (amended 2026-12-26, the user's choice);
+  unissued; a scan pays a few covering lookups past the file's end, until the first of them stops its read-ahead (amended 2026-12-26, the user's choice);
   no hint is issued for a file whose scan `fill`'s rule 2 would decline (D7's `decision:`); a read
   that does not continue cancels the file's queued hints, and so does a speculative fill refused as
   stale, which also resets the file's window, so a file appended while it is read (a log tail)
