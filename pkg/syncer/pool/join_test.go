@@ -818,7 +818,7 @@ func TestRehomedThrottledGuessBillsItsOwedHoldToTheDemand(t *testing.T) {
 		<-first
 		close(goOn)
 		time.Sleep(body) // the guess's loop body holds its worker
-		synctest.Wait()
+		synctest.Wait()  // the bubble's time stands still here, so the backoff is still running
 		if ss := e.storeStats(t); ss.Retries.Throttled != 1 {
 			t.Fatalf("throttled retries = %d, want 1: the guess waits out its backoff", ss.Retries.Throttled)
 		}
@@ -837,7 +837,7 @@ func TestRehomedThrottledGuessBillsItsOwedHoldToTheDemand(t *testing.T) {
 		// retry after the re-home takes no time on this store, so half the
 		// body tells the owed hold from none.
 		if len(bills) != 1 || bills[0].flow != e.f.ID() || bills[0].held < body/2 {
-			t.Errorf("transfers billed %+v, want one, to the demand's flow %d, of more than %v, the guess's hold being %v", bills, e.f.ID(), body/2, body)
+			t.Errorf("transfers billed %+v, want one, to the demand's flow %d, of at least %v, the guess's hold being %v", bills, e.f.ID(), body/2, body)
 		}
 	})
 }
@@ -1131,7 +1131,7 @@ func TestClosingAFlowPastItsFirstChunksFailsNoWholeBlockReader(t *testing.T) {
 		reader := fetchAsync(b.Fetch(t.Context(), name, nil, nil))
 		synctest.Wait()
 		release()
-		synctest.Wait() // chunk 0 handed to both, the cut try's backoff running
+		synctest.Wait() // chunk 0 handed to both; time stands still here, so the cut try's backoff is still running
 		if asked := rec.asked(); len(asked) != 1 {
 			t.Fatalf("gets asked %v before the close, want the whole block's alone", asked)
 		}
@@ -1250,9 +1250,10 @@ func TestReturnedJoinersFreeTheirFlowsCap(t *testing.T) {
 // A joined caller is yielded a fetch's error unless it is a verification
 // failure of a chunk the caller was not owed: it then fetches the rest of its
 // want on its own, from the chunk it reached, and is yielded it. Each fault
-// reaches every get, so the fetch's retries fail too (a joiner handed another chunk's corruption fails a read its own get
-// serves; one that refetches its whole want yields a chunk twice; one that
-// refetches on any error retries a store that failed the shared fetch).
+// reaches every get, so the fetch's retries fail too (a joiner handed another
+// chunk's corruption fails a read its own get serves; one that refetches its
+// whole want yields a chunk twice; one that refetches on any error retries a
+// store that failed the shared fetch).
 func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1275,7 +1276,8 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				e := newFetchEnv(t, 2)
 				name, cs, ranges := e.putBlock(t, 1)
 				rec := &wantsRecorder{Store: e.codec}
-				f := openFlow(t, e.s, registerStore(t, e.s, "recorded", rec))
+				recID := registerStore(t, e.s, "recorded", rec)
+				f := openFlow(t, e.s, recID)
 				pick := func(is []int) ([]remote.ChunkRange, []remote.Chunk) {
 					var rs []remote.ChunkRange
 					var ch []remote.Chunk
@@ -1315,12 +1317,17 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				if tc.yields == nil && (len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], wantErr)) {
 					t.Errorf("the joiner yielded %x and %v, want the fetch's error alone, wrapping %v", hashes(res.cs), res.errs, wantErr)
 				}
-				// The shared fetch's tries: a cut get's retries ask for it again,
-				// a corrupt one's single re-get resumes at chunk bad.
+				// The shared fetch's tries: a cut get's first and each retry it
+				// was allowed, every one from chunk 0, and a corrupt one's
+				// single re-get resumes at chunk bad.
 				asked := rec.asked()
 				var want [][]remote.ChunkRange
 				if tc.cut {
-					for range max(len(asked), 2) {
+					st := storeStats(t, e.s, recID, pool.FetchHalf)
+					if st.Retries.Transient == 0 || (st.RetryBudgetExhausted == 0 && st.Retries.Transient != pool.MaxErrorAttempts-1) {
+						t.Errorf("transient retries = %d, budget exhausted %d times, want retries until the attempts or the budget ran out", st.Retries.Transient, st.RetryBudgetExhausted)
+					}
+					for range 1 + st.Retries.Transient {
 						want = append(want, first)
 					}
 				} else {

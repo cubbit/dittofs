@@ -65,7 +65,7 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			}
 			want, own = want[cr.got:], !errors.Is(fl.err, errFlowClosed)
 			if len(want) == 0 && cr.got > 0 {
-				return
+				return // all handed: an empty want would ask for the whole block
 			}
 			continue
 		case len(want) == 0:
