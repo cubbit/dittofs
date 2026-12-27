@@ -103,7 +103,8 @@ func (s *Sched) evictable() *Entry {
 	return nil
 }
 
-// fresh is fl's waiters that are not requeued: what its share counts.
+// fresh is fl's waiters that are not requeued, a converted entry being no
+// waiter: what its share counts.
 //
 // decision: a flow's requeued entries count toward the half's waiter bound,
 // beside which S20 allows them, but not toward the flow's share of it, as
@@ -136,9 +137,7 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // decision: a victim comes only from a flow at or above its share, which the
 // caller's never is, so no flow below its share is ever refused for the bound;
 // with no entry requeued the fullest flow is always one, since the caller is
-// below its share and the bound is full, though its waiters may all be the
-// joined entries' own, which nothing displaces: the call is
-// then refused, as the RFC allows when no waiter can be displaced. Among them
+// below its share and the bound is full. Among them
 // the fullest holding an entry of class c or a lower one is chosen, ties going
 // to the first flow key after the last victim's, wrapping, so no one flow is
 // always displaced first; within it the lowest class first, speculation, then

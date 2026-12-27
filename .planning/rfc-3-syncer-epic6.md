@@ -643,9 +643,8 @@ pkg/syncer/
   T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
   A flight that ends with an error not a caller's to yield sends that caller's run on to be fetched
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
-  try or in a retry's backoff, and which comes only before any try handed a chunk, since a try
-  that handed one is not retried (the refetch half of R24 ahead of T6.5's detach), after which the
-  callers it leaves join one fetch again;
+  try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
+  caller it leaves goes on from its first missing chunk, and they join one fetch again;
   or a verification failure of a chunk a joined caller was not owed, which its own get never
   reads, fetched on its own. A caller's move past a chunk never waits on the flight, so its ctx
   ends its wait while an earlier caller holds the chunk. Any other error reaches every caller, as R18 says, a destroyed block's material among

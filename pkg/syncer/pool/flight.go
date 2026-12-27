@@ -371,7 +371,8 @@ func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal can end a fetch past chunks it handed, in a
 		// retry's backoff, so c fetches its rest: past what it got of its
-		// wants, or of the block's index for a whole-block caller.
+		// wants, of the flight's want for a caller attached for every chunk
+		// of a range list, or of the block's index for a whole-block caller.
 		//
 		// decision: a whole-block caller handed chunks with no index known
 		// is not sent on, as it has no rest to name; it is yielded the last
@@ -379,7 +380,7 @@ func (fl *flight) foreign(c *caller) bool {
 		// handed chunks is retried only once it reported its index (see
 		// more). Resume such a caller from a whole-block get that skips its
 		// chunks if a retry ever goes on without the index.
-		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0 || fl.index != nil)
+		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0 || len(fl.want) > 0 || fl.index != nil)
 	}
 	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) {
 		return false

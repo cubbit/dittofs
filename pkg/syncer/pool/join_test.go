@@ -1113,40 +1113,84 @@ func TestClosingAFlowInASlowTailsBackoffFailsNoOtherFlowsReader(t *testing.T) {
 // A whole-block reader of an open flow, joined to another flow's whole-block
 // fetch that handed it chunks and then waits out an error's backoff, is
 // yielded the rest of the block once that flow closes: it fetches the chunks
-// it lacks by the block's index (a reader failed with the closed flow's
-// refusal loses a read its own flow serves).
+// it lacks by the block's index, whether it asked with a nil want or an empty
+// one (a reader failed with the closed flow's refusal loses a read its own
+// flow serves; one whose empty want is taken for a range list panics).
 func TestClosingAFlowPastItsFirstChunksFailsNoWholeBlockReader(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want []remote.ChunkRange // the reader's, each asking for the whole block
+	}{
+		{"nil want", nil},
+		{"empty want", []remote.ChunkRange{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			synctest.Test(t, func(t *testing.T) {
+				e := newFetchEnv(t, 1)
+				name, cs, ranges := e.putBlock(t, 1)
+				rec := &wantsRecorder{Store: e.codec}
+				id := registerStore(t, e.s, "recorded", rec)
+				a, b := openFlow(t, e.s, id), openFlow(t, e.s, id)
+				release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+				undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1) // after chunk 0
+				defer undo()
+				starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+				synctest.Wait()
+				reader := fetchAsync(b.Fetch(t.Context(), name, tc.want, nil))
+				synctest.Wait()
+				release()
+				synctest.Wait() // chunk 0 handed to both; time stands still here, so the cut try's backoff is still running
+				if asked := rec.asked(); len(asked) != 1 {
+					t.Fatalf("gets asked %v before the close, want the whole block's alone", asked)
+				}
+				if err := a.Close(); err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				named := fmt.Sprintf("flow %d is closed", a.ID())
+				if r := <-starter; len(r.errs) != 1 || !strings.Contains(r.errs[0].Error(), named) || !sameChunks(r.cs, cs[:1]) {
+					t.Errorf("the closed flow's caller was yielded %x and %v, want chunk 0 and one error that says %q", hashes(r.cs), r.errs, named)
+				}
+				if r := <-reader; len(r.errs) != 0 || !sameChunks(r.cs, cs) {
+					t.Errorf("the open flow's reader was yielded %x and %v, want every chunk once", hashes(r.cs), r.errs)
+				}
+				if asked, want := rec.asked(), [][]remote.ChunkRange{nil, ranges[1:]}; !askedAre(asked, want) {
+					t.Errorf("gets asked %v, want %v: the whole block, then the reader's rest by the index", asked, want)
+				}
+				noWaiters(t, e.s)
+			})
+		})
+	}
+}
+
+// Closing the flow of the demand that re-homed a guess fails no caller of the
+// guess's own flow, past its first chunk too: the guess fetches the rest of
+// its want again (a guess yielded its throttled try's error fails although
+// its own flow is open).
+func TestClosingTheDemandsFlowFailsNoRehomedGuessPastItsFirstChunk(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
-		name, cs, ranges := e.putBlock(t, 1)
-		rec := &wantsRecorder{Store: e.codec}
-		id := registerStore(t, e.s, "recorded", rec)
-		a, b := openFlow(t, e.s, id), openFlow(t, e.s, id)
-		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1) // after chunk 0
-		defer undo()
-		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		name, cs, ranges := e.putBlock(t, 0)
+		// Chunks 0 and 2 are not adjacent, so chunk 2 is a second request.
+		e.w.Inject(memory.Rule{Op: "get", Name: name, From: 2, Count: 1}, memory.Fail(remote.ErrThrottled))
+		a, b := openFlow(t, e.s, e.id), openFlow(t, e.s, e.id)
+		guess := fetchAsync(a.Prefetch(t.Context(), name, []remote.ChunkRange{ranges[0], ranges[2]}, nil))
+		synctest.Wait() // chunk 0 handed, the throttled try's backoff running
+		demand := fetchAsync(b.Fetch(t.Context(), name, ranges[2:3], nil))
 		synctest.Wait()
-		reader := fetchAsync(b.Fetch(t.Context(), name, nil, nil))
-		synctest.Wait()
-		release()
-		synctest.Wait() // chunk 0 handed to both; time stands still here, so the cut try's backoff is still running
-		if asked := rec.asked(); len(asked) != 1 {
-			t.Fatalf("gets asked %v before the close, want the whole block's alone", asked)
+		if ss := e.storeStats(t); ss.Retries.Throttled != 1 || ss.Rehomed != 1 {
+			t.Fatalf("throttled retries = %d and Rehomed = %d, want 1 and 1 before the close", ss.Retries.Throttled, ss.Rehomed)
 		}
-		if err := a.Close(); err != nil {
+		if err := b.Close(); err != nil {
 			t.Fatalf("Close = %v, want nil", err)
 		}
-		named := fmt.Sprintf("flow %d is closed", a.ID())
-		if r := <-starter; len(r.errs) != 1 || !strings.Contains(r.errs[0].Error(), named) || !sameChunks(r.cs, cs[:1]) {
-			t.Errorf("the closed flow's caller was yielded %x and %v, want chunk 0 and one error that says %q", hashes(r.cs), r.errs, named)
+		named := fmt.Sprintf("flow %d is closed", b.ID())
+		if r := <-demand; len(r.errs) != 1 || !strings.Contains(r.errs[0].Error(), named) {
+			t.Errorf("the closed flow's caller was yielded %d chunks and %v, want one error that says %q", len(r.cs), r.errs, named)
 		}
-		if r := <-reader; len(r.errs) != 0 || !sameChunks(r.cs, cs) {
-			t.Errorf("the open flow's reader was yielded %x and %v, want every chunk once", hashes(r.cs), r.errs)
-		}
-		if asked, want := rec.asked(), [][]remote.ChunkRange{nil, ranges[1:]}; !askedAre(asked, want) {
-			t.Errorf("gets asked %v, want %v: the whole block, then the reader's rest by the index", asked, want)
+		if r := <-guess; len(r.errs) != 0 || !sameChunks(r.cs, []remote.Chunk{cs[0], cs[2]}) {
+			t.Errorf("the open flow's guess was yielded %d chunks and %v, want chunks 0 and 2", len(r.cs), r.errs)
 		}
 		noWaiters(t, e.s)
 	})

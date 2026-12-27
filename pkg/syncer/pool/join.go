@@ -53,12 +53,11 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 		switch {
 		case cr.again:
 			// The flight's error was not this run's: what it was not
-			// handed is fetched again, a whole block from its start. After
-			// another flow's close it may join the fetch another caller
-			// of the closed one starts; after another chunk's corruption
-			// it fetches on its own, so it never joins one failing fetch
-			// after another.
-			if want == nil && cr.got > 0 {
+			// handed is fetched again. After another flow's close it may
+			// join the fetch another caller of the closed one starts;
+			// after another chunk's corruption it fetches on its own, so
+			// it never joins one failing fetch after another.
+			if len(want) == 0 && cr.got > 0 {
 				// A whole-block run goes on by the block's index (see
 				// foreign), read once the flight ended.
 				want = fl.index
