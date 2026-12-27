@@ -4009,7 +4009,10 @@ lent to the service is never reused before its request is answered and every
 borrower has released it, and a buffer
 holding a reply is never reused before the writer has sent it.
 
-Encryption and signing are the exception, §5.5's.
+Encryption and signing are the exception, §5.5's, and so is a reply that does
+not go out from its own buffer: `core` copies what it lent once, into a chain's
+joined record, a chain's copy of a replay hit or a parked reply's small buffer
+(§4.7), each of which the reply pool already counts.
 
 ### 5.4 How codecs are tested
 
@@ -4160,8 +4163,9 @@ encrypted SMB message, the inner one. A connection with no transform has no
   protocols need only a unique nonce or sequence number per message, not an
   order, so replies are sealed in parallel and the writer only sends (§6.2).
 - **In place.** Encryption and signing, where a protocol wraps the whole
-  message, read every byte: they are the one copy the data path makes, and both
-  directions write into the buffer they read from, never a further one.
+  message, read every byte: they and §5.3's are the only copies the data path
+  makes, and both directions write into the buffer they read from, never a
+  further one.
   A reply with lent segments (§5.3) is signed in its first part, where its
   header lies, moving only the reply's own bytes after it (`GrowHead`); a
   checksum reads each part where it lies; a seal first joins the segments
