@@ -178,6 +178,11 @@ func listPage(r kv.Reader, id entity.Identity, dir entity.Handle, after uint64, 
 		if err := hideUnreadable(r, id, share, page); err != nil {
 			return nil, err
 		}
+		if !plus {
+			for i := range page {
+				page[i].File = entity.File{} // read for the decision alone
+			}
+		}
 	}
 	return page, nil
 }

@@ -2,8 +2,10 @@ package metadatatest
 
 import (
 	"fmt"
+	"iter"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -165,5 +167,48 @@ func testLookupEntry(t *testing.T, kvo Opener) {
 				t.Errorf("LookupEntry in a regular file: %v, want not a directory", err)
 			}
 		})
+	}
+}
+
+// Each listing that hides the unreadable yields exactly what the plain one
+// does, less the entries of files the caller cannot read: the File too, in
+// EntriesPlus and LookupEntry and in Entries none.
+func testHidingUnreadable(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns := f.s.Namespace()
+	hiding := ns.HidingUnreadable()
+	bob := f.member("bob", entity.Principal{})
+	hidden := map[string]bool{"secret": true, "vault": true}
+	f.create(f.admin, f.root, "open", regular(0o644))
+	f.create(f.admin, f.root, "public", directory(0o755))
+	f.create(f.admin, f.root, "secret", regular(0o600))
+	f.create(f.admin, f.root, "vault", directory(0o700))
+	listed := func(seq iter.Seq2[metadata.Listed, error]) (ls []metadata.Listed) {
+		t.Helper()
+		for l, err := range seq {
+			must(t, err)
+			ls = append(ls, l)
+		}
+		return ls
+	}
+	readable := func(ls []metadata.Listed) []metadata.Listed {
+		return slices.DeleteFunc(ls, func(l metadata.Listed) bool { return hidden[string(l.Entry.Name)] })
+	}
+	if got, want := listed(hiding.Entries(ctx, bob, f.root, 0)), readable(listed(ns.Entries(ctx, bob, f.root, 0))); !reflect.DeepEqual(got, want) {
+		t.Errorf("Entries hiding the unreadable = %+v, want %+v", got, want)
+	}
+	plus := listed(ns.EntriesPlus(ctx, bob, f.root, 0))
+	for _, l := range plus {
+		got, err := hiding.LookupEntry(ctx, bob, f.root, l.Entry.Name)
+		if hidden[string(l.Entry.Name)] {
+			if !merrs.IsNotFoundError(err) {
+				t.Errorf("LookupEntry(%q) hiding the unreadable: %v, want not found", l.Entry.Name, err)
+			}
+		} else if err != nil || !reflect.DeepEqual(got, l) {
+			t.Errorf("LookupEntry(%q) hiding the unreadable = %+v, %v; want %+v", l.Entry.Name, got, err, l)
+		}
+	}
+	if got, want := listed(hiding.EntriesPlus(ctx, bob, f.root, 0)), readable(plus); !reflect.DeepEqual(got, want) {
+		t.Errorf("EntriesPlus hiding the unreadable = %+v, want %+v", got, want)
 	}
 }
