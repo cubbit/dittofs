@@ -446,6 +446,19 @@ func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) 
 	return fs.auth.ServerNames(ctx)
 }
 
+// Keyless passes through to Deps.Auth. A filesystem that is not serving, or
+// has no Deps.Auth, answers no session setup, so it has none to record.
+func (fs *Filesystem) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return
+	}
+	defer done()
+	if fs.auth != nil {
+		fs.auth.Keyless(ctx, k)
+	}
+}
+
 // Spell passes through to Deps.Names.
 func (fs *Filesystem) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spelling, error) {
 	ctx, done, err := fs.enter(ctx)

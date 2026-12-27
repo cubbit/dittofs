@@ -100,6 +100,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | R6 | A null and a guest session are anonymous: proof `None` and no key | MUST | RFC 18 §3.6 | T4.5 |
 | R7 | An `AUTHENTICATE` is null, guest or a sign-in by RFC 22 §4.1's test; an empty user name with any other response fails in the adapter; another name with an empty response goes to `SignIn`, which refuses it | MUST | RFC 22 §4.1 | T4.5 |
 | R8 | With NTLM off, a null or guest sign-in makes no `SignIn` and is still set up | invariant | RFC 22 §4.1 | T4.5 |
+| R31 | The adapter's own refusal of an empty user name sent with a response is reported through `Keyless`; identity counts it, emits its folded logon event, and the throttle never sees it. A null and a guest session are E5's to report, since only `SESSION_SETUP` knows whether one was set up, and whether a re-authentication would change its session's kind | MUST | RFC 18 §3.6; RFC 22 §4.1 | T4.5 |
 
 **Exchanges**
 
@@ -298,11 +299,13 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
 **Subtask T4.5 estimate: 1.5 man-days.**
 
 - **Track:** B. **Depends on:** T4.2.
-- **Covers:** R1, R2, R3, R6, R7, R8, R30.
+- **Covers:** R1, R2, R3, R6, R7, R8, R30, R31.
 - **Deliverables:** `Identity` with the evidence's expiry; the anonymous context an empty
   `AUTHENTICATE` yields, proof `None`, no key, no `SignIn`; the null and guest classification of
-  RFC 22 §4.1, made before any `SignIn`; `Context.Guest`, which tells a guest context from a null
-  one, for E5 to keep on the session.
+  RFC 22 §4.1, made before any `SignIn`; `Context.Guest`, a guest's user name as
+  presented, which tells a guest context from a null one, for E5 to keep on the session and report;
+  `Keyless` on `identity.Authenticator` and `vfs.Principals`, and identity's folding of its logon
+  events (RFC 18 §3.6), which the mechanism calls for its own refusal and E5 for its sessions.
 - **Acceptance criteria:**
   - An anonymous context has a nil key in every field of `Keys`.
   - A nil context stays the logon failure, never an anonymous `Identity`.
@@ -316,7 +319,10 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   and `gueſt` (with the long s) with the empty password's response goes to `SignIn` (catches a
   Unicode case fold); a null and a guest context differ in `Guest` (catches a guest given a null
   session's reach, or the reverse); `SignIn` answering `ErrUnavailable` and `ErrInvalid` through
-  `vfstest.Faults` yields no context (catches an outage turned into a guest session).
+  `vfstest.Faults` yields no context (catches an outage turned into a guest session); the
+  adapter's own refusal reported once and nothing else reported (catches a refusal left unrecorded,
+  or a session told before it is set up); RFC 18 §10's keyless setups recorded, on the test clock
+  (catches a loop of them that pushes real sign-ins out of the record).
 
 ### T4.4 SPNEGO and the mechanism list
 
@@ -390,7 +396,3 @@ A suggestion only: one pull request per subtask works as well.
   adds it, and the sketch gains it by a pull request to the RFC.
 - **The test initiators' subtask.** The plan's T4.6 is not a subtask here: the NTLM initiator is
   T4.2's and the SPNEGO one T4.4's. The Kerberos one is already on `develop`.
-- **Logon events for a sign-in with no `SignIn`.** A null or guest sign-in and the one refusal
-  the adapter makes itself, an empty user name with any other response, call no `SignIn`, so
-  identity, which emits the logon event and throttles (RFC 18 §3.1), never sees them. Whether any
-  of these is logged or throttled has no ruling yet, and RFC 18 owns it.

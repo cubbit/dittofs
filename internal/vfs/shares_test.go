@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -699,6 +701,27 @@ func TestServerNamesPassThroughToAuth(t *testing.T) {
 			t.Errorf("ServerNames, joined %v = %+v, %v; want %+v", c.joined, got, err, c.want)
 		}
 	}
+}
+
+// Keyless reaches Deps.Auth, which records it, while the filesystem serves; a
+// filesystem with no Deps.Auth drops it. Catches a setup never recorded.
+func TestKeylessPassesThroughToAuth(t *testing.T) {
+	store := metadatatest.NewFS(t, memKV)
+	var log bytes.Buffer
+	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0)),
+		Logons: identitysrv.LogLines(slog.New(slog.NewTextHandler(&log, nil)))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startShares(t, newFixtureOver(t, Deps{Auth: srv}, store), nil)
+	s.Keyless(t.Context(), vfs.KeylessSetup{Outcome: identity.KeylessGuest, Client: inLab})
+	if err := srv.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "outcome=guest") {
+		t.Errorf("a guest session's setup is logged as %q, want one event of outcome guest", got)
+	}
+	startShares(t, newFixture(t, nil), nil).Keyless(t.Context(), vfs.KeylessSetup{})
 }
 
 // recorder is an event sink recording the access events it receives.
