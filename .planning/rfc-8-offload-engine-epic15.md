@@ -489,12 +489,12 @@ pkg/engine/
   policy_test.go           T15.1
   deps.go                  T15.5  Handle embeds offload's ports; T15.6 Content embeds offload.Store (Deps.Carver, Chain, Puts: epic 16)
   engine.go                T15.1  uploadWorkers set in New (the refusals at New: epic 16)
-  imports_test.go          T15.5  offload/'s row; pkg/carver root and internal/params admitted; T15.6 the pipeline's test rows (carve, pkg/metadata, kvtest, sim)
+  imports_test.go          T15.5  offload/'s row; pkg/carver root and internal/params admitted; T15.6 the pipeline's test rows (carve, pkg/metadata, kvtest, sim); T15.7 assembler for the tests
   conformance/arch_test.go T15.5  the declared-interfaces check over every production package
   conformance/rfc8_offload_test.go  T15.10  O1's crash leg
   offload/
     doc.go                 T15.5  what the package holds and imports
-    ports.go               T15.5  Offers, Deps, Pass; T15.6 Store, Carver, Clock, File, Pass's Share, Namespace, Settings, MaxAge, Stats; T15.7 Fold; T15.8 Chain, Puts, Put, Flow
+    ports.go               T15.5  Offers, Deps, Pass; T15.6 Store, Carver, Clock, File, Pass's Share, Namespace, Settings, MaxAge, Stats; T15.7 Fold, Carver.NewFold, Pass's BlockTarget; T15.8 Chain, Puts, Put, Flow
     run.go                 T15.5  Run, Pass, the states' sequence; T15.10 deadlines, the outcome
     capture.go             T15.5
     carve.go               T15.6
@@ -502,7 +502,7 @@ pkg/engine/
     intent.go put.go       T15.8
     commit.go              T15.9
     stats.go               T15.6  Stats, CarverStats (the engine's Stats.Carver: epic 16); T15.10
-    *_test.go              T15.5 to T15.10  package offload_test
+    *_test.go              T15.5 to T15.10  package offload_test; T15.7 assemble_internal_test.go, package offload
   enginetest/
     fake.go                T15.5  OffloadMany and report on the in-memory journal; the Offered fault wrapper
     components.go          T15.5  WithCarver, WithChain composed, RestartWithFreshKeys, WrapKeys; their refusals withdrawn
@@ -512,7 +512,7 @@ pkg/metadata/
   offload.go               T15.6  fileCost's ponytail narrowed
 internal/node/content/
   content.go               T15.5  Carver, Chain, Puts in Deps (D2, superseded: epic 16)
-  carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor
+  carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor (epic 16, T16.1)
 test/engine/offload-known.yaml  T15.5  41 messages rewritten; T15.10 O1's crash leg
 test/suites.yaml           T15.8  unit/engine-allocs; T15.3 the fuzz target's line
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.1's three rows, §3.1, §6.3, §6.7 (D12)
@@ -915,6 +915,16 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   extents still dirty in the in-memory journal, then old, put (R25). The key counts' upper bound is
   T15.2's test at the backend (R23).
 - **Rules:** none beyond §2.
+- **As built (2026-12-26):** the `Carver` port gains `NewFold`, answering the `Fold` port, so
+  `offload/` never imports the assembler; the content wiring's `Carver` gains it with `Cut` in
+  epic 16 (T16.1), and the tests wrap `assembler.New`. `Pass` gains `BlockTarget`, which the
+  binding fills. The format's count cap is restated in `offload/` as `maxBlockChunks`, with a
+  `decision:`, since the assembler and the codec that hold it are implementations. A refused
+  plan ends no pass: its files are `Retry` with the refusal, and the plans after it go on. Until
+  T15.8 a plan within `K` goes nowhere but to a test's hook (`OnPlanned`). The fold runs inside
+  `Cut`'s `emit`, so `carver_duration_seconds` now times `Cut` less its `emit`. The over-`K` row
+  runs over the fixture at `K`'s floor, with a fault wrapper around the real fold that plans past
+  the budget it is given.
 
 ### T15.8 Intent and Put
 

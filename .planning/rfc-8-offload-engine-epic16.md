@@ -890,7 +890,30 @@ A suggestion only: one pull request per subtask works as well.
   document needs: `Register func(offers []journalc.Offer) (release func())`, called inside
   `OffloadMany`'s callback before the guards are released (R17); `Removed func() bool`, called once
   before the first block's Intent (D3); and the carver settings the binding checked at `Bind`
-  (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8).
+  (T16.9). Its T15.1 also carries the pass bound in `journalStats.Workers` (D8). Its T15.7 adds two
+  more this epic fills: `Carver.NewFold`, which the content wiring's `Carver` gains with `Cut` in
+  T16.1, over `assembler.New`; and `Pass.BlockTarget`, the store's `remote.block_target`. That
+  setting is the `BlockTarget` field of the unexported `remoteSettings` in
+  `internal/node/content/remote_settings.go`, of class `next write`, defaulting to
+  `remoteDefault.BlockTarget`; only `Validate` reads it today. No subtask here reads it yet, and the
+  fold refuses a target under `carver.MinBlockTarget`, so a pass left at 0 is refused: before T16.3
+  runs passes, this epic names the subtask that reads it (falling back to the default when the row
+  is missing, where `keys.go` skips a missing row), how it reaches the binding, and the test at the
+  pass that shows it arrived. The same read feeds `pkg/syncer/pool`'s `Config.BlockTarget`, the
+  largest target of the namespaces served (a namespace's target is its store's), for its memory
+  figure and read charges, so no pass's target exceeds the pool's; `Config` is fixed at `pool.New`
+  while the setting is `next write`, so the owner also decides what a target raised after start
+  does: rebuild the pool, hold the raise until restart, or size the pool at the format's largest
+  target (about twelve times the memory at the defaults), which overturns the `decision:` above
+  `LargestBlock` that its figure is not the put limit. The owner names two tests over the `Config`
+  the node builds for each `pool.New`: two stores at different targets, both above the 4 MiB
+  default, in both orders, failing when the `Config`'s `BlockTarget` is below the larger; and a
+  target raised after start above the pool's starting `BlockTarget`, then a pass run, failing when
+  no pass runs or when its target is above the `BlockTarget` of the pool serving it. If the pool is
+  sized at the format's largest target, `carver.MaxBlockTarget`, neither target check can fail, so
+  one test replaces them, failing when the `Config`'s `BlockTarget` is below it, and the raise test,
+  raising a store's target from the default, fails when no pass runs or when the pass's target is
+  not the raised one.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with this epic.** R42 holds
   this epic's half: the rerun, and the rerun of each row green here. The parent passes once every row
   it reruns does, in the epic that turns the last one green, epic 22 at the latest; the offload
