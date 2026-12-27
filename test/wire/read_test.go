@@ -73,6 +73,7 @@ const (
 	cmdQueryDirectory = 0x0e
 	cmdOplockBreak    = 0x12
 	statusPending     = 0x103
+	statusOverflow    = 0x80000005
 	unsolicited       = 1<<64 - 1
 )
 
@@ -161,11 +162,21 @@ func gather(packets []*node) (*capture, error) {
 // set reports whether a flag tshark shows as show is set.
 func set(show string) bool { return show == "True" || show == "1" }
 
+// cut reports whether p is a reply that ends where the room for it did. tshark shows the fields that
+// are whole, and calls the one that is not malformed.
+func cut(p *node) bool {
+	status, err := strconv.ParseUint(p.show("smb2.nt_status"), 0, 64)
+
+	return err == nil && status == statusOverflow
+}
+
 // split is the SMB2 messages of one packet, a compounded chain's linked.
 func split(p *node) ([]*message, error) {
+	const malformed, short = "_ws.malformed", "_ws.short"
+
 	frame := p.show("num")
-	for _, bad := range []string{"_ws.malformed", "_ws.short"} {
-		if p.find(bad) != nil {
+	for _, bad := range []string{malformed, short} {
+		if p.find(bad) != nil && (bad != malformed || !cut(p)) {
 			return nil, fmt.Errorf("frame %s: tshark could not read it whole (%s)", frame, bad)
 		}
 	}
@@ -385,9 +396,11 @@ var scripts = map[string][]step{
 		{name: "open-a", id: 5}, {name: "open-b", id: 6, waits: true, breaks: []int{0}},
 		{name: "open-c", id: 7}, {name: "close-c", id: 8}, {name: "acknowledge", id: 9},
 	},
-	"cancel":  {{name: "lock", id: 10, waits: true}, {name: "cancel", id: 10}},
-	"listing": {{name: "list", id: 29}, {name: "end", id: 157, lists: "list"}},
-	"smb1":    {{name: "smb1"}, {name: "smb2", id: 1}},
+	"cancel":     {{name: "lock", id: 10, waits: true}, {name: "cancel", id: 10}},
+	"listing":    {{name: "list", id: 29}, {name: "end", id: 157, lists: "list"}},
+	"volume":     {{name: "volume", id: 5}, {name: "size", id: 6}},
+	"descriptor": {{name: "descriptor", id: 5}},
+	"smb1":       {{name: "smb1"}, {name: "smb2", id: 1}},
 }
 
 // piece is the packets of one of the pieces.
@@ -485,6 +498,26 @@ func TestReadRefuses(t *testing.T) {
 				t.Errorf("read: %v, want an error saying %q", err, c.want)
 			}
 		})
+	}
+}
+
+// A reply that filled the room for it is compared as far as it goes. Catches one refused with the
+// captures that are bad, and a capture cut by itself that passes with it.
+func TestACutReply(t *testing.T) {
+	steps := []step{{name: "create", id: 7}}
+	ps := piece(t, "malformed")
+
+	status := field(t, ps[1], "smb2.nt_status")
+	status.Show, status.ShowName = "0x80000005", "NT Status: "+overflow
+
+	if got := transcribed(t, ps, steps).answer("create"); got != overflow {
+		t.Errorf("the reply is %s, want %s", got, overflow)
+	}
+
+	field(t, ps[1], "_ws.malformed").Name = "_ws.short"
+
+	if _, err := transcribe(ps, steps); err == nil || !strings.Contains(err.Error(), "could not read it whole") {
+		t.Errorf("transcribe: %v, want an error for a frame the capture holds a part of", err)
 	}
 }
 

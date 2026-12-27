@@ -69,8 +69,11 @@ var kinds = map[string]kind{
 	"nt.sid":            aSID,
 	"smb.volume.serial": aVolume,
 
-	"smb2.fs_size_info/smb.alloc_size64":     aSpace,
-	"smb2.fs_size_info/smb.free_alloc_units": aSpace,
+	"smb2.fs_size_info/smb.alloc_size64":      aSpace,
+	"smb2.fs_full_size_info/smb.alloc_size64": aSpace,
+	"smb.free_alloc_units":                    aSpace,
+	"smb.caller_free_alloc_units":             aSpace,
+	"smb.actual_free_alloc_units":             aSpace,
 
 	"ntlmssp.challenge.target_name":                   aName,
 	"ntlmssp.challenge.target_info.nb_domain_name":    aName,
@@ -249,6 +252,8 @@ func (w *writer) walk(path, in string, nodes []*node) {
 		case leftOut[n.Name], opaque[n.Name] && after.XMLName.Local == "proto":
 		case n.Name == "smb2.olb.length" && after.Name == "smb2.security_blob":
 			// The length of what holds a server's name.
+		case n.Name == "smb2.olb.length" && w.m.reply && w.m.cmd == cmdQueryDirectory:
+			w.add(line{path: at, text: padded(n.Show)})
 		case n.Size == "0" && len(n.Nodes) == 0:
 			// tshark worked it out: the server did not send it.
 		case strings.HasPrefix(n.Name, "smb2.find.") && n.child("smb2.filename") != nil:
@@ -264,6 +269,19 @@ func (w *writer) walk(path, in string, nodes []*node) {
 			w.walk(path, n.Name, n.Nodes)
 		}
 	}
+}
+
+// padded is the length of a page of a listing with its last entry padded as the others are. That one
+// is not, and which entry comes last is the server's to choose.
+func padded(length string) string {
+	const entryAlign = 8
+
+	n, err := strconv.Atoi(length)
+	if err != nil {
+		return length
+	}
+
+	return strconv.Itoa(roundUp(n, entryAlign))
 }
 
 // group adds the lines of a node with no name of its own, under the name a field in it gives it.
@@ -375,6 +393,7 @@ func TestServersOwnValuesAreTokens(t *testing.T) {
 		},
 		"lease":   append([]string{"smb2.fid", "smb2.aid", "smb2.signature"}, times...),
 		"listing": append([]string{"smb2.file_id"}, times...),
+		"volume":  {"smb.volume.serial", "smb.create.time", "smb.alloc_size64", "smb.free_alloc_units"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			other := piece(t, name)
@@ -394,6 +413,72 @@ func TestServersOwnValuesAreTokens(t *testing.T) {
 			reference := transcribed(t, piece(t, name), scripts[name])
 			if ds := compare(reference, transcribed(t, other, scripts[name])); len(ds) > 0 {
 				t.Errorf("they differ: %+v", ds)
+			}
+		})
+	}
+}
+
+// tshark has other names for the space of a volume in its full size than in its size. Catches one of
+// them with no rule, which two servers that share a disk can't show.
+func TestAVolumesFullSize(t *testing.T) {
+	full := func() []*node {
+		ps := piece(t, "volume")
+		info := field(t, ps[frame(t, ps, "208")], "smb2.fs_size_info")
+		free := field(t, info, "smb.free_alloc_units")
+		actual := *free
+
+		info.Name, free.Name, actual.Name = "smb2.fs_full_size_info", "smb.caller_free_alloc_units", "smb.actual_free_alloc_units"
+		info.Nodes = append(info.Nodes, &actual)
+
+		return ps
+	}
+
+	other := full()
+	for _, n := range []string{"smb.alloc_size64", "smb.caller_free_alloc_units", "smb.actual_free_alloc_units"} {
+		if replace(other, n) == 0 {
+			t.Fatalf("the piece holds no %s", n)
+		}
+	}
+
+	if ds := compare(transcribed(t, full(), scripts["volume"]), transcribed(t, other, scripts["volume"])); len(ds) > 0 {
+		t.Errorf("they differ: %+v", ds)
+	}
+}
+
+// A domain's SIDs are its own, and those every domain has are compared. Catches a domain's told as
+// a difference, and Everyone taken for one of them.
+func TestSIDs(t *testing.T) {
+	reference := transcribed(t, piece(t, "descriptor"), scripts["descriptor"])
+
+	for name, c := range map[string]struct {
+		from, to string
+		differ   bool
+	}{
+		"another domain's":      {"S-1-5-21-", "S-1-5-21-1-2-3-", false},
+		"another than Everyone": {"S-1-1-0", "S-1-5-7", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			other, n := piece(t, "descriptor"), 0
+
+			var change func(nodes []*node)
+			change = func(nodes []*node) {
+				for _, f := range nodes {
+					if rest, ok := strings.CutPrefix(f.Show, c.from); ok && f.Name == "nt.sid" {
+						n++
+						f.Show, f.ShowName, f.Value, f.Nodes = c.to+rest, "", "1"+f.Value, nil
+					}
+
+					change(f.Nodes)
+				}
+			}
+			change(other)
+
+			if n == 0 {
+				t.Fatalf("the piece holds no %s", c.from)
+			}
+
+			if ds := compare(reference, transcribed(t, other, scripts["descriptor"])); len(ds) > 0 != c.differ {
+				t.Errorf("they differ in %+v, want a difference: %t", ds, c.differ)
 			}
 		})
 	}

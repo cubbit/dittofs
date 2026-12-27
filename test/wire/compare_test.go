@@ -625,6 +625,10 @@ func TestOneChange(t *testing.T) {
 			drop(ps[frame(t, ps, "60")], func(n *node) bool { return n.Name == "smb2.find.info_blob" })
 			return ps
 		}, []difference{{"list/reply/smb2.nt_status", success, denied}}},
+		"the length of what is no listing": {"volume", func(t *testing.T, ps []*node) []*node {
+			put(t, ps[frame(t, ps, "206")], "smb2.olb.length", "36", "24000000")
+			return ps
+		}, []difference{{"volume/reply/smb2.olb.length", "34", "36"}}},
 		"a break too many": {"lease", func(t *testing.T, ps []*node) []*node {
 			return slices.Insert(ps, frame(t, ps, "84"), ps[frame(t, ps, "84")])
 		}, []difference{{"unexpected/break", absent, present}}},
@@ -785,8 +789,9 @@ func TestFormsOfTheSameAnswer(t *testing.T) {
 }
 
 // paged is a listing in two pages and its end, made of the one Samba gave in a page: its entries
-// as arrange leaves them, the first cut of them on the first page. Two are names of one file.
-func paged(t *testing.T, arrange func([]*node), cut int) transcript {
+// as arrange leaves them, the first cut of them on the first page, whose length is length. Two are
+// names of one file.
+func paged(t *testing.T, arrange func([]*node), cut int, length string) transcript {
 	t.Helper()
 
 	ps, again := piece(t, "listing"), piece(t, "listing")
@@ -796,6 +801,7 @@ func paged(t *testing.T, arrange func([]*node), cut int) transcript {
 
 	rest := field(t, again[frame(t, again, "60")], "smb2.find.info_blob")
 
+	put(t, ps[frame(t, ps, "60")], "smb2.olb.length", length, "")
 	arrange(entries.Nodes)
 	rest.Nodes = entries.Nodes[cut:]
 	entries.Nodes = entries.Nodes[:cut]
@@ -822,19 +828,25 @@ func paged(t *testing.T, arrange func([]*node), cut int) transcript {
 	})
 }
 
-// A listing is compared by its entries, over all its pages, and by how many each page holds.
-// Catches the server's own order taken for a bug, and a page cut short that passes.
+// A listing is compared by its entries, over all its pages, by how many each page holds and by the
+// pages' lengths. Catches the server's own order taken for a bug, also by the length it gives a
+// page, whose last entry has no padding, and a page cut short or padded too far that passes.
 func TestListings(t *testing.T) {
 	asSent := func([]*node) {}
-	reference := paged(t, asSent, 4)
+	reference := paged(t, asSent, 4, "562")
 
-	if ds := compare(reference, paged(t, slices.Reverse[[]*node], 4)); len(ds) > 0 {
+	if ds := compare(reference, paged(t, slices.Reverse[[]*node], 4, "566")); len(ds) > 0 {
 		t.Errorf("another order differs: %+v", ds)
 	}
 
 	want := []difference{{"list/entries", "4 3 0", "3 4 0"}}
-	if ds := compare(reference, paged(t, asSent, 3)); !slices.Equal(ds, want) {
+	if ds := compare(reference, paged(t, asSent, 3, "562")); !slices.Equal(ds, want) {
 		t.Errorf("a page cut short differs in %+v, want %+v", ds, want)
+	}
+
+	want = []difference{{"list/reply/smb2.olb.length", "568", "576"}}
+	if ds := compare(reference, paged(t, asSent, 4, "570")); !slices.Equal(ds, want) {
+		t.Errorf("a longer page differs in %+v, want %+v", ds, want)
 	}
 }
 
