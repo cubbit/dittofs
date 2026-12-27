@@ -239,11 +239,12 @@ const (
 // an open takes, delete on close, and backup intent. FILE_WRITE_THROUGH and
 // FILE_NO_EA_KNOWLEDGE have no field on r, and the caller reads them.
 //
-// The options are judged first. One this server does not serve is
-// ErrOptionUnserved. A bit no option has, and FILE_DIRECTORY_FILE beside an
-// option or a disposition no directory takes, is ErrCreateOption: an overwrite
-// asked of a directory would truncate a file. Then a request that asks no
-// right is ErrNoAccess. r is unchanged by a refusal.
+// A refusal leaves r unchanged. In order: a bit no option has is
+// ErrCreateOption; an option this server does not serve is ErrOptionUnserved,
+// beside FILE_DIRECTORY_FILE too; that option beside another, or a
+// disposition, no directory takes is ErrCreateOption, since an overwrite asked
+// of a directory would truncate a file; and a request that asks no right is
+// ErrNoAccess.
 //
 // FILE_NO_INTERMEDIATE_BUFFERING clears the request's own FILE_APPEND_DATA
 // (MS-SMB2 3.3.5.9), before the generic bits are mapped, so a GENERIC_WRITE

@@ -60,6 +60,8 @@ func TestCreateOptionsAreWires(t *testing.T) {
 		{"FileWriteThrough", wire.FileWriteThrough, 0x00000002},
 		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, 0x00000200},
 		{"FileCreateTreeConnection", wire.FileCreateTreeConnection, 0x00000080},
+		{"FileOpenByFileID", wire.FileOpenByFileID, 0x00002000},
+		{"FileReserveOpfilter", wire.FileReserveOpfilter, 0x00100000},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s is %#x, want %#x", c.name, c.got, c.want)

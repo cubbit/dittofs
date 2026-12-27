@@ -78,9 +78,9 @@ const (
 // it.
 const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
 
-// The bits of a CREATE's CreateOptions the server acts on or refuses (MS-SMB2
-// 2.2.13, RFC 22 Appendix D). Any other bit below FileOptionsInvalid's is a
-// hint, accepted and ignored.
+// The bits of a CREATE's CreateOptions with a field, a handler's step or a
+// refusal of their own (MS-SMB2 2.2.13, RFC 22 Appendix D).
+// translate.CreateOptions says what each other bit does.
 const (
 	FileDirectoryFile    = 0x00000001
 	FileWriteThrough     = 0x00000002

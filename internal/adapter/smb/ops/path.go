@@ -148,9 +148,9 @@ type pathTarget struct {
 // resolve looks up p's directories one by one from root, the tree's, each
 // judged by the File its Lookup answered. A missing one, or one that is no
 // directory, is errPathNotFound, but a symlink stops a CREATE, create set,
-// with a symlinkError: only its reply can carry a target. The last name is not looked up: the call
-// that takes the target finds it or answers ErrNotFound, in one step with
-// what it does to it.
+// with a symlinkError: only its reply can carry a target. The last name is not
+// looked up: the call that takes the target finds it or answers ErrNotFound,
+// in one step with what it does to it.
 func (h *Handlers) resolve(ctx context.Context, c vfs.Call, root vfs.Handle, p smbPath, create bool) (pathTarget, error) {
 	if len(p.name) == 0 {
 		return pathTarget{h: root}, nil
