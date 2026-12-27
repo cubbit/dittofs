@@ -484,7 +484,8 @@ func newPipeline(sh *shared, st Stages, l link) *pipeline {
 // whose handoff may have cleared it by the time the reader waits.
 //
 // A record whose first header names a next is a chain, which serveChain
-// takes from there (§4.7).
+// takes from there (§4.7): the header Decode returned, or the one Unwrap did,
+// since an encrypted record's chain is in what it hides.
 //
 // decision: the reader runs a record's first message as far as Admit, so a
 // connection at its bound is not read, and everything after runs on the
@@ -512,8 +513,8 @@ func (p *pipeline) serve(rec *resources.Buf) *upgrade {
 		p.drop(tr, rec, fmt.Errorf("%w: %v", ErrDecode, err))
 		return up
 	}
-	if h.Next() != 0 {
-		p.serveChain(tr, rec, h, err)
+	if err != nil && h.Next() != 0 {
+		p.serveChain(tr, rec, h, nil, err)
 		return up
 	}
 	if err != nil {
@@ -554,6 +555,10 @@ func (p *pipeline) serve(rec *resources.Buf) *upgrade {
 		}
 		p.drop(tr, rec, err)
 
+		return up
+	}
+	if u.Next() != 0 {
+		p.serveChain(tr, rec, h, u, err)
 		return up
 	}
 	if err != nil {

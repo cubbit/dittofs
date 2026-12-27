@@ -15,6 +15,7 @@ type Deps struct {
 	Records Records       // the store's installation-wide numbers
 	Clients ClientRecords // the durable client records
 	Opens   OpenRecords   // the durable opens, their locks and delete marks
+	Entries Entries       // whether a directory holds an entry, which refuses its delete
 	Node    entity.NodeID // this node, whose epoch each Start raises
 	Clock   Clock
 	Rand    io.Reader    // every random bit of a token or confirm; crypto/rand in production
@@ -48,6 +49,7 @@ type ClientRecords interface {
 	Delete(ctx context.Context, id entity.ClientID) error
 	DeleteUnreached(ctx context.Context, id entity.ClientID) (entity.ClientRecord, error)
 	ByShard(ctx context.Context, s entity.ShardID) iter.Seq2[entity.ClientRecord, error]
+	All(ctx context.Context) iter.Seq2[entity.ClientRecord, error]
 }
 
 // OpenRecords is the metadata store's view of the durable opens, as open
@@ -63,6 +65,13 @@ type OpenRecords interface {
 	SetDeletePending(ctx context.Context, share entity.ShareID, file entity.FileID, by entity.OpenID, d entity.DeleteRecord) error
 	ClearDeletePending(ctx context.Context, share entity.ShareID, file entity.FileID) error
 	DeletePending(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.DeleteRecord, bool, error)
+}
+
+// Entries is the one read open state makes of the namespace.
+type Entries interface {
+	// HasEntries reports whether dir holds any entry, whoever may list it. A
+	// file that is no directory holds none.
+	HasEntries(ctx context.Context, share entity.ShareID, dir entity.FileID) (bool, error)
 }
 
 // Clock is the part of the node's clock open state reads. Every lease and

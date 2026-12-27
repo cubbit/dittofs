@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/configunits"
 	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
@@ -32,16 +34,23 @@ import (
 type Keys struct {
 	Records provider.KeyRecords
 	// Settings reads a store's committed settings, and a namespace's record,
-	// which names its store.
+	// which names its store; and lists the shares and the namespaces, which a
+	// salvage key's choice of store reads.
 	Settings interface {
 		Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
 		Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
+		Shares(ctx context.Context) iter.Seq2[entity.Share, error]
+		Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error]
 	}
 	// Passphrase opens the stores' key files (RFC 13 Appendix C).
 	Passphrase string
 	// StorageKeys are the node's storage wrapping keys, which no store's key
 	// file may hold.
 	StorageKeys []provider.StorageKey
+	// Secrets unseals a store's KMIP client key, which a salvage wrap under
+	// a key service needs. Nil while the node opens no secret provider, and
+	// such a wrap then fails.
+	Secrets SecretResolver
 
 	// KeysObjects returns the remote store holding the keys object of the
 	// namespace at prefix on store, its remote.prefix; it never answers a nil
@@ -64,6 +73,11 @@ type Keys struct {
 	// record is not committed yet, to its store and prefix, under mu.
 	mu       sync.Mutex
 	creating map[entity.NamespaceID]place
+}
+
+// SecretResolver unseals a stored secret, as the node's secret provider does.
+type SecretResolver interface {
+	Resolve(ctx context.Context, role secrets.Role, kind entity.SecretKind, owner entity.SecretOwner, ref entity.SecretRef) ([]byte, error)
 }
 
 // ProviderConfig is the provider's Config of store's committed remote

@@ -5,6 +5,7 @@ package smb
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
@@ -31,6 +32,10 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("smb: %s required", strings.Join(missing, ", "))
 	}
-	t := ops.Table(&ops.Handlers{VFS: d.VFS})
+	now := time.Now
+	if d.Clock != nil {
+		now = d.Clock.Now
+	}
+	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now})
 	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t)})
 }

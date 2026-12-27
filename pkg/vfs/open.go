@@ -63,11 +63,15 @@ type OpenRequest struct {
 	Seqs  Seqs
 }
 
-// OpenResult is what an open answers. Dir is the parent's WCC when it
-// created.
+// OpenResult is what an open answers. Granted is the access stored with the
+// open, a maximal request's resolved to rights and never MaximumAllowed: a
+// reconnect and a replay answer it as stored, whatever the file's ACL became,
+// while MaximalAccess is what the caller could be granted now. Dir is the
+// parent's WCC when it created.
 type OpenResult struct {
 	Ref           OpenRef
 	File          File
+	Granted       Access
 	MaximalAccess Access
 	Grant         *CachingGrant // nil: none
 	Confirm       bool          // the owner must ConfirmOpen before any other request

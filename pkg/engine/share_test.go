@@ -699,10 +699,26 @@ func TestABindOfARaisedShardKeepsItsGrace(t *testing.T) {
 	}
 }
 
-// Bind attaches to the one journal open: with none it is unavailable and
-// reads no store; with two it is refused as not built, and neither journal
-// sees a Share.
-func TestBindNeedsExactlyOneJournal(t *testing.T) {
+// Bind attaches to its device's journal: with none open, or once the engine
+// closed, it is unavailable and reads no store, with per-device journals off
+// or on.
+func TestBindNeedsAJournal(t *testing.T) {
+	t.Run("none, per-device journals on", func(t *testing.T) {
+		u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
+			d.JournalPerDevice = true
+		}}})
+		u.fs.Counts.Take()
+
+		err := u.e.Bind(t.Context(), u.share)
+		if !errors.Is(err, engine.ErrNotStarted) || !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind with no journal = %v, want the not-started ErrUnavailable", err)
+		}
+
+		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
+			t.Errorf("the store saw %+v", got)
+		}
+	})
+
 	t.Run("none", func(t *testing.T) {
 		u := newUnitWith(t, unitConfig{unstarted: true})
 		u.fs.Counts.Take()
@@ -717,24 +733,20 @@ func TestBindNeedsExactlyOneJournal(t *testing.T) {
 		}
 	})
 
-	t.Run("two", func(t *testing.T) {
-		u := newUnitWith(t, unitConfig{unbound: true})
-		other := &recJournal{
-			FakeJournal: enginetest.NewFakeJournal(),
+	t.Run("closed", func(t *testing.T) {
+		u := newUnit(t)
+		c := enginetest.AddShare(t, u.fs.Store, "c", 0)
+		if err := u.e.Close(t.Context()); err != nil {
+			t.Fatalf("Close: %v", err)
 		}
-		u.e.SetJournalsForTest(u.rec, other)
+		u.fs.Counts.Take()
 
-		err := u.e.Bind(t.Context(), u.share)
-		if !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), "more than one journal open") {
-			t.Errorf("Bind with two journals = %v, want the unbuilt refusal", err)
-		}
-
-		if u.rec.shares()+other.shares() != 0 {
-			t.Errorf("Share calls: %d and %d, want none", u.rec.shares(), other.shares())
+		if err := u.e.Bind(t.Context(), c); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind of a new share after Close = %v, want ErrUnavailable", err)
 		}
 
-		if err := u.e.BindingOf(u.share.ID); !isDelay(err, vfserr.DelayFrozen) {
-			t.Errorf("the share is bound: %v", err)
+		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
+			t.Errorf("Bind after Close: the store saw %+v, want nothing", got)
 		}
 	})
 }

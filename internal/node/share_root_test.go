@@ -138,3 +138,70 @@ func TestShareCreateSetsTheRootsOwnerGroupAndMode(t *testing.T) {
 		t.Errorf("alice's create at the plain share's root: %v, want %v", err, vfserr.ErrAccess)
 	}
 }
+
+// RFC 22 §5.1's share flags from the management API to the filesystem
+// service: a share created with none answers none, and each flag, set alone
+// in its export policy through the API, is the one flag Root and ListShares
+// answer. Set beside hidden, it is still Root's answer, with Hidden true and
+// no flag for it, and ListShares leaves the share out. Catches a flag dropped
+// or crossed with another on the way in or out.
+func TestSMBShareFlagsReachTheService(t *testing.T) {
+	w := newWired(t, true, nil)
+	var alice apiv1.User
+	w.create(t, "/api/v1/users", map[string]any{"spec": apiv1.UserSpec{Name: "alice"}}, &alice)
+	w.rootShare(t, w.apiStore(t, w.admin.token), "flagged", nil, alice.ID)
+	id, err := uuid.Parse(alice.ID)
+	if err != nil {
+		t.Fatalf("alice's ID %q: %v", alice.ID, err)
+	}
+	fs := w.h.Node().Service()
+	call := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofTicket, Client: netip.MustParseAddr("127.0.0.1"),
+		Evidence: vfs.Evidence{Principal: entity.Principal{Kind: entity.PrincipalUser, ID: entity.PrincipalID(id)}}}, Caps: vfs.SMBCaps}
+	check := func(what string, want vfs.SMBFlags, hidden bool) {
+		t.Helper()
+		_, info, err := fs.Root(t.Context(), call, vfs.ShareRef{Name: "flagged"})
+		if err != nil || info.SMB != want || info.Hidden != hidden {
+			t.Errorf("Root of a share with %s: flags %#02x, hidden %v, %v; want %#02x and %v", what, info.SMB, info.Hidden, err, want, hidden)
+		}
+		list, err := fs.ListShares(t.Context(), call)
+		if err != nil {
+			t.Fatalf("ListShares with a share with %s: %v", what, err)
+		}
+		if hidden {
+			if len(list) != 0 {
+				t.Errorf("ListShares with a share with %s: %+v, want none", what, list)
+			}
+			return
+		}
+		if len(list) != 1 || list[0].SMB != want {
+			t.Errorf("ListShares with a share with %s: %+v, want it alone with flags %#02x", what, list, want)
+		}
+	}
+	check("no flag set at its create", 0, false)
+
+	path := "/api/v1/shares/" + w.shareIDs(t)[0] + "/export-policy"
+	for _, c := range []struct {
+		what string
+		smb  apiv1.SMBShare
+		want vfs.SMBFlags
+	}{
+		{"encrypt", apiv1.SMBShare{Encrypt: true}, vfs.SMBEncrypt},
+		{"continuously available", apiv1.SMBShare{ContinuouslyAvailable: true}, vfs.SMBContinuouslyAvailable},
+		{"guest", apiv1.SMBShare{Guest: true}, vfs.SMBGuest},
+		{"access-based enumeration", apiv1.SMBShare{AccessBasedEnumeration: true}, vfs.SMBAccessBasedEnumeration},
+	} {
+		for _, hidden := range []bool{false, true} {
+			what := c.what
+			if c.smb.Hidden = hidden; hidden {
+				what += " and hidden"
+			}
+			spec := apiv1.ExportPolicySpec{Flavors: []string{"sys"}, Clients: []apiv1.ClientRule{}, SMB: c.smb}
+			tag := w.send(t, http.MethodGet, path, w.admin.token, nil).header.Get("ETag")
+			if r := w.send(t, http.MethodPut, path, w.admin.token, map[string]any{"spec": spec}, "If-Match", tag); r.status != http.StatusOK {
+				t.Fatalf("PUT an export policy with %s: answered %d %s, want 200", what, r.status, r.body)
+			}
+			caughtUp(t, w.h)
+			check(what, c.want, hidden)
+		}
+	}
+}

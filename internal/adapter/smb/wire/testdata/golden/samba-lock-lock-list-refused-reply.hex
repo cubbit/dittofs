@@ -1,0 +1,6 @@
+# test/pcap-corpus/smb/lock/reference.pcap, frame 52, its TCP payload less the 4-byte Direct TCP header
+fe534d42 40000100 0d0000c0 0a000100
+19000000 00000000 19000000 00000000
+00000000 69cd9ccd 709c8dd5 00000000
+5a936b8b 2923aeef 4b6d1300 61b3645d
+09000000 00000000 00

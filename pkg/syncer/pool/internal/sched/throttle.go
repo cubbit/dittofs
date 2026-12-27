@@ -83,24 +83,27 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // the caller reads e.Refused after the call. It does nothing for an entry
 // not holding a worker.
 //
-// decision: a requeued entry is a waiter from the throttling reply on,
-// backoff included, and keeps the admission it was given: it is checked
-// against neither the queue length nor the waiter bound and never displaces,
-// and a new call's queue length counts only its flow's entries not requeued.
-// Only a throttling reply adds a waiter past the bound, and it moves a
-// transfer from a worker to a queue, while a new call is admitted only below
-// the bound or in a refused entry's place: so waiters and running transfers
-// together never pass the bound plus the pool, whatever the number of flows.
-// Counting it a waiter only once its backoff ended would not hold that: each
-// returned worker takes another flow's entry, which can be throttled in
-// turn, so a pool of 4 could leave dozens in backoff to rejoin past a full
-// bound.
+// decision: a requeued entry is a waiter from the throttling reply on, backoff
+// included, and keeps the admission it was given: it is checked against
+// neither the queue length nor the waiter bound and never displaces, and a new
+// call's queue length counts only its flow's entries not requeued. Only a
+// throttling reply adds a waiter past the bound, and it moves a transfer from
+// a worker to a queue, while a new call is admitted only below the bound or in
+// a refused entry's place: so waiters and running transfers together never
+// pass the bound plus the pool, whatever the number of flows. Counting it a
+// waiter only once its backoff ended would not hold that: each returned worker
+// takes another flow's entry, which can be throttled in turn, so a pool of 4
+// could leave dozens in backoff to rejoin past a full bound. A converted entry
+// adds none: its starter is a joined caller already (the decision: at
+// join.go).
 //
-// decision: the throttled try's worker-time is not corrected: the flow keeps
-// paying the charge it was dispatched at, and is charged again when e is
-// dispatched again. A throttled try is the store's refusal, not work done, so
-// a refund would let a throttling store's flows pay for nothing; revisit if
-// flows on a throttling store are seen held below their share once it stops.
+// decision: the throttled try's worker-time is not corrected here: the flow
+// keeps paying the charge it was dispatched at, and is charged again when e
+// is dispatched again. A throttled try is never refunded below its charge, so
+// a throttling store's flows never pay for nothing; revisit if flows on a
+// throttling store are seen held below their share once it stops. What a try
+// held past its charge, a slow refusal's wait included, is worker-time the
+// flow held, and the caller's to add to the held time it passes to Done.
 func (s *Sched) Requeue(e *Entry) {
 	if e.state != granted {
 		return
@@ -116,21 +119,31 @@ func (s *Sched) Requeue(e *Entry) {
 	s.settle(fc.sc)
 
 	// Behind the released entries, ahead of the rest: a released entry still
-	// dispatches before this one's backoff has run. The walk passes only
-	// released entries, at most one per worker, and never runs on Next.
+	// dispatches before this one's backoff has run.
+	s.released(fc).next.push(&s.ops, &e.n)
+	fc.len++
+	fc.kept++
+	e.state, e.kept = backoff, true
+
+	// A converted entry's starter is a joined caller already.
+	if !e.converted {
+		s.wait(fc.f, 1, true)
+	}
+	s.rehead(fc)
+	s.uncapFlow(fc.f)
+}
+
+// released returns fc's last released requeued entry's link, or its queue's
+// sentinel when it has none: a requeued entry goes behind it. The walk passes
+// only released entries, at most one per worker, and never runs on Next.
+func (s *Sched) released(fc *flowClass) *node[*Entry] {
 	at := &fc.queue
 	for n := at.next; n != &fc.queue && n.v.kept && n.v.state == waiting; n = n.next {
 		s.ops++
 		at = n
 	}
 
-	at.next.push(&s.ops, &e.n)
-	fc.len++
-	fc.kept++
-	s.wait(fc.f, 1, true)
-	e.state, e.kept = backoff, true
-	s.rehead(fc)
-	s.uncapFlow(fc.f)
+	return at
 }
 
 // Release ends the backoff of e, requeued: e moves to its flow's head, ahead

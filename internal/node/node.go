@@ -197,6 +197,9 @@ type seams struct {
 	directory    directory.Dialer
 	dc           netlogon.Dialer
 	dialClient   func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error)
+	// journalPerDevice turns on the engine's per-device journals, off on
+	// every node New builds until the offload flag turns them on.
+	journalPerDevice bool
 }
 
 // newNode is New with the seams in, which only a test sets.
@@ -337,6 +340,8 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Tracer:          cfg.Tracer,
 		Journal:         cfg.Journal,
 		JournalSettings: journalSettingsByPath(cfg.Bootstrap.Journals),
+		// JournalPerDevice is off unless a test's seam sets it.
+		JournalPerDevice: in.journalPerDevice,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("node: %w", err)
@@ -392,6 +397,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		return nil, err
 	}
 	n.secrets = p
+	// A store's KMIP client key, which a salvage wrap under its key service
+	// unseals for the one export.
+	keys.Secrets = p
 	dial := in.directory
 	if dial == nil {
 		dial = directory.DialTLS

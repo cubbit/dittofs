@@ -143,8 +143,8 @@ func FuzzRecord(f *testing.F) {
 			// The reply's fields are compared where they lie in the bytes, not
 			// through the codec's accessor: a field read from the wrong offset
 			// misses the same accessor on both sides. The reply echoes the
-			// request's command, message ID and session at their offsets, and
-			// carries SERVER_TO_REDIR with exactly the bits a reply echoes
+			// request's command, message ID and session, a NEGOTIATE's reply
+			// session 0 (MS-SMB2 2.2.1.2), at their offsets, and carries SERVER_TO_REDIR with exactly the bits a reply echoes
 			// (MS-SMB2 2.2.1.1, 3.3.4.4): the related, priority, DFS and REPLAY
 			// bits and none else - not ASYNC_COMMAND and not SIGNED. It writes
 			// what was handed - the status and the one-credit grant - and
@@ -156,7 +156,7 @@ func FuzzRecord(f *testing.F) {
 			if !bytes.Equal(reply[8:12], status[:]) ||
 				!bytes.Equal(reply[12:14], msg[off+12:off+14]) ||
 				!bytes.Equal(reply[24:32], msg[off+24:off+32]) ||
-				!bytes.Equal(reply[40:48], msg[off+40:off+48]) ||
+				!bytes.Equal(reply[40:48], replySession(msg[off:])) ||
 				!bytes.Equal(reply[48:64], make([]byte, 16)) ||
 				binary.LittleEndian.Uint32(reply[16:]) != wantFlags ||
 				binary.LittleEndian.Uint16(reply[14:16]) != 1 {
@@ -205,7 +205,7 @@ func reWalk(t *testing.T, chain, msg []byte, reqOffs []int) {
 		}
 		if !bytes.Equal(chain[at+12:at+14], msg[reqOffs[i]+12:reqOffs[i]+14]) ||
 			!bytes.Equal(chain[at+24:at+32], msg[reqOffs[i]+24:reqOffs[i]+32]) ||
-			!bytes.Equal(chain[at+40:at+48], msg[reqOffs[i]+40:reqOffs[i]+48]) {
+			!bytes.Equal(chain[at+40:at+48], replySession(msg[reqOffs[i]:])) {
 			t.Fatalf("the answer record's reply %d\n% x\ndoes not answer the member\n% x",
 				i, chain[at:at+HeaderLen], msg[reqOffs[i]:reqOffs[i]+HeaderLen])
 		}
@@ -220,4 +220,13 @@ func reWalk(t *testing.T, chain, msg []byte, reqOffs []int) {
 			t.Fatalf("the answer record's member %d steps %d, want the 80 of a padded reply", i, step)
 		}
 	}
+}
+
+// replySession is the SessionId of the reply to the request at the start of
+// req: the request's, or 0 for a NEGOTIATE.
+func replySession(req []byte) []byte {
+	if binary.LittleEndian.Uint16(req[12:]) == 0 {
+		return make([]byte, 8)
+	}
+	return req[40:48]
 }

@@ -45,7 +45,18 @@ func newJoinNode(t *testing.T, dcIP string, ca []byte) *joinNode {
 	t.Helper()
 	st, p, ref := sealedStore(t)
 	n := &joinNode{st: st, p: p, rec: adRecord(dcIP, ca, ref)}
-	var err error
+	// A join reads the domain's two names from the store, not from the record applied.
+	err := st.ControlPlane().Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		for key, name := range map[string]string{identity.KeyDirectoryRealm: n.rec.Realm, identity.KeyNetBIOSDomain: n.rec.NetBIOSDomain} {
+			if _, err := tx.PutSetting(entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeInstallation}, Key: key, Value: []byte(strconv.Quote(name))}, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n.in, err = st.Installation(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -229,17 +240,17 @@ func (n *joinNode) ticket(t *testing.T, krb5Conf, spn string) {
 // wants it answered.
 func (n *joinNode) passThrough(t *testing.T) {
 	t.Helper()
-	computer, err := n.s.ComputerName()
+	names, err := n.s.ServerNames(context.Background())
 	if err != nil {
-		t.Fatalf("ComputerName: %v", err)
+		t.Fatalf("ServerNames: %v", err)
 	}
 	var challenge [8]byte
 	_, _ = rand.Read(challenge[:])
-	nt, _ := ntlmResponseFor(context.Background(), t, computer, adUserAlice, adUserPass, challenge)
+	nt, _ := ntlmResponseFor(context.Background(), t, names.Computer, adUserAlice, adUserPass, challenge)
 	_, err = n.s.SignIn(context.Background(), pid.SignInStep{Challenge: challenge, Client: netip.MustParseAddr("192.0.2.52"),
 		NTLM: &pid.NTLMAuthenticate{User: adUserAlice, Domain: adDomain, Workstation: "DCTWS", NTResponse: nt}})
 	if err != nil || n.logons.last() != "ok" {
-		t.Errorf("alice's pass-through naming %s: %v, outcome %q; want ok", computer, err, n.logons.last())
+		t.Errorf("alice's pass-through naming %s: %v, outcome %q; want ok", names.Computer, err, n.logons.last())
 	}
 }
 

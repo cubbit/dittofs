@@ -1167,6 +1167,7 @@ func TestEveryOpenStateErrorIsMapped(t *testing.T) {
 		{openstate.ErrShareViolation, vfs.ErrShareViolation},
 		{openstate.ErrInstanceVersion, vfs.ErrShareViolation},
 		{openstate.ErrDeletePending, vfs.ErrDeletePending},
+		{openstate.ErrNotEmpty, vfs.ErrNotEmpty},
 		{openstate.ErrAccess, vfs.ErrAccess},
 		{openstate.ErrLocked, vfs.ErrLocked},
 		{openstate.ErrRangeNotLocked, vfs.ErrRangeNotLocked},

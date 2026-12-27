@@ -149,17 +149,32 @@ func dropEntry(tx kv.Txn, b bound, key []byte, child entity.File, open []entity.
 // provedEmpty refuses a directory that holds an entry, guarding its entries
 // so an entry added after this snapshot aborts the removal.
 func provedEmpty(tx kv.Txn, d entity.File) error {
-	prefix := entriesPrefix(d.Share, d.ID)
-	if err := tx.GuardRange(prefix); err != nil {
+	if err := tx.GuardRange(entriesPrefix(d.Share, d.ID)); err != nil {
 		return err
 	}
-	for _, err := range tx.Scan(prefix, nil) {
-		if err != nil {
-			return err
-		}
-		return merrs.NewNotEmptyError(d.ID.String())
+	held, err := holdsEntry(tx, d.Share, d.ID)
+	if err == nil && held {
+		err = merrs.NewNotEmptyError(d.ID.String())
 	}
-	return nil
+	return err
+}
+
+// holdsEntry reports whether dir holds an entry, reading at most one.
+func holdsEntry(r kv.Reader, share entity.ShareID, dir entity.FileID) (bool, error) {
+	for _, err := range r.Scan(entriesPrefix(share, dir), nil) {
+		return err == nil, err
+	}
+	return false, nil
+}
+
+// HasEntries reports whether dir holds any entry, one no caller may list
+// included, and checks no right. A file that is no directory holds none.
+func (n Namespace) HasEntries(ctx context.Context, share entity.ShareID, dir entity.FileID) (held bool, err error) {
+	err = n.s.kv.View(ctx, func(r kv.Reader) error {
+		held, err = holdsEntry(r, share, dir)
+		return err
+	})
+	return held, err
 }
 
 // Link adds a name for an existing file. It refuses a directory, which has

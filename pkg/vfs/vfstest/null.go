@@ -100,6 +100,10 @@ func (Null) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte)
 	return nil, vfs.File{}, nil
 }
 
+func (Null) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	return vfs.DirEntry{}, nil
+}
+
 func (Null) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	return vfs.Page{EOF: true}, nil
 }
@@ -132,6 +136,10 @@ func (Null) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a vfs.AttrCha
 	return vfs.WCC{}, nil
 }
 
+func (Null) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	return false, nil
+}
+
 func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	return vfs.ACL{}, nil
 }
@@ -145,6 +153,10 @@ func (Null) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, 
 }
 
 func (Null) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
+	return vfs.WCC{}, nil
+}
+
+func (Null) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
 	return vfs.WCC{}, nil
 }
 
@@ -270,6 +282,10 @@ func (Null) SignIn(ctx context.Context, step vfs.SignInStep) (vfs.SignInResult, 
 
 func (Null) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spelling, error) {
 	return vfs.Spelling{}, nil
+}
+
+func (Null) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	return vfs.ServerNames{}, nil
 }
 
 func (Null) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {

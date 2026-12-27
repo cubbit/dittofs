@@ -134,6 +134,7 @@ var openCodes = []struct {
 	{openstate.ErrGrace, vfs.ErrGrace},
 	{openstate.ErrShareViolation, vfs.ErrShareViolation},
 	{openstate.ErrDeletePending, vfs.ErrDeletePending},
+	{openstate.ErrNotEmpty, vfs.ErrNotEmpty},
 	{openstate.ErrAccess, vfs.ErrAccess},
 	{openstate.ErrLocked, vfs.ErrLocked},
 	{openstate.ErrRangeNotLocked, vfs.ErrRangeNotLocked},

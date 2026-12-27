@@ -1,8 +1,8 @@
 // Package authz is the filesystem's one caller of the metadata store's
 // authorisation chokepoint: every Authorize and Granted the filesystem makes
-// is made here, through Decide and Rights, and here the filesystem builds the
-// access event the share's audit policy selects, since the chokepoint emits
-// nothing.
+// is made here, through Decide, DecideLockFlags and Rights, and here the
+// filesystem builds the access event the share's audit policy selects, since the
+// chokepoint emits nothing.
 package authz
 
 import (
@@ -62,9 +62,24 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 	} else {
 		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
 	}
+	a.audit(ctx, c, op, h, name, want, err)
+	return err
+}
+
+// DecideLockFlags is Decide on a change that turns the immutable and
+// append-only flags of the file h names and nothing else, which a privileged
+// caller may make on a file holding either.
+func (a Authz) DecideLockFlags(ctx context.Context, c Caller, h vfs.Handle) error {
+	err := a.Files.AuthorizeLockFlags(ctx, c.Identity, h)
+	a.audit(ctx, c, vfs.OpSetAttr, h, nil, entity.WriteAttributes, err)
+	return err
+}
+
+// audit emits a decision's access event, where the share's policy selects it.
+func (a Authz) audit(ctx context.Context, c Caller, op vfs.Op, h vfs.Handle, name []byte, want vfs.Access, err error) {
 	allowed := err == nil
 	if !allowed && !Refused(err) {
-		return err
+		return
 	}
 	if a.selects(c.Share, op, allowed) {
 		_, file, _ := h.Parse()
@@ -75,7 +90,6 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 			SelectedBy: vfs.SelectedByPolicy,
 		})
 	}
-	return err
 }
 
 // Rights is the part of want the chokepoint would grant c on the file h

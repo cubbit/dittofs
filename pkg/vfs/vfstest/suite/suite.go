@@ -44,4 +44,6 @@ func RunOnFile(t *testing.T, newFile func(t *testing.T) File) {
 	t.Run("Attributes", func(t *testing.T) { attributes(t, newFile) })
 	t.Run("Clients", func(t *testing.T) { clients(t, newFile) })
 	t.Run("Data", func(t *testing.T) { data(t, newFile) })
+	t.Run("Opens", func(t *testing.T) { opens(t, newFile) })
+	t.Run("Shares", func(t *testing.T) { shares(t, newFile) })
 }

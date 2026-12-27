@@ -8,35 +8,36 @@
 # anywhere else, in setup included, grades as new, and so does text that only ends the same way,
 # as "baseline 41: ...". A change that moves a stop line, as one that adds a line above it,
 # updates its entry.
-# Every SMB call fails at its negotiate today: the v2 SMB adapter's table has no row, so it answers
-# every command NT_STATUS_NOT_SUPPORTED until RFC 22's rows land (roadmap v1.1, #3615). A reason
-# names where the run stops now and, after "Past it", the check the scenario was written for.
+# Every SMB call fails at its session setup today: the v2 SMB adapter negotiates a dialect and
+# answers every other command NT_STATUS_NOT_SUPPORTED until RFC 22's rows land (roadmap v1.1,
+# #3615). A reason names where the run stops now and, after "Past it", the check the scenario was
+# written for.
 - test: test/scenarios/00-smb-nfs-roundtrip-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 13, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 13, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 13: smbclient //127.0.0.1/test'
 - test: test/scenarios/01-smb-rename-in-share-root-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 6, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 6, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 6: smbclient //127.0.0.1/test'
 - test: test/scenarios/10-smb-store-options-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 41, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, an unknown key is refused, so the misspelt "remote.compresion" is no longer the failure. (#3048)'
+  reason: 'Stops at line 41, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1). Past it, an unknown key is refused, so the misspelt "remote.compresion" is no longer the failure. (#3048)'
   issue: '#3615'
   message: ': line 41: smbclient //127.0.0.1/used'
 - test: test/scenarios/12-smb-encryption-roundtrip-s.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, no plaintext marker may reach the bucket and the cold reads must round-trip.'
+  reason: 'Stops at line 19, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1). Past it, no plaintext marker may reach the bucket and the cold reads must round-trip.'
   issue: '#3615'
   message: ': line 19: smbclient //127.0.0.1/enc'
 - test: test/scenarios/13-smb-compression-frame-magic-xs.sh
@@ -64,189 +65,189 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 17, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, the share root lets an add-file open past a lister that shares only reading, where every other directory refuses it, at the status comparison. (#3038)'
+  reason: 'Stops at line 17, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1). Past it, the share root lets an add-file open past a lister that shares only reading, where every other directory refuses it, at the status comparison. (#3038)'
   issue: '#3615'
   message: ': line 17: smbclient //127.0.0.1/test'
 - test: test/scenarios/23-smb-notify-durable-s.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 16, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, an SMB change notify watch never reports changes made over NFS, at `grep -qx ''0001 n.txt'' /tmp/notify.txt`. (#3039)'
+  reason: 'Stops at line 16, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1). Past it, an SMB change notify watch never reports changes made over NFS, at `grep -qx ''0001 n.txt'' /tmp/notify.txt`. (#3039)'
   issue: '#3615'
   message: ': line 16: smbclient //127.0.0.1/test'
 - test: test/scenarios/24-smb-nfs-truncate-during-upload-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 13, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 13, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 13: timeout 120 smbclient //127.0.0.1/test'
 - test: test/scenarios/25-smb-nfs-truncate-same-content-s.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 35, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 35, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 35: smbclient //127.0.0.1/test'
 - test: test/scenarios/26-smb-truncate-same-content-s.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 45, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 45, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 45: smbclient //127.0.0.1/test'
 - test: test/scenarios/30-smb-nfs-permission-revoke-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 16, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 16, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 16: smbclient //127.0.0.1/test'
 - test: test/scenarios/31-smb-nfs-owner-gid-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 18, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 18, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 18: smbclient //127.0.0.1/own'
 - test: test/scenarios/32-smb-nfs-trash-two-users-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 20, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, the new CLI has no recycle bin, so a delete creates no #recycle, at `nfs-ls ''nfs://127.0.0.1/shared?version=4&uid=1000&gid=1000'' | grep recycle`. If the unguarded `del t1.txt` (line 22) is refused, the run stops a line earlier. (#2920)'
+  reason: 'Stops at line 20, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1). Past it, the new CLI has no recycle bin, so a delete creates no #recycle, at `nfs-ls ''nfs://127.0.0.1/shared?version=4&uid=1000&gid=1000'' | grep recycle`. If the unguarded `del t1.txt` (line 22) is refused, the run stops a line earlier. (#2920)'
   issue: '#3615'
   message: ': line 20: smbclient //127.0.0.1/shared'
 - test: test/scenarios/40-smb-dedup-same-content-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 11, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 11, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 11: smbclient //127.0.0.1/test'
 - test: test/scenarios/41-smb-dedup-delete-original-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 13, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 13, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 13: smbclient //127.0.0.1/test'
 - test: test/scenarios/42-smb-1share-small-large-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 10, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 10, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 10: smbclient //127.0.0.1/test'
 - test: test/scenarios/43-smb-nfs-open-unlinked-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 12, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 12: smbclient //127.0.0.1/test'
 - test: test/scenarios/44-smb-unlink-crash-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 12, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 12: smbclient //127.0.0.1/test'
 - test: test/scenarios/45-smb-snapshot-survives-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 10, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 10, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 10: smbclient //127.0.0.1/test'
 - test: test/scenarios/46-smb-truncate-gc-frees-tail-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 12, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 12: smbclient //127.0.0.1/test'
 - test: test/scenarios/50-smb-2shares-one-store-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 19, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 19: smbclient //127.0.0.1/a'
 - test: test/scenarios/51-smb-2shares-same-content-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 19, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 19: smbclient //127.0.0.1/export'
 - test: test/scenarios/52-smb-2shares-small-large-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 26, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 26, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 26: smbclient //127.0.0.1/export'
 - test: test/scenarios/55-smb-extra-share-gc-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 23, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 23, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 23: smbclient //127.0.0.1/extra'
 - test: test/scenarios/56-smb-extra-share-gc-minimal-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 12, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 12: smbclient //127.0.0.1/extra'
 - test: test/scenarios/57-smb-2shares-compaction-l.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 34, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 34, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 34: smbclient //127.0.0.1/export'
 - test: test/scenarios/62-smb-remote-block-damaged-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 17, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 17, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 17: smbclient //127.0.0.1/test'
 - test: test/scenarios/70-smb-s3-down-reads-fail-m.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 13, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 13, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 13: smbclient //127.0.0.1/test'
 - test: test/scenarios/71-smb-s3-stalled-deadline-m.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 15, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 15, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 15: smbclient //127.0.0.1/test'
 - test: test/scenarios/72-smb-snapshot-s3-down-s.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 15, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 15, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 15: smbclient //127.0.0.1/test'
 - test: test/scenarios/73-smb-nfs-crash-restart-m.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 16, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 16, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 16: smbclient //127.0.0.1/test'
 - test: test/scenarios/90-smb-hour-holds-xxl.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 31, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 31, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 31: smbclient //127.0.0.1/test'
 - test: test/scenarios/91-smb-125gb-file-sync-xxl.sh
@@ -260,6 +261,6 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 28, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 28, its first SMB call: the node answers its session setup NT_STATUS_NOT_SUPPORTED, as every command but a negotiate, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 28: smbclient //127.0.0.1/test'

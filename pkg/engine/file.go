@@ -71,7 +71,7 @@ type fileEntry struct {
 	regs           []*reg          // the clones registered on the file
 	done           []*doneClone    // the done clones remembered with the file as source or destination
 	guarded        atomic.Bool     // a removal holds the file's guard: read without mu by a capture
-	guardDone      chan struct{}   // non-nil while guarded, closed when the guard is released
+	guardDone      chan struct{}   // non-nil while a removal or an offload pass holds the guard, closed when it is released
 	removing       *entity.Extent  // the extent of the removal in flight, until its phase 1 ends
 	// stagedBytes is the bytes Write staged since the file's last offloaded
 	// pass, which offloadDue reads as the file's dirty bytes.

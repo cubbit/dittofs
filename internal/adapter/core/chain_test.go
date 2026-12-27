@@ -1189,6 +1189,96 @@ func TestAChainsFirstMemberRefusalIsAnswered(t *testing.T) {
 	})
 }
 
+// veil is a message's header that names no next, as SMB's transform header
+// names none of the chain it encrypts.
+type veil struct{ core.Header }
+
+func (veil) Next() int { return 0 }
+
+// veils is the stages' HeaderCodec with the first header of each record under a
+// veil, and unveils their Security, whose Unwrap takes it off: an input.
+type (
+	veils   struct{ core.HeaderCodec }
+	unveils struct{ core.Security }
+)
+
+func (v veils) Decode(rec *resources.Buf, off int) (core.Header, error) {
+	h, err := v.HeaderCodec.Decode(rec, off)
+	if off == 0 && err == nil {
+		h = veil{h}
+	}
+	return h, err
+}
+
+func (u unveils) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (core.Header, error) {
+	if v, ok := h.(veil); ok {
+		h = v.Header
+	}
+	return u.Security.Unwrap(h, rec, prev)
+}
+
+// A chain that only the header Unwrap returns tells, as an encrypted one's
+// does, is served as any other: its members are answered in one record; a first
+// one refused at Unwrap, or a cancel, leaves the next to be answered; and one a
+// drain refuses is granted the credits of the members after it. Catches a chain
+// read from the header Decode returned, whose members after the first are never
+// answered.
+func TestAChainThatUnwrapUncoversIsServed(t *testing.T) {
+	veiled := func(name string, run func(t *testing.T, s *served)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run(t, newChained(t, 1<<20, adapter.Deps{}, func(st *core.Stages) {
+					st.Header, st.Security = veils{st.Header}, unveils{st.Security}
+				}))
+			})
+		})
+	}
+	veiled("whole", func(t *testing.T, s *served) {
+		s.serve(
+			testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 10, Session: 7, Tree: 1, Handle: s.root},
+			testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 11, Session: inherited, Tree: 1, Name: "a", Related: true},
+			echoIn(12, 7),
+		)
+		rs, err := s.client.Recv()
+		if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusOK || rs[1].Status != testproto.StatusOK || rs[2].ID != 12 || rs[2].Status != testproto.StatusOK || s.creates() != 1 {
+			t.Errorf("the chain is answered %+v, %v, with %d files made; want one record of three successes and the file", rs, err, s.creates())
+		}
+	})
+	veiled("its first member refused", func(t *testing.T, s *served) {
+		b, _ := chainOf(s.f, echoIn(20, 7), echoIn(21, 7))
+		b[headerLen+1] ^= 1 // a byte of the first's payload
+		s.serveBody(b)
+		if r := s.recvOne(); r.ID != 20 || r.Status != testproto.StatusChecksum {
+			t.Errorf("the first record is %+v, want the first refused its checksum", r)
+		}
+		if r := s.recvOne(); r.ID != 21 || r.Status != testproto.StatusOK {
+			t.Errorf("the second record is %+v, want the second Echo", r)
+		}
+	})
+	veiled("a cancel first", func(t *testing.T, s *served) {
+		s.serve(testproto.Msg{Op: testproto.OpCancel, Version: 2, Session: 7, Tree: 1, Target: 9}, echoIn(31, 7))
+		if r := s.recvOne(); r.ID != 31 || r.Status != testproto.StatusOK {
+			t.Errorf("the chain is answered %+v, want the Echo alone", r)
+		}
+	})
+	veiled("while draining", func(t *testing.T, s *served) {
+		s.p.Drain()
+		before := s.client.Balance()
+		first, second := echoIn(40, 7), echoIn(41, 7)
+		first.Credits, second.Credits = 2, 3
+		s.serve(first, second)
+		if r := s.recvOne(); !r.Interim {
+			t.Errorf("the chain is answered %+v, want an interim", r)
+		}
+		if got := s.client.Balance() - before; got != 5 {
+			t.Errorf("the interim grants %d credits, want the 5 the chain charged", got)
+		}
+		if !s.sentNothing() {
+			t.Error("a member after the refused one was answered")
+		}
+	})
+}
+
 // A Cancel in a chain, first or later, is answered nothing, and the chain's
 // other member is answered.
 func TestAChainsCancelIsAnsweredNothing(t *testing.T) {

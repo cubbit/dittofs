@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/internal/node/step"
@@ -344,7 +345,9 @@ func TestOnlineJoinUnansweredPinsAnother(t *testing.T) {
 }
 
 // A join is refused at its first turn, nothing sealed or written, for an
-// rfc2307 record, an organisational unit outside the base, a host name of
+// rfc2307 record, one that does not name its realm or its NetBIOS domain, which
+// would leave every sign-in naming the domain refused once joined, an
+// organisational unit outside the base, a host name of
 // one label, an account name outside [A-Z0-9-] or named as the domain, and
 // while a rotation runs, naming it.
 func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
@@ -355,7 +358,12 @@ func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
 		set  func(*rotFixture)
 		want string
 	}{
-		{"rfc2307", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) { fx.rec.Schema = directory.SchemaRFC2307 }, "rfc2307"},
+		{"rfc2307", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) {
+			fx.rec.Schema = directory.SchemaRFC2307
+			mustPut(t, fx.cp, domainKey, `""`)
+		}, "rfc2307"},
+		{"no realm", apiv1.JoinDomainSpec{Account: "NAS", DNSHostName: "nas.corp.example"}, func(fx *rotFixture) { mustPut(t, fx.cp, identity.KeyDirectoryRealm, `""`) }, "identity.directory.realm is not set"},
+		{"no NetBIOS domain", apiv1.JoinDomainSpec{Account: "NAS"}, func(fx *rotFixture) { mustPut(t, fx.cp, domainKey, `""`) }, "identity.directory.netbios_domain is not set"},
 		{"ou outside the base", apiv1.JoinDomainSpec{Account: "NAS", OU: "OU=Servers,DC=other,DC=example"}, nil, "not under the directory's base"},
 		{"the base itself", apiv1.JoinDomainSpec{Account: "NAS", OU: "DC=corp,DC=example"}, nil, "not under the directory's base"},
 		{"one-label host", apiv1.JoinDomainSpec{Account: "NAS", DNSHostName: "nas"}, nil, "not a DNS name"},
@@ -388,6 +396,35 @@ func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
 			}
 			if _, held := fx.s.HeldCredential(op.ID); held {
 				t.Error("the credential is still held after the refused join")
+			}
+		})
+	}
+}
+
+// A join whose domain loses one of its two names while the last turn runs, on a
+// node whose State still holds it, is not ended joined: the End is refused with
+// an error the runner retries, and the turn run again fails the join and records
+// it.
+func TestOnlineJoinDomainUnsetMidway(t *testing.T) {
+	for _, key := range []string{identity.KeyDirectoryRealm, domainKey} {
+		t.Run(key, func(t *testing.T) {
+			fx := newMachine(t)
+			op := fx.joinOp(t, apiv1.JoinDomainSpec{Account: "NAS"}, true)
+			fx.until(t, op, "confirm")
+			fx.reconcile(t)
+			fx.hold = true
+			res, err := step.Run(context.Background(), fx.s.JoinStep, *op)
+			if err != nil || !res.Done {
+				t.Fatalf("last turn: done %v, err %v; want done", res.Done, err)
+			}
+			mustPut(t, fx.cp, key, `""`)
+			err = fx.cp.Write(context.Background(), entity.WriteMeta{}, res.End)
+			if _, fails := step.Failure(err); err == nil || fails {
+				t.Fatalf("End with %s emptied: %v, want an error the runner retries", key, err)
+			}
+			fx.wantFailed(t, op, key+" is not set")
+			if j := fx.join(t); j.Joined || !j.LastRotation.Failed {
+				t.Errorf("join %+v, want not joined, the last rotation failed", j)
 			}
 		})
 	}

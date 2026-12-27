@@ -26,7 +26,7 @@ var (
 		return AcknowledgeUnreadable(context.Context(nil), "", JournalID{}, []SyncMark(nil), []SegmentRange(nil))
 	}
 	_ = func(j *Journal) (AckResult, error) { return j.Acknowledge(context.Context(nil), []SegmentRange(nil)) }
-	_ = AckResult{HoldFiles: []FileID(nil), Unnamed: false}
+	_ = AckResult{HoldFiles: []FileID(nil), Unnamed: false, Dropped: []AckDrop{{File: FileID{}, Extents: []Extent(nil), Repairable: []Extent(nil)}}}
 	_ = func(j *Journal) error { return j.Close() }
 
 	_ = func(j *Journal) (*Handle, error) { return j.Share(ShareTag(0), int64(0), Version{}) }

@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"math"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -32,8 +33,13 @@ import (
 // call, between the drop and its retry — the guard's ledger holds: the pass
 // records them there while the drop wants the piece, and the drop names
 // every one before it answers (withholdMoved). atOpen is the class every
-// loss record the cut writes draws as.
-func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool) ([]index.Piece, func(), error) {
+// loss record the cut writes draws as. took, when set, is told of every
+// placement lossPlacement's record took and synced, with the offloaded bit
+// read before the wait: the cut's own drop of an abandoned unit's source
+// then answers the already-taken no-op, so the record written here is the
+// one that took it, and the caller lists that placement from the cut's own
+// read of the piece once the cut settles (ackRun.drop).
+func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool, took func(index.Piece)) ([]index.Piece, func(), error) {
 	for {
 		unlock := c.domains.Lock(id)
 		cur := c.heldAs(id, p)
@@ -65,8 +71,13 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			return cur, release, nil
 		}
 		release()
-		if err := c.lossPlacement(ctx, id, waitingOn, atOpen); err != nil {
-			return nil, func() {}, err
+		for _, q := range cur {
+			if q.Record != waitingOn.Record {
+				continue
+			}
+			if err := c.lossPlacement(ctx, id, q, atOpen, took); err != nil {
+				return nil, func() {}, err
+			}
 		}
 		if err := c.waitFlight(ctx, wait); err != nil {
 			return nil, func() {}, err
@@ -103,7 +114,7 @@ func (c *Core) waitFlight(ctx context.Context, wait <-chan struct{}) error {
 // no-op. The loss withholds the source record whole, which takes nothing
 // kept with it: the unit made every held piece of it durable in its copies
 // before it repointed them.
-func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool) error {
+func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool, took func(index.Piece)) error {
 	if _, err := c.set.State(q.Record.Segment); err != nil {
 		return nil // retired: nothing of the placement is left to serve
 	}
@@ -112,21 +123,29 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 		owner, _ := c.index.Owner(id)
 		tag = owner
 	}
-	_, err := c.dur.Lose(ctx, durability.Loss{
+	ev, err := c.dur.Lose(ctx, durability.Loss{
 		Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 		Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Told only once Lose answered nil: an error answer publishes an event
+	// for a refused record too, whose piece Lose hands back undropped.
+	if took != nil && ev.SeqNum != 0 {
+		took(q)
+	}
+	return nil
 }
 
 // withholdMoved appends, for each placement the guard's ledger holds of p —
 // the placements a repack moved a wanted piece away from, whatever wait the
 // drop sat out or failed inside — whose record is not among now and whose
-// segment is still in the set, a loss record naming that source, of reason
-// acknowledged and synced, as lossPlacement's does. Sources still holding
-// the piece (nothing moved them) and retired ones leave the ledger; named
-// ones leave it too, so a retry after a failed loss consults only what no
-// record names.
+// segment is still in the set, a loss record naming that source over its
+// overlap with p, of reason acknowledged and synced, as lossPlacement's
+// does. Sources still holding the piece (nothing moved them) and retired
+// ones leave the ledger; named ones leave it too, so a retry after a failed
+// loss consults only what no record names.
 func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range c.cutGuard.MovedFrom(id, p.Extent, p.Version) {
@@ -144,9 +163,45 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		if tag == 0 {
 			tag = owner
 		}
+		// Not listed: the repack moved the piece to a copy, and the cut
+		// takes and lists that copy over the same bytes.
+		// The record names only the overlap with p, what the drop covers:
+		// it still withholds the source whole at the next open, by its
+		// sequence number, so the clip changes what it reports, never what
+		// reads.
+		off := max(p.Extent.Off, q.Extent.Off)
+		end := min(p.Extent.Off+p.Extent.Len, q.Extent.Off+q.Extent.Len)
 		if _, err := c.dur.Lose(ctx, durability.Loss{
-			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+			Share: tag, File: id, Extent: core.Extent{Off: off, Len: end - off}, Version: q.Version, Seq: q.Seq,
 			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
+		}); err != nil {
+			return err // the entry stays, for the retry to name
+		}
+		c.cutGuard.ForgetMoved(id, q)
+	}
+	// A piece the open found shadowed is named over the overlap with a
+	// synced superseded loss, not an acknowledged one: the next open clips
+	// the named record over that piece alone, where an acknowledged loss
+	// would withhold it whole and take the pieces it alone still serves.
+	for _, q := range c.cutGuard.ShadowedFrom(id, p.Extent, p.Version) {
+		if inPieces(now, q.Record) {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		if _, err := c.set.State(q.Record.Segment); err != nil {
+			c.cutGuard.ForgetMoved(id, q)
+			continue
+		}
+		tag := q.Tag
+		if tag == 0 {
+			tag = owner
+		}
+		// A refused superseded record goes on no failed list, so NameCopy hands
+		// its piece back: the retry's take then appends the record, where a
+		// piece left taken would answer it done with nothing on disk.
+		if err := c.dur.NameCopy(ctx, durability.Loss{
+			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+			Reason: core.LossSuperseded, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 		}); err != nil {
 			return err // the entry stays, for the retry to name
 		}
@@ -166,7 +221,10 @@ func inPieces(ps []index.Piece, rec index.RecordAt) bool {
 
 // heldAs returns the held pieces of id over p's extent that carry p's
 // version: p itself while it has not moved, or the copies a repack moved it
-// to, each with its own record, sequence number and offloaded bit.
+// to, each with its own record, sequence number and offloaded bit. A placed
+// piece is answered as one piece per held entry under it, for Span joins
+// neighbours that differ only in the offloaded bit, and each part's loss and
+// list follow its own bit.
 func (c *Core) heldAs(id core.FileID, p index.Piece) []index.Piece {
 	placed, _ := c.index.Span(id, p.Extent)
 	var out []index.Piece
@@ -174,14 +232,17 @@ func (c *Core) heldAs(id core.FileID, p index.Piece) []index.Piece {
 		if q.Version != p.Version {
 			continue
 		}
-		off := false
+		qEnd := q.Extent.Off + q.Extent.Len
 		for _, h := range c.index.HeldAt(id, q.Record) {
-			if h.Extent.Off <= q.Extent.Off && q.Extent.Off < h.Extent.Off+h.Extent.Len {
-				off = h.Offloaded
+			lo, hi := max(h.Extent.Off, q.Extent.Off), min(h.Extent.Off+h.Extent.Len, qEnd)
+			// lo's offset into q: below q.Extent.Len, which a record's 32-bit offsets hold
+			into := lo - q.Extent.Off
+			if lo >= hi || into < 0 || into > math.MaxUint32 {
+				continue
 			}
+			out = append(out, index.Piece{Extent: core.Extent{Off: lo, Len: hi - lo}, Record: q.Record,
+				Skip: q.Skip + uint32(into), Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: h.Offloaded})
 		}
-		out = append(out, index.Piece{Extent: q.Extent, Record: q.Record, Skip: q.Skip,
-			Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: off})
 	}
 	return out
 }

@@ -159,7 +159,7 @@ cite them. Sections are RFC 3's unless named.
 | R4 | Every caller of a fetch reads the same bytes, which the syncer never modifies | MUST, MUST NOT | §4.1 | T6.2, T6.4 |
 | R5 | A reader waiting on one chunk is answered when that chunk arrives, not when the whole range has: each chunk is yielded as soon as it is verified, before the next is read from the store | invariant | §4.1; §4.2; §6, RFC 3 S11; §7.1, "§4.2 yield at once" | T6.2, T6.8 |
 | R6 | A chunk's `Bytes` is borrowed until its caller's next iteration, and stays unchanged until then | invariant | §1.3; §4.2; §6, RFC 3 S11 | T6.2, T6.5, T6.8 |
-| R7 | An error is yielded once and ends the stream; chunks already yielded stay valid | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
+| R7 | An error is yielded once and ends the stream; chunks already yielded stay verified, their bytes borrowed as above | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2 |
 | R8 | Leaving the loop, or cancelling `ctx`, detaches the caller from its own fetch or only from a joined one, and there is no `Close` to forget; once no caller is left, the store's read stops | invariant | §1.3; §7.2, "§1.3 stream rules" | T6.2, T6.4 |
 
 **Resume and the re-get**
@@ -312,20 +312,37 @@ T4.7), which this epic runs on the flight unchanged.
   `Add` it returns at most one victim, its reason in `Entry.Refused` (`Displaced` or `Evicted`),
   taken only from flows other than the joiner's at or above their share (E3's D7), and its `err`
   names the join's own refusal. `Leave` drops it. Each attached caller is one waiter on its own flow
-  and class, whatever entry it waits on; a queued entry's own waiter is its starter's caller. A
-  joined caller is never displaced (E3's D7), and so neither is the entry it waits on: displacement
-  passes over every entry with a caller joined to it, since refusing the entry would refuse its
-  joined callers for the bound, from flows that may be below their share (RFC 3 S20). Eviction
-  takes only queued speculation, whose callers are all speculative (below), as RFC 3 §2.9 lets it
-  refuse. A starter that leaves a queued entry others still wait on drops its own waiter with
-  `Leave` and the entry stays queued; `Remove` is for the last caller only. `Rehome(e, f)` moves
-  a queued entry to flow `f`'s demand queue
-  at its tail, where its charge falls on `f`'s demand deficit when it is dispatched, keeping a
-  requeued entry's pass through a hold (E4's D2), and is never refused for the queue's length, which
-  it may pass by the entries it moved in, as E3's D8 lets eviction. No waiter moves: the entry's
-  stays on its starter's flow and the demanding caller's join on `f`, so `Rehome` changes no
-  flow's count, where moving the entry's waiter with it would count `f` twice and the starter's
-  caller, still attached, nowhere. A running entry sits in no queue
+  and class, whatever entry it waits on; a queued entry's own waiter, unless it is converted
+  (below), is its starter's caller. A joined caller is never displaced (E3's D7), and so neither
+  is the entry it waits on: displacement passes over every entry with a caller joined to it, since
+  refusing the entry would refuse its joined callers for the bound, from flows that may be below
+  their share (RFC 3 S20). Eviction passes over them too, as RFC 3 §2.9 states: it takes only
+  queued speculation no caller has joined, since refusing a joined one frees no slot, and a demand
+  that finds only joined speculation queued is refused. An entry stays joined after its joiners
+  leave, since `Leave(f, c)` names no entry. Joins may fill the bound, and no `Add` displaces
+  them, as RFC 3 S20 allows when no waiter can be displaced. The rules on joined entries in this
+  item were decided on 2026-12-17. On an entry's first admitted join, an entry queued and not
+  dispatched since its last `Add` is **converted**: its starter's waiter becomes a joined caller
+  of the starter's flow and class, and the entry holds no waiter of its own, now or on any later
+  requeue. A starter that leaves a converted entry others still wait on drops its own waiter with
+  `Leave` and the entry stays queued; `Remove` is for the last caller only. Any other entry keeps
+  its starter's waiter whenever it is queued, a requeue included, so each caller is one waiter.
+  The starter of an entry joined after its dispatch therefore cannot leave early: it stays counted
+  whenever the entry is queued, until the entry is done, removed or refused, one waiter too many
+  and never too few. The scheduler checks only that the flow holds a joined caller of the class,
+  so a wrong `Leave` from such a starter, while its flow holds another, drops that caller's waiter
+  unseen: the pool alone keeps this rule. `Join` does not say whether it converted: the pool
+  records the conversion at the first `Join` that returns no error while the entry is still queued
+  and not dispatched since its last `Add`, which it can tell since it calls `Next`. The pool never
+  `Add`s an entry again while callers are joined to it, since `Add` clears its join marks: a retry
+  of a joined flight is a `Requeue` or a new entry. `Rehome(e, f)` moves a queued entry to flow
+  `f`'s demand queue at its tail, where its charge falls on `f`'s demand deficit when it is
+  dispatched, keeping a requeued entry's pass through a hold (E4's D2), and is never refused for
+  the queue's length, which it may pass by the entries it moved in, as E3's D8 lets eviction. A
+  requeued entry that is not converted holds its starter's waiter, so `Rehome` moves that waiter
+  to `f` with it. No other waiter moves: the demanding caller's join stays on `f`, and a converted
+  entry's starter on its own flow. `Rehome` takes only a joined entry, so one not dispatched since
+  its last `Add` is converted and holds none. A running entry sits in no queue
   but was charged to its flow's
   deficit for its class at dispatch, and deficits are per flow and class (E3's D3), so promoting one
   is `Promote(e)`, which sets its `Class` to demand and moves that charge to the flow's demand
@@ -493,6 +510,21 @@ pkg/syncer/
     func (fl *flight) run(slot slot)       // the flight's goroutine: E4's get loop, the hand-off
     ```
 
+    As built (2026-12-17), T6.2 differs in shape, not in rule: `startFlight(ctx, c, name, want, census)`, its census passed on to the store's `Get`;
+    `run()`, the worker carried on the flight's call `fl.cl`, whose `e` is the entry; `caller.ch` is
+    a `chan remote.Chunk` beside `next` and `gone`; `key`, `done` and `wants` are absent, arriving
+    with the flight table and joins (T6.4, T6.6, T6.7). Five rules T6.4 inherits: a get pulls no more once no caller moved past a chunk, so a caller left at it keeps its bytes, and its try ends with `errLeft`; with joins, a caller left at a chunk gets it through the codec's `Keep`, and the get waits only once no caller is attached (the `ponytail:` at `hand`); only the last
+    caller waits for the flight it leaves, so a joined caller leaving before the end needs its own
+    delivered check, and a caller's yielded count is compared with the chunks handed since it
+    joined, not since the flight started; and a flight whose last caller left is cancelled with the cause `errLeft`, though one that never
+    ran ends with no error, so a join checks for no caller left, not for `errLeft`; the loop's `demand`, which
+    spends the budget's reserve, is set once at dispatch and read on the flight's goroutine, so a
+    promotion of a running flight updates it under a lock; and the census is the starter's,
+    so a join brings a census of its own only if the block's can differ between callers. The
+    Close row is met by the last caller waiting for the flight it leaves; the count the dispatching
+    goroutine takes before `go` is not observable until a caller can leave without waiting (T6.5),
+    and carries a `decision:` marker until then.
+
   - `fetch.go`: E3's T3.6 `Fetch` and `Prefetch` over one flight per call, every chunk handed off and
     released once the caller's loop body returns; an error yielded once; `ctx` ending or the loop
     left removes the caller, and the last one leaving cancels the flight and returns its slot; a
@@ -507,7 +539,11 @@ pkg/syncer/
   - Every chunk a caller is yielded was yielded by `codec.Store.Get` without error, with `Keep`
     cleared, unchanged until the caller's next iteration.
   - Chunk 1 is yielded while the get is held at chunk 2's first body byte.
-  - An error ends the stream after one yield; chunks yielded before it keep their bytes.
+  - An error ends the stream after one yield; chunks yielded before it were verified, and their
+    bytes are owed only until the next iteration, which is the error: a caller that needs them
+    later copies them, since the syncer clears `Keep` (D1). Decided by the user on 2026-12-17: a chunk failing verification is decoded
+    into the buffer the chunk before it was lent in, so that chunk's bytes change before the
+    `ErrCorrupt` is yielded.
   - Leaving the loop after one chunk ends the store's read and returns the slot, under the leak
     check; cancelling `ctx` while transferring does too and yields `ctx.Err()` once; cancelling it
     after the last chunk's yield, before the iterator returns, yields no error.
@@ -541,7 +577,7 @@ pkg/syncer/
   ```go
   func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) // a waiter, never displacing or evicting to
   func (s *Sched) Leave(f FlowKey, c Class)
-  func (s *Sched) Rehome(e *Entry, f FlowKey) // a queued entry to f's demand queue, at its tail; never refused; no waiter moves
+  func (s *Sched) Rehome(e *Entry, f FlowKey) // a queued entry to f's demand queue, at its tail; never refused
   func (s *Sched) Promote(e *Entry)           // a running speculative or background entry to demand, its charge moved to the flow's demand deficit
   ```
 
@@ -552,16 +588,18 @@ pkg/syncer/
   - A join at a full waiter bound from a flow under its share displaces another flow's youngest
     queued entry as E3's D7 chooses, never `to` and never a joined caller; from a flow at its share
     it is refused.
-  - A demand join evicts the youngest queued speculation, but never `to`; with none other queued
-    it is refused.
+  - A demand join evicts the youngest queued speculation no caller has joined, so never `to`; when
+    only joined speculation is queued it is refused.
   - After `Rehome`, the entry is dispatched as a demand of its new flow, before any queued
-    background or speculation, and its old flow's queue holds one fewer; each flow's waiter count
-    is unchanged, the entry's waiter still on its starter's flow.
+    background or speculation, and its old flow's queue holds one fewer. A converted entry's
+    waiters stay where they were; a requeued entry that is not converted moves its starter's waiter
+    from its old flow to `f` (D4).
   - At a full bound, a call under its share never displaces an entry another caller has joined;
     when only such entries qualify, it is refused as E3's D7 refuses a call with nothing
     displaceable.
-  - A starter's `Leave` from a queued entry another caller joined drops one waiter of its flow and
-    leaves the entry queued.
+  - A starter's `Leave` from a converted entry another caller joined drops one waiter of its flow
+    and leaves the entry queued. The starter of an entry joined after its dispatch has no joined
+    caller to leave, and stays counted while the entry is queued (D4).
   - `Rehome` into a full demand queue succeeds.
   - A join that displaces returns one victim with `Refused` set to `Displaced`, and one that evicts
     one with `Evicted`, as E3's `Add` does.
@@ -573,7 +611,7 @@ pkg/syncer/
   design it catches: a join that skips the waiter count (a thousand joins pass the bound, R20), a
   re-home left in the speculation class (the demand waits behind a guess, R16, R19), a join that
   evicts its own target, a promotion whose `Done` corrects the speculation deficit it no longer
-  holds, a re-home that moves the entry's waiter (the demanding flow counted twice, R20), a
+  holds, a re-home that moves a converted entry's waiter (the demanding flow counted twice, R20), a
   displacement that takes a joined entry (a joined caller refused for the bound, R20). The model's property test and the fuzz seeds over the new steps, checked by
   planting a `Join` that does not count and watching them fail (rule 10).
 
@@ -589,7 +627,10 @@ pkg/syncer/
   or background flight promotes it (D4); a late caller's passed chunks in its own fetch; a flight
   removed from the table before its callers see its error, so the next demand starts afresh; the
   starter leaving a flight others wait on, queued or running, cancels nothing and removes no entry,
-  only its own waiter (`Leave`); `Stats`' `Joined`, `Rehomed` and joined `Waiters` (D11).
+  and drops its own waiter with `Leave` only if the entry was converted (D4), never otherwise;
+  the flight records the starter's and each joiner's flow and class at its call, since `Rehome`
+  and `Promote` rewrite the entry's and `Leave` names the caller's own;
+  `Stats`' `Joined`, `Rehomed` and joined `Waiters` (D11).
   Consumed by T6.5, T6.6 and T6.7.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
@@ -706,6 +747,18 @@ pkg/syncer/
   the rest at `Stats`. RFC 3 §7.2's "§2.4 fetch resume" row. Each criterion, with the wrong design it
   catches: a retry from the first chunk (R9), a re-get that takes a token or retries a second time
   (R11), a past-the-end refusal re-got (R12), bytes counted after decoding (R33).
+- **As built (2026-12-21):** the resume lives on the flight (`rest`, `more`, `keepIndex` in
+  `flight.go`), and the shared loop asks it through a `more` hook beside `attempt`. A whole-block
+  fetch resumed from its index is a ranged get, so its later chunks decode under the block record's
+  census alone, not narrowed by the header's census as a whole read is (a `decision:` at
+  `keepIndex`). Since that refusal is `ErrCorrupt`, its re-get, ranged, decodes the body the whole
+  read refused; and a byte flipped in transit in the index's last length, which only the tiling
+  check reads, is kept and asked for again, failing the re-get. Re-getting a whole-block fetch's
+  failed verification as a whole-block get that skips the chunks handed closes both, at the cost of
+  the block's prefix on that path, against §2.4's "resuming as above". The user chose the ranged
+  re-get on 2026-12-26; the two gaps are tracked in #8970. A whole-block header or name refusal is
+  `ErrCorrupt`, so it is re-got once like a chunk (D9). A verification re-get waits no backoff,
+  as §2.4 states since its amendment of 2026-12-26.
 
 ### T6.8 The Group A rows
 
@@ -804,12 +857,13 @@ A suggestion only: one pull request per subtask works as well.
   (R21), and nothing can tell the two calls belong to one goroutine. RFC 3 §1.3 now forbids it and
   defines the outcome, which D5 gives with no code of its own: after the detach bound the outer
   caller is detached and its stream fails, and the inner call gets its chunk. T6.5 pins it.
-- **E3's accepted §2.9 sentence should name displaceable entries.** D4 passes over an entry a
+- **E3's accepted §2.9 sentence should name displaceable entries (resolved).** D4 passes over an entry a
   caller has joined, so a flow at its share may hold a queued transfer of the call's class and
   still offer no victim. E3's D7 already counts joined callers as nothing displaceable, and S20's
   "unless no waiter can be displaced" covers it; the §2.9 sentence T3.4 lands, "holds a queued
   transfer of the call's class or a lower one", would read true only with "that no caller has
-  joined" after it.
+  joined" after it. RFC 3 §2.9 now says that both displacement and eviction pass over a joined
+  transfer.
 - **The least certain estimates** are T6.4 (the flight table, re-homes and promotions racing
   dispatch, leaves and `Close` under `-race`) and T6.5 (the detach timer, the buffer cap's wait and
   a `ctx` ending under a detached caller).

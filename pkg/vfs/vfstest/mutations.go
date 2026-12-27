@@ -198,6 +198,11 @@ func (rec *Mutations) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	return rec.s.Lookup(ctx, c, dir, name)
 }
 
+func (rec *Mutations) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (_ vfs.DirEntry, err error) {
+	defer rec.start(Mutation{Op: vfs.OpLookupEntry})(&err)
+	return rec.s.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (rec *Mutations) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (_ vfs.Page, err error) {
 	defer rec.start(Mutation{Op: vfs.OpReadDir})(&err)
 	return rec.s.ReadDir(ctx, c, dir, after, max, want)
@@ -238,6 +243,11 @@ func (rec *Mutations) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a v
 	return rec.s.SetAttr(ctx, c, t, a)
 }
 
+func (rec *Mutations) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (_ bool, err error) {
+	defer rec.start(Mutation{Op: vfs.OpDeletePending})(&err)
+	return rec.s.DeletePending(ctx, c, h)
+}
+
 func (rec *Mutations) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
 	defer rec.start(Mutation{Op: vfs.OpGetACL})(&err)
 	return rec.s.GetACL(ctx, c, h, parts)
@@ -256,6 +266,11 @@ func (rec *Mutations) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) (_ [
 func (rec *Mutations) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (_ vfs.WCC, err error) {
 	defer rec.start(Mutation{Op: vfs.OpSetXattr, Open: t.Open})(&err)
 	return rec.s.SetXattr(ctx, c, t, x, m)
+}
+
+func (rec *Mutations) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (_ vfs.WCC, err error) {
+	defer rec.start(Mutation{Op: vfs.OpChangeXattrs, Open: t.Open})(&err)
+	return rec.s.ChangeXattrs(ctx, c, t, xs)
 }
 
 func (rec *Mutations) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (_ vfs.WCC, err error) {
@@ -415,6 +430,11 @@ func (rec *Mutations) SignIn(ctx context.Context, step vfs.SignInStep) (_ vfs.Si
 func (rec *Mutations) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (_ vfs.Spelling, err error) {
 	defer rec.start(Mutation{Op: vfs.OpSpell})(&err)
 	return rec.s.Spell(ctx, p, as)
+}
+
+func (rec *Mutations) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) {
+	defer rec.start(Mutation{Op: vfs.OpServerNames})(&err)
+	return rec.s.ServerNames(ctx)
 }
 
 func (rec *Mutations) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {

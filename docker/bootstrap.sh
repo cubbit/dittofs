@@ -209,7 +209,7 @@ fi
 share=$(printf '{"spec":{"name":"%s","path":"/%s","namespace":"%s"},'\
 '"export_policy":{"flavors":["kerberos","sys"],"min_proof":"none",'\
 '"min_protection":"none","read_only":false,"clients":[],"squash":"none",'\
-'"smb":{"encrypt":false,"hidden":false,"continuously_available":false},'\
+'"smb":{"encrypt":false,"hidden":false,"continuously_available":false,"guest":false,"access_based_enumeration":false},'\
 '"manage_gids":false}}' "$SHARE_NAME" "$SHARE_NAME" "$namespace")
 call POST /api/v1/shares "$share" "$KEY_SHARE"
 

@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -37,13 +38,16 @@ type Reply struct {
 // Row runs q on the row of tab its header's command names. The header stage
 // a connection is served with reads the header and writes the reply's, so
 // both are the server's own. It fails t as adaptertest's Run does, and stops
-// it on a header the stage refuses, which reaches no row, and on a chain,
+// it on a malformed header, which reaches no row, and on a chain,
 // whose members a test runs one by one.
 func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Reply {
 	t.Helper()
 	header := protocol.New(tab).NewConn(nil).Header
 	rec := &resources.Buf{B: q.Msg}
 	h, err := header.Decode(rec, 0)
+	if err == nil && h.Op() != protocol.OpMultiProtocol {
+		_, err = wire.DecodeHeader(q.Msg, 0) // the stage leaves what is malformed to Unwrap
+	}
 	if err != nil {
 		t.Fatalf("smbharness: the request's header: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	identitysrv "github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
@@ -591,9 +592,10 @@ func TestTheStubsAnswerTheirPlaceholders(t *testing.T) {
 	_, e1 := s.SignIn(ctx, vfs.SignInStep{})
 	_, e2 := s.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID)
 	_, e3 := s.Find(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Spelling{})
-	for i, err := range []error{e1, e2, e3} {
+	_, e4 := s.ServerNames(ctx)
+	for i, err := range []error{e1, e2, e3, e4} {
 		if !errors.Is(err, vfs.ErrUnavailable) {
-			t.Errorf("Principals call %d (SignIn, Spell, Find) answered %v, want ErrUnavailable", i, err)
+			t.Errorf("Principals call %d (SignIn, Spell, Find, ServerNames) answered %v, want ErrUnavailable", i, err)
 		}
 	}
 }
@@ -665,6 +667,37 @@ func TestSignInPassesThroughToAuth(t *testing.T) {
 	_, want := srv.SignIn(ctx, step)
 	if _, got := s.SignIn(ctx, step); got == nil || want == nil || got.Error() != want.Error() || !errors.Is(got, vfs.ErrInvalid) {
 		t.Errorf("SignIn of a step naming no user = %v, want the identity server's %v", got, want)
+	}
+}
+
+// ServerNames reaches Deps.Auth and answers what it answers, the names of the
+// State in force at each call. Catches names the filesystem kept, or passed on
+// in part.
+func TestServerNamesPassThroughToAuth(t *testing.T) {
+	store := metadatatest.NewFS(t, memKV)
+	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0)),
+		Hostname: func() (string, error) { return "nas01.lab.example", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startShares(t, newFixtureOver(t, Deps{Auth: srv}, store), nil)
+	for _, c := range []struct {
+		joined bool
+		want   identity.ServerNames
+	}{
+		{false, identity.ServerNames{Computer: "NAS", Domain: "NAS", DNSComputer: "nas01.lab.example", DNSDomain: "lab.example"}},
+		{true, identity.ServerNames{Computer: "FILER-2", Domain: "CORP", DNSComputer: "nas01.lab.example", DNSDomain: "corp.example", Joined: true}},
+	} {
+		if err := srv.Apply(identitysrv.State{
+			Settings:  identitysrv.Settings{NetBIOSName: c.want.Computer, IDSource: identity.DefaultIDSource()},
+			Directory: &directory.Record{Address: "ldaps://dc1.corp.example", Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"},
+			Join:      entity.MachineJoin{Joined: c.joined},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ServerNames(t.Context()); err != nil || got != c.want {
+			t.Errorf("ServerNames, joined %v = %+v, %v; want %+v", c.joined, got, err, c.want)
+		}
 	}
 }
 
@@ -1213,7 +1246,7 @@ func TestAPseudoListingIsTheSameWhateverIsAsked(t *testing.T) {
 }
 
 // Crossing from the pseudo-filesystem into a share is decided through the
-// audited chokepoint, by a lookup and by a listing alike.
+// audited chokepoint, by a lookup and by either listing alike.
 func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	rec := &recorder{}
 	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
@@ -1225,6 +1258,8 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 	s.must(t, err)
 	_, err = s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle)
 	s.must(t, err)
+	_, err = s.LookupEntry(ctx, admin, root, []byte("data"), vfs.EntryHandle)
+	s.must(t, err)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	var ops []vfs.Op
@@ -1233,8 +1268,36 @@ func TestCrossingIntoAShareIsAudited(t *testing.T) {
 			ops = append(ops, e.Op)
 		}
 	}
-	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir}) {
-		t.Errorf("the crossings audited: %v, want a lookup then a listing", ops)
+	if !slices.Equal(ops, []vfs.Op{vfs.OpLookup, vfs.OpReadDir, vfs.OpLookupEntry}) {
+		t.Errorf("the crossings audited: %v, want a lookup, a listing and a listing of one name", ops)
+	}
+}
+
+// Listing a share's directory is decided through the audited chokepoint, a
+// page and one name alike.
+func TestListingAShareIsAudited(t *testing.T) {
+	rec := &recorder{}
+	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	s.must(t, errOf(s.ReadDir(ctx, admin, s.fs.Root, 0, 0, 0)))
+	if _, err := s.LookupEntry(ctx, admin, s.fs.Root, []byte("missing"), 0); !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var ops []vfs.Op
+	var names []string
+	for _, e := range rec.got {
+		if e.Want == entity.ListDirectory && e.Allowed {
+			ops, names = append(ops, e.Op), append(names, string(e.Name))
+		}
+	}
+	if want := []vfs.Op{vfs.OpReadDir, vfs.OpLookupEntry}; !slices.Equal(ops, want) {
+		t.Errorf("the listings audited: %v, want %v", ops, want)
+	}
+	if want := []string{"", "missing"}; !slices.Equal(names, want) {
+		t.Errorf("the names audited: %q, want %q", names, want)
 	}
 }
 
@@ -1286,7 +1349,7 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 	db := &failKV{}
 	fx := metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Entries: fx.Store.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	s, err2 := New(Deps{Meta: fx.Store, Open: tab, Engine: contentOver(clock, fx.Store, fx.Share.ID), Identity: identitymem.New(t, fx.Store)})
 	if err = errors.Join(err, err2); err != nil {
 		t.Fatal(err)
@@ -1381,7 +1444,7 @@ func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
 	}
 	info, err := s.StatFS(ctx, admin, a)
 	want := vfs.FilesystemInfo{Capabilities: vfs.Capabilities{
-		CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+		CaseSensitive: true, CasePreserving: true, Fold: entity.FoldIdentity, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
 	}}
 	if err != nil || info != want {
 		t.Errorf("StatFS of /a: %+v, %v; want %+v", info, err, want)
@@ -1414,6 +1477,43 @@ func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
 		if stored := err == nil; stored == c.want {
 			t.Errorf("fold %v, names %v: a name that is not UTF-8 stored %v (%v), where UTF8Only is %v", c.fold, c.names, stored, err, c.want)
+		}
+	}
+}
+
+// StatFS answers the rule the share finds names by: two names fold alike under
+// Capabilities.Fold exactly when a lookup of one finds the other. The table
+// folds é, which an ASCII fold does not, and keeps the Kelvin sign and long s
+// apart from k and s, which Go's case folding does not.
+func TestStatFSAnswersTheFoldLookupUses(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	for i, fold := range entity.FoldRules {
+		name := "s" + strconv.Itoa(i)
+		_, root := s.mountShare(t, entity.Share{Name: name, Path: "/" + name, Fold: fold, Names: entity.NamesPOSIX}, entity.ExportPolicy{})
+		info, err := s.StatFS(ctx, admin, root)
+		s.must(t, err)
+		got := info.Capabilities.Fold
+		for _, c := range []struct {
+			made, asked string
+			upcase      bool // the same name under FoldUpcase
+		}{
+			{"a.txt", "A.TXT", true},
+			{"é", "É", true},
+			{"ß", "SS", false},
+			{"\u212A", "k", false}, // the Kelvin sign
+			{"\u017F", "s", false}, // long s
+		} {
+			_, err := s.Create(ctx, admin, root, []byte(c.made), vfs.CreateArgs{Kind: vfs.CreateRegular})
+			s.must(t, err)
+			want := c.upcase && fold == vfs.FoldUpcase
+			if same := bytes.Equal(got.Fold([]byte(c.made)), got.Fold([]byte(c.asked))); same != want {
+				t.Errorf("fold %v, answered as %v: %q and %q fold alike %v, want %v", fold, got, c.made, c.asked, same, want)
+			}
+			if _, _, err := s.Lookup(ctx, admin, root, []byte(c.asked)); (err == nil) != want {
+				t.Errorf("fold %v: lookup of %q where %q is: %v, want found %v", fold, c.asked, c.made, err, want)
+			}
 		}
 	}
 }
@@ -1640,5 +1740,41 @@ func TestAFailingShareFailsNoPseudoDirectory(t *testing.T) {
 		if err != nil || f.Subdirs != 1 || f.Nlink != 3 {
 			t.Errorf("%s with a child share's read failing: Subdirs %d, Nlink %d, %v; want 1, 3 and no error", c.what, f.Subdirs, f.Nlink, err)
 		}
+	}
+}
+
+// StatFS answers one file ID digest from any handle of a share, the same
+// after a restart, and another for a share holding the same digest key; a
+// pseudo directory's is zero (RFC 17 §3.0, RFC 7 §6.5).
+func TestStatFSReportsTheFileIDDigest(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	key := [entity.DigestKeyLen]byte{1}
+	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b", DigestKey: key}, entity.ExportPolicy{})
+	_, croot := s.mountShare(t, entity.Share{Name: "c", Path: "/a/c", DigestKey: key}, entity.ExportPolicy{})
+	inB, err := s.Create(ctx, admin, broot, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	s.must(t, err)
+	pseudo, _ := s.walk(t, admin, "a")
+	digest := func(f *fixture, h vfs.Handle) uint64 {
+		t.Helper()
+		info, err := f.StatFS(ctx, admin, h)
+		s.must(t, err)
+		return info.FileIDHigh
+	}
+	b, c := digest(s.fixture, broot), digest(s.fixture, croot)
+	if b == 0 || b == c {
+		t.Errorf("FileIDHigh of two shares under one key: %#x and %#x, want two values, none zero", b, c)
+	}
+	if got := digest(s.fixture, inB.Handle); got != b {
+		t.Errorf("FileIDHigh from a file in the share: %#x, want its root's %#x", got, b)
+	}
+	if got := digest(s.fixture, pseudo); got != 0 {
+		t.Errorf("FileIDHigh of a pseudo directory: %#x, want 0", got)
+	}
+	again := s.restart(t)
+	s.must(t, again.Start(ctx))
+	if got := digest(again, broot); got != b {
+		t.Errorf("FileIDHigh after a restart: %#x, want %#x", got, b)
 	}
 }

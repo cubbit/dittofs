@@ -119,15 +119,21 @@ type Fixture struct {
 	Seam  *kit.Seam
 	Clock *sim.TestClock
 	Share engine.Share // the share as the engine binds it
-	// Second is a second share of the store, on the same journal, which no
-	// Start binds: a row binds it through Bind. SecondRoot is its root.
+	// Second is a second share of the store, on the same journal, or on the
+	// second device's under WithDevices, which no Start binds: a row binds it
+	// through Bind. SecondRoot is its root.
 	Second     engine.Share
 	SecondRoot entity.Handle
 	// Journal is the ID Init gave the fixture's journal, which the store
 	// records for Node and Dir, so its Lifecycle view answers it there.
 	Journal journal.JournalID
 	Node    entity.NodeID // the node the engine runs as, its Deps.Node
-	Dir     string        // the journal's directory, the engine's one device
+	Dir     string        // the journal's directory, the engine's first device
+	// Offload is the offload path's content wiring of the process running
+	// now: its carver, chain, material and puts. Every start composes it,
+	// whatever a row asks.
+	Offload *content.Offload
+	wiring  wiring
 
 	t      *testing.T
 	logger *slog.Logger
@@ -140,9 +146,14 @@ type Fixture struct {
 	// store that commits nothing does; Stall sets it.
 	stalled atomic.Bool
 
-	// refuse makes the engine's Open answer as a journal does for a
-	// directory the platform profile refuses.
-	refuse atomic.Bool
+	// refusing holds each device directory whose Open the engine's opener
+	// answers as a journal does for a directory the platform profile refuses.
+	refusing sync.Map // string → bool
+	// others are the devices WithDevices adds after Dir, each with its own
+	// journal, whose shares the fixture places there.
+	others []device
+	// perDevice turns on the engine's per-device journals: WithDevices sets it.
+	perDevice bool
 	// failAfterOpen names the segment whose reads fail once each open of the
 	// journal returns: see FailReadsAfterOpen.
 	failAfterOpen atomic.Pointer[[]string]
@@ -156,6 +167,9 @@ type Fixture struct {
 
 	// asked is every component the options asked for: see refuseMissing.
 	asked []component
+	// noReadahead binds every share with read-ahead off: see
+	// WithoutReadahead.
+	noReadahead bool
 
 	// watch, the seam's one fault for the fixture's life, records the
 	// segment written last, so FailNextWindow fails one segment alone.
@@ -172,13 +186,21 @@ type Fixture struct {
 	// applied version.
 	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
-	startGate  atomic.Pointer[gate]
-	handles    sync.Map                          // journal.ShareTag → the handle the running engine opened on it
-	shareOpens sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
-	opened     atomic.Pointer[engine.Journal]    // the journal the running engine opened
-	sink       atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
-	closes     bool                              // WithCloseReports: the table's Sink records its closes
-	handedIn   atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
+	startGate atomic.Pointer[gate]
+	// salvageGate, once set by HoldNextSalvage, holds the next salvage export.
+	salvageGate atomic.Pointer[gate]
+	// salvage is the salvage.path SalvageTo set, nil while the salvage rounds
+	// are off; seal seals their exports.
+	salvage *string
+	seal    engine.Salvage
+	// forgetFault, once set by FailForget, fails every Forget of the journal.
+	forgetFault atomic.Pointer[error]
+	handles     sync.Map                          // journal.ShareTag → the handle the running engine opened on it
+	shareOpens  sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
+	opened      atomic.Pointer[engine.Journal]    // the journal the running engine opened
+	sink        atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes      bool                              // WithCloseReports: the table's Sink records its closes
+	handedIn    atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
@@ -1003,6 +1025,11 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	f.Share = ShareOf(t, f.FS.Store, f.FS.Share.ID, 0)
 
 	f.addSecond()
+	f.addOthers()
+	if f.noReadahead {
+		f.Share.Settings.ReadaheadBytes = NoReadaheadBytes
+		f.Second.Settings.ReadaheadBytes = NoReadaheadBytes
+	}
 
 	t.Cleanup(func() { f.stop(true) })
 	f.start()
@@ -1035,7 +1062,7 @@ func (f *Fixture) ShareOpens(tag journal.ShareTag) int64 {
 // platform profile refuses, naming the rule and the directory (RFC 1 §3), or
 // stops doing so. The journal's own check is not run.
 func (f *Fixture) RefuseOpens(on bool) {
-	f.refuse.Store(on)
+	f.RefuseOpensOn(f.Dir, on)
 }
 
 // RestartAfter stops the process cleanly, runs change over the stopped
@@ -1298,6 +1325,13 @@ func (f *Fixture) store(marks []entity.SyncMark) {
 	f.marksMu.Unlock()
 }
 
+// openedHandle notes h, which an engine of the fixture opened on tag.
+func (f *Fixture) openedHandle(tag journal.ShareTag, h engine.Handle) {
+	f.handles.Store(tag, h)
+	n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
+	n.(*atomic.Int64).Add(1)
+}
+
 // HandleOf is the handle the running engine opened on tag.
 func (f *Fixture) HandleOf(tag journal.ShareTag) engine.Handle {
 	f.t.Helper()
@@ -1348,33 +1382,41 @@ func (f *Fixture) startOrErr() error {
 
 	f.crashed = new(atomic.Bool)
 	opens, d, err := content.Compose(content.Params{
-		Node:    f.Node,
-		Devices: []string{f.Dir},
-		Store:   f.FS.Store,
-		Clock:   f.Clock,
-		Logger:  f.logger,
-		Journal: append(f.journalOptions(), journal.WithSettings(f.settings)),
+		Node:             f.Node,
+		Devices:          f.devices(),
+		JournalPerDevice: f.perDevice,
+		Store:            f.FS.Store,
+		Clock:            f.Clock,
+		Logger:           f.logger,
+		Journal:          append(f.journalOptions(), journal.WithSettings(f.settings)),
 	})
 	if err != nil {
 		t.Fatalf("fixture: open state: %v", err)
 	}
 	f.Opens = opens
+	f.composeOffload(ctx)
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
+	f.salvageDeps(&d)
 	open := d.Open
 	crashed := f.crashed
 	// decision: the refuse branch answers without the composed opener, as
 	// fault injection: a row that runs it tests the refusal, not the shipped
 	// opener. Every other open goes through it.
 	d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
-		f.openTimesMu.Lock()
-		f.openTimes = append(f.openTimes, f.Clock.Now())
-		f.openTimesMu.Unlock()
-		if f.refuse.Load() {
+		if dir == f.Dir {
+			f.openTimesMu.Lock()
+			f.openTimes = append(f.openTimes, f.Clock.Now())
+			f.openTimesMu.Unlock()
+		}
+		if on, _ := f.refusing.Load(dir); on == true {
 			return nil, fmt.Errorf(
 				"journal: directory %s refused: mount has no barriers: %w",
 				dir, journal.ErrUnsuitableStorage,
 			)
+		}
+		if dir != f.Dir {
+			return f.openOther(ctx, dir, floor, expect, marks, crashed)
 		}
 		f.handedIn.Store(&marks)
 		f.store(marks)
@@ -1407,12 +1449,8 @@ func (f *Fixture) startOrErr() error {
 			}
 		}
 
-		opened := func(tag journal.ShareTag, h engine.Handle) {
-			f.handles.Store(tag, h)
-			n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
-			n.(*atomic.Int64).Add(1)
-		}
-		wj := wrapJournal(j, crashed, opened, f.synced)
+		wj := wrapJournal(j, crashed, f.openedHandle, f.synced)
+		wj.(*wrappedJournal).forgetFault = &f.forgetFault
 		f.opened.Store(&wj)
 		return wj, nil
 	}
@@ -1462,6 +1500,9 @@ func (f *Fixture) startOrErr() error {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
 	shares := []engine.Share{f.Share}
+	if len(f.others) > 0 {
+		shares = append(shares, f.Second) // placed on its own device, so every start serves it there
+	}
 	if f.refuseFirst.Load() {
 		refused := f.Share
 		refused.Settings.MaxAge = 0

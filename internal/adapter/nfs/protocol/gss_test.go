@@ -56,6 +56,7 @@ func principal(n byte) vfs.Principal { return vfs.Principal{Kind: 1, ID: [16]byt
 func gssCtx(p vfs.Principal, end time.Time) *gss.Context {
 	return &gss.Context{
 		Evidence: vfs.Evidence{Name: fmt.Sprintf("user%d@TEST.REALM", p.ID[0]), Principal: p, Expires: end},
+		Proof:    vfs.ProofTicket,
 		Keys:     vfs.Keys{Session: make([]byte, 32), APRep: make([]byte, 120)},
 	}
 }
