@@ -69,15 +69,19 @@ type CommitResult map[entity.FileID][]entity.Extent
 
 // Intend durably records a put intent for a freshly minted block name,
 // before any put of it. Recording the same intent again succeeds, so a
-// writer whose reply was lost can try again in place; a different intent
-// under a name already intended is refused, and so is any intent for a name
-// that has a block record, committed or abandoned, since a name's state
-// only moves forward: a late duplicate of a try that already succeeded must
-// not bring back an intent a commit or an abandon consumed. The intent's
-// encoding is fixed-width, so equal intents encode to equal bytes.
+// writer whose reply was lost can try again in place; a different intent,
+// or any intent for a name with a block record, is refused, so a late
+// duplicate cannot bring back an intent a commit or an abandon consumed.
 func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i Intent) error {
 	rec := encodeIntent(i)
 	return c.s.kv.Update(ctx, func(tx kv.Txn) error {
+		// decision: the guard reads the block record, so it holds only while
+		// one exists: Prune deletes a deleted block's record, and an abandon
+		// that finds no intent yet writes none, so a late duplicate after
+		// either records an intent again, which the shard's epoch then
+		// supersedes. Neither leaves a live block's object deletable. Keep a
+		// tombstone, or have an abandon always write its record, if an abandon
+		// can run while a try of the same name is in flight.
 		if _, ok, err := get(tx, blockKey(ns, name)); err != nil {
 			return err
 		} else if ok {

@@ -6,6 +6,7 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -620,18 +621,16 @@ func TestCommitRefusals(t *testing.T) {
 		t.Errorf("commit with no intent: %v", err)
 	}
 	name, _ := f.commit(file, carry(a), ref(0, mib, a, 1, 1))
-	if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); !errors.Is(err, ErrInconsistent) {
-		t.Errorf("an intent for a committed name: %v, want ErrInconsistent", err)
-	}
-	// The commit's own refusal, under an intent written past Intend's.
+	// The commit's own refusal, under an intent written directly: Intend
+	// refuses one for a committed name.
 	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
 		return tx.Set(intentKey(f.ns, name), encodeIntent(Intent{Domain: DomainShard}))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: carry(a),
-		Files: []FileCommit{{Share: f.share, File: file, Refs: []entity.ChunkRef{ref(0, mib, a, 2, 2)}}}}); !errors.Is(err, ErrInconsistent) {
-		t.Errorf("a second commit of one name: %v, want ErrInconsistent", err)
+		Files: []FileCommit{{Share: f.share, File: file, Refs: []entity.ChunkRef{ref(0, mib, a, 2, 2)}}}}); !errors.Is(err, ErrInconsistent) || !strings.Contains(err.Error(), "already recorded") {
+		t.Errorf("a second commit of one name: %v, want ErrInconsistent for a block already recorded", err)
 	}
 	// A released file's refs are dropped, and not reported.
 	gone := entity.NewFileID()
