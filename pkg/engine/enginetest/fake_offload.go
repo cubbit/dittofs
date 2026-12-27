@@ -146,18 +146,18 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 		return nil
 	}
 	for _, m := range marks {
-		f.pieces = markPieces(f.pieces, m.x, m.v)
+		f.pieces = setBits(f.pieces, m.x, true, func(p piece) bool { return p.v == m.v })
 	}
 	return nil
 }
 
-// markPieces sets the offloaded bit over x of the pieces holding version v,
+// setBits sets the offloaded bit to on over x of the pieces at accepts,
 // splitting a piece x crosses at x's ends.
-func markPieces(pieces []piece, x journal.Extent, v journal.Version) []piece {
+func setBits(pieces []piece, x journal.Extent, on bool, at func(piece) bool) []piece {
 	from, to := x.Off, x.Off+x.Len
 	var out []piece
 	for _, p := range pieces {
-		if p.v != v || p.end() <= from || p.off >= to {
+		if !at(p) || p.end() <= from || p.off >= to {
 			out = append(out, p)
 			continue
 		}
@@ -166,7 +166,7 @@ func markPieces(pieces []piece, x journal.Extent, v journal.Version) []piece {
 			out = append(out, p.slice(p.off, lo))
 		}
 		mid := p.slice(lo, hi)
-		mid.offloaded = true
+		mid.offloaded = on
 		out = append(out, mid)
 		if hi < p.end() {
 			out = append(out, p.slice(hi, p.end()))
