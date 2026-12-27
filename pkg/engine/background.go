@@ -236,7 +236,24 @@ func (e *Engine) sweepSalvage(ids []journal.JournalID) {
 	for _, id := range ids {
 		jdir := filepath.Join(e.d.SalvagePath, hex.EncodeToString(id[:]))
 
-		entries, err := os.ReadDir(jdir)
+		// decision: a directory the export would refuse is not swept, and the
+		// journal is still counted swept: the sweep clears what an export of an
+		// earlier process left, and no export writes into a refused directory,
+		// so it holds none of those; each export there fails and raises
+		// stranded_export_failed instead. Sweep it too if an export ever writes
+		// into a refused directory.
+		if err := checkSalvageDir(e.salvageFS, jdir); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				e.d.Logger.Warn("salvage sweep: directory refused", "dir", jdir, "err", err)
+			}
+
+			continue
+		}
+
+		// ponytail: the check and the listing are two calls on the name, so a
+		// swap of the directory between them is not caught; hold it with
+		// os.Root if the salvage path is ever not operator-owned.
+		entries, err := e.salvageFS.ReadDir(jdir)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				e.d.Logger.Warn("salvage sweep: list the temporary files", "dir", jdir, "err", err)

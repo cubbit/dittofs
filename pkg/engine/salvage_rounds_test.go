@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -605,5 +606,28 @@ func TestSalvageSweepsOnlyItsJournalsOnceThePathIsTaken(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Errorf("another journal's temporary file: stat %v, want it left", err)
+	}
+}
+
+// The sweep checks the directory's type as the export does: a journal's name
+// under the path that is a symbolic link, here to a directory holding a .tmp-
+// file, is not swept, so the file stays. A sweep that lists whatever the name
+// resolves to fails here.
+func TestSalvageSweepLeavesALinkedDirectory(t *testing.T) {
+	r := newSalvageRig(t)
+	elsewhere := t.TempDir()
+	kept := filepath.Join(elsewhere, ".tmp-x")
+	if err := os.WriteFile(kept, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(r.dir, hex.EncodeToString(r.id[:]))); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("a symbolic link needs a privilege here")
+		}
+		t.Fatal(err)
+	}
+	r.begin(t)
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("the .tmp- file under the linked directory after the first round: stat %v, want it left", err)
 	}
 }

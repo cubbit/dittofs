@@ -65,6 +65,8 @@ func (r *FSRecord) Mkdir(name string, perm fs.FileMode) error {
 
 func (r *FSRecord) Lstat(name string) (fs.FileInfo, error) { return r.fsys.Lstat(name) }
 
+func (r *FSRecord) ReadDir(name string) ([]fs.DirEntry, error) { return r.fsys.ReadDir(name) }
+
 func (r *FSRecord) Create(name string) (salvageFile, error) {
 	var f salvageFile
 	err := r.do(func() (err error) { f, err = r.fsys.Create(name); return err }, "create", name)
