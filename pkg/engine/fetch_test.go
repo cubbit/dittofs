@@ -344,18 +344,27 @@ func (r *remoteRig) carvedFile(t *testing.T, name string, chunks ...[]byte) (ent
 // chunk c.
 func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.FileID {
 	t.Helper()
-	grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
-		t.Fatal(err)
+	_, made := r.fs.Create(t, r.fs.Admin, r.rootOf(t, s), "carved", metadata.Regular(0o644))
+	r.exist(t, s, made.ID, 0, int64(len(c)))
+	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
+	return made.ID
+}
+
+// rootOf is share s's root directory, the store's admin granted on s, as the
+// fixture grants it on the rig's share.
+func (r *remoteRig) rootOf(t *testing.T, s entity.ShareID) entity.Handle {
+	t.Helper()
+	if s != r.share.ID {
+		grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
+		if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, made := r.fs.Create(t, r.fs.Admin, root, "carved", metadata.Regular(0o644))
-	r.exist(t, s, made.ID, 0, int64(len(c)))
-	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
-	return made.ID
+	return root
 }
 
 // fillerLen is the length of the chunk chunkedFile puts first in its block:

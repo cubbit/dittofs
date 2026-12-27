@@ -36,6 +36,121 @@ type speculator struct {
 	e     *Engine
 	reads readTable
 	bytes atomic.Int64 // engine_speculation_bytes_total: the encoded bytes prefetches carried
+	used  atomic.Int64 // engine_speculation_used_bytes_total: the filled bytes a demand read then read
+}
+
+// specBudget is one share's speculative bytes in flight: each prefetch's
+// charge, from before it is issued until its stream has ended and its last
+// fill has returned or been declined.
+type specBudget struct {
+	held atomic.Int64
+	mu   sync.Mutex
+	// freed is closed, and replaced, each time bytes are given back, waking
+	// the consumers waiting for room.
+	freed   chan struct{}
+	waiting atomic.Int32 // the consumers waiting for room, which only tests read
+}
+
+// take takes n bytes once they fit beside the bytes held within limit,
+// waiting for room until ctx ends or stale answers true, either of which
+// answers false. The caller drops a charge over limit, so n fits once nothing
+// is held.
+func (sb *specBudget) take(ctx context.Context, n, limit int64, stale func() bool) bool {
+	for {
+		sb.mu.Lock()
+		if sb.freed == nil {
+			sb.freed = make(chan struct{})
+		}
+		freed := sb.freed // taken before the tries, so a give or wake after them ends this wait
+		sb.mu.Unlock()
+		for h := sb.held.Load(); h+n <= limit; h = sb.held.Load() {
+			if sb.held.CompareAndSwap(h, h+n) {
+				return true
+			}
+		}
+		if stale() {
+			return false
+		}
+		sb.waiting.Add(1)
+		select {
+		case <-freed:
+		case <-ctx.Done():
+		}
+		sb.waiting.Add(-1)
+		if ctx.Err() != nil {
+			return false
+		}
+	}
+}
+
+// give gives back n bytes take took, and wakes every consumer waiting.
+func (sb *specBudget) give(n int64) {
+	sb.held.Add(-n)
+	sb.wake()
+}
+
+// wake wakes every consumer waiting for room, to try again.
+func (sb *specBudget) wake() {
+	sb.mu.Lock()
+	if sb.freed != nil {
+		close(sb.freed)
+		sb.freed = nil
+	}
+	sb.mu.Unlock()
+}
+
+// specCharge is what a prefetch of block g in shape sh is charged: the
+// larger of the bytes it transfers, encoded, the whole block's size or its
+// wanted chunks' lengths, each distinct chunk once, and the plaintext its
+// fills copy, its carved parts' lengths, so data that compresses holds no
+// more of the budget than its encoded size says.
+func specCharge(sh shape, g *blockFetch, carved []part) int64 {
+	encoded := g.missing
+	if sh == shapeBlock {
+		encoded = g.size
+	}
+	return max(encoded, plainOf(g.parts, carved))
+}
+
+// specDecline is why fill declines a speculative fill of the journal st
+// describes, or "". A hint has no scan of its own, as it is planned only
+// inside the cap, so only the low-water rule applies.
+func specDecline(st journalStats) string {
+	_, declined := fill(readInfo{}, st)
+	return declined
+}
+
+// plainOf is the bytes carved parts parts of carved cover.
+func plainOf(parts []int, carved []part) int64 {
+	var n int64
+	for _, i := range parts {
+		n += carved[i].end - carved[i].off
+	}
+	return n
+}
+
+// cancelQueued discards every hint not yet issued of the shares on device
+// dev's journal, as a journal call there met capacity pressure: those queued,
+// and those a consumer took and has not issued, which it drops: no such hint
+// fetches bytes the journal must then find room for. A prefetch already
+// issued finishes, and its fills ask fill's low-water rule. The cancelled
+// bytes are not hinted again, as their files' frontiers are past them:
+// demand reads fetch them, and later reads plan only past the frontiers.
+//
+// ponytail: each call walks the whole share table, on every pass of a
+// refused call, with no flow open too. Index the shares with a flow open by
+// device if refusal storms at many shares show the walk in a profile.
+func (s *speculator) cancelQueued(dev string) {
+	for _, b := range s.e.table() {
+		if b.holdsNoJournal() || b.flow == nil || b.dev != dev { // a share no flow is open on queues nothing
+			continue
+		}
+		b.hints.mu.Lock()
+		b.hints.q = nil
+		b.hints.cancels.Add(1)
+		b.hints.mu.Unlock()
+		b.spec.wake() // a consumer waiting for room drops its hint at once
+	}
 }
 
 // hint is one block's worth of a file to read ahead: its file, the extent,
@@ -46,7 +161,8 @@ type hint struct {
 	ahead entity.Extent
 	asOf  entity.JournalVersion
 	gen   uint64
-	limit int64 // where the planning read's scan crosses the cap
+	limit int64  // where the planning read's scan crosses the cap
+	taken uint64 // the share's cancels when a consumer took it
 }
 
 // hints is one share's queued hints and the count of its consumers running.
@@ -56,6 +172,9 @@ type hints struct {
 	mu      sync.Mutex
 	q       []hint
 	running int
+	// cancels counts cancelQueued's calls on the share, so a consumer
+	// holding a hint taken before one, unissued, drops it too.
+	cancels atomic.Uint64
 }
 
 // observe records a read of n bytes of f at off of share b, before the read
@@ -147,8 +266,9 @@ func aheadBlocks(ahead entity.Extent) []entity.Extent {
 // that starves the speculation class, holds the share's consumers while its
 // reads keep queueing hints, and the queue has no bound but the files the
 // read table keeps, and nothing drops a hint its reader has passed until a
-// consumer takes it. Bound the queue with the speculation budget, and give a
-// prefetch a deadline, if the queue's length shows in a profile.
+// consumer takes it; the speculation budget bounds the bytes in flight, not
+// the queue, and a consumer waiting for room drains nothing. Bound the queue,
+// and give a prefetch a deadline, if the queue's length shows in a profile.
 func (s *speculator) startConsumer(b *binding) {
 	if !b.gate.enter() {
 		b.hints.next(true) // gives back the count readAhead took for it
@@ -205,6 +325,7 @@ func (q *hints) next(shut bool) (hint, bool) {
 	}
 	h := q.q[0]
 	q.q = q.q[1:]
+	h.taken = q.cancels.Load()
 	return h, true
 }
 
@@ -219,19 +340,27 @@ func (q *hints) cancel(f entity.FileID, gen uint64) {
 // speculate issues hint h: the journal's Extents first, so the bytes it holds
 // cost nothing more; then the covering lookup of each extent it does not
 // hold, at h's asOf; then one Prefetch per block carrying a carved part,
-// whose chunks fill the journal at that asOf. A hint whose file's window
-// was reset since it was queued, or whose bytes its reader has read past,
-// is not issued. Nothing it meets fails a read.
+// whose chunks fill the journal at that asOf. Each prefetch is issued only
+// once its charge fits the share's speculation budget beside the prefetches
+// in flight, waiting for room; a whole block that would not fit the budget
+// empty asks its chunks, and chunks that would not either are dropped. A
+// hint whose file's window was reset since it was queued, or whose bytes its
+// reader has read past, is not issued. Nothing it meets fails a read.
 //
-// decision: the checks that a hint is still wanted before its lookup and before
-// each block's prefetch, and the eager cancels of a file's queued hints on a
-// stale refusal or at the file's end, and the stop between blocks on a quiesced
-// share, only save work: a hint they skip would find its bytes held, past the
-// end, or refused as stale, or would be a fetch a quiesce lets finish anyway,
-// so no test observes them. Withdrawn if one comes to guard correctness, which
-// then needs its own test. The journal's Extents asked again before each block
-// after the first is not one of them: it keeps a hint from fetching a block
-// the journal came to hold whole while the hint's earlier blocks streamed.
+// decision: these checks only save work, so no test observes them: that a
+// hint is still wanted before its lookup, before each block's prefetch and
+// once the prefetch has room; that, once it has room, no cancel came, its
+// share is not quiesced and its journal is above the low-water mark; the
+// eager cancels of a file's queued hints on a stale refusal or at the file's
+// end; and the stop between blocks on a quiesced share. A cancel while the
+// prefetch waits for room ends the wait, and a test observes that. A hint the
+// checks skip would find its bytes held, past the end, or refused as stale,
+// would fill nothing below the mark, or would be a fetch issued just before
+// the cancel or the quiesce. Withdrawn if one comes to guard correctness,
+// which then needs its own test. The journal's Extents asked again before
+// each block after the first is not one of them: it keeps a hint from
+// fetching a block the journal came to hold whole while the hint's earlier
+// blocks streamed.
 //
 // ponytail: each hint, and each block after its first, asks Extents for the
 // whole file, so a file held in many pieces costs that many extents per ask.
@@ -285,12 +414,44 @@ resolving:
 		}
 		// No guess that later reads want the rest of the block, as a demand
 		// read's start of a block makes: the hint resolved every byte it reads
-		// ahead, so a block held in part costs its missing chunks only.
+		// ahead, so a block held in part costs its missing chunks only. A
+		// whole block that would not fit the budget empty asks its chunks.
+		budget := b.settings.Load().SpeculationBudget
 		sh := blockShape(g.missing, g.size, false, false, true)
-		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
-			carved = s.blockTail(ctx, b, h, g, carved, ops)
+		if sh == shapeBlock && specCharge(sh, g, carved) > budget {
+			sh = shapeChunks
 		}
-		if !s.prefetch(ctx, b, h, g, sh, carved, asOf) {
+		if last := carved[g.parts[len(g.parts)-1]]; sh == shapeBlock && last.end == h.ahead.End() {
+			carved = s.blockTail(ctx, b, h, g, carved, ops, budget)
+		}
+		charge := specCharge(sh, g, carved)
+		if charge > budget {
+			// decision: RFC 8 §14 names no series for a hint dropped as larger
+			// than its share's whole budget, so it is logged only. Count it
+			// once a series is named.
+			s.e.d.Logger.Debug("read-ahead dropped: larger than the speculation budget", "share", b.share.ID, "file", h.f, "block", g.name, "bytes", charge, "budget", budget)
+			continue
+		}
+		// decision: a prefetch that does not fit beside those in flight
+		// waits for room rather than being dropped, as only one that would
+		// not fit the budget empty is dropped: the budget bounds the bytes
+		// in flight, and a dropped hint's bytes are never hinted again. At
+		// most hintConsumers consumers of a share wait, holding no lock.
+		// Withdrawn if waiting consumers are measured delaying a share's
+		// newer hints more than dropping them would cost demand fetches.
+		cancelled := func() bool { return b.hints.cancels.Load() != h.taken }
+		if !b.spec.take(ctx, charge, budget, cancelled) {
+			return
+		}
+		// What may have changed while it waited: a cancel, a reset, a
+		// reader gone past, a quiesce, the journal fallen below the mark.
+		if cancelled() || !s.reads.wanted(h.f, h.gen, h.ahead.End()) || b.quiesced() || specDecline(s.e.fillStats(b)) != "" {
+			b.spec.give(charge)
+			return
+		}
+		ok := s.prefetch(ctx, b, h, g, sh, carved, asOf)
+		b.spec.give(charge)
+		if !ok {
 			return
 		}
 	}
@@ -322,8 +483,9 @@ func (s *speculator) stillMissing(b *binding, f entity.FileID, g *blockFetch, ca
 // blockTail adds to carved, and to block g, which is fetched whole and whose
 // parts reach the end of h's extent, the carved parts of h's file past that
 // end that g carries, up to the next part it does not, within one more
-// readaheadBlock: the whole block brings their chunks too, so they fill now
-// rather than the next hint fetching the block again for them.
+// readaheadBlock and while the fills' plaintext fits the budget: the whole
+// block brings their chunks too, so they fill now rather than the next hint
+// fetching the block again for them.
 //
 // The tail fills up to one readaheadBlock past the window's end, as RFC 8
 // §7.4 S3 allows a whole block fetched inside the window, and never past
@@ -337,8 +499,9 @@ func (s *speculator) stillMissing(b *binding, f entity.FileID, g *blockFetch, ca
 // consumer if duplicate prefetches show in the speculation bytes. The tail
 // joins g's parts only, not its asked chunks or missing bytes, as g is
 // fetched whole: a fetch of g's chunks instead would ask none of the tail.
-func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp) []part {
+func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *blockFetch, carved []part, ops []pendingOp, budget int64) []part {
 	end := h.ahead.End()
+	plain := plainOf(g.parts, carved)
 	n := min(int64(readaheadBlock), h.limit-end) // limit is at most MaxInt64: end+n never overflows
 	if n <= 0 {
 		return carved // the scan crosses the cap here: fill would decline the tail
@@ -348,9 +511,10 @@ func (s *speculator) blockTail(ctx context.Context, b *binding, h hint, g *block
 		return carved // the hint's own parts still fill; the tail waits for the next hint
 	}
 	for _, p := range parts {
-		if p.off != end || p.res != resCarved || partErr(p) != nil || p.sp.Loc.Block != g.name {
+		if p.off != end || p.res != resCarved || partErr(p) != nil || p.sp.Loc.Block != g.name || plain+p.end-p.off > budget {
 			break
 		}
+		plain += p.end - p.off
 		i := len(carved)
 		carved = append(carved, p)
 		g.parts = append(g.parts, i)
@@ -399,23 +563,22 @@ type specFill struct {
 // changed since asOf, so nothing more of h can fill. A failed prefetch fails
 // nothing, and the chunks it verified before failing still fill.
 //
-// decision: a speculative fill does not ask fill's rules: the scan rule
-// holds already, as no hint reaches past where the scan crosses the cap, but
-// the low-water rule is not applied, so a hint fills a journal a demand read
-// would leave alone. Withdrawn once the speculation budget skips speculative
-// fills below the low-water mark, through fill's rules rather than a second
-// copy of them.
+// Once the stream has ended its parts ask fill's rules once, with no scan,
+// as no hint reaches past where the scan crosses the cap: below the
+// low-water mark none fills, each declined under the low_water reason. Each
+// filled part is recorded in its file's read state, for the demand read
+// that reads it to count as used.
 //
 // decision: a speculative fill counts in the fill series a demand read's
-// does, done or refused, with no label of its own; the speculation bytes
-// say what speculation fetched. Split the series if refused speculative
-// fills must be told apart from demand ones.
+// does, done, refused or declined, with no label of its own; the
+// speculation bytes say what speculation fetched. Split the series if
+// speculative fills must be told apart from demand ones.
 //
 // decision: the parts are copied and filled after the stream ends, never
 // inside it, so no journal write holds a fetch worker the store's demand
 // reads share, and a lock taken at fillExtent never stalls a stream. The
-// copies are at most one block, and its tail, per consumer. Withdrawn if
-// the copies show in a profile before the speculation budget bounds them.
+// copies are at most the prefetch's charge, which the share's speculation
+// budget bounds until the last fill returns.
 //
 // ponytail: a file changed after asOf is still fetched, and found stale only
 // at its first fill, so a file appended while read sequentially costs a
@@ -452,13 +615,27 @@ func (s *speculator) prefetch(ctx context.Context, b *binding, h hint, g *blockF
 			fills = append(fills, specFill{off: ref.Offset, p: slices.Clone(c.Bytes[ref.Skip : ref.Skip+ref.Length]), v: journal.VersionFromBytes(ref.Newest)})
 		}
 	}
+	if len(fills) == 0 {
+		return true
+	}
+	if declined := specDecline(s.e.fillStats(b)); declined != "" {
+		for range fills {
+			s.e.fillSeries.decline(declined)
+		}
+		return true
+	}
+	ss := b.settings.Load()
+	capBytes := windowCap(ss.ReadaheadBlocks, ss.ReadaheadBytes, readaheadBlock)
 	for _, f := range fills {
 		if s.ended(ctx, b) {
 			return false
 		}
-		if err := s.e.fillExtent(context.WithoutCancel(ctx), b, h.f, f.off, f.p, asOf, f.v); errors.Is(err, journal.ErrStaleFill) {
+		switch err := s.e.fillExtent(context.WithoutCancel(ctx), b, h.f, f.off, f.p, asOf, f.v); {
+		case errors.Is(err, journal.ErrStaleFill):
 			s.retire(b, h.f, h.gen)
 			return false
+		case err == nil:
+			s.reads.filled(h.f, h.gen, entity.Extent{Offset: f.off, Length: int64(len(f.p))}, capBytes)
 		}
 	}
 	return true

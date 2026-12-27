@@ -255,12 +255,12 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	// undercount.
 	//
 	// decision: the labelled rows rank the shares Stats lists, those
-	// refused, with a condition or with removals not done, not every attached
-	// share as the journal gauges do: a refused or conditioned share can show
-	// a 0 row, and a share that is neither loses its row once its removals
-	// are done. The worst shares, those an operator looks for, are listed
-	// either way. Rank every attached share if a panel needs a drained
-	// share's row to read 0.
+	// refused, with a condition, with removals not done or with a flow open,
+	// not every attached share as the journal gauges do: a share listed for
+	// another reason can show a 0 row, and a share that is none of these
+	// loses its row once its removals are done. The worst shares, those an
+	// operator looks for, are listed either way. Rank every attached share if
+	// a panel needs a drained share's row to read 0.
 	pendingOf := func(sh engine.ShareStats) float64 { return float64(sh.RemovalsPending) }
 	oldestOf := func(sh engine.ShareStats) float64 { return sh.OldestRemoval.Seconds() }
 

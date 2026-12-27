@@ -49,8 +49,10 @@ type binding struct {
 	flow syncer.Flow
 	// fillBound is the bytes of the share's demanded fills in flight.
 	fillBound fillBound
-	// hints is the share's queued read-ahead and its consumers.
+	// hints is the share's queued read-ahead and its consumers, and spec
+	// its speculative bytes in flight.
 	hints hints
+	spec  specBudget
 }
 
 // quiesced answers whether the share is quiesced.
