@@ -3,9 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
 	"net/netip"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -130,7 +129,7 @@ func command(cmd uint16, body ...byte) []byte {
 func connect(t *testing.T, path string) []byte {
 	t.Helper()
 	out := &resources.Buf{B: command(cmdTreeConnect)}
-	if err := (&treeConnectRequest{Path: path}).EncodeWire(0x0311, out); err != nil {
+	if err := (&wire.TreeConnect{Path: path}).EncodeWire(0x0311, out); err != nil {
 		t.Fatal(err)
 	}
 	return out.B
@@ -315,15 +314,6 @@ func TestAnOlderDialectsTreeConnectHasNoExtension(t *testing.T) {
 	s := f.state(protocol.SessionAuthenticated, dialect(0x0302))
 	if rep, _ := f.runAt(t, 0x0302, s, f.signedIn(), msg); rep.Status != 0 {
 		t.Errorf("status %#x at 3.0.2 with bit 4 of the reserved field, want success", uint32(rep.Status))
-	}
-}
-
-// The codec's bound of a path is the named one.
-func TestTheTreePathsMaximum(t *testing.T) {
-	path, ok := reflect.TypeFor[treeConnectRequest]().FieldByName("Path")
-	want := fmt.Sprintf("max=%d", maxTreePath)
-	if !ok || !slices.Contains(strings.Split(path.Tag.Get("smb2"), ","), want) {
-		t.Errorf("treeConnectRequest.Path tag = %q, want %s", path.Tag.Get("smb2"), want)
 	}
 }
 

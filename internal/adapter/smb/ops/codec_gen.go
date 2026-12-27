@@ -371,60 +371,6 @@ func (x *signingCapabilities) IsZero() bool {
 	return len(x.Algorithms) == 0
 }
 
-func (x *treeConnectRequest) DecodeWire(b []byte, v uint32) (int, error) {
-	d := wire.Decoder{B: b, Base: wire.HeaderLen}
-	x.decodeSMB2(&d, v)
-	return max(d.N, 9), d.Err
-}
-
-func (x *treeConnectRequest) EncodeWire(v uint32, out *resources.Buf) error {
-	if x == nil {
-		return nil
-	}
-	e := wire.Encoder{B: out.B, Origin: len(out.B) - wire.HeaderLen}
-	x.encodeSMB2(&e, v)
-	if e.Err != nil {
-		return e.Err
-	}
-	out.B = e.B
-	return nil
-}
-
-func (x *treeConnectRequest) decodeSMB2(d *wire.Decoder, v uint32) {
-	var lPathOffset, lPathLength int
-	d.Size(9, 9)
-	d.Skip(2)
-	lPathOffset = int(d.Uint16())
-	lPathLength = int(d.Uint16())
-	x.Path = d.UTF16(d.At(lPathOffset, lPathLength, 1024, 1))
-}
-
-func (x *treeConnectRequest) encodeSMB2(e *wire.Encoder, v uint32) {
-	var pPathOffset, pPathLength int
-	start := e.Pos()
-	e.Uint16(9)
-	e.Zero(2)
-	pPathOffset = e.Hole(2)
-	pPathLength = e.Hole(2)
-	{
-		begin, at := e.Begin(1)
-		e.UTF16(x.Path)
-		e.Len(pPathLength, 2, e.Pos()-at, 1024)
-		e.Off(pPathOffset, 2, begin, at)
-	}
-	e.Fill(start, 9)
-}
-
-func (*treeConnectRequest) MaxWire(v uint32) int {
-	n := 8
-	n += 1024
-	return max(n, 9)
-}
-
-func (x *treeConnectRequest) IsZero() bool {
-	return x.Path == ""
-}
-
 func (x *treeConnectResponse) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b, Base: wire.HeaderLen}
 	x.decodeSMB2(&d, v)
