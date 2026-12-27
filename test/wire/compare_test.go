@@ -737,9 +737,9 @@ func TestListings(t *testing.T) {
 
 // A step that was not sent, for want of what an earlier one did not get, is no failure of its own:
 // the earlier step's is. Catches one cause red at every step after it, and a script that ends
-// early unseen: after nothing at all, after another flag or credit count, which stop no script, or
-// after a status the list excuses. What else differs after that step is told all the same, and a
-// step that neither side sent is no difference.
+// early unseen: after nothing at all, after another flag or credit count or a reply the reference
+// has not, which stop no script, or after a status the list excuses. What else differs after that
+// step is told all the same, and a step that neither side sent is no difference.
 func TestAStepNotSent(t *testing.T) {
 	const (
 		without = 4 // steps of the script
@@ -813,5 +813,10 @@ func TestAStepNotSent(t *testing.T) {
 		if !slices.Equal(red, c.red) || len(stale) > 0 {
 			t.Errorf("%s: red %+v and out of date %+v, want %+v alone", name, red, stale, c.red)
 		}
+	}
+
+	ds := []difference{{"create-b/reply", absent, success}, info}
+	if red, _ := check("open", ds, nil); !slices.Equal(red, ds) {
+		t.Errorf("a reply where the reference has none: red %+v, want %+v", red, ds)
 	}
 }

@@ -118,9 +118,11 @@ func check(script string, ds []difference, es []entry) (red []difference, stale 
 func (d difference) unsent() bool { return d.reference == unsent || d.dittofs == unsent }
 
 // stops reports whether d can be why a later step was not sent: a final reply that has another
-// status or did not come, or a step not sent itself.
+// status or did not come, or a step not sent itself. A reply where the reference has none, as to a
+// CANCEL, stops nothing.
 func (d difference) stops() bool {
-	return d.unsent() || strings.HasSuffix(d.path, "/reply") || strings.HasSuffix(d.path, "/reply/smb2.nt_status")
+	return d.unsent() || strings.HasSuffix(d.path, "/reply/smb2.nt_status") ||
+		(strings.HasSuffix(d.path, "/reply") && d.reference != absent)
 }
 
 // The list holds only whole entries that cite a rule of RFC 22, one for a field. Catches a
