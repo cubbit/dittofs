@@ -30,6 +30,8 @@ import (
 // a value read wrong there fails here.
 const (
 	cmdNegotiate           = 0x0000
+	cmdTreeConnect         = 0x0003
+	cmdTreeDisconnect      = 0x0004
 	cmdCancel              = 0x000C
 	cmdEcho                = 0x000D
 	cmdUnserved            = 0x0012 // OPLOCK_BREAK, a command the table has no row for yet
@@ -39,6 +41,7 @@ const (
 	statusInvalidParameter = 0xC000000D
 	statusNotSupported     = 0xC00000BB
 	statusInternalError    = 0xC00000E5
+	statusSessionDeleted   = 0xC0000203 // STATUS_USER_SESSION_DELETED
 )
 
 // errorBody is the ERROR response's body a status alone carries: its
@@ -246,6 +249,30 @@ func TestAnUnservedCommandIsNotSupported(t *testing.T) {
 		if r.status != statusNotSupported || r.id != id || r.credits != 8 || r.flags&flagServerToRedir == 0 || string(r.body) != string(errorBody) {
 			t.Errorf("the reply: status %#x, message ID %d, %d credits, flags %#x, body % x; want %#x, %d, 8, SERVER_TO_REDIR set, % x",
 				r.status, r.id, r.credits, r.flags, r.body, statusNotSupported, id, errorBody)
+		}
+	}
+}
+
+// A TREE_CONNECT or a TREE_DISCONNECT on a connection with no session is
+// STATUS_USER_SESSION_DELETED (MS-SMB2 3.3.5.2.9), at the lowest dialect and
+// the highest, and reaches no handler.
+func TestATreeNeedsASession(t *testing.T) {
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	_, a := serve(t, d)
+	path := []byte("\\\x00\\\x00s\x00\\\x00x\x00")
+	connect := append([]byte{9, 0, 0, 0, 72, 0, byte(len(path)), 0}, path...)
+	for _, negotiate := range []string{"samba-session-negotiate210-request", "samba-session-negotiate311-request"} {
+		c := dial(t, a)
+		negotiated(t, c, captured(t, negotiate))
+		for i, msg := range [][]byte{
+			request(cmdTreeConnect, 0, 0, 1, connect...),
+			request(cmdTreeDisconnect, 0, 0, 2, 4, 0, 0, 0),
+		} {
+			send(t, c, msg)
+			if rs := recv(t, c); len(rs) != 1 || rs[0].id != uint64(i+1) || rs[0].status != statusSessionDeleted {
+				t.Errorf("after %s, command %d is answered %+v; want %#x", negotiate, i+1, rs, statusSessionDeleted)
+			}
 		}
 	}
 }

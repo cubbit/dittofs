@@ -100,24 +100,30 @@ const (
 // kind. The caller's identity and session reference travel in the request's
 // vfs.Call, so a guest and a null session, which carry the same identity, are
 // told apart by Kind alone (RFC 22 §16.1). A Session never changes once a
-// State holds it: a re-authentication publishes a new one.
+// State holds it: a re-authentication publishes a new one, which carries the
+// same Trees.
 type Session struct {
-	ID   uint64
-	Kind SessionKind
+	ID    uint64
+	Kind  SessionKind
+	Trees *Trees
 }
 
-// Tree is one tree connect: its ID, its share's ID, the share's root handle
-// and the marks the adapter enforces on every request on it. It keeps no
-// vfs.ShareInfo, since an adapter caches nothing the service returned past
-// the request that read it (RFC 20 §2.2, RFC 22 §5.1). A Tree never changes
+// Tree is one tree connect: its ID, its share's ID, the share's root handle,
+// the marks the adapter enforces on every request on it, and what of the
+// share is fixed for its life. It keeps no vfs.ShareInfo, since an adapter
+// caches no answer that can change past the request that read it (RFC 20 §2.2,
+// RFC 22 §5.1). On IPC$ all but ID and Pipe are zero. A Tree never changes
 // once a State holds it.
 type Tree struct {
-	ID        uint32
-	Share     vfs.ShareID
-	Root      vfs.Handle
-	Pipe      bool // the IPC$ endpoint of named pipes
-	Encrypt   bool // every later request on it must be encrypted
-	Available bool // its share is continuously available
+	ID         uint32
+	Share      vfs.ShareID
+	Root       vfs.Handle
+	Pipe       bool         // the IPC$ endpoint of named pipes
+	Encrypt    bool         // every later request on it must be encrypted
+	Available  bool         // its share is continuously available
+	FileIDHigh uint64       // the high half of the 128-bit ID of every file of the share
+	Fold       vfs.FoldRule // how the share compares file names
+	Names      vfs.NameRule // how SMB spells the share's file names
 }
 
 // Open is one entry of a session's table of opens: the FileId it was
