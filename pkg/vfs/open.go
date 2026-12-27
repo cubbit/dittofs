@@ -24,11 +24,13 @@ const MaximumAllowed Access = 0x02000000
 // directory the path resolved through and the entry in it, or, with no Name,
 // by H.
 //
-// A reconnect matches the open Reconnect names on the call's client and
-// principal, the share Dir or H lies in, CreateID and Lease; anything else
-// is refused as an open that does not exist. A lease reconnect's file name is
-// not matched: the adapter compares the name its request carries with the
-// open's before calling.
+// A reconnect matches the open Reconnect names on the call's client, the share
+// Dir or H lies in, CreateID and Lease; anything else is refused as an open
+// that does not exist. One that matches is ErrInvalid when the open is under a
+// lease and Name, compared under the share's fold rule, is not the name the
+// file now has, unless the open is delete on close or that name is gone; then
+// ErrAccess when the caller is not the open's principal. A refusal leaves the
+// open as it was. What else the request asks is ignored.
 //
 // An open of a directory is granted no caching grant and no durability,
 // whatever it asks: its session's end closes it, and no reconnect finds it.
@@ -76,6 +78,8 @@ type OpenRequest struct {
 	Reclaim    bool          // an open the client held before its shard lost its state
 	Snapshot   []byte        // the snapshot opened; nil: the live file
 
+	WriteThrough bool // every write through the open is stable, until SetAttr changes it; ignored by a replay and a reconnect
+
 	Owner LockOwner // the owner of opens; zero where the protocol has none
 	Seqs  Seqs
 }
@@ -87,8 +91,9 @@ type OpenRequest struct {
 // the open leaves it: read-only, it holds no write data, though Granted may.
 // Durability is what the open holds as it is answered, on a reconnect and a
 // replay too: none, with no Timeout, for a durable open under no handle
-// caching. Dir is the parent's WCC when it created. A refused open answers
-// none of it, but for the File of the link RefuseSymlink refused.
+// caching. WriteThrough is the open's as it is answered, always set for a
+// persistent one. Dir is the parent's WCC when it created. A refused open
+// answers none of it, but for the File of the link RefuseSymlink refused.
 type OpenResult struct {
 	Ref           OpenRef
 	File          File
@@ -97,7 +102,8 @@ type OpenResult struct {
 	Grant         *CachingGrant // nil: none
 	Durability    Durability
 	Timeout       time.Duration // how long a durable or persistent open is kept once its session ends; zero: neither
-	Confirm       bool          // the owner must ConfirmOpen before any other request
+	WriteThrough  bool
+	Confirm       bool // the owner must ConfirmOpen before any other request
 	Created       bool
 	Dir           *WCC
 }

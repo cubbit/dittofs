@@ -48,7 +48,7 @@ func TestAShortLeaseIsRenewedByActivity(t *testing.T) {
 	file := in(5)
 	o := f.mustOpen(t, c, file, OpenRequest{Access: rd})
 	f.pass(t, MinLease/2)
-	if err := f.Checks().CheckIO(ctx, holderOf(c), file, refOf(o), br(0, 1), rd); err != nil {
+	if err := f.checkIO(holderOf(c), file, refOf(o), br(0, 1), rd); err != nil {
 		t.Fatalf("the opener's marked read: %v", err)
 	}
 	if got, want := f.expires(t, c.Client), f.clock.Elapsed()+MinLease; got != want {

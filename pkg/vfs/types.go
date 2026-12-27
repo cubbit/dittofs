@@ -410,8 +410,10 @@ type Page struct {
 }
 
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
-// file's ctime still equals it. Suspend and Resume are set only through an
-// open. ModeMask, when set, makes Attrs' mode apply only to the bits it
+// file's ctime still equals it. Suspend, Resume and WriteThrough are set only
+// through an open. WriteThrough sets or clears the open's, which a persistent
+// open keeps set, and is no change of the file: alone it needs no right,
+// recalls no grant and moves no time. ModeMask, when set, makes Attrs' mode apply only to the bits it
 // names, the stored mode keeping the rest, as a chmod of those bits: a zero
 // mask changes none, but for the setuid and setgid a truncate beside it clears;
 // Attrs' own FlagMask does the same for its flags. ACL,
@@ -437,6 +439,7 @@ type AttrChange struct {
 	DeleteNow       bool
 	ShrinkOnly      bool
 	Suspend, Resume TimeMask
+	WriteThrough    *bool
 	ModeMask        *uint32
 	ACL             *ACLSet
 }

@@ -30,7 +30,9 @@ type Checks interface {
 	// conflicts with, answering ErrDelay until the recall ends. A range of no
 	// byte crosses no lock and recalls nothing; access, grace and the deny
 	// modes, with their handle-caching break, are judged as for any other.
-	CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) error
+	// writeThrough is whether the open the I/O goes through, a lock state's
+	// included, is write-through as it is admitted; false through none.
+	CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) (writeThrough bool, err error)
 	// CheckChange admits a change to f, made through via, an open of f, or
 	// through none: what the open state of f refuses. A lock state as via is
 	// judged as the open it was taken under, and a delegation as via, held by
@@ -66,14 +68,14 @@ func (t *Table) Checks() Checks { return checks{t} }
 // ponytail: an anonymous check on a file with no state still creates and
 // frees its entry, an allocation per NFSv3 read or write. Look the entry up
 // without creating it when CheckIO shows in a profile.
-func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) error {
+func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) (writeThrough bool, err error) {
 	t := v.t
 	sink, err := t.running()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if who, err = t.judge(who, o); err != nil {
-		return err
+		return false, err
 	}
 	write := conflict.Of(want)&conflict.Write != 0
 	keeps := GrantRead | GrantHandle
@@ -114,6 +116,7 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 		if err := e.lockedOut(op.Ref.Token, r, write); err != nil {
 			return err
 		}
+		writeThrough = op.WriteThrough
 		return recall(e, func(g *grant) bool { return g.heldBy(op.Client, op.lease, op) })
 	}
 	// unopened is I/O through no open: anonymous, or through a delegation
@@ -141,7 +144,7 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 		return recall(e, own)
 	}
 	if o.Kind != RefAnonymous && o.State.Shard != f.Shard {
-		return ErrBadState
+		return false, ErrBadState
 	}
 	switch o.Kind {
 	case RefAnonymous:
@@ -167,7 +170,7 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 		err = t.withOpen(who, o, nil, seqOther, through)
 	}
 	out.raise(t, sink)
-	return err
+	return writeThrough, err
 }
 
 func (v checks) CheckMode(

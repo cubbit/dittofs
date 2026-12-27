@@ -944,12 +944,12 @@ func TestNFSv41SessionEndKeepsItsOpens(t *testing.T) {
 	}
 	locked := OpenRef{Kind: RefLocked, State: ls.Ref, Handle: handle(file.ID)}
 	for name, ref := range map[string]OpenRef{"open": refOf(o), "lock state": locked} {
-		if err := f.Checks().CheckIO(ctx, on, file, ref, br(0, 1), entity.ReadData); err != nil {
+		if err := f.checkIO(on, file, ref, br(0, 1), entity.ReadData); err != nil {
 			t.Errorf("I/O through the %s on the next session: %v", name, err)
 		}
 		bare := on
 		bare.Sessioned = false
-		if err := f.Checks().CheckIO(ctx, bare, file, ref, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
+		if err := f.checkIO(bare, file, ref, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
 			t.Errorf("I/O through the %s with no session: %v, want ErrNotYoursSessioned", name, err)
 		}
 	}
@@ -1177,7 +1177,7 @@ func TestStartAndStop(t *testing.T) {
 		"Rebind":           func() error { return g.Rebind(ctx, Caller{Client: id}, entity.NodeID{1}) },
 		"FreeState":        func() error { return g.Recovery().FreeState(ctx, Caller{Client: id}, StateRef{}) },
 		"CheckIO": func() error {
-			return g.Checks().CheckIO(ctx, Caller{Client: id}, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, ByteRange{}, entity.WriteData)
+			return g.checkIO(Caller{Client: id}, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, ByteRange{}, entity.WriteData)
 		},
 		"CheckChange": func() error { return g.Checks().CheckChange(ctx, Caller{Client: id}, file, nil, ChangeAttrs) },
 		"Watch":       func() error { _, err := g.Watches().Watch(ctx, Caller{Client: id}, file, false, names); return err },

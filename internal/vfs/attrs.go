@@ -258,8 +258,8 @@ func later(a, b time.Time) time.Time {
 // and group, and last the change, whose value the store's ownership rules
 // decide. A size change is the engine's Truncate, after an unprivileged
 // caller's change has cleared setuid and setgid, in a change committed
-// before the truncate is staged. DeleteOnClose, Suspend and
-// Resume go to the open t names, and nowhere else. A truncate that fails
+// before the truncate is staged. DeleteOnClose, Suspend, Resume and
+// WriteThrough go to the open t names, and nowhere else. A truncate that fails
 // once the store has applied the rest answers a PartialError naming what it
 // applied.
 //
@@ -338,7 +338,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if ch.Guard != nil && !ch.Guard.Equal(f.Change) {
 		return vfs.WCC{}, vfs.ErrGuardFailed
 	}
-	viaOpen := ch.DeleteOnClose != nil || ch.Suspend|ch.Resume != 0
+	viaOpen := ch.DeleteOnClose != nil || ch.Suspend|ch.Resume != 0 || ch.WriteThrough != nil
 	if viaOpen && (t.Open == nil || t.Open.Open == 0) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
@@ -479,7 +479,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			ref = *t.Open
 		}
 		cut := openstate.ByteRange{Offset: uint64(min(f.Size, ch.Size)), Length: ^uint64(0)}
-		if err := fs.checks.CheckIO(ctx, who, key, ref, cut, entity.WriteData); err != nil {
+		if _, err := fs.checks.CheckIO(ctx, who, key, ref, cut, entity.WriteData); err != nil {
 			return vfs.WCC{}, openErr(err)
 		}
 		if suspended, err = fs.suspended(ctx, a, f, ref); err != nil {
@@ -548,7 +548,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 				return vfs.WCC{}, &vfs.AccessError{Cause: vfs.AccessReadOnly}
 			}
 		}
-		u := openstate.OpenUpdate{Delete: ch.DeleteOnClose, Suspend: ch.Suspend, Resume: ch.Resume}
+		u := openstate.OpenUpdate{Delete: ch.DeleteOnClose, Suspend: ch.Suspend, Resume: ch.Resume, WriteThrough: ch.WriteThrough}
 		if err := fs.opens.Update(ctx, who, t.Open.Open, u); err != nil {
 			return vfs.WCC{}, openErr(err)
 		}

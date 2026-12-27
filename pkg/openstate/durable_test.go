@@ -197,8 +197,8 @@ func TestDurableOpenTimesOut(t *testing.T) {
 	}
 }
 
-// A reconnect matches only the open's client, principal, create ID and lease
-// key, and attaches the open to the reconnecting session: a second reconnect
+// A reconnect matches only the open's client, create ID, share and lease key,
+// and attaches the open to the reconnecting session: a second reconnect
 // finds it attached, a disconnect of the session it left starts nothing, and
 // one of the session it joined starts its Timeout again.
 func TestReconnectMatches(t *testing.T) {
@@ -219,10 +219,6 @@ func TestReconnectMatches(t *testing.T) {
 	for name, try := range map[string]func() error{
 		"another client": func() error {
 			_, err := f.reconnect(Caller{Client: b.Client, Principal: a.Principal, Sessioned: true, Caps: caps.SMBCaps}, o, exact, s2)
-			return err
-		},
-		"another principal": func() error {
-			_, err := f.reconnect(Caller{Client: a.Client, Principal: entity.NewUser(), Sessioned: true, Caps: caps.SMBCaps}, o, exact, s2)
 			return err
 		},
 		"another create ID": func() error {
@@ -352,7 +348,7 @@ func TestPersistentOpenSurvivesARestart(t *testing.T) {
 		t.Errorf("a write open past grace, inside the Timeout: %v, want ErrShareViolation", err)
 	}
 	anon := func(off uint64) error {
-		return g.Checks().CheckIO(ctx, Caller{}, file, OpenRef{Kind: RefAnonymous, State: StateRef{Shard: file.Shard}, Handle: handle(file.ID)}, br(off, 1), entity.ReadData)
+		return g.checkIO(Caller{}, file, OpenRef{Kind: RefAnonymous, State: StateRef{Shard: file.Shard}, Handle: handle(file.ID)}, br(off, 1), entity.ReadData)
 	}
 	if err := anon(25); !errors.Is(err, ErrLocked) {
 		t.Errorf("an anonymous read across the installed lock: %v, want ErrLocked", err)

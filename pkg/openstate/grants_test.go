@@ -166,7 +166,7 @@ func TestRecallDeadline(t *testing.T) {
 	b := f.caller(t, nfs("host-b", 1, entity.NewUser()))
 	file := anyFile()
 	_, d := f.grantOpen(t, a, file, OpenRequest{Access: rd | wr, Want: rw})
-	if err := f.Checks().CheckIO(ctx, a, file, delegated(d, file), br(0, 1), entity.WriteData); err != nil {
+	if err := f.checkIO(a, file, delegated(d, file), br(0, 1), entity.WriteData); err != nil {
 		t.Fatalf("the holder's write under its delegation: %v", err)
 	}
 	if _, err := f.open(b, file, OpenRequest{Access: rd}); delayedFor(err) != DelayRecall {
@@ -185,7 +185,7 @@ func TestRecallDeadline(t *testing.T) {
 		t.Errorf("Revoked %+v", r)
 	}
 	var rev *RevokedError
-	if err := f.Checks().CheckIO(ctx, a, file, delegated(d, file), br(0, 1), entity.WriteData); !errors.As(err, &rev) || rev.Cause != RevokedGrant {
+	if err := f.checkIO(a, file, delegated(d, file), br(0, 1), entity.WriteData); !errors.As(err, &rev) || rev.Cause != RevokedGrant {
 		t.Errorf("a write under the revoked delegation: %v, want ErrRevoked(RevokedGrant)", err)
 	}
 	rev = nil
@@ -226,7 +226,7 @@ func TestRecallDeadline(t *testing.T) {
 	}
 	f.pass(t, time.Second)
 	f.mustOpen(t, other, sfile, OpenRequest{Access: rd})
-	if err := f.Checks().CheckIO(ctx, s, sfile, refOf(so), br(0, 1), entity.WriteData); err != nil {
+	if err := f.checkIO(s, sfile, refOf(so), br(0, 1), entity.WriteData); err != nil {
 		t.Errorf("a write through the open of a lease cut to none: %v", err)
 	}
 	if r := f.sink.takeRevoked(); len(r) != 0 {
@@ -768,10 +768,10 @@ func TestStagedRecallHoldsTheFileBack(t *testing.T) {
 			file := anyFile()
 			f.grantOpen(t, a, file, OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rwh})
 			anon := OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}
-			if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(0, 1), entity.ReadData); delayedFor(err) != DelayRecall {
+			if err := f.checkIO(Caller{}, file, anon, br(0, 1), entity.ReadData); delayedFor(err) != DelayRecall {
 				t.Fatal(err)
 			}
-			if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(0, 1), entity.WriteData); delayedFor(err) != DelayRecall {
+			if err := f.checkIO(Caller{}, file, anon, br(0, 1), entity.WriteData); delayedFor(err) != DelayRecall {
 				t.Fatal(err)
 			}
 			r := f.sink.takeRecalls()
@@ -804,19 +804,19 @@ func TestDelegationIsItsClients(t *testing.T) {
 	b := f.caller(t, nfs("host-b", 1, entity.NewUser()))
 	file := anyFile()
 	o, d := f.grantOpen(t, a, file, OpenRequest{Access: rd, Want: GrantRead})
-	if err := f.Checks().CheckIO(ctx, b, file, delegated(d, file), br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYours) {
+	if err := f.checkIO(b, file, delegated(d, file), br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYours) {
 		t.Errorf("another client's I/O under the delegation: %v, want ErrNotYours", err)
 	}
 	if err := f.ack(b, d, GrantNone); !errors.Is(err, ErrNotYours) {
 		t.Errorf("another client's return: %v, want ErrNotYours", err)
 	}
-	if err := f.Checks().CheckIO(ctx, a, file, delegated(d, file), br(0, 1), entity.WriteData); !errors.Is(err, ErrAccess) {
+	if err := f.checkIO(a, file, delegated(d, file), br(0, 1), entity.WriteData); !errors.Is(err, ErrAccess) {
 		t.Errorf("a write under a read delegation: %v, want ErrAccess", err)
 	}
 	if err := f.Grants().AckRecall(ctx, a, GrantID{Shard: o.Ref.Shard, Instance: o.Ref.Instance, Token: o.Ref.Token}, GrantNone); !errors.Is(err, ErrBadState) {
 		t.Errorf("an open's token named as a grant: %v, want ErrBadState", err)
 	}
-	if err := f.Checks().CheckIO(ctx, a, file, delegated(d, file), br(0, 1), entity.ReadData); err != nil {
+	if err := f.checkIO(a, file, delegated(d, file), br(0, 1), entity.ReadData); err != nil {
 		t.Errorf("the holder's read after: %v", err)
 	}
 }
@@ -1038,7 +1038,7 @@ func TestIORecallsGrants(t *testing.T) {
 	a := f.caller(t, smb("pc-a"))
 	file := anyFile()
 	o, _ := f.grantOpen(t, a, file, OpenRequest{Access: rd | wr, Lease: LeaseKey{1}, Want: rwh})
-	if err := f.Checks().CheckIO(ctx, a, file, refOf(o), br(0, 1), entity.WriteData); err != nil {
+	if err := f.checkIO(a, file, refOf(o), br(0, 1), entity.WriteData); err != nil {
 		t.Fatalf("a write through the lease's own open: %v", err)
 	}
 	if err := f.Checks().CheckChange(ctx, a, file, nil, ChangeAttrs); err != nil {
@@ -1053,7 +1053,7 @@ func TestIORecallsGrants(t *testing.T) {
 	file = anyFile()
 	f.grantOpen(t, a, file, OpenRequest{Access: rd, Lease: LeaseKey{2}, Want: rwh})
 	anon := OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}
-	if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(0, 1), entity.ReadData); delayedFor(err) != DelayRecall {
+	if err := f.checkIO(Caller{}, file, anon, br(0, 1), entity.ReadData); delayedFor(err) != DelayRecall {
 		t.Fatal(err)
 	}
 	r := f.sink.takeRecalls()
@@ -1063,7 +1063,7 @@ func TestIORecallsGrants(t *testing.T) {
 	if err := f.ack(a, &r[0].g, rh); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(0, 1), entity.WriteData); delayedFor(err) != DelayRecall {
+	if err := f.checkIO(Caller{}, file, anon, br(0, 1), entity.WriteData); delayedFor(err) != DelayRecall {
 		t.Fatal(err)
 	}
 	if r := f.sink.takeRecalls(); len(r) != 1 || r[0].to != GrantNone {
@@ -1086,7 +1086,7 @@ func TestZeroLengthIORecallsNoGrant(t *testing.T) {
 	}
 	anon := OpenRef{Kind: RefAnonymous, Handle: handle(write.ID)}
 	for _, w := range []bool{false, true} {
-		if err := f.Checks().CheckIO(ctx, Caller{}, write, anon, br(4, 0), ioWant(w)); err != nil {
+		if err := f.checkIO(Caller{}, write, anon, br(4, 0), ioWant(w)); err != nil {
 			t.Errorf("an anonymous I/O of no byte (write %v) beside a write lease: %v, want nil", w, err)
 		}
 		if r := f.sink.takeRecalls(); len(r) != 0 {
@@ -1097,7 +1097,7 @@ func TestZeroLengthIORecallsNoGrant(t *testing.T) {
 	file := anyFile()
 	f.grantOpen(t, a, file, OpenRequest{Access: rd | wr, Deny: wr, Lease: LeaseKey{2}, Want: rwh})
 	anon = OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}
-	if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(4, 0), entity.WriteData); delayedFor(err) != DelayRecall {
+	if err := f.checkIO(Caller{}, file, anon, br(4, 0), entity.WriteData); delayedFor(err) != DelayRecall {
 		t.Fatalf("an anonymous write of no byte against a deny-write under a handle lease: %v, want ErrDelay", err)
 	}
 	r := f.sink.takeRecalls()
@@ -1107,7 +1107,7 @@ func TestZeroLengthIORecallsNoGrant(t *testing.T) {
 	if err := f.ack(a, &r[0].g, rw); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Checks().CheckIO(ctx, Caller{}, file, anon, br(4, 0), entity.WriteData); !errors.Is(err, ErrShareViolation) {
+	if err := f.checkIO(Caller{}, file, anon, br(4, 0), entity.WriteData); !errors.Is(err, ErrShareViolation) {
 		t.Errorf("the write of no byte once the handle is given up: %v, want ErrShareViolation", err)
 	}
 	if r := f.sink.takeRecalls(); len(r) != 0 {
@@ -1149,7 +1149,7 @@ func TestRecallAnsweredOutsideTheSink(t *testing.T) {
 	go func() {
 		unlock := f.order.order(file.ID) // the service's admission lock, held across the call
 		defer unlock()
-		done <- f.Checks().CheckIO(ctx, b, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.WriteData)
+		done <- f.checkIO(b, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.WriteData)
 	}()
 	for _, c := range []chan error{done, acked} {
 		select {
@@ -1721,7 +1721,7 @@ func TestOplockBreaksToLevelIIOrNone(t *testing.T) {
 	if _, g := f.grantOpen(t, a, file, OpenRequest{Access: rd, Want: rwh}); g == nil || g.Kind != rwh || g.Key != (LeaseKey{}) {
 		t.Fatalf("a batch oplock: %+v", g)
 	}
-	err := f.Checks().CheckIO(ctx, b, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.ReadData)
+	err := f.checkIO(b, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.ReadData)
 	if delayedFor(err) != DelayRecall {
 		t.Fatal(err)
 	}
@@ -1760,10 +1760,10 @@ func TestDelegationIOPassesItsHoldersDeny(t *testing.T) {
 	if g == nil || g.Kind != rw {
 		t.Fatalf("a write delegation: %+v", g)
 	}
-	if err := f.Checks().CheckIO(ctx, n, file, delegated(g, file), br(0, 1), entity.WriteData); err != nil {
+	if err := f.checkIO(n, file, delegated(g, file), br(0, 1), entity.WriteData); err != nil {
 		t.Errorf("a write through the holder's own delegation: %v", err)
 	}
-	if err := f.Checks().CheckIO(ctx, n, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.WriteData); !errors.Is(err, ErrShareViolation) {
+	if err := f.checkIO(n, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.WriteData); !errors.Is(err, ErrShareViolation) {
 		t.Errorf("an anonymous write by the holder: %v, want ErrShareViolation", err)
 	}
 }
