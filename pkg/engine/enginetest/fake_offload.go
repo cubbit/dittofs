@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -152,7 +153,8 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 }
 
 // setBits sets the offloaded bit to on over x of the pieces accept admits,
-// splitting such a piece x crosses at x's ends.
+// splitting such a piece x crosses at x's ends, then merges the pieces it
+// leaves adjacent, as the journal's index does (RFC 1 §4).
 func setBits(pieces []piece, x journal.Extent, on bool, accept func(piece) bool) []piece {
 	from, to := x.Off, x.Off+x.Len
 	var out []piece
@@ -171,6 +173,23 @@ func setBits(pieces []piece, x journal.Extent, on bool, accept func(piece) bool)
 		if hi < p.end() {
 			out = append(out, p.slice(hi, p.end()))
 		}
+	}
+	return mergePieces(out)
+}
+
+// mergePieces joins each run of adjacent pieces of one record — the same
+// version on the same segment — whose offloaded bits agree into one piece,
+// as the journal keeps one index entry for such bytes.
+func mergePieces(pieces []piece) []piece {
+	var out []piece
+	for _, p := range pieces {
+		if n := len(out); n > 0 {
+			if q := &out[n-1]; q.end() == p.off && q.v == p.v && q.seg == p.seg && q.offloaded == p.offloaded {
+				q.b = slices.Concat(q.b, p.b)
+				continue
+			}
+		}
+		out = append(out, p)
 	}
 	return out
 }

@@ -396,3 +396,80 @@ func TestTheFakesEvictionReadOnlyAndFailedSegment(t *testing.T) {
 		t.Errorf("All's entries after the read-only refusals = %+v, want %v offloaded and %v dirty, both held", got, x, dirty)
 	}
 }
+
+// bits is each of id's entries in All as its extent and offloaded bit.
+func bits(in inspector, id journal.FileID) []journal.IndexEntry {
+	var out []journal.IndexEntry
+	for _, e := range entriesOf(in, id) {
+		out = append(out, journal.IndexEntry{Extent: e.Extent, Offloaded: e.Offloaded})
+	}
+	return out
+}
+
+// RFC 1 §4: adjacent bytes of one record whose offloaded bits agree are one
+// index entry. Unmarking the half a mark split off rejoins the write, and
+// marking its two halves in turn leaves one offloaded entry. A fake that kept
+// the pieces its marks split fails here.
+func TestBitsMergeAsTheJournalsDo(t *testing.T) {
+	for _, c := range evictJournals {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			h, ev := evictShare(t, j)
+			id := journal.NewFileID([16]byte{'m'})
+			v := write(t, h, id, 0, "mergeme!")
+			lo, hi := journal.Extent{Off: 0, Len: 4}, journal.Extent{Off: 4, Len: 4}
+			whole := journal.Extent{Off: 0, Len: 8}
+
+			markOffloaded(t, h, id, v, lo)
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: lo, Offloaded: true}, {Extent: hi}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after marking %v = %+v, want %+v", lo, got, want)
+			}
+			if err := ev.Unmark(t.Context(), id, []journal.Extent{lo}); err != nil {
+				t.Fatalf("Unmark %v: %v", lo, err)
+			}
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: whole}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after unmarking %v = %+v, want %+v, one dirty entry", lo, got, want)
+			}
+			markOffloaded(t, h, id, v, lo)
+			markOffloaded(t, h, id, v, hi)
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: whole, Offloaded: true}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after marking %v then %v = %+v, want %+v, one offloaded entry", lo, hi, got, want)
+			}
+		})
+	}
+}
+
+// A stranded tag's content is never released: Release answers ErrStranded
+// before it looks at the extents' shape, and releases nothing, while Unmark,
+// which the journal does not gate on a strand, still clears the bit.
+func TestReleaseOfAStrandedTagAgreesWithTheJournal(t *testing.T) {
+	for _, c := range evictJournals {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			h, ev := evictShare(t, j)
+			id := journal.NewFileID([16]byte{'s'})
+			v := write(t, h, id, 0, "stranded")
+			x := journal.Extent{Off: 0, Len: 8}
+			markOffloaded(t, h, id, v, x)
+			if err := j.Strand(1); err != nil {
+				t.Fatalf("Strand: %v", err)
+			}
+
+			if err := ev.Release(t.Context(), id, []journal.Extent{x}); !errors.Is(err, journal.ErrStranded) {
+				t.Errorf("Release of a stranded tag's offloaded extent = %v, want ErrStranded", err)
+			}
+			if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrStranded) {
+				t.Errorf("Release of a negative length on a stranded tag = %v, want ErrStranded before the shape", err)
+			}
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: x, Offloaded: true}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after the refused releases = %+v, want %+v, held and offloaded", got, want)
+			}
+			if err := ev.Unmark(t.Context(), id, []journal.Extent{x}); err != nil {
+				t.Errorf("Unmark on a stranded tag = %v, want nil", err)
+			}
+			if got, want := bits(in, id), []journal.IndexEntry{{Extent: x}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("All after Unmark on a stranded tag = %+v, want %+v, its bit clear", got, want)
+			}
+		})
+	}
+}

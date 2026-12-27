@@ -15,9 +15,10 @@ import (
 // nothing, as the journal does (RFC 1 §3.5): if any held part has its
 // offloaded bit unset, it answers a NotOffloadedError listing every such part,
 // joined and in offset order, and releases nothing. A part the file does not
-// hold is passed over, a zero-length extent names nothing, a done context is
-// refused first, and a read-only journal after the extents' shape and before
-// their bits. Release frees no storage: with the segment model on, the
+// hold is passed over and a zero-length extent names nothing. A done context
+// is refused first, then a closed handle, then a stranded tag with
+// ErrStranded, all before the extents' shape, and a read-only journal after
+// their shape and before their bits. Release frees no storage: with the segment model on, the
 // released bytes stay on their segment and become unreclaimed there at once,
 // even with the sync timer held, until a repack retires the segment.
 //
@@ -38,6 +39,9 @@ func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []j
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
+	if !h.closed && slices.Contains(j.stranded, h.tag) {
+		return journal.ErrStranded
+	}
 	f, err := h.file(id, false)
 	if err != nil {
 		return err
@@ -201,9 +205,11 @@ func (in FakeInspector) Segments() []journal.SegmentInfo {
 // per piece in offset order: its extent, version, owner tag, offloaded bit
 // and, with the segment model on, the segment holding it (zero without).
 //
-// decision: it yields held entries only, never a removal marker, though the
-// journal's read-out names unsettled markers too, because eviction reads held
-// extents alone. Overturned by a caller that reads markers through it.
+// decision: it yields held entries only, never a retained entry or a removal
+// marker, though the journal's read-out names superseded content it still
+// retains and unsettled markers too, because the fake keeps neither and
+// eviction reads held extents alone. Overturned by a caller that reads
+// retained entries or markers through it.
 func (in FakeInspector) All() iter.Seq2[journal.FileID, []journal.IndexEntry] {
 	return func(yield func(journal.FileID, []journal.IndexEntry) bool) {
 		j := in.j
