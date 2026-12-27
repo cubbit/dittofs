@@ -434,12 +434,13 @@ var ErrTooLarge = errors.New("resources: charge past the ceiling")
 type Reservation struct{ /* unexported: the budget it came from, the key, the bytes */ }
 func (r *Reservation) Release()
 // Shrink lowers the Reservation to n bytes and returns the rest to its
-// budget; a negative n is taken as zero, and an n at or above what it holds
-// changes nothing, so a Reservation never grows. It MUST be called only on a
-// Budget's Reservation, never on the request path's WaitBudgets: there it
-// would return the bytes and grant waiters as Release does, but §4.2's share
-// count would keep the call's whole charge until the call ends. Release is
-// still required; after Shrink(0) it returns nothing.
+// budget, and to the count of the address it was charged for; a negative n is
+// taken as zero, and an n at or above what it holds changes nothing, so a
+// Reservation never grows. It MUST be called only on a Budget's Reservation,
+// never on the request path's WaitBudgets: there it would return the bytes
+// and grant waiters as Release does, but §4.2's share count would keep the
+// call's whole charge until the call ends. Release is still required; after
+// Shrink(0) it returns nothing.
 func (r *Reservation) Shrink(n int64)
 
 // Budgets is what an adapter is handed (RFC 20 §3.4): the four budgets on the
