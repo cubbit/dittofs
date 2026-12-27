@@ -229,9 +229,17 @@ func (s script) play(ctx context.Context, file string, host netip.Addr, addr net
 	return p, errors.Join(err, stop())
 }
 
-// clear takes away what an earlier run of s left on the server at addr.
+// clear takes away what an earlier run of s left on the server at addr. A run that failed may have
+// left a file read-only, which no server deletes until that is undone.
 func (s script) clear(ctx context.Context, addr netip.AddrPort) error {
+	const (
+		toSetAttributes = 0x100 // FILE_WRITE_ATTRIBUTES
+
+		normal = 0x80
+	)
+
 	steps := enter(0, "alice")
+	writable := setInfo("alice", previous, aboutFile, basicInfo, 0, encode([4]uint64{}, [2]uint32{normal, 0}))
 
 	for _, name := range s.made {
 		f := file{name: strings.TrimSuffix(name, `\`), how: openIt, access: toDelete, options: deleteOnClose | notADirectory}
@@ -239,6 +247,13 @@ func (s script) clear(ctx context.Context, addr netip.AddrPort) error {
 			f.options = deleteOnClose | aDirectory
 		}
 
+		change := file{name: f.name, how: openIt, access: toSetAttributes}.by("alice")
+		change.keep = nil
+
+		steps = append(steps, on(0, together(
+			link{name + ", to change", success, change},
+			link{name + ", writable", success, writable},
+			link{name + ", changed", success, shut("alice", previous)})...)...)
 		steps = append(steps, on(0, once(name, success, f.by("alice"))...)...)
 	}
 

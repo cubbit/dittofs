@@ -56,6 +56,10 @@ const (
 	lockRange      = "STATUS_INVALID_LOCK_RANGE (0xc00001a1)"
 	notifyCleanup  = "STATUS_NOTIFY_CLEANUP (0x0000010b)"
 	notifyEnum     = "STATUS_NOTIFY_ENUM_DIR (0x0000010c)"
+	badName        = "STATUS_OBJECT_NAME_INVALID (0xc0000033)"
+	overflow       = "STATUS_BUFFER_OVERFLOW (0x80000005)"
+	noClass        = "STATUS_INVALID_INFO_CLASS (0xc0000003)"
+	tooShort       = "STATUS_INFO_LENGTH_MISMATCH (0xc0000004)"
 )
 
 // A tag is a create context, by its name on the wire (MS-SMB2 2.2.13.2).
@@ -280,7 +284,6 @@ func opens() script {
 	const (
 		a, dir, text = "a", "dir", "0123456789"
 		held, doomed = "held", "doomed"
-		badName      = "STATUS_OBJECT_NAME_INVALID (0xc0000033)"
 	)
 
 	names := []string{a, dir + `\`, "text", held, doomed, "chained"}
@@ -731,9 +734,7 @@ func notify() script {
 
 		fileNames, directoryNames, attributes, size, lastWrite, creation, eas, security = 1, 2, 4, 8, 0x10, 0x40, 0x80, 0x100
 
-		aFileClass, basicInfo, endOfFileInfo, eaInfo = 1, 4, 20, 15
-		aSecurityClass, itsDACL                      = 3, 4
-		hidden                                       = 2
+		hidden = 2
 	)
 
 	inDir := file{name: dir, how: openIt, options: aDirectory, access: toRead}
@@ -763,12 +764,12 @@ func notify() script {
 		filter       uint32
 		k            call
 	}{
-		{"attributes", "a hidden file", attributes, set(aFileClass, basicInfo, 0, encode([4]uint64{}, [2]uint32{hidden, 0}))},
-		{"sizes", "a longer file", size, set(aFileClass, endOfFileInfo, 0, encode(uint64(100)))},
-		{"times of writing", "another time of writing", lastWrite, set(aFileClass, basicInfo, 0, encode([4]uint64{2: 0x01d0000000000000}, [2]uint32{}))},
-		{"times of creation", "another time of creation", creation, set(aFileClass, basicInfo, 0, encode([4]uint64{0: 0x01d0000000000000}, [2]uint32{}))},
-		{"extended attributes", "a new attribute", eas, set(aFileClass, eaInfo, 0, encode(uint32(0), [2]uint8{0, 4}, uint16(3), []byte("WIRE\x00yes")))},
-		{"descriptors", "another descriptor", security, set(aSecurityClass, 0, itsDACL, encode([2]uint8{1, 0}, uint16(0x8004), [4]uint32{3: 20},
+		{"attributes", "a hidden file", attributes, set(aboutFile, basicInfo, 0, encode([4]uint64{}, [2]uint32{hidden, 0}))},
+		{"sizes", "a longer file", size, set(aboutFile, endOfFileInfo, 0, encode(uint64(100)))},
+		{"times of writing", "another time of writing", lastWrite, set(aboutFile, basicInfo, 0, encode([4]uint64{2: 0x01d0000000000000}, [2]uint32{}))},
+		{"times of creation", "another time of creation", creation, set(aboutFile, basicInfo, 0, encode([4]uint64{0: 0x01d0000000000000}, [2]uint32{}))},
+		{"extended attributes", "a new attribute", eas, set(aboutFile, eaInfo, 0, encode(uint32(0), [2]uint8{0, 4}, uint16(3), []byte("WIRE\x00yes")))},
+		{"descriptors", "another descriptor", security, set(aboutDescriptor, 0, itsDACL, encode([2]uint8{1, 0}, uint16(0x8004), [4]uint32{3: 20},
 			[2]uint8{2, 0}, [3]uint16{28, 1, 0}, [2]uint8{0, 0}, uint16(20), uint32(toAll), [8]uint8{1, 1, 7: 1}, uint32(0)))},
 	} {
 		watches(c.name, success, watchFor("alice", dir, c.filter, false, room), changes(c.change, c.k)...)

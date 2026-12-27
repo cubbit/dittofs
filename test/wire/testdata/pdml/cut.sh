@@ -24,6 +24,8 @@ print $corpus/io/reference.pcap 'frame.number in {390,391}' chain
 print $corpus/lease/reference.pcap 'frame.number in {81..92}' lease
 print $corpus/lock/reference.pcap 'frame.number in {298..301}' cancel
 print $corpus/info/reference.pcap 'frame.number in {59..62}' listing
+print $corpus/info/reference.pcap 'frame.number in {205..208}' volume
+print $corpus/sd/reference.pcap 'frame.number in {33,34}' descriptor
 
 # What no capture holds, made of the frames of an open and its reply: the server closes in place of
 # replying; the reply ends early; the reply is encrypted, with no key to read it.
