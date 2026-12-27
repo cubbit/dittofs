@@ -601,8 +601,10 @@ internal/adapter/smb/
   - For every name a listing yields it returns that entry; for every other it is `ErrNotFound`.
   - It is authorised as the listing is, not as `Lookup` is, and applies the access-based filter.
   - On an access-based enumeration share a call not stating `ListsEveryEntry` lists only the
-    entries whose `Granted` holds read data, read attributes, read extended attributes or read the
-    ACL, and pages with no entry lost or repeated.
+    entries whose file itself grants the caller read data, read attributes, read extended
+    attributes or read the ACL, by its ACL, its mode or its owner's implicit rights; the
+    directory's list right does not count as read attributes, and a privileged caller is listed
+    every entry (RFC 19 §3.7). It pages with no entry lost or repeated.
 - **Tests:**
   - A property test over names known to trouble SMB clients: `LookupEntry` and a full `ReadDir`
     return the same entry. Catches a different fold or the caller's spelling returned.
