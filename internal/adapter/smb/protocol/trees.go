@@ -36,7 +36,7 @@ var ErrTooManyTrees = errors.New("smb: no room for another tree in the session")
 // Trees is one session's table of tree connects, by tree ID. Every Session a
 // re-authentication publishes carries the same one. It is safe for concurrent
 // use, and its lock is held for the lookup only, never across a service call
-// (RFC 20 §6.9).
+// (RFC 20 §6.9). Add takes the FileId table's lock under it, never the reverse.
 type Trees struct {
 	pool  *resources.Budget
 	files *FileIDs
@@ -117,6 +117,10 @@ func (t *Trees) Remove(id uint32) bool {
 
 // RemoveAll ends every tree with its session, giving each one's cost back; Add
 // refuses from then on. A second call does nothing.
+//
+// It leaves the FileId table as it is, which goes with the session: the
+// service's Disconnect ends the session's opens, and keeps the durable ones a
+// client may reconnect (RFC 22 section 4.3).
 func (t *Trees) RemoveAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
