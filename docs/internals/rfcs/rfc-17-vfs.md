@@ -2569,10 +2569,11 @@ open itself may hold both. A directory's is unchanged by the marker (RFC 7 §7.9
 > shown. The read-only marker waits, since a truncate can answer `ErrDelay` while
 > its removal goes on ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches))
 > and the open is then run again. The cost: a failed overwrite can leave the old
-> bytes in a file now hidden, or an empty file not read-only yet, and a retry
-> completes both. Only a failure to read the file again, after the marker, leaves
-> a retry refused. Overturned if the store can commit the markers with the
-> truncate.
+> bytes in a file now hidden, or an empty file not read-only yet, and a new
+> overwrite completes both. Once the read-only marker is set, a retry is refused:
+> that takes a failure to read the file again, or a crash or a lost reply before
+> the client has its answer. Overturned if the store can commit the markers with
+> the truncate.
 
 > decision: the service judges the mismatch, not the adapter, which would have
 > to read the file first and could see it change before the open. The cost is a
