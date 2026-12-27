@@ -359,3 +359,25 @@ func TestReadTableWantsNoHintTheReaderPassed(t *testing.T) {
 		t.Error("a hint ending where the reader's last read ended is still wanted")
 	}
 }
+
+// A share's cap past the window's maximum is still what ends a scan's
+// read-ahead and its fills, never the maximum: a scan between the two is
+// read ahead, and its bytes fill.
+func TestAScanBetweenTheWindowsMaximumAndTheCapIsReadAhead(t *testing.T) {
+	const capBlocks = 4 * maxWindowBlocks // a cap past the window's maximum
+	var b binding
+	b.share.ID = entity.ShareID{1}
+	b.settings.Store(&ShareSettings{ReadaheadBlocks: capBlocks, ReadaheadBytes: capBlocks * readaheadBlock})
+	s := speculator{e: &Engine{}}
+	var sn seen
+	for i := range int64(maxWindowBlocks + 1) {
+		sn = s.observe(&b, fileIn(0, 0), i*readaheadBlock, readaheadBlock)
+	}
+	if sn.ahead.Length == 0 {
+		t.Errorf("a read %d blocks into its scan reads nothing ahead, under a cap of %d", maxWindowBlocks+1, capBlocks)
+	}
+	r := reader{b: &b, scan: sn.scan}
+	if why := r.declines(journalStats{Free: 1}); why != "" {
+		t.Errorf("its fills are declined as %q, want them taken", why)
+	}
+}
