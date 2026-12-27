@@ -535,7 +535,7 @@ func (x *createMessage) decodeSMB2(d *wire.Decoder, v uint32) {
 	x.Name = d.UTF16(d.At(lNameOffset, lNameLength, 65534, 8))
 	{
 		region := d.At(lCreateContextsOffset, lCreateContextsLength, 1048576, 8)
-		if n := wire.Links(region, 8, 16); n > 0 {
+		if n := d.Most(wire.Links(region, 8, 16), 64); n > 0 {
 			x.Contexts = make([]createContext, 0, n)
 		}
 		for at := 0; at < len(region) && d.Err == nil; {

@@ -79,6 +79,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct {\n" + layout + "_ [6]byte `smb2:\"since=0x311\"`\nC []T `smb2:\"count=L,max=4,chain\"`\n}\n" + arm, "S.C: a chain with no offset"},
 		{"type S struct {\n" + layout + "_ [6]byte\nC []T `smb2:\"len=L,max=4,chain=N\"`\n}\ntype T struct {\n_ uint32 `smb2:\"name=N\"`\n}", "S.C: a chain with no offset"},
 		{"type S struct {\n" + counted + "M []T `smb2:\"offset=O,count=C,max=2,align=8,chain,pad\"`\n}\n" + arm, "S.M: pad on no linked chain"},
+		{"type S struct {\n" + counted + "M []T `smb2:\"offset=O,count=C,max=2,align=8,chain,most=2\"`\n}\n" + arm, "S.M: most on no linked chain"},
 		{"type S struct {\n" + layout + "A T `smb2:\"len=L\"`\n}\n" + arm, "S.A: a struct field that is no union's arm: it has no case"},
 		{"type S struct {\n" + union + "A S `smb2:\"len=L,case=1\"`\n" + def + "}", "S.A: a type that holds itself, so no maximum"},
 		{"type S struct {\n" + layout + "A T `smb2:\"len=L,case=1\"`\n" + def + "}\n" + arm, "S.A: an arm with no union discriminant"},

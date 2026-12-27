@@ -184,8 +184,13 @@ func member(step uint32, name string, data []byte) []byte {
 // withChain is the body of a CREATE of the root whose contexts are chain's
 // bytes.
 func withChain(chain []byte) []byte {
-	const contextsAt, offsetAt = 64 + 56, 48 // from the header, and in the body
-	b := append([]byte{57, 0}, make([]byte, contextsAt-wire.HeaderLen-2)...)
+	const (
+		fixedLen   = 56                        // the body before its name and contexts
+		offsetAt   = 48                        // CreateContextsOffset in the body
+		contextsAt = wire.HeaderLen + fixedLen // from the header
+	)
+	b := make([]byte, fixedLen)
+	b[0] = 57 // StructureSize
 	binary.LittleEndian.PutUint32(b[offsetAt:], contextsAt)
 	binary.LittleEndian.PutUint32(b[offsetAt+4:], uint32(len(chain)))
 	return append(b, chain...)
@@ -214,6 +219,25 @@ func TestCreateContextTags(t *testing.T) {
 		}
 		if c := r.Contexts[0]; string(c.Name) != tag || string(c.Data) != "data" {
 			t.Errorf("a tag of %d bytes is kept as %q with data %q, want both as sent", n, c.Name, c.Data)
+		}
+	}
+}
+
+// A CREATE carries as many contexts as mostCreateContexts, and one more is
+// refused before any is decoded, so what a request makes the server hold is
+// bounded by their count and not by its bytes.
+func TestCreateContextCount(t *testing.T) {
+	const name = "none" // no context the server knows
+	step := uint32(len(member(0, name, nil)))
+	chain := func(n int) []byte {
+		return withChain(append(bytes.Repeat(member(step, name, nil), n-1), member(0, name, nil)...))
+	}
+	if r, err := decodeCreate(chain(mostCreateContexts)); err != nil || len(r.Contexts) != mostCreateContexts {
+		t.Errorf("%d contexts read as %d (%v), want all", mostCreateContexts, len(r.Contexts), err)
+	}
+	for _, n := range []int{mostCreateContexts + 1, maxCreateContexts / int(step)} {
+		if r, err := decodeCreate(chain(n)); err == nil || r.Contexts != nil {
+			t.Errorf("%d contexts: %v with %d of them made, want the request refused and none", n, err, len(r.Contexts))
 		}
 	}
 }
@@ -352,6 +376,10 @@ func TestCreateMaxima(t *testing.T) {
 			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, f.Tag.Get("smb2"), want)
 		}
 	}
+	contexts, _ := reflect.TypeFor[createMessage]().FieldByName("Contexts")
+	if want := fmt.Sprintf("most=%d", mostCreateContexts); !slices.Contains(strings.Split(contexts.Tag.Get("smb2"), ","), want) {
+		t.Errorf("createMessage.Contexts tag = %q, want %s", contexts.Tag.Get("smb2"), want)
+	}
 	lease := createReplyContext{Name: []byte("RqLs"), Data: leaseReplyV2}
 	full := createResponse{Contexts: []createReplyContext{lease, {Name: []byte("QFid")}, {Name: []byte("DH2Q")}, {Name: []byte("MxAc")}}}
 	var out resources.Buf
@@ -361,8 +389,9 @@ func TestCreateMaxima(t *testing.T) {
 }
 
 // FuzzCreateContexts reads the contexts of any CREATE body: no value holds more
-// than the bytes sent, a list never more than 1024 attributes, and each value
-// decoded from bytes encodes to bytes that decode to it again. FuzzCodec holds
+// than the bytes sent, a list never more than 1024 attributes, a field is set
+// exactly when its context was sent, and each value decoded from bytes encodes
+// to bytes that decode to it again. FuzzCodec holds
 // the chain itself.
 func FuzzCreateContexts(f *testing.F) {
 	for _, v := range vectors {
@@ -380,6 +409,23 @@ func FuzzCreateContexts(f *testing.F) {
 		got := r.Asked
 		if len(got.EAs) > 1024 {
 			t.Fatalf("a list of %d attributes is accepted", len(got.EAs))
+		}
+		sent := map[string]bool{}
+		for _, c := range r.Contexts {
+			sent[string(c.Name)] = true
+		}
+		for name, set := range map[string]bool{
+			contextDurable: got.Durable, contextReconnect: got.Reconnect != nil,
+			contextDurableV2: got.DurableV2 != nil, contextReconnectV2: got.ReconnectV2 != nil,
+			contextTimeWarp: got.TimeWarp != nil, contextAppInstance: got.Instance != nil,
+			contextAppInstanceVersion: got.InstanceVersion != nil, contextDiskID: got.DiskID,
+			contextSharedDisk: got.SharedDisk, contextMaximalAccess: got.MaximalAccess != nil,
+			contextLease:              (got.Lease != nil) != (got.LeaseV2 != nil),
+			contextSecurityDescriptor: got.SecurityDescriptor != nil, contextEAs: got.EAs != nil,
+		} {
+			if set != sent[name] {
+				t.Fatalf("a %q context sent: %t, and its field set: %t", name, sent[name], set)
+			}
 		}
 		size := len(got.SecurityDescriptor)
 		for _, ea := range got.EAs {

@@ -29,13 +29,20 @@ func (x *createRequest) DecodeWire(b []byte, v uint32) (int, error) {
 // maxCreateContexts is the most bytes a CREATE's contexts take, and the data of
 // one.
 //
-// decision: 1 MiB, past which the request is refused. MS-SMB2 sets no limit,
-// and a chain of the shortest contexts decodes to some fifteen times its bytes,
-// so the 8 MiB a message may hold would cost over 100 MiB. The largest a client
-// needs, a descriptor and a list of attributes past the 64 KiB a share takes,
-// which the service and not the codec refuses, is well inside it. Overturned by
-// a client that sends more.
+// decision: 1 MiB, past which the request is refused. MS-SMB2 sets no limit.
+// The largest a client needs, a descriptor and a list of attributes past the
+// 64 KiB a share takes, which the service and not the codec refuses, is well
+// inside it. Overturned by a client that sends more.
 const maxCreateContexts = 1 << 20
+
+// mostCreateContexts is how many contexts a CREATE may carry.
+//
+// decision: 64, past which the request is refused before any context is
+// decoded, since a decoded context is larger than the bytes of a short one.
+// MS-SMB2 sets no limit. Each of the 14 contexts the server knows comes once,
+// and the rest is room for ones it ignores. Overturned by a client that sends
+// more.
+const mostCreateContexts = 64
 
 // createMessage is MS-SMB2 2.2.13's CREATE request. Its SecurityFlags and
 // SmbCreateFlags are reserved, and a client may send bytes in them. A name's
@@ -57,7 +64,7 @@ type createMessage struct {
 	_                    uint32          `smb2:"name=CreateContextsOffset"`
 	_                    uint32          `smb2:"name=CreateContextsLength"`
 	Name                 string          `smb2:"offset=NameOffset,len=NameLength,max=65534,align=8,utf16"`
-	Contexts             []createContext `smb2:"offset=CreateContextsOffset,len=CreateContextsLength,max=1048576,align=8,chain=Next"`
+	Contexts             []createContext `smb2:"offset=CreateContextsOffset,len=CreateContextsLength,max=1048576,align=8,chain=Next,most=64"`
 }
 
 // The names of the create contexts RFC 22 Appendix D lists (MS-SMB2 2.2.13.2).
@@ -213,9 +220,9 @@ type createResponse struct {
 	Contexts         []createReplyContext `smb2:"offset=CreateContextsOffset,len=CreateContextsLength,max=200,align=8,chain=Next"`
 }
 
-// A reply's contexts are at most one each of MxAc, QFid, DH2Q, the longer of
-// the two durable ones, and RqLs, each a header, a name and data at a multiple
-// of 8.
+// A reply's contexts are at most four: MxAc, QFid, one of the two durable ones,
+// of which DH2Q is the longer, and RqLs, each a header, a name and data at a
+// multiple of 8.
 const (
 	nextLen       = 4
 	nameOffsetLen = 2

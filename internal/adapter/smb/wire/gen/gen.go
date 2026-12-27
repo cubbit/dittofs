@@ -49,7 +49,7 @@ var allowed = map[kind][]string{
 	kBytes:   {"offset", "len", "max", "align", "union", "default", "known", "since", "nul"},
 	kString:  {"offset", "len", "max", "align", "utf16", "since"},
 	kUint16s: {"count", "max", "since"},
-	kChain:   {"offset", "len", "count", "max", "align", "chain", "pad", "since", "if"},
+	kChain:   {"offset", "len", "count", "max", "align", "chain", "most", "pad", "since", "if"},
 	kArm:     {"offset", "len", "align", "case", "exact", "since"},
 }
 
@@ -66,6 +66,7 @@ type field struct {
 	offset, length, count string // the labels a variable field is located and sized by
 	max                   int    // -1 when absent
 	align                 int
+	most                  int // the members a linked chain may have, 0 for as many as fit
 	utf16, chain, union   bool
 	exact                 bool   // an arm whose data is its struct's bytes, none past them
 	pad                   bool   // a linked chain whose last member is padded as the others are
@@ -321,6 +322,8 @@ func (g *gen) field(st string, f *ast.Field) *field {
 			fl.def = true
 		case "known":
 			fl.known = strings.Split(v, "|")
+		case "most":
+			fl.most = num(1)
 		case "pad":
 			fl.pad = true
 		case "nul":
@@ -540,6 +543,8 @@ func (g *gen) checkChain(s *strct, f *field, bad func(string, ...any)) {
 	switch {
 	case !f.chain:
 		bad("a []T with no chain")
+	case f.most > 0 && f.link == "":
+		bad("most on no linked chain")
 	case f.pad && f.link == "":
 		bad("pad on no linked chain")
 	case f.offset == "" && f.link != "" && (f.length != "" || f.count != ""):
