@@ -38,6 +38,8 @@ type Open struct {
 	Durable    DurableKeys       // what a reconnect or a replay matches; its Timeout is zero unless durable or persistent
 	Clone      *CloneSource      // a clone's hold on its source, an open of no client; nil for every other open
 	Channel    Channel           // the order of its requests across channels; Outstanding is volatile
+
+	WriteThrough bool // every write through it is stable, always so for a persistent open; volatile
 }
 
 // Channel orders an open's requests across the channels they arrive on.
@@ -64,9 +66,11 @@ type DurableKeys struct {
 
 // ReconnectMatch is what a reconnect presents beside its Caller.
 type ReconnectMatch struct {
-	Share  entity.ShareID // the share of the tree the reconnect arrived on
-	Create [16]byte       // the create's ID; zero: none presented
-	Lease  LeaseKey       // zero: none presented
+	Share  entity.ShareID  // the share of the tree the reconnect arrived on
+	Create [16]byte        // the create's ID; zero: none presented
+	Lease  LeaseKey        // zero: none presented
+	Name   []byte          // the last component the reconnect names; nil: none compared, while an empty one is another name
+	Fold   entity.FoldRule // the share's rule for comparing Name
 }
 
 // OpenMode is what an open may do, and what it refuses other opens.
@@ -118,6 +122,8 @@ type OpenRequest struct {
 	Replay     bool              // a create marked as a replay: one naming the caller's client's open by Durable.Create answers that open
 	MaxRead    bool              // the caller's maximal access to the file includes read, so it may replace another client's open of its app instance
 	Channel    uint16            // the create's channel sequence, the open's first
+
+	WriteThrough bool // every write through the open is stable, until Update changes it; a replay ignores it
 }
 
 // keeps is what r, asking access and denying deny, leaves each grant of
@@ -153,6 +159,7 @@ type OpenPrior struct {
 type OpenUpdate struct {
 	Delete          *bool // set or clear the file's delete pending, the disposition
 	Suspend, Resume entity.TimeMask
+	WriteThrough    *bool // set or clear Open.WriteThrough; a persistent open keeps it set
 }
 
 // fileOf is the file r's handle names; zero when it carries none, and
@@ -293,14 +300,12 @@ type Opens interface {
 	Abandon(ctx context.Context, who Caller, o OpenRef, prior *OpenPrior) (CloseResult, error)
 	// Reconnect attaches a durable or persistent open, disconnected and
 	// within its Timeout, to session s, answering it with the lease covering
-	// it. It matches only the open's client and principal, its share, its
-	// create ID and its lease key; anything else is ErrNoReclaim, as for an
-	// open that does not exist, and changes nothing.
-	//
-	// decision: a lease reconnect's file-name check is not made here: the
-	// adapter compares the name the request carries with the open's before
-	// calling, as only it holds the request's path. Match Open.Name here if
-	// a second adapter reconnects leases.
+	// it. It matches only the open's client, its share, its create ID and its
+	// lease key; anything else is ErrNoReclaim, as for an open that does not
+	// exist. One that matches is ErrInvalid when the open is under a lease and
+	// m names another file, unless the open is delete on close or its entry is
+	// gone, and ErrAccess when only its principal is another. A refusal changes
+	// nothing.
 	Reconnect(ctx context.Context, who Caller, o entity.OpenID, m ReconnectMatch, s entity.SessionRef) (OpenResult, error)
 	// Flushed reports a flush through open o, at the file's loss sequence
 	// loss: ErrLost, once, when a loss happened since the open was made or
@@ -531,6 +536,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		ID: id, Client: who.Client, Principal: who.Principal, File: f.ID, Stream: r.Stream, Via: r.Via, Name: slices.Clone(r.Name), Owner: r.Owner,
 		Mode: OpenMode{Access: r.Access, Deny: r.Deny, Privileged: r.Privileged}, LossSeen: r.Loss,
 		Durability: r.Durability, Session: r.Session, Durable: r.Durable, Channel: Channel{Seq: r.Channel},
+		WriteThrough: r.WriteThrough || r.Durability == entity.DurabilityPersistent,
 	}, asks: []shareAsk{{r.Access, r.Deny}}}
 	if r.DeleteOnClose {
 		o.Delete = DeleteMark{OnClose: true, By: who.Principal}
@@ -1552,6 +1558,9 @@ func (v opens) Update(ctx context.Context, who Caller, id entity.OpenID, u OpenU
 			case e.pending == nil:
 				e.pending = pendingFrom(o, who.Principal)
 			}
+		}
+		if u.WriteThrough != nil {
+			o.WriteThrough = *u.WriteThrough || o.persistent()
 		}
 		return nil
 	})

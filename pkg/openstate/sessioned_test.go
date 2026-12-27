@@ -39,9 +39,9 @@ func TestSessionStateRefusedWithoutSession(t *testing.T) {
 		for _, p := range []entity.Principal{maker.Principal, owner_, entity.NewUser()} {
 			bare := Caller{Client: id, Principal: p}
 			calls := map[string]error{
-				"I/O through the open":       f.Checks().CheckIO(ctx, bare, file, refOf(o), br(0, 1), entity.ReadData),
-				"I/O through the lock state": f.Checks().CheckIO(ctx, bare, file, OpenRef{Kind: RefLocked, State: ls.Ref, Handle: handle(file.ID)}, br(0, 1), entity.ReadData),
-				"I/O through the delegation": f.Checks().CheckIO(ctx, bare, file, delegated(g, file), br(0, 1), entity.ReadData),
+				"I/O through the open":       f.checkIO(bare, file, refOf(o), br(0, 1), entity.ReadData),
+				"I/O through the lock state": f.checkIO(bare, file, OpenRef{Kind: RefLocked, State: ls.Ref, Handle: handle(file.ID)}, br(0, 1), entity.ReadData),
+				"I/O through the delegation": f.checkIO(bare, file, delegated(g, file), br(0, 1), entity.ReadData),
 				"a state reference":          f.Recovery().TestState(ctx, bare, []StateRef{o.Ref})[0],
 				"a grant ID":                 f.ack(bare, g, GrantNone),
 				"a lock test by owner":       testLock(bare),
@@ -61,7 +61,7 @@ func TestSessionStateRefusedWithoutSession(t *testing.T) {
 		// owner and the delegation are its own.
 		on := maker
 		on.Sessioned = true
-		if err := f.Checks().CheckIO(ctx, on, file, refOf(o), br(0, 1), entity.ReadData); err != nil {
+		if err := f.checkIO(on, file, refOf(o), br(0, 1), entity.ReadData); err != nil {
 			t.Errorf("I/O through the open on a session: %v", err)
 		}
 		if err := f.Recovery().TestState(ctx, on, []StateRef{o.Ref, ls.Ref})[0]; err != nil {
@@ -93,10 +93,10 @@ func TestSessionOpenByIDRefusedWithoutSession(t *testing.T) {
 	byID := OpenRef{Kind: RefOpened, Open: o.ID, Handle: handle(file.ID)}
 	bare := a
 	bare.Sessioned = false
-	if err := f.Checks().CheckIO(ctx, bare, file, byID, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
+	if err := f.checkIO(bare, file, byID, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
 		t.Errorf("I/O through the open by ID with no session: %v, want ErrNotYoursSessioned", err)
 	}
-	if err := f.Checks().CheckIO(ctx, a, file, byID, br(0, 1), entity.ReadData); err != nil {
+	if err := f.checkIO(a, file, byID, br(0, 1), entity.ReadData); err != nil {
 		t.Errorf("I/O through the open by ID on a session: %v", err)
 	}
 }
@@ -123,7 +123,7 @@ func TestReconnectWithoutSessionRefused(t *testing.T) {
 		t.Fatalf("a reconnect on another session: %v", err)
 	}
 	byID := OpenRef{Kind: RefOpened, Open: o.ID, Handle: handle(file.ID)}
-	if err := f.Checks().CheckIO(ctx, bare, file, byID, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
+	if err := f.checkIO(bare, file, byID, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
 		t.Errorf("I/O with no session after the reconnect: %v, want ErrNotYoursSessioned", err)
 	}
 	if err := f.check(); err != nil {

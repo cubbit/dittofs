@@ -403,14 +403,16 @@ type Page struct {
 }
 
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
-// file's ctime still equals it. Suspend and Resume are set only through an
-// open. ModeMask, when set, makes Attrs' mode apply only to the bits it
-// names, the stored mode keeping the rest, as a chmod of those bits, but for
-// the setuid and setgid that RFC 7 §2.4 clears with them, and those a truncate
-// beside it clears; Attrs' own FlagMask does the same for its flags. ACL, when
-// set, is an ACL set by its parts, applied with the attributes in one
-// transaction: a set naming the access list is stored as sent, and only
-// setuid, setgid and sticky are then taken from the mode.
+// file's ctime still equals it. Suspend, Resume and WriteThrough are set only
+// through an open. WriteThrough sets or clears the open's, which a persistent
+// open keeps set, and is no change of the file: alone it needs no right,
+// recalls no grant and moves no time. ModeMask, when set, makes Attrs' mode
+// apply only to the bits it names, the stored mode keeping the rest, as a chmod
+// of those bits, but for the setuid and setgid that RFC 7 §2.4 clears with
+// them, and those a truncate beside it clears; Attrs' own FlagMask does the
+// same for its flags. ACL, when set, is an ACL set by its parts, applied with
+// the attributes in one transaction: a set naming the access list is stored as
+// sent, and only setuid, setgid and sticky are then taken from the mode.
 //
 // IgnoreReadOnly and DeleteNow are ErrInvalid unless DeleteOnClose is set and
 // true. With IgnoreReadOnly the read-only marker does not refuse the delete
@@ -426,6 +428,7 @@ type AttrChange struct {
 	IgnoreReadOnly  bool
 	DeleteNow       bool
 	Suspend, Resume TimeMask
+	WriteThrough    *bool
 	ModeMask        *uint32
 	ACL             *ACLSet
 }

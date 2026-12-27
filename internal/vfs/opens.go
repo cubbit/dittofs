@@ -323,6 +323,7 @@ func (fs *Filesystem) heldOpen(ctx context.Context, a *admitted, c vfs.Call, o o
 	r := vfs.OpenResult{
 		Ref:     vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h},
 		Granted: o.Open.Mode.Access, Grant: o.Grant, Durability: o.Open.Durability, Timeout: o.Open.Durable.Timeout,
+		WriteThrough: o.Open.WriteThrough,
 	}
 	var err error
 	if r.File, err = fs.file(ctx, a, h); err != nil {
@@ -447,7 +448,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		// No byte range: the deny modes of the opens held alone judge the
 		// truncate here, and Open recalls the grants it breaks.
 		anon := openstate.OpenRef{Kind: openstate.RefAnonymous, Handle: h}
-		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
+		if _, err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
 			return vfs.OpenResult{}, nil, openErr(err)
 		}
 	}
@@ -471,6 +472,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		SetID: f.Mode&(entity.ModeSetuid|entity.ModeSetgid) != 0, Reclaim: req.Reclaim,
 		Durability: req.Durability, Durable: openstate.DurableKeys{Timeout: req.Timeout, Create: req.CreateID, Instance: req.Instance},
 		Session: c.Session, Replay: req.Replay, MaxRead: max&entity.ReadData != 0, Channel: c.Channel.Seq,
+		WriteThrough: req.WriteThrough,
 	})
 	if err != nil {
 		return vfs.OpenResult{}, nil, openErr(err)
@@ -512,7 +514,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	return vfs.OpenResult{
 		Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant,
-		Durability: o.Open.Durability, Timeout: o.Open.Durable.Timeout, Confirm: o.Confirm,
+		Durability: o.Open.Durability, Timeout: o.Open.Durable.Timeout, WriteThrough: o.Open.WriteThrough, Confirm: o.Confirm,
 	}, nil, nil
 }
 
@@ -625,7 +627,11 @@ func createdSize(req vfs.OpenRequest, f vfs.File, created bool) *vfs.Attrs {
 // Open state has no way to park the open again; park it on that failure
 // once open state offers it, if such failures are seen.
 func (fs *Filesystem) reconnect(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest) (vfs.OpenResult, error) {
-	m := openstate.ReconnectMatch{Share: a.share.ID, Create: req.CreateID, Lease: req.Lease}
+	m := openstate.ReconnectMatch{
+		Share: a.share.ID, Create: req.CreateID, Lease: req.Lease,
+		Name: append([]byte{}, req.Name...), // never nil: a reconnect naming nothing names another file than a lease's
+		Fold: a.share.Fold,
+	}
 	o, err := fs.opens.Reconnect(ctx, a.who(), req.Reconnect.Open, m, c.Session)
 	if err != nil {
 		return vfs.OpenResult{}, openErr(err)

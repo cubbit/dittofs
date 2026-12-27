@@ -323,7 +323,7 @@ func TestMandatoryLocksRefuseIO(t *testing.T) {
 
 	io := func(who Caller, o OpenRef, off uint64, write bool) error {
 		o.Handle = handle(file.ID)
-		return f.Checks().CheckIO(ctx, who, file, o, br(off, 1), ioWant(write))
+		return f.checkIO(who, file, o, br(off, 1), ioWant(write))
 	}
 	for _, c := range []struct {
 		what  string
@@ -371,7 +371,7 @@ func TestZeroLengthIOCrossesNoLock(t *testing.T) {
 	} {
 		c.o.Handle = handle(file.ID)
 		for _, write := range []bool{false, true} {
-			if err := f.Checks().CheckIO(ctx, c.who, file, c.o, br(c.off, 0), ioWant(write)); err != nil {
+			if err := f.checkIO(c.who, file, c.o, br(c.off, 0), ioWant(write)); err != nil {
 				t.Errorf("%s zero-length I/O (write %v) at %d: %v, want nil", c.what, write, c.off, err)
 			}
 		}
@@ -1338,7 +1338,7 @@ func TestReleaseLockOwner(t *testing.T) {
 	if h := f.holder(t, file, br(0, 10)); h == nil || string(h.Owner.Name) != "lo" {
 		t.Fatalf("the refused release left the range held by %v, want lo", h)
 	}
-	if err := f.Checks().CheckIO(ctx, a, other, OpenRef{Kind: RefLocked, State: kept, Handle: handle(other.ID)}, br(0, 1), entity.ReadData); err != nil {
+	if err := f.checkIO(a, other, OpenRef{Kind: RefLocked, State: kept, Handle: handle(other.ID)}, br(0, 1), entity.ReadData); err != nil {
 		t.Errorf("the refused release dropped lo's lock state on the other file: %v", err)
 	}
 
@@ -1573,7 +1573,7 @@ func TestCallsAnswerTheNewSequence(t *testing.T) {
 	if seq, err = f.Opens().Downgrade(ctx, a, opened(seq), num(3), rd|wr, 0); err != nil {
 		t.Fatalf("a downgrade naming the sequence the confirm answered: %v", err)
 	}
-	if err := f.Checks().CheckIO(ctx, a, file, opened(seq), br(0, 1), entity.ReadData); err != nil {
+	if err := f.checkIO(a, file, opened(seq), br(0, 1), entity.ReadData); err != nil {
 		t.Errorf("a read naming the sequence the downgrade answered: %v", err)
 	}
 
@@ -1657,7 +1657,7 @@ func TestOwnerUpgradesItsOpen(t *testing.T) {
 	if up.Ref.Token != first.Ref.Token || up.Ref.Seq != first.Ref.Seq+1 || up.Mode.Access != rd|wr || up.Mode.Deny != wr {
 		t.Fatalf("the owner's second open: %+v, want the first upgraded to read and write, denying write", up)
 	}
-	if err := f.Checks().CheckIO(ctx, a, file, refOf(first), br(0, 1), entity.ReadData); err != nil {
+	if err := f.checkIO(a, file, refOf(first), br(0, 1), entity.ReadData); err != nil {
 		t.Errorf("a read through the upgraded open: %v", err)
 	}
 	other := f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "another")})
@@ -1727,7 +1727,7 @@ func TestAnUpgradeIsJudgedAgainstTheOwnersOwnOpen(t *testing.T) {
 			t.Errorf("%s: after the refusal the open holds access %v, deny %v at sequence %d; want %v, %v at %d, as granted",
 				c.name, r.Access, r.Deny, r.StateSeq, held.Mode.Access, held.Mode.Deny, held.Ref.Seq)
 		}
-		if err := f.Checks().CheckIO(ctx, a, file, OpenRef{Kind: RefOpened, State: held.Ref}, br(0, 1), entity.ReadData); err != nil {
+		if err := f.checkIO(a, file, OpenRef{Kind: RefOpened, State: held.Ref}, br(0, 1), entity.ReadData); err != nil {
 			t.Errorf("%s: a read quoting the open's reference as granted: %v, want it current", c.name, err)
 		}
 		f.close(t, a, held)
@@ -1748,7 +1748,7 @@ func TestConfirmOpen(t *testing.T) {
 	}
 	o := res.Open
 	read := func(ref StateRef) error {
-		return f.Checks().CheckIO(ctx, a, file, OpenRef{Kind: RefOpened, State: ref, Handle: handle(file.ID)}, br(0, 1), entity.ReadData)
+		return f.checkIO(a, file, OpenRef{Kind: RefOpened, State: ref, Handle: handle(file.ID)}, br(0, 1), entity.ReadData)
 	}
 	if err := read(o.Ref); !errors.Is(err, ErrBadState) {
 		t.Errorf("a read before the confirm: %v, want ErrBadState", err)
@@ -1785,7 +1785,7 @@ func TestIOThroughALockState(t *testing.T) {
 	os := f.mustOpen(t, s, file, OpenRequest{Access: rd | wr})
 	sres := f.mustLock(t, s, file, LockReq{Owner: smbOwner(s, os), Open: refOf(os), Ranges: []LockRange{x(100, 10)}})
 	io := func(who Caller, st StateRef, off uint64, write bool) error {
-		return f.Checks().CheckIO(ctx, who, file, OpenRef{Kind: RefLocked, State: st, Handle: handle(file.ID)}, br(off, 1), ioWant(write))
+		return f.checkIO(who, file, OpenRef{Kind: RefLocked, State: st, Handle: handle(file.ID)}, br(off, 1), ioWant(write))
 	}
 	if err := io(n, res.Ref, 5, false); err != nil {
 		t.Errorf("a read through the lock state: %v", err)

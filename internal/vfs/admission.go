@@ -28,6 +28,8 @@ type admitted struct {
 	byHolder   bool // the call is judged by the holder of the state it presents (Call.ByHolder)
 	sequenced  bool // open state has judged the owner's number of the call's open: a refusal since is its step's own
 	privileged bool // the caller's privilege as resolved; caller.Privileged holds it only where the call lets it count
+
+	writeThrough bool // the open the call's I/O goes through is write-through, as open state admitted the I/O
 }
 
 // how is what admission makes of a call beyond its Call: whether it only

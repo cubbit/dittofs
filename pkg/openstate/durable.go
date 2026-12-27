@@ -1,6 +1,7 @@
 package openstate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -470,7 +471,8 @@ func (t *Table) park(ctx context.Context, e *entry, o *open, out *outbox) {
 	}
 }
 
-// reconnects reports whether who may reconnect o at now, presenting m.
+// reconnects reports whether m, presented at now by a caller of who's client,
+// is of o, whoever the caller is and whatever file m names.
 //
 // decision: the client is matched on every reconnect, an oplock's included,
 // as RFC 22 has every dialect served send its ClientGuid; MS-SMB2 3.3.5.9.7
@@ -479,8 +481,16 @@ func (t *Table) park(ctx context.Context, e *entry, o *open, out *outbox) {
 // if that test is to pass.
 func (o *open) reconnects(who Caller, m ReconnectMatch, now time.Duration) bool {
 	return o.parked != 0 && now < o.parked &&
-		o.Client == who.Client && o.Principal == who.Principal && o.share == m.Share &&
+		o.Client == who.Client && o.share == m.Share &&
 		o.Durable.Create == m.Create && o.lease == m.Lease
+}
+
+// names reports whether m names o's file, or need not. Only an open under a
+// lease is compared, by the name its file has now, and not one marked delete on
+// close or whose entry an unlink or a rename over it took.
+func (m *ReconnectMatch) names(o *open) bool {
+	return m.Name == nil || o.lease == (LeaseKey{}) || o.Delete.OnClose || len(o.Name) == 0 ||
+		bytes.Equal(m.Fold.Fold(o.Name), m.Fold.Fold(m.Name))
 }
 
 func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m ReconnectMatch, s entity.SessionRef) (OpenResult, error) {
@@ -510,6 +520,10 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 			return ErrNotYoursSessioned
 		case e.unsettled() != nil:
 			return e.unsettled()
+		case !m.names(o):
+			return ErrInvalid
+		case o.Principal != who.Principal:
+			return ErrAccess
 		case o.unsaved:
 			return &DelayError{DelayCommit} // its record is written again by the timer first
 		}
@@ -698,7 +712,8 @@ func (t *Table) reinstate(ctx context.Context, share entity.ShareID, s ShardID, 
 		Delete:     DeleteMark{OnClose: rec.DeleteOnClose, By: rec.DeleteBy},
 		Suspended:  rec.Suspended,
 		Durability: rec.Durability, Session: rec.Session, Channel: Channel{Seq: rec.ChannelSeq},
-		Durable: DurableKeys{Timeout: rec.Timeout, Create: rec.CreateGUID, Instance: AppInstance{ID: rec.AppInstance, Version: rec.AppVersion}, LockSeq: rec.LockSeq},
+		WriteThrough: rec.Durability == entity.DurabilityPersistent,
+		Durable:      DurableKeys{Timeout: rec.Timeout, Create: rec.CreateGUID, Instance: AppInstance{ID: rec.AppInstance, Version: rec.AppVersion}, LockSeq: rec.LockSeq},
 	}}
 	if cl.Recovery == entity.RecoverReconnect {
 		o.owedTo = sh

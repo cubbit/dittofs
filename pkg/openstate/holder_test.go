@@ -36,7 +36,7 @@ func TestAMarkedCallRenewsItsHoldersLease(t *testing.T) {
 	c := f.caller(t, nfs("c", 1, entity.NewUser()))
 	file := in(5)
 	o := f.mustOpen(t, c, file, OpenRequest{Access: rd})
-	read := func(who Caller) error { return f.Checks().CheckIO(ctx, who, file, refOf(o), br(0, 1), rd) }
+	read := func(who Caller) error { return f.checkIO(who, file, refOf(o), br(0, 1), rd) }
 
 	f.pass(t, 80*time.Second)
 	f.fs.Counts.Take()
@@ -142,25 +142,25 @@ func TestACallRefusedForItsReferenceRenewsNothing(t *testing.T) {
 		want error // nil: served
 	}{
 		"a read through the open": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, s.opened, br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.file, s.opened, br(0, 1), rd)
 		}, nil},
 		"an anonymous read naming the client": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, s.c, s.file, OpenRef{Kind: RefAnonymous, Handle: handle(s.file.ID)}, br(40, 1), rd)
+			return s.f.checkIO(s.c, s.file, OpenRef{Kind: RefAnonymous, Handle: handle(s.file.ID)}, br(40, 1), rd)
 		}, nil},
 		"a read at a newer sequence": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, at(s.opened, 9), br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.file, at(s.opened, 9), br(0, 1), rd)
 		}, ErrBadState},
 		"a read at an older sequence": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, at(s.opened, 1), br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.file, at(s.opened, 1), br(0, 1), rd)
 		}, ErrOldState},
 		"a read through an unconfirmed open": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.other, s.unconfirmed, br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.other, s.unconfirmed, br(0, 1), rd)
 		}, ErrBadState},
 		"a read through the lock state": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, s.held, br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.file, s.held, br(0, 1), rd)
 		}, nil},
 		"a read through the lock state at an older sequence": {func(s state) error {
-			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, at(s.held, 1), br(0, 1), rd)
+			return s.f.checkIO(holderOf(s.c), s.file, at(s.held, 1), br(0, 1), rd)
 		}, ErrOldState},
 		"a downgrade": {func(s state) error {
 			_, err := s.f.Opens().Downgrade(ctx, holderOf(s.c), s.opened, num(4), rd|wr, 0)
@@ -286,7 +286,7 @@ func TestAMarkedCallIsJudgedAsItsStatesPrincipal(t *testing.T) {
 	if err := f.Revoke(ctx, c.Client); err != nil {
 		t.Fatal(err)
 	}
-	read := func(who Caller) error { return f.Checks().CheckIO(ctx, who, file, refOf(o), br(0, 1), rd) }
+	read := func(who Caller) error { return f.checkIO(who, file, refOf(o), br(0, 1), rd) }
 	var rev *RevokedError
 	if err := read(holderOf(c)); !errors.As(err, &rev) {
 		t.Errorf("the opener's marked read of its revoked open: %v, want ErrRevoked", err)

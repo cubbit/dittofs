@@ -58,7 +58,7 @@ func TestAnOpenAnswersTheDurabilityItHolds(t *testing.T) {
 			_, err = n.Disconnect(ctx, pc, pc.Client, pc.Session, vfs.SessionEnd{})
 			n.must(t, err)
 			pc.Session = vfs.SessionRef{ID: 2}
-			back, err := n.Open(ctx, pc, vfs.OpenRequest{H: first.Ref.Handle, Reconnect: &first.Ref, CreateID: req.CreateID, Lease: req.Lease})
+			back, err := n.Open(ctx, pc, vfs.OpenRequest{Dir: req.Dir, Name: req.Name, Reconnect: &first.Ref, CreateID: req.CreateID, Lease: req.Lease})
 			if tc.held == entity.DurabilityNone {
 				if !errors.Is(err, &vfs.StateError{Kind: vfs.StateNoReclaim}) {
 					t.Errorf("a reconnect of an open told it is not durable: %v, want ErrState NoReclaim", err)

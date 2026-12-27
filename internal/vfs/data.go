@@ -214,17 +214,13 @@ func (fs *Filesystem) charges(ctx context.Context, f vfs.File, off, n int64) (in
 	return add, nil
 }
 
-// stable reports whether a write asked st through ref must be stable before
-// it is answered: when it asks so, and through any open on a continuously
-// available share, whatever it asks.
-//
-// decision: a persistent open's write is made stable by its share's flag
-// alone, as open state answers no open's durability. That holds while a
-// persistent open is granted only on a continuously available share, as SMB
-// grants one; overturned by a persistent open granted on any other share.
+// stable reports whether a write a admitted through ref, asked st, must be
+// stable before it is answered: when it asks so, and whatever it asks through
+// an open that is write-through, as a persistent one always is, or any open on
+// a continuously available share.
 func stable(a *admitted, ref vfs.OpenRef, st vfs.Stability) bool {
 	opened := ref.Kind == openstate.RefOpened || ref.Kind == openstate.RefLocked
-	return st != vfs.Unstable || opened && a.policy.SMB&entity.SMBContinuouslyAvailable != 0
+	return st != vfs.Unstable || a.writeThrough || (opened && a.policy.SMB&entity.SMBContinuouslyAvailable != 0)
 }
 
 // Commit makes length bytes from off of the file ref names stable, length 0
@@ -522,7 +518,7 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 		want = entity.AppendData
 	}
 	r := openstate.ByteRange{Offset: uint64(off), Length: uint64(n)}
-	if err := fs.checks.CheckIO(ctx, a.who(), keyOf(f), ref, r, want); err != nil {
+	if a.writeThrough, err = fs.checks.CheckIO(ctx, a.who(), keyOf(f), ref, r, want); err != nil {
 		return fail(openErr(err))
 	}
 	return f, nil
