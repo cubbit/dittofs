@@ -1,6 +1,10 @@
 package wire
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/cubbit/dittofs/pkg/resources"
+)
 
 // OplockLevel is the caching a break leaves an oplock, or an acknowledgement
 // accepts (MS-SMB2 2.2.23.1, 2.2.24.1).
@@ -76,14 +80,44 @@ type LeaseBreakAck struct {
 	_          uint64
 }
 
-// IsLeaseBreakAck reports whether body, an OPLOCK_BREAK request's, is a
-// LeaseBreakAck by its StructureSize, all that tells it from an OplockBreak
-// (MS-SMB2 2.2.24). A body that is neither is not one, and decoding it as an
-// OplockBreak refuses it.
-func IsLeaseBreakAck(body []byte) bool {
+// BreakAck is an OPLOCK_BREAK request, and the response to it, in either form:
+// a lease's when its StructureSize is a LeaseBreakAck's, all that tells the two
+// apart (MS-SMB2 2.2.24), and otherwise an oplock's, whose decoder refuses a
+// size that is neither's.
+type BreakAck struct {
+	Lease  *LeaseBreakAck // nil for an oplock's
+	Oplock OplockBreak
+}
+
+// DecodeWire reads the form b's StructureSize names.
+func (x *BreakAck) DecodeWire(b []byte, v uint32) (int, error) {
 	const (
 		sizeLen           = 2  // StructureSize
 		leaseBreakAckSize = 36 // a LeaseBreakAck's
 	)
-	return len(body) >= sizeLen && binary.LittleEndian.Uint16(body) == leaseBreakAckSize
+	*x = BreakAck{}
+	if len(b) >= sizeLen && binary.LittleEndian.Uint16(b) == leaseBreakAckSize {
+		x.Lease = new(LeaseBreakAck)
+		return x.Lease.DecodeWire(b, v)
+	}
+	return x.Oplock.DecodeWire(b, v)
 }
+
+// EncodeWire appends the form x holds.
+func (x *BreakAck) EncodeWire(v uint32, out *resources.Buf) error {
+	switch {
+	case x == nil:
+		return nil
+	case x.Lease != nil:
+		return x.Lease.EncodeWire(v, out)
+	}
+	return x.Oplock.EncodeWire(v, out)
+}
+
+// MaxWire is the longer form's, since a reply's is asked before it is made.
+func (*BreakAck) MaxWire(v uint32) int {
+	return max((*LeaseBreakAck)(nil).MaxWire(v), (*OplockBreak)(nil).MaxWire(v))
+}
+
+// IsZero reports whether x holds neither form.
+func (x *BreakAck) IsZero() bool { return x.Lease == nil && x.Oplock.IsZero() }

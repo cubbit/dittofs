@@ -226,6 +226,11 @@ func vectors(t testing.TB) []struct {
 			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching | wire.LeaseWriteCaching,
 			NewLeaseState:     wire.LeaseReadCaching | wire.LeaseHandleCaching,
 		}},
+		{"samba-lease-leasebreak-v2-notification", 0x311, &wire.LeaseBreakNotification{
+			NewEpoch: 20, Flags: wire.LeaseBreakAckRequired, LeaseKey: leaseKey,
+			CurrentLeaseState: wire.LeaseReadCaching | wire.LeaseWriteCaching,
+			NewLeaseState:     wire.LeaseReadCaching,
+		}},
 		{"lease-break-notification", 0x311, &wire.LeaseBreakNotification{
 			NewEpoch: 0x0102, Flags: wire.LeaseBreakAckRequired,
 			LeaseKey:          [16]byte{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f},
