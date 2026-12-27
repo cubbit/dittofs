@@ -1,6 +1,7 @@
 package offload_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"iter"
@@ -485,31 +486,36 @@ func TestCommitBornIsTheOfferedCut(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3, §6.1.1, RFC 2 §5.4: a young short file's tail held at its
-// end and its held last plan leave it Done, nothing reported and every byte
-// Dirty; once it ages, the next pass offloads it whole. A held tail read as
-// a failure would back the file off and count it.
+// RFC 8 §6.3, §6.1.1, RFC 2 §5.4: a young file under a block target leaves
+// its chunks in the held last plan and its tail held at its end, and is Done,
+// nothing put or reported and every byte Dirty; once it ages, the next pass
+// offloads it whole. A held plan or tail read as a failure would back the
+// file off and count it.
 func TestHeldLastPlanLeavesTheFileDone(t *testing.T) {
 	f := enginetest.New(t)
 	_, id := f.File("a")
-	content := random(90, shortFile)
+	const size = maxChunk + maxChunk/4 // past Max, so chunks are cut before the held tail
+	content := random(90, size)
 	write(t, f, id, 0, content)
 	c := newCarving(t, f, 0, id)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
-		t.Fatalf("young: results %v, want the file Done with its tail held", rs)
+		t.Fatalf("young: results %v, want the file Done with its last plan and tail held", rs)
+	}
+	if len(c.chunks) == 0 || last(c.chunks) == size {
+		t.Fatalf("young: chunks %v, want some cut and a tail held before %d", extents(c.chunks), size)
+	}
+	if got := c.puts.Flow.Names(); len(got) != 0 {
+		t.Errorf("young: Upload called for %x, want nothing put: every chunk is in the held plan", got)
 	}
 	stillDirty(t, f, id, content)
-	if got := c.puts.Flow.Names(); len(got) != 0 {
-		t.Errorf("young: Upload called for %x, want nothing put", got)
-	}
 
 	f.Clock.Advance(maxAge)
 	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
 		t.Fatalf("aged: results %v, want the file Done", rs)
 	}
-	if got := f.Offloaded(id); !slices.Equal(got, whole(shortFile)) {
+	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("aged: Offloaded %v, want the whole file", got)
 	}
 }
@@ -597,5 +603,80 @@ func TestCommitWithinKReoffersWhatAPlanCannotFit(t *testing.T) {
 	}
 	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded after the second pass %v, want the whole file", got)
+	}
+}
+
+// eventStore is the metadata store's content view adding "commit" to events
+// at each Commit it passes through.
+type eventStore struct {
+	offload.Store
+	events *[]string
+}
+
+func (s eventStore) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
+	*s.events = append(*s.events, "commit")
+	return s.Store.Commit(ctx, bc)
+}
+
+// RFC 8 §6.4: a block's commit runs under the guards of its files, taken in
+// file-identity order and released once it lands, whatever order the pass
+// lists them in. A commit outside the guards, or guards taken in the pass's
+// order, fails a check.
+func TestCommitHoldsTheFilesGuards(t *testing.T) {
+	f := enginetest.New(t)
+	_, a := f.File("a")
+	_, b := f.File("b")
+	const size = shortFile / 2
+	write(t, f, a, 0, random(93, size))
+	write(t, f, b, 0, random(94, size))
+	ids := []entity.FileID{a, b}
+	slices.SortFunc(ids, func(x, y entity.FileID) int { return -bytes.Compare(x[:], y[:]) })
+	c := newCarving(t, f, 0, ids...) // listed against identity order
+	var events []string
+	c.d.Store = eventStore{Store: c.d.Store, events: &events}
+	c.p.Guard = func(_ context.Context, files []entity.FileID) (func(), error) {
+		if !slices.IsSortedFunc(files, func(x, y entity.FileID) int { return bytes.Compare(x[:], y[:]) }) || len(files) != 2 {
+			t.Errorf("guards taken over %v, want both files in identity order", files)
+		}
+		events = append(events, "guard")
+		return func() { events = append(events, "unlock") }, nil
+	}
+	f.Clock.Advance(maxAge)
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 2 || rs[0].Outcome != workqueue.Done || rs[1].Outcome != workqueue.Done {
+		t.Fatalf("results %v, want both files Done", rs)
+	}
+	if want := []string{"guard", "commit", "unlock"}; !slices.Equal(events, want) {
+		t.Errorf("events %v, want %v: the one block's commit under its files' guards", events, want)
+	}
+}
+
+// RFC 8 §6.3 (Mark), §2.5, RFC 1 §1.3: a process crash between a block's
+// commit and its report, over the real journal on a real directory, loses
+// only the report: after the restart every byte is still Dirty and reads
+// back, and a re-offer's commit finds every ref committed and reports it. A
+// commit the crash undid, or a re-offer that left refs it found committed
+// unreported, fails a check.
+func TestCrashBetweenCommitAndMarkIsRecoveredByAReoffer(t *testing.T) {
+	f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 95, shortFile)
+	c.d.Offers = &reportFaults{Offers: c.d.Offers, fail: 1} // the crash comes before the report reaches the journal
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, errReport) {
+		t.Fatalf("results %v, want the file Retry with its report lost", rs)
+	}
+	first := entity.BlockName(c.puts.Flow.Names()[0])
+	f.Crash()
+	stillDirty(t, f, id, content)
+
+	again := newCarving(t, f, 0, id) // over the restarted process's handle
+	f.Clock.Advance(maxAge)
+	if rs := offload.Run(t.Context(), again.d, again.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Fatalf("after the restart: results %v, want the file Done", rs)
+	}
+	if got := f.Offloaded(id); !slices.Equal(got, whole(int64(len(content)))) {
+		t.Errorf("Offloaded after the re-offer %v, want the whole file", got)
+	}
+	for _, s := range spans(t, f, id, int64(len(content))) {
+		if s.Class != entity.Carved || s.Loc.Block != first {
+			t.Errorf("span [%d, +%d) %v in block %x, want carved in the first block %x, committed before the crash", s.Offset, s.Length, s.Class, s.Loc.Block, first)
+		}
 	}
 }
