@@ -439,8 +439,9 @@ func TestBitsMergeAsTheJournalsDo(t *testing.T) {
 	}
 }
 
-// A stranded tag's content is never released: Release answers ErrStranded
-// before it looks at the extents' shape, and releases nothing, while Unmark,
+// A stranded tag's content is never released or offered: Release answers
+// ErrStranded before it looks at the extents' shape, and releases nothing,
+// OffloadMany answers it offering nothing, while Unmark,
 // which the journal does not gate on a strand, still clears the bit.
 func TestReleaseOfAStrandedTagAgreesWithTheJournal(t *testing.T) {
 	for _, c := range evictJournals {
@@ -458,6 +459,14 @@ func TestReleaseOfAStrandedTagAgreesWithTheJournal(t *testing.T) {
 			if err := ev.Release(t.Context(), id, []journal.Extent{x}); !errors.Is(err, journal.ErrStranded) {
 				t.Errorf("Release of a stranded tag's offloaded extent = %v, want ErrStranded", err)
 			}
+			err := h.OffloadMany(t.Context(), []journal.Capture{{ID: id, Through: v}}, 0, 0,
+				func(context.Context, []journal.Offer, func(journal.FileID, []journal.Extent) error) error {
+					t.Error("OffloadMany of a stranded tag called its callback, want it refused first")
+					return nil
+				})
+			if !errors.Is(err, journal.ErrStranded) {
+				t.Errorf("OffloadMany of a stranded tag = %v, want ErrStranded", err)
+			}
 			if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrStranded) {
 				t.Errorf("Release of a negative length on a stranded tag = %v, want ErrStranded before the shape", err)
 			}
@@ -469,6 +478,51 @@ func TestReleaseOfAStrandedTagAgreesWithTheJournal(t *testing.T) {
 			}
 			if got, want := bits(in, id), []journal.IndexEntry{{Extent: x}}; !reflect.DeepEqual(got, want) {
 				t.Errorf("All after Unmark on a stranded tag = %+v, want %+v, its bit clear", got, want)
+			}
+		})
+	}
+}
+
+// Two fills of one version are two records, which the journal never joins:
+// after an Unmark splits the first, the second stays its own entry. A fake
+// that merged pieces by version alone fails here. The fake runs without its
+// segment model, which refuses a fill.
+func TestFillsOfOneVersionStayApartAsTheJournalsDo(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T) (engine.Journal, inspector)
+	}{
+		{"fake", func(t *testing.T) (engine.Journal, inspector) {
+			j := openedFake(t).(*FakeJournal)
+			return j, j.Inspect()
+		}},
+		evictJournals[1],
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			j, in := c.open(t)
+			h, ev := evictShare(t, j)
+			ctx := t.Context()
+			id := journal.NewFileID([16]byte{'f'})
+			v := write(t, h, journal.NewFileID([16]byte{'v'}), 0, "v") // the fills' version
+			for _, off := range []int64{0, 4} {
+				_, _, _, asOf, err := h.ReadAt(ctx, id, off, make([]byte, 4))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Fill(ctx, id, off, []byte("fill"), asOf, v); err != nil {
+					t.Fatalf("Fill at %d: %v", off, err)
+				}
+			}
+			if err := ev.Unmark(ctx, id, []journal.Extent{{Off: 0, Len: 1}}); err != nil {
+				t.Fatalf("Unmark [0, 1): %v", err)
+			}
+			want := []journal.IndexEntry{
+				{Extent: journal.Extent{Off: 0, Len: 1}},
+				{Extent: journal.Extent{Off: 1, Len: 3}, Offloaded: true},
+				{Extent: journal.Extent{Off: 4, Len: 4}, Offloaded: true},
+			}
+			if got := bits(in, id); !reflect.DeepEqual(got, want) {
+				t.Errorf("All after two fills of one version and an Unmark of [0, 1) = %+v, want %+v", got, want)
 			}
 		})
 	}

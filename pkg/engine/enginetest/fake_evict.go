@@ -18,9 +18,10 @@ import (
 // hold is passed over and a zero-length extent names nothing. A done context
 // is refused first, then a closed handle, then a stranded tag with
 // ErrStranded, all before the extents' shape, and a read-only journal after
-// their shape and before their bits. Release frees no storage: with the segment model on, the
-// released bytes stay on their segment and become unreclaimed there at once,
-// even with the sync timer held, until a repack retires the segment.
+// their shape and before their bits. Release frees no storage: with the
+// segment model on, the released bytes stay on their segment and become
+// unreclaimed there at once, even with the sync timer held, until a repack
+// retires the segment.
 //
 // ponytail: it appends no release record and draws no headroom. So a Sync's
 // marks never cover one, neither the headroom nor the index's cap refuses it,
@@ -131,6 +132,16 @@ func (h *FakeHandle) Unmark(ctx context.Context, id journal.FileID, extents []jo
 	}
 
 	return nil
+}
+
+// stranded reports whether h is open on a tag Strand named, which the
+// journal's offers and releases refuse with ErrStranded once a closed handle
+// has been refused.
+func (h *FakeHandle) stranded() bool {
+	h.j.mu.Lock()
+	defer h.j.mu.Unlock()
+
+	return !h.closed && slices.Contains(h.j.stranded, h.tag)
 }
 
 // extentShape refuses an extent no record can carry, as the journal's calls

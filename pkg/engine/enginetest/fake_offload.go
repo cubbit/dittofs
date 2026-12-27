@@ -33,14 +33,18 @@ func (j *FakeJournal) offloadedBits(tag journal.ShareTag) int64 {
 // limit; and marks offloaded what report names, as the journal does (RFC 1
 // §3.3). An offer holds the pieces' bytes as the call starts, so a write while fn
 // runs changes what ReadAt returns and never what Offered does: no write
-// changes a piece's bytes in place. A widen above
-// zero answers ErrNotImplemented: the fake offers no neighbour.
+// changes a piece's bytes in place. An open handle of a stranded tag is
+// refused with ErrStranded, offering nothing. A widen above zero answers
+// ErrNotImplemented: the fake offers no neighbour.
 //
 // ponytail: the fake keeps only a file's newest bytes, so where a write above
 // Through overwrote bytes at or below it, it offers nothing there, while the
 // journal offers the older version, retained. Retain superseded pieces when
 // a test overwrites content between a capture and its offer.
 func (h *FakeHandle) OffloadMany(ctx context.Context, files []journal.Capture, limit, widen int64, fn func(ctx context.Context, offers []journal.Offer, report func(id journal.FileID, offloaded []journal.Extent) error) error) error {
+	if h.stranded() {
+		return journal.ErrStranded
+	}
 	if widen > 0 {
 		return fmt.Errorf("enginetest: an offer's neighbours: %w", journal.ErrNotImplemented)
 	}
@@ -177,14 +181,15 @@ func setBits(pieces []piece, x journal.Extent, on bool, accept func(piece) bool)
 	return mergePieces(out)
 }
 
-// mergePieces joins each run of adjacent pieces of one record — the same
-// version on the same segment — whose offloaded bits agree into one piece,
-// as the journal keeps one index entry for such bytes.
+// mergePieces joins each run of adjacent pieces of one record on one segment
+// whose offloaded bits agree into one piece, as the journal keeps one index
+// entry for such bytes; pieces of two records stay apart, though their
+// versions match, as two fills of one version do.
 func mergePieces(pieces []piece) []piece {
 	var out []piece
 	for _, p := range pieces {
 		if n := len(out); n > 0 {
-			if q := &out[n-1]; q.end() == p.off && q.v == p.v && q.seg == p.seg && q.offloaded == p.offloaded {
+			if q := &out[n-1]; q.end() == p.off && q.rec == p.rec && q.seg == p.seg && q.offloaded == p.offloaded {
 				q.b = slices.Concat(q.b, p.b)
 				continue
 			}
