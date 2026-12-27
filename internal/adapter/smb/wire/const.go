@@ -33,6 +33,8 @@ const (
 	// it made (MS-SMB2 3.3.5.7).
 	CommandTreeConnect    = 0x0003
 	CommandTreeDisconnect = 0x0004
+	// CommandCreate is CREATE, whose missing name has a status of its own.
+	CommandCreate = 0x0005
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
 	// the protocol's router refuses it, ErrCancel in hand.
 	CommandCancel = 0x000C
@@ -102,6 +104,7 @@ const (
 	StatusInvalidParameter      = 0xC000000D
 	StatusAccessDenied          = 0xC0000022
 	StatusObjectNameInvalid     = 0xC0000033
+	StatusObjectNameNotFound    = 0xC0000034
 	StatusObjectPathNotFound    = 0xC000003A
 	StatusObjectPathSyntaxBad   = 0xC000003B
 	StatusInsufficientResources = 0xC000009A

@@ -16,6 +16,7 @@ import (
 // wire.
 const (
 	statusObjectNameInvalid   core.Status = 0xC0000033
+	statusObjectNameNotFound  core.Status = 0xC0000034
 	statusObjectPathNotFound  core.Status = 0xC000003A
 	statusObjectPathSyntaxBad core.Status = 0xC000003B
 )
@@ -23,12 +24,16 @@ const (
 // maxName is the bound the tests judge a name by, as a share reports it.
 const maxName = 255
 
-// statusOf is the status the error table answers err with, 0 for none.
+// commandCreate is CREATE's code, written from MS-SMB2 2.2.1.2, not from wire.
+const commandCreate = 0x0005
+
+// statusOf is the status the error table answers a CREATE's err with, 0 for
+// none.
 func statusOf(err error) core.Status {
 	if err == nil {
 		return 0
 	}
-	s, _, _, _ := errorTable().Map(err, &core.Op{}, 0)
+	s, _, _, _ := errorTable().Map(err, &core.Op{Code: commandCreate}, 0)
 	return s
 }
 
@@ -209,8 +214,8 @@ func TestPathResolves(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"none", `a\none`, `a\b\none`} {
-		if _, err := open(path); !errors.Is(err, vfs.ErrNotFound) || errors.Is(err, errPathNotFound) {
-			t.Errorf("an open of %q, whose last name is missing: %v, want the service's ErrNotFound", path, err)
+		if _, err := open(path); statusOf(err) != statusObjectNameNotFound {
+			t.Errorf("an open of %q, whose last name is missing: %v, answered %#x, want STATUS_OBJECT_NAME_NOT_FOUND", path, err, uint32(statusOf(err)))
 		}
 	}
 	if _, err := open("a\\b\\f\uf021\\x\\y"); !errors.Is(err, vfs.ErrNotDir) {
