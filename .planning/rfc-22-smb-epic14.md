@@ -313,8 +313,8 @@ Rules: 7, 10.
 
 **Deliverables:**
 
-- the script `errors`: a step for each status of the error table that a client can provoke and no other script does, such as `STATUS_DIRECTORY_NOT_EMPTY`, `STATUS_CANNOT_DELETE`, `STATUS_EA_TOO_LARGE` and `STATUS_DUPLICATE_OBJECTID`;
-- the script `refused`: the control codes RFC 22 Appendix F refuses, the classes Appendix E.3 refuses, `FILE_OPEN_BY_FILE_ID`, and a command, a class and a control code that do not exist;
+- the script `errors`: a step for each status of the error table that a client can provoke and no other script does, such as `STATUS_DIRECTORY_NOT_EMPTY`, `STATUS_CANNOT_DELETE`, `STATUS_DISK_FULL` and `STATUS_DUPLICATE_OBJECTID`;
+- the script `refused`: the control codes RFC 22 Appendix F refuses, the classes Appendix E.3 refuses, and a command, a class and a control code that do not exist. `FILE_OPEN_BY_FILE_ID` is a step of `open`, with the other create options;
 - the list of unprovoked statuses, a table in the test: a status, why no client makes Samba answer it, and the test that covers it. Some need a disk fault, a full store or an outage below the server; to inject those on both sides would cost 2 to 3 man-days more, and some have no equivalent in Samba;
 - `TestEveryStatus`, which reads the error table's golden file, the statuses the scripts declare, and that list.
 
