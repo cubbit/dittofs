@@ -239,10 +239,11 @@ const besideDirectory uint32 = 0x00000002 | 0x00000010 | 0x00000020 | 0x00000100
 // and an option not served keeps its own refusal beside it.
 func TestDirectoryOptions(t *testing.T) {
 	const directory, unserved = 0x00000001, 0x00102080
+	const deleteOnClose = 0x00001000 // refused beside it for a file already there
 	for i := 1; i < 24; i++ {
 		var want error
 		switch bit := uint32(1) << i; {
-		case unserved&bit != 0:
+		case (unserved|deleteOnClose)&bit != 0:
 			want = ErrOptionUnserved
 		case besideDirectory&bit == 0:
 			want = ErrCreateOption
@@ -261,6 +262,30 @@ func TestDirectoryOptions(t *testing.T) {
 		}
 		if err := CreateOptions(0x1, d, 0, &r); err != nil || r.Disposition != d {
 			t.Errorf("disposition %d alone: %v, disposition %d asked", d, err, r.Disposition)
+		}
+	}
+}
+
+// Until an open can state its type, one that would delete an object of the type
+// not asked for as it closes is refused, and one that makes the object is not.
+func TestDeleteOnCloseStatesItsType(t *testing.T) {
+	const directory, nonDirectory, deleteOnClose, reparse = 0x00000001, 0x00000040, 0x00001000, 0x00200000
+	for _, c := range []struct {
+		name    string
+		options uint32
+		d       vfs.Disposition
+		want    error
+	}{
+		{"FILE_DIRECTORY_FILE, FILE_OPEN", directory, vfs.OpenExisting, ErrOptionUnserved},
+		{"FILE_DIRECTORY_FILE, FILE_OPEN_IF", directory, vfs.OpenOrCreate, ErrOptionUnserved},
+		{"FILE_DIRECTORY_FILE, FILE_CREATE", directory, vfs.CreateNew, nil},
+		{"FILE_NON_DIRECTORY_FILE beside a reparse point, FILE_OPEN", nonDirectory | reparse, vfs.OpenExisting, ErrOptionUnserved},
+		{"FILE_NON_DIRECTORY_FILE beside a reparse point, FILE_CREATE", nonDirectory | reparse, vfs.CreateNew, nil},
+		{"FILE_NON_DIRECTORY_FILE, FILE_OPEN", nonDirectory, vfs.OpenExisting, nil},
+	} {
+		var r vfs.OpenRequest
+		if err := CreateOptions(uint32(vfs.Delete), c.d, c.options|deleteOnClose, &r); !errors.Is(err, c.want) || r.DeleteOnClose != (c.want == nil) {
+			t.Errorf("%s with FILE_DELETE_ON_CLOSE: %v, deleted on close %t; want %v", c.name, err, r.DeleteOnClose, c.want)
 		}
 	}
 }

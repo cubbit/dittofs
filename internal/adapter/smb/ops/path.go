@@ -11,12 +11,12 @@ import (
 
 // The refusals of a path, each a row of the error table.
 var (
-	errNameInvalid      = errors.New("smb: a path names what no file can be called")
-	errLeadingBackslash = errors.New("smb: a CREATE's path starts with a backslash")
-	errPathSyntax       = errors.New("smb: a CREATE's path starts above the share's root")
-	errStreamTarget     = errors.New("smb: a rename's target names a stream")
-	errPathNotFound     = errors.New("smb: a directory of a path does not exist")
-	errSymlink          = errors.New("smb: a CREATE's path goes through a symlink")
+	errNameInvalid   = errors.New("smb: a path names what no file can be called")
+	errPathParameter = errors.New("smb: a path no request may name: an absolute one, or a rename's empty one")
+	errPathSyntax    = errors.New("smb: a CREATE's path starts above the share's root")
+	errStreamTarget  = errors.New("smb: a rename's target names a stream")
+	errPathNotFound  = errors.New("smb: a directory of a path does not exist")
+	errSymlink       = errors.New("smb: a CREATE's path goes through a symlink")
 )
 
 // symlinkError is errSymlink with the target stored in the link met, which
@@ -44,20 +44,23 @@ type pathForm uint8
 const (
 	pathBad       pathForm = iota // refused, for no cause the forms below name
 	pathRoot                      // empty
-	pathFile                      // a file
+	pathFile                      // a file, or a directory
+	pathData                      // a file's own data, "name::$DATA", which no directory has
 	pathStream                    // a file's named stream
 	pathBackslash                 // refused: it starts with a backslash
 	pathColon                     // refused: it starts with a colon, whatever follows
 	pathDotDot                    // refused: its first component is ".."
 )
 
-// create is the refusal of a CREATE's path of form f, nil for one it opens.
+// create is the refusal of a CREATE's path of form f, nil for one it opens. A
+// pathData opens a regular file alone, which the caller asks, and refuses
+// beside FILE_DIRECTORY_FILE (MS-FSA 2.1.5.1).
 func (f pathForm) create() error {
 	switch f {
-	case pathRoot, pathFile, pathStream:
+	case pathRoot, pathFile, pathData, pathStream:
 		return nil
 	case pathBackslash:
-		return errLeadingBackslash
+		return errPathParameter
 	case pathDotDot:
 		return errPathSyntax
 	default:
@@ -68,8 +71,10 @@ func (f pathForm) create() error {
 // rename is the refusal of a rename target of form f, nil for a file's name.
 func (f pathForm) rename() error {
 	switch f {
-	case pathFile:
+	case pathFile, pathData:
 		return nil
+	case pathRoot, pathBackslash: // MS-FSA 2.1.5.15.12
+		return errPathParameter
 	case pathStream, pathColon:
 		return errStreamTarget
 	default:
@@ -129,7 +134,10 @@ func parsePath(p string, rule vfs.NameRule, maxBytes int, naming bool) (smbPath,
 	if out.name, err = stored(base, rule, maxBytes); err != nil {
 		return smbPath{}, pathBad
 	}
-	if stream == "" {
+	switch {
+	case stream == "" && typed:
+		return out, pathData
+	case stream == "":
 		return out, pathFile
 	}
 	if out.stream, err = translate.NameFromSMB(stream, rule, maxBytes); err != nil {
@@ -156,9 +164,11 @@ func (h *Handlers) resolve(ctx context.Context, c vfs.Call, root vfs.Handle, p s
 		return pathTarget{h: root}, nil
 	}
 	dir := root
-	for _, name := range p.dirs {
+	for i, name := range p.dirs {
 		next, f, err := h.VFS.Lookup(ctx, c, dir, name)
-		if errors.Is(err, vfs.ErrNotFound) {
+		// Past the first name dir is one this walk found, so its going stale
+		// is a directory removed since; the root's is the share's.
+		if errors.Is(err, vfs.ErrNotFound) || i > 0 && errors.Is(err, vfs.ErrStale) {
 			return pathTarget{}, errPathNotFound
 		}
 		if err != nil {

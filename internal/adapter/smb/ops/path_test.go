@@ -62,7 +62,7 @@ func TestPathForms(t *testing.T) {
 		create, rename core.Status
 		want           string
 	}{
-		{"", served, invalid, ""},
+		{"", served, param, ""},
 		{"f", served, served, "f"},
 		{`a\b\f`, served, served, "a|b|f"},
 		{"b:s", served, refused, "b:s"},
@@ -74,10 +74,10 @@ func TestPathForms(t *testing.T) {
 		{"b::$data", served, served, "b"},
 		{`a\b::$DATA`, served, served, "a|b"},
 
-		{`\`, param, invalid, ""},
-		{`\dir`, param, invalid, ""},
-		{`\..`, param, invalid, ""},
-		{`\\a*`, param, invalid, ""},
+		{`\`, param, param, ""},
+		{`\dir`, param, param, ""},
+		{`\..`, param, param, ""},
+		{`\\a*`, param, param, ""},
 		{":", invalid, refused, ""},
 		{":s", invalid, refused, ""},
 		{"::$DATA", invalid, refused, ""},
@@ -142,10 +142,14 @@ func TestPathForms(t *testing.T) {
 }
 
 // A request that makes no file may name one a device is named as, which NFS
-// can have made; a windows share's names are passed as sent.
+// can have made; a file's own data is told from the name alone, which may be a
+// directory's; a windows share's names are passed as sent.
 func TestPathNamesByRequestAndShare(t *testing.T) {
 	if p, form := parsePath("CON", vfs.NamesPOSIX, maxName, false); form != pathFile || spell(p) != "CON" {
 		t.Errorf("an open of CON is form %d naming %q, want a file's, %d, naming CON", form, spell(p), pathFile)
+	}
+	if p, form := parsePath("b::$DATA", vfs.NamesPOSIX, maxName, false); form != pathData || spell(p) != "b" {
+		t.Errorf("b::$DATA is form %d naming %q, want a file's own data, %d, naming b", form, spell(p), pathData)
 	}
 	const sent = "a\uf022b"
 	if p, form := parsePath(sent, vfs.NamesWindows, maxName, true); form != pathFile || spell(p) != sent {
@@ -235,6 +239,40 @@ func TestPathResolves(t *testing.T) {
 		if _, err := h.resolve(t.Context(), c, root, p, false); statusOf(err) != statusObjectPathNotFound {
 			t.Errorf("a rename to %q, through a symlink: %v, want STATUS_OBJECT_PATH_NOT_FOUND", path, err)
 		}
+	}
+}
+
+// The walk keeps the stream it was given and the error the service answered, and
+// a directory removed after it was found is a missing one, where the root's
+// staleness is the share's.
+func TestPathWalkKeeps(t *testing.T) {
+	s := memory.New(t)
+	c := smbCall(t, s)
+	r, err := s.Create(t.Context(), s.Admin(), s.Store.Root, []byte("a"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o755)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := vfstest.Faults(s)
+	h := &Handlers{VFS: f}
+	walk := func(path string) (pathTarget, error) {
+		p, _ := parsePath(path, vfs.NamesPOSIX, maxName, true)
+		return h.resolve(t.Context(), c, s.Store.Root, p, true)
+	}
+	if at, err := walk(`a\b:s`); err != nil || !bytes.Equal(at.dir, r.Handle) || string(at.name) != "b" || string(at.stream) != "s" {
+		t.Errorf(`a\b:s is %q with the stream %q in %x, %v; want b with s in %x`, at.name, at.stream, at.dir, err, r.Handle)
+	}
+	f.Fail(vfs.OpLookup, vfs.ErrAccess)
+	if _, err := walk(`a\b`); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a walk refused access answers %v, want ErrAccess", err)
+	}
+	f.Fail(vfs.OpLookup, vfs.ErrStale)
+	if _, err := walk(`a\b`); !errors.Is(err, vfs.ErrStale) {
+		t.Errorf("a walk from a stale root answers %v, want ErrStale", err)
+	}
+	f.Hold(vfs.OpLookup).Release() // the first name's Lookup reaches the store
+	f.Fail(vfs.OpLookup, vfs.ErrStale)
+	if _, err := walk(`a\x\b`); statusOf(err) != statusObjectPathNotFound {
+		t.Errorf("a walk whose directory is removed under it answers %v, want STATUS_OBJECT_PATH_NOT_FOUND", err)
 	}
 }
 

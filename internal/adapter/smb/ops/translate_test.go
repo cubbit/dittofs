@@ -16,12 +16,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-// The statuses a CREATE's fields are refused with, written from MS-ERREF 2.3,
-// not from wire.
-const (
-	statusAccessDenied     core.Status = 0xC0000022
-	statusBadImpersonation core.Status = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
-)
+// statusBadImpersonation is STATUS_BAD_IMPERSONATION_LEVEL, written from
+// MS-ERREF 2.3, not from wire.
+const statusBadImpersonation core.Status = 0xC00000A5
 
 // translate reads the bits of CreateOptions by values of its own: each of
 // wire's asks what its name says. FileWriteThrough and FileNoEaKnowledge

@@ -29,7 +29,7 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		core.ErrorRow{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		core.ErrorRow{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
-		core.ErrorRow{Err: errLeadingBackslash, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: errPathParameter, Status: wire.StatusInvalidParameter},
 		core.ErrorRow{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
 		core.ErrorRow{Err: errStreamTarget, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
