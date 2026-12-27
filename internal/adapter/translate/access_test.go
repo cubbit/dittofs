@@ -103,7 +103,7 @@ var generics = map[uint32]vfs.Access{
 // Every bit of an access mask alone, and beside each set of generic bits: a
 // generic bit asks its rights and never itself, and any other bit, one that
 // names no right among them, stays as sent. What is mapped maps to itself.
-func TestFileRights(t *testing.T) {
+func TestGenericRights(t *testing.T) {
 	const sets = 1 << 4 // the sets of the four generic bits, the mask's highest
 	for set := range uint32(sets) {
 		for i := range 32 {
@@ -116,19 +116,19 @@ func TestFileRights(t *testing.T) {
 					want |= vfs.Access(bit)
 				}
 			}
-			got := FileRights(mask)
+			got := fileRights(mask)
 			if got != want {
-				t.Errorf("FileRights(%#x) is %#x, want %#x", mask, got, want)
+				t.Errorf("fileRights(%#x) is %#x, want %#x", mask, got, want)
 			}
-			if again := FileRights(uint32(got)); again != got {
-				t.Errorf("FileRights(%#x), mapped once from %#x, is %#x, want it unchanged", got, mask, again)
+			if again := fileRights(uint32(got)); again != got {
+				t.Errorf("fileRights(%#x), mapped once from %#x, is %#x, want it unchanged", got, mask, again)
 			}
 		}
 	}
-	if FileRights(0) != 0 {
-		t.Errorf("FileRights(0) is %#x, want nothing", FileRights(0))
+	if fileRights(0) != 0 {
+		t.Errorf("fileRights(0) is %#x, want nothing", fileRights(0))
 	}
-	if got := FileRights(0x02000000); got != vfs.MaximumAllowed {
+	if got := fileRights(0x02000000); got != vfs.MaximumAllowed {
 		t.Errorf("MAXIMUM_ALLOWED is %#x, want vfs.MaximumAllowed, %#x", got, vfs.MaximumAllowed)
 	}
 }
@@ -185,10 +185,9 @@ func TestDispositions(t *testing.T) {
 }
 
 // Every option bit alone sets the one field it maps to, changes nothing, or
-// is refused with r as it was; the type options, together with each other's
-// modifier, too.
+// is refused with r as it was; the type options, beside other options, too.
 func TestCreateOptions(t *testing.T) {
-	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}}
+	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting}
 	with := func(set func(*vfs.OpenRequest)) vfs.OpenRequest {
 		r := regular
 		set(&r)
@@ -218,15 +217,80 @@ func TestCreateOptions(t *testing.T) {
 	}
 	for options, want := range mapped {
 		// What the request held before is set again, not added to.
-		got := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateSymlink}, RegularOnly: true, DeleteOnClose: true, Backup: true}
-		if err := CreateOptions(options, &got); err != nil || !reflect.DeepEqual(got, want) {
+		got := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateSymlink}, RegularOnly: true, DeleteOnClose: true, Backup: true, Access: vfs.Delete, Disposition: vfs.Supersede}
+		if err := CreateOptions(0x1, vfs.OpenExisting, options, &got); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("options %#x ask %+v, %v; want %+v", options, got, err, want)
 		}
 	}
 	for options, want := range refused {
 		var got vfs.OpenRequest
-		if err := CreateOptions(options, &got); !errors.Is(err, want) || !reflect.DeepEqual(got, vfs.OpenRequest{}) {
+		if err := CreateOptions(0x1, vfs.OpenExisting, options, &got); !errors.Is(err, want) || !reflect.DeepEqual(got, vfs.OpenRequest{}) {
 			t.Errorf("options %#x ask %+v, %v; want nothing and %v", options, got, err, want)
+		}
+	}
+}
+
+// besideDirectory is what may stand beside FILE_DIRECTORY_FILE, written from
+// MS-FSA 2.1.5.1's ValidDirectoryCreateOptions, FILE_OPEN_BY_FILE_ID aside,
+// which is refused as not served.
+const besideDirectory uint32 = 0x00000002 | 0x00000010 | 0x00000020 | 0x00000100 | 0x00000400 | 0x00001000 | 0x00004000 | 0x00008000 | 0x00010000 | 0x00200000 | 0x00800000
+
+// A directory is asked for with the options and the dispositions it takes,
+// and an option not served keeps its own refusal beside it.
+func TestDirectoryOptions(t *testing.T) {
+	const directory, unserved = 0x00000001, 0x00102080
+	for i := 1; i < 24; i++ {
+		var want error
+		switch bit := uint32(1) << i; {
+		case unserved&bit != 0:
+			want = ErrOptionUnserved
+		case besideDirectory&bit == 0:
+			want = ErrCreateOption
+		}
+		if err := CreateOptions(0x1, vfs.OpenExisting, directory|1<<i, new(vfs.OpenRequest)); !errors.Is(err, want) {
+			t.Errorf("FILE_DIRECTORY_FILE beside option %#x: %v, want %v", 1<<i, err, want)
+		}
+	}
+	for d, want := range map[vfs.Disposition]error{
+		vfs.CreateNew: nil, vfs.OpenExisting: nil, vfs.OpenOrCreate: nil,
+		vfs.Supersede: ErrCreateOption, vfs.Overwrite: ErrCreateOption, vfs.OverwriteOrCreate: ErrCreateOption,
+	} {
+		var r vfs.OpenRequest
+		if err := CreateOptions(0x1, d, directory, &r); !errors.Is(err, want) || err == nil && r.Disposition != d {
+			t.Errorf("FILE_DIRECTORY_FILE with disposition %d: %v, disposition %d asked; want %v", d, err, r.Disposition, want)
+		}
+		if err := CreateOptions(0x1, d, 0, &r); err != nil || r.Disposition != d {
+			t.Errorf("disposition %d alone: %v, disposition %d asked", d, err, r.Disposition)
+		}
+	}
+}
+
+// An unbuffered open does not ask the append its own bit asks, and still asks
+// a generic bit's; one left asking nothing is refused, as one that asked
+// nothing is, and r is as it was.
+func TestCreateAccess(t *testing.T) {
+	const unbuffered = 0x00000008
+	const read, extend, maximum, write = 0x1, 0x4, 0x02000000, 0x40000000
+	for _, c := range []struct {
+		desired, options uint32
+		want             vfs.Access // 0 is refused
+	}{
+		{0, 0, 0},
+		{extend, 0, vfs.AppendData},
+		{0, unbuffered, 0},
+		{extend, unbuffered, 0},
+		{read | extend, unbuffered, vfs.ReadData},
+		{maximum | extend, unbuffered, vfs.MaximumAllowed},
+		{write | extend, unbuffered, generics[write]},
+	} {
+		var wantErr error
+		if c.want == 0 {
+			wantErr = ErrNoAccess
+		}
+		var got vfs.OpenRequest
+		err := CreateOptions(c.desired, vfs.OpenExisting, c.options, &got)
+		if !errors.Is(err, wantErr) || got.Access != c.want || err != nil && !reflect.DeepEqual(got, vfs.OpenRequest{}) {
+			t.Errorf("access %#x with options %#x asks %+v, %v; want access %#x, %v", c.desired, c.options, got, err, c.want, wantErr)
 		}
 	}
 }
@@ -248,27 +312,37 @@ func TestImpersonation(t *testing.T) {
 // hold no generic bit and map to themselves, a deny mode holds what is not
 // shared and nothing else, and an option refused changes nothing.
 func FuzzCreateMasks(f *testing.F) {
-	f.Add(uint32(0x80000000), uint32(7), uint32(1), uint32(0x00200040))
-	f.Add(uint32(0xf3ffffff), uint32(8), uint32(6), uint32(0x01000080))
-	f.Add(uint32(0), uint32(0), uint32(0), uint32(0xffffffff))
-	f.Fuzz(func(t *testing.T, access, share, disposition, options uint32) {
+	f.Add(uint32(0x80000000), uint32(7), uint32(1), uint32(0x00200040), uint32(2))
+	f.Add(uint32(0xf3ffffff), uint32(8), uint32(6), uint32(0x01000080), uint32(4))
+	f.Add(uint32(4), uint32(7), uint32(3), uint32(0x00000008), uint32(3))
+	f.Add(uint32(1), uint32(7), uint32(5), uint32(0x00000001), uint32(0))
+	f.Add(uint32(0), uint32(0), uint32(0), uint32(0xffffffff), uint32(0xffffffff))
+	f.Fuzz(func(t *testing.T, access, share, disposition, options, level uint32) {
 		const generic = 0xf0000000
-		rights := FileRights(access)
-		if rights&generic != 0 || FileRights(uint32(rights)) != rights {
-			t.Errorf("FileRights(%#x) is %#x, which holds a generic bit or maps on to %#x", access, rights, FileRights(uint32(rights)))
+		rights := fileRights(access)
+		if rights&generic != 0 || fileRights(uint32(rights)) != rights {
+			t.Errorf("fileRights(%#x) is %#x, which holds a generic bit or maps on to %#x", access, rights, fileRights(uint32(rights)))
 		}
 		if kept := vfs.Access(access &^ generic); rights&kept != kept {
-			t.Errorf("FileRights(%#x) is %#x, which drops %#x", access, rights, kept&^rights)
+			t.Errorf("fileRights(%#x) is %#x, which drops %#x", access, rights, kept&^rights)
 		}
 		deny, err := DenyMode(share)
 		if share > 7 != errors.Is(err, ErrShareAccess) || deny&^(vfs.ReadData|vfs.WriteData|vfs.Delete) != 0 {
 			t.Errorf("ShareAccess %#x denies %#x, %v", share, deny, err)
 		}
-		if d, err := Disposition(disposition); disposition > 5 != errors.Is(err, ErrDisposition) || (d == 0) != (err != nil) {
+		d, err := Disposition(disposition)
+		if disposition > 5 != errors.Is(err, ErrDisposition) || (d == 0) != (err != nil) {
 			t.Errorf("disposition %#x is %d, %v", disposition, d, err)
 		}
+		if err := Impersonation(level); level > 3 != errors.Is(err, ErrImpersonation) {
+			t.Errorf("impersonation level %#x: %v", level, err)
+		}
+		asked := access
+		if options&0x00000008 != 0 {
+			asked &^= 0x4
+		}
 		var r vfs.OpenRequest
-		switch err := CreateOptions(options, &r); {
+		switch err := CreateOptions(access, d, options, &r); {
 		case options&0xff000000 != 0:
 			if !errors.Is(err, ErrCreateOption) {
 				t.Errorf("options %#x: %v, want ErrCreateOption", options, err)
@@ -277,8 +351,16 @@ func FuzzCreateMasks(f *testing.F) {
 			if !errors.Is(err, ErrOptionUnserved) {
 				t.Errorf("options %#x: %v, want ErrOptionUnserved", options, err)
 			}
-		case err != nil || r.Create.Kind == 0:
-			t.Errorf("options %#x ask kind %d, %v; want them mapped", options, r.Create.Kind, err)
+		case options&1 != 0 && (options&^(1|besideDirectory) != 0 || disposition != 1 && disposition != 2 && disposition != 3):
+			if !errors.Is(err, ErrCreateOption) {
+				t.Errorf("options %#x with disposition %#x: %v, want ErrCreateOption", options, disposition, err)
+			}
+		case asked == 0:
+			if !errors.Is(err, ErrNoAccess) {
+				t.Errorf("access %#x with options %#x: %v, want ErrNoAccess", access, options, err)
+			}
+		case err != nil || r.Create.Kind == 0 || r.Access != fileRights(asked):
+			t.Errorf("access %#x with options %#x asks kind %d, access %#x, %v; want them mapped", access, options, r.Create.Kind, r.Access, err)
 		}
 	})
 }

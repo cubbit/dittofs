@@ -16,14 +16,19 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-// statusBadImpersonation is STATUS_BAD_IMPERSONATION_LEVEL, written from
-// MS-ERREF 2.3, not from wire.
-const statusBadImpersonation core.Status = 0xC00000A5
+// The statuses a CREATE's fields are refused with, written from MS-ERREF 2.3,
+// not from wire.
+const (
+	statusAccessDenied     core.Status = 0xC0000022
+	statusBadImpersonation core.Status = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
+)
 
 // translate reads the bits of CreateOptions by values of its own: each of
-// wire's asks what its name says.
+// wire's asks what its name says. FileWriteThrough and FileNoEaKnowledge
+// change nothing here, so they are held to MS-SMB2 2.2.13's values too, or a
+// wrong one would pass for a hint.
 func TestCreateOptionsAreWires(t *testing.T) {
-	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}}
+	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting}
 	dir, only, deleted, backup := regular, regular, regular, regular
 	dir.Create.Kind, only.RegularOnly, deleted.DeleteOnClose, backup.Backup = vfs.CreateDir, true, true, true
 	for _, c := range []struct {
@@ -40,20 +45,39 @@ func TestCreateOptionsAreWires(t *testing.T) {
 		{"FileWriteThrough", wire.FileWriteThrough, regular, 0},
 		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, regular, 0},
 		{"FileOpenByFileID", wire.FileOpenByFileID, vfs.OpenRequest{}, statusNotSupported},
+		{"FileCreateTreeConnection", wire.FileCreateTreeConnection, vfs.OpenRequest{}, statusNotSupported},
 		{"FileReserveOpfilter", wire.FileReserveOpfilter, vfs.OpenRequest{}, statusNotSupported},
 	} {
 		var got vfs.OpenRequest
-		if s := statusOf(translate.CreateOptions(c.options, &got)); s != c.status || !reflect.DeepEqual(got, c.want) {
+		if s := statusOf(translate.CreateOptions(1, vfs.OpenExisting, c.options, &got)); s != c.status || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s asks %+v, status %#x; want %+v, %#x", c.name, got, uint32(s), c.want, uint32(c.status))
+		}
+	}
+	for _, c := range []struct {
+		name      string
+		got, want uint32
+	}{
+		{"FileWriteThrough", wire.FileWriteThrough, 0x00000002},
+		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, 0x00000200},
+		{"FileCreateTreeConnection", wire.FileCreateTreeConnection, 0x00000080},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %#x, want %#x", c.name, c.got, c.want)
 		}
 	}
 }
 
-// Each value of a CREATE's fields nothing maps is refused with its status.
+// Each value of a CREATE's fields that is refused is refused with its status.
 func TestUnmappedCreateFieldsStatus(t *testing.T) {
 	share := func(v uint32) error { _, err := translate.DenyMode(v); return err }
 	disposition := func(v uint32) error { _, err := translate.Disposition(v); return err }
-	options := func(v uint32) error { return translate.CreateOptions(v, new(vfs.OpenRequest)) }
+	const unbuffered = 0x00000008 // FILE_NO_INTERMEDIATE_BUFFERING
+	access := func(v uint32) error {
+		return translate.CreateOptions(v, vfs.OpenExisting, unbuffered, new(vfs.OpenRequest))
+	}
+	options := func(v uint32) error {
+		return translate.CreateOptions(1, vfs.OpenExisting, v, new(vfs.OpenRequest))
+	}
 	for _, c := range []struct {
 		field string
 		judge func(uint32) error
@@ -68,6 +92,10 @@ func TestUnmappedCreateFieldsStatus(t *testing.T) {
 		{"CreateOptions", options, 0x01000000, statusInvalidParameter},
 		{"CreateOptions", options, 0x80000000, statusInvalidParameter},
 		{"CreateOptions", options, 0x00000080, statusNotSupported},
+		{"CreateOptions", options, 0x00000041, statusInvalidParameter},
+		{"DesiredAccess, unbuffered,", access, 5, 0},
+		{"DesiredAccess, unbuffered,", access, 4, statusAccessDenied},
+		{"DesiredAccess", access, 0, statusAccessDenied},
 		{"ImpersonationLevel", translate.Impersonation, 3, 0},
 		{"ImpersonationLevel", translate.Impersonation, 4, statusBadImpersonation},
 	} {
@@ -104,8 +132,8 @@ func TestGenericRightsGolden(t *testing.T) {
 		sent, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		_, name, _ = strings.Cut(name, "  ")
 		desired := binary.LittleEndian.Uint32(unhex(sent))
-		req := vfs.OpenRequest{H: made.Handle, Disposition: vfs.OpenExisting, Access: translate.FileRights(desired)}
-		if err := translate.CreateOptions(wire.FileOpenForBackupIntent, &req); err != nil {
+		req := vfs.OpenRequest{H: made.Handle}
+		if err := translate.CreateOptions(desired, vfs.OpenExisting, wire.FileOpenForBackupIntent, &req); err != nil {
 			t.Fatal(err)
 		}
 		r, err := s.Open(t.Context(), c, req)

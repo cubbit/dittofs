@@ -39,6 +39,7 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
 		core.ErrorRow{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
 		core.ErrorRow{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
 		core.ErrorRow{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
