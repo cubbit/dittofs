@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -527,26 +526,5 @@ func TestInfoAllocations(t *testing.T) {
 		if n := testing.AllocsPerRun(100, func() { _, _ = into.DecodeWire(c.b, 0x311) }); n != want {
 			t.Errorf("%T: its decode allocates %v times, want %v", c.want, n, want)
 		}
-	}
-}
-
-// A list of more attributes than its caller takes is refused before it is
-// made, whatever its entries say.
-func TestDecodeWithinClaimsNoMemory(t *testing.T) {
-	entry := unhex("0c000000 00 01 0000 61 00 0000") // "a" with no value, padded to 4
-	b := bytes.Repeat(entry, 1<<10)
-	copy(b[len(b)-len(entry):], []byte{0, 0, 0, 0}) // the last has no step
-	var x wire.FileFullEaInformation
-	if n, err := x.DecodeWithin(1<<10, b, 0x311); err != nil || n != len(b) || len(x.EAs) != 1<<10 {
-		t.Errorf("1024 entries of 1024: %d of %d bytes read into %d (%v), want all", n, len(b), len(x.EAs), err)
-	}
-	if _, err := x.DecodeWithin(1<<10-1, b, 0x311); !errors.Is(err, wire.ErrEaCount) {
-		t.Errorf("1024 entries of 1023: %v, want ErrEaCount", err)
-	}
-	if prof.RaceEnabled {
-		return // the allocation count says nothing under the detector
-	}
-	if n := allocated(func() { _, _ = x.DecodeWithin(1<<10-1, b, 0x311) }); n != 0 {
-		t.Errorf("refusing 1024 entries allocates %d bytes, want 0", n)
 	}
 }

@@ -64,15 +64,15 @@ var vectors = []vector{
 	{"CREATE", false, "samba-io-create-ea-request", 0x0311, &createRequest{createMessage: createMessage{
 		DesiredAccess: 0x02000000, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 5, Name: `smb2_open\torture_ntcreatex.txt`,
 		Contexts: []createContext{{Name: []byte("ExtA"), Data: capturedEAs}},
-	}, Asked: createContexts{EAs: []wire.FullEa{{Name: []byte("EAONE"), Value: []byte("VALUE1")}, {Name: []byte("SECONDEA"), Value: []byte("ValueTwo")}}}}},
+	}, Asked: createContexts{EAs: []createEA{{Name: []byte("EAONE"), Value: []byte("VALUE1")}, {Name: []byte("SECONDEA"), Value: []byte("ValueTwo")}}}}},
 	{"CREATE", false, "samba-io-create-sd-request", 0x0311, &createRequest{createMessage: createMessage{
 		DesiredAccess: 0x02000000, FileAttributes: 0x80, ShareAccess: 7, CreateDisposition: 2, CreateOptions: 0x00200060, Name: "test_create.dat",
 		Contexts: []createContext{{Name: []byte("SecD"), Data: capturedDescriptor}},
 	}, Asked: createContexts{SecurityDescriptor: capturedDescriptor}}},
 	{"CREATE", false, "samba-durable-reconnect1-request", 0x0311, &createRequest{createMessage: createMessage{
 		Name:     "durable_open_reopen2_FiA_2UCf.dat",
-		Contexts: []createContext{{Name: []byte("DHnC"), Reconnect: durableReconnect{0xef0988c6, 0x9036cd1a}}},
-	}, Asked: createContexts{Reconnect: &durableReconnect{0xef0988c6, 0x9036cd1a}}}},
+		Contexts: []createContext{{Name: []byte("DHnC"), Reconnect: durableReconnect{FileIDPersistent: 0xef0988c6, FileIDVolatile: 0x9036cd1a}}},
+	}, Asked: createContexts{Reconnect: &durableReconnect{FileIDPersistent: 0xef0988c6, FileIDVolatile: 0x9036cd1a}}}},
 	{"CREATE", false, "samba-durable-appinstance-request", 0x0311, &createRequest{createMessage: createMessage{
 		RequestedOplockLevel: 9, ImpersonationLevel: 2, DesiredAccess: 0x001f01ff, FileAttributes: 0x80, CreateDisposition: 3, CreateOptions: 0x00200064,
 		Name: "durable_v2_open_app_instance_wtvVh6#y.dat",

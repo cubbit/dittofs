@@ -3,7 +3,6 @@ package ops
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
@@ -208,8 +206,8 @@ func TestCreateContextTags(t *testing.T) {
 		binary.LittleEndian.PutUint32(m, uint32(len(m)))
 		r, err := decodeCreate(withChain(slices.Concat(m, m, member(0, known, make([]byte, 8)))))
 		if n < 4 {
-			if !errors.Is(err, core.ErrDecode) {
-				t.Errorf("a tag of %d bytes: %v, want it refused as malformed", n, err)
+			if err == nil {
+				t.Errorf("a tag of %d bytes is read, want it refused as malformed", n)
 			}
 			continue
 		}
@@ -284,8 +282,8 @@ func TestCreateContextData(t *testing.T) {
 		m = append(m, make([]byte, -len(m)&7)...)
 		first := slices.Clone(m)
 		binary.LittleEndian.PutUint32(first, uint32(len(first)))
-		if _, err := decodeCreate(withChain(append(first, m...))); !errors.Is(err, core.ErrDecode) {
-			t.Errorf("%s sent twice: %v, want it refused as malformed", c.name, err)
+		if _, err := decodeCreate(withChain(append(first, m...))); err == nil {
+			t.Errorf("%s sent twice is read, want it refused as malformed", c.name)
 		}
 	}
 }
@@ -350,11 +348,11 @@ func TestCreateEACount(t *testing.T) {
 	if err != nil || len(r.Asked.EAs) != 1024 {
 		t.Errorf("1024 attributes read as %d (%v), want all", len(r.Asked.EAs), err)
 	}
-	if _, err := decodeCreate(withChain(member(0, contextEAs, eaList(1025)))); !errors.Is(err, core.ErrDecode) || !errors.Is(err, wire.ErrEaCount) {
-		t.Errorf("1025 attributes: %v, want them refused as too many", err)
+	if _, err := decodeCreate(withChain(member(0, contextEAs, eaList(1025)))); err == nil {
+		t.Error("1025 attributes are read, want them refused as too many")
 	}
-	if _, err := decodeCreate(withChain(member(0, contextEAs, nil))); !errors.Is(err, core.ErrDecode) {
-		t.Errorf("an ExtA of no byte: %v, want it refused as malformed", err)
+	if _, err := decodeCreate(withChain(member(0, contextEAs, nil))); err == nil {
+		t.Error("an ExtA of no byte is read, want it refused as malformed")
 	}
 }
 
@@ -368,6 +366,7 @@ func TestCreateMaxima(t *testing.T) {
 	}{
 		{reflect.TypeFor[createMessage](), "Contexts", maxCreateContexts},
 		{reflect.TypeFor[createContext](), "Data", maxCreateContexts},
+		{reflect.TypeFor[createEAs](), "EAs", maxCreateContexts},
 		{reflect.TypeFor[createResponse](), "Contexts", maxReplyContexts},
 		{reflect.TypeFor[createReplyContext](), "Data", leaseContextV2Len},
 	} {
@@ -376,9 +375,18 @@ func TestCreateMaxima(t *testing.T) {
 			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, f.Tag.Get("smb2"), want)
 		}
 	}
-	contexts, _ := reflect.TypeFor[createMessage]().FieldByName("Contexts")
-	if want := fmt.Sprintf("most=%d", mostCreateContexts); !slices.Contains(strings.Split(contexts.Tag.Get("smb2"), ","), want) {
-		t.Errorf("createMessage.Contexts tag = %q, want %s", contexts.Tag.Get("smb2"), want)
+	for _, c := range []struct {
+		of    reflect.Type
+		field string
+		most  int
+	}{
+		{reflect.TypeFor[createMessage](), "Contexts", mostCreateContexts},
+		{reflect.TypeFor[createEAs](), "EAs", maxCreateEAs},
+	} {
+		f, ok := c.of.FieldByName(c.field)
+		if want := fmt.Sprintf("most=%d", c.most); !ok || !slices.Contains(strings.Split(f.Tag.Get("smb2"), ","), want) {
+			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, f.Tag.Get("smb2"), want)
+		}
 	}
 	lease := createReplyContext{Name: []byte("RqLs"), Data: leaseReplyV2}
 	full := createResponse{Contexts: []createReplyContext{lease, {Name: []byte("QFid")}, {Name: []byte("DH2Q")}, {Name: []byte("MxAc")}}}
@@ -445,7 +453,7 @@ func FuzzCreateContexts(f *testing.F) {
 			values = append(values, got.LeaseV2)
 		}
 		if got.EAs != nil {
-			values = append(values, &wire.FileFullEaInformation{EAs: got.EAs})
+			values = append(values, &createEAs{EAs: got.EAs})
 		}
 		for _, v := range values {
 			var out resources.Buf

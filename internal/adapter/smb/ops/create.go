@@ -3,9 +3,6 @@ package ops
 import (
 	"errors"
 	"fmt"
-
-	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 )
 
 // createRequest is a CREATE's arguments: its message, and what the message's
@@ -307,7 +304,24 @@ type createContexts struct {
 	Lease              *leaseContext
 	LeaseV2            *leaseContextV2
 	SecurityDescriptor []byte
-	EAs                []wire.FullEa
+	EAs                []createEA
+}
+
+// createEAs is MS-SMB2 2.2.13.2.1's SMB2_CREATE_EA_BUFFER, MS-FSCC 2.4.16's
+// list, of at most maxCreateEAs entries.
+type createEAs struct {
+	EAs []createEA `smb2:"max=1048576,align=4,chain=NextEntryOffset,most=1024"`
+}
+
+// createEA is MS-FSCC 2.4.16's FILE_FULL_EA_INFORMATION. Its name and value are
+// the request's own bytes, copied by whatever keeps them.
+type createEA struct {
+	_     uint32 `smb2:"name=NextEntryOffset"`
+	Flags uint8
+	_     uint8  `smb2:"name=EaNameLength"`
+	_     uint16 `smb2:"name=EaValueLength"`
+	Name  []byte `smb2:"len=EaNameLength,max=255,nul"`
+	Value []byte `smb2:"len=EaValueLength,max=65535"`
 }
 
 const (
@@ -340,11 +354,11 @@ func readCreateContexts(cs []createContext) (createContexts, error) {
 	for i := range cs {
 		c := &cs[i]
 		if len(c.Name) < minContextName {
-			return createContexts{}, fmt.Errorf("%w: a create context whose name is %d bytes", core.ErrDecode, len(c.Name))
+			return createContexts{}, fmt.Errorf("a create context whose name is %d bytes", len(c.Name))
 		}
 		name := string(c.Name)
 		if seen[name] {
-			return createContexts{}, fmt.Errorf("%w: a CREATE with two %q contexts", core.ErrDecode, name)
+			return createContexts{}, fmt.Errorf("a CREATE with two %q contexts", name)
 		}
 		var err error
 		switch name {
@@ -392,14 +406,14 @@ func readCreateContexts(cs []createContext) (createContexts, error) {
 				err = errNoData
 				break
 			}
-			var list wire.FileFullEaInformation
-			_, err = list.DecodeWithin(maxCreateEAs, c.Data, 0)
+			var list createEAs
+			err = decodeWhole(&list, c.Data)
 			r.EAs = list.EAs
 		default:
 			continue
 		}
 		if err != nil {
-			return createContexts{}, fmt.Errorf("%w: a %q create context: %w", core.ErrDecode, name, err)
+			return createContexts{}, fmt.Errorf("a %q create context: %w", name, err)
 		}
 		seen[name] = true
 	}

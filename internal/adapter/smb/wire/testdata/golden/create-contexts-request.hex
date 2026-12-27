@@ -1,6 +1,6 @@
-# A CREATE request written by hand from MS-SMB2 2.2.13 and 2.2.13.2, with the
-# contexts the captures do not hold. Each byte of a number is another, so a field
-# read at another's place differs.
+# A CREATE request written by hand from MS-SMB2 2.2.13 and 2.2.13.2. No capture
+# holds its AppInstanceVersion, its SVHDX or an MxAc with a time. Each byte of a
+# number is another, so a field read at another's place differs.
 fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 5, 1 credit, Flags 0, NextCommand 0
 00 00 00 00 05 00 01 00
 00 00 00 00 00 00 00 00

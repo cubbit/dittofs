@@ -1365,6 +1365,110 @@ func (x *durableReplyV2) IsZero() bool {
 		x.Flags == 0
 }
 
+func (x *createEAs) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b, Base: wire.HeaderLen}
+	x.decodeSMB2(&d, v)
+	return d.N, d.Err
+}
+
+func (x *createEAs) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		return nil
+	}
+	e := wire.Encoder{B: out.B, Origin: len(out.B) - wire.HeaderLen}
+	x.encodeSMB2(&e, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *createEAs) decodeSMB2(d *wire.Decoder, v uint32) {
+	{
+		region := d.Rest(1048576)
+		if n := d.Most(wire.Links(region, 4, 8), 1024); n > 0 {
+			x.EAs = make([]createEA, 0, n)
+		}
+		for at := 0; at < len(region) && d.Err == nil; {
+			var m []byte
+			m, at = d.Link(region, at, 4)
+			var el createEA
+			sub := d.Sub(m)
+			el.decodeSMB2(&sub, v)
+			d.Join(&sub)
+			x.EAs = append(x.EAs, el)
+		}
+	}
+}
+
+func (x *createEAs) encodeSMB2(e *wire.Encoder, v uint32) {
+	{
+		at := e.Pos()
+		link := -1
+		for i := range x.EAs {
+			link = e.Link(link, 4)
+			sub := e.Sub()
+			x.EAs[i].encodeSMB2(&sub, v)
+			e.Join(&sub)
+		}
+		e.Rest(at, 1048576)
+	}
+}
+
+func (*createEAs) MaxWire(v uint32) int {
+	n := 0
+	n += 1048579
+	return n
+}
+
+func (x *createEAs) IsZero() bool {
+	return len(x.EAs) == 0
+}
+
+func (x *createEA) decodeSMB2(d *wire.Decoder, v uint32) {
+	var lEaNameLength, lEaValueLength int
+	d.Skip(4)
+	x.Flags = d.Uint8()
+	lEaNameLength = int(d.Uint8())
+	lEaValueLength = int(d.Uint16())
+	x.Name = d.Next(lEaNameLength, 255)
+	d.Nul()
+	x.Value = d.Next(lEaValueLength, 65535)
+}
+
+func (x *createEA) encodeSMB2(e *wire.Encoder, v uint32) {
+	var pEaNameLength, pEaValueLength int
+	e.Zero(4)
+	e.Uint8(x.Flags)
+	pEaNameLength = e.Hole(1)
+	pEaValueLength = e.Hole(2)
+	{
+		at := e.Pos()
+		e.Bytes(x.Name)
+		e.Len(pEaNameLength, 1, e.Pos()-at, 255)
+		e.Zero(1)
+	}
+	{
+		at := e.Pos()
+		e.Bytes(x.Value)
+		e.Len(pEaValueLength, 2, e.Pos()-at, 65535)
+	}
+}
+
+func (*createEA) MaxWire(v uint32) int {
+	n := 8
+	n += 256
+	n += 65535
+	return n
+}
+
+func (x *createEA) IsZero() bool {
+	return x.Flags == 0 &&
+		len(x.Name) == 0 &&
+		len(x.Value) == 0
+}
+
 func (x *closeRequest) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b, Base: wire.HeaderLen}
 	x.decodeSMB2(&d, v)
