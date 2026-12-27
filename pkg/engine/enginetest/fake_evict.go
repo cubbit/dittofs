@@ -15,8 +15,9 @@ import (
 // nothing, as the journal does (RFC 1 §3.5): if any held part has its
 // offloaded bit unset, it answers a NotOffloadedError listing every such part,
 // joined and in offset order, and releases nothing. A part the file does not
-// hold is passed over, a zero-length extent names nothing, and a done context
-// is refused first. Release frees no storage: with the segment model on, the
+// hold is passed over, a zero-length extent names nothing, a done context is
+// refused first, and a read-only journal after the extents' shape and before
+// their bits. Release frees no storage: with the segment model on, the
 // released bytes stay on their segment and become unreclaimed there at once,
 // even with the sync timer held, until a repack retires the segment.
 //
@@ -95,7 +96,8 @@ func (h *FakeHandle) Release(ctx context.Context, id journal.FileID, extents []j
 // as the journal does; a part the file does not hold is passed over. A
 // zero-length extent is refused with ErrZeroLength and a malformed one with
 // ErrInvalidExtent, clearing nothing; a read-only journal, then a done
-// context, are refused first.
+// context, are refused first, as the journal's handle refuses read-only
+// before its call begins.
 //
 // ponytail: it appends no unmark record and draws no headroom, so the
 // headroom never refuses it and there is no durability wait to fail. Model
