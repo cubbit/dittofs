@@ -21,12 +21,14 @@ func Run(t *testing.T, newService func(t *testing.T) vfs.Service) {
 	t.Run("Errors", func(t *testing.T) { neutralErrors(t, newService) })
 }
 
-// File is a serving service, a regular file it holds, and a call the service
-// admits to read and change that file.
+// File is a serving service, a regular file it holds, the directory that
+// holds the file, and a call the service admits to read and change the file
+// and to add names to the directory.
 type File struct {
 	vfs.Service
 	Call vfs.Call
 	H    vfs.Handle
+	Dir  vfs.Handle
 	// Lose loses the file's run [off, off+n), which one Write wrote, as a
 	// record that no longer verifies does: a Read stops before it. nil: the
 	// case reading up to a lost run is skipped, naming it.

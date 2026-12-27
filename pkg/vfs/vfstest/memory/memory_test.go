@@ -38,7 +38,7 @@ func TestRunOnFilePassesMemory(t *testing.T) {
 	suite.RunOnFile(t, func(t *testing.T) suite.File {
 		s := memory.New(t)
 		h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
-		return suite.File{Service: s, Call: s.Admin(), H: h}
+		return suite.File{Service: s, Call: s.Admin(), H: h, Dir: s.Store.Root}
 	})
 }
 

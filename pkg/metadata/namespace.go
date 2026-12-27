@@ -214,7 +214,11 @@ type NewFile struct {
 	// setgid and sticky coming from Mode. The audit list stays the
 	// inherited one unless the set names it, which asks the system-security
 	// right.
-	ACL      *entity.ACLSet
+	ACL *entity.ACLSet
+	// Xattrs are the new file's xattrs, applied in order in the create's
+	// transaction as ChangeXattrs applies a list, with no right asked on the
+	// new file. A list it refuses makes no file.
+	Xattrs   []entity.Xattr
 	Target   []byte
 	Device   entity.DeviceID
 	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
@@ -252,6 +256,9 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err := invalidACL(nf.ACL.Check()); err != nil {
 			return nil, entity.File{}, err
 		}
+	}
+	if err := checkXattrs(nf.Xattrs); err != nil {
+		return nil, entity.File{}, err
 	}
 	share, _, err := dir.Parse()
 	if err != nil {
@@ -365,6 +372,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		if err := putFile(tx, entity.JournalVersion{}, f); err != nil {
 			return err
+		}
+		if len(nf.Xattrs) > 0 { // a create carrying none scans nothing
+			if err := applyXattrs(tx, f, nf.Xattrs); err != nil {
+				return err
+			}
 		}
 		if err := chargeFile(tx, share, nil, &f); err != nil {
 			return err
