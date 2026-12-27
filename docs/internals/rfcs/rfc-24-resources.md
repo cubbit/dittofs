@@ -1286,14 +1286,15 @@ of what its address may still be charged, the rest of the quarter or of the pool
 whichever is less, and always at least one.
 
 > decision: a 64th of what is left. With all the slots each client asks for
-> until the quarter is spent, 245 Linux clients behind one NAT get 64 slots each
-> on an 8 GiB node, and the next one cannot mount. With a 64th the first 180 or
-> so get all 64, those after them fewer and fewer, and about 480 get in. A larger
-> part keeps every slot for more of them and lets fewer in: with an eighth, 1,000
-> clients of 16 slots each do not fit. The ceiling: on a node of less than about
-> 2.2 GiB even an address's first session gets fewer than 64 slots, 30 at 1 GiB;
-> and a session does not get slots back when others end. Withdraw it for slots
-> that grow and shrink with use, the `ponytail:` note above, once those exist.
+> until the quarter is spent, 244 Linux clients behind one NAT get 64 slots
+> each on an 8 GiB node, the next one what is left, and the one after it
+> cannot mount. With a 64th the first 180 or so get all 64, those after them
+> fewer and fewer, and about 480 get in. A larger part keeps every slot for
+> more of them and lets fewer in: with an eighth, 1,000 clients of 16 slots
+> each do not fit. The ceiling: on a node of less than about 2.1 GiB even an
+> address's first session gets fewer than 64 slots, 30 at 1 GiB; and a session
+> does not get slots back when others end. Withdraw it for slots that grow and
+> shrink with use, the `ponytail:` note above, once those exist.
 
 ### 4.6 Open state
 

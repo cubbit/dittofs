@@ -193,7 +193,8 @@ func TestReleasePastZeroIsCaughtOnTheAddress(t *testing.T) {
 // A refused address is named in a warning, at most one a minute, which counts
 // the refusals since its last. Another address's lines, and giving everything
 // back in between, change neither. One that holds nothing is forgotten after
-// its minute.
+// its minute, at the next line of another, and so are the refusals its last line
+// did not count.
 func TestARefusedAddressIsNamedOnceAMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &records{}

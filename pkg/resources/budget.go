@@ -217,14 +217,15 @@ func (b *Budget) Left(addr netip.Addr) int64 {
 }
 
 // refuseLocked counts one refusal of addr, whose share is s, at now. It reports
-// whether to log it, and how many before it were not.
+// whether to log it, and how many before it were not. It forgets the addresses
+// that hold nothing a minute after their line, with the refusals not told of, so
+// that addrs does not grow with every address ever refused.
 func (b *Budget) refuseLocked(addr netip.Addr, s share, now time.Time) (logs bool, unlogged int64) {
 	if !s.logged.IsZero() && now.Sub(s.logged) < lineEvery {
 		s.unlogged++
 		b.addrs[addr] = s
 		return false, 0
 	}
-	// Those that hold nothing were kept for the minute since their line alone.
 	maps.DeleteFunc(b.addrs, func(_ netip.Addr, o share) bool { return o.held == 0 && now.Sub(o.logged) >= lineEvery })
 	unlogged, s.logged, s.unlogged = s.unlogged, now, 0
 	b.addrs[addr] = s
