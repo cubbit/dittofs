@@ -890,6 +890,20 @@ func NewWithSmallBatches(t *testing.T, entries int, opts ...Option) *Fixture {
 	}, opts...)
 }
 
+// NewWithCountedBatches is NewWithSmallBatches with every transaction of its
+// store counted by the kv.Counting it answers, so a test reads the most keys
+// one of them wrote.
+func NewWithCountedBatches(t *testing.T, entries int, opts ...Option) (*Fixture, *kv.Counting) {
+	t.Helper()
+
+	c := &kv.Counting{}
+	f := newFixture(t, func(db kv.KV) kv.KV {
+		c.KV = limitedKV{KV: db, entries: entries}
+		return c
+	}, opts...)
+	return f, c
+}
+
 // failingKV is a kv.KV that lets left Updates through and then fails each
 // one; a negative left fails none. While setting holds a match, it also
 // fails each Update whose transaction sets a key the match accepts.

@@ -328,13 +328,19 @@ func zeroRecords(t *testing.T, f *enginetest.Fixture, id entity.FileID, refs ...
 // zero-ref commits as K needs, each at version 1, older than any write.
 func zeroRefs(t *testing.T, f *enginetest.Fixture, id entity.FileID, es ...entity.Extent) {
 	t.Helper()
+	zeroRefsAt(t, f, id, entity.VersionOf(1), es...)
+}
+
+// zeroRefsAt is zeroRefs with the refs at version v.
+func zeroRefsAt(t *testing.T, f *enginetest.Fixture, id entity.FileID, v entity.JournalVersion, es ...entity.Extent) {
+	t.Helper()
 	b := f.FS.Store.Content().Budget()
 	per := (b.K - b.File) / b.NewRef
 	for len(es) > 0 {
 		n := min(per, len(es))
 		refs := make([]entity.ChunkRef, n)
 		for i, e := range es[:n] {
-			refs[i] = entity.ChunkRef{Offset: e.Offset, Length: e.Length, Oldest: entity.VersionOf(1), Newest: entity.VersionOf(1)}
+			refs[i] = entity.ChunkRef{Offset: e.Offset, Length: e.Length, Oldest: v, Newest: v}
 		}
 		res, err := f.FS.Store.Content().Commit(t.Context(), metadata.BlockCommit{Namespace: f.Share.Namespace,
 			Files: []metadata.FileCommit{{Share: f.Share.ID, File: id, Refs: refs}}})
