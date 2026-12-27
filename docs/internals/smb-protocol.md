@@ -254,7 +254,7 @@ LOCK than in a READ or WRITE. `New` in `internal/adapter/smb/smb.go` builds the
 table. It serves `NEGOTIATE`, an SMB1 client's offer of SMB2 included,
 `TREE_CONNECT` and `TREE_DISCONNECT`, and no session can be set up yet, so the
 two tree commands are answered `STATUS_USER_SESSION_DELETED` on every
-connection. An unserved command is
+negotiated connection. An unserved command is
 `STATUS_NOT_SUPPORTED`, a request that does not decode
 `STATUS_INVALID_PARAMETER`, and a 3.1.1 client without SHA-512
 `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no reply, and a

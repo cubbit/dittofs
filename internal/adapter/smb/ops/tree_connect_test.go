@@ -3,7 +3,9 @@ package ops
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -102,12 +104,18 @@ func dialect(d uint16, ciphers ...protocol.Cipher) *protocol.Negotiated {
 // sealed is a 3.1.1 connection that can encrypt.
 func sealed() *protocol.Negotiated { return dialect(0x0311, protocol.CipherAES128GCM) }
 
-// run runs a command's message on s, and answers the calls it made with its
-// reply.
+// run is runAt 3.1.1.
 func (f *trees) run(t *testing.T, s *protocol.State, c vfs.Call, msg []byte) (smbharness.Reply, []vfs.Op) {
 	t.Helper()
+	return f.runAt(t, 0x0311, s, c, msg)
+}
+
+// runAt runs a command's message on s at dialect v, and answers the calls it
+// made with its reply.
+func (f *trees) runAt(t *testing.T, v core.Version, s *protocol.State, c vfs.Call, msg []byte) (smbharness.Reply, []vfs.Op) {
+	t.Helper()
 	f.calls.made = nil
-	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: c, State: s})
+	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: v, Call: c, State: s})
 	return rep, f.calls.made
 }
 
@@ -154,7 +162,8 @@ func connected(t *testing.T, rep smbharness.Reply, s *protocol.State) treeConnec
 }
 
 // leftNothing fails t where a refused TREE_CONNECT on s left a tree, an ID or
-// a charge.
+// a charge. The session's FileId table keeps nothing yet, so what a refusal
+// leaves there is not seen here.
 func (f *trees) leftNothing(t *testing.T, name string, s *protocol.State) {
 	t.Helper()
 	if s.Tree != nil || s.TreeMade || f.pool.Reserved() != 0 {
@@ -259,13 +268,17 @@ func TestEachKindOfSessionReachesWhatAdmitsIt(t *testing.T) {
 func TestATreeConnectsPathNamesAShare(t *testing.T) {
 	f := newTrees(t, memory.New)
 	// MS-SMB2 2.2.9.1's extension: TreeConnectContextOffset, its count of 0
-	// and 10 reserved bytes, then the path.
+	// and 10 reserved bytes, then the path. An offset inside it is refused even
+	// where the bytes there spell a path that connects.
 	const extension, header = 16, 64 + 8
-	extended := connect(t, f.share())
-	extended = slices.Insert(extended, header, make([]byte, extension)...)
-	extended[64+2] = 0x04 // SMB2_TREE_CONNECT_FLAG_EXTENSION_PRESENT
-	true311, atExtension := slices.Clone(extended), extended
+	flagged := func(msg []byte) []byte {
+		msg[64+2] = 0x04 // SMB2_TREE_CONNECT_FLAG_EXTENSION_PRESENT
+		return msg
+	}
+	true311 := flagged(slices.Insert(connect(t, f.share()), header, make([]byte, extension)...))
 	true311[64+4] = header + extension
+	inside := flagged(slices.Insert(connect(t, f.share()), header, make([]byte, extension-2)...))
+	inside[64+4] = header + extension - 2
 	for _, c := range []struct {
 		name string
 		msg  []byte
@@ -273,7 +286,8 @@ func TestATreeConnectsPathNamesAShare(t *testing.T) {
 	}{
 		{`\\server\share`, connect(t, f.share()), 0},
 		{"the extension, and the path's true offset", true311, 0},
-		{"the extension, and its own offset", atExtension, statusInvalidParameter},
+		{"the extension, and its own offset", flagged(connect(t, f.share())), statusInvalidParameter},
+		{"the extension, and an offset at its last two bytes", inside, statusInvalidParameter},
 		{"an empty path", connect(t, ""), statusInvalidParameter},
 		{`\\server\`, connect(t, `\\nas\`), statusInvalidParameter},
 		{`\\server`, connect(t, `\\nas`), statusInvalidParameter},
@@ -293,8 +307,28 @@ func TestATreeConnectsPathNamesAShare(t *testing.T) {
 	}
 }
 
+// Flags is reserved before 3.1.1, so its extension bit moves no path there.
+func TestAnOlderDialectsTreeConnectHasNoExtension(t *testing.T) {
+	f := newTrees(t, memory.New)
+	msg := connect(t, f.share())
+	msg[64+2] = 0x04
+	s := f.state(protocol.SessionAuthenticated, dialect(0x0302))
+	if rep, _ := f.runAt(t, 0x0302, s, f.signedIn(), msg); rep.Status != 0 {
+		t.Errorf("status %#x at 3.0.2 with bit 4 of the reserved field, want success", uint32(rep.Status))
+	}
+}
+
+// The codec's bound of a path is the named one.
+func TestTheTreePathsMaximum(t *testing.T) {
+	path, ok := reflect.TypeFor[treeConnectRequest]().FieldByName("Path")
+	want := fmt.Sprintf("max=%d", maxTreePath)
+	if !ok || !slices.Contains(strings.Split(path.Tag.Get("smb2"), ","), want) {
+		t.Errorf("treeConnectRequest.Path tag = %q, want %s", path.Tag.Get("smb2"), want)
+	}
+}
+
 // The longest path a client may send is looked up: a server's name of 255
-// characters and a share's of 80, each a surrogate pair.
+// characters, one UTF-16 unit each, and a share's of 80, two units each.
 func TestTheLongestPathIsLookedUp(t *testing.T) {
 	f := newTrees(t, memory.New)
 	s := f.state(protocol.SessionAuthenticated, sealed())
