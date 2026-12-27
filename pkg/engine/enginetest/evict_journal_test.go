@@ -185,6 +185,10 @@ func TestReleaseFiguresAgreeWithTheJournal(t *testing.T) {
 				t.Fatalf("Sync: %v", err)
 			}
 			synced := segmentOf(t, in, seg)
+			if synced.HeldBytes != segAfter.HeldBytes || synced.Allocated != segAfter.Allocated {
+				t.Errorf("segment %d once synced: held %d, allocated %d; want %d and %d, unmoved by the sync",
+					seg, synced.HeldBytes, synced.Allocated, segAfter.HeldBytes, segAfter.Allocated)
+			}
 			synced.HeldBytes, synced.Allocated = 0, 0
 			if want := (journal.SegmentInfo{ID: seg, SyncedThrough: -1}); !reflect.DeepEqual(synced, want) {
 				t.Errorf("segment %d once synced, its figures zeroed = %+v, want %+v", seg, synced, want)
@@ -350,14 +354,16 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 
 // The fake's own refusals and flags no agreement row can reach, since the
 // journal fixture cannot be made read-only or fail a segment on cue: a
-// read-only journal refuses both calls, Unmark before it looks at the
-// context, and a failed segment reads failed.
+// read-only journal refuses both calls, Release after the extents' shape and
+// before their bits, Unmark before the context and the shape; and a failed
+// segment reads failed.
 func TestTheFakesEvictionReadOnlyAndFailedSegment(t *testing.T) {
 	j := openedFakeWithSegments(t).(*FakeJournal)
 	h, ev := evictShare(t, j)
 	id := journal.NewFileID([16]byte{'o'})
 	v := write(t, h, id, 0, "offload!")
-	x := journal.Extent{Off: 0, Len: 8}
+	write(t, h, id, 8, "dirtyyyy")
+	x, dirty := journal.Extent{Off: 0, Len: 8}, journal.Extent{Off: 8, Len: 8}
 	markOffloaded(t, h, id, v, x)
 	j.AddFailed(1, 4, false)
 
@@ -374,13 +380,19 @@ func TestTheFakesEvictionReadOnlyAndFailedSegment(t *testing.T) {
 	j.ReadOnly(syscall.EROFS)
 	done, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := ev.Release(t.Context(), id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
-		t.Errorf("Release on a read-only journal = %v, want ErrJournalReadOnly", err)
+	if err := ev.Release(t.Context(), id, []journal.Extent{x, dirty}); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Release of an offloaded and a dirty extent on a read-only journal = %v, want ErrJournalReadOnly before the bits are probed", err)
+	}
+	if err := ev.Release(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrInvalidExtent) {
+		t.Errorf("Release of a negative length on a read-only journal = %v, want ErrInvalidExtent before the read-only refusal", err)
 	}
 	if err := ev.Unmark(done, id, []journal.Extent{x}); !errors.Is(err, journal.ErrJournalReadOnly) {
 		t.Errorf("Unmark on a read-only journal under a done context = %v, want ErrJournalReadOnly first", err)
 	}
-	if got := entriesOf(j.Inspect(), id); len(got) != 1 || !got[0].Offloaded {
-		t.Errorf("All's entries after the read-only refusals = %+v, want %v held, offloaded", got, x)
+	if err := ev.Unmark(t.Context(), id, []journal.Extent{{Off: 0, Len: -1}}); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Unmark of a negative length on a read-only journal = %v, want ErrJournalReadOnly before the shape", err)
+	}
+	if got := entriesOf(j.Inspect(), id); len(got) != 2 || !got[0].Offloaded || got[1].Offloaded {
+		t.Errorf("All's entries after the read-only refusals = %+v, want %v offloaded and %v dirty, both held", got, x, dirty)
 	}
 }
