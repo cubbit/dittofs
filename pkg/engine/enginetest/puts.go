@@ -123,7 +123,7 @@ func (u *Uploads) Names() []remote.Name {
 // NewPuts composes the put ports for namespace ns of st, whose record names
 // its configuration's scope.
 //
-// The syncer runs on the host's clock, so a row whose puts fail runs inside
+// The syncer runs on the host's clock, so a row whose put the syncer retries runs inside
 // a testing/synctest bubble, where the syncer's backoff between tries passes
 // on the bubble's clock and nothing sleeps; the fixture and this rig start
 // and stop inside a bubble. A row cannot drive a test clock

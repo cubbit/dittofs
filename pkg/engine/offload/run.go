@@ -1,31 +1,37 @@
 package offload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
 // Run takes one pass's files through the pipeline and answers one result per
-// file of p.Files, in its order. Until the pipeline commits the blocks it
-// puts, every file is Retry, its content left Dirty for a later pass, unless
-// the content the pass was offered was wholly removed, which ends it Done. A
-// file is Retry with its pass's failure, or Throttled when its only failures
-// were throttled puts (RFC 8 §6.3, O6). The pipeline retries nothing across
-// passes itself. Every state after the capture
-// runs inside the offer's callback, since the offered bytes are readable only
-// there; the registry's release runs when Run returns.
+// file of p.Files, in its order (RFC 8 §6.3, §6.1.1). A file is Done when
+// every extent it was offered was reported offloaded, or left Dirty by rule:
+// in the held last plan, or in a tail held at its young end. It is Retry with
+// its pass's first failure, or Throttled when its only failures were
+// throttled puts (O6), and Retry with no error when anything else stays
+// unreported: an extent a commit left out, a tail held at the limit, or the
+// whole file when the offer left it out. A pass whose offered content was
+// wholly removed ends every file Done. The pipeline retries nothing across
+// passes itself. Every state after the capture runs inside the offer's
+// callback, since the offered bytes are readable only there; the registry's
+// release runs when Run returns.
 //
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	removed := false
 	var a *assembly
+	var byID map[journal.FileID]journal.Offer
 	c, err := capture(ctx, p)
 	if err == nil {
 		defer c.end()
@@ -36,9 +42,14 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			if removed = p.Removed(); removed {
 				return nil
 			}
-			byID := offersByID(offers)
+			byID = offersByID(offers)
 			var err error
-			if a, err = assemble(d, p, func(pl carver.BlockPlan) error { return attempt(ctx, d, p, byID, pl) }); err != nil {
+			if a, err = assemble(d, p, report, func(pl carver.BlockPlan) error {
+				if len(pl.Carried) == 0 {
+					return commit(ctx, d, p, byID, a, pl, entity.BlockName{}, nil)
+				}
+				return attempt(ctx, d, p, byID, a, pl)
+			}); err != nil {
 				return err
 			}
 			emit := func(ci carver.ChunkInfo) error {
@@ -49,7 +60,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				}
 				return a.add(ci)
 			}
-			if err := carve(ctx, d, p, offers, emit); err != nil {
+			if err := carve(ctx, d, p, offers, emit, a.hold); err != nil {
 				return err
 			}
 			return a.finish(d.Clock.Now())
@@ -58,13 +69,14 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	if removed {
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
 	}
-	// Nothing is committed yet, so whatever a file had dirty is left unreported; a
-	// file the offer left out, at the limit or behind an unread record, is
-	// still dirty too.
 	rs := slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
-	if err == nil && a != nil {
-		for i, f := range p.Files {
-			rs[i].Err = a.failed[f.ID]
+	if err != nil || a == nil {
+		return rs
+	}
+	for i, f := range p.Files {
+		rs[i].Err = a.failed[f.ID]
+		switch o, offered := byID[journal.NewFileID(f.ID)]; {
+		case rs[i].Err != nil:
 			// decision: any Upload that ends in remote.ErrThrottled is
 			// Throttled, a store throttling every try past the syncer's
 			// bound included, not only a full syncer queue: the syncer
@@ -75,7 +87,24 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			if errors.Is(rs[i].Err, remote.ErrThrottled) {
 				rs[i].Outcome = workqueue.Throttled
 			}
+		case offered && covered(o.Dirty, slices.Concat(a.reported[f.ID], a.held[f.ID])):
+			rs[i].Outcome = workqueue.Done
 		}
 	}
 	return rs
+}
+
+// covered reports whether every byte of dirty lies in some extent of by.
+func covered(dirty []journal.OfferedExtent, by []entity.Extent) bool {
+	by = entity.MergeExtents(by)
+	for _, d := range dirty {
+		x := entity.Extent{Offset: d.Extent.Off, Length: d.Extent.Len}
+		// The first merged extent ending past x's start is the only one
+		// that can hold it.
+		i, _ := slices.BinarySearchFunc(by, x.Offset, func(e entity.Extent, off int64) int { return cmp.Compare(e.End(), off+1) })
+		if i == len(by) || !by[i].Contains(x) {
+			return false
+		}
+	}
+	return true
 }

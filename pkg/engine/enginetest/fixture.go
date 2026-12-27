@@ -236,6 +236,7 @@ type Fixture struct {
 	openTimes            []time.Time                     // the clock's time at each of the engine's opens of the journal in Dir, refused ones included
 	block                uint64                          // the engine's version block; zero is its default
 	free                 func(dir string) (int64, error) // the engine's free-space read; nil asks the filesystem
+	heapSlack            uint64                          // the live heap growth the test may leave; 0 is prof's default
 	svc                  Service                         // the service running now, built by compose
 	serving              bool                            // svc was started and is not yet stopped
 }
@@ -800,6 +801,13 @@ func WithVersionBlock(n uint64) Option {
 	return func(f *Fixture) { f.block = n }
 }
 
+// WithHeapSlack lets the test leave the live heap grown by up to n bytes
+// when it ends, for a test whose stores hold more than prof's default slack
+// at its end: the fixture's stores are still reachable when the check runs.
+func WithHeapSlack(n uint64) Option {
+	return func(f *Fixture) { f.heapSlack = n }
+}
+
 // WithFreeSpace has every engine the fixture builds read the free space of
 // the journal directory's filesystem through free, so a row that fills the
 // device through the seam reports the room it gives back.
@@ -964,8 +972,13 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	t.Helper()
 
 	// Registered first, so its checks run after every other cleanup has
-	// closed what it opened.
-	prof.Watch(t, prof.Options{})
+	// closed what it opened. The options are read off a probe, as the
+	// fixture they set up is built after it; each only sets a field.
+	probe := &Fixture{t: t, settings: fixtureSettings}
+	for _, o := range opts {
+		o(probe)
+	}
+	prof.Watch(t, prof.Options{HeapSlack: probe.heapSlack})
 
 	dir := t.TempDir()
 	seam, err := kit.NewSeam(dir)

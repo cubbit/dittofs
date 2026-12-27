@@ -112,6 +112,7 @@ func newCarvingWith(t *testing.T, f *enginetest.Fixture, o enginetest.PutsOption
 			}
 			return out, func() {}, nil
 		},
+		Guard:    func(context.Context, []entity.FileID) (func(), error) { return func() {}, nil },
 		Register: func([]journal.Offer) func() { return func() {} },
 		Removed:  func() bool { return false },
 	}
@@ -123,8 +124,8 @@ func newCarvingWith(t *testing.T, f *enginetest.Fixture, o enginetest.PutsOption
 	return c
 }
 
-// run runs the pass, failing the test unless every file ends Retry with no
-// error: nothing commits yet, so nothing is reported.
+// run runs the pass, failing the test unless every file ends with no error:
+// Done once all it was offered committed, Retry with what a limit held.
 func (c *carving) run(t *testing.T) {
 	t.Helper()
 	rs := offload.Run(t.Context(), c.d, c.p)
@@ -132,8 +133,8 @@ func (c *carving) run(t *testing.T) {
 		t.Fatalf("%d results, want one per file, %d", len(rs), len(c.p.Files))
 	}
 	for i, r := range rs {
-		if r.Outcome != workqueue.Retry || r.Err != nil {
-			t.Fatalf("file %d: %v, %v; want Retry with no error", i, r.Outcome, r.Err)
+		if r.Outcome == workqueue.Throttled || r.Err != nil {
+			t.Fatalf("file %d: %v, %v; want Done or Retry with no error", i, r.Outcome, r.Err)
 		}
 	}
 }
@@ -405,22 +406,36 @@ func TestCarveEndsAStretchAsItsEndSays(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.7, RFC 2 §2.4: an offer cut by the limit holds its tail, cuts as
-// one pass over the whole file would up to it, reports nothing, and counts
-// the bytes it cut and the tail it held; once the tail's oldest byte reaches
-// the maximum age, the tail is cut at the limit. A tail cut at the limit
-// before then would start the next pass off every content boundary.
+// RFC 8 §6.7, E20, RFC 2 §2.4: an offer cut by the limit holds its tail,
+// cuts as one pass over the whole file would up to it, and counts the bytes it
+// cut and the tail it held; it reports a prefix of its chunks, never the tail,
+// which stays Dirty, so the file is Retry. Once the file ages, the next pass
+// starts at the first byte left Dirty, one of the whole file's chunk
+// boundaries, and cuts as one pass over the whole file would from there. A
+// tail cut at the limit before then would start the next pass off every
+// content boundary; one reported would never be offered again.
 func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
-	f := enginetest.New(t)
-	_, id := f.File("a")
 	const size, limit = 3 << 20, 2 << 20
 	content := random(3, size)
-	write(t, f, id, 0, content)
+	// One pass over the whole aged file, on a fixture of its own.
+	var whole *carving
+	t.Run("whole", func(t *testing.T) {
+		wf := enginetest.New(t)
+		_, wid := wf.File("a")
+		write(t, wf, wid, 0, content)
+		whole = newCarving(t, wf, 0, wid)
+		wf.Clock.Advance(maxAge)
+		whole.run(t)
+	})
 
-	whole := newCarving(t, f, 0, id)
-	whole.run(t)
+	f := enginetest.New(t)
+	_, id := f.File("a")
+	write(t, f, id, 0, content)
 	cut := newCarving(t, f, limit, id)
-	cut.run(t)
+	rs := offload.Run(t.Context(), cut.d, cut.p)
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
+		t.Fatalf("results %v, want the file Retry with no error: its tail at the limit is unreported", rs)
+	}
 	held := last(cut.chunks)
 	if held >= limit || limit-held >= maxChunk {
 		t.Fatalf("chunks under the limit end at %d, want a tail of under Max %d bytes held before %d", held, maxChunk, limit)
@@ -428,28 +443,50 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	if len(cut.chunks) > len(whole.chunks) {
 		t.Fatalf("%d chunks under the limit, want no more than one pass over the whole file's %d", len(cut.chunks), len(whole.chunks))
 	}
-	if !slices.Equal(cut.chunks, whole.chunks[:len(cut.chunks)]) {
+	if !slices.Equal(cuts(cut.chunks), cuts(whole.chunks[:len(cut.chunks)])) {
 		t.Errorf("chunks under the limit %v, want the first %d of one pass over the whole file %v", extents(cut.chunks), len(cut.chunks), extents(whole.chunks))
 	}
 	if st := cut.carver(); st.Bytes != held || st.HeldBytes != limit-held || st.Chunks != int64(len(cut.chunks)) {
 		t.Errorf("carver_ bytes %d, held %d, chunks %d; want %d offered less the tail, the tail %d, %d",
 			st.Bytes, st.HeldBytes, st.Chunks, held, limit-held, len(cut.chunks))
 	}
-	// Nothing reports until the pass commits, so this holds whatever Carve
-	// does; it guards the tail once Assemble and Commit report.
-	if got := f.Offloaded(id); got != nil {
-		t.Errorf("Offloaded after the pass = %v, want nothing reported", got)
+	var from int64 // the first byte the pass left Dirty
+	if got := f.Offloaded(id); len(got) > 1 || len(got) == 1 && got[0].Offset != 0 {
+		t.Fatalf("Offloaded after the pass = %v, want a prefix of the file", got)
+	} else if len(got) == 1 {
+		from = got[0].End()
+	}
+	if from > held {
+		t.Fatalf("offloaded up to %d, want nothing past the held tail at %d", from, held)
+	}
+	k := slices.IndexFunc(whole.chunks, func(c carver.ChunkInfo) bool { return c.Offset == from })
+	if k < 0 {
+		t.Fatalf("offloaded up to %d, want one of the whole file's chunk boundaries %v", from, extents(whole.chunks))
 	}
 
 	// The aged pass adds to the same binding's series.
-	aged := newCarving(t, f, limit, id)
-	aged.p.Stats = cut.p.Stats
+	next := newCarving(t, f, 0, id)
+	next.p.Stats = cut.p.Stats
 	f.Clock.Advance(maxAge)
-	aged.run(t)
-	tile(t, aged.chunks, aged.p.Settings, content, 0, limit)
-	if st := aged.carver(); st.HeldBytes != limit-held || st.Bytes != held+limit {
-		t.Errorf("after the aged pass: carver_ bytes %d, held %d; want both passes' sums, %d and %d", st.Bytes, st.HeldBytes, held+limit, limit-held)
+	next.run(t)
+	if !slices.Equal(cuts(next.chunks), cuts(whole.chunks[k:])) {
+		t.Errorf("chunks of the aged pass %v, want one pass over the whole file's from %d, %v", extents(next.chunks), from, extents(whole.chunks[k:]))
 	}
+	if got := f.Offloaded(id); !slices.Equal(got, []entity.Extent{{Length: size}}) {
+		t.Errorf("Offloaded after the aged pass = %v, want the whole file", got)
+	}
+	if st := next.carver(); st.HeldBytes != limit-held || st.Bytes != held+size-from {
+		t.Errorf("after the aged pass: carver_ bytes %d, held %d; want both passes' sums, %d and %d", st.Bytes, st.HeldBytes, held+size-from, limit-held)
+	}
+}
+
+// cuts is each chunk's offset, length and ID, whichever file it is of.
+func cuts(chunks []carver.ChunkInfo) []carver.Chunk {
+	out := make([]carver.Chunk, len(chunks))
+	for i, c := range chunks {
+		out[i] = c.Chunk
+	}
+	return out
 }
 
 // RFC 8 §6.7, RFC 2 §5.2's P2: over refs dense enough that one chunk's commit
@@ -462,7 +499,9 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 // chunks replacing thousands of refs; one ended before its first byte would
 // never end.
 func TestCarveEndsARunBeforeRefsThatWouldPassK(t *testing.T) {
-	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
+	// Each of the 10⁴ runs commits a block of its own, which the store's
+	// memtables and the journal's reclaim index still hold when the check runs.
+	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries, enginetest.WithHeapSlack(64<<20))
 	_, id := f.File("a")
 	const at, refs, tail = 1<<20 + 3, 10_000, 512 << 10
 	const size = at + refs + tail
@@ -538,47 +577,59 @@ func TestCarveEndsARunOnlyWhereAWindowPassesK(t *testing.T) {
 		{"three adjacent refs, one key short of two a chunk", enginetest.FloorEntries + budgetReplaced - 1, 1, []int64{0, 1, 2}, 3, at + 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := enginetest.NewWithSmallBatches(t, c.entries)
-			_, id := f.File("a")
 			size := at + c.refs[len(c.refs)-1] + maxChunk
-			write(t, f, id, 0, random(4, int(size)))
-			if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
-				t.Fatalf("commit existence: %v", err)
-			}
-			ones := make([]entity.Extent, len(c.refs))
-			for i, r := range c.refs {
-				ones[i] = entity.ExtentOf(at+r, at+r+1)
-			}
-			zeroRefs(t, f, id, ones...)
 			content := random(5, int(size))
-			write(t, f, id, 0, content)
-
-			p := newCarving(t, f, 0, id)
-			b := p.d.Store.Budget()
-			if most := (b.K - b.NewRef - b.Block - b.File) / b.Replaced; most != c.most {
-				t.Fatalf("K %d lets a chunk replace %d refs, want %d", b.K, most, c.most)
-			}
-			// A budget end is real before the file ages too.
-			p.run(t)
-			if got := last(in(p.chunks, 0, c.end)); c.end != 0 && got != c.end {
-				t.Errorf("before the file ages the first run ends at %d, want %d", got, c.end)
-			}
-			p = newCarving(t, f, 0, id)
-			f.Clock.Advance(maxAge)
-			p.run(t)
-
-			tile(t, p.chunks, p.p.Settings, content, 0, size)
-			if got := p.carver().Stretches; got != c.runs {
-				t.Errorf("%d Cut calls, want %d", got, c.runs)
-			}
-			if got := last(in(p.chunks, 0, c.end)); c.end != 0 && got != c.end {
-				t.Errorf("the first run ends at %d, want %d", got, c.end)
-			}
-			for _, ch := range p.chunks {
-				if keys := ch.Keys + b.Block + b.File; keys > b.K {
-					t.Errorf("chunk [%d, +%d) commits %d keys, want at most K %d", ch.Offset, ch.Length, keys, b.K)
+			// A fixture each for the young pass and the aged one, as the
+			// young pass commits the runs it ends at the key budget.
+			setup := func(t *testing.T) (*enginetest.Fixture, entity.FileID) {
+				f := enginetest.NewWithSmallBatches(t, c.entries)
+				_, id := f.File("a")
+				write(t, f, id, 0, random(4, int(size)))
+				if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+					t.Fatalf("commit existence: %v", err)
 				}
+				ones := make([]entity.Extent, len(c.refs))
+				for i, r := range c.refs {
+					ones[i] = entity.ExtentOf(at+r, at+r+1)
+				}
+				zeroRefs(t, f, id, ones...)
+				write(t, f, id, 0, content)
+				return f, id
 			}
+
+			// A budget end is real before the file ages too.
+			t.Run("young", func(t *testing.T) {
+				f, id := setup(t)
+				p := newCarving(t, f, 0, id)
+				b := p.d.Store.Budget()
+				if most := (b.K - b.NewRef - b.Block - b.File) / b.Replaced; most != c.most {
+					t.Fatalf("K %d lets a chunk replace %d refs, want %d", b.K, most, c.most)
+				}
+				p.run(t)
+				if got := last(in(p.chunks, 0, c.end)); c.end != 0 && got != c.end {
+					t.Errorf("before the file ages the first run ends at %d, want %d", got, c.end)
+				}
+			})
+			t.Run("aged", func(t *testing.T) {
+				f, id := setup(t)
+				p := newCarving(t, f, 0, id)
+				b := p.d.Store.Budget()
+				f.Clock.Advance(maxAge)
+				p.run(t)
+
+				tile(t, p.chunks, p.p.Settings, content, 0, size)
+				if got := p.carver().Stretches; got != c.runs {
+					t.Errorf("%d Cut calls, want %d", got, c.runs)
+				}
+				if got := last(in(p.chunks, 0, c.end)); c.end != 0 && got != c.end {
+					t.Errorf("the first run ends at %d, want %d", got, c.end)
+				}
+				for _, ch := range p.chunks {
+					if keys := ch.Keys + b.Block + b.File; keys > b.K {
+						t.Errorf("chunk [%d, +%d) commits %d keys, want at most K %d", ch.Offset, ch.Length, keys, b.K)
+					}
+				}
+			})
 		})
 	}
 }
@@ -868,20 +919,27 @@ func TestCarveWidensPastABudgetEndInside(t *testing.T) {
 // maximum age, whichever file of the pass comes first. An age read from
 // another file of the pass cuts both tails or none.
 func TestCarveAgesEachFileByItself(t *testing.T) {
-	f := enginetest.New(t)
-	_, old := f.File("old")
-	_, young := f.File("young")
 	const size = 2 * minChunk // under Max: one chunk, cut only at a real end
-	write(t, f, old, 0, random(13, size))
-	write(t, f, young, 0, random(14, size))
-	for _, ids := range [][]entity.FileID{{old, young}, {young, old}} {
-		c := newCarving(t, f, 0, ids...)
-		aged := f.Clock.Now().Add(-maxAge)
-		c.p.Files[slices.Index(ids, old)].Oldest = aged
-		c.run(t)
-		if len(c.chunks) != 1 || c.chunks[0].File != old || !c.chunks[0].Oldest.Equal(aged) {
-			t.Errorf("files in order %v: %d chunks %+v, want one from the aged file %v, aged %v", ids, len(c.chunks), c.chunks, old, aged)
-		}
+	for _, oldFirst := range []bool{true, false} {
+		// A fixture each, as the first pass commits the aged file's chunk.
+		t.Run(fmt.Sprintf("old first %v", oldFirst), func(t *testing.T) {
+			f := enginetest.New(t)
+			_, old := f.File("old")
+			_, young := f.File("young")
+			write(t, f, old, 0, random(13, size))
+			write(t, f, young, 0, random(14, size))
+			ids := []entity.FileID{old, young}
+			if !oldFirst {
+				ids = []entity.FileID{young, old}
+			}
+			c := newCarving(t, f, 0, ids...)
+			aged := f.Clock.Now().Add(-maxAge)
+			c.p.Files[slices.Index(ids, old)].Oldest = aged
+			c.run(t)
+			if len(c.chunks) != 1 || c.chunks[0].File != old || !c.chunks[0].Oldest.Equal(aged) {
+				t.Errorf("files in order %v: %d chunks %+v, want one from the aged file %v, aged %v", ids, len(c.chunks), c.chunks, old, aged)
+			}
+		})
 	}
 }
 
