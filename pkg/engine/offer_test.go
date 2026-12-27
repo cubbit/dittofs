@@ -518,8 +518,9 @@ func (s *guardedCommits) Commit(ctx context.Context, bc entity.BlockCommit) (ent
 }
 
 // RFC 8 §6.4: a block's commit runs under the engine's guards of every file
-// it names, taken after the capture released them, and released once it
-// lands. A commit outside the guards, or guards left held, fails a check.
+// it names, and releases them once it lands; the capture released its own
+// before, or the commit would wait on them to the backstop. A commit outside
+// the guards, or guards left held, fails a check.
 func TestCommitRunsUnderItsFilesGuards(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")

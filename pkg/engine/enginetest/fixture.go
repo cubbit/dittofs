@@ -987,7 +987,8 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 
 	// Registered first, so its checks run after every other cleanup has
 	// closed what it opened. The options are read off a probe, as the
-	// fixture they set up is built after it; each only sets a field.
+	// fixture they set up is built after it; each only sets fields or fails
+	// the test, so applying them twice is safe.
 	probe := &Fixture{t: t, settings: fixtureSettings}
 	for _, o := range opts {
 		o(probe)

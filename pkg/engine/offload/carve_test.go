@@ -426,14 +426,14 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	const size, limit = 3 << 20, 2 << 20
 	content := random(3, size)
 	// One pass over the whole aged file, on a fixture of its own.
-	var whole *carving
+	var full *carving
 	if !t.Run("whole", func(t *testing.T) {
 		wf := enginetest.New(t)
 		_, wid := wf.File("a")
 		write(t, wf, wid, 0, content)
-		whole = newCarving(t, wf, 0, wid)
+		full = newCarving(t, wf, 0, wid)
 		wf.Clock.Advance(maxAge)
-		whole.run(t)
+		full.run(t)
 	}) {
 		t.FailNow()
 	}
@@ -450,11 +450,11 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	if held >= limit || limit-held >= maxChunk {
 		t.Fatalf("chunks under the limit end at %d, want a tail of under Max %d bytes held before %d", held, maxChunk, limit)
 	}
-	if len(cut.chunks) > len(whole.chunks) {
-		t.Fatalf("%d chunks under the limit, want no more than one pass over the whole file's %d", len(cut.chunks), len(whole.chunks))
+	if len(cut.chunks) > len(full.chunks) {
+		t.Fatalf("%d chunks under the limit, want no more than one pass over the whole file's %d", len(cut.chunks), len(full.chunks))
 	}
-	if !slices.Equal(cuts(cut.chunks), cuts(whole.chunks[:len(cut.chunks)])) {
-		t.Errorf("chunks under the limit %v, want the first %d of one pass over the whole file %v", extents(cut.chunks), len(cut.chunks), extents(whole.chunks))
+	if !slices.Equal(cuts(cut.chunks), cuts(full.chunks[:len(cut.chunks)])) {
+		t.Errorf("chunks under the limit %v, want the first %d of one pass over the whole file %v", extents(cut.chunks), len(cut.chunks), extents(full.chunks))
 	}
 	if st := cut.carver(); st.Bytes != held || st.HeldBytes != limit-held || st.Chunks != int64(len(cut.chunks)) {
 		t.Errorf("carver_ bytes %d, held %d, chunks %d; want %d offered less the tail, the tail %d, %d",
@@ -468,9 +468,9 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	if from > held {
 		t.Fatalf("offloaded up to %d, want nothing past the held tail at %d", from, held)
 	}
-	k := slices.IndexFunc(whole.chunks, func(c carver.ChunkInfo) bool { return c.Offset == from })
+	k := slices.IndexFunc(full.chunks, func(c carver.ChunkInfo) bool { return c.Offset == from })
 	if k < 0 {
-		t.Fatalf("offloaded up to %d, want one of the whole file's chunk boundaries %v", from, extents(whole.chunks))
+		t.Fatalf("offloaded up to %d, want one of the whole file's chunk boundaries %v", from, extents(full.chunks))
 	}
 
 	// The aged pass adds to the same binding's series.
@@ -478,10 +478,10 @@ func TestCarveHoldsATailAtTheLimitUntilItAges(t *testing.T) {
 	next.p.Stats = cut.p.Stats
 	f.Clock.Advance(maxAge)
 	next.run(t)
-	if !slices.Equal(cuts(next.chunks), cuts(whole.chunks[k:])) {
-		t.Errorf("chunks of the aged pass %v, want one pass over the whole file's from %d, %v", extents(next.chunks), from, extents(whole.chunks[k:]))
+	if !slices.Equal(cuts(next.chunks), cuts(full.chunks[k:])) {
+		t.Errorf("chunks of the aged pass %v, want one pass over the whole file's from %d, %v", extents(next.chunks), from, extents(full.chunks[k:]))
 	}
-	if got := f.Offloaded(id); !slices.Equal(got, []entity.Extent{{Length: size}}) {
+	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded after the aged pass = %v, want the whole file", got)
 	}
 	if st := next.carver(); st.HeldBytes != limit-held || st.Bytes != held+size-from {

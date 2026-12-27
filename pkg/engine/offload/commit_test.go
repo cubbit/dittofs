@@ -24,8 +24,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
-// commitFaults is the metadata store's content view with a fault set on one
-// Commit, the at'th from 1: fault runs in that call's place, over the store.
+// commitFaults is the metadata store's content view counting its Commits,
+// with a fault set on one, the at'th from 1: fault runs in that call's
+// place, over the store.
 type commitFaults struct {
 	offload.Store
 	at    int
@@ -74,7 +75,8 @@ func abandonFirst(ctx context.Context, s offload.Store, bc entity.BlockCommit) (
 }
 
 // reportFaults is a share's journal handle whose first fail reports fail
-// before they reach the journal.
+// before they reach the journal. A pass reports from one goroutine, so fail
+// needs no lock.
 type reportFaults struct {
 	offload.Offers
 	fail int
@@ -218,18 +220,6 @@ func TestReportFailureLeavesTheExtentsDirty(t *testing.T) {
 	}
 }
 
-// countedCommits is the metadata store's content view counting the commits
-// it passes through.
-type countedCommits struct {
-	offload.Store
-	n int
-}
-
-func (s *countedCommits) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
-	s.n++
-	return s.Store.Commit(ctx, bc)
-}
-
 // RFC 8 §6.3 (Commit), RFC 6 §4.1: an all-zero stretch records no intent and
 // puts nothing; its zero refs commit in one zero-ref commit, the file's
 // extents are reported and read back as zero refs. A zero ref put as a
@@ -241,7 +231,7 @@ func TestAllZeroStretchCommitsZeroRefsAlone(t *testing.T) {
 	write(t, f, id, 0, make([]byte, size))
 	c := newCarving(t, f, 0, id)
 	in := recordIntents(c)
-	commits := &countedCommits{Store: c.d.Store}
+	commits := &commitFaults{Store: c.d.Store} // no fault set: it only counts
 	c.d.Store = commits
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
@@ -587,8 +577,9 @@ func TestCommitWithinKReoffersWhatAPlanCannotFit(t *testing.T) {
 // over the real journal on a real directory, keeping no write it had not
 // synced, loses no byte: every byte either stays marked offloaded or is
 // Dirty again and reads back, and a re-offer's commit finds the refs the
-// pass committed and reports them. A mark that outlived its commit, or a
-// re-offer that left refs it found committed unreported, fails a check.
+// pass committed and reports them. A crash that kept a write it had not
+// synced, or a re-offer that left refs it found committed unreported, fails
+// a check.
 func TestCrashAfterThePassLosesNoByte(t *testing.T) {
 	f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 95, shortFile)
 	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
@@ -597,6 +588,11 @@ func TestCrashAfterThePassLosesNoByte(t *testing.T) {
 	first := entity.BlockName(c.puts.Flow.Names()[0])
 	f.Crash()
 
+	// The journal syncs no mark inside the pass, so the crash loses them all
+	// and the re-offer below has the committed refs to find.
+	if got := f.Offloaded(id); len(got) != 0 {
+		t.Fatalf("Offloaded after the crash %v, want every mark lost with the unsynced writes", got)
+	}
 	size := int64(len(content))
 	got := make([]byte, size)
 	if n, err := f.E.Read(t.Context(), f.Share.ID, id, 0, got); err != nil || !bytes.Equal(got[:n], content) {
@@ -619,7 +615,9 @@ func TestCrashAfterThePassLosesNoByte(t *testing.T) {
 
 // cancelOnCommit is the metadata store's content view whose Commit ends the
 // pass's context instead, as a deadline passing there would, and whose
-// Abandon refuses an ended context, as a store reached over a network does.
+// Abandon fails on an ended context, as a store reached over a network does:
+// the local store reads the context only on a conflict, so without the fault
+// an abandon under the ended context would pass unseen.
 type cancelOnCommit struct {
 	offload.Store
 	cancel context.CancelFunc
@@ -646,12 +644,49 @@ func TestAttemptEndedByItsContextIsAbandoned(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c.d.Store = cancelOnCommit{Store: c.d.Store, cancel: cancel}
-	if rs := offload.Run(ctx, c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, context.Canceled) {
+	if rs := offload.Run(ctx, c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, context.Canceled) {
 		t.Fatalf("results %v, want the file Retry with the ended context", rs)
 	}
 	stillDirty(t, f, id, content)
 	name := entity.BlockName(c.puts.Flow.Names()[0])
 	if intent, block := f.BlockRecords(name); intent || !block {
 		t.Errorf("block %x: intent %v, record %v; want its intent abandoned into a retired record", name, intent, block)
+	}
+}
+
+var errPass = errors.New("an injected pass failure")
+
+// RFC 8 §6.3: a pass that fails after a file's every block committed and was
+// reported still ends that file Done; the file the failure caught is Retry
+// with it. A pass failure handed to every file would back off a file whose
+// content is all offloaded.
+func TestPassFailureLeavesReportedFilesDone(t *testing.T) {
+	f := enginetest.New(t)
+	_, a := f.File("a")
+	_, b := f.File("b")
+	const size = 2 * carver.MinBlockTarget
+	write(t, f, a, 0, random(97, size))
+	write(t, f, b, 0, random(98, size))
+	c := newCarving(t, f, 0, a, b)
+	offload.OnPlanned(&c.p, func(pl carver.BlockPlan) error {
+		if !slices.ContainsFunc(pl.Refs, func(r carver.ChunkInfo) bool { return r.File == a }) {
+			return errPass // the first plan past a's last
+		}
+		return nil
+	})
+	f.Clock.Advance(maxAge)
+	rs := offload.Run(t.Context(), c.d, c.p)
+
+	if len(rs) != 2 {
+		t.Fatalf("%d results, want one per file", len(rs))
+	}
+	if rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Errorf("file a: %v, %v; want Done, all its blocks committed before the failure", rs[0].Outcome, rs[0].Err)
+	}
+	if got := f.Offloaded(a); !slices.Equal(got, whole(size)) {
+		t.Errorf("file a: Offloaded %v, want the whole file", got)
+	}
+	if rs[1].Outcome != workqueue.Retry || !errors.Is(rs[1].Err, errPass) {
+		t.Errorf("file b: %v, %v; want Retry with the pass's failure", rs[1].Outcome, rs[1].Err)
 	}
 }

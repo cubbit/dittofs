@@ -18,9 +18,9 @@ import (
 // every extent it was offered was reported offloaded, or left Dirty by rule:
 // in the held last plan, or in a tail held at its young end. It is Retry with
 // its pass's first failure, or Throttled when its only failures were
-// throttled puts (O6), and Retry with no error when anything else stays
-// unreported: an extent a commit left out, a tail held at the limit, or the
-// whole file when the offer left it out. A pass whose offered content was
+// throttled puts (O6), and Retry with the pass's failure, or no error, when
+// anything else stays unreported: an extent a commit left out, a tail held at
+// the limit, or the whole file when the offer left it out. A pass whose offered content was
 // wholly removed ends every file Done. The pipeline retries nothing across
 // passes itself. Every state after the capture runs inside the offer's
 // callback, since the offered bytes are readable only there; the registry's
@@ -70,13 +70,16 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
 	}
 	rs := slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
-	if err != nil || a == nil {
+	if a == nil {
 		return rs
 	}
+	// A pass that failed after some commits landed still ends Done each file
+	// whose offered content was all reported or held by then; the others are
+	// Retry with their own failure, or the pass's.
 	for i, f := range p.Files {
-		rs[i].Err = a.failed[f.ID]
 		switch o, offered := byID[journal.NewFileID(f.ID)]; {
-		case rs[i].Err != nil:
+		case a.failed[f.ID] != nil:
+			rs[i].Err = a.failed[f.ID]
 			// decision: any Upload that ends in remote.ErrThrottled is
 			// Throttled, a store throttling every try past the syncer's
 			// bound included, not only a full syncer queue: the syncer
@@ -88,7 +91,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				rs[i].Outcome = workqueue.Throttled
 			}
 		case offered && covered(o.Dirty, slices.Concat(a.reported[f.ID], a.held[f.ID])):
-			rs[i].Outcome = workqueue.Done
+			rs[i] = workqueue.Result{Outcome: workqueue.Done}
 		}
 	}
 	return rs

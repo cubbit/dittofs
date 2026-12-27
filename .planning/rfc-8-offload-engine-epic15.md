@@ -289,7 +289,9 @@ other row has a test here.
   are explicit, and called, in `offload/`, and the engine's interfaces keep their own explicit
   methods checked against the engine's calls, so an uncalled port method fails in its package. Rejected: declaring the pipeline's calls on the engine's
   interfaces, which the check would report as uncalled, since the calls are in `offload/`; and
-  function fields, which no check holds to their callers. These ports supersede epic 11's T11.5 proposals for the carver, the chain pin and the put
+  function fields, which no check holds to their callers (`Pass`'s per-pass engine callbacks,
+  `Capture`, `Guard`, `Register` and `Removed`, are fields by design: the engine's tests hand
+  its own through `OffloadPass`). These ports supersede epic 11's T11.5 proposals for the carver, the chain pin and the put
   builder (its engine-level `Chain` and its `Deps.Puts` function field), so neither is built.
   Prior art: the first part's `CloneHold`,
   which the root adapts from open state, an interface the consumer declares (checked).
@@ -1031,8 +1033,11 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   than in its `kv.KV`: the store's own conflict retry is `kvtest`'s and `metadatatest`'s. Born is
   checked against hand-built offers in an internal test, since the journal stamps no cut until
   snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
-  gives up its intent at once. The rows R46's spec names past the outcome itself (not counted
-  toward O6, offered again by `offloadDue`) wait for T15.10's failure counts and epic 16's source.
+  gives up its intent at once. A pass that fails after some commits landed still ends `Done`
+  each file whose offered content was all reported or held. `Pass.Guard` is required, as
+  `Capture` is: epic 16's source fills it with the engine's `offerGuard`, which `OffloadPass`
+  in the engine's tests hands a pass today. The rows R46's spec names past the outcome itself
+  (not counted toward O6, offered again by `offloadDue`) are handed to T15.10 by this note.
 
 ### T15.10 Deadlines, outcomes and the checks
 
@@ -1071,6 +1076,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   reached outside the file state's lock, R64); the crash legs above, whose fresh `Run` starts from no state of the first and
   offloads everything (R5); each series read from `offload.Stats`
   after a pass (R51); an unsampled pass's span allocating nothing (R52). O1's crash leg, red (R63).
+  A file whose only unreported extents are in a held last plan or a held young tail is not
+  counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
+  the maximum age (handed here by T15.9's as-built note, R46, D11).
 - **Rules:** rule 6, the new entry; rule 8, the crash leg's real journal.
 
 ## 7. Order of work
