@@ -21,7 +21,16 @@ import (
 // server's log, or a key file the passphrase does not open fails here instead
 // of failing every cell of a managed run at setup.
 func TestDittofsInit_FilesLoadAndOpenTheKey(t *testing.T) {
-	home, data := t.TempDir(), t.TempDir()
+	// Not t.TempDir: the server's socket is under the home, whose path is limited, and
+	// t.TempDir names its directory after the test.
+	home, err := os.MkdirTemp("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+
+	data := t.TempDir()
 	confDir := filepath.Join(home, ".config", "dittofs")
 
 	configPath, passwordFile, err := writeDittofsInit(confDir, data)
