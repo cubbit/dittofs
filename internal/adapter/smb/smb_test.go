@@ -384,38 +384,20 @@ type echoResponse struct {
 	_ uint16 // Reserved
 }
 
-func echo(context.Context, *core.Request, echoRequest) (echoResponse, error) {
-	return echoResponse{}, nil
-}
-
-// serveEcho serves SMB's own table over d with one row added, an ECHO answered
-// by call, and returns the server and a connection to it that is ready with
-// credits credits.
+// serveEcho serves SMB's own table over d but for its ECHO, answered by call,
+// and returns the server and a connection to it that is ready with credits
+// credits.
 func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, net.Conn) {
 	t.Helper()
 	tb := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now})
-	row := core.Row(cmdEcho, "ECHO", core.NeedsNothing, call)
-	row.Versions = core.Range{First: 0x0210, Last: 0x0311}
+	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
+	row.Versions = tb.Ops[cmdEcho].Versions
 	tb.Ops[cmdEcho] = row
 	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return srv, ready(t, start(t, srv), credits)
-}
-
-// A command is its tagged structs, its handler and one core.Row line: a table
-// with such a line for ECHO, served through protocol.New and core.NewServer,
-// answers an ECHO STATUS_SUCCESS with the response's 4 bytes after the header
-// and no ERROR body.
-func TestAnEchoRowIsServed(t *testing.T) {
-	d := newDeps(t)
-	adaptertest.CheckLeaks(t, d.Budgets)
-	_, c := serveEcho(t, d, 1, echo)
-	send(t, c, request(cmdEcho, 0, 0, 1, 4, 0, 0, 0))
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != 0 || rs[0].id != 1 || string(rs[0].body) != "\x04\x00\x00\x00" {
-		t.Errorf("an ECHO was answered %+v; want STATUS_SUCCESS under message ID 1 with the body 04 00 00 00", rs)
-	}
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {

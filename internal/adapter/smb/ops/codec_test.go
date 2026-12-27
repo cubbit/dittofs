@@ -96,6 +96,8 @@ var vectors = []vector{
 		CtlCode: 0x00140204, Persistent: 0xFFFFFFFFFFFFFFFF, Volatile: 0xFFFFFFFFFFFFFFFF, InputOffset: 0x70,
 		Output: unhex("4f0000007265660000000000000000000000000001000203"),
 	}},
+	{"ECHO", false, "samba-session-echo-request", 0x0311, &echoRequest{}},
+	{"ECHO", true, "samba-session-echo-reply", 0x0311, &echoResponse{}},
 }
 
 // golden reads one of wire's golden messages.

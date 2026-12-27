@@ -15,13 +15,17 @@ import (
 // one.
 func Table(h *Handlers) *core.OpTable {
 	codes := ioctls(ioctl.Table(&ioctl.Handlers{Installation: h.Installation}))
-	control := core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound})
-	control.Versions = core.Range{First: wire.Dialect210, Last: wire.Dialect311}
-	return table(
+	served := []*core.Op{
+		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
+		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
+	}
+	for _, op := range served {
+		op.Versions = core.Range{First: wire.Dialect210, Last: wire.Dialect311}
+	}
+	return table(append(served,
 		core.Row(wire.CommandNegotiate, "NEGOTIATE", core.NeedsNothing, h.negotiate, core.Hooks[negotiateRequest]{Bound: negotiateBound}),
 		core.Row(protocol.OpMultiProtocol, "MULTI_PROTOCOL_NEGOTIATE", core.NeedsNothing, h.multiProtocol),
-		control,
-	)
+	)...)
 }
 
 // roles is what a command always does to state the service waits on, which
