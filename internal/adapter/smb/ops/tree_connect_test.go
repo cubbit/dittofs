@@ -540,4 +540,7 @@ func TestATreeIsDisconnectedOnce(t *testing.T) {
 	if got := f.pool.Reserved(); got != 0 {
 		t.Errorf("the pool holds %d bytes after the disconnect, want 0", got)
 	}
+	if _, err := s.Files.Add(protocol.Open{Tree: 1}); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of the disconnected tree: %v, want core.ErrNoTree: the FileId table keeps the tree", err)
+	}
 }

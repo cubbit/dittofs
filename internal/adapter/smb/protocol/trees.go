@@ -117,6 +117,10 @@ func (t *Trees) Remove(id uint32) bool {
 
 // RemoveAll ends every tree with its session, giving each one's cost back; Add
 // refuses from then on. A second call does nothing.
+//
+// ponytail: it leaves the FileId table as it is, trees and opens, since no
+// command makes an open yet. Once one does, the session's end must take and
+// close every open there, and an Add after it must be refused.
 func (t *Trees) RemoveAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()

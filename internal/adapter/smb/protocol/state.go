@@ -142,7 +142,8 @@ type Open struct {
 // FileIDs is one session's table of opens, keyed by a FileId's volatile half
 // (RFC 20 §2.2), and the set of the session's connected trees. Its zero value
 // is an empty table. It is safe for concurrent use, and its lock is held for
-// the lookup only, never across a service call (RFC 20 §6.9). Trees.Add takes
+// the table's own work and Change's function, never across a service call (RFC
+// 20 §6.9). Trees.Add takes
 // it under the session's Trees lock, so nothing here may call into Trees.
 //
 // decision: one table serves the whole session, and an entry carries its tree,

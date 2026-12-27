@@ -29,8 +29,8 @@ func mustAdd(t *testing.T, ts *Trees) *Tree {
 	return tree
 }
 
-// A tree is found under its ID, and takes opens, until it is removed, once,
-// and its ID is never issued again.
+// A tree is found under its ID until it is removed, once, takes opens from its
+// Add on, and its ID is never issued again.
 func TestATreesIDIsNeverIssuedAgain(t *testing.T) {
 	ts, _ := newTrees(8)
 	first, err := ts.Add(Tree{Pipe: true})
