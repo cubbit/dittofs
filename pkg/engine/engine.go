@@ -11,6 +11,7 @@ import (
 	"container/list"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -42,22 +43,46 @@ type Engine struct {
 	reads    readSeries
 	fence    *fence // the self-fence, which the store views record into
 	lost     lostLog
-	// fetches is engine_fetches_total{shape="chunks"} and fetchBytes
-	// engine_fetch_bytes_total: the encoded bytes of the chunks fetched.
-	fetches, fetchBytes atomic.Int64
-	reresolves          atomic.Int64 // engine_reresolves_total
+	// fetches is engine_fetches_total{shape="chunks"}, fetchBlocks
+	// {shape="block"}, and fetchBytes engine_fetch_bytes_total: the encoded
+	// bytes of the chunks fetched, a whole block's encoded size.
+	fetches, fetchBlocks, fetchBytes atomic.Int64
+	reresolves                       atomic.Int64 // engine_reresolves_total
+	spec                             speculator   // the read table and read-ahead
+	fillSeries                       fillSeries   // engine_fills_total
+	// filling holds every fill in flight, which Close shuts and joins. A gate
+	// rather than a WaitGroup, so a fill arriving once Close has begun, from
+	// a read Close's contract excludes, is refused rather than added under
+	// the join.
+	filling gate
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
 	// share table and the fields below, never across I/O, and no content call
 	// takes it.
-	mu        sync.Mutex
-	journals  []*versionLimit             // the journals open, one per device; Start opens them
-	journalID journal.JournalID           // the identity of journals[0], as the store records it
-	busy      map[entity.ShareID]struct{} // the shares with a lifecycle call in progress
-	raised    map[entity.ShardID]struct{} // the shards whose incarnation this process raised
-	starting  bool                        // a Start runs: a lifecycle call answers ErrDelay
-	started   bool                        // a Start succeeded
-	health    Stats                       // the shares refused at start and the conditions raised
+	mu       sync.Mutex
+	journals []*versionLimit             // the journals open, at most one per device, in the order they opened
+	placed   map[entity.ShareID]string   // the device each share lives on, as the last placement read it
+	busy     map[entity.ShareID]struct{} // the shares with a lifecycle call in progress
+	raised   map[entity.ShardID]struct{} // the shards whose incarnation this process raised
+	starting bool                        // a Start runs: a lifecycle call answers ErrDelay
+	started  bool                        // a Start succeeded
+	health   Stats                       // the shares refused at start, except the match's in unmatched, and the conditions raised
+	// salvageRefused is why the last Start refused Deps.SalvagePath, nil when
+	// it took it: every stranded tag's export fails with it (RFC 1 §3). A
+	// salvage round that checks the path again replaces it.
+	salvageRefused error
+	// stranded is each device's stranded tags not yet exported and
+	// forgotten, which the salvage rounds work through.
+	stranded map[string]map[journal.ShareTag]*strandedTag
+	// salvageFS is the filesystem the salvage exports write through: the
+	// os, or a test's recorder around it.
+	salvageFS salvageFS
+
+	// unmatched is each share the journal match refused, at Start, at a Bind
+	// or at a retried open, with the refusal: held back until the next start,
+	// and dropped by the share's removal. Stats reports it under
+	// share_journal_unmatched.
+	unmatched map[entity.ShareID]error
 
 	conds conditionSet // the conditions raised as the engine runs
 	// unreadRaised is when each journal's journal_range_unreadable was first
@@ -89,7 +114,7 @@ type Engine struct {
 	splits          atomic.Int64                                    // engine_group_commit_splits_total
 	stabilityPoints atomic.Int64                                    // engine_stability_points_total
 	pendingApplied  atomic.Int64                                    // engine_pending_existence_ops: operations committed
-	readOnlyLogged  atomic.Bool                                     // journal_read_only's raise was logged: see noteReadOnly
+	readOnlyLogged  sync.Map                                        // each device whose journal_read_only raise was logged: see noteReadOnly
 	hooks           struct{ taken, drained atomic.Pointer[func()] } // a test's seams: after a batch's take and a drain's read of the ring
 	beforeTake      atomic.Pointer[func()]                          // a test's seam: run before each take of a group commit's loop
 	fullChecked     atomic.Pointer[func()]                          // a test's seam: run each time a group commit's loop judged journal_full's room
@@ -120,14 +145,15 @@ type Engine struct {
 	// were logged, so each is logged once.
 	unknownLimits sync.Map
 
-	// unsuitable is set while the journal's shares wait for a retried open
-	// (RFC 8 §2.5): a Bind, Unbind or Drop that names a share the journal
-	// would serve answers retry-later. mu guards it.
-	unsuitable bool
+	// unsuitable holds each device whose shares wait for a retried open
+	// (RFC 8 §2.5): a Bind, Unbind or Drop that names a share of that device
+	// answers retry-later. mu guards it.
+	unsuitable map[string]bool
 
-	// owed is set when the journal opened owing a metadata reconcile: every
-	// share is refused, and so is any a Bind brings later. mu guards it.
-	owed bool
+	// owed holds each device whose journal opened owing a metadata
+	// reconcile: its every share is refused, and so is any a Bind brings
+	// later. mu guards it.
+	owed map[string]bool
 
 	block   uint64 // the versions one raise of the version limit covers
 	raising raises // the version limit raises running
@@ -143,8 +169,9 @@ type Engine struct {
 	// passing is the share passes in flight, which Close cancels and joins.
 	passing sharePasses
 
-	// retrying is the retried open of a journal refused as unsuitable
-	// (RFC 8 §2.5): the context Close cancels, and the group that joins it.
+	// retrying is the retried opens of the journals refused as unsuitable,
+	// one per device (RFC 8 §2.5), and the salvage loop: the context Close
+	// cancels, and the group that joins them.
 	retrying struct {
 		ctx    context.Context
 		cancel context.CancelFunc
@@ -195,19 +222,26 @@ func New(d Deps) (*Engine, error) {
 	d.Content = fencedContent{d.Content, f}
 	d.Lifecycle = fencedLifecycle{d.Lifecycle, f}
 	e := &Engine{
-		fence:    f,
-		d:        d,
-		files:    newFiles(d.Clock),
-		done:     list.New(),
-		doneCap:  doneClones,
-		instance: instanceID(),
-		busy:     map[entity.ShareID]struct{}{},
-		raised:   map[entity.ShardID]struct{}{},
-		ended:    make(chan struct{}),
-		stopping: make(chan struct{}),
-		block:    cmp.Or(d.VersionBlock, defaultVersionBlock),
+		fence:      f,
+		d:          d,
+		files:      newFiles(d.Clock),
+		done:       list.New(),
+		doneCap:    doneClones,
+		instance:   instanceID(),
+		busy:       map[entity.ShareID]struct{}{},
+		raised:     map[entity.ShardID]struct{}{},
+		placed:     map[entity.ShareID]string{},
+		unmatched:  map[entity.ShareID]error{},
+		unsuitable: map[string]bool{},
+		owed:       map[string]bool{},
+		stranded:   map[string]map[journal.ShareTag]*strandedTag{},
+		salvageFS:  osFS{},
+		ended:      make(chan struct{}),
+		stopping:   make(chan struct{}),
+		block:      cmp.Or(d.VersionBlock, defaultVersionBlock),
 	}
 	e.uploadWorkers = defaultUploadWorkers
+	e.spec.e = e
 	if e.d.FreeSpace == nil {
 		e.d.FreeSpace = freeSpace
 	}
@@ -263,15 +297,19 @@ func fraction(f float64) bool { return f > 0 && f < 1 }
 // errStarted refuses a Start while one runs or after one succeeded.
 var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 
-// errDevices refuses a Start over more than one journal device.
-var errDevices = fmt.Errorf("engine: more than one journal device, and no shard record names its share's journal: %w", errUnbuilt)
+// errDevices refuses a Start over more than one journal device without
+// per-device journals.
+var errDevices = fmt.Errorf("engine: more than one journal device, and per-device journals are off: %w", errUnbuilt)
 
 // Start runs the start steps over shares, each complete before the next, and
 // serves the shares once they have all run (RFC 8 §2.5). A step that fails
 // closes in reverse what earlier steps opened and returns its error, so the
 // engine is serving or as built, and Start may run again. A share refused
 // at step 1 does not fail Start: it is not attached, and Stats names it and
-// its device. Start runs once: a second, or one while one runs, is refused.
+// its device. Each device's journal opens, and its shares attach, on their
+// own: a device whose open is refused leaves the others serving, and is
+// retried alone. Any other step's failure on one device fails Start.
+// Start runs once: a second, or one while one runs, is refused.
 func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	e.mu.Lock()
 
@@ -290,21 +328,50 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	e.starting = true
 	e.mu.Unlock()
 
-	o, err := e.start(ctx, shares)
+	// The salvage path is checked against every device at every start, before
+	// serving, and a refusal is kept for the exports rather than failing Start
+	// (RFC 1 §3, RFC 13 §2.2).
+	//
+	// ponytail: the check's stat and mount reads take no context, so a
+	// salvage.path on a hung network mount holds Start until the mount
+	// answers. Bound the check, a timeout counting as a refusal, once a node
+	// is found salvaging onto one.
+	salvage := e.checkSalvage()
+	// decision: an unset path reads nothing and logs only at Debug, so a node
+	// that sets no salvage.path, the default while offload is off, starts as
+	// it did before the check. A set path is checked whatever offload's state.
+	// Raise an unset path to Warn once offload is on and the bootstrap passes
+	// salvage.path; each export reports it anyway.
+	switch {
+	case errors.Is(salvage, errSalvageUnset):
+		e.d.Logger.Debug("salvage path unset")
+	case salvage != nil:
+		e.d.Logger.Warn("salvage path refused", "path", e.d.SalvagePath, "err", salvage)
+	}
+
+	os, p, err := e.start(ctx, shares)
+	unplaced := p.refusals(e.d.Devices, shares)
 	if err == nil {
-		for id, sh := range o.stats.Shares {
-			e.d.Logger.Warn(
-				"share refused at start",
-				"share", id, "device", sh.Device, "err", sh.Refused,
-			)
+		for i := range os {
+			for id, sh := range os[i].stats.Shares {
+				e.d.Logger.Warn(
+					"share refused at start",
+					"share", id, "device", sh.Device, "err", sh.Refused,
+				)
+			}
+
+			// Each served share's binding takes its journal's group commit
+			// once every start step succeeded, so a failed Start leaves none
+			// running.
+			for _, b := range os[i].table {
+				if !b.removed {
+					b.gc = e.groupCommitFor(b.j, b.vl.open)
+				}
+			}
 		}
 
-		// Each served share's binding takes its journal's group commit once
-		// every start step succeeded, so a failed Start leaves none running.
-		for _, b := range o.table {
-			if !b.removed {
-				b.gc = e.groupCommitFor(b.j, b.vl.open)
-			}
+		for id, err := range unplaced {
+			e.d.Logger.Warn("share refused at start", "share", id, "err", err)
 		}
 	}
 
@@ -318,22 +385,47 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 		return err
 	}
 
-	e.publishOpened(&o)
-	e.started = true
+	for i := range os {
+		e.publishOpened(&os[i])
+	}
 
-	if o.unsuitable {
+	e.placed = p.of
+
+	maps.Copy(e.unmatched, unplaced)
+
+	e.started = true
+	e.salvageRefused = salvage
+
+	held := p.held(e.d.Devices, "", shares)
+
+	for _, o := range os {
+		if o.unsuitable {
+			mine, _ := p.on(e.d.Devices, o.dir, shares)
+			e.retrying.wg.Add(1)
+
+			go e.retryUnsuitable(o.dir, mine, held)
+		}
+	}
+
+	// decision: the salvage rounds start once Start has published the
+	// shares, so an export never holds back service (RFC 1 §3, RFC 8 §2.5
+	// step 5): a stranded tag no share record names serves nothing, and its
+	// bytes stay held until the export is done.
+	if e.d.Salvage != nil {
 		e.retrying.wg.Add(1)
 
-		go e.retryUnsuitable(slices.Clone(shares))
+		go e.salvageLoop()
 	}
 
 	return nil
 }
 
-// publishOpened makes what start steps 1 to 5 left the engine's: the shares
-// served join the table, the journal its journals, and the removals found are
-// posted to their loops, as is the rebuild of each clone. It is Start's last
-// step and a late attach's, and the caller holds mu.
+// publishOpened makes what start steps 1 to 5 left of one device the
+// engine's: the shares served join the table, the journal joins its journals
+// beside the other devices', the device's health replaces what it was, and the
+// removals found are posted to their loops, as is the rebuild of each clone.
+// It is Start's last step for each device and a late attach's, and the caller
+// holds mu.
 func (e *Engine) publishOpened(o *opened) {
 	// Held before the table is published, so no read reaches a skipped file.
 	e.holdUnapplied(o.unapplied)
@@ -343,18 +435,42 @@ func (e *Engine) publishOpened(o *opened) {
 	maps.Copy(t, o.table)
 	e.shares.Store(&t)
 
+	// The device's journal replaces any listed for it, in a new slice, as
+	// Stats and SparesReady range over the old one outside mu.
+	//
+	// decision: the replaced journal is not closed, since none is listed
+	// today: a device's open is retried only while it has none. Close it
+	// here once a device can open a journal over one still listed.
 	if o.journal != nil {
-		e.journals = []*versionLimit{o.journal}
-		e.journalID = o.id
+		js := make([]*versionLimit, 0, len(e.journals)+1)
+		for _, vl := range e.journals {
+			if vl.open.dir != o.dir {
+				js = append(js, vl)
+			}
+		}
+		e.journals = append(js, o.journal)
 	}
 
 	for _, id := range o.raised {
 		e.raised[id] = struct{}{}
 	}
 
-	e.health = o.stats
-	e.unsuitable = o.unsuitable
-	e.owed = o.owed
+	e.publishHealth(o)
+
+	// A device's open strands its tags anew, so its list replaces the last.
+	if o.journal != nil {
+		m := map[journal.ShareTag]*strandedTag{}
+		for _, tag := range o.stranded {
+			m[tag] = &strandedTag{}
+		}
+		e.stranded[o.dir] = m
+	}
+
+	if o.owed {
+		e.owed[o.dir] = true
+	} else {
+		delete(e.owed, o.dir)
+	}
 
 	// The removals are posted once the table is published, and the loop runs
 	// them on its own goroutine, so Start never waits for a batch.
@@ -367,44 +483,76 @@ func (e *Engine) publishOpened(o *opened) {
 	}
 }
 
-// start runs the start steps, closing in reverse what they opened when one
-// fails, and returns what Start publishes.
-func (e *Engine) start(ctx context.Context, shares []Share) (opened, error) {
+// start places the shares and runs the start steps for each device, closing
+// in reverse what they opened when one fails, and returns what Start
+// publishes for each device, with the placement it read.
+func (e *Engine) start(ctx context.Context, shares []Share) ([]opened, placement, error) {
 	var u undo
 
-	return e.startOver(ctx, shares, &u)
-}
-
-// startOver is start over the undo u, which holds what the steps opened once
-// they succeed, for a caller that must close it after all.
-func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened, error) {
-	// ponytail: Start serves one journal device only, as nothing the engine
-	// reads names the journal a share lives on, so it cannot tell which
-	// device's journal gives a share its handle, counts in its floor or
-	// forgets its tag. The ceiling is a node with more than one device not
-	// starting at all. Serve every device once the shard record carries its
-	// primary's journal identity and Start matches it against the identity
-	// JournalID answers for each device.
-	if len(e.d.Devices) != 1 {
-		return opened{}, errDevices
+	// decision: without Deps.JournalPerDevice a node serves one device, as
+	// before per-device journals, so a default node behaves as it did while
+	// per-device journals are tested behind it. Drop the option once they
+	// are on by default.
+	if !e.d.JournalPerDevice && len(e.d.Devices) != 1 {
+		return nil, placement{}, errDevices
 	}
 
-	o, err := e.openJournal(ctx, shares, u)
+	p, err := e.place(ctx)
 	if err != nil {
-		return opened{}, u.unwind(err)
+		return nil, p, err
+	}
+
+	var os []opened
+
+	held := p.held(e.d.Devices, "", shares)
+
+	for _, dir := range e.d.Devices {
+		mine, tags := p.on(e.d.Devices, dir, shares)
+
+		o, err := e.startOver(ctx, dir, p.ids[dir], mine, held, tags, p.tags, &u)
+		if err != nil {
+			for i := len(os) - 1; i >= 0; i-- {
+				os[i].takeBack()
+			}
+
+			return nil, p, u.unwind(err)
+		}
+
+		os = append(os, o)
+	}
+
+	return os, p, nil
+}
+
+// startOver runs the start steps for device dir, whose journal the store
+// records as id, over shares, the shares handed to the start that live there,
+// and tags, the share records that do; all is every share record, and held
+// the handed shares the placement holds back. What the steps open is pushed
+// on u, which the caller unwinds when a step fails; a clone a failed step
+// rebuilt is taken back first.
+func (e *Engine) startOver(
+	ctx context.Context,
+	dir string,
+	id journal.JournalID,
+	shares []Share,
+	held []heldShare,
+	tags, all map[entity.ShareID]entity.TagRecord,
+	u *undo,
+) (opened, error) {
+	o, err := e.openJournal(ctx, dir, id, shares, held, tags, all, u)
+	if err != nil {
+		return opened{}, err
 	}
 
 	if err := e.raiseAtStart(ctx, &o); err != nil {
-		return opened{}, u.unwind(err)
+		return opened{}, err
 	}
 
 	// From the replay on, a step can rebuild a clone onto the files, which
 	// a later failure must take back before the journal is closed.
 	fail := func(err error) (opened, error) {
-		for i := len(o.undoRebuilds) - 1; i >= 0; i-- {
-			o.undoRebuilds[i]()
-		}
-		return opened{}, u.unwind(err)
+		o.takeBack()
+		return opened{}, err
 	}
 
 	if err := e.replay(ctx, &o); err != nil {
@@ -446,14 +594,23 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
-	js, id := e.journals, e.journalID
+	js := e.journals
+	// A match refusal replaces a device's for the same share, as Bind answers
+	// it first.
+	for id, err := range e.unmatched {
+		sh := s.Shares[id]
+		sh.Refused = err
+		sh.Conditions = append(sh.Conditions, unmatchedCondition(id, err))
+		s.Shares[id] = sh
+	}
+	failed := e.salvageFailures()
 	e.mu.Unlock()
 
 	table := e.table()
 	conds := e.conditions()
 
-	for _, j := range js { // Start serves one device: journals[0] is Devices[0]'s
-		dir := e.d.Devices[0]
+	for _, j := range js {
+		dir, id := j.open.dir, journal.JournalID(j.open.journal)
 		js := s.Journals[dir]
 		js.ID = id
 		// The snapshot a close leaves out stays nil (JournalStats.Stats's
@@ -488,12 +645,10 @@ func (e *Engine) Stats() Stats {
 				js.Conditions = append(js.Conditions, c)
 			}
 		}
-		// ponytail: every journal condition the set holds is reported for
-		// the one device Start serves, as Start's own ponytail says. Key
-		// them by the group commit's journal once Start serves more.
+		s.Node.Conditions = append(s.Node.Conditions, strandedConditions(failed[dir], st, e.d.Node, id)...)
 		for _, c := range conds {
-			if c.Subject.Scope == ScopeJournal {
-				c.Subject.ID, c.Subject.Name = hex.EncodeToString(id[:]), dir
+			if c.Subject.Scope == ScopeJournal && c.Subject.Name == dir {
+				c.Subject.ID = hex.EncodeToString(id[:])
 				js.Conditions = append(js.Conditions, c)
 			}
 		}
@@ -502,6 +657,16 @@ func (e *Engine) Stats() Stats {
 	// One stamp over every journal's conditions, the open's refusals among
 	// them, so one device's report never clears another's.
 	e.unreadRaised.stamp(s.Journals, e.d.Clock.Now(), e.d.Clock.Elapsed())
+
+	for id, b := range table {
+		// A default node names only a refused share's device, as before
+		// per-device journals.
+		if !b.removed && e.d.JournalPerDevice {
+			sh := s.Shares[id]
+			sh.Device = b.dev
+			s.Shares[id] = sh
+		}
+	}
 
 	for _, c := range conds {
 		if c.Subject.Scope != ScopeShare {
@@ -539,7 +704,7 @@ func (e *Engine) SparesReady() bool {
 	}
 	e.mu.Lock()
 	started := e.started
-	unsuitable := e.unsuitable
+	unsuitable := len(e.unsuitable) > 0
 	js := slices.Clone(e.journals)
 	e.mu.Unlock()
 	if !started {
@@ -583,11 +748,17 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.Reads[name] = n
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
-	if n := e.fetches.Load(); n > 0 {
-		s.Fetches = map[string]int64{fetchShapeChunks: n}
+	if n, b := e.fetches.Load(), e.fetchBlocks.Load(); n+b > 0 {
+		s.Fetches = map[string]int64{string(shapeChunks): n, string(shapeBlock): b}
 		s.FetchBytes = e.fetchBytes.Load()
 	}
 	s.Reresolves = e.reresolves.Load()
+	s.SpeculationBytes = e.spec.bytes.Load()
+	fs := &e.fillSeries
+	if done, refused, lw, sc, bd := fs.done.Load(), fs.refused.Load(), fs.lowWater.Load(), fs.scan.Load(), fs.bound.Load(); done+refused+lw+sc+bd > 0 {
+		s.Fills = map[string]int64{"done": done, "refused": refused, "declined": lw + sc + bd}
+		s.FillDeclines = map[string]int64{declinedLowWater: lw, declinedScan: sc, declinedBound: bd}
+	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}

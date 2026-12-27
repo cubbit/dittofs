@@ -213,6 +213,12 @@ func (tm timed) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []b
 	return tm.fs.Lookup(ctx, c, dir, name)
 }
 
+func (tm timed) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (_ vfs.DirEntry, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpLookupEntry, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (tm timed) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (_ vfs.Page, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpReadDir, tm.fs.clock.Elapsed(), &err)
@@ -261,6 +267,12 @@ func (tm timed) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a vfs.Att
 	return tm.fs.SetAttr(ctx, c, t, a)
 }
 
+func (tm timed) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (_ bool, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpDeletePending, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.DeletePending(ctx, c, h)
+}
+
 func (tm timed) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpGetACL, tm.fs.clock.Elapsed(), &err)
@@ -283,6 +295,12 @@ func (tm timed) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xa
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpSetXattr, tm.fs.clock.Elapsed(), &err)
 	return tm.fs.SetXattr(ctx, c, t, x, m)
+}
+
+func (tm timed) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (_ vfs.WCC, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpChangeXattrs, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.ChangeXattrs(ctx, c, t, xs)
 }
 
 func (tm timed) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (_ vfs.WCC, err error) {
@@ -469,6 +487,12 @@ func (tm timed) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (_ vf
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpSpell, tm.fs.clock.Elapsed(), &err)
 	return tm.fs.Spell(ctx, p, as)
+}
+
+func (tm timed) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpServerNames, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.ServerNames(ctx)
 }
 
 func (tm timed) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {

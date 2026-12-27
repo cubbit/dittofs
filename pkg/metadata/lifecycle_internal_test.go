@@ -403,7 +403,7 @@ func TestTagsDerivesEachShareState(t *testing.T) {
 	}
 
 	for id, w := range want {
-		if got[id] != w {
+		if tagOnly(got[id]) != tagOnly(w) {
 			t.Errorf("share %s: %+v, want %+v", names[id], got[id], w)
 		}
 	}
@@ -1001,7 +1001,7 @@ func TestTagsInBatches(t *testing.T) {
 	}
 
 	for id, w := range want {
-		if got[id] != w {
+		if tagOnly(got[id]) != tagOnly(w) {
 			t.Errorf("share %v: %+v, want %+v", id, got[id], w)
 		}
 	}
@@ -1324,7 +1324,7 @@ func TestTagsWithSharesChangedBetweenBatches(t *testing.T) {
 	for b, sh := range byFirst {
 		w, ok := want[sh.ID]
 
-		if g, in := got[sh.ID]; in != ok || g != w {
+		if g, in := got[sh.ID]; in != ok || tagOnly(g) != tagOnly(w) {
 			t.Errorf("share 0x%02x: %+v, answered %v; want %+v, answered %v", b, g, in, w, ok)
 		}
 	}
@@ -1371,3 +1371,7 @@ func TestSyncMarksLabelReadFailureFailsNothing(t *testing.T) {
 		t.Errorf("the next SyncMarks = generation %d, %v; want 2, the failed label read's raise kept", gen, err)
 	}
 }
+
+// tagOnly is r without its journals, for a row that checks the tag and state
+// alone.
+func tagOnly(r entity.TagRecord) [2]uint32 { return [2]uint32{r.Tag, uint32(r.State)} }

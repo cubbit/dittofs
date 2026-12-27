@@ -480,7 +480,10 @@ Five kinds of call take a different path through the sequence:
   than the file's owner asks change the owner; a `chgrp` asks change the owner,
   or write the ACL when the caller owns the file; setting the times to a
   client-given value, or any other attribute, asks write attributes, and
-  setting them to the server's time asks write data.
+  setting them to the server's time asks write data. A privileged caller's
+  change of the immutable and append-only flags alone, on a file holding either,
+  asks write attributes and skips step 8, as
+  [RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) allows.
   The owner's `chown` asks no right of the service's decision, so no access
   event records a change of the owner alone. The store's own check still runs
   this sequence for write attributes: the share grant, so a read-only share

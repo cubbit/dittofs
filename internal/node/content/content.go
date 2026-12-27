@@ -27,9 +27,11 @@ import (
 type Params struct {
 	Node    entity.NodeID
 	Devices []string // one journal directory per device
-	Store   *metadata.Store
-	Clock   engine.Clock
-	Logger  *slog.Logger
+	// JournalPerDevice is engine.Deps.JournalPerDevice; off by default.
+	JournalPerDevice bool
+	Store            *metadata.Store
+	Clock            engine.Clock
+	Logger           *slog.Logger
 	// Tracer is the host's tracer, nil when tracing is off. Composed into
 	// each journal's Tracer option over the journal's own identity, so no
 	// option is passed and the journal's nil-guarded emitters pay nothing
@@ -57,13 +59,14 @@ type Params struct {
 // opens and starts nothing; the caller passes the Deps to engine.New, and
 // Start and Stop start and stop the two in the order the node ships.
 func Compose(p Params) (*openstate.Table, engine.Deps, error) {
-	open, err := openstate.New(openstate.Deps{Records: p.Store, Clients: p.Store.Clients(), Opens: p.Store.Opens(), Node: p.Node, Clock: p.Clock, Rand: rand.Reader, Logger: p.Logger})
+	open, err := openstate.New(openstate.Deps{Records: p.Store, Clients: p.Store.Clients(), Opens: p.Store.Opens(), Entries: p.Store.Namespace(), Node: p.Node, Clock: p.Clock, Rand: rand.Reader, Logger: p.Logger})
 	if err != nil {
 		return nil, engine.Deps{}, err
 	}
 	return open, engine.Deps{
-		Node:    p.Node,
-		Devices: p.Devices,
+		Node:             p.Node,
+		Devices:          p.Devices,
+		JournalPerDevice: p.JournalPerDevice,
 		Open: func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, recorded []entity.SyncMark) (engine.Journal, error) {
 			marks := make([]journal.SyncMark, len(recorded))
 			for i, m := range recorded {

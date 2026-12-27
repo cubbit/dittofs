@@ -1153,8 +1153,10 @@ func (s *Set) Release(id core.SegmentID) {
 
 // OnClaimRelease registers fn, called with the id of a segment whose claim
 // was released without a retirement, once the claim is cleared and with no
-// ledger lock held. A hand-over or a requeue reports nothing: that
-// retirement is still to come. A nil fn registers nothing; a second call
+// ledger lock held. A hand-over reports nothing: that retirement is still
+// to come. The retirement worker's requeue reports through ReleaseAbandoned,
+// for its next pass may not come while the segment waits on what the
+// acknowledgement parked on it would itself end. A nil fn registers nothing; a second call
 // replaces the first. The observer is registered before the set serves any
 // caller.
 func (s *Set) OnClaimRelease(fn func(core.SegmentID)) {

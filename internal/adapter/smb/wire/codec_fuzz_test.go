@@ -292,6 +292,96 @@ func readNegotiateContext(r *sr) NegotiateContext {
 	return c
 }
 
+// readLock reads 2.2.26, whose StructureSize counts its first element
+// (2.2.26.1), there whatever LockCount says; the elements follow each other.
+func readLock(r *sr, _ uint32) wire.LockRequest {
+	var l wire.LockRequest
+	r.size(48, 48)
+	count := int(r.u16())
+	l.LockSequence = r.u32()
+	l.FileIDPersistent = r.u64()
+	l.FileIDVolatile = r.u64()
+	for i := 0; i < count && !r.bad; i++ {
+		l.Locks = append(l.Locks, wire.LockElement{Offset: r.u64(), Length: r.u64(), Flags: r.u32()})
+		r.next(4)
+	}
+	r.end = max(r.end, 48)
+	return l
+}
+
+func readLockResponse(r *sr, _ uint32) wire.LockResponse { // 2.2.27
+	r.size(4, 4)
+	r.next(2)
+	return wire.LockResponse{}
+}
+
+func readNotify(r *sr, _ uint32) wire.ChangeNotifyRequest { // 2.2.35
+	r.size(32, 32)
+	n := wire.ChangeNotifyRequest{
+		Flags: r.u16(), OutputBufferLength: r.u32(),
+		FileIDPersistent: r.u64(), FileIDVolatile: r.u64(), CompletionFilter: r.u32(),
+	}
+	r.next(4)
+	return n
+}
+
+// readNotifyResponse reads 2.2.36, its entries MS-FSCC 2.7.1's: each one's
+// NextEntryOffset steps from its first byte to the next one's, a multiple of
+// 4 inside the buffer, and is 0 on the last, which takes the buffer's rest.
+func readNotifyResponse(r *sr, _ uint32) wire.ChangeNotifyResponse {
+	var n wire.ChangeNotifyResponse
+	r.size(9, 8) // a reply's Buffer may be empty
+	off, length := int(r.u16()), int(r.u32())
+	for b := r.located(off, length, 8<<20, 4); len(b) > 0 && !r.bad; {
+		s := &sr{b: b}
+		step := int(s.u32())
+		if step == 0 {
+			step = len(b)
+		} else if step%4 != 0 || step >= len(b) {
+			s.bad = true
+		}
+		if !s.bad {
+			s.b = b[:step]
+			e := wire.FileNotifyInformation{Action: s.u32()}
+			name := int(s.u32())
+			s.bad = s.bad || name > 65534
+			e.FileName = s.text(s.next(name))
+			n.Entries = append(n.Entries, e)
+			b = b[step:]
+		}
+		r.bad = s.bad
+	}
+	return n
+}
+
+// readOplockBreak reads 2.2.24.1, 2.2.23.1's and 2.2.25.1's layout too.
+func readOplockBreak(r *sr, _ uint32) wire.OplockBreak {
+	r.size(24, 24)
+	b := wire.OplockBreak{OplockLevel: wire.OplockLevel(r.u8())}
+	r.next(1 + 4)
+	b.FileIDPersistent, b.FileIDVolatile = r.u64(), r.u64()
+	return b
+}
+
+func readLeaseBreakNotification(r *sr, _ uint32) wire.LeaseBreakNotification { // 2.2.23.2
+	r.size(44, 44)
+	b := wire.LeaseBreakNotification{NewEpoch: r.u16(), Flags: wire.LeaseBreakFlags(r.u32())}
+	copy(b.LeaseKey[:], r.next(16))
+	b.CurrentLeaseState, b.NewLeaseState = wire.LeaseState(r.u32()), wire.LeaseState(r.u32())
+	r.next(4 + 4 + 4)
+	return b
+}
+
+func readLeaseBreakAck(r *sr, _ uint32) wire.LeaseBreakAck { // 2.2.24.2, 2.2.25.2's layout too
+	var b wire.LeaseBreakAck
+	r.size(36, 36)
+	r.next(2 + 4)
+	copy(b.LeaseKey[:], r.next(16))
+	b.LeaseState = wire.LeaseState(r.u32())
+	r.next(8)
+	return b
+}
+
 // u16s reads n 16-bit integers in order, at most limit of them.
 func u16s(r *sr, n, limit int) []uint16 {
 	if n > limit {
@@ -346,6 +436,106 @@ func readNegotiateResponse(r *sr, v uint32) NegotiateResponse {
 		n.Contexts = negotiateContexts(r, offset, count)
 	}
 	return n
+}
+
+// The second decoder of each information a client sends: what a SET_INFO
+// request's buffer holds, and a FileFullEaInformation query's names.
+
+func readBasic(r *sr, _ uint32) wire.FileBasicInformation { // MS-FSCC 2.4.7
+	i := wire.FileBasicInformation{CreationTime: r.u64(), LastAccessTime: r.u64(), LastWriteTime: r.u64(), ChangeTime: r.u64(), FileAttributes: r.u32()}
+	r.next(4)
+	return i
+}
+
+func readRename(r *sr, _ uint32) wire.FileRenameInformation { // MS-FSCC 2.4.42.2
+	i := wire.FileRenameInformation{ReplaceIfExists: r.u8()}
+	r.next(7)
+	i.RootDirectory = r.u64()
+	n := int(r.u32())
+	r.bad = r.bad || n > pathMax
+	i.FileName = r.text(r.next(n))
+	return i
+}
+
+func readLink(r *sr, v uint32) wire.FileLinkInformation { // MS-FSCC 2.4.28.2, the same layout
+	return wire.FileLinkInformation(readRename(r, v))
+}
+
+func readDisposition(r *sr, _ uint32) wire.FileDispositionInformation { // MS-FSCC 2.4.11
+	return wire.FileDispositionInformation{DeletePending: r.u8()}
+}
+
+func readDispositionEx(r *sr, _ uint32) wire.FileDispositionInformationEx { // MS-FSCC 2.4.12
+	return wire.FileDispositionInformationEx{Flags: r.u32()}
+}
+
+func readPosition(r *sr, _ uint32) wire.FilePositionInformation { // MS-FSCC 2.4.40
+	return wire.FilePositionInformation{CurrentByteOffset: r.u64()}
+}
+
+func readMode(r *sr, _ uint32) wire.FileModeInformation { // MS-FSCC 2.4.31
+	return wire.FileModeInformation{Mode: r.u32()}
+}
+
+func readAllocation(r *sr, _ uint32) wire.FileAllocationInformation { // MS-FSCC 2.4.4
+	return wire.FileAllocationInformation{AllocationSize: r.u64()}
+}
+
+func readEndOfFile(r *sr, _ uint32) wire.FileEndOfFileInformation { // MS-FSCC 2.4.14
+	return wire.FileEndOfFileInformation{EndOfFile: r.u64()}
+}
+
+// eaEntries reads a list of extended attributes' entries that fills r's bytes
+// (MS-FSCC 2.4.16): each one's NextEntryOffset steps from its first byte to the
+// next one's, a multiple of 4 inside the list, and is 0 on the last, which
+// takes the list's rest.
+func eaEntries[T any](r *sr, read func(*sr) T) []T {
+	var es []T
+	list := r.next(len(r.b) - r.at)
+	for len(list) > 0 && !r.bad {
+		if len(list) < 4 {
+			r.bad = true
+			break
+		}
+		e := list
+		if step := uint32(list[0]) | uint32(list[1])<<8 | uint32(list[2])<<16 | uint32(list[3])<<24; step != 0 {
+			if step%4 != 0 || step >= uint32(len(list)) {
+				r.bad = true
+				break
+			}
+			e = list[:step:step]
+		}
+		es = append(es, inner(r, e, read))
+		list = list[len(e):]
+	}
+	return es
+}
+
+// eaName reads n bytes and the null after them.
+func eaName(r *sr, n int) []byte {
+	name := r.next(n)
+	if r.u8() != 0 {
+		r.bad = true
+	}
+	return name
+}
+
+func readFullEa(r *sr, _ uint32) wire.FileFullEaInformation { // MS-FSCC 2.4.16
+	return wire.FileFullEaInformation{EAs: eaEntries(r, func(r *sr) wire.FullEa {
+		r.next(4)
+		e := wire.FullEa{Flags: r.u8()}
+		name, value := int(r.u8()), int(r.u16())
+		e.Name = eaName(r, name)
+		e.Value = r.next(value)
+		return e
+	})}
+}
+
+func readGetEa(r *sr, _ uint32) wire.FileGetEaInformation { // MS-FSCC 2.4.16.1
+	return wire.FileGetEaInformation{Names: eaEntries(r, func(r *sr) wire.GetEa {
+		r.next(4)
+		return wire.GetEa{Name: eaName(r, int(r.u8()))}
+	})}
 }
 
 // generated is what the generator writes for T.
@@ -416,6 +606,24 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[NegotiateResponse](readNegotiateResponse),
 	against[WriteRequest](readWrite),
 	against[EchoRequest](readEcho),
+	against[wire.FileBasicInformation](readBasic),
+	against[wire.FileRenameInformation](readRename),
+	against[wire.FileLinkInformation](readLink),
+	against[wire.FileDispositionInformation](readDisposition),
+	against[wire.FileDispositionInformationEx](readDispositionEx),
+	against[wire.FilePositionInformation](readPosition),
+	against[wire.FileModeInformation](readMode),
+	against[wire.FileAllocationInformation](readAllocation),
+	against[wire.FileEndOfFileInformation](readEndOfFile),
+	against[wire.FileFullEaInformation](readFullEa),
+	against[wire.FileGetEaInformation](readGetEa),
+	against[wire.LockRequest](readLock),
+	against[wire.LockResponse](readLockResponse),
+	against[wire.ChangeNotifyRequest](readNotify),
+	against[wire.ChangeNotifyResponse](readNotifyResponse),
+	against[wire.OplockBreak](readOplockBreak),
+	against[wire.LeaseBreakNotification](readLeaseBreakNotification),
+	against[wire.LeaseBreakAck](readLeaseBreakAck),
 }
 
 // dialects are the ones an input's second byte names.
@@ -425,18 +633,32 @@ var dialects = []uint32{0x202, 0x210, 0x300, 0x302, 0x311}
 // first names, at the dialect its second names, with the generated decoder
 // and the second decoder, and fails on any disagreement, a panic, an
 // allocation out of proportion to the input, or a decoded value that does not
-// encode back (RFC 20 section 5.4). Seeded with every golden vector, an empty
-// CREATE and the capture's frames.
+// encode back (RFC 20 section 5.4). Seeded with every golden vector, those of
+// the information a client sends among them, an empty CREATE and the capture's
+// frames.
 func FuzzCodec(f *testing.F) {
 	kinds := map[reflect.Type]byte{}
-	for i, c := range []any{CloseRequest{}, CreateRequest{}, NegotiateRequest{}, NegotiateResponse{}, WriteRequest{}, EchoRequest{}} {
+	for i, c := range []any{CloseRequest{}, CreateRequest{}, NegotiateRequest{}, NegotiateResponse{}, WriteRequest{}, EchoRequest{},
+		wire.FileBasicInformation{}, wire.FileRenameInformation{}, wire.FileLinkInformation{}, wire.FileDispositionInformation{},
+		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
+		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{},
+		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{},
+		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
+	}
+	for _, c := range append(infoLayouts(), infoCaptures(f)...) {
+		if kind, sent := kinds[reflect.TypeOf(c.want).Elem()]; sent {
+			f.Add(append([]byte{kind, 4}, c.b...))
+		}
 	}
 	dialect := map[uint32]byte{0x210: 1, 0x311: 4}
 	for _, c := range vectors(f) {
 		f.Add(append([]byte{kinds[reflect.TypeOf(c.want).Elem()], dialect[c.v]}, golden(f, c.name)...))
 	}
 	f.Add(append([]byte{kinds[reflect.TypeFor[CreateRequest]()], 4}, patched(golden(f, "create-request")[:57], 110, 0, 0)...)) // an empty CREATE
+	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, golden(f, "samba-lock-lock-request")...))              // its Reserved not 0
+	noLocks := patched(golden(f, "samba-lock-lock-request"), 66, 0, 0)
+	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, noLocks...))
 	for _, name := range []string{"negotiate_request", "negotiate_response", "create_request", "create_response"} {
 		body := wire.ReadGolden(f, name)[wire.FrameHeaderLen+wire.HeaderLen:]
 		for i := range targets {

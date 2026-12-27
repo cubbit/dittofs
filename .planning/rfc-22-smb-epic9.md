@@ -272,7 +272,7 @@ internal/adapter/smb/            T9.5, T9.6 tests over memory.New and loopback
   - The callback returns within its context's deadline on a connection that does not drain.
   - A break needing an acknowledgement is on the wire before the reply of the request that caused it.
   - A lease break's header carries session ID 0 and an oplock break's the open's session ID; both carry tree ID 0 (MS-SMB2 3.3.4.6, 3.3.4.7). Neither is signed. On an encrypting session either form is encrypted.
-  - `RevokedShare` does what R21 says; `RevokedLeaseExpired`, `RevokedByAdmin`, `RevokedGrant` and `RevokedShardState` each leave no pending request on the state they end.
+  - `RevokedShare` does what R21 says, and gives back the cost of each tree it ends (RFC 24 §4.5); `RevokedLeaseExpired`, `RevokedByAdmin`, `RevokedGrant` and `RevokedShardState` each leave no pending request on the state they end.
   - A v2 lease's break carries the raised epoch; a v1 lease's carries zero.
 - **Tests:** over loopback with a silent client and a full writer (catches a callback blocked past its deadline); each revoke reason (catches a tree left open or a connection kept on a moved continuously available share, or closed for a removed one); order test with a write or handle lease (catches a reply ahead of its break); each form's header against MS-SMB2's layouts, on a signed and on an encrypting session (catches a lease break sent under the session's ID, an oplock break sent under 0, a signed break, or a break sent in plaintext).
 - **Rules:** 1, 3, 4, 9, 10, 11.

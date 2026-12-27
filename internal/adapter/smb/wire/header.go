@@ -38,7 +38,7 @@ var ErrUnaddressable = errors.New("smb: an SMB2 header no reply can be addressed
 // allocates nothing.
 var (
 	errShort      = fmt.Errorf("%w: a message shorter than the 64-byte header", ErrUnaddressable)
-	errProtocolID = fmt.Errorf("%w: a protocol ID other than SMB2's", ErrUnaddressable)
+	errProtocolID = fmt.Errorf("%w: a protocol ID other than SMB2's, SMB1's included", ErrUnaddressable)
 	errCommand    = fmt.Errorf("%w: a command code no SMB2 request carries", ErrUnaddressable)
 )
 
@@ -91,12 +91,10 @@ func (h *Header) TreeID() uint32 { return binary.LittleEndian.Uint32(h[offTreeID
 func (h *Header) SessionID() uint64 { return binary.LittleEndian.Uint64(h[offSessionID:]) }
 
 // DecodeHeader returns the SMB2 header at off in msg, as a view of msg's
-// bytes. It runs after the message is sorted by what opens it: the caller
-// tells a server's own header, a transform header the reader unwraps (RFC 22
-// section 4.1) and an SMB1 NEGOTIATE it answers (RFC 22 section 3.1) apart
-// with the Protocol constants, and SMB2's header alone reaches this reader;
-// the RFC names no stage for that sort, so it belongs to the reader it
-// precedes, which the RFC 22 plan's sorting follows. A header is a view into
+// bytes. SMB2's header alone is read here: a transform header is unwrapped
+// before it (RFC 22 section 4.1), and a message another protocol ID opens has
+// no header, an SMB1 NEGOTIATE the server answers included, which
+// IsMultiProtocolNegotiate tells (RFC 22 section 3.1). A header is a view into
 // msg: it stays valid while msg does, and nothing in this package writes
 // into it. A related member runs under the session and tree the caller
 // carried from the member before it, whatever its own header holds
@@ -163,9 +161,11 @@ func DecodeHeader(msg []byte, off int) (*Header, error) {
 // req's command, credit charge (MS-SMB2 3.3.4.1), bits of its flags, message
 // ID and session, and a sync-form request's Reserved and tree ID, which ride
 // through as copied, where v1 zeroed the Reserved: the capture's replies back
-// the echo. An async-form request's reply has Reserved and TreeId 0. SIGNED
-// is cleared and the signature is zero: a reply is signed, when it is, after
-// it is encoded. Its StructureSize is 64, whatever req's.
+// the echo. An async-form request's reply has Reserved and TreeId 0, and a
+// NEGOTIATE's has TreeId and SessionId 0 whatever its request's, since it runs
+// under neither (MS-SMB2 2.2.1.2). SIGNED is cleared and the signature is zero:
+// a reply is signed, when it is, after it is encoded. Its StructureSize is 64,
+// whatever req's.
 func AppendReply(out []byte, req *Header, status uint32, credits uint16) []byte {
 	// Read the flags before the append: the append copies the header and the
 	// writes below go over those bytes, so the flags are read from the
@@ -190,6 +190,9 @@ func AppendReply(out []byte, req *Header, status uint32, credits uint16) []byte 
 	// answered nothing (MS-SMB2 3.3.5.16).
 	if flags&FlagAsyncCommand != 0 {
 		clear(r[offAsyncID:offSessionID])
+	}
+	if r.Command() == CommandNegotiate {
+		clear(r[offTreeID:offSignature])
 	}
 
 	return out

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"os"
 	"reflect"
 	"runtime"
 	"sync"
@@ -45,6 +46,9 @@ type Deps struct {
 	// Logons receives each sign-in attempt's logon event; New does not
 	// require it, and while it is nil every sign-in answers ErrUnavailable.
 	Logons LogonSink
+	// Hostname is the host's name as its operating system reports it, which
+	// ServerNames reads at each call; nil: os.Hostname.
+	Hostname func() (string, error)
 	// Secrets resolves the secrets identity holds by reference; New does not
 	// require it.
 	Secrets SecretProvider
@@ -296,6 +300,9 @@ func New(d Deps) (*Server, error) {
 	}
 	s := &Server{deps: d, tracer: d.Tracer, logger: d.Logger, hashing: make(chan struct{}, runtime.GOMAXPROCS(0)),
 		slots: make(chan struct{}, channelSlots)}
+	if s.deps.Hostname == nil {
+		s.deps.Hostname = os.Hostname
+	}
 	h, err := identity.NewHashes(entity.User{}, []byte("dummy"), identity.NTLMSetting{})
 	if err != nil {
 		return nil, fmt.Errorf("identity: dummy password hash: %w", err)

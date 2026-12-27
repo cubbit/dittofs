@@ -48,6 +48,8 @@ func testReopenKeepsData(t *testing.T, d Durable) {
 	first, err := metadata.Open(ctx, db)
 	must(t, err)
 	must(t, errOf(first.ControlPlane().PutUser(ctx, u, 0, entity.Alloc{})))
+	sh := entity.Share{ID: entity.NewShareID(), Name: "data", Path: "/data", Root: entity.NewFileID(), DigestKey: [entity.DigestKeyLen]byte{1}}
+	must(t, errOf(CreateShare(ctx, first.ControlPlane(), sh)))
 
 	s, err := metadata.Open(ctx, open())
 	if err != nil {
@@ -55,6 +57,11 @@ func testReopenKeepsData(t *testing.T, d Durable) {
 	}
 	if got, err := s.Principals().ByName(ctx, entity.PrincipalUser, "alice"); err != nil || got != u.Principal {
 		t.Errorf("user alice after a reopen: got %v, %v; want %v", got, err, u.Principal)
+	}
+	got, _, err := s.ShareIndex().Share(ctx, sh.ID)
+	must(t, err)
+	if got, want := got.FileIDHigh(), sh.FileIDHigh(); got != want {
+		t.Errorf("the share's file ID digest after a reopen: got %#x, want %#x", got, want)
 	}
 }
 

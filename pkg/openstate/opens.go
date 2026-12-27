@@ -228,9 +228,17 @@ type Opens interface {
 	// Update sets or clears the file's delete pending, through an open
 	// holding delete access, and suspends or resumes the open's times. A
 	// named stream's open sets no delete pending, ErrInvalid, as it asks no
-	// delete on close.
+	// delete on close, and a directory holding an entry is not marked,
+	// ErrNotEmpty; clearing the mark checks no entry. The service calls it
+	// under the file's admission lock, so no entry is made between the read
+	// and the mark.
 	Update(ctx context.Context, who Caller, o entity.OpenID, u OpenUpdate) error
-	// Close ends an open, and reports what the service runs after it.
+	// DeletePending reports whether f is delete pending, whichever open made
+	// it so; an open that asked delete on close and has not closed does not
+	// count. It changes nothing.
+	DeletePending(ctx context.Context, f FileKey) (bool, error)
+	// Close ends an open, and reports what the service runs after it. One
+	// with delete on close marks no directory that holds an entry.
 	Close(ctx context.Context, who Caller, o OpenRef, q Seqs) (CloseResult, error)
 	// Refused advances the sequence of the owner a numbered request names,
 	// at its home primary, for a refusal made before the table's step, the
@@ -1072,6 +1080,9 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 
 // dropOpen removes o from e, its file's entry, under its step: its
 // reference, its ID, its create ID, its count under Via and its hold on its lease key.
+// The client of a disconnected one is noted, whatever ended it: no session may be left
+// whose end releases the client's record, so the timer looks at it. Its locks and its
+// grant are gone by then, so the timer finds what else the client holds.
 func (t *Table) dropOpen(e *entry, o *open) {
 	t.unowe(o)
 	delete(e.opens, o.Ref.Token)
@@ -1089,6 +1100,9 @@ func (t *Table) dropOpen(e *entry, o *open) {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	delete(t.byID, o.ID)
+	if o.parked != 0 {
+		t.unparked[o.Client] = struct{}{}
+	}
 	_ = t.chargeLocked(o.Client, cappedOpens, -1, false)
 	if o.lease != (LeaseKey{}) {
 		ck := clientKey{o.Client, o.lease}
@@ -1504,6 +1518,14 @@ func (v opens) Update(ctx context.Context, who Caller, id entity.OpenID, u OpenU
 		if u.Delete != nil && !o.Stream.IsZero() {
 			return ErrInvalid // a stream's disposition, as its delete on close: see grantOpen
 		}
+		if u.Delete != nil && *u.Delete {
+			switch held, err := t.d.Entries.HasEntries(ctx, o.share, e.file); {
+			case err != nil:
+				return err
+			case held:
+				return ErrNotEmpty
+			}
+		}
 		was := o.Suspended
 		o.Suspended = was&^u.Resume | u.Suspend
 		wrote := o.Suspended != was && o.persistent()
@@ -1530,6 +1552,18 @@ func (v opens) Update(ctx context.Context, who Caller, id entity.OpenID, u OpenU
 		}
 		return nil
 	})
+}
+
+func (v opens) DeletePending(_ context.Context, f FileKey) (pending bool, err error) {
+	t := v.t
+	if _, err := t.running(); err != nil {
+		return false, err
+	}
+	err = t.step(f.ID, func(e *entry) error {
+		pending = e.pending != nil
+		return nil
+	})
+	return pending, err
 }
 
 func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs) (uint32, error) {
@@ -1591,7 +1625,7 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 			}
 			return err
 		}
-		res.Unlink = t.closeOpen(ctx, e, o, &out)
+		res.Unlink = t.closeOpen(ctx, e, o, p, &out)
 		return nil
 	})
 	out.raise(t, sink)
@@ -1618,8 +1652,7 @@ func (v opens) Abandon(ctx context.Context, who Caller, ref OpenRef, prior *Open
 		if res.Orphan, err = t.unrecord(ctx, o); err != nil {
 			return err
 		}
-		o.Delete.OnClose = false
-		res.Unlink = t.closeOpen(ctx, e, o, &out)
+		res.Unlink = t.closeOpen(ctx, e, o, nil, &out)
 		return nil
 	})
 	out.raise(t, sink)
@@ -1641,11 +1674,12 @@ func (t *Table) unrecord(ctx context.Context, o *open) (bool, error) {
 
 // closeOpen drops o from e, its file's entry, under its step, with the lock
 // states under it, their locks and their waiters, and the grant covering it
-// if it was the last open covered; the waiters either frees go to out. A close with delete on close makes the file delete pending, and the
+// if it was the last open covered; the waiters either frees go to out. A
+// mark, which closePending answers, makes the file delete pending, and the
 // last close of a delete-pending file returns the pending unlink.
-func (t *Table) closeOpen(ctx context.Context, e *entry, o *open, out *outbox) *entity.DeleteRecord {
-	if o.Delete.OnClose && e.pending == nil {
-		e.pending = pendingFrom(o, o.Delete.By)
+func (t *Table) closeOpen(ctx context.Context, e *entry, o *open, mark *entity.DeleteRecord, out *outbox) *entity.DeleteRecord {
+	if mark != nil {
+		e.pending = mark
 	}
 	freed := false
 	for _, ls := range e.lstates {
@@ -1878,7 +1912,7 @@ func (t *Table) closeByTable(ctx context.Context, e *entry, o *open, out *outbox
 		defer t.savePending(ctx, e) // the close is the table's, with no caller to refuse
 	}
 	r := CloseResult{Orphan: orphan}
-	r.Unlink = t.closeOpen(ctx, e, o, out)
+	r.Unlink = t.closeOpen(ctx, e, o, p, out)
 	if o.unlinking {
 		o.late = r // the unlink's commit raises it, in its one Closed for the file
 		return true

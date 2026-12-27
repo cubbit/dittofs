@@ -287,3 +287,28 @@ const (
 	QueueMultiple        = queueMultiple
 	ReadmitCap           = readmitCap
 )
+
+// SetFlightHook makes half i run hook on each flight's goroutine as it
+// starts, before its get loop. Call it before any transfer.
+func SetFlightHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].flightHook = hook }
+
+// SetHandHook makes half i run hook on each flight's goroutine as it is
+// about to hand a chunk to the callers attached. Call it before any transfer.
+func SetHandHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handHook = hook }
+
+// SetHandedHook makes half i run hook on each flight's goroutine once every
+// caller handed a chunk moved past it or left, before the next pull. Call it
+// before any transfer.
+func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handedHook = hook }
+
+// SetEndHook makes half i run hook on each flight's goroutine once the
+// store's stream has ended whole, before the flight gives its worker back.
+// Call it before any transfer.
+func SetEndHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].endHook = hook }
+
+// VerifyBackoff is the backoff a fetch's verification re-get of block name on
+// store id would wait after its attempt'th error attempt, were it drawn as a
+// retry's.
+func VerifyBackoff(id syncer.StoreID, name remote.Name, attempt int) time.Duration {
+	return backoff(id, name, verifyRetry, attempt)
+}

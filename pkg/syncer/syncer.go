@@ -15,7 +15,10 @@ type Store interface {
 	// empty, each decoded under census, the block's census, and verified
 	// against its own hash. Ranges adjacent in the block are read with one
 	// request, and m receives the encoded bytes as they arrive (RFC 3 §1.3,
-	// §2.4).
+	// §2.4). Each chunk, or the failure yielded in its place, comes in want's
+	// order, a range named twice yielded twice, or for the whole block in the
+	// order of the index it reports to m: the syncer resumes a retried fetch
+	// by the count of chunks yielded before an error.
 	Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
 
 	// Health is the remote store's probe call of direction d, passed straight
@@ -75,7 +78,8 @@ type Syncer interface {
 //
 // A stream is an iter.Seq2 (RFC 3 §1.3): each chunk is verified before it is
 // yielded, its Bytes borrowed until the next iteration; an error is yielded
-// once and ends the stream, and the chunks already yielded stay valid; leaving the loop, or ending ctx, detaches the
+// once and ends the stream, and the chunks already yielded stay verified,
+// their Bytes borrowed as above; leaving the loop, or ending ctx, detaches the
 // caller, so there is no Close to forget. A loop body must not fetch from the
 // block it is iterating.
 type Flow interface {

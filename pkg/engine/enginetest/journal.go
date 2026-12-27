@@ -21,7 +21,7 @@ func wrapJournal(
 	opened func(journal.ShareTag, engine.Handle),
 	synced func([]journal.FileID, []entity.SyncMark),
 ) engine.Journal {
-	return &wrappedJournal{j, crashed, opened, synced}
+	return &wrappedJournal{Journal: j, crashed: crashed, opened: opened, synced: synced}
 }
 
 type wrappedJournal struct {
@@ -29,6 +29,18 @@ type wrappedJournal struct {
 	crashed *atomic.Bool
 	opened  func(journal.ShareTag, engine.Handle)
 	synced  func([]journal.FileID, []entity.SyncMark)
+	// forgetFault, when it holds an error, fails every Forget with it.
+	forgetFault *atomic.Pointer[error]
+}
+
+// Forget answers the fault forgetFault holds in the journal's place, if any.
+func (j *wrappedJournal) Forget(ctx context.Context, tag journal.ShareTag) error {
+	if j.forgetFault != nil {
+		if err := j.forgetFault.Load(); err != nil {
+			return *err
+		}
+	}
+	return j.Journal.Forget(ctx, tag)
 }
 
 func (j *wrappedJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {

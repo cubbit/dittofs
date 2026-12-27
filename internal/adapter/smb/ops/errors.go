@@ -7,11 +7,15 @@ import (
 )
 
 // errorTable is SMB's error table: core's own refusals that reach the table,
-// as RFC 22 §16.5 maps them, and every other error STATUS_INTERNAL_ERROR.
+// as RFC 22 §16.5 maps them, the stages' and the handlers' own, and every other
+// error STATUS_INTERNAL_ERROR.
 func errorTable() *core.ErrorTable {
 	return core.NewErrorTable(wire.StatusInternalError,
 		core.ErrorRow{Err: core.ErrNotSupported, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: core.ErrDecode, Status: wire.StatusInvalidParameter},
+		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
+		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
+		core.ErrorRow{Err: protocol.ErrNegotiated, NoReply: true},
 		// A CANCEL is answered nothing (MS-SMB2 3.3.5.16).
 		core.ErrorRow{Err: protocol.ErrCancel, NoReply: true},
 	)

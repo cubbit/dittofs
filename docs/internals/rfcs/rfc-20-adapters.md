@@ -1342,9 +1342,10 @@ the protocol carries it beside the shape, `adapters.<protocol>.enabled`
 and the shapes stay the protocols' own.
 
 > decision: a share's encryption requirement is read at tree connect and held
-> for the tree's life. Unwrap enforces it per tree (§5.5); reading the share
-> policy on every message would put a service read on the request path. A
-> tree connected before the change keeps its flag until it disconnects.
+> for the tree's life. Unwrap enforces it per tree, and route for a tree
+> connected earlier in the same chain (§5.5); reading the share policy on every
+> message would put a service read on the request path. A tree connected before
+> the change keeps its flag until it disconnects.
 
 **Listen addresses are not adapter settings; the port is.** A host's listen
 addresses are bootstrap facts ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
@@ -1583,15 +1584,17 @@ in three groups:
      stage judges its credential, and route answers it `RPC_MISMATCH`
      ([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)). An NFSv4 `COMPOUND`'s tag
      and minor version are read with its header (§4.8).
-   - **unwrap** — decrypt, verify a signature or checksum (§5.5).
+   - **unwrap** — decrypt, verify a signature or checksum, SMB's message-ID
+     window before its signature (§5.5).
    - **admit** — charge the connection's flow control (§6.3).
-   - **replay check** — NFSv4.1 slot and sequence; the SMB message-ID window.
-     SMB's `ChannelSequence` is the open's, checked at the primary
+   - **replay check** — NFSv4.1 slot and sequence. SMB has none: its
+     `ChannelSequence` is the open's, checked at the primary
      ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
    - **route**: the header to its version's table and its operation's row,
      then the row's checks (§4.2): an operation the table lacks or the
      operator switched off, its versions, its `needs` and its current
-     filehandle.
+     filehandle. Before the row's checks, a related SMB2 chain member's session
+     and tree are checked again (§5.5).
    - **decode args** — the operation's arguments, into its request struct,
      through the protocol's one generated codec (§5.1). No handler decodes.
      The request's reply is then reserved, the row's reply bound and the
@@ -1616,10 +1619,10 @@ How each stage refuses:
 | --- | --- |
 | frame | length past the cap: connection closed. No room in the receive pool: not refused — the record is not read until room frees |
 | decode header, decode args | the protocol's garbage-args or invalid-parameter answer, from the table's row for `ErrDecode` (§4.7), or from the row that sets `CloseAfter` and names a typed refusal of the header (§4.7's `Decode`), closing after its reply. A chain member's header error is always wrapped. A header that did not decode far enough to address a reply: connection closed. Which malformed headers each protocol closes on: [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors), [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) |
-| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6); a `CANCEL` whose refusal would be signed closes it too, unanswered ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
+| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed header, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message ID outside the window, or already used, closes it, and so does a malformed `CANCEL`; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6); a `CANCEL` whose refusal would be signed closes it too, unanswered ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | admit | the default cap never refuses, since the connection is not read until a request completes; a protocol's `Flow` may refuse, and a `Stages.Errors` row maps that refusal |
 | replay check | the cached reply, or the protocol's sequence error; past the deadline, the reply reservation's `ErrDelay` with `DelayResources` (§4.7's `ReplayCache`) |
-| route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8 |
+| route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8; and `STATUS_ACCESS_DENIED` for a related chain member whose session, or whose tree other than one its chain connected, is not by ID the one unwrap checked it against, or that needs a tree and came plain to one its chain connected and that requires encryption (§5.5) |
 | resolve IDs | a table ID not in its table: the protocol's bad-ID answer. A client-held name is never refused here |
 | send | connection closed |
 
@@ -1754,7 +1757,7 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
   answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
   nothing and makes a second read that fills no reply field: `StatFS`, for the
-  share's ID its tree keeps (§4.10).
+  share's ID, file id digest, fold rule and name rule its tree keeps (§4.10).
 - SMB's `Close` calls in two cases are outside the single changing call.
   `TREE_DISCONNECT` calls `Close` once for each open of the tree, since closing
   a tree's opens is the protocol's own rule and no service operation names a
@@ -2007,6 +2010,7 @@ package gss
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done
+	Size() int64       // the bytes it keeps while it waits for its next token, which Exchanges charges
 }
 
 // Context is what a finished exchange leaves: what it proved, the keys,
@@ -2042,6 +2046,14 @@ type Exchanges struct{ /* … */ }
 
 func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
 
+// StepEstablished is Step outside the count, for a session already set up that
+// re-authenticates or binds to this connection (RFC 22 §4.1). Drop removes one
+// exchange and Close every one, a leg running included. An exchange there is
+// no room for is ErrTooManyExchanges, which is no logon failure.
+func (x *Exchanges) StepEstablished(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
+func (x *Exchanges) Drop(key Key)
+func (x *Exchanges) Close()
+
 // Identity builds a request's Identity from a context. It is the one place
 // either protocol builds one from a security context (§4.4). An AUTH_SYS or
 // AUTH_NONE credential, which proves nothing (RFC 18 §3.2), is no context:
@@ -2058,7 +2070,7 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
-| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses: `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
+| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses, or one past the count a connection holds in setup ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)): `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
 | NTLMv2 verification — local NT hash, or pass-through to a domain controller over NETLOGON | the server's authenticator behind `SignIn` ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)) | — | through the NTLM mechanism | needs the NT hash or the machine account's secure channel |
 | Kerberos AP-REQ acceptance, keytab, PAC verification | the server's authenticator behind `SignIn` ([RFC 18 §3.3](rfc-18-identity.md#3.3%20Kerberos), [§3.4](rfc-18-identity.md#3.4%20The%20PAC)) | through the Kerberos mechanism | through the Kerberos mechanism | needs the keytab; its rotation is RFC 18's |
 | SMB signing and encryption keys from the session key | SMB adapter, `smb/protocol` | — | yes | MS-SMB2's key derivation; the key arrives beside the `Evidence`, in `Keys` |
@@ -2452,13 +2464,12 @@ type HeaderCodec interface {
 	// error reaches that row unwrapped, and the row answers it, closing after
 	// the reply (ErrorRow). Any other error is wrapped, a row without
 	// CloseAfter, a NoReply row or a Hold row included, so a client's garbage
-	// keeps the decode answer. In a
-	// record Unwrap has already proved whole (an
-	// encrypted SMB message, §5.5; not a signed chain, whose members are
-	// proved one by one), a header that does not decode but can address a
-	// reply comes back with no error: the codec leaves its refusal to Unwrap,
-	// so the answer is wrapped. A header refused for its own next step
-	// reports, as Next, a step the walk refuses, so the chain ends there.
+	// keeps the decode answer. Where a header must be checked before it is
+	// answered, one that does not decode but can address a reply comes back
+	// with no error, and the codec leaves its refusal to Unwrap: SMB's does,
+	// whose message ID Unwrap takes first (§5.5). A header refused for its own
+	// next step reports, as Next, a step the walk refuses, so the chain ends
+	// there.
 	Decode(rec *Buf, off int) (Header, error)
 	// Encode writes the reply's header for s and, where s is a failure
 	// answered with a status alone (RFC 22 §16.5 names SMB's exceptions),
@@ -2509,7 +2520,7 @@ type Security interface {
 	// A refusal that can be answered comes back with the header (a bad
 	// signature, an unsigned request where signing is required, a failed GSS
 	// verifier, integrity or privacy check, and, with ErrDecode, a malformed
-	// inner header of an encrypted SMB message), which carries §5.5's verdict:
+	// SMB header), which carries §5.5's verdict:
 	// the key its answer is signed under, or none, and whether it may be
 	// sealed. It is answered, wrapped under that header, and the connection
 	// kept. Unwrap names its own refusals, ErrDecode included, and core passes
@@ -2590,7 +2601,7 @@ type ReplayCache interface {
 | Router | (program, version) to table; AUTH_SYS or GSS to `Identity` | version 4 to its one table; the minor version selects each row's `Versions`, and one not served is refused with `ErrVersion` (§4.8) | its one table, the dialect selecting each row's `Versions` (§4.8); session to `Identity` |
 | Security | GSS on every connection, passing a call of another flavour unchanged | GSS on every connection, as for NFSv3 | signing and encryption |
 | Flow | nil: the cap of 64 | 4.0: nil; 4.1: the session's slots | credits |
-| Replay | NFSv3: a duplicate-request cache (§11 question 2); the others nil | 4.0: the same cache; 4.1: the slot's reply cache | channel sequence and replay |
+| Replay | NFSv3: a duplicate-request cache (§11 question 2); the others nil | 4.0: the same cache; 4.1: the slot's reply cache | nil: `Security` holds the message-ID window (§5.5), and the primary checks the channel sequence and replay ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)) |
 
 Each stage is tested alone, without a socket: header codecs and security on
 golden and specification vectors, flow and replay as state machines, the
@@ -3102,6 +3113,11 @@ chain member whose row is a compound row is refused with `ErrNotSupported`:
 its one reply cannot join the chain's record, and no protocol nests one, since
 NFS does not chain and SMB's compound is the chain itself.
 
+`core` reads a record's chain from the header `Unwrap` returns for its first
+message, or `Decode`'s where that refuses, and from there each member's `Next`,
+an offset in the record. An encrypted SMB record's transform header names no
+next, and its members' offsets count it.
+
 A chain member is admitted only once the reply of the one before it is
 encoded. The chain keeps the place the one before it was admitted to until the
 member is admitted. The member is first tried under an ended context, which
@@ -3228,7 +3244,7 @@ decodes only their headers, with `HeaderCodec.Decode`, and hands them to
 into a slice taken from a `sync.Pool` and put back once the interim is encoded
 (a connection runs up to its cap of requests at once, so no per-connection
 slice is safe), and only on a drain's refusal.
-A later member whose header does not decode ends the chain there: the interim
+A later member whose header `Decode` refuses ends the chain there: the interim
 grants the credits of those before it that decoded, and nothing past it is
 read. One before it that went pending gets its final reply as usual.
 
@@ -3307,7 +3323,7 @@ replies and chains are `core` mechanisms that a protocol drives; nothing in
 type Header interface {
 	Op() uint32       // the code the operation table is keyed by
 	Version() Version // the version or dialect: the header's own, or for SMB its connection's negotiated dialect
-	Next() int        // offset of the next message chained in the record; 0 for the last
+	Next() int        // offset of the next message chained in the record; 0 for the last, and for an encrypted record's first header, whose chain the one Unwrap returns tells
 	Related() bool    // takes its handles from the member before it (SMB's related flag)
 }
 
@@ -3405,7 +3421,7 @@ func (c *Conn) SetSession(s string)
 
 // HoldCodec is the stage a table that Holds needs (§4.6). The key doubles as
 // the async ID the interim and final replies carry; no two of a connection's
-// pending requests share one, since the replay check refuses a message ID
+// pending requests share one, since the window at unwrap refuses a message ID
 // already used (§4.1; MS-SMB2 3.3.5.2.3). The interim, like every
 // reply, passes Security.Wrap, so an encrypting session sends nothing in clear.
 // Cancels is asked after Unwrap, so an unverified cancel ends no hold. core
@@ -3532,7 +3548,7 @@ var (
 	// fmt.Errorf("%w: %v", ErrDecode, err): the cause's text survives, the
 	// cause itself is not matched. A codec returns its own error and never
 	// ErrDecode. Unwrap's refusals are the stage's to name, since they answer
-	// differently (access denied, ErrDecode for a malformed inner header, or
+	// differently (access denied, ErrDecode for a malformed SMB header, or
 	// close); core passes them unchanged.
 	ErrDecode         = errors.New("core: cannot decode")
 	ErrCancelled      = errors.New("core: cancelled by its client")       // a held or parked request its client cancelled (§6.5); wraps nothing
@@ -3784,7 +3800,7 @@ capabilities value the connection carries:
 type Caps struct {
 	Signing      SigningAlg // HMAC-SHA256, AES-CMAC, AES-GMAC
 	Encryption   Cipher     // none, AES-128/256-CCM/GCM
-	Leases       LeaseKind  // none, file, directory
+	Leases       LeaseKind  // none, file
 	Durable      DurableKind
 	Multichannel bool
 	LargeMTU     bool
@@ -3812,7 +3828,7 @@ adapter each entry point is one handler, making the calls its row lists:
 | NFSv4 public filehandle | `PUTPUBFH`: `nfs/ops/v4/putpubfh.go` | `Root` with the zero `ShareRef`, as `PUTROOTFH` | the compound's current filehandle |
 | NFSv4 crossing into a share | `LOOKUP` from a pseudo directory: `nfs/ops/v4/lookup.go` | `Lookup`, as any other | the handle it returns |
 | NFSv4 `SECINFO`, `SECINFO_NO_NAME` | `nfs/ops/v4/secinfo.go` | `SecInfo` | nothing |
-| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID | tree ID → root handle and share ID, in the session (§4.7) |
+| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID, file id digest, fold rule and name rule | tree ID → root handle, share ID, digest, fold rule and name rule, in the session (§4.7) |
 | SMB tree connect to `IPC$` | `TREE_CONNECT`: the same file | none: `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file | tree ID marked as the pipe endpoint |
 | SMB share list | srvsvc `NetShareEnumAll` over `IPC$` (§3.1): `smb/dcerpc/srvsvc/netshareenum.go`; `NetShareGetInfo`: `netsharegetinfo.go` | `ListShares`; for `NetShareGetInfo`, filtered by name | nothing |
 
@@ -4054,28 +4070,43 @@ encrypted SMB message, the inner one. A connection with no transform has no
   encrypted or signed — the session's or share's requirement — is decided by
   the protocol RFCs and checked in unwrap, against the requirement the tree
   connected with (§3.6); a plain message where one is required is refused there, with the protocol's status, before the replay
-  check.
+  check. A related SMB2 chain member may run under a tree unwrap could not look
+  at: a `TREE_CONNECT` earlier in its chain names the tree it connects in its
+  reply alone, and unwrap sees only the header of the member before. So route
+  checks a related member again, against the session and tree it runs under, and
+  refuses it with `STATUS_ACCESS_DENIED` in two cases: the session, or a tree
+  its chain did not connect, is not by ID the one unwrap checked it against; or
+  its chain connected the tree, which requires encryption, the record came plain
+  and its row needs a tree (MS-SMB2 3.3.5.2.11), even where its header names that
+  tree's ID, unknown at unwrap. That is after unwrap, so the member has
+  used its message ID. Two states are no mismatch. One with no
+  session, as after a `CANCEL` in the chain (§4.7), is filled before route
+  compares, with the session, its `FileId` table and the tree unwrap checked. One
+  with a session and no tree, or whose tree is gone, keeps none, and the row's
+  need for a tree answers it. A `CANCEL` never reaches route, and a tree's
+  requirement is not applied to one
+  ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)).
 - **The refusal of a header that failed decode is not passed to `Wrap`; one at
   unwrap is signed under the key the server holds, unless its answer carries
   no signature.** A header that failed decode never
   reached `Unwrap`, so nothing proved the session or context it names: its
   refusal goes out as encoded, and a client whose session requires signing
   discards it, which only a client that sent a malformed header meets. In a
-  chain it goes out in a record of its own (§4.7). An encrypted SMB record is
-  the exception, since its transform proves every header in it: `Unwrap`
+  chain it goes out in a record of its own (§4.7). No SMB header fails decode
+  with an answer: its codec decodes a malformed one that can address a reply
+  with no error (§4.7), and `Unwrap` refuses it with `ErrDecode`, answered
+  `STATUS_INVALID_PARAMETER` (§4.1; MS-SMB2 3.3.5.2.6), once its message ID is
+  taken from the window as any request's is (below). It refuses a plain one
+  before it looks up the session it names, so that answer has no key and is not
+  signed. An encrypted record's transform proves every header in it: `Unwrap`
   decrypts and authenticates the whole record under the transform header's
   session before any member after the first is decoded, and every unrelated
-  member must name that session (MS-SMB2 3.3.5.2.1.1). SMB checks those inner
-  headers at unwrap, where MS-SMB2 checks the decrypted record: its codec
-  decodes one that can address a reply with no error, as `Decode` does in a
-  record `Unwrap` has proved (§4.7), so none fails decode with an answer. A
-  malformed one is an unwrap refusal with `ErrDecode`, answered
-  `STATUS_INVALID_PARAMETER` (§4.1; MS-SMB2 3.3.5.2.6) and encrypted under the
-  transform's session, as 3.3.4.1.4 encrypts every response to an encrypted
-  request; one MS-SMB2 disconnects for, or lets the server disconnect for (too
-  short to be a header, misaligned, naming a command code no request carries,
-  or naming another session), closes the connection (3.3.5.2.1.1, 3.3.5.2.6;
-  RFC 22 §16.5). A
+  member must name that session (MS-SMB2 3.3.5.2.1.1). The answer to a malformed
+  one in it is encrypted under the transform's session, as 3.3.4.1.4 encrypts
+  every response to an encrypted request; one MS-SMB2 disconnects for, or lets
+  the server disconnect for (too short to be a header, misaligned, naming a
+  command code no request carries, or naming another session), closes the
+  connection (3.3.5.2.1.1, 3.3.5.2.6; RFC 22 §16.5). A
   message `Unwrap` refused is answered under the header `Unwrap` returns with
   its refusal, which carries two facts for `Wrap`: the key to sign the answer
   under, or none, and whether the answer may be sealed. Both are the
@@ -4105,8 +4136,8 @@ encrypted SMB message, the inner one. A connection with no transform has no
     A chain member refused at unwrap is held to the same rule. A synchronous
     `CANCEL` carries its target's message ID and an asynchronous one is matched
     by its async ID, so the window neither checks nor records either, and one
-    whose refusal would be signed closes the connection instead
-    (RFC 22 §4.1).
+    whose refusal would be signed, or whose header is malformed, closes the
+    connection instead (RFC 22 §4.1).
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2
     3.3.5.2.4 fails it, and 3.3.4.1.1 zeroes the signature of the response to
@@ -4914,7 +4945,8 @@ comparison each is replaced by a stable token, consistently within a run, so
 that "the handle this `LOOKUP` returned is the one that `READ` sent" still
 compares:
 
-- times, nonces, verifiers, GUIDs, session and tree IDs, client IDs;
+- times a server set, nonces, verifiers, GUIDs, session, tree and async IDs,
+  client IDs;
 - file handles, `FileId`s, `READDIR` cookies;
 - the `other` field of an ordinary stateid. Its `seqid` is compared, since a
   client acts on its increments
@@ -4924,12 +4956,35 @@ compares:
 - numeric file IDs and `fsid`s;
 - signatures, encrypted payloads, and the lengths of fields that carry only
   these;
-- server names, domain names and scopes.
+- server names, domain names and scopes;
+- a domain's SIDs. A well-known SID is compared as it is;
+- a volume's serial number, and its total and free space.
 
-Everything else is compared: statuses, flags, which optional fields are
-present, attribute sets and values, sizes, counts and offsets, credit grants,
-the order of entries a reply lists. A normalisation rule **MUST** name a field,
-never a message: masking a whole reply to make it match is masking the test.
+A server's time is one token whatever its value, since whether two of them are
+equal depends on the step of the server's clock. A zero time, and a time the
+script set, are compared as they are.
+
+Everything else is compared, in the forms below: statuses, flags, which
+optional fields are present, attribute sets and values, sizes, counts and
+offsets, credit grants, and the order of entries a reply lists, other than a
+directory listing's. A normalisation rule **MUST** name a field, never a
+message: masking a whole reply to make it match is masking the test. A script's
+opening, the same in every script, is compared once, in the scripts that test
+it. In the others it has to succeed.
+
+Three things are compared in a form of their own, since correct servers differ
+in them and no client depends on it:
+
+- **the entries of a directory listing are matched by name**, over all its
+  pages, not by place: the order is the server's own
+  ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)). An
+  entry only one server lists still differs;
+- **an interim response is compared only at a step the script expects to
+  wait.** At any other step a server sends one only when it is slow, so it is
+  left out, and so is the async form it gives the final response;
+- **credits are compared as their sum** over the responses of a compounded
+  chain, and over the two responses of a request whose interim is left out. At
+  a step that waits, each response's are compared.
 
 **Example.** The same SMB `CREATE` reply, from each server:
 
@@ -4937,7 +4992,7 @@ never a message: masking a whole reply to make it match is masking the test.
                         reference                    DittoFS                       normalised
 Status                  SUCCESS                      SUCCESS                       compared: equal
 FileId                  0x00000a3c:0x00007f11        0x00000001:0x0000001d         FILE#1 = FILE#1
-CreationTime            2026-10-15T10:03:11.402Z     2026-10-15T10:03:11.981Z      TIME#1 = TIME#1
+CreationTime            2026-10-15T10:03:11.402Z     2026-10-15T10:03:11.981Z      TIME = TIME
 MaximalAccess           0x001f01ff                   0x001f01ff                    compared: equal
 Lease state             RWH                          RW                            compared: DIFFERS
 ```
@@ -4970,7 +5025,9 @@ Each protocol keeps a script per area its RFC owns — negotiation and security
 setup, opens and caching grants, locks, directory listing at buffer edges,
 attribute and information queries, errors for every status its error table
 produces, and the operations it answers not supported. A new status in an error
-table needs a script that provokes it.
+table needs a script that provokes it or, where no client's request makes a
+healthy reference server answer it, a row in the protocol's list of unprovoked
+statuses, which gives the reason and names the test that covers the status.
 
 Wire tests run nightly, against the reference servers of Appendix C, and on
 demand against a single script. A red run keeps both captures and the

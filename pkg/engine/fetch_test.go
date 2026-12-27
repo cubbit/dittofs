@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -78,12 +79,28 @@ type remoteRig struct {
 	spans *spanSink
 	ns    entity.NamespaceID
 	nonce atomic.Uint64
+	// fillFaults is each handle the fake journal opened, in order, the
+	// rig's share's first, under a fault wrapper of its Fill.
+	fillFaults []*enginetest.FillFaults
+	deps       engine.Deps // the engine's, as New was handed them
 }
 
 // rigOpts is what a test asks of newRemote.
 type rigOpts struct {
 	encrypt bool                                // the chain encrypts under RFC 5's in-memory provider
 	content func(engine.Content) engine.Content // wraps the engine's content view
+	// fills lets fetched bytes fill the journal; without it every Fill is
+	// refused as stale, so a read of an extent fetched before fetches again.
+	fills bool
+	// maxChunk is the codec's largest chunk and the syncer's chunk Max, at
+	// least rigPoolMax; zero is rigMaxChunk and rigPoolMax.
+	maxChunk int
+	// heapSlack is the live heap growth the test may leave, 0 for the
+	// default: a test whose blocks and fills stay in the store and the
+	// journal until it ends gives room for both.
+	heapSlack uint64
+	// fetchWorkers is the syncer's fetch workers; zero is rigFetchWorkers.
+	fetchWorkers int
 }
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
@@ -95,8 +112,17 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		if o.content != nil {
 			d.Content = o.content(d.Content)
 		}
+		r.deps = *d
 	}}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
+	wrap := func(h engine.Handle) engine.Handle {
+		ff := enginetest.NewFillFaults(h)
+		if !o.fills {
+			ff.FailEvery(journal.ErrStaleFill)
+		}
+		r.fillFaults = append(r.fillFaults, ff)
+		return ff
+	}
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
 	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
 
@@ -117,8 +143,12 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	t.Cleanup(r.pin.Release)
 
 	r.w = memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
+	maxChunk, poolMax := rigMaxChunk, rigPoolMax
+	if o.maxChunk > 0 {
+		maxChunk, poolMax = o.maxChunk, max(o.maxChunk, rigPoolMax)
+	}
 	r.codec, err = codec.New(r.w, codec.Config{
-		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, MaxChunk: rigMaxChunk, Version: rigFormat,
+		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, MaxChunk: maxChunk, Version: rigFormat,
 	}, codec.Deps{Logger: discard, Recorder: noRecorder{}, CPU: freeCPU{}})
 	if err != nil {
 		t.Fatalf("codec.New: %v", err)
@@ -129,8 +159,8 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	}
 	r.clock = sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	r.sy, err = pool.New(pool.Config{
-		UploadWorkers: 1, FetchWorkers: rigFetchWorkers,
-		Max: rigPoolMax, MaxDecodeLen: int64(c.MaxDecodeLen(rigPoolMax)), HeaderCap: int64(hdr),
+		UploadWorkers: 1, FetchWorkers: cmp.Or(o.fetchWorkers, rigFetchWorkers),
+		Max: int64(poolMax), MaxDecodeLen: int64(c.MaxDecodeLen(poolMax)), HeaderCap: int64(hdr),
 		BlockTarget: rigBlockTarget, MaxChunks: rigMaxChunks, Clock: r.clock, Logger: discard,
 	})
 	if err != nil {
@@ -221,10 +251,11 @@ func (r *remoteRig) existAt(t *testing.T, s entity.ShareID, f entity.FileID, off
 }
 
 // cref is a ref of a carved file: [off, off+n) of the file reads chunk c of
-// its block from skip bytes in.
+// its block from skip bytes in, written at v, zero for rigVersion.
 type cref struct {
 	off, n, skip int64
 	c            int
+	v            entity.JournalVersion
 }
 
 // carve stores chunks as one block and commits refs of file f of share s
@@ -255,7 +286,8 @@ func (r *remoteRig) commitBlock(t *testing.T, s entity.ShareID, f entity.FileID,
 	}
 	var crs []entity.ChunkRef
 	for _, c := range refs {
-		crs = append(crs, entity.ChunkRef{Offset: c.off, Length: c.n, Skip: c.skip, Chunk: at[c.c].Hash, Oldest: rigVersion, Newest: rigVersion})
+		v := cmp.Or(c.v, rigVersion)
+		crs = append(crs, entity.ChunkRef{Offset: c.off, Length: c.n, Skip: c.skip, Chunk: at[c.c].Hash, Oldest: v, Newest: v})
 	}
 	var uniq []metadata.ChunkAt
 	for _, a := range at {
@@ -308,6 +340,39 @@ func (r *remoteRig) carvedFile(t *testing.T, name string, chunks ...[]byte) (ent
 	return f, want, block, at
 }
 
+// shareFile creates a file in share s whose [0, len(c)) is carved into one
+// chunk c.
+func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.FileID {
+	t.Helper()
+	grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
+	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, made := r.fs.Create(t, r.fs.Admin, root, "carved", metadata.Regular(0o644))
+	r.exist(t, s, made.ID, 0, int64(len(c)))
+	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
+	return made.ID
+}
+
+// fillerLen is the length of the chunk chunkedFile puts first in its block:
+// the largest chunk, so a few small chunks after it stay below a quarter of
+// the block.
+const fillerLen = rigMaxChunk
+
+// chunkedFile is carvedFile with a filler chunk of fillerLen bytes first in
+// the block and in the file, so the chunks start at fillerLen. A read from
+// there continues the file's run in the block, and while the chunks are at
+// most a quarter of the filler it asks for its chunks only, never the block.
+func (r *remoteRig) chunkedFile(t *testing.T, name string, chunks ...[]byte) (entity.FileID, []byte, entity.BlockName, []metadata.ChunkAt) {
+	t.Helper()
+	f, all, block, at := r.carvedFile(t, name, slices.Insert(chunks, 0, payload(fillerLen, 0x7F))...)
+	return f, all[fillerLen:], block, at
+}
+
 // dropChunk deletes chunk h's record and its block's, as a block retired
 // under a wrong count and then pruned leaves them, the file's refs still
 // naming the chunk.
@@ -322,8 +387,11 @@ func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash, block entity.Blo
 	}
 }
 
-// fetches is engine_fetches_total{shape="chunks"}.
-func (r *remoteRig) fetches() int64 { return r.e.Stats().Fetches["chunks"] }
+// fetches is engine_fetches_total, both shapes.
+func (r *remoteRig) fetches() int64 {
+	st := r.e.Stats()
+	return st.Fetches["chunks"] + st.Fetches["block"]
+}
 
 // holdGet holds every get of block name, every block's when name is zero,
 // until release closes; held closes once the first such get arrives. The
@@ -392,6 +460,28 @@ type recFlow struct {
 	mu       sync.Mutex
 	wants    [][]remote.ChunkRange
 	censuses []remote.Census
+	pre      []prefetchCall // each Prefetch, in the order it was called
+}
+
+// prefetchCall is one Prefetch a flow was asked for: the block, and the
+// chunks wanted, none for the whole block.
+type prefetchCall struct {
+	name remote.Name
+	want []remote.ChunkRange
+}
+
+func (f *recFlow) Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
+	f.mu.Lock()
+	f.pre = append(f.pre, prefetchCall{name: name, want: slices.Clone(want)})
+	f.mu.Unlock()
+	return f.Flow.Prefetch(ctx, name, want, census)
+}
+
+// prefetched is every Prefetch the flow was asked for, in order.
+func (f *recFlow) prefetched() []prefetchCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pre)
 }
 
 func (f *recFlow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
@@ -469,9 +559,10 @@ type freeCPU struct{}
 func (freeCPU) Acquire(context.Context) (func(), error) { return func() {}, nil }
 
 // A read spanning held, hole and carved parts returns each in file order:
-// the journal's bytes, zeros, then the carved chunks, fetched in one ranged
-// fetch and verified. The read counts as remote, the fetch once, its bytes as
-// the chunks' encoded bytes, and an engine.fetch span names the share, the
+// the journal's bytes, zeros, then the carved chunks, fetched in one fetch
+// of the whole block, since they are more than a quarter of it, and
+// verified. The read counts as remote, the fetch once as a block, its bytes
+// as the block's encoded size, and an engine.fetch span names the share, the
 // file and the bytes.
 func TestAMixedReadReturnsEachPartInFileOrder(t *testing.T) {
 	r := newRemote(t, rigOpts{})
@@ -500,13 +591,14 @@ func TestAMixedReadReturnsEachPartInFileOrder(t *testing.T) {
 	if st.Reads["remote"] != 1 || st.Reads["hole"] != 0 || st.Reads["journal"] != 0 {
 		t.Errorf("reads by class %v, want the one read counted remote", st.Reads)
 	}
-	if got, wantBytes := st.FetchBytes, at[0].Length+at[1].Length; r.fetches() != 1 || got != wantBytes {
-		t.Errorf("fetches %v, fetch bytes %d; want one chunks fetch of %d encoded bytes", st.Fetches, got, wantBytes)
+	size := at[1].Position + at[1].Length // the block's encoded size
+	if got := st.FetchBytes; st.Fetches["block"] != 1 || st.Fetches["chunks"] != 0 || got != size {
+		t.Errorf("fetches %v, fetch bytes %d; want one block fetch of %d encoded bytes", st.Fetches, got, size)
 	}
 	spans := r.spans.named("engine.fetch")
 	if len(spans) != 1 || spans[0].err != nil || spans[0].attrs["share"] != fmt.Sprint(r.share.ID) ||
-		spans[0].attrs["file"] != fmt.Sprint(f) || spans[0].attrs["bytes"] != fmt.Sprint(at[0].Length+at[1].Length) {
-		t.Errorf("engine.fetch spans %+v, want one naming share %v, file %v and %d bytes, ended clean", spans, r.share.ID, f, at[0].Length+at[1].Length)
+		spans[0].attrs["file"] != fmt.Sprint(f) || spans[0].attrs["bytes"] != fmt.Sprint(size) {
+		t.Errorf("engine.fetch spans %+v, want one naming share %v, file %v and %d bytes, ended clean", spans, r.share.ID, f, size)
 	}
 }
 
@@ -571,8 +663,10 @@ func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	if got := r.e.Stats().Reresolves; got != 0 {
 		t.Errorf("Reresolves = %d, want 0: a corrupt chunk was re-resolved", got)
 	}
-	if spans := r.spans.named("engine.fetch"); len(spans) != 1 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) {
-		t.Errorf("engine.fetch spans %+v, want one ended corrupt", spans)
+	// The stream ends at the corrupt chunk, so the whole-block fetch ends
+	// corrupt and the chunks after it are fetched again by range.
+	if spans := r.spans.named("engine.fetch"); len(spans) != 2 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) || spans[1].err != nil {
+		t.Errorf("engine.fetch spans %+v, want two, the first ended corrupt and the second clean", spans)
 	}
 }
 
@@ -643,6 +737,12 @@ func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 			if got := r.e.Stats().Reads["lost"]; got != 0 {
 				t.Errorf("reads counted lost: %d, want 0", got)
 			}
+			if got := r.e.ReadStateFilesForTest(); got != 0 {
+				t.Errorf("the read table holds %d files, want none: a share with no flow keeps no read state", got)
+			}
+			if st := r.e.Stats(); st.Fills != nil || st.FillDeclines != nil {
+				t.Errorf("fills %v, declines %v; want none counted: a share with no flow fills nothing", st.Fills, st.FillDeclines)
+			}
 			if logs := r.logs.String(); strings.Contains(logs, "read failed") {
 				t.Errorf("a loss was logged: %q, want none", logs)
 			}
@@ -673,18 +773,19 @@ func TestACarvedRunSplitByADeallocateReadsEachPieceFromItsOffset(t *testing.T) {
 	}
 }
 
-// A file of four identical chunks asks for the chunk once, and every ref's
-// bytes are right.
+// A file of four identical chunks, read for its chunks, asks for the chunk
+// once, and every ref's bytes are right.
 func TestAChunkSeveralRefsNameIsAskedOnce(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f := r.x.Create(t, "same")
 	c := payload(4*kib, 4)
-	r.exist(t, r.share.ID, f, 0, 16*kib)
-	r.carve(t, r.share.ID, f, [][]byte{c},
-		cref{off: 0, n: 4 * kib}, cref{off: 4 * kib, n: 4 * kib}, cref{off: 8 * kib, n: 4 * kib}, cref{off: 12 * kib, n: 4 * kib})
+	r.exist(t, r.share.ID, f, 0, fillerLen+16*kib)
+	r.carve(t, r.share.ID, f, [][]byte{payload(fillerLen, 0x7F), c}, cref{off: 0, n: fillerLen},
+		cref{off: fillerLen, n: 4 * kib, c: 1}, cref{off: fillerLen + 4*kib, n: 4 * kib, c: 1},
+		cref{off: fillerLen + 8*kib, n: 4 * kib, c: 1}, cref{off: fillerLen + 12*kib, n: 4 * kib, c: 1})
 
 	dst := make([]byte, 16*kib)
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 16*kib || err != nil {
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst); n != 16*kib || err != nil {
 		t.Fatalf("Read = %d, %v", n, err)
 	}
 	if !bytes.Equal(dst, bytes.Repeat(c, 4)) {
@@ -695,17 +796,19 @@ func TestAChunkSeveralRefsNameIsAskedOnce(t *testing.T) {
 	}
 }
 
-// A block's chunks a file names out of block order are asked for in block
-// order, so the codec reads the adjacent ones with one request to the store.
+// A block's chunks a file names out of block order, read for its chunks, are
+// asked for in block order, so the codec reads the adjacent ones with one
+// request to the store.
 func TestAFetchAsksForItsChunksInBlockOrder(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f := r.x.Create(t, "reversed")
 	c0, c1 := payload(4*kib, 5), payload(4*kib, 6)
-	r.exist(t, r.share.ID, f, 0, 8*kib)
-	block, _ := r.carve(t, r.share.ID, f, [][]byte{c0, c1}, cref{off: 0, n: 4 * kib, c: 1}, cref{off: 4 * kib, n: 4 * kib, c: 0})
+	r.exist(t, r.share.ID, f, 0, fillerLen+8*kib)
+	block, at := r.carve(t, r.share.ID, f, [][]byte{payload(fillerLen, 0x7F), c0, c1}, cref{off: 0, n: fillerLen},
+		cref{off: fillerLen, n: 4 * kib, c: 2}, cref{off: fillerLen + 4*kib, n: 4 * kib, c: 1})
 
 	dst := make([]byte, 8*kib)
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 8*kib || err != nil {
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst); n != 8*kib || err != nil {
 		t.Fatalf("Read = %d, %v; want %d, nil", n, err, 8*kib)
 	}
 	if !bytes.Equal(dst, slices.Concat(c1, c0)) {
@@ -713,7 +816,12 @@ func TestAFetchAsksForItsChunksInBlockOrder(t *testing.T) {
 	}
 	got := r.flow.asked()
 	if len(got) != 1 || len(got[0]) != 2 || got[0][0].Range.Off > got[0][1].Range.Off {
-		t.Errorf("fetches asking %v, want one fetch asking for both chunks in block order", got)
+		t.Fatalf("fetches asking %v, want one fetch asking for both chunks in block order", got)
+	}
+	for i, w := range got[0] {
+		if c := at[i+1]; w.Hash != [hashLen]byte(c.Hash) || w.Range != (remote.Range{Off: c.Position, Len: c.Length}) {
+			t.Errorf("range %d asked = %x at %+v, want chunk %x at its location [%d, +%d)", i, w.Hash, w.Range, c.Hash, c.Position, c.Length)
+		}
 	}
 	gets := 0
 	for _, c := range r.w.Load().Calls {
@@ -870,19 +978,22 @@ func TestAThrottledFetchIsNotFetchedAgain(t *testing.T) {
 	if !errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("Read throttled = %v, want ErrUnavailable", err)
 	}
+	if got := r.e.Stats().FetchBytes; got != 0 {
+		t.Errorf("FetchBytes = %d, want 0: a block fetch that yielded no chunk counted its bytes", got)
+	}
 	if got := r.fetches(); got != 1 {
 		t.Errorf("fetches = %d, want exactly 1", got)
 	}
 }
 
-// A get failing with an error that wraps both a transient end and
-// corruption fails the read corrupt, with no second fetch.
+// A get of a read's chunks failing with an error that wraps both a transient
+// end and corruption fails the read corrupt, with no second fetch.
 func TestATransientCorruptFetchIsCorrupt(t *testing.T) {
 	r := newRemote(t, rigOpts{})
-	f, _, _, _ := r.carvedFile(t, "both", payload(4*kib, 13))
+	f, _, _, _ := r.chunkedFile(t, "both", payload(4*kib, 13))
 	r.w.Inject(memory.Rule{Op: "get"}, memory.Fail(errors.Join(remote.ErrTransient, remote.ErrCorrupt)))
 
-	_, err := r.advancing(t, func() (int, error) { return r.e.Read(t.Context(), r.share.ID, f, 0, make([]byte, 4*kib)) })
+	_, err := r.advancing(t, func() (int, error) { return r.e.Read(t.Context(), r.share.ID, f, fillerLen, make([]byte, 4*kib)) })
 	if !errors.Is(err, vfserr.ErrCorrupt) {
 		t.Errorf("Read = %v, want ErrCorrupt", err)
 	}
@@ -891,27 +1002,34 @@ func TestATransientCorruptFetchIsCorrupt(t *testing.T) {
 	}
 }
 
-// A fetch that ends transient after yielding its first chunk, as a detach
-// ends it, is fetched once more for the chunk it did not yield, and the read
-// returns every byte.
+// A fetch of a read's chunks that ends transient after yielding its first
+// chunk, here once the syncer's resumed tries ran out, is fetched once more
+// for the chunk it did not yield, and the read returns every byte. A yielding
+// try counts as an attempt, so the cut and three failed resumes spend them.
 func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T) {
+	// The syncer's error attempts per fetch transfer, pool's maxErrorAttempts
+	// (RFC 3 §2.4); the rig's fetch workers give the budget a token for each
+	// retry. A change to either fails the asked check or the read.
+	const syncerTries = 4
 	r := newRemote(t, rigOpts{})
-	f, want, block, at := r.carvedFile(t, "cut", payload(4*kib, 14), payload(4*kib, 15))
-	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[0].Length+at[1].Length/2))
+	f, want, block, at := r.chunkedFile(t, "cut", payload(4*kib, 14), payload(4*kib, 15))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[1].Length+at[2].Length/2))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), From: 2, Count: syncerTries - 1}, memory.Fail(remote.ErrTransient))
 
 	dst := make([]byte, len(want))
-	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != len(want) || err != nil || !bytes.Equal(dst, want) {
+	if n, err := r.advancing(t, func() (int, error) { return r.e.Read(t.Context(), r.share.ID, f, fillerLen, dst) }); n != len(want) || err != nil || !bytes.Equal(dst, want) {
 		t.Fatalf("Read = %d, %v; want every byte", n, err)
 	}
 	asked := r.flow.asked()
-	if len(asked) != 2 || len(asked[1]) != 1 || asked[1][0].Hash != [32]byte(at[1].Hash) {
-		t.Errorf("fetched %v, want a second fetch of the second chunk alone", asked)
+	if len(asked) != 2 || len(asked[0]) != 2 || len(asked[1]) != 1 || asked[1][0].Hash != [32]byte(at[2].Hash) {
+		t.Errorf("fetched %v, want a fetch of both chunks, then of the second chunk alone", asked)
 	}
 }
 
-// A chunk that fails verification is final: when the fetch then ends
-// transient, the second fetch asks for the chunk it did not yield alone, and
-// the read fails corrupt at the first chunk.
+// A chunk that fails verification on every get is final once the syncer's
+// one re-get of it fails too: when the fetch then ends transient, the second
+// fetch asks for the chunk it did not yield alone, and the read fails corrupt
+// at the first chunk.
 func TestACorruptChunkIsNotFetchedAgain(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, want, block, at := r.carvedFile(t, "corrupt-cut", payload(4*kib, 17), payload(4*kib, 18))
@@ -1040,19 +1158,8 @@ func TestAHeldColdReadDoesNotHoldAnotherShares(t *testing.T) {
 	fa, _, blockA, _ := r.carvedFile(t, "a", payload(4*kib, 18))
 	b := r.x.BindShare(t, "b", r.ns)
 	r.openFlow(t, b)
-	grant := entity.ShareGrant{Share: b, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
-		t.Fatal(err)
-	}
-	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, made := r.fs.Create(t, r.fs.Admin, root, "b", metadata.Regular(0o644))
-	fb := made.ID
 	cb := payload(4*kib, 19)
-	r.exist(t, b, fb, 0, 4*kib)
-	r.carve(t, b, fb, [][]byte{cb}, cref{n: 4 * kib})
+	fb := r.shareFile(t, b, cb)
 
 	held, release := r.holdGet(remote.Name(blockA))
 	doneA := make(chan error, 1)

@@ -133,9 +133,18 @@ type piece struct {
 	v     journal.Version
 	mtime int64
 	seg   *fseg // the segment holding it, with the segment model on
+	// offloaded is the piece's offloaded bit, set by an offer's report: it
+	// stays held and is no longer dirty, so no later offer carries it.
+	offloaded bool
 }
 
 func (p piece) end() int64 { return p.off + int64(len(p.b)) }
+
+// slice is p's bytes in [lo, hi), which lie within p, as a piece of their own.
+func (p piece) slice(lo, hi int64) piece {
+	p.b, p.off = p.b[lo-p.off:hi-p.off], lo
+	return p
+}
 
 // NewFakeJournal returns an empty fake journal. It issues no version until
 // SetVersionLimit, as the journal does not.
@@ -298,7 +307,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 	for tag, n := range j.held {
 		ts := s.Shares[tag]
 		ts.HeldBytes = n
-		ts.DirtyBytes = max(0, n-j.offloaded[tag])
+		ts.DirtyBytes = max(0, n-j.offloaded[tag]-j.offloadedBits(tag))
 		s.Shares[tag] = ts
 		s.HeldBytes += n
 	}
@@ -597,9 +606,9 @@ func (j *FakeJournal) Stranded() []journal.ShareTag {
 // SetOffloaded makes n of tag's held bytes offloaded, so Stats reports them
 // held but not dirty.
 //
-// ponytail: the fake offloads no extent by itself, so only a test marks bytes
-// offloaded, by count and not by extent. Track the offloaded bit per piece
-// when a test needs which bytes are dirty.
+// ponytail: it counts bytes apart from the offloaded bits an offer's report
+// sets, so a test uses one or the other, never both. Move its callers to the
+// report path, and delete it, once they write the bytes they mark.
 func (j *FakeJournal) SetOffloaded(tag journal.ShareTag, n int64) {
 	j.mu.Lock()
 
@@ -619,10 +628,10 @@ func (j *FakeJournal) cut(f *fakeFile, from, to int64) (newest journal.Version, 
 			continue
 		}
 		if p.off < from {
-			kept = append(kept, piece{p.off, p.b[:from-p.off], p.v, p.mtime, p.seg})
+			kept = append(kept, p.slice(p.off, from))
 		}
 		if p.end() > to {
-			kept = append(kept, piece{to, p.b[to-p.off:], p.v, p.mtime, p.seg})
+			kept = append(kept, p.slice(to, p.end()))
 		}
 		j.held[f.tag] -= min(p.end(), to) - max(p.off, from)
 		if j.sm != nil {
@@ -803,7 +812,7 @@ func (h *FakeHandle) writeAt(
 		seg.live[h.tag] += n
 	}
 
-	f.pieces = append(f.pieces, piece{off, slices.Clone(p), v, mtime, seg})
+	f.pieces = append(f.pieces, piece{off, slices.Clone(p), v, mtime, seg, false})
 	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
 	j.held[h.tag] += int64(len(p))
 	f.asOf = v
@@ -839,6 +848,67 @@ func (h *FakeHandle) ReadAt(_ context.Context, id journal.FileID, off int64, p [
 		missing = append(missing, journal.Extent{Off: at, Len: end - at})
 	}
 	return n, missing, held, f.asOf, nil
+}
+
+// Fill holds the parts of p at off that no piece holds, at version v and
+// offloaded, as the journal's Fill does, never overwriting a held byte and
+// changing no asOf. It is refused with journal.ErrStaleFill, holding nothing,
+// when the file changed after asOf, and by the share's limit as a write is.
+// The segment model does not model it: with the model on it answers
+// journal.ErrNotImplemented.
+//
+// ponytail: a removal marker above v does not mask the parts it covers, as
+// it does in the journal. Model it once a test fills an extent a removal
+// at or below asOf covers, which the engine's resolution answers as a hole.
+func (h *FakeHandle) Fill(_ context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error {
+	j := h.j
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.sm != nil {
+		return journal.ErrNotImplemented
+	}
+	f, err := h.file(id, false)
+	if err != nil || len(p) == 0 {
+		return err
+	}
+	if f.asOf.Counter > asOf.Counter { // the journal compares counters alone
+		return journal.ErrStaleFill
+	}
+	end, at := off+int64(len(p)), off
+	var gaps []journal.Extent
+	var n int64 // the gaps' bytes
+	gap := func(lo, hi int64) {
+		gaps, n = append(gaps, journal.Extent{Off: lo, Len: hi - lo}), n+hi-lo
+	}
+	for _, pc := range f.pieces {
+		lo, hi := max(pc.off, off), min(pc.end(), end)
+		if lo >= hi {
+			continue
+		}
+		if lo > at {
+			gap(at, lo)
+		}
+		at = hi
+	}
+	if at < end {
+		gap(at, end)
+	}
+	if n == 0 {
+		return nil
+	}
+	if h.limit > 0 && j.held[h.tag]+n > h.limit {
+		return &journal.NoSpaceError{Limit: journal.LimitShare, Missing: j.held[h.tag] + n - h.limit, Unit: journal.UnitBytes}
+	}
+	if j.files[id] == nil {
+		j.files[id] = f // a fill claims the file, as a write does
+	}
+	for _, g := range gaps {
+		j.appendRecord(f, g.Len)
+		f.pieces = append(f.pieces, piece{off: g.Off, b: slices.Clone(p[g.Off-off : g.Off-off+g.Len]), v: v, offloaded: true})
+	}
+	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
+	j.held[h.tag] += n
+	return nil
 }
 
 // appendRecord appends a record of n bytes of f to the stream. j.mu is held.
@@ -1187,6 +1257,30 @@ func (h *FakeHandle) Unsynced(id journal.FileID) journal.Unsynced {
 	f, ok := h.j.files[id]
 
 	return journal.Unsynced{Owed: !h.closed && ok && f.tag == h.tag && h.j.undurable[id]}
+}
+
+// Extents returns the extents of file id the handle's tag holds, one per
+// held piece, in offset order, as the journal returns one per piece of a
+// record; neighbouring pieces of one write, which an offload mark splits,
+// come back as one whatever their offloaded bits, as the journal's do.
+func (h *FakeHandle) Extents(id journal.FileID) ([]journal.Extent, error) {
+	h.j.mu.Lock()
+	defer h.j.mu.Unlock()
+	f, err := h.file(id, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []journal.Extent
+	for i, p := range f.pieces {
+		if n := len(out); n > 0 {
+			if q := f.pieces[i-1]; q.end() == p.off && q.v == p.v {
+				out[n-1].Len += int64(len(p.b))
+				continue
+			}
+		}
+		out = append(out, journal.Extent{Off: p.off, Len: int64(len(p.b))})
+	}
+	return out, nil
 }
 
 // Close closes the handle; its pieces stay held.

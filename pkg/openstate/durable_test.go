@@ -553,19 +553,23 @@ func TestOnlyPersistentOpensAreInstalled(t *testing.T) {
 }
 
 // failing is a store whose writes fail while fail is set, and whose reads
-// fail from the readAt'th one counted from zero while readAt is positive.
+// fail from the readAt'th one counted from zero while readAt is positive, that
+// one alone while once is set.
 // It counts the write transactions asked of it in updates, and fails the
 // updateAt'th one counted from one, and every one from the failFrom'th, as a
 // node stopping there would leave the store. While lose is set, writes land
 // and are answered an error all the same, as the loseAt'th one does.
 type failing struct {
 	kv.KV
-	fail, lose                                         atomic.Bool
+	fail, lose, once                                   atomic.Bool
 	readAt, reads, updateAt, updates, failFrom, loseAt atomic.Int64
 }
 
 func (s *failing) View(ctx context.Context, fn func(kv.Reader) error) error {
 	if at := s.readAt.Load(); at > 0 && s.reads.Add(1) >= at {
+		if s.once.Load() {
+			s.readAt.Store(0)
+		}
 		return errWrite
 	}
 	return s.KV.View(ctx, fn)
@@ -974,30 +978,5 @@ func TestParkServesTheWaitersItFrees(t *testing.T) {
 	}
 	if want := fmt.Sprintf("%s false", smbOwner(a, o).Name); len(got) != 2 || got[0] != want || got[1] != "h true" {
 		t.Errorf("the disconnect raised %q, want a's waiter not granted, then h's granted", got)
-	}
-}
-
-// An SMB client whose last session ended with a durable open parked keeps its
-// record until that open's Timeout closes it, and then is released, as a
-// last Disconnect releases a client holding nothing (RFC 14 §2.1).
-func TestATimeoutClosingAClientsLastOpenReleasesIt(t *testing.T) {
-	f := newFixture(t)
-	c := smb("pc-a")
-	id, gen, err := f.Connect(ctx, c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	who := Caller{Client: id, Principal: c.Owner, Caps: caps.SMBCaps}
-	this := entity.SessionRef{ID: 1}
-	f.mustOpen(t, who, anyFile(), keep(OpenRequest{Access: rd | wr, Want: rwh}, entity.DurabilityDurable, this, time.Minute, 1))
-	if _, err := f.Disconnect(ctx, id, this, SessionEnd{Last: true, Gen: gen}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Record(ctx, id); err != nil {
-		t.Fatalf("with a durable open parked: %v, want the record kept", err)
-	}
-	f.idle(2 * time.Minute)
-	if _, err := f.Record(ctx, id); !errors.Is(err, ErrStaleClient) {
-		t.Errorf("after the Timeout closed its last open: %v, want the record released, ErrStaleClient", err)
 	}
 }

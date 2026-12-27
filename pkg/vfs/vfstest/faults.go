@@ -432,6 +432,13 @@ func (f *FaultService) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 	return f.inner.Lookup(ctx, c, dir, name)
 }
 
+func (f *FaultService) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
+	if err := f.at(ctx, vfs.OpLookupEntry); err != nil {
+		return vfs.DirEntry{}, err
+	}
+	return f.inner.LookupEntry(ctx, c, dir, name, want)
+}
+
 func (f *FaultService) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	if err := f.at(ctx, vfs.OpReadDir); err != nil {
 		return vfs.Page{}, err
@@ -488,6 +495,13 @@ func (f *FaultService) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a 
 	return f.inner.SetAttr(ctx, c, t, a)
 }
 
+func (f *FaultService) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, error) {
+	if err := f.at(ctx, vfs.OpDeletePending); err != nil {
+		return false, err
+	}
+	return f.inner.DeletePending(ctx, c, h)
+}
+
 func (f *FaultService) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	if err := f.at(ctx, vfs.OpGetACL); err != nil {
 		return vfs.ACL{}, err
@@ -514,6 +528,13 @@ func (f *FaultService) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x
 		return vfs.WCC{}, err
 	}
 	return f.inner.SetXattr(ctx, c, t, x, m)
+}
+
+func (f *FaultService) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
+	if err := f.at(ctx, vfs.OpChangeXattrs); err != nil {
+		return vfs.WCC{}, err
+	}
+	return f.inner.ChangeXattrs(ctx, c, t, xs)
 }
 
 func (f *FaultService) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
@@ -740,6 +761,13 @@ func (f *FaultService) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme
 		return vfs.Spelling{}, err
 	}
 	return f.inner.Spell(ctx, p, as)
+}
+
+func (f *FaultService) ServerNames(ctx context.Context) (vfs.ServerNames, error) {
+	if err := f.at(ctx, vfs.OpServerNames); err != nil {
+		return vfs.ServerNames{}, err
+	}
+	return f.inner.ServerNames(ctx)
 }
 
 func (f *FaultService) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {

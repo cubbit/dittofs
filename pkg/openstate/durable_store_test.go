@@ -550,7 +550,7 @@ func TestReconnectWaitsForItsShard(t *testing.T) {
 // came back, by connecting or renewing, which makes it its own again. The
 // SMB client that came back lists the node, so the Timeout close that leaves
 // it holding nothing keeps its record; one that only renewed, listing no
-// node at this epoch, is released then (RFC 14 §2.1).
+// node at this epoch, is released at the next sweep (RFC 14 §2.1).
 func TestInstalledClientIsForgottenUnlessItCameBack(t *testing.T) {
 	f := newFixture(t)
 	gone, back, renewed := f.caller(t, smbMachine("pc-gone")), smbMachine("pc-back"), f.caller(t, smbMachine("pc-renew"))
@@ -573,6 +573,10 @@ func TestInstalledClientIsForgottenUnlessItCameBack(t *testing.T) {
 	}
 	if _, known := g.known[cb.Client]; !known {
 		t.Error("the client that connected is forgotten once its installed open closed")
+	}
+	g.releaseLeftBehind(ctx)
+	if !g.recorded(t, cb) {
+		t.Error("the record of the client that connected is released, want it kept")
 	}
 	if _, err := g.Record(ctx, renewed.Client); !errors.Is(err, ErrStaleClient) {
 		t.Errorf("the SMB client that only renewed, holding nothing and listing no node: %v, want it released", err)

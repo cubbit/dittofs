@@ -19,17 +19,19 @@ func (c component) String() string {
 	return [nComponents]string{"carver", "chain", "syncer", "Refs"}[c]
 }
 
-// builtComponents is every component the fixture can compose; none yet. Only this file
+// builtComponents is every component the fixture can compose. Only this file
 // names what is composed: the epic that composes a component adds it here and
 // builds it in the same change.
-func builtComponents() []component { return nil }
+func builtComponents() []component { return []component{carver, chain} }
 
 // WithCarver asks for the carver and the assembler, as the node's content
-// wiring builds them; New refuses it by name until the fixture composes it.
+// wiring builds them. Every start composes them, through the content
+// wiring's Offload, at Target; the option only records that a row needs them.
 func WithCarver() Option { return asking(carver) }
 
-// WithChain asks for the transform chain over an in-memory key provider; New
-// refuses it by name until the fixture composes it.
+// WithChain asks for the transform chain over an in-memory key provider, one
+// per store configuration. Every start composes it, through the content
+// wiring's Offload; the option only records that a row needs it.
 func WithChain() Option { return asking(chain) }
 
 // WithSyncer asks for the syncer over an in-memory remote store, through the
@@ -41,6 +43,23 @@ func WithSyncer() Option { return asking(syncer) }
 // WithRefs asks for the block reference records over the fixture's store; New
 // refuses it by name until the fixture composes it.
 func WithRefs() Option { return asking(refs) }
+
+// NoReadaheadBytes is the read-ahead cap WithoutReadahead binds: one byte,
+// below any block the window counts in, so no window ever opens.
+const NoReadaheadBytes = 1
+
+// WithoutReadahead turns read-ahead off for every share the fixture binds,
+// the first share and the second, with a read-ahead cap below one block,
+// since the share settings refuse a zero one. A read continuing the last is
+// then a scan longer than the window, so its fetched bytes do not fill the
+// journal either.
+//
+// decision: one cap turns off both the window and the fill of a continuing
+// read, as the engine has no switch for read-ahead alone. The fixture sets
+// no flow, so until offload's attach composes one the option changes no
+// read. Withdrawn if a row comparing read-ahead on and off must keep a
+// continuing read's fill: that needs an engine switch for read-ahead alone.
+func WithoutReadahead() Option { return func(f *Fixture) { f.noReadahead = true } }
 
 func asking(c component) Option {
 	return func(f *Fixture) { f.asked = append(f.asked, c) }

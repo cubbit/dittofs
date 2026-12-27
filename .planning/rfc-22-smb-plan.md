@@ -134,7 +134,7 @@ and E5 to E8, for sign-in (§3.2).
 | | v1 (deleted by RFC 20's epic 1) | v2 |
 | --- | --- | --- |
 | Reaches files through | `pkg/controlplane/runtime`, which hands out the stores; locks taken and checked in handlers (RFC 20 Appendix B) | `vfs.Service` only, one mutating call per handler (RFC 20 §4.3) |
-| Connection, signing, credits, replay | inline in one connection loop in `pkg/adapter/smb` | `core`'s pipeline; SMB's `Security`, `Flow`, `Replay` and `HoldCodec` stages in `smb/protocol` |
+| Connection, signing, credits, replay | inline in one connection loop in `pkg/adapter/smb` | `core`'s pipeline; SMB's `Security`, `Flow` and `HoldCodec` stages in `smb/protocol` |
 | Sign-in | `SESSION_SETUP` decodes Kerberos itself and runs NETLOGON pass-through to the domain controller | `gss`'s mechanisms (RFC 20 §4.4); every secret behind `SignIn` (RFC 18) |
 | Held requests | per-handler pending code | `core`'s hold and park, with SMB's bounds by cause (RFC 22 §16.5) |
 | Codecs | split between `smbenc`, `header` and handlers | one codec, pure, generated from each command's tagged structs in `smb/ops/<cmd>.go` over `smb/wire`'s runtime; golden vectors and fuzz targets |
@@ -388,12 +388,12 @@ rows of RFC 20's deferral ledger.
 | E11 | Byte-range locks and change notification | `LOCK`, waiting locks, `CHANGE_NOTIFY` | 5 | 14 | C | E16 |
 | E12 | Security descriptors and quotas | the descriptor codec, `translate`'s descriptor functions, principals by SID, security and quota classes | 5 | 12.5 | B | E16 |
 | E13 | Control codes and Previous Versions | the `ioctl/` codes of Appendix F, server-side copy; snapshots parked (§6.5) | 4 | 9 | C | E16 |
-| E14 🔀 | Wire tests against Samba | the differential runner, SMB scripts per area, the divergence list | 4 | 13 | B | E16 |
+| E14 🔀 | Wire tests against Samba | the ordered comparison and its runner, SMB scripts per area, the divergence list, the nightly suite | 7 | 18 | B | E16 |
 | E15 🔀 | Integration with the node | settings, the SMB suites turned on | none | planned after S7 | team | E16 (partly) |
 | E16 🔀 | E2E green | in-process rows, every SMB suite burned down to green, e2e, Windows and system rows, cross-protocol rows, benchmarks, pins | 7 | 22.5 | team | none |
-| | **Total** | | **87** | **230.75** | | |
+| | **Total** | | **90** | **235.75** | | |
 
-**Plan estimate: 87 subtasks, 230.75 man-days, not counting epic 15.**
+**Plan estimate: 90 subtasks, 235.75 man-days, not counting epic 15.**
 
 Nor T16.3, the SMB suites' burn-down, which is planned after E15 as E15 is (§6.2, point 12), nor
 the two rows parked in §6.5's deferral ledger: T13.4's Previous Versions and T16.1's remote outage
@@ -556,7 +556,7 @@ holds its S4 and its epic 7.
   (S4), a guest's,
   waits for no sign-in but for T6.1's guest flag (plan gap 19), and its signed one (S4b) for RFC
   18's plan's S2 (S6a). E9 needs E7's `CREATE` and E6's `TREE_CONNECT`, which tracks C and B finish
-  well before. At 70 man-days this is the longest track and the workload's critical path.
+  well before. At 70 man-days this is the workload's critical path, and as long as track B.
 - **Track B: E2's T2.4, E4 but T4.3, E6's T6.1 to T6.4, T4.3, T6.5, E12, E14, and T2.5 as soon
   as S2b lands.** The amendments below the adapter, then authentication, then trees and the RPC
   services, then security descriptors, then the wire tests.
@@ -567,8 +567,8 @@ holds its S4 and its epic 7.
   Kerberos, and T4.3's rows wait for S6b anyway. T2.4 and E4 but T4.3, 16.25 man-days, end inside
   E3's 24, so E5 starts no later. In E6, `TREE_CONNECT` comes first because every file
   request needs a tree. E14's runner and scripts are built against Samba alone and its DittoFS side
-  waits for S5. At 65.25 man-days the track ends about 5 man-days before track A; it then takes E16's
-  in-process rows (T16.1, T16.2) as S5 and their epics allow.
+  waits for S5. At 70.25 man-days the track ends with track A; it then takes E16's in-process rows
+  (T16.1, T16.2) as S5 and their epics allow.
 - **Track C: E7, E8, E13, E11.** The data path, then file information and names, then control codes,
   then locks and notification, all on the open E7 resolves. E13 goes before E11 because E11 waits
   partly on E9 (track A, about man-day 57 of the tracks, which start at S2) and E13, with
@@ -579,7 +579,7 @@ holds its S4 and its epic 7.
   and streams. At 66 man-days.
 - **The team.** E1 and E2 but T2.4 and T2.5 before the tracks, which start at S2 without them; E15
   at S7; E16 after the tracks. E1, E2 but T2.4 and T2.5, and E16, 29.5 man-days, are the
-  difference between the tracks' 201.25 and the plan's 230.75.
+  difference between the tracks' 206.25 and the plan's 235.75.
 - **The FSLogix workload.** One VHDX of 10 to 30 GB per user, held open through one handle all
   session, overwritten at random in 64 KiB pieces, and truncated at sign-out. It can first run at
   three points, each as early as the dependencies allow:
@@ -643,8 +643,7 @@ internal/adapter/
       names.go                E8: RFC 22 Appendix B's mapping
     protocol/                 RFC 20's E6: Router; E1: State, Conn, Negotiated, Session, Tree, Open, FileIDs, Caps
       security.go             E3: signing, encryption, preauthentication
-      credits.go              E3: Flow
-      window.go               E3: Replay, the message-ID window
+      credits.go              E3: Flow, the message-ID window
       hold.go                 E3: HoldCodec
       sessions.go             E5: the session registry
     ops/                      E1: Handlers and the table; <cmd>.go per command, in its epic
@@ -824,14 +823,14 @@ calls: `core`'s `ErrorTable.Gaps` and `NotFailures` (its T16.11), which T3.8 cal
 to build the first, and is kept, since no plan prices that piece alone; it never counted the second.
 
 Everything a connection does before and around a session: the dialect and its capabilities, the
-algorithms, signing and encryption in `Security`, credits in `Flow`, the message-ID window in
-`Replay`, held and cancelled requests in `HoldCodec`, and the error table every handler's answer
+algorithms, signing, encryption and the message-ID window in `Security`, credits in
+`Flow`, held and cancelled requests in `HoldCodec`, and the error table every handler's answer
 goes through. Stages are tested without a socket from S2; their loopback rows run at S3.
 
 RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing and encryption rules,
 §16.5's table, chain paragraph, `core`'s refusals and the roles a drain serves; Appendix F's
 `VALIDATE_NEGOTIATE_INFO`; §10's `IOCTL` header rules; Appendix G's `NEGOTIATE`, `ECHO` and
-`CANCEL`; RFC 20 §4.5, §4.7's `Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3, and
+`CANCEL`; RFC 20 §4.5, §4.7's `Security`, `Flow` and `HoldCodec`, §5.5, §7.3, and
 §2.5's `ioctl/`.
 
 - T3.1 `NEGOTIATE`'s tagged structs: request, response and negotiate contexts (preauthentication,
@@ -868,7 +867,7 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
   by control code; an `IOCTL` without `SMB2_0_IOCTL_IS_FSCTL` refused `STATUS_NOT_SUPPORTED`, and
   a `MaxOutputResponse` below 24 bytes closing the connection, the flag checked first (RFC 22 §10).
-- T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
+- T3.6 `Flow` and the message-ID window: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
   never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's
   `Flow` run through `adaptertest.FlowConformance`; the message-ID window, which a `CANCEL` neither
@@ -1051,8 +1050,8 @@ lsarpc.
   ceiling rows over loopback.
 - T6.4 srvsvc and wkssvc: `NetShareEnumAll`, `NetShareGetInfo` at its five levels, `NetSrvGetInfo`,
   `NetWkstaGetInfo`; `ListShares` from these files alone; hidden shares omitted.
-- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`,
-  `LookupNames3/4` and `Close` through `Spell` and `Find`, one `Find` per name outside the
+- T6.5 lsarpc: `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`,
+  `LookupNames3` and `Close` through `Spell` and `Find`, one `Find` per name outside the
   one-call rule (A5), names in RFC 18 §4.6's qualified spelling (plan gap 16).
 
 ### Epic 7 - Opens and the data path
@@ -1138,8 +1137,10 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
 - T8.4 `SET_INFO`: times with -1 and -2 held at the open and `ChangeTime` never suspended, DOS
   attributes, end of file, allocation, disposition as one `SetAttr` through the open, a stream's
   refused by the service and answered `STATUS_NOT_SUPPORTED` (amendment A6, plan gap 6; the
-  stream case is deferred, §6.5), extended attributes compared without case (plan gap 20); the
-  refusals of Appendix E.3.
+  stream case is deferred, §6.5), extended attributes compared without case (plan gap 20); `Mode`
+  and `Position`, with write-through kept in the adapter's open until T10.2 adds
+  `AttrChange.WriteThrough` and changed through it from then on (plan gap 21); the refusals of
+  Appendix E.3.
 - T8.5 Rename and link (§13): the target from the share root, `ReplaceIfExists`, one `Rename` with
   the open as `from.Open`; the refusals of an open target and of a directory with an open inside
   it come from T5.3's `OpenFilesKeepNames`, tested here over loopback against an NFS rename of the
@@ -1217,19 +1218,28 @@ RFC 20 §4.7's `Keep`, §6.4.
   carries no durable context (RFC 22 §6.4; T2.5), and none of them for a session with a record
   of its own (RFC 22 §4.4); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
-  GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
-  21's; the open attached to the reconnecting session and tree; otherwise
-  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode found again, from where this
-  epic's document settles, since the record keeps none (RFC 22 §9.4, §16.4); each channel kept by
-  `Keep` while its session holds a durable open (plan gap 10).
+  GUID, lease key, principal and share passed for RFC 14's match, which needs the client only
+  under a lease and otherwise moves the open to it (RFC 22 §6.4); a lease's name compared by the
+  service unless the open is delete on close or its name was cleared
+  (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
+  another principal alone `STATUS_ACCESS_DENIED` (RFC 14 §8.1 `ErrAccess`), otherwise
+  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode kept in
+  `Open.WriteThrough`, set by the create (true on a continuously available share, on a
+  connection given persistent handles, RFC 22 §9.4) and by `SET_INFO` `Mode`, and answered in `OpenResult`
+  (RFC 14 §8.1; RFC 22 §9.4; plan gap 21); each channel kept by `Keep` while its session holds a
+  durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
-  `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
+  `STATUS_DUPLICATE_OBJECTID`, another principal's, or one whose lease key RFC 22 §6.5
+  refuses, as `STATUS_ACCESS_DENIED` first, and one asking a lower oplock answered as RFC 22 §6.4 states;
+  the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
-  no app instance passed for a session with a record of its own (RFC 22 §4.4).
+  no app instance passed for a session with a record of its own (RFC 22 §4.4); `ErrInstanceVersion`
+  added to `pkg/vfs` and answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
-  reconnect, the matching rules, a reconnect after a rename, app instance takeover,
+  reconnect, the matching rules, a reconnect after a rename (the old name of a leased file is
+  refused, unless the open is delete on close), app instance takeover,
   `PreviousSessionId` and the per-session disconnect, a durable and a persistent open across a
   restart, a session after a restart, replays by create GUID and by channel sequence on a second
   channel; the lock-sequence replay is T11.5's.
@@ -1324,7 +1334,7 @@ RFC 17 §5.2, §5.9; RFC 12 §2.5, §2.10.
 
 ### Epic 14 - Wire tests against Samba 🔀
 
-**Epic 14 estimate: 4 subtasks, 13 man-days.**
+**Epic 14 estimate: 7 subtasks, 18 man-days.**
 
 The differential runs of RFC 20 §8 for SMB: one script sent to Samba and to DittoFS, both
 captured, normalised field by field and compared, every difference that survives a bug or a
@@ -1334,15 +1344,17 @@ fixture; the DittoFS side waits for S5.
 
 RFC sections: RFC 20 §8, Appendix C; RFC 22 §18's wire-test paragraph (the SMB divergence list).
 
-- T14.1 The differential runner: scripts through the scripted client, capture, field decoding,
-  normalisation by named field, the matcher, and a divergence list whose entry names one field of
-  one script and fails once it no longer differs.
-- T14.2 SMB scripts for negotiation and security setup (one with signing and sealing on), opens and
-  caching grants, and locks.
-- T14.3 SMB scripts for listings at buffer edges, information queries, every status the error table
-  produces, and the commands answered not supported.
-- T14.4 The divergence list from RFC 22's rules (SMB1 refused, no 8.3 names, no compression, …);
-  no suite is registered while plan gap 12 is open.
+- T14.1 The comparison: both captures decoded field by field, normalised by named field, and
+  compared request by request, in order.
+- T14.2 The runner: scripts through the scripted client, the captures, the script `negotiate`, and
+  the control, which compares the fixture's two Samba servers.
+- T14.3 The scripts for sessions, one of them sealed, and trees.
+- T14.4 The scripts for opens, leases, durable handles, locks and notifications.
+- T14.5 The scripts for listings at buffer edges and information queries.
+- T14.6 The scripts for the error table's statuses and the commands answered not supported, with a
+  check that every status has a step or a reason it can't be provoked.
+- T14.7 The DittoFS side: the divergence list from RFC 22's rules (SMB1 refused, no 8.3 names, no
+  compression, ...), the known failures, and the nightly suite `smb-wire`, which blocks nothing.
 
 ### Epic 15 - Integration with the node 🔀
 
@@ -1423,7 +1435,8 @@ SMB rows.
   does not build: parked (§6.5), its `memory.New` half standing in T7.6 and T9.5.
 - T16.2 In-process rows, durability: stability, a loss reaching `FLUSH`, a durable and a persistent
   open across a restart, a session after a restart, §16.6's persistent state and a lock-sequence
-  replay across a restart, and the workload's I/O at 30 GB with its
+  replay across a restart, the lock and `Mode` steps of §18's "§6.4 client and name" row, which
+  need E8, E10 and E11, and the workload's I/O at 30 GB with its
   sign-out truncate read back cold, guest first and with a lease and a persistent handle once S6a
   holds. The workload row runs at 1 GB in the PR tier's in-process cell, and at 30 GB in a
   nightly cell on ditto (`host:dedicated`, its `/cache` volume), since 30 GB fits no standard
@@ -1545,9 +1558,9 @@ settled keeps its number, with what settled it.
     RFC 22 Appendix G: no call turns an existing empty file into a symlink, so
     `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are `STATUS_NOT_SUPPORTED` until one does.
     Epic 8.
-12. **The wire tests' suite** (RFC 22 §18's suites paragraph). It says no suite runs the wire tests
-    yet, and this plan registers none: until the paragraph names one, E14's differential runs are
-    run by hand and fail no pull request. Epic 14.
+12. **The wire tests' suite** (RFC 22 §18's suites paragraph). Settled: they run nightly, in the
+    suite `smb-wire`, and block nothing. T14.7 registers it and names it in the paragraph, which
+    until then says that no suite runs them. Epic 14.
 13. **The durable-handles listing** (RFC 20's plan's ledger; RFC 23). Settled by the deferral
     ledger (§6.5): RFC 23 defines no endpoint for it, so the row is unowned there and this plan
     builds none.
@@ -1590,26 +1603,39 @@ settled keeps its number, with what settled it.
     service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
     `ShareInfo`; RFC 16's `ExportPolicy.SMB`). Settled: RFC 16's `ExportPolicy.SMB` and RFC 17
-    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds only `Encrypt`, `Hidden` and
-    `ContinuouslyAvailable`, so T6.1 adds both fields, to `pkg/vfs` and `memory.New` too, before
-    S4. Epic 6.
+    §3.0's `ShareInfo` carry both. `SMBShareFlags` in the code holds all five flags since T6.1a, in
+    `pkg/vfs` and `memory.New` too. Epic 6.
 20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
     §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
     The service's half is Epic 8's.
-21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 17 §3.0's `OpenRequest`). `pkg/vfs`'s
-    `OpenRequest` leaves a lease reconnect's file name unmatched by the service, the adapter
-    comparing the name its request carries with the open's before calling, but nothing gives the
-    adapter the open's name: `OpenResult` carries none, and a reconnect comes after the
-    connection, and its `FileId` table, are gone. RFC 22 §6.4's reconnect checks name no file
-    name either. Proposed: the service matches the name with the rest of a reconnect's match,
-    since a comparison after the call would come after the open was reattached, under the share's
-    fold as a lookup compares. Epic 10.
-22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`). RFC 22 §6.4
-    grants a durable handle only beside a batch oplock or a lease with handle caching, while
-    RFC 14 §8.1 sets durability per open from its create request, and `OpenResult` does not
-    report the durability granted: T10.1 can only infer it from `OpenResult.Grant`, and the two
-    can disagree. Proposed: RFC 14 §8.1 grants durability only alongside a handle-caching or batch
-    grant, and `OpenResult` reports it. Epic 10.
+21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 14 §8.1): settled. The service compares
+    the name with the rest of a reconnect's match, under the share's case rule, since a comparison
+    after the call would come after the open was reattached. `pkg/vfs`'s `OpenRequest` and
+    `pkg/openstate`'s `ReconnectMatch` change in epic 10: the client is matched only under a
+    lease, and `Adopt` is added. Epic 10 also adds `OpenRequest.WriteThrough` and
+    `Open.WriteThrough`, which `SET_INFO` `Mode` changes by `AttrChange.WriteThrough` and
+    `OpenUpdate.WriteThrough`, and which `vfs.OpenResult` answers. `Reconnect` answers
+    `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; a replayed create by
+    another principal, naming another lease key for an open under one, or naming a key for an
+    open that holds an oplock, answers `ErrAccess` before the session is judged, where
+    `sameCreate` in `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`,
+    and accepts a replay that names a key for an open that holds an oplock; the
+    `decision:` comment in
+    `pkg/openstate/durable.go` that matches the client on every reconnect goes, and so do the
+    comments on `Opens.Reconnect` in `pkg/openstate/opens.go` and on `OpenRequest` in
+    `pkg/vfs/open.go` that match the client on every reconnect and leave the name to the adapter.
+    `Opens.Renamed`, which matches the old name byte for byte, follows the share's fold rule, a
+    change to its signature that RFC 14 §11.3 still needs, so a rename spelled in another case
+    leaves no stale name. A record a crash or a failed write leaves with the old name
+    (RFC 14 §9.4) is still compared: epic 10 settles its answer. Epic 10 also settles
+    how the service learns at a write that its open is persistent or write-through, `CheckIO`
+    answering only an error.
+22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`): settled. An
+    SMB-durable open is granted only under handle caching, judged when it is made, and
+    `OpenResult` reports the durability and timeout the open holds, from which the adapter builds
+    the response context, on a replay too, but for the two cases RFC 22 §6.4 names.
+    `pkg/openstate` judges it only at the disconnect today, and `pkg/vfs`'s `OpenResult` reports
+    neither: epic 10 changes both.
 23. **A lease on a directory** (RFC 22 §6.2; RFC 14 §2.4). RFC 22 §6.2 grants a lease request on a
     directory none, and the adapter learns the file's type only from `OpenResult`. RFC 14 §2.4 now
     has the service ask open state for no grant on a directory, and §8.1 for no durability, so a
@@ -1635,13 +1661,11 @@ settled keeps its number, with what settled it.
     listing's rights and access-based filter. A property test holds that it and the scan return the
     same entry, over names known to trouble SMB clients; a pattern holding `<`, `>` or `"` scans as
     any wildcard does. The service's call and its use are Epic 8's (T8.6).
-27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). On a `posix` share a
-    mid-name U+F028 or U+F029 is stored as the space or dot, and only a trailing one maps back, so
-    `a` U+F028 `b` lists as `a b`, a name another client's file may hold. Settled by A7 (Simone,
-    13 Nov, with the user's choices): on a `windows` share the name exists once, in its private-use
-    spelling (RFC 7 §3.8); on a `posix` share the ambiguity is accepted, §12.3's mapping staying as
-    it is, with no promise across protocols. T2.4 builds the service's half, T8.1 tests what SMB
-    shows. Epics 2 and 8.
+27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). Settled by RFC 22 §12.3: on
+    a `posix` share U+F028 and U+F029 map back only in the run of spaces and periods that ends the
+    name, and are ordinary characters anywhere else, so `a` U+F028 `b` never opens the file `a b`. On
+    a `windows` share the name exists once, in its private-use spelling (RFC 7 §3.8). T2.4 builds the
+    service's half, T8.1 tests what SMB shows. Epics 2 and 8.
 28. **The stream split and the unmapping** (RFC 22 §12.1, §12.3). Settled by RFC 22 §12.1: a path is
     split at the wire's `:` before any private-use character is mapped back, on either kind of share,
     and `name:`, `name:stream:` and a stream on an inner component are refused. Epics 7 and 8.
@@ -1659,7 +1683,7 @@ settled keeps its number, with what settled it.
 31. **A reply larger than the client's buffer** (RFC 22 §9, §10, §11). RFC 22 names no
     `STATUS_BUFFER_TOO_SMALL` or `STATUS_BUFFER_OVERFLOW` for `QUERY_INFO`, a security descriptor
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
-    with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
+    with a small buffer. Settled for `QUERY_ALLOCATED_RANGES` by RFC 22 §16.5. Proposed for the RFC pull request: each of those commands' answer, as
     MS-SMB2 gives it. Epics 8, 12 and 13. Settled for a security descriptor: RFC 22 §11 answers
     `STATUS_BUFFER_TOO_SMALL` with the size needed. Epic 12 (T12.4).
 32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
@@ -1768,8 +1792,7 @@ thread is named.
 3. **Points outside the plan.** S5 waits for RFC 20's epic 7 on #4050's S2 (§6.2, point 3); S6a
    and S6b are RFC 18's plan's (#4058), which has not merged. If its S2 comes after E5, S4b and
    the loopback rows that need it wait for it; if S5, S6a or S6b come late, E14's DittoFS side
-   and E16's in-process rows wait, and track B, which ends first, has nothing to fill with but
-   E16's rows.
+   and E16's in-process rows wait, and track B has nothing to fill with but E16's rows.
 4. **Lifted code.** The Kerberos, SPNEGO and NTLM mechanism code comes from `develop`'s history
    (RFC 20 Appendix B); it is re-tested against published vectors and captures, since v1's tests ran
    on real stores.
@@ -1837,6 +1860,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
 | T13.4, Previous Versions, with §18's §15 rows (E13; §6.2, point 9) | `Snapshots` answers an empty list until RFC 12's store view, which #3119 leaves for later; kept in E13, it would stall track C on RFC 12 | the stage that builds RFC 12's store view, running T13.4 as written here | RFC 12's store view answers `Snapshots` |
 | T16.1's remote outage on reads on the composed node, §18's §16.5 row (E16; §7) | a journal-only node has no remote tier to fail; the row's `memory.New` half, through `vfstest.Faults`, stands in T7.6 and T9.5 | RFC 8's second part, the remote tier (stage 3 of #3119, planned separately) | a composed node with a remote tier |
+| Wire scripts for the RPC services on `IPC$`, quotas, the control codes RFC 22 serves and a Kerberos sign-in (E14, §1.2 of its document) | RFC 20 §8.5 names no script for the first three, which E6, E12 and E13 test; Kerberos needs Samba and the node in one domain (S6b) | unowned | a client depends on one of these replies where Samba's differs, or a test's node can join the fixture's domain |
 | `internal/mfsymlink`, Minshall+French symlinks, which RFC 20's plan's ledger gives this plan (§6.4) | RFC 22 names no Minshall+French symlink, so no epic builds it | unowned | RFC 22 states them, or a recorded decision drops them |
 | the v1 SMB switches and settings RFC 13's rows do not carry: the signing, encryption and guest switches, and the sizes and credits knobs (RFC 20's epic 1, its §9) | v1 behaviour a first customer's SMB setup may rely on; nothing on this branch reads them | this plan | claimed or dropped before the cutover (stage 7) |
 
@@ -1906,6 +1930,8 @@ each check runs").
 | §4.4 guest session | T5.4, T5.5, T9.2, T10.1; the `CREATE` half T10.5 |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
+| §6.4 client and name | T10.5, T16.2 (the byte-range lock step, and the `SET_INFO` and `QUERY_INFO` `Mode` steps) |
+| §6.4 durable context | T10.5 |
 | §6.4 directory | T10.5 |
 | §6.4 durable across primary loss | T16.2 |
 | §6.4, §9.4 stable on persistent | T16.2 |
@@ -1970,7 +1996,7 @@ each check runs").
 | §11 descriptor size | T12.5 |
 | §11 query through the handle | T12.5 |
 | Appendix E quota by SID | T12.5 |
-| §16.6: §16.1 to §16.5 translation vectors | each table's subtask: T5.3 (§16.1), T10.3 (§16.2), T7.4 and T8.3 (§16.3), T7.5, T9.2, T10.1 and T11.2 (§16.4), T3.8 (§16.5) |
+| §16.6: §16.1 to §16.5 translation vectors | each table's subtask: T5.3 (§16.1), the cluster stage (§16.2), T7.4 and T8.3 (§16.3), T7.5, T9.2, T10.1 to T10.4 and T11.2 (§16.4), T3.8 (§16.5) |
 | §16.6: §16.4 decoders fuzzed | rule 2, in each decoder's subtask (T7.1, T7.4, T7.8, T11.1, T12.1) |
 | §16.6: §16.4 NLM against an SMB byte-range lock | T16.6 |
 | §16.6: §16.4 SMB deny-write against an NFS write open | T16.6 |
@@ -1984,7 +2010,7 @@ each check runs").
 | RFC 20 §3.3 (SMB callbacks) | E9, E11 |
 | RFC 20 §4.4 (`gss`) | E4; the Kerberos side and the MIC token RFC 21's plan's E13 |
 | RFC 20 §4.5, §7.3 (the error table, totality) | E3 |
-| RFC 20 §4.6, §4.7 (SMB's `Security`, `Flow`, `Replay`, `HoldCodec`; `Park`; `Keep`) | E3, E9, E10, E11 |
+| RFC 20 §4.6, §4.7 (SMB's `Security`, `Flow`, `HoldCodec`; `Park`; `Keep`) | E3, E9, E10, E11 |
 | RFC 20 §4.9 (`translate`, `Caps`) | E1, E3, E7, E8, E12 |
 | RFC 20 §5 (codecs), §6.10 (SMB codec gates) | each command's epic; gates in E7, E8 |
 | RFC 20 §6.10's pipeline micro-benchmark and end-to-end benchmark, §7.4, §7.5 | E16 |

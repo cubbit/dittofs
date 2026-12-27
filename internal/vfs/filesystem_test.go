@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -41,6 +42,7 @@ type fixture struct {
 	clock   *sim.TestClock
 	content *contenttest.Memory       // the fixture's share bound
 	engine  *contenttest.FaultContent // content, as the filesystem calls it
+	entries *entriesRead
 }
 
 func memKV(tb testing.TB) kv.KV {
@@ -73,7 +75,8 @@ func newFixtureOver(t testing.TB, d Deps, fs *metadatatest.FS) *fixture {
 		t.Fatal(err)
 	}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	entries := &entriesRead{Entries: fs.Store.Namespace()}
+	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Entries: entries, Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +96,22 @@ func newFixtureOver(t testing.TB, d Deps, fs *metadatatest.FS) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(tab.Stop)
-	return &fixture{Filesystem: s, tab: tab, fs: fs, clock: clock, content: content, engine: engine}
+	return &fixture{Filesystem: s, tab: tab, fs: fs, clock: clock, content: content, engine: engine, entries: entries}
+}
+
+// entriesRead is the store's entries, holding each answer back until after
+// returns, when it is set.
+type entriesRead struct {
+	openstate.Entries
+	after func()
+}
+
+func (e *entriesRead) HasEntries(ctx context.Context, share entity.ShareID, dir entity.FileID) (bool, error) {
+	held, err := e.Entries.HasEntries(ctx, share, dir)
+	if e.after != nil {
+		e.after()
+	}
+	return held, err
 }
 
 // newFilesystem is a serving filesystem, drained and stopped when the test
@@ -283,12 +301,15 @@ func TestDrainJoinsEveryAdmittedCall(t *testing.T) {
 
 // Before Start, from the moment Drain begins and after Stop, every call is
 // refused ErrUnavailable before its body runs; while serving, none is. The
-// filesystem holds an identity server, since without one the Principals
-// area's bodies answer ErrUnavailable too.
+// filesystem holds an identity server with a State applied, since without
+// either the Principals area's bodies answer ErrUnavailable too.
 func TestACallOutsideServingIsUnavailable(t *testing.T) {
 	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Apply(identitysrv.State{Settings: identitysrv.Settings{NetBIOSName: "NAS", IDSource: identity.DefaultIDSource()}}); err != nil {
 		t.Fatal(err)
 	}
 	f := newFixtureOver(t, Deps{Auth: srv, Names: srv}, store)

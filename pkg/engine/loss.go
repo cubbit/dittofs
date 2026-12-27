@@ -25,9 +25,9 @@ type losses struct {
 	floor uint64
 	files map[entity.FileID]uint64
 	seq   uint64 // the newest loss event the drain read
-	// windows are the files a failed-window event raised whose failed sync
-	// has not yet reached a Sync of theirs: that Sync's SyncError raises them
-	// no further.
+	// windows are the files a failed-window event already answered for,
+	// raised or offloaded, whose failed sync has not yet reached a Sync of
+	// theirs: that Sync's SyncError raises them no further.
 	windows map[entity.FileID]bool
 
 	// kept is each file's loss events that found no pending write of it:
@@ -91,6 +91,15 @@ func (l *losses) raise(f entity.FileID) {
 		l.files = map[entity.FileID]uint64{}
 	}
 	l.files[f] = l.seqOf(f) + 1
+}
+
+// markWindow records that a failed window's loss already answered for f, so
+// that window's SyncError raises f no further. The caller holds mu.
+func (l *losses) markWindow(f entity.FileID) {
+	if l.windows == nil {
+		l.windows = map[entity.FileID]bool{}
+	}
+	l.windows[f] = true
 }
 
 // raiseAll raises every file's sequence through the floor. The caller holds
@@ -272,15 +281,27 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		// A window found failed at open failed before the restart, and a
 		// window re-appended publishes no event at all.
 		windowFailed = windowFailed || (ev.Reason == journal.LossFailedWindow && !ev.AtOpen)
-		// decision: a superseded loss is to be skipped here as a stale one
-		// is (RFC 8 §5.1: the reconcile raises superseded content, the
-		// drain does not). The journal exports no superseded reason yet:
-		// whichever of this and the journal's export lands second adds it
-		// to this skip.
-		if ev.Offloaded || ev.Reason == journal.LossStale {
+		// decision: a superseded loss is skipped as a stale one is (RFC 8
+		// §5.1: the reconcile raises superseded content, the drain does
+		// not). It reports no write lost: metadata already holds newer
+		// content over it, and a pending write at its version and extent
+		// still serves from its own record. The journal publishes no event
+		// for a repack copy it withdraws, though one over a pending write's
+		// own version and extent would be skipped here too. Overturned by a
+		// superseded loss that ever drops content nothing else holds.
+		f := entity.FileID(ev.File.Bytes())
+		if ev.Offloaded || ev.Reason == journal.LossStale || ev.Reason == journal.LossSuperseded {
+			// decision: a failed window's SyncError names an offloaded
+			// loss's file too, a fill's, which lost no write: the loss marks
+			// the window as a write's does, so the SyncError raises nothing.
+			// A loss found at open gets no mark: no SyncError follows it, and
+			// the mark would hide a later one. The window's sync-failed
+			// condition is still raised.
+			if !ev.AtOpen && ev.Reason == journal.LossFailedWindow {
+				l.markWindow(f)
+			}
 			continue
 		}
-		f := entity.FileID(ev.File.Bytes())
 		l.raise(f)
 		lost = append(lost, ev)
 		// decision: only a failed window's loss marks its file raised by its
@@ -292,17 +313,14 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		// which only moves the verifier further. Revisit if the event ever
 		// says whether its window failed.
 		if ev.Reason == journal.LossFailedWindow {
-			if l.windows == nil {
-				l.windows = map[entity.FileID]bool{}
-			}
-			l.windows[f] = true
+			l.markWindow(f)
 		}
 	}
 	if windowFailed {
 		e.raiseCondition(condKey{conditionJournalSyncFailed, b.gc}, raising{
 			Condition: Condition{
 				Name:    conditionJournalSyncFailed,
-				Subject: e.journalSubject(),
+				Subject: journalSubject(b.gc.marks.dir),
 				Cause:   errSyncWindowFailed,
 				Detail:  "acknowledged writes were lost in a failed sync window; clears an hour after the latest",
 			},
@@ -316,7 +334,7 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 	for _, ev := range lost {
 		dones = append(dones, e.markLost(l, entity.FileID(ev.File.Bytes()), ev)...)
 	}
-	e.noteReadOnly(st.ReadOnly.ReadOnly, st.ReadOnly.Err)
+	e.noteReadOnly(b.gc.marks.dir, st.ReadOnly.ReadOnly, st.ReadOnly.Err)
 	return st.ReadOnly
 }
 

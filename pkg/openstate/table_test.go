@@ -2,6 +2,7 @@ package openstate
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -266,10 +267,27 @@ func (s *recordingSink) endedOf(c entity.ClientID) []ended {
 type fixture struct {
 	*Table
 	Clients
-	fs    *metadatatest.FS
-	clock *fakeClock
-	sink  *recordingSink
-	order *orderLog
+	fs      *metadatatest.FS
+	clock   *fakeClock
+	sink    *recordingSink
+	order   *orderLog
+	entries *failingEntries
+}
+
+// failingEntries is the store's entries, refusing every read while fail is
+// set.
+type failingEntries struct {
+	Entries
+	fail atomic.Bool
+}
+
+var errEntries = errors.New("entries not read")
+
+func (e *failingEntries) HasEntries(ctx context.Context, share entity.ShareID, dir entity.FileID) (bool, error) {
+	if e.fail.Load() {
+		return false, errEntries
+	}
+	return e.Entries.HasEntries(ctx, share, dir)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -326,11 +344,12 @@ var (
 
 func unstarted(t *testing.T, fs *metadatatest.FS, clock *fakeClock) *fixture {
 	t.Helper()
-	tab, err := New(Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: newSeeded(t.Name())})
+	entries := &failingEntries{Entries: fs.Store.Namespace()}
+	tab, err := New(Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Entries: entries, Node: entity.NodeID{15: 1}, Clock: clock, Rand: newSeeded(t.Name())})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(tab.Stop)
 	checked(t, tab)
-	return &fixture{Table: tab, Clients: tab.Clients(), fs: fs, clock: clock, sink: &recordingSink{}, order: &orderLog{}}
+	return &fixture{Table: tab, Clients: tab.Clients(), fs: fs, entries: entries, clock: clock, sink: &recordingSink{}, order: &orderLog{}}
 }

@@ -109,7 +109,7 @@ func (f *fixture) restart(t *testing.T) *fixture {
 	_ = f.Stop()
 	f.tab.Stop()
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	tab, err := openstate.New(openstate.Deps{Records: f.fs.Store, Clients: f.fs.Store.Clients(), Opens: f.fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+	tab, err := openstate.New(openstate.Deps{Records: f.fs.Store, Clients: f.fs.Store.Clients(), Opens: f.fs.Store.Opens(), Entries: f.fs.Store.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1029,7 +1029,7 @@ func TestEachFailedStartStepLeavesItBuilt(t *testing.T) {
 			cp := fx.Store.ControlPlane()
 			live := entity.Share{ID: entity.NewShareID(), Name: "b", Path: "/b", Root: entity.NewFileID()}
 			clock := sim.NewTestClock(time.Unix(0, 0))
-			tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
+			tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Entries: fx.Store.Namespace(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 			s, err2 := New(Deps{Meta: fx.Store, Open: tab, Engine: contentOver(clock, fx.Store, live.ID), Identity: identitymem.New(t, fx.Store)})
 			if err := errors.Join(err, err2, errOf(metadatatest.CreateShare(t.Context(), cp, live)), cp.DeleteShare(ctx, fx.Share.ID, entity.SnapshotsRefuse, 1)); err != nil {
 				t.Fatal(err)
@@ -2427,4 +2427,64 @@ func TestAnOpenByNameReadsWithinItsBudget(t *testing.T) {
 	if got := open(); got.Gets > openReadBudget {
 		t.Errorf("an open by name read %d keys (%+v), want at most %d", got.Gets, got, openReadBudget)
 	}
+}
+
+// An open answers the access it holds: a maximal one the rights resolved,
+// never the MaximumAllowed bit, a narrower one what it asked, though the
+// caller could be granted more, and an overwrite no write it did not ask. A
+// replay and a reconnect answer the access stored with the open once the
+// file's ACL grants less, beside a maximal access that is less (RFC 17 §3.0).
+func TestAnOpenAnswersTheAccessItHolds(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
+	const (
+		read  = entity.ReadData | entity.ReadAttributes | entity.ReadACL | entity.Synchronize
+		write = read | entity.WriteData
+	)
+	allow := func(mask entity.AccessMask) {
+		t.Helper()
+		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: mask, Who: entity.Everyone}}}
+		_, err := n.fs.Store.Files().SetACL(ctx, n.fs.Admin, h, acl)
+		n.must(t, err)
+	}
+	allow(write)
+	pc := n.smbClient(t, "pc", alice.Principal)
+	pc.Session = vfs.SessionRef{ID: 1}
+	for _, c := range []struct {
+		what        string
+		disposition vfs.Disposition
+		asked, want entity.AccessMask
+	}{
+		{"for read alone", vfs.OpenExisting, entity.ReadData, entity.ReadData},
+		{"overwriting, for read alone", vfs.Overwrite, entity.ReadData, entity.ReadData},
+		{"for the maximum", vfs.OpenExisting, vfs.MaximumAllowed, write},
+	} {
+		r, err := n.Open(ctx, pc, vfs.OpenRequest{H: h, Disposition: c.disposition, Access: c.asked})
+		if err != nil || r.Granted != c.want || r.MaximalAccess != write {
+			t.Errorf("an open %s: granted %#x, maximal %#x, %v; want %#x and %#x", c.what, r.Granted, r.MaximalAccess, err, c.want, write)
+		}
+	}
+
+	req := durable(vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: vfs.MaximumAllowed}, 1)
+	req.Durability = entity.DurabilityPersistent
+	first, err := n.Open(ctx, pc, req)
+	n.must(t, err)
+	allow(read)
+	held := func(what string, r vfs.OpenResult, err error) {
+		t.Helper()
+		if err != nil || r.Ref.Open != first.Ref.Open || r.Granted != write || r.MaximalAccess != read {
+			t.Errorf("%s: open %v granted %#x, maximal %#x, %v; want open %v, %#x and %#x",
+				what, r.Ref.Open, r.Granted, r.MaximalAccess, err, first.Ref.Open, write, read)
+		}
+	}
+	req.Replay = true
+	r, err := n.Open(ctx, pc, req)
+	held("a replay once write is withdrawn", r, err)
+	_, err = n.Disconnect(ctx, pc, pc.Client, pc.Session, vfs.SessionEnd{})
+	n.must(t, err)
+	pc.Session = vfs.SessionRef{ID: 2}
+	r, err = n.Open(ctx, pc, vfs.OpenRequest{H: h, Reconnect: &first.Ref, CreateID: req.CreateID})
+	held("a reconnect once write is withdrawn", r, err)
 }

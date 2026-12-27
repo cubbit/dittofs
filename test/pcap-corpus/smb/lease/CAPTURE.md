@@ -52,4 +52,5 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/lease/reference.pcap <frame>
 | `samba-lease-leasebreak-{request,reply}.hex` | 90 | 91 |
 | `samba-lease-oplockbreak-{request,reply}.hex` | 492 | 493 |
 | `samba-lease-leasebreak-notification.hex` | | 84 |
+| `samba-lease-leasebreak-v2-notification.hex` | | 406 |
 | `samba-lease-oplockbreak-notification.hex` | | 491 |

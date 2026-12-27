@@ -371,6 +371,11 @@ type Core struct {
 	// ackBeforeHolders, when set, runs between an acknowledgement's drops
 	// and its holders' retirements: a test seam, nil in production.
 	ackBeforeHolders func([]core.SegmentID)
+	// ackAfterLose, when set, runs once an acknowledgement's loss record
+	// has taken a piece and before the piece's index cut, and an error it
+	// answers fails the drop as a failed cut would: a test seam, nil in
+	// production.
+	ackAfterLose func(core.FileID, core.Extent) error
 
 	// forgetEpoch counts the forgets the core has begun. Verify reads it
 	// around its Unindexed comparison, for a forget drops the live index's
@@ -1216,6 +1221,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// opens a flight before it appends.
 	c.cutGuard = reclaim.NewCutGuard()
 	c.repack.SetCutGuard(c.cutGuard)
+	// The withdrawals a refused or never-run abandon owed, and the sources
+	// a repoint left unretired, the rebuild found shadowed: a drop names them.
+	for id, ps := range state.Index.TakeShadowed() {
+		c.cutGuard.SeedShadowed(id, ps)
+	}
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through
@@ -1580,6 +1590,22 @@ func (c *Core) retiredSegment(id core.SegmentID) {
 // scan and pass. It has no production caller: a test waits on the worker's
 // own events through it, where the worker's real timer allows no clock.
 func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
+
+// SetRetirementAfterClaim makes the retirement worker call fn right after
+// each claim of a candidate, holding the claim it took.
+//
+// decision: no production caller; a test holds a pass inside its claim while
+// an acknowledgement meets that claim, and nothing but those tests holds the
+// signature. Drop it with them, or give it a production caller.
+func (c *Core) SetRetirementAfterClaim(fn func(core.SegmentID)) { c.retiring.SetAfterClaim(fn) }
+
+// PromptRetirement offers seg to the retirement worker for its next pass.
+//
+// decision: no production caller; the tracker's own offers reach the worker
+// directly, and a test uses this to offer a segment the tracker would not.
+// Nothing but those tests holds the signature. Drop it with them, or give it
+// a production caller.
+func (c *Core) PromptRetirement(seg core.SegmentID) { c.retiring.Prompt(seg) }
 
 // HoldRetirements stops the core's retirement worker: offers that reach it
 // after drop, and nothing retires a segment in the background until the core

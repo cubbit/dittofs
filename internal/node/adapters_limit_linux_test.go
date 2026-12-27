@@ -58,8 +58,8 @@ func TestLimitRowLowered(t *testing.T) {
 
 	var open []net.Conn
 
-	for i, from := range limitSources {
-		open = append(open, connected(t, uint64(i)+1, from.local, from.target, port))
+	for _, from := range limitSources {
+		open = append(open, connected(t, from.local, from.target, port))
 	}
 
 	for _, c := range open {
@@ -77,7 +77,7 @@ func TestLimitRowLowered(t *testing.T) {
 	for i, from := range limitSources {
 		c := dialFrom(t, from.local, from.target, port)
 
-		err := node.Negotiate(c, uint64(i)+10)
+		err := node.Negotiate(c)
 		if i < 2 && err != nil {
 			t.Errorf("connection %d from %s at the limit 2: %v, want it answered",
 				i, from.local, err)
@@ -98,8 +98,8 @@ func TestLimitAboveBoundChange(t *testing.T) {
 	h, port, addr, path := limitHarness(t)
 	writeNodeRows(t, h, map[string]string{"connection_limit": "2"})
 
-	for i, from := range limitSources[:2] {
-		connected(t, uint64(i)+1, from.local, from.target, port)
+	for _, from := range limitSources[:2] {
+		connected(t, from.local, from.target, port)
 	}
 
 	wait(t, "the node lists the two connections", func() bool {
@@ -122,7 +122,7 @@ func TestLimitAboveBoundChange(t *testing.T) {
 
 	third := limitSources[2]
 
-	if err := node.Negotiate(dialFrom(t, third.local, third.target, port), 30); err == nil {
+	if err := node.Negotiate(dialFrom(t, third.local, third.target, port)); err == nil {
 		t.Errorf("the third connection, from %s, answered; want the refusal to keep the limit",
 			third.local)
 	}
@@ -153,7 +153,7 @@ func TestLimitRowSetBeforeStart(t *testing.T) {
 	for i, from := range limitSources {
 		c := dialFrom(t, from.local, from.target, port)
 
-		err := node.Negotiate(c, uint64(i)+1)
+		err := node.Negotiate(c)
 		if i < 2 && err != nil {
 			t.Errorf("connection %d from %s at the limit the row set: %v, want it answered",
 				i, from.local, err)

@@ -294,7 +294,8 @@ func (fs *Filesystem) replayed(ctx context.Context, a *admitted, c vfs.Call, req
 }
 
 // heldOpen is the answer for o, an open the caller held before this call: its
-// file as it stands, its grant, and the caller's maximal access, without
+// file as it stands, the access stored with it, its grant, and the caller's
+// maximal access, without
 // privilege unless privilege counts on every call, as a new open answers it.
 func (fs *Filesystem) heldOpen(ctx context.Context, a *admitted, c vfs.Call, o openstate.OpenResult) (vfs.OpenResult, error) {
 	h := entity.NewHandle(a.share.ID, o.Open.File)
@@ -302,7 +303,7 @@ func (fs *Filesystem) heldOpen(ctx context.Context, a *admitted, c vfs.Call, o o
 	if !o.Open.Via.IsZero() {
 		via = entity.NewHandle(a.share.ID, o.Open.Via)
 	}
-	r := vfs.OpenResult{Ref: vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}, Grant: o.Grant}
+	r := vfs.OpenResult{Ref: vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}, Granted: o.Open.Mode.Access, Grant: o.Grant}
 	var err error
 	if r.File, err = fs.file(ctx, a, h); err != nil {
 		return r, err
@@ -452,7 +453,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	if overwrite && via != nil {
 		fs.changedIn(ctx, via, openstate.Change{What: openstate.ChangeSize | openstate.ChangeTimes, Name: req.Name})
 	}
-	return vfs.OpenResult{Ref: ref, File: file, MaximalAccess: maximal, Grant: o.Grant, Confirm: o.Confirm}, nil, nil
+	return vfs.OpenResult{Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant, Confirm: o.Confirm}, nil, nil
 }
 
 // openedFile is the file an open of f, which h names, answers: truncated first

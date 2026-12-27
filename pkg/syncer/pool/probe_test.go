@@ -649,6 +649,48 @@ func TestTurnRefusesTheQueuedAndLetsTheRunningFinish(t *testing.T) {
 	})
 }
 
+// The get direction flipping to unhealthy while a fetch runs: the running
+// fetch completes, and one queued behind it in the pool of one fails at its
+// dispatch with Flow.Health's error, no get of its own reaching the store
+// (RFC 3 §2.8).
+func TestTurnRefusesTheQueuedFetchAndLetsTheRunningFinish(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := a.suite(t)
+		p := blockOf(se, 1, 1, 100)
+		if err := a.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload of the block = %v, want nil", err)
+		}
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		running := fetchAsync(a.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		gets := callsOf(a.mem, "get")
+		queued := fetchAsync(a.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+
+		failHealth(a, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, a, remote.DirGet, 2*interval)
+		release()
+		if res := <-running; len(res.errs) != 0 || len(res.cs) != 1 {
+			t.Fatalf("the fetch running at the turn yielded %d chunks and errors %v, want 1 and none", len(res.cs), res.errs)
+		}
+		if res := <-queued; len(res.cs) != 0 || len(res.errs) != 1 || res.errs[0] != a.f.Health(remote.DirGet) {
+			t.Fatalf("the fetch queued at the turn yielded %d chunks and errors %v, want none and Flow.Health(get)'s error once", len(res.cs), res.errs)
+		}
+		if n := callsOf(a.mem, "get"); n != gets {
+			t.Fatalf("%d gets reached the store, want %d: the running fetch's alone", n, gets)
+		}
+		if st := storeStats(t, r.s, a.id, pool.FetchHalf); st.Refused.Unhealthy != 1 || st.WorkersBusy != 0 {
+			t.Fatalf("Refused.Unhealthy = %d, WorkersBusy = %d; want 1, the queued fetch at its dispatch, and 0", st.Refused.Unhealthy, st.WorkersBusy)
+		}
+	})
+}
+
 // §8.2's hung probe: a probe held past its bound fails with an error
 // wrapping remote.ErrTransient, the next is sent only once the held call
 // returned, and the direction turns within §8.5's one interval plus five

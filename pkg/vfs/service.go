@@ -165,6 +165,11 @@ type Clients interface {
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.
 type Names interface {
 	Lookup(ctx context.Context, c Call, dir Handle, name []byte) (Handle, File, error)
+	// LookupEntry is a listing of one name: the entry ReadDir would list for
+	// name, compared as Lookup compares it, under its stored spelling, and
+	// ErrNotFound for a name ReadDir would not list, "." and ".." included. It
+	// needs ReadDir's right on dir, not Lookup's.
+	LookupEntry(ctx context.Context, c Call, dir Handle, name []byte, want EntryFields) (DirEntry, error)
 	ReadDir(ctx context.Context, c Call, dir Handle, after Cursor, max int, want EntryFields) (Page, error)
 	// Create makes a directory, symlink, special file, or an NFSv3 regular
 	// file.
@@ -180,6 +185,11 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// DeletePending reports whether h's file is marked for delete, whichever
+	// open marked it: an open that asked delete on close and has not closed
+	// does not count. It is admitted as GetAttr is, but for a HostCall, which
+	// it refuses.
+	DeletePending(ctx context.Context, c Call, h Handle) (bool, error)
 	// SetAttr changes a's attributes, all or none, but that a size change
 	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
@@ -189,6 +199,12 @@ type Attributes interface {
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
+	// ChangeXattrs applies xs in order, all or none, as one change, matching
+	// names folded by FoldUpcase on every share: a value replaces that of the
+	// first stored name in byte order that matches, keeping its spelling, and
+	// an empty value removes every match, none being no error. SetXattr and
+	// RemoveXattr compare bytes.
+	ChangeXattrs(ctx context.Context, c Call, t Target, xs []Xattr) (WCC, error)
 	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)
 	Streams(ctx context.Context, c Call, h Handle) ([]File, error)
 	// Access is the part of want the caller is granted; parent is zero when
@@ -294,6 +310,8 @@ type Shares interface {
 type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)
+	// ServerNames is the names an NTLM CHALLENGE carries, read for each one.
+	ServerNames(ctx context.Context) (ServerNames, error)
 	// Find is the principal holding s; it mints a directory principal only
 	// for a proven id.
 	Find(ctx context.Context, c Call, s Spelling) (Principal, error)
@@ -321,6 +339,7 @@ const (
 	OpNoticeCallbacks
 
 	OpLookup
+	OpLookupEntry
 	OpReadDir
 	OpCreate
 	OpLink
@@ -329,11 +348,13 @@ const (
 	OpRename
 
 	OpGetAttr
+	OpDeletePending
 	OpSetAttr
 	OpGetACL
 	OpSetACL
 	OpXattrs
 	OpSetXattr
+	OpChangeXattrs
 	OpRemoveXattr
 	OpStreams
 	OpAccess
@@ -369,6 +390,7 @@ const (
 
 	OpSignIn
 	OpSpell
+	OpServerNames
 	OpFind
 
 	OpLease
@@ -382,10 +404,10 @@ var opNames = [...]string{
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
 	OpHostRestarted: "HostRestarted", OpNoticeCallbacks: "NoticeCallbacks",
-	OpLookup: "Lookup", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
+	OpLookup: "Lookup", OpLookupEntry: "LookupEntry", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
-	OpGetAttr: "GetAttr", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
-	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
+	OpGetAttr: "GetAttr", OpDeletePending: "DeletePending", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
+	OpSetXattr: "SetXattr", OpChangeXattrs: "ChangeXattrs", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
 	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
 	OpClone: "Clone",
@@ -393,7 +415,7 @@ var opNames = [...]string{
 	OpAckRecall: "AckRecall", OpWatch: "Watch", OpUnwatch: "Unwatch",
 	OpRoot: "Root", OpSecInfo: "SecInfo", OpListShares: "ListShares", OpStatFS: "StatFS", OpQuota: "Quota",
 	OpSnapshots: "Snapshots", OpMoveTarget: "MoveTarget",
-	OpSignIn: "SignIn", OpSpell: "Spell", OpFind: "Find",
+	OpSignIn: "SignIn", OpSpell: "Spell", OpServerNames: "ServerNames", OpFind: "Find",
 	OpLease: "Lease",
 }
 
@@ -443,17 +465,17 @@ func snake(name string) string {
 // a SignIn or Find a request needs) are true for it too: the handler
 // check exempts them by the request they came in, never by their operation.
 //
-// decision: the calls that change nothing are exactly the twenty-three in the
-// switch below, the service contract's list of calls a handler may repeat.
+// decision: the calls that change nothing are exactly those in the switch
+// below, the service contract's list of calls a handler may repeat.
 // Record, ClientByName, Owns and Spell are on it: an NFSv4 GETATTR asking for owner and
 // owner_group spells twice, and a READDIR asking for them once per entry.
 // A call added here must change nothing, as the one-call
 // check stops seeing it.
 func Mutates(op Op) bool {
 	switch op {
-	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
+	case OpPropose, OpTestState, OpLookup, OpLookupEntry, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpServerNames, OpNoticeCallbacks, OpLease:
 		return false
 	}
 	return true

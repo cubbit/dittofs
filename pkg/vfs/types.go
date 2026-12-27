@@ -42,8 +42,13 @@ type (
 	TimeMask   = entity.TimeMask
 	SMBFlags   = entity.SMBShareFlags
 	FileType   = entity.FileType
+	FoldRule   = entity.FoldRule   // how names are compared: two are the same when their folds are equal
 	ClientRule = entity.ClientRule // one of a share's client rules, as MOUNT's EXPORT lists them
 )
+
+// FoldUpcase is the fold extended attribute names are compared by on every
+// share, and file names on a case-insensitive one.
+const FoldUpcase = entity.FoldUpcase
 
 // ClientNone is a ClientRule's Access that refuses the clients it matches.
 const ClientNone = entity.AccessNone
@@ -79,6 +84,16 @@ const (
 	FlagSystem   = entity.FlagSystem
 	FlagArchive  = entity.FlagArchive
 	FlagReadOnly = entity.FlagReadOnly
+	FlagSparse   = entity.FlagSparse
+)
+
+// The flags a ShareInfo's SMB holds, each the store's, so an adapter names
+// them from here. A share hidden from enumeration is ShareInfo.Hidden.
+const (
+	SMBEncrypt                = entity.SMBEncrypt
+	SMBContinuouslyAvailable  = entity.SMBContinuouslyAvailable
+	SMBGuest                  = entity.SMBGuest
+	SMBAccessBasedEnumeration = entity.SMBAccessBasedEnumeration
 )
 
 // The rights an Access mask holds that an adapter asks for by name, each the
@@ -243,6 +258,7 @@ type (
 	Transport        = identity.Transport
 	NTLMAuthenticate = identity.NTLMAuthenticate
 	SignInResult     = identity.SignInResult
+	ServerNames      = identity.ServerNames
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
@@ -364,9 +380,10 @@ type Page struct {
 // file's ctime still equals it. Suspend and Resume are set only through an
 // open. ModeMask, when set, makes Attrs' mode apply only to the bits it
 // names, the stored mode keeping the rest, as a chmod of those bits: a zero
-// mask changes none. ACL, when set, is an ACL set by its parts, applied with
-// the attributes in one transaction: a set naming the access list is stored
-// as sent, and only setuid, setgid and sticky are then taken from the mode.
+// mask changes none; Attrs' own FlagMask does the same for its flags. ACL,
+// when set, is an ACL set by its parts, applied with the attributes in one
+// transaction: a set naming the access list is stored as sent, and only
+// setuid, setgid and sticky are then taken from the mode.
 type AttrChange struct {
 	Attrs
 	Owners          Owners
@@ -424,7 +441,7 @@ type ShareInfo struct {
 	Hidden        bool
 	Clients       []ClientRule // the share's client rules, which MOUNT's EXPORT lists as its groups
 	MaximalAccess Access       // the caller's at the share's root, as an open's is: without what only privilege grants unless the call states PrivilegeOnEveryCall
-	SMB           SMBFlags     // encrypt, continuously available
+	SMB           SMBFlags     // encrypt, continuously available, guest, access-based enumeration
 }
 
 // FilesystemInfo is what a share reports about itself.
@@ -437,11 +454,13 @@ type FilesystemInfo struct {
 	Usage        Usage  // the share's, or its project's
 	Quota        Quota  // the share-wide limit, or its project's
 	MountedOn    uint64 // the numeric id of the pseudo-filesystem node at the share's path; zero for a pseudo directory
+	FileIDHigh   uint64 // the high half of the 128-bit ID of every file of the share, whose low half is its Number; it never changes; zero for a pseudo directory
 }
 
 // Capabilities is what a share's files can carry, fixed while it is mounted.
 type Capabilities struct {
 	CaseSensitive, CasePreserving bool
+	Fold                          FoldRule // how the share compares file names
 	MaxNameBytes                  int
 	ACLs, Xattrs, Streams, Links  bool
 	TimeGranularity               time.Duration

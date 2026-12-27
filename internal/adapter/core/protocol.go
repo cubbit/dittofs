@@ -156,6 +156,6 @@ type ReplayCache interface {
 type Header interface {
 	Op() uint32       // the code the operation table is keyed by
 	Version() Version // the version or dialect the header names, which Route accepts or refuses
-	Next() int        // offset of the next message chained in the record; 0 for the last
+	Next() int        // offset of the next message chained in the record; 0 for the last, and for an encrypted record's first header, whose chain the one Unwrap returns tells
 	Related() bool    // takes its handles from the member before it (SMB's related flag)
 }

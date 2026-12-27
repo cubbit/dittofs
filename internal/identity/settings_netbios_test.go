@@ -73,7 +73,7 @@ func mustPut(t *testing.T, cp metadata.ControlPlane, key, value string) {
 func refusedNaming(t *testing.T, name string, err error, key, other string) {
 	t.Helper()
 	if !errors.Is(err, settings.ErrInvalid) {
-		t.Errorf("%s: put of %s = %v, want ErrInvalid", name, key, err)
+		t.Errorf("%s: write of %s = %v, want ErrInvalid", name, key, err)
 		return
 	}
 	if line := "setting (installation): " + key + ": "; !strings.HasPrefix(err.Error(), line) || !strings.Contains(err.Error(), other) {
@@ -169,6 +169,40 @@ func TestCheckNetBIOSOtherSideOvertaken(t *testing.T) {
 				t.Errorf("%s: %s after the refused write: found %t, err %v; want no row", tc.name, tc.key, found, err)
 			}
 		})
+	}
+}
+
+// While the installation is joined, neither name of its domain can be emptied,
+// by an empty value or by removing the setting, since every sign-in naming the
+// domain would be refused from then on; a changed value passes, and before a
+// join both can be emptied.
+func TestCheckDomainNamesWhileJoined(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const realmKey = "identity.directory.realm"
+	cp := newStore(t).ControlPlane()
+	mustPut(t, cp, dcAddress, dcAddrJSON)
+	remove := func(key string) error {
+		return cp.Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			return identityTable().Check(tx, entity.RoleAdmin, settings.Delete(installationScope, key), nil)
+		})
+	}
+	names := map[string]string{realmKey: `"CORP.EXAMPLE"`, domainKey: `"CORP"`}
+	for key, value := range names {
+		mustPut(t, cp, key, `""`)
+		mustPut(t, cp, key, value)
+		if err := remove(key); err != nil {
+			t.Errorf("removing %s before a join = %v, want accepted", key, err)
+		}
+	}
+	if err := cp.Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		return tx.SetMachineJoin(entity.MachineJoin{Joined: true, Account: "NAS$"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range names {
+		refusedNaming(t, "emptied", putSetting(cp, entity.RoleAdmin, key, `""`), key, "joined, as NAS$")
+		refusedNaming(t, "removed", remove(key), key, "joined, as NAS$")
+		mustPut(t, cp, key, strings.Replace(value, "CORP", "OTHER", 1))
 	}
 }
 

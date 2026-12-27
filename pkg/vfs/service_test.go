@@ -10,12 +10,12 @@ import (
 // The calls that change nothing, written out by hand; every other Service
 // method may change state.
 var readOnly = map[vfs.Op]bool{
-	vfs.OpPropose: true, vfs.OpTestState: true, vfs.OpLookup: true, vfs.OpReadDir: true,
-	vfs.OpGetAttr: true, vfs.OpGetACL: true, vfs.OpXattrs: true, vfs.OpStreams: true,
+	vfs.OpPropose: true, vfs.OpTestState: true, vfs.OpLookup: true, vfs.OpLookupEntry: true, vfs.OpReadDir: true,
+	vfs.OpGetAttr: true, vfs.OpDeletePending: true, vfs.OpGetACL: true, vfs.OpXattrs: true, vfs.OpStreams: true,
 	vfs.OpAccess: true, vfs.OpRead: true, vfs.OpSeek: true, vfs.OpTestLock: true,
 	vfs.OpRoot: true, vfs.OpSecInfo: true, vfs.OpListShares: true, vfs.OpStatFS: true,
 	vfs.OpQuota: true, vfs.OpSnapshots: true, vfs.OpMoveTarget: true, vfs.OpRecord: true, vfs.OpClientByName: true, vfs.OpOwns: true, vfs.OpSpell: true,
-	vfs.OpNoticeCallbacks: true, vfs.OpLease: true,
+	vfs.OpServerNames: true, vfs.OpNoticeCallbacks: true, vfs.OpLease: true,
 }
 
 func TestMutates(t *testing.T) {

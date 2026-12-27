@@ -43,9 +43,9 @@ func FreeLoopbackPort(t testing.TB) uint16 { return freeLoopbackPort(t) }
 // everything under them.
 func HashTree(t *testing.T, root string, skip ...string) string { return hashTree(t, root, skip...) }
 
-// Negotiate sends an SMB2 NEGOTIATE under message ID id on c and returns nil
+// Negotiate sends an SMB2 NEGOTIATE on c, its first message, and returns nil
 // once SMB answers it.
-func Negotiate(c net.Conn, id uint64) error { return negotiate(c, id) }
+func Negotiate(c net.Conn) error { return negotiate(c) }
 
 // Null sends an RPC call to NFS's NULL procedure of version vers under xid on
 // c and returns the accepted reply's accept state and the words after it.
@@ -110,7 +110,10 @@ func (n *Node) Service() pvfs.Service { return n.fs }
 func (n *Node) Accounts() identity.APISignIn { return n.identity }
 
 // ComputerName is the NetBIOS name in identity's applied State.
-func (n *Node) ComputerName() (string, error) { return n.identity.ComputerName() }
+func (n *Node) ComputerName() (string, error) {
+	names, err := n.identity.ServerNames(context.Background())
+	return names.Computer, err
+}
 
 // StopIdentity stops identity, dropping its applied State.
 func (n *Node) StopIdentity(ctx context.Context) error { return n.identity.Stop(ctx) }
@@ -367,6 +370,10 @@ func NewWithDialers(dir directory.Dialer, dc netlogon.Dialer, authenticate func(
 		return newNode(cfg, seams{directory: dir, dc: dc, authenticate: authenticate, signingKey: signingKey})
 	}
 }
+
+// NewPerDevice is New with the engine's per-device journals on, which no
+// node New builds has yet.
+func NewPerDevice(cfg Config) (*Node, error) { return newNode(cfg, seams{journalPerDevice: true}) }
 
 // AppliedIdentity is the State identity runs, the zero State before the
 // first Apply.

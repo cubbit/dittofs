@@ -3,6 +3,9 @@ package metadata
 import (
 	"context"
 	"errors"
+	"iter"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -228,8 +231,19 @@ func carry(hs ...entity.ChunkHash) []ChunkAt {
 
 func (f *cfix) spans(file entity.FileID, off, n int64) []entity.Span {
 	f.t.Helper()
+	return f.collect(f.s.Content().Covering(context.Background(), f.share, file, off, n))
+}
+
+// recordSpans is spans as an offload plan asks the lookup.
+func (f *cfix) recordSpans(file entity.FileID, off, n int64) []entity.Span {
+	f.t.Helper()
+	return f.collect(f.s.Content().CoveringRecords(context.Background(), f.share, file, off, n))
+}
+
+func (f *cfix) collect(seq iter.Seq2[entity.Span, error]) []entity.Span {
+	f.t.Helper()
 	var out []entity.Span
-	for s, err := range f.s.Content().Covering(context.Background(), f.share, file, off, n) {
+	for s, err := range seq {
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -280,6 +294,182 @@ func (f *cfix) checkCounts() {
 	}
 }
 
+// RFC 6 §8.1: a span stands for one stored record. Two records of one chunk
+// that adjoin, as a clone's batches leave, are two carved spans and two
+// hidden refs, so an offload plan counts the two cuts its commit makes; one
+// record under two overwrite records of one version is one hidden ref.
+// Merging the two records, or splitting the one, fails it.
+func TestCoveringKeepsEachRecordApart(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(8 * mib)
+	a, b := chunk(1), chunk(2)
+	r1, r2, r3 := ref(0, mib, a, 1, 1), ref(mib, mib, a, 1, 1), ref(4*mib, 2*mib, b, 1, 1)
+	r2.Skip = mib
+	f.commit(file, carry(a, b), r1, r2, r3)
+	carved := f.recordSpans(file, 0, 2*mib)
+	if len(carved) != 2 || carved[0].Ref.Length != mib || carved[1].Ref.Length != mib {
+		t.Errorf("spans over two adjoining records %+v, want two carved spans of 1 MiB", carved)
+	}
+	for _, o := range []overwrite{
+		{Extent: entity.ExtentOf(mib/2, 3*mib/2), Version: entity.VersionOf(2)},
+		{Extent: entity.ExtentOf(4*mib, 5*mib), Version: entity.VersionOf(2)},
+		{Extent: entity.ExtentOf(5*mib, 6*mib), Version: entity.VersionOf(2)},
+	} {
+		rows(t, f.s, overwriteKey(f.share, file, o.Offset), encodeOverwrite(o))
+	}
+	for _, c := range []struct {
+		at, end int64
+		want    []entity.Extent
+	}{
+		{0, 2 * mib, []entity.Extent{entity.ExtentOf(mib/2, mib), entity.ExtentOf(mib, 3*mib/2)}},
+		{4 * mib, 6 * mib, []entity.Extent{entity.ExtentOf(4*mib, 6*mib)}},
+	} {
+		var got []entity.Extent
+		for _, sp := range f.recordSpans(file, c.at, c.end-c.at) {
+			for _, h := range sp.Hidden {
+				got = append(got, h.Extent())
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("refs hidden in [%d, %d) %v, want %v, one per record", c.at, c.end, got, c.want)
+		}
+	}
+}
+
+// An overwrite record over refs makes one uncarved span that names each ref
+// it hides, clipped to the span, so an offload plan counts every ref its
+// commit cuts: two refs under one record, each only in part, a part of the
+// record over no ref, and a ref past the record, which no span names hidden.
+func TestCoveringNamesTheRefsAnOverwriteHides(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(8 * mib)
+	a, b, c := chunk(1), chunk(2), chunk(3)
+	// c lies past the overwrite: no span it covers is hidden.
+	f.commit(file, carry(a, b, c), ref(0, 2*mib, a, 1, 1), ref(4*mib, 2*mib, b, 1, 1), ref(6*mib, mib, c, 1, 1))
+	rows(t, f.s, overwriteKey(f.share, file, mib), encodeOverwrite(overwrite{Extent: entity.ExtentOf(mib, 5*mib), Version: entity.VersionOf(2)}))
+	got := f.recordSpans(file, 0, 8*mib)
+	if len(got) < 3 || got[1].Class != entity.Uncarved || got[1].Extent != entity.ExtentOf(mib, 5*mib) {
+		t.Fatalf("spans %+v, want carved, one uncarved [1 MiB, 5 MiB), then the rest", got)
+	}
+	// Each ref clipped to the overwrite: a at its start, b at its end. Both
+	// carry the generation the carved span either side does.
+	want := []entity.ChunkRef{
+		ref(0, 2*mib, a, 1, 1).Clip(entity.ExtentOf(mib, 2*mib)),
+		ref(4*mib, 2*mib, b, 1, 1).Clip(entity.ExtentOf(4*mib, 5*mib)),
+	}
+	for i := range want {
+		want[i].File, want[i].NSGen = file, got[0].Ref.NSGen
+	}
+	if !slices.Equal(got[1].Hidden, want) {
+		t.Errorf("the overwrite's span hides %+v, want %+v", got[1].Hidden, want)
+	}
+	for i, sp := range got {
+		if i != 1 && sp.Hidden != nil {
+			t.Errorf("span %d %v, which no overwrite hides, names refs %+v", i, sp.Extent, sp.Hidden)
+		}
+	}
+}
+
+// RFC 6 §8.1: the read path's lookup is unchanged by the offload plan's.
+// Two records of one chunk that adjoin, as a clone's batches leave, come back
+// as one carved span; two that differ in either version, in chunk, or
+// whose skips do not run on stay two; overwrite records of two versions over them make two uncarved
+// spans that name no ref. Each answer is compared whole but for Loc, which
+// the location tests check, and Applied, so splitting the records, merging what must stay apart, or filling Hidden or
+// Continues on this lookup fails it.
+func TestCoveringMergesAdjoiningRecordsForARead(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(10 * mib)
+	a, b, c, d, e, g := chunk(1), chunk(2), chunk(3), chunk(4), chunk(5), chunk(6)
+	r1, r2 := ref(0, mib, a, 1, 1), ref(mib, mib, a, 1, 1) // a clone's two batches
+	r2.Skip = mib
+	r3, r4 := ref(2*mib, mib, b, 1, 1), ref(3*mib, mib, b, 1, 2) // r4 one version newer
+	r4.Skip = mib
+	r5, r6 := ref(4*mib, mib, c, 1, 1), ref(5*mib, mib, c, 1, 1) // r6's skip leaves a gap
+	r6.Skip = 2 * mib
+	r7, r8 := ref(6*mib, mib, d, 1, 2), ref(7*mib, mib, d, 2, 2) // r8 one version older at its oldest
+	r8.Skip = mib
+	r9, r10 := ref(8*mib, mib, e, 1, 1), ref(9*mib, mib, g, 1, 1) // two chunks, skips running on
+	r10.Skip = mib
+	f.commit(file, carry(a, b, c, d, e, g), r1, r2, r3, r4, r5, r6, r7, r8, r9, r10)
+	carved := func(r entity.ChunkRef, off, end int64) entity.Span {
+		r.File = file
+		r = r.Clip(entity.ExtentOf(off, end))
+		return entity.Span{Extent: r.Extent(), Class: entity.Carved, Ref: r}
+	}
+	whole := r1
+	whole.Length = 2 * mib
+	check := func(what string, got, want []entity.Span) {
+		t.Helper()
+		for i := range got {
+			got[i].Loc, got[i].Applied, got[i].Ref.NSGen = entity.Location{}, entity.JournalVersion{}, 0
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: read spans\n%+v\nwant\n%+v", what, got, want)
+		}
+	}
+	check("adjoining records", f.spans(file, 0, 10*mib), []entity.Span{
+		carved(whole, 0, 2*mib), carved(r3, 2*mib, 3*mib), carved(r4, 3*mib, 4*mib),
+		carved(r5, 4*mib, 5*mib), carved(r6, 5*mib, 6*mib), carved(r7, 6*mib, 7*mib),
+		carved(r8, 7*mib, 8*mib), carved(r9, 8*mib, 9*mib), carved(r10, 9*mib, 10*mib),
+	})
+	v2 := overwrite{Extent: entity.ExtentOf(mib/4, 3*mib/4), Version: entity.VersionOf(2)}
+	v3 := overwrite{Extent: entity.ExtentOf(3*mib/4, 5*mib/4), Version: entity.VersionOf(3)}
+	rows(t, f.s, overwriteKey(f.share, file, v2.Offset), encodeOverwrite(v2), overwriteKey(f.share, file, v3.Offset), encodeOverwrite(v3))
+	check("under overwrites of two versions", f.spans(file, 0, 2*mib), []entity.Span{
+		carved(whole, 0, mib/4),
+		{Extent: v2.Extent, Class: entity.Uncarved, Overwrite: v2.Version},
+		{Extent: v3.Extent, Class: entity.Uncarved, Overwrite: v3.Version},
+		carved(whole, 5*mib/4, 2*mib),
+	})
+}
+
+// RFC 6 §3.3, §8.1: overwrite records of two versions over one ref make two
+// uncarved spans; the offload plan's lookup names the ref in each, and marks
+// the second as going on in the record the first ended in, so a plan counts
+// the ref once. Not marking it, or marking a span that starts a record, fails
+// it.
+func TestCoveringRecordsMarksARecordGoingOn(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(4 * mib)
+	a, b := chunk(1), chunk(2)
+	ra, rb := ref(0, 2*mib, a, 1, 1), ref(2*mib, mib, b, 1, 1)
+	f.commit(file, carry(a, b), ra, rb)
+	hid := func(r entity.ChunkRef, off, end int64) entity.ChunkRef {
+		r.File = file
+		return r.Clip(entity.ExtentOf(off, end))
+	}
+	for _, o := range []overwrite{
+		{Extent: entity.ExtentOf(0, mib), Version: entity.VersionOf(2)},
+		{Extent: entity.ExtentOf(mib, 5*mib/2), Version: entity.VersionOf(3)},
+	} {
+		rows(t, f.s, overwriteKey(f.share, file, o.Offset), encodeOverwrite(o))
+	}
+	got := f.recordSpans(file, 0, 3*mib)
+	want := []struct {
+		e         entity.Extent
+		hidden    []entity.ChunkRef
+		continues bool
+	}{
+		{entity.ExtentOf(0, mib), []entity.ChunkRef{hid(ra, 0, mib)}, false},
+		{entity.ExtentOf(mib, 5*mib/2), []entity.ChunkRef{hid(ra, mib, 2*mib), hid(rb, 2*mib, 5*mib/2)}, true},
+		{entity.ExtentOf(5*mib/2, 3*mib), nil, true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d spans %+v, want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		var hidden []entity.ChunkRef
+		for _, h := range got[i].Hidden {
+			h.NSGen = 0
+			hidden = append(hidden, h)
+		}
+		if got[i].Extent != w.e || !slices.Equal(hidden, w.hidden) || got[i].Continues != w.continues {
+			t.Errorf("span %d: %v, hidden %v, continues %v; want %v, %v, %v", i, got[i].Extent, hidden, got[i].Continues, w.e, w.hidden, w.continues)
+		}
+	}
+}
+
 func TestCoveringClasses(t *testing.T) {
 	f := newContentFix(t, nil)
 	file := f.file(16 * mib)
@@ -324,7 +514,7 @@ func TestCoveringClasses(t *testing.T) {
 	(&Store{kv: cnt}).Content()
 	var spans []entity.Span
 	_ = cnt.View(context.Background(), func(r kv.Reader) (err error) {
-		spans, err = covering(r, f.share, file, entity.ExtentOf(10*mib+5, 10*mib+6))
+		spans, err = covering(r, f.share, file, entity.ExtentOf(10*mib+5, 10*mib+6), false)
 		return err
 	})
 	if n := cnt.Take(); n.Befores != 3 || n.Scanned > 3 || len(spans) != 1 {

@@ -145,12 +145,12 @@ func TestRepointNotesTheDestination(t *testing.T) {
 	if got := ix.FilesOfSegment(2); !slices.Contains(got, testFile) {
 		t.Errorf("FilesOfSegment(2) = %v after the repoint, want it to name %v, whose piece the move placed there", got, testFile)
 	}
-	if moved, _, err := ix.RepointFile(testFile, []RepointMove{{
+	if moved, _ := ix.RepointFile(testFile, []RepointMove{{
 		Window: ext(0, 4096),
 		From:   rec(2, 0),
 		To:     RecordAt{Segment: 2, Offset: 8192},
-	}}); err != nil || moved != 1 {
-		t.Fatalf("RepointFile within one segment = %d, %v; want 1, nil", moved, err)
+	}}); moved != 1 {
+		t.Fatalf("RepointFile within one segment moved %d, want 1", moved)
 	}
 	named := 0
 	ix.fs.view(testFile, func(f *file) {
@@ -163,12 +163,12 @@ func TestRepointNotesTheDestination(t *testing.T) {
 	if named != 1 {
 		t.Errorf("the file's segment table names segment 2 %d times after the same-segment move, want once", named)
 	}
-	if moved, _, err := ix.RepointFile(testFile, []RepointMove{{
+	if moved, _ := ix.RepointFile(testFile, []RepointMove{{
 		Window: ext(0, 4096),
 		From:   RecordAt{Segment: 2, Offset: 8192},
 		To:     rec(3, 64),
-	}}); err != nil || moved != 1 {
-		t.Fatalf("RepointFile into another segment = %d, %v; want 1, nil", moved, err)
+	}}); moved != 1 {
+		t.Fatalf("RepointFile into another segment moved %d, want 1", moved)
 	}
 	if got := ix.FilesOfSegment(3); !slices.Contains(got, testFile) {
 		t.Errorf("FilesOfSegment(3) = %v after the move, want it to name %v, whose piece the move placed there", got, testFile)

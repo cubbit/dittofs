@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -23,6 +24,74 @@ import (
 func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
+
+// RetryWaitsForTest reports whether a retried open waits to attach share s:
+// a Bind answered ErrDelay while its device's open is retried.
+func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.retrying.latest[s]
+	return ok
+}
+
+// ReadStateFilesForTest is how many files the read table remembers.
+func (e *Engine) ReadStateFilesForTest() int {
+	n := 0
+	for i := range e.spec.reads.shards {
+		sh := &e.spec.reads.shards[i]
+		sh.mu.Lock()
+		n += len(sh.m)
+		sh.mu.Unlock()
+	}
+	return n
+}
+
+// SpeculationIdleForTest reports whether share s has no read-ahead hint
+// queued and no consumer running, and the engine no fill in flight.
+func (e *Engine) SpeculationIdleForTest(s entity.ShareID) bool {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q) == 0 && b.hints.running == 0 && e.FillingIdleForTest()
+}
+
+// FillingIdleForTest reports whether no fill and no read-ahead consumer runs
+// in the engine.
+func (e *Engine) FillingIdleForTest() bool { return e.filling.st.Load()&^shutBit == 0 }
+
+// ReadWindowForTest is file f's read-ahead window in blocks, and whether the
+// read table remembers f.
+func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
+	sh := e.spec.reads.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[f]
+	if !ok {
+		return 0, false
+	}
+	return el.Value.(*readState).window, true
+}
+
+// QueuedHintsForTest is how many read-ahead hints share s has queued.
+func (e *Engine) QueuedHintsForTest(s entity.ShareID) int {
+	b := e.table()[s]
+	b.hints.mu.Lock()
+	defer b.hints.mu.Unlock()
+	return len(b.hints.q)
+}
+
+// ReadaheadBlock is the block the read-ahead window counts in.
+const ReadaheadBlock = readaheadBlock
+
+// HintConsumers is the most read-ahead consumers one share runs at once.
+const HintConsumers = hintConsumers
+
+// Quarter is how much of its block a read may miss, 1/Quarter of it, and
+// still ask for only its chunks.
+const Quarter = quarter
+
+// FillBoundBytes is the bytes of fills a share holds in flight.
+const FillBoundBytes = fillBoundBytes
 
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.
@@ -56,15 +125,14 @@ func (e *Engine) AppliedSettings() Settings {
 	return *e.settings.Load()
 }
 
-// SetJournalsForTest sets the journals the engine has open, each with the
-// limit last passed read from the journal itself. Start opens one journal
-// only, so this is the one way to give the engine two, for Bind's refusal of
-// them.
+// SetJournalsForTest sets the journals the engine has open, the i-th on the
+// i-th device Deps names, each with the limit last passed read from the
+// journal itself.
 func (e *Engine) SetJournalsForTest(js ...Journal) {
 	vls := make([]*versionLimit, 0, len(js))
 
-	for _, j := range js {
-		vl := newVersionLimit(j, marks{})
+	for i, j := range js {
+		vl := newVersionLimit(j, marks{dir: e.d.Devices[i]})
 		vl.last.Store(j.Stats().VersionLimit.Counter)
 		vls = append(vls, vl)
 	}
@@ -276,6 +344,7 @@ func (e *Engine) SetPrimary(s entity.ShareID, node entity.NodeID, nodeEpoch, inc
 		incarnation: incarnation,
 		primary:     primary{node, nodeEpoch},
 		gc:          old.gc,
+		dev:         old.dev,
 	}
 	b.state.Store(old.state.Load())
 	b.settings.Store(old.settings.Load())
@@ -448,91 +517,6 @@ func (e *Engine) LoopParked(s entity.ShareID) bool {
 	return b.gc.removals.parked.Load()
 }
 
-// Idle returns once the share's journal's group commit and removal loop both
-// wait with nothing due: no batch in flight, no poke or timer fire the group
-// commit has not looked at, and no removal running or past its backoff. It
-// waits on the loops' parks, never on time, and answers ctx's error when ctx
-// ends first; an ended ctx asks whether they are idle now.
-//
-// decision: the group commit is checked again after the removal loop, since
-// a removal step that ended between the two checks may have noted a file.
-func (e *Engine) Idle(ctx context.Context, s entity.ShareID) error {
-	b, err := e.bindingOf(s)
-	if err != nil {
-		return err
-	}
-
-	g, l := b.gc, b.gc.removals
-	for {
-		gp, lp := g.idleOrPark(), l.idleOrPark()
-		if gp == nil && lp == nil {
-			if gp = g.idleOrPark(); gp == nil {
-				return nil
-			}
-		}
-
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		select {
-		case <-gp:
-		case <-lp:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-}
-
-// idleOrPark is nil when the loop waits with nothing to look at, else a
-// channel closed at its next park.
-func (g *groupCommit) idleOrPark() <-chan struct{} {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	fired := false
-
-	// This read takes nothing from the loop only because the clock's After
-	// closes its channel, as the test clock does: a channel that sent one value
-	// would hand the fire to this read, and the loop would never wake to it.
-	select {
-	case <-g.parkTimer:
-		fired = true
-	default:
-	}
-
-	if g.parked && !fired && len(g.wake) == 0 && g.pokes.Load() == g.parkSeen {
-		return nil
-	}
-
-	if g.parkedCh == nil {
-		g.parkedCh = make(chan struct{})
-	}
-
-	return g.parkedCh
-}
-
-// idleOrPark is nil when the loop waits with no item running or due, else a
-// channel closed at its next park.
-func (l *removalLoop) idleOrPark() <-chan struct{} {
-	now := l.e.d.Clock.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	due := slices.ContainsFunc(l.items, func(it *loopItem) bool {
-		return !it.refused() && !it.notBefore.After(now)
-	})
-	if l.parked.Load() && l.running == nil && !due {
-		return nil
-	}
-
-	if l.parkedCh == nil {
-		l.parkedCh = make(chan struct{})
-	}
-
-	return l.parkedCh
-}
-
 // Registrations is the count of f's source and destination registrations.
 func (e *Engine) Registrations(f entity.FileID) (src, dst int) {
 	fe := e.files.lockOf(f)
@@ -639,6 +623,63 @@ func (e *Engine) NotifyVersionLimitForTest(s entity.ShareID) {
 func (e *Engine) GuardHeld(f entity.FileID) bool {
 	fe := e.files.entryOf(f)
 	return fe != nil && fe.guarded.Load()
+}
+
+// OffloadPass is an offload pass over share s's files, at limit, as the
+// engine hands one to offload.Run: its Offers the share's handle, its Store
+// the engine's content view, its Capture the engine's own, and its files
+// each as old as the zero time, so every tail is cut. Register, Removed, the
+// carver, its settings and the block target are the caller's.
+//
+// ponytail: the engine's half of a pass is built here, in test code, until
+// the offload source builds it; move it into the engine then, and point this
+// at it, so the tests exercise the production seam.
+func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int64) (offload.Deps, offload.Pass, error) {
+	b, err := e.boundOf(s)
+	if err != nil {
+		return offload.Deps{}, offload.Pass{}, err
+	}
+	pf := make([]offload.File, len(files))
+	for i, f := range files {
+		pf[i] = offload.File{ID: f}
+	}
+	return offload.Deps{Offers: b.h, Store: e.d.Content, Clock: e.d.Clock}, offload.Pass{
+		Share:     s,
+		Files:     pf,
+		Limit:     limit,
+		Namespace: b.share.Namespace,
+		MaxAge:    b.settings.Load().MaxAge,
+		Stats:     offload.NewStats(),
+		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
+			return e.offerCapture(ctx, b, files)
+		},
+	}, nil
+}
+
+// OfferGuard takes files' guards as an offload pass's capture does.
+func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock func(), err error) {
+	return e.offerGuard(ctx, identityOrder(files))
+}
+
+// HoldUnapplied holds share s's file f out of service, as a start that
+// skipped its step 3 does, with no retry of it.
+func (e *Engine) HoldUnapplied(s entity.ShareID, f entity.FileID) {
+	e.unapplied.mu.Lock()
+	// No retry goroutine: the test drives no re-run, and none starts for
+	// this engine's later holds either.
+	e.unapplied.running = true
+	e.unapplied.mu.Unlock()
+	e.holdUnapplied([]unappliedFile{{key: unappliedKey{share: s, file: f}}})
+}
+
+// GuardTaken reports whether f's guard is held, by a removal or a pass.
+func (e *Engine) GuardTaken(f entity.FileID) bool {
+	fe := e.files.lockOf(f)
+	if fe == nil {
+		return false
+	}
+	defer e.files.unlock(f, fe)
+	return fe.guardDone != nil
 }
 
 // RemovalStalled reports whether f has an item removal_stalled on a loop.
@@ -1076,9 +1117,9 @@ func (e *Engine) RaiseFullForTest(s entity.ShareID) {
 	e.raiseFull(e.table()[s], refusal{limit: journal.LimitHeadroom}, err)
 }
 
-// NoteWritableForTest runs what a sync's drain does when the journal takes
-// writes.
-func (e *Engine) NoteWritableForTest() { e.noteReadOnly(false, nil) }
+// NoteWritableForTest runs what a sync's drain on device dir does when its
+// journal takes writes.
+func (e *Engine) NoteWritableForTest(dir string) { e.noteReadOnly(dir, false, nil) }
 
 // AcceptedWriteForTest runs what an accepted write of share s does to
 // journal_full.
@@ -1119,7 +1160,7 @@ func (e *Engine) DoneClones() int {
 
 // JournalReadErr is journalReadErr: how the engine answers an error the
 // journal's read returned.
-func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
+func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(e.d.Devices[0], err) }
 
 // DefaultUploadWorkers is the pass bound, in block targets, an engine takes
 // at New.
@@ -1135,3 +1176,14 @@ func (e *Engine) StagedBytes(f entity.FileID) int64 { return e.files.stagedBytes
 
 // PassDone zeroes f's staged-bytes count, as a pass's Done for f does.
 func (e *Engine) PassDone(f entity.FileID) { e.files.offloaded(f) }
+
+// ErrSalvageUnset is the refusal of an unset salvage.path.
+var ErrSalvageUnset = errSalvageUnset
+
+// SalvageRefused is why the last Start refused Deps.SalvagePath, nil when it
+// took it.
+func (e *Engine) SalvageRefused() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.salvageRefused
+}
