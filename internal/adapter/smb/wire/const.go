@@ -24,10 +24,12 @@ const (
 // answers (RFC 22 section 3.1) is IsMultiProtocolNegotiate's.
 const ProtocolSMB2 = 0x424D53FE
 
-// The commands the protocol's stages tell from every other (MS-SMB2 2.2.1.2).
+// The commands the protocol's stages tell from every other, and those the
+// table has a row for (MS-SMB2 2.2.1.2).
 const (
 	// CommandNegotiate is NEGOTIATE, which a connection serves once.
 	CommandNegotiate = 0x0000
+	CommandIoctl     = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
 	// the protocol's router refuses it, ErrCancel in hand.
 	CommandCancel = 0x000C
@@ -76,6 +78,8 @@ const (
 	StatusInvalidParameter = 0xC000000D
 	StatusNotSupported     = 0xC00000BB
 	StatusInternalError    = 0xC00000E5
+	// StatusUserSessionDeleted answers a request of no session.
+	StatusUserSessionDeleted = 0xC0000203
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
 	StatusNoPreauthOverlap = 0xC05D0000
 )

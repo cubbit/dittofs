@@ -3,6 +3,7 @@ package ops
 import (
 	"bytes"
 	"encoding/binary"
+	"reflect"
 	"testing"
 	"time"
 
@@ -95,7 +96,8 @@ func other(typ uint16, data string) negotiateContext {
 // Each dialect's response to a client that asks every capability holds RFC
 // 22's fixed values, whatever the dialect: signing enabled and required, the
 // three sizes of 8 MiB, the installation's ID as the server's GUID, the
-// node's time and no start time. The connection keeps the client's GUID.
+// node's time and no start time. The connection keeps what the client said of
+// itself.
 func TestNegotiateAnswersEachDialect(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	guid := [16]byte{0xA0, 15: 0xAF}
@@ -126,8 +128,9 @@ func TestNegotiateAnswersEachDialect(t *testing.T) {
 		if g, w := encoded(t, got), encoded(t, &want); !bytes.Equal(g, w) {
 			t.Errorf("offered %#x: answered\n%+v\nwant\n%+v", c.offered, *got, want)
 		}
-		if n := conn.Negotiated.Load(); n == nil || n.ClientGuid != guid || n.Capabilities() != c.caps {
-			t.Errorf("offered %#x: the connection keeps %+v, want the client's GUID % x and capabilities %#x", c.offered, n, guid, c.caps)
+		client := protocol.Client{GUID: guid, SecurityMode: 1, Capabilities: 0xFFFFFFFF, Dialects: c.offered}
+		if n := conn.Negotiated.Load(); n == nil || !reflect.DeepEqual(n.Client, client) || n.Capabilities() != c.caps {
+			t.Errorf("offered %#x: the connection keeps %+v, want the client %+v and capabilities %#x", c.offered, n, client, c.caps)
 		}
 	}
 }

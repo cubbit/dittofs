@@ -85,7 +85,7 @@ func TestCapabilitiesAreTheTables(t *testing.T) {
 			asks = append(asks, 1<<bit)
 		}
 		for _, asked := range asks {
-			n := NewNegotiated(c.dialect, asked, [16]byte{}, []Cipher{CipherAES128GCM}, nil)
+			n := NewNegotiated(c.dialect, Client{Capabilities: asked}, []Cipher{CipherAES128GCM}, nil)
 			if got, want := n.Capabilities(), always|asked&c.ifAsked; got != want {
 				t.Errorf("%#x, asked %#x: Capabilities %#x, want %#x", c.dialect, asked, got, want)
 			}
@@ -126,7 +126,7 @@ func TestCapsOfEachDialect(t *testing.T) {
 		{"3.1.1, nothing in common", 0x0311, 0, []Cipher{0, 5}, []SigningAlg{0, 3}, Caps{Signing: SigningAESCMAC, Durable: DurableV2}},
 	} {
 		for range 2 {
-			if got, want := NewNegotiated(c.dialect, c.asked, [16]byte{}, c.ciphers, c.signing).Caps, every(c.want); got != want {
+			if got, want := NewNegotiated(c.dialect, Client{Capabilities: c.asked}, c.ciphers, c.signing).Caps, every(c.want); got != want {
 				t.Errorf("%s, ciphers %v, signing %v: %+v, want %+v", c.name, c.ciphers, c.signing, got, want)
 			}
 			c.ciphers, c.signing = slices.Clone(c.ciphers), slices.Clone(c.signing)
@@ -198,7 +198,7 @@ func TestVersionIsTheConnectionsDialect(t *testing.T) {
 	if _, req, err := r.Route(h, nil); err != nil || req.Version != 0 {
 		t.Fatalf("the NEGOTIATE is routed at version %v, %v; want 0", req, err)
 	}
-	r.smb.Negotiated.Store(NewNegotiated(0x0302, 0, [16]byte{}, nil, nil))
+	r.smb.Negotiated.Store(NewNegotiated(0x0302, Client{}, nil, nil))
 	if h.Version() != 0x0302 {
 		t.Errorf("the NEGOTIATE's header is at version %#x once 3.0.2 is chosen, want 0x302", h.Version())
 	}

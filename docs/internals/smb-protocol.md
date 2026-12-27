@@ -251,12 +251,14 @@ error, matched with `errors.Is`, optionally narrowed to commands, and an
 `NTSTATUS`; an error no row matches is `STATUS_INTERNAL_ERROR`. A row may name
 the commands it applies to, which is how one error can answer differently in a
 LOCK than in a READ or WRITE. `New` in `internal/adapter/smb/smb.go` builds the
-table. With `NEGOTIATE` alone served yet, an SMB1 client's offer of SMB2
-included, its rows are core's and `NEGOTIATE`'s own: an unserved command is
-`STATUS_NOT_SUPPORTED`, a request that does not decode
-`STATUS_INVALID_PARAMETER`, and a 3.1.1 client without SHA-512
-`STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no reply, and a
-second `NEGOTIATE` or any other SMB1 message closes the connection. The rows mapping the service's errors land with the
+table. With `NEGOTIATE`, an SMB1 client's offer of SMB2 included, and `IOCTL`
+alone served yet, its rows are core's and their own: an unserved command is
+`STATUS_NOT_SUPPORTED`, an `IOCTL` with no session `STATUS_USER_SESSION_DELETED`,
+a request that does not decode `STATUS_INVALID_PARAMETER`, and a 3.1.1 client
+without SHA-512 `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no
+reply, and a second `NEGOTIATE`, any other SMB1 message or a
+`VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE` closes the
+connection. The rows mapping the service's errors land with the
 commands ([RFC 20 §4.5](rfcs/rfc-20-adapters.md)).
 
 ---

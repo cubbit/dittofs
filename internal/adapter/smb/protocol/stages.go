@@ -51,6 +51,8 @@ type header struct {
 	flaw    error // what is wrong with it, for Unwrap to refuse
 	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
+
+	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -222,11 +224,10 @@ type routed struct {
 // other request, a related member with no prev included (RFC 20 §4.7). The
 // request's version is its connection's dialect, 0 until NEGOTIATE fixes one.
 //
-// decision: every request is routed at level NeedsNothing, and a new State
-// holds no session, tree or open. A request's level is what its session and
-// tree reach; no stage keeps either yet, so none has one, and a row that needs
-// more than nothing meets its check only once the pipeline's row checks land.
-// Withdrawn once a request's session and tree are resolved here. A CANCEL is
+// decision: a request reaches no further than its connection's NEGOTIATE, and
+// a new State holds no session, tree or open: no stage keeps a session or a
+// tree yet, so a row that needs one is refused for its session. Withdrawn once
+// a request's session and tree are resolved here. A CANCEL is
 // refused here, ErrCancel, which the table maps to a row with no reply, so
 // every CANCEL counts in adapter_refusals_total{protocol="smb",stage="route"}
 // until CANCEL gets its own row. A CANCEL inside a compound ends the chain
@@ -244,12 +245,18 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		}
 	}
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
-	if s := stateOf(prev); s != nil {
-		q.req.State = s
-	} else {
-		q.state.Conn = r.smb
-		q.req.State = &q.state
+	if q.req.Version != 0 {
+		q.req.Level = core.NeedsNegotiated
 	}
+	s := stateOf(prev)
+	if s == nil {
+		s = &q.state
+		s.Conn = r.smb
+	}
+	if v, ok := h.(*header); ok {
+		s.Charge = v.h.CreditCharge()
+	}
+	q.req.State = s
 	return r.table, &q.req, nil
 }
 
