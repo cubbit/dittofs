@@ -440,8 +440,12 @@ changed only by an explicit set.
 append-only, are rules this component applies to every caller and protocol
 ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)). The **stored markers** — hidden, system, archive, read-only and sparse
 — are an attribute set the namespace stores, returns and changes on a
-set-attribute. Hidden, system, archive and sparse are never interpreted beyond
-that; read-only is the one marker that refuses anything, the writes and deletes
+set-attribute, a create or an overwrite
+([§7.7](#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
+This component interprets none of hidden, system, archive and sparse; the
+service refuses an SMB overwrite that does not say a hidden or system file is
+one ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). Read-only is the
+one marker enforced here, against the writes and deletes
 [§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)
 names, for every protocol. An adapter maps its
 protocol's attribute bits onto them ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)); a protocol with no spelling
@@ -2017,6 +2021,27 @@ or rename even her own file through such a protocol, since no mode bit implies *
 on a file and nothing here inherits an ACL that would. A cached decision made
 with `via` is keyed on it ([§7.5](#7.5%20A%20cached%20decision%20is%20keyed%20by%20everything%20it%20read)).
 
+**An overwrite's markers go with its content.** An open that replaces a file's
+content may replace its hidden, system, archive and read-only markers in the
+same request ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). That
+change needs **write attributes** beside the **write data** the overwrite
+already needs, and not ownership. A mode's write bit grants both
+([RFC 19 §4.1](rfc-19-authorization.md#4.1%20The%20ACL%20a%20mode%20implies)).
+`SetAttrs` is told by `OpenGrant.Overwrite`
+([§11.1](#11.1%20Interface)), which the service sets for that change alone. It
+covers those four markers and nothing else, and every other change of a flag
+keeps its rule.
+
+> decision: a writer who is not the owner replaces the markers by overwriting
+> the file, since the overwrite makes the content theirs. MS-FSA 2.1.5.1.2 asks
+> no ownership either: it asks write attributes and write extended attributes
+> beside write data, or beside delete for a supersede. This asks write
+> attributes and write data for both, since an overwrite changes no extended
+> attribute and removes no name. The cost: such a writer can leave another user's
+> file hidden or read-only, which the owner can undo. Ask ownership instead if
+> that is reported as harm; a group member's save by overwrite would then be
+> refused, or keep the old markers.
+
 **Setting times.** A caller with **write data** on a file may set its `Access`
 and `Modify` to the server's time, as `utimensat` with `UTIME_NOW` allows a
 writer. Setting them to a time the client gives needs ownership, **write
@@ -2078,7 +2103,7 @@ for every caller, privileged included, and every protocol:
 | Operation | A file with the marker | A directory with the marker |
 | --- | --- | --- |
 | a request for write data or append: an open for writing, an open that overwrites or replaces the content, a write or truncate decided on its own call | refused `ErrAccess` | allowed: on a directory those rights add entries |
-| maximal access (`Granted`) | omits write data and append | unchanged |
+| maximal access (`Granted`) | omits write data and append; an open that sets the marker is granted before it does ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)) | unchanged |
 | delete: an unlink, or a delete-on-close mark set at open or later ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) | refused `ErrAccess`, its cause `ReadOnly` | refused likewise |
 | a rename or link that replaces it | refused `ErrAccess` | refused likewise |
 | read; rename or link of it; an attribute, ACL or xattr change, clearing the marker included | allowed | allowed |
@@ -2643,6 +2668,7 @@ type OpenGrant struct {
 	Privileged     bool
 	Via            Handle
 	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it (§7.9)
+	Overwrite      bool // SetAttrs only: the open replaces the content, so its write data and write attributes cover the markers (§7.7)
 }
 
 // Orphaned names the file an operation left with no entry; zero when none.
@@ -2695,8 +2721,9 @@ type Capacity interface {
 // store's clock, clamped by ServerTime (§9.4). FlagMask, when set, makes Flags
 // apply only to the flags it names, the rest staying as stored: an empty mask
 // changes none and is still a change of the flags, and nil replaces them all.
-// It is invalid without AttrFlags, as a mode mask is without AttrMode, and a
-// create ignores flags and mask alike. On a directory, a mask naming sparse,
+// It is invalid without AttrFlags, as a mode mask is without AttrMode. A create
+// stores the hidden, system, archive and read-only markers its flags hold and
+// ignores the mask; any other flag in it is ErrInvalid. On a directory, a mask naming sparse,
 // whichever way it sets it, and an unmasked change setting it are ErrIsDir,
 // and nothing changes.
 type Attrs struct {
