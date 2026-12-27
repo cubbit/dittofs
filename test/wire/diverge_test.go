@@ -86,7 +86,8 @@ func divergences(list, rfc22 []byte) ([]entry, error) {
 }
 
 // check is what is red in a script: the differences no entry excuses, and the entries whose
-// difference is not there.
+// difference is not there. A step that was not sent, for want of what an earlier one did not get,
+// is red only where no such step is: what an entry excuses ends no script unseen.
 func check(script string, ds []difference, es []entry) (red []difference, stale []entry) {
 	excused := map[difference]bool{}
 
@@ -97,12 +98,11 @@ func check(script string, ds []difference, es []entry) (red []difference, stale 
 	}
 
 	for _, d := range ds {
-		if _, ok := excused[d]; !ok {
+		if _, ok := excused[d]; ok {
+			excused[d] = true
+		} else if !d.unsent() || !slices.ContainsFunc(red, difference.stops) {
 			red = append(red, d)
-			continue
 		}
-
-		excused[d] = true
 	}
 
 	for _, e := range es {
@@ -112,6 +112,15 @@ func check(script string, ds []difference, es []entry) (red []difference, stale 
 	}
 
 	return red, stale
+}
+
+// unsent reports whether d is a step that one side alone sent.
+func (d difference) unsent() bool { return d.reference == unsent || d.dittofs == unsent }
+
+// stops reports whether d can be why a later step was not sent: a final reply that has another
+// status or did not come, or a step not sent itself.
+func (d difference) stops() bool {
+	return d.unsent() || strings.HasSuffix(d.path, "/reply") || strings.HasSuffix(d.path, "/reply/smb2.nt_status")
 }
 
 // The list holds only whole entries that cite a rule of RFC 22, one for a field. Catches a

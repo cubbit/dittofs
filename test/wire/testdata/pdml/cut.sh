@@ -36,10 +36,11 @@ RECORD_HEADER = STAMP + struct.calcsize(LENGTHS)
 ETHERNET, IP, IP_LENGTH, TCP_OFFSET, TCP_FLAGS, FIN_ACK = 14, 20, 2, 12, 13, 0x11
 WORD, OFFSET_SHIFT = 4, 4  # TCP's data offset: the high four bits of its byte, in words of four bytes
 DIRECT_TCP = ">I"  # what stands before an SMB2 message: its length
-SESSION_ID = slice(40, 48)  # in the SMB2 header
+SESSION_ID, SESSION_ID_SIZE = 40, 8  # in the SMB2 header
 MALFORMED = 80  # bytes: the SMB2 header and the start of a CREATE's reply
 # An encrypted message's header: these, the signature and the nonce, then ENCRYPTED and the session.
-PROTOCOL_ID, SIGNATURE_AND_NONCE, ENCRYPTED = b"\xfdSMB", bytes(range(1, 16 + 16 + 1)), 1
+SIGNATURE_SIZE, NONCE_SIZE = 16, 16
+PROTOCOL_ID, SIGNATURE_AND_NONCE, ENCRYPTED = b"\xfdSMB", bytes(range(1, SIGNATURE_SIZE + NONCE_SIZE + 1)), 1
 OPEN = 14  # the open's request in the capture, from 0; its reply is the frame after
 
 data = open(sys.argv[1], "rb").read()
@@ -70,7 +71,8 @@ def answer(name, message, flags=None):
 message = reply[payload + struct.calcsize(DIRECT_TCP):]
 answer("closed", b"", FIN_ACK)
 answer("malformed", message[:MALFORMED])
-transform = PROTOCOL_ID + SIGNATURE_AND_NONCE + struct.pack("<IHH", len(message), 0, ENCRYPTED) + message[SESSION_ID]
+session = message[SESSION_ID:SESSION_ID + SESSION_ID_SIZE]
+transform = PROTOCOL_ID + SIGNATURE_AND_NONCE + struct.pack("<IHH", len(message), 0, ENCRYPTED) + session
 answer("encrypted", transform + message[::-1])
 PY
 for made in closed malformed encrypted; do
