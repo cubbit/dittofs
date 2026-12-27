@@ -39,9 +39,11 @@ func testCommitRefusesRepeatedChunk(t *testing.T, kvo Opener) {
 	}
 }
 
-// An intent recorded again under its name, identical, succeeds and leaves
-// the one record a commit consumes, so a writer whose reply was lost can try
-// again in place; a different intent under the name is refused.
+// An intent recorded again under its name, identical, succeeds, so a writer
+// whose reply was lost can try again in place, and a commit consumes it; a
+// different intent under the name is refused, and so is any intent once the
+// name's commit or abandon consumed its intent, which a late duplicate would
+// otherwise bring back.
 func testIntendAcceptsTheSameIntentAgain(t *testing.T, kvo Opener) {
 	const mib = 1 << 20
 	f := newFS(t, kvo, entity.FoldIdentity)
@@ -69,5 +71,16 @@ func testIntendAcceptsTheSameIntentAgain(t *testing.T, kvo Opener) {
 			{Length: mib, Chunk: a, Oldest: v, Newest: v}}}}}
 	if _, err := f.s.Content().Commit(ctx, commit); err != nil {
 		t.Fatalf("the commit after the intent recorded twice: %v", err)
+	}
+	if err := f.s.Content().Intend(ctx, ns, name, i); !errors.Is(err, metadata.ErrInconsistent) {
+		t.Fatalf("the same intent after its commit: %v, want ErrInconsistent", err)
+	}
+
+	var abandoned entity.BlockName
+	abandoned[31] = 3
+	must(t, f.s.Content().Intend(ctx, ns, abandoned, i))
+	must(t, f.s.Content().Abandon(ctx, ns, []entity.BlockName{abandoned}))
+	if err := f.s.Content().Intend(ctx, ns, abandoned, i); !errors.Is(err, metadata.ErrInconsistent) {
+		t.Fatalf("the same intent after its abandon: %v, want ErrInconsistent", err)
 	}
 }

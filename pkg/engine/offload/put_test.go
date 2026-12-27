@@ -88,7 +88,8 @@ func recordIntents(c *carving) *intents {
 	return s
 }
 
-// errIntentRefused is what failingIntents answers every intent with.
+// errIntentRefused is what failingIntents and faultyIntents answer a failed
+// intent with.
 var errIntentRefused = errors.New("an injected failure of a put intent")
 
 // failingIntents is the metadata store's content view with every put intent
@@ -482,23 +483,32 @@ func TestAllocsSourceHoldsOneChunk(t *testing.T) {
 	}
 }
 
-// flakyIntents is the metadata store's content view with its first fails
-// put intents failed before they reach the store.
-type flakyIntents struct {
+// faultyIntents is the metadata store's content view with the replies to
+// its first fails put intents failed: before the intent reaches the store,
+// or, with lost, after the store recorded it.
+type faultyIntents struct {
 	offload.Store
+	lost  bool
 	mu    sync.Mutex
 	fails int
 }
 
-func (s *flakyIntents) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error {
+func (s *faultyIntents) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error {
+	var err error
+	if s.lost {
+		err = s.Store.Intend(ctx, ns, name, i)
+	}
 	s.mu.Lock()
 	fail := s.fails > 0
 	if fail {
 		s.fails--
 	}
 	s.mu.Unlock()
-	if fail {
+	switch {
+	case fail:
 		return errIntentRefused
+	case s.lost:
+		return err
 	}
 	return s.Store.Intend(ctx, ns, name, i)
 }
@@ -510,7 +520,7 @@ func (s *flakyIntents) Intend(ctx context.Context, ns entity.NamespaceID, name e
 func TestIntentIsTriedAgainInPlace(t *testing.T) {
 	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 69, shortFile)
 	in := recordIntents(c)
-	c.d.Store = &flakyIntents{Store: in, fails: offload.IntendTries - 1}
+	c.d.Store = &faultyIntents{Store: in, fails: offload.IntendTries - 1}
 	rs := offload.Run(t.Context(), c.d, c.p)
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
@@ -578,37 +588,14 @@ func TestThrottledPutIsThrottled(t *testing.T) {
 	})
 }
 
-// errReplyLost is what lostReplies answers an intent the store recorded with.
-var errReplyLost = errors.New("an injected lost reply to a recorded put intent")
-
-// lostReplies is the metadata store's content view with the reply to its
-// first intent lost: the store records it, and the caller sees a failure.
-type lostReplies struct {
-	offload.Store
-	mu   sync.Mutex
-	lost bool
-}
-
-func (s *lostReplies) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error {
-	err := s.Store.Intend(ctx, ns, name, i)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err == nil && !s.lost {
-		s.lost = true
-		return errReplyLost
-	}
-	return err
-}
-
 // RFC 8 §6.3 (Intent), RFC 6 §7.6: an intent whose reply was lost was
 // recorded, and the next try in place records the same intent again and
-// succeeds, so the plan is put under its name: two tries, one Upload, one
-// block. A store that refused the intent as already recorded would abandon
-// the attempt unput.
+// succeeds, so the plan is put under its name. A store that refused the
+// intent as already recorded would abandon the attempt unput.
 func TestIntentWhoseReplyWasLostIsTriedAgainInPlace(t *testing.T) {
 	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 73, shortFile)
 	in := recordIntents(c)
-	c.d.Store = &lostReplies{Store: in}
+	c.d.Store = &faultyIntents{Store: in, lost: true, fails: 1}
 	rs := offload.Run(t.Context(), c.d, c.p)
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {

@@ -70,10 +70,19 @@ type CommitResult map[entity.FileID][]entity.Extent
 // Intend durably records a put intent for a freshly minted block name,
 // before any put of it. Recording the same intent again succeeds, so a
 // writer whose reply was lost can try again in place; a different intent
-// under a name already intended is refused.
+// under a name already intended is refused, and so is any intent for a name
+// that has a block record, committed or abandoned, since a name's state
+// only moves forward: a late duplicate of a try that already succeeded must
+// not bring back an intent a commit or an abandon consumed. The intent's
+// encoding is fixed-width, so equal intents encode to equal bytes.
 func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i Intent) error {
 	rec := encodeIntent(i)
 	return c.s.kv.Update(ctx, func(tx kv.Txn) error {
+		if _, ok, err := get(tx, blockKey(ns, name)); err != nil {
+			return err
+		} else if ok {
+			return fmt.Errorf("%w: block %s already has a record", ErrInconsistent, name)
+		}
 		if have, ok, err := get(tx, intentKey(ns, name)); err != nil {
 			return err
 		} else if ok && bytes.Equal(have, rec) {
