@@ -2,12 +2,14 @@ package core_test
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -17,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // lentMark begins the body of a reply a lender lends; every other body is
@@ -31,7 +34,8 @@ type lender struct {
 	pool  *resources.BufPool
 	held  *resources.WaitBudget
 	extra int
-	err   error // what Encode answers once it has lent, nil for success
+	fail  int // the lend after which Encode fails with errEncode, counted from 1; 0 for none
+	lends int
 }
 
 func newLender(extra int) *lender {
@@ -57,7 +61,10 @@ func (l *lender) lend(inv core.Invocation) core.Invocation {
 		seg.B = append(append(seg.B, body.B...), make([]byte, l.extra)...)
 		out.Attach(seg)
 		seg.Release()
-		return l.err
+		if l.lends++; l.lends == l.fail {
+			return errEncode
+		}
+		return nil
 	}
 	inv.Bound = func(r *core.Request, room int) (int, error) {
 		n, err := bound(r, room)
@@ -72,17 +79,6 @@ func (l *lender) empty(t *testing.T) {
 	if n := l.held.Reserved(); n != 0 {
 		t.Errorf("the lent buffers still hold %d bytes once their replies are done, want 0", n)
 	}
-}
-
-// joinsParts is the stages' Security, its Wrap making a reply one part first,
-// as a stage that seals does (RFC 20 section 5.5).
-type joinsParts struct{ core.Security }
-
-func (j joinsParts) Wrap(h core.Header, reply *resources.Buf) error {
-	if !reply.Join() {
-		panic("a reply with no room for its own lent bytes")
-	}
-	return j.Security.Wrap(h, reply)
 }
 
 // echo1 is a version 1 Echo of payload.
@@ -212,7 +208,7 @@ func TestASpanCountsALentBody(t *testing.T) {
 func newLentPark(t *testing.T, extra int, d adapter.Deps) (*served, *lender) {
 	l := newLender(extra)
 	s := newChainedOn(t, 1<<20, d, func(p core.Protocol) core.Protocol {
-		return edited{wrapRows(p, l.lend), func(st *core.Stages) { st.Security = joinsParts{st.Security} }}
+		return wrapRows(p, l.lend)
 	})
 	synctest.Wait()
 	core.SetClock(s.sh, newManualClock())
@@ -244,27 +240,117 @@ func TestAParkedReplyOutgrownByItsLentBodyIsAnsweredTheFault(t *testing.T) {
 	})
 }
 
+// On a reply pool with no room and requests of another connection waiting on
+// it, two parked replies of one connection that their lent bodies outgrow are
+// each answered the fault status at once, in the buffer each kept: neither
+// gives that buffer up and waits for another behind those requests.
+func TestOutgrownParksWaitForNoBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 1 << 20
+		s, l := newLentPark(t, smallCharge, adapter.Deps{})
+		o := s.another(netip.MustParseAddr("192.0.2.2"), 8)
+		var waits []*vfstest.Hold
+		for i := range uint64(2) {
+			wait := s.parkWait()
+			defer wait.Release()
+			waits = append(waits, wait)
+			s.serve(s.parkChain(10*i+1, lentMark)...)
+			s.interimOf(10*i + 2)
+			<-wait.Reached() // holds pair with calls in arrival order
+		}
+		if n := s.budgets.Reply.Reserved(); n != 2*smallCharge {
+			t.Fatalf("two parks hold %d reply bytes, want a small buffer each, %d", n, 2*smallCharge)
+		}
+		full, err := s.budgets.Reply.Reserve(context.Background(), peer, budget-2*smallCharge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer full.Release()
+		for id := range uint64(3) {
+			o.serve(echoIn(100+id, 8)) // left unread, it keeps the room it is given
+		}
+		synctest.Wait()
+		for _, w := range waits {
+			w.Release()
+		}
+		start := time.Now()
+		for range waits {
+			rs, err := s.client.Recv()
+			if err != nil || len(rs) != 1 || rs[0].Interim || rs[0].Status != testproto.StatusFault || len(rs[0].Body) != 0 {
+				t.Fatalf("an outgrown park is answered %+v (%v), want the fault status alone", rs, err)
+			}
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("the statuses took %v on the clock, want none", waited)
+		}
+		l.empty(t)
+	})
+}
+
+// lentCopies is the stages' ReplayCache, its hits' copies lending all past
+// their header.
+type lentCopies struct{ core.ReplayCache }
+
+func (c lentCopies) Lookup(ctx context.Context, h core.Header) (*resources.Buf, error) {
+	reply, err := c.ReplayCache.Lookup(ctx, h)
+	if reply != nil {
+		body := bytes.Clone(reply.B[headerLen:])
+		reply.B = reply.B[:headerLen]
+		reply.Attach(&resources.Buf{B: body})
+	}
+	return reply, err
+}
+
+// A chain's replay hit whose copy lends its body goes out whole in the
+// chain's record, as it was answered the first time.
+func TestAChainsHitHoldsALentBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		grow := func(p core.Protocol) core.Protocol { // a Create, the row the cache keeps, has no body of its own
+			return edited{wrapRows(p, func(inv core.Invocation) core.Invocation {
+				enc := inv.Encode
+				inv.Encode = func(out *resources.Buf, v core.Version) error {
+					err := enc(out, v)
+					out.B = append(out.B, lentMark...)
+					return err
+				}
+				return inv
+			}), func(st *core.Stages) { st.Replay = lentCopies{st.Replay} }}
+		}
+		s := newChainedOn(t, 1<<20, adapter.Deps{Budgets: serverBudgets(1 << 20)}, grow)
+		for i, what := range []string{"first", "replayed"} {
+			s.serve(sequenced(s, 150)...)
+			rs, err := s.client.Recv()
+			if err != nil || len(rs) != 2 || rs[1].ID != 151 || string(rs[1].Body) != lentMark {
+				t.Errorf("the %s chain is answered %+v, %v; want the Create's body %q", what, rs, err, lentMark)
+			}
+			if s.creates() != 1 {
+				t.Errorf("after send %d the Create ran %d times, want once", i+1, s.creates())
+			}
+		}
+	})
+}
+
 // A reply that lent its body and is never sent gives the buffer back, once:
-// one whose encoder fails after lending, and one whose record does not wrap,
-// alone and in a chain.
+// one whose encoder fails after lending, one held before such a one in its
+// chain, and one whose record does not wrap, alone and in a chain.
 func TestALentBodyGoesBackWithAnUnsentReply(t *testing.T) {
 	alone := []testproto.Msg{echo1(1, lentMark)}
 	chained := []testproto.Msg{echo1(1, lentMark), echo1(2, lentMark)}
 	for _, c := range []struct {
-		name      string
-		encodeErr error
-		msgs      []testproto.Msg
-		want      string
+		name string
+		fail int
+		msgs []testproto.Msg
+		want string
 	}{
-		{"an encoder's error alone", errEncode, alone, errEncode.Error()},
-		{"an encoder's error in a chain", errEncode, chained, errEncode.Error()},
-		{"a wrap's error alone", nil, alone, errWrap.Error()},
-		{"a wrap's error in a chain", nil, chained, errWrap.Error()},
+		{"an encoder's error alone", 1, alone, errEncode.Error()},
+		{"an encoder's error after a held reply", 2, chained, errEncode.Error()},
+		{"a wrap's error alone", 0, alone, errWrap.Error()},
+		{"a wrap's error in a chain", 0, chained, errWrap.Error()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				l := newLender(0)
-				l.err = c.encodeErr
+				l.fail = c.fail
 				fw := &failsWrap{}
 				fw.armed.Store(true)
 				s := newSeam(t, edited{wrapRows(testproto.New(adapter.Deps{}), l.lend), func(st *core.Stages) {

@@ -784,10 +784,12 @@ var errOutgrown = errors.New("core: a parked reply grew past its small buffer")
 // fault status and logged at error. Overturned if the RFC gives core an
 // overflow error of its own for every table to map.
 //
-// decision: a segment lent to the reply counts against the small buffer too,
-// since the park keeps that buffer's charge alone and a lent segment may
-// carry none. Overturned if a parked reply must lend more than that buffer
-// holds, its segment then charged by its own.
+// decision: a segment lent to the reply is copied into the small buffer, and
+// one that does not fit there is a reply that does not fit: the park keeps
+// that buffer's charge alone, and a status that takes its place must go out in
+// the same buffer, holding no other and waiting for none. The copy is at most
+// the small buffer's bytes. Overturned if a parked reply must lend more than
+// that buffer holds, its segment then charged by its own.
 //
 // decision: a parked reply is never stored in the replay cache: its request's
 // header went with its record, and no row that parks is cacheable. Overturned
@@ -809,42 +811,30 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 		p.end(tr, false, 0, 0, err)
 		return
 	}
-	room := cap(buf.B)
-	buf.B = buf.B[:0]
-	encErr := p.encode(h, s, buf, pd.inv)
-	n := recordLen(buf)
-	if encErr == nil && n > room {
+	// The encoder writes in the park's own bytes through out, which alone
+	// keeps what it lends, so buf stays one part whatever it did.
+	own := buf.B[:0]
+	out := &resources.Buf{B: own}
+	encErr := p.encode(h, s, out, pd.inv)
+	if encErr == nil && (!out.Join() || len(out.B) > cap(own)) {
 		encErr = errOutgrown
 	}
+	buf.B = out.B
+	out.Release()
 	if encErr != nil {
 		unmapped := tr.unmapped // the span's result is the service error's, not the overflow's
 		s, _, _ = p.mapped(tr, pd.tb.Errors, encErr, pd.op, h.Version(), true)
 		tr.unmapped = unmapped
-		if n == len(buf.B) {
-			buf.B = buf.B[:0]
-		} else {
-			// decision: a reply that lent a segment cannot be cut back to
-			// empty, so its buffer goes back, its segments with it, and the
-			// status waits for one as any status does, where a park's own
-			// buffer needs no wait. Only an encoder that broke its bound, or
-			// failed after it lent, comes here. Overturned if a parked reply
-			// that lends is seen refused in service.
-			buf.Release()
-			if buf = p.sh.reserveStatus(tr.ctx, p.l.remote, p.st.Header.ReplyLen(h), time.Time{}, p.l.close); buf == nil {
-				p.end(tr, false, 0, 0, err)
-				return
-			}
-			buf.B = buf.B[:0]
-		}
+		buf.B = own
 		if encErr = p.st.Header.Encode(h, s, buf); encErr != nil {
 			buf.Release()
 			p.end(tr, false, 0, 0, encErr)
 			p.l.close(stageFault(encErr))
 			return
 		}
-		n = recordLen(buf)
 	}
 	p.lap(tr, stageEncode)
+	n := len(buf.B)
 	p.end(tr, p.send(nil, h, buf, pd.key), s, n, err)
 }
 
