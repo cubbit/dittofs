@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,8 +35,8 @@ type lender struct {
 	pool  *resources.BufPool
 	held  *resources.WaitBudget
 	extra int
-	fail  int // the lend after which Encode fails with errEncode, counted from 1; 0 for none
-	lends int
+	fail  int64 // the lend after which Encode fails with errEncode, counted from 1; 0 for none
+	lends atomic.Int64
 }
 
 func newLender(extra int) *lender {
@@ -61,7 +62,7 @@ func (l *lender) lend(inv core.Invocation) core.Invocation {
 		seg.B = append(append(seg.B, body.B...), make([]byte, l.extra)...)
 		out.Attach(seg)
 		seg.Release()
-		if l.lends++; l.lends == l.fail {
+		if l.lends.Add(1) == l.fail {
 			return errEncode
 		}
 		return nil
@@ -226,18 +227,28 @@ func (s *served) parkedReply(name string) testproto.Reply {
 	return s.finalOf(2)
 }
 
-// A parked reply whose lent body does not fit the small buffer's charge it
-// kept is answered the fault status alone, none of the refused reply's bytes
-// before it, and the lent buffer goes back.
-func TestAParkedReplyOutgrownByItsLentBodyIsAnsweredTheFault(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s, l := newLentPark(t, smallCharge, adapter.Deps{})
-		if r := s.parkedReply(lentMark); r.Status != testproto.StatusFault || len(r.Body) != 0 {
-			t.Errorf("the park is answered %d with %d bytes, want the fault status alone", r.Status, len(r.Body))
-		}
-		s.finish()
-		l.empty(t)
-	})
+// A parked reply that lent its body and is refused, since the body does not
+// fit the small buffer the park kept or its encoder fails after lending it, is
+// answered the fault status alone, none of the refused reply's bytes before
+// it, and the lent buffer goes back.
+func TestAParkedReplyRefusedAfterItLentIsAnsweredTheFault(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		extra int
+		fail  int64
+	}{{"outgrown", smallCharge, 0}, {"an encoder's error", 0, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, l := newLentPark(t, c.extra, adapter.Deps{})
+				l.fail = c.fail
+				if r := s.parkedReply(lentMark); r.Status != testproto.StatusFault || len(r.Body) != 0 {
+					t.Errorf("the park is answered %d with %d bytes, want the fault status alone", r.Status, len(r.Body))
+				}
+				s.finish()
+				l.empty(t)
+			})
+		})
+	}
 }
 
 // On a reply pool with no room and requests of another connection waiting on
@@ -267,7 +278,7 @@ func TestOutgrownParksWaitForNoBuffer(t *testing.T) {
 		}
 		defer full.Release()
 		for id := range uint64(3) {
-			o.serve(echoIn(100+id, 8)) // left unread, it keeps the room it is given
+			o.serve(echoIn(100+id, 8)) // waits on the full pool, ahead of any later wait
 		}
 		synctest.Wait()
 		for _, w := range waits {
@@ -338,7 +349,7 @@ func TestALentBodyGoesBackWithAnUnsentReply(t *testing.T) {
 	chained := []testproto.Msg{echo1(1, lentMark), echo1(2, lentMark)}
 	for _, c := range []struct {
 		name string
-		fail int
+		fail int64
 		msgs []testproto.Msg
 		want string
 	}{

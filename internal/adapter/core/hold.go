@@ -767,9 +767,9 @@ func (p *pipeline) parked(pd *pending, release func()) bool {
 	return true
 }
 
-// errOutgrown is a parked reply its encoder grew past its buffer with no
-// error: no row maps it, so it is answered the fault status and logged at
-// error.
+// errOutgrown is a parked reply that did not fit its small buffer, a segment
+// it lent counted, though its encoder reported no error: no row maps it, so it
+// is answered the fault status and logged at error.
 var errOutgrown = errors.New("core: a parked reply grew past its small buffer")
 
 // answerPark answers pd, parked, err, mapped by its table, encoded into the
