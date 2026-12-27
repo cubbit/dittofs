@@ -24,8 +24,12 @@ type Mechanism interface {
 type Context struct {
 	Evidence vfs.Evidence
 	// Proof is how the exchange proved it: ProofTicket by Kerberos,
-	// ProofSecret by NTLM. Identity answers it.
+	// ProofSecret by NTLM, and ProofNone for a null or a guest session, which
+	// has no Evidence and no Keys. Identity answers it.
 	Proof vfs.ProofKind
+	// Guest is the user name a guest session's client presented. It is empty
+	// in every other context, and so tells a guest's from a null session's.
+	Guest string
 	// Keys are what SignIn returned, Session the context key, kept whole.
 	// They key the context's per-message tokens and are never copied into an
 	// Identity.

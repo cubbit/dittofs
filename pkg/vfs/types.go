@@ -260,6 +260,7 @@ type (
 	SignInResult     = identity.SignInResult
 	ServerNames      = identity.ServerNames
 	KeylessSetup     = identity.KeylessSetup
+	KeylessOutcome   = identity.KeylessOutcome
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
@@ -267,6 +268,10 @@ type (
 
 // The values of identity's enumerations, so an adapter names them from here.
 const (
+	KeylessInvalid   = identity.KeylessInvalid
+	KeylessAnonymous = identity.KeylessAnonymous
+	KeylessGuest     = identity.KeylessGuest
+
 	ProofNone    = identity.ProofNone
 	ProofClaimed = identity.ProofClaimed
 	ProofSecret  = identity.ProofSecret
