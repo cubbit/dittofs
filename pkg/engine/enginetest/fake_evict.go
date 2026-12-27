@@ -180,11 +180,10 @@ type FakeInspector struct{ j *FakeJournal }
 
 // Segments returns, with the segment model on, the accounting of every
 // segment not retired, in segment order: the held bytes still on it, the
-// superseded bytes it retains until their superseding write syncs, its seal
-// and failed flags and its allocation. Without the model it returns nothing.
-// The fake settles superseded bytes at once unless the sync timer is held, so
-// a row retains bytes only then, and, reading no segment, it is never damaged
-// or suspect.
+// superseded bytes it retains until their superseding write syncs (only while
+// the sync timer is held, since the fake otherwise settles them at once), its
+// seal and failed flags and its allocation. Without the model it returns
+// nothing. Reading no segment, a row is never damaged or suspect.
 //
 // decision: SyncedThrough is -1 on every row, the journal's figure for a
 // segment no stream owes a sync, because every call of the fake is durable on
@@ -224,9 +223,10 @@ func (in FakeInspector) Segments() []journal.SegmentInfo {
 //
 // decision: it yields held entries only, never a retained entry or a removal
 // marker, though the journal's read-out names superseded content it still
-// retains and unsettled markers too, because the fake keeps neither and
-// eviction reads held extents alone. Overturned by a caller that reads
-// retained entries or markers through it.
+// retains and unsettled markers too, because the fake keeps no retained
+// content (Segments counts retained bytes alone) and this walks held pieces
+// alone, leaving the markers to Since and Files. Overturned by a caller that
+// reads retained entries or markers through it.
 func (in FakeInspector) All() iter.Seq2[journal.FileID, []journal.IndexEntry] {
 	return func(yield func(journal.FileID, []journal.IndexEntry) bool) {
 		j := in.j

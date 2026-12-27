@@ -361,8 +361,6 @@ func TestEvictionRefusalsAgreeWithTheJournal(t *testing.T) {
 // segment its own way: the fake on cue, the journal through its storage
 // faults and its next failed window.
 func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
-	other := journal.NewFileID([16]byte{'w'})
-	unsynced := func(t *testing.T, h engine.Handle) { write(t, h, other, 0, "unsynced") }
 	for _, c := range []struct {
 		name string
 		open func(t *testing.T) (engine.Journal, inspector, func(engine.Handle), func(engine.Handle))
@@ -375,6 +373,8 @@ func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
 		}},
 		{"journal", func(t *testing.T) (engine.Journal, inspector, func(engine.Handle), func(engine.Handle)) {
 			f := journaltest.New(t)
+			other := journal.NewFileID([16]byte{'w'})
+			unsynced := func(t *testing.T, h engine.Handle) { write(t, h, other, 0, "unsynced") }
 			fail := func(h engine.Handle) {
 				unsynced(t, h)
 				if _, ok := f.FailNextWindow(); !ok {
@@ -386,6 +386,7 @@ func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
 			}
 			readOnly := func(h engine.Handle) {
 				unsynced(t, h)
+				// Every write and sync fails from here on: nothing after this needs a healthy journal.
 				if err := f.Seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.EROFS), kit.Failing(kit.OpSync, "*", 0, syscall.EROFS)); err != nil {
 					t.Fatal(err)
 				}
@@ -443,7 +444,7 @@ func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
 
 // RFC 1 §3.8: an overwritten write's bytes stay on their segment as a
 // retained extent until the superseding write syncs. The fake holds its sync
-// timer, as the journal's timer has not fired inside the row.
+// timer; the journal's cannot fire, as the fixture's clock never advances.
 func TestSegmentsRetainAsTheJournalDoes(t *testing.T) {
 	for _, c := range evictJournals {
 		t.Run(c.name, func(t *testing.T) {
@@ -498,7 +499,9 @@ func TestTheFakesSegmentsAfterARollAndARepack(t *testing.T) {
 	if len(es) == 0 || es[0].Extent != ext(40, 20) {
 		t.Fatalf("All after the repack = %+v, want the kept [40, 60) first", es)
 	}
-	segmentOf(t, in, es[0].Location.Segment) // fails the test when the kept bytes' segment is unlisted
+	if s := segmentOf(t, in, es[0].Location.Segment); s.HeldBytes < 20 {
+		t.Errorf("segment %d holding the kept [40, 60): held %d, want at least 20", s.ID, s.HeldBytes)
+	}
 }
 
 // bits is each of id's entries in All as its extent and offloaded bit.
