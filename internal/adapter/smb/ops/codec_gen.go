@@ -496,13 +496,13 @@ func (x *treeDisconnectResponse) IsZero() bool {
 	return true
 }
 
-func (x *createRequest) DecodeWire(b []byte, v uint32) (int, error) {
+func (x *createMessage) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b, Base: wire.HeaderLen}
 	x.decodeSMB2(&d, v)
 	return max(d.N, 57), d.Err
 }
 
-func (x *createRequest) EncodeWire(v uint32, out *resources.Buf) error {
+func (x *createMessage) EncodeWire(v uint32, out *resources.Buf) error {
 	if x == nil {
 		return nil
 	}
@@ -515,7 +515,7 @@ func (x *createRequest) EncodeWire(v uint32, out *resources.Buf) error {
 	return nil
 }
 
-func (x *createRequest) decodeSMB2(d *wire.Decoder, v uint32) {
+func (x *createMessage) decodeSMB2(d *wire.Decoder, v uint32) {
 	var lNameOffset, lNameLength, lCreateContextsOffset, lCreateContextsLength int
 	d.Size(57, 57)
 	d.Skip(1)
@@ -532,7 +532,7 @@ func (x *createRequest) decodeSMB2(d *wire.Decoder, v uint32) {
 	lNameLength = int(d.Uint16())
 	lCreateContextsOffset = int(d.Uint32())
 	lCreateContextsLength = int(d.Uint32())
-	x.Name = d.UTF16(d.At(lNameOffset, lNameLength, 65534, 1))
+	x.Name = d.UTF16(d.At(lNameOffset, lNameLength, 65534, 8))
 	{
 		region := d.At(lCreateContextsOffset, lCreateContextsLength, 1048576, 8)
 		if n := wire.Links(region, 8, 16); n > 0 {
@@ -550,7 +550,7 @@ func (x *createRequest) decodeSMB2(d *wire.Decoder, v uint32) {
 	}
 }
 
-func (x *createRequest) encodeSMB2(e *wire.Encoder, v uint32) {
+func (x *createMessage) encodeSMB2(e *wire.Encoder, v uint32) {
 	var pNameOffset, pNameLength, pCreateContextsOffset, pCreateContextsLength int
 	start := e.Pos()
 	e.Uint16(57)
@@ -569,7 +569,7 @@ func (x *createRequest) encodeSMB2(e *wire.Encoder, v uint32) {
 	pCreateContextsOffset = e.Hole(4)
 	pCreateContextsLength = e.Hole(4)
 	{
-		begin, at := e.Begin(1)
+		begin, at := e.Begin(8)
 		e.UTF16(x.Name)
 		e.Len(pNameLength, 2, e.Pos()-at, 65534)
 		e.Off(pNameOffset, 2, begin, at)
@@ -589,14 +589,14 @@ func (x *createRequest) encodeSMB2(e *wire.Encoder, v uint32) {
 	e.Fill(start, 57)
 }
 
-func (*createRequest) MaxWire(v uint32) int {
+func (*createMessage) MaxWire(v uint32) int {
 	n := 56
-	n += 65534
+	n += 65541
 	n += 1048583
 	return max(n, 57)
 }
 
-func (x *createRequest) IsZero() bool {
+func (x *createMessage) IsZero() bool {
 	return x.RequestedOplockLevel == 0 &&
 		x.ImpersonationLevel == 0 &&
 		x.DesiredAccess == 0 &&
@@ -616,7 +616,7 @@ func (x *createContext) decodeSMB2(d *wire.Decoder, v uint32) {
 	d.Skip(2)
 	lDataOffset = int(d.Uint16())
 	lDataLength = int(d.Uint32())
-	x.Name = d.At(lNameOffset, lNameLength, 65535, 1)
+	x.Name = d.At(lNameOffset, lNameLength, 65535, 8)
 	{
 		r := d.At(lDataOffset, lDataLength, len(d.B), 8)
 		switch string(x.Name) {
@@ -677,7 +677,7 @@ func (x *createContext) encodeSMB2(e *wire.Encoder, v uint32) {
 	pDataOffset = e.Hole(2)
 	pDataLength = e.Hole(4)
 	{
-		begin, at := e.Begin(1)
+		begin, at := e.Begin(8)
 		e.Bytes(x.Name)
 		e.Len(pNameLength, 2, e.Pos()-at, 65535)
 		e.Off(pNameOffset, 2, begin, at)
@@ -741,7 +741,7 @@ func (x *createContext) encodeSMB2(e *wire.Encoder, v uint32) {
 
 func (*createContext) MaxWire(v uint32) int {
 	n := 16
-	n += 65535
+	n += 65542
 	n += 7 + max(1048576, (*durableRequest)(nil).MaxWire(v), (*durableReconnect)(nil).MaxWire(v), (*durableRequestV2)(nil).MaxWire(v), (*durableReconnectV2)(nil).MaxWire(v), (*allocationSize)(nil).MaxWire(v), (*timeWarp)(nil).MaxWire(v), (*diskIDRequest)(nil).MaxWire(v), (*appInstance)(nil).MaxWire(v), (*appInstanceVersion)(nil).MaxWire(v))
 	return n
 }
@@ -1192,7 +1192,7 @@ func (x *createReplyContext) decodeSMB2(d *wire.Decoder, v uint32) {
 	d.Skip(2)
 	lDataOffset = int(d.Uint16())
 	lDataLength = int(d.Uint32())
-	x.Name = d.At(lNameOffset, lNameLength, 4, 1)
+	x.Name = d.At(lNameOffset, lNameLength, 4, 8)
 	{
 		r := d.At(lDataOffset, lDataLength, len(d.B), 8)
 		switch string(x.Name) {
@@ -1233,7 +1233,7 @@ func (x *createReplyContext) encodeSMB2(e *wire.Encoder, v uint32) {
 	pDataOffset = e.Hole(2)
 	pDataLength = e.Hole(4)
 	{
-		begin, at := e.Begin(1)
+		begin, at := e.Begin(8)
 		e.Bytes(x.Name)
 		e.Len(pNameLength, 2, e.Pos()-at, 4)
 		e.Off(pNameOffset, 2, begin, at)
@@ -1272,7 +1272,7 @@ func (x *createReplyContext) encodeSMB2(e *wire.Encoder, v uint32) {
 
 func (*createReplyContext) MaxWire(v uint32) int {
 	n := 16
-	n += 4
+	n += 11
 	n += 7 + max(52, (*maximalAccessReply)(nil).MaxWire(v), (*diskIDReply)(nil).MaxWire(v), (*durableReply)(nil).MaxWire(v), (*durableReplyV2)(nil).MaxWire(v))
 	return n
 }

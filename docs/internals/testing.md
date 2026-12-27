@@ -684,8 +684,8 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
   `internal/adapter/gss`. `fuzz-engine` runs `FuzzEngine` for ten minutes beside it,
   non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
-  NFSv3 and NFSv4 codecs and DCE/RPC's `FuzzPDU` and `FuzzNDR` in `internal/adapter/smb/dcerpc`,
-  which run only here, the last two because the nightly's cell is full. A target replays its seeds before it mutates, and
+  NFSv3 and NFSv4 codecs and DCE/RPC's `FuzzPDU` and `FuzzNDR` in `internal/adapter/smb/dcerpc`
+  and `FuzzCreateContexts` in `smb/ops`, which run only here, the last three because the nightly's cell is full. A target replays its seeds before it mutates, and
   the two codecs', each golden file once per codec, outlast the nightly's five minutes; the NFSv4 codec's
   148 thousand take most of an hour, so it fuzzes for two. One cell per owner and shard, the
   largest about four hours. The weekly schedule plans it alone and runs it at `nightly`, so its

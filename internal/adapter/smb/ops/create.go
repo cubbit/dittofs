@@ -8,17 +8,39 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 )
 
-// createRequest is MS-SMB2 2.2.13's CREATE request. Its SecurityFlags and
+// createRequest is a CREATE's arguments: its message, and what the message's
+// contexts ask. A row takes this type and never createMessage, whose own
+// DecodeWire accepts contexts readCreateContexts refuses.
+type createRequest struct {
+	createMessage
+	Asked createContexts
+}
+
+// DecodeWire decodes the message, then its contexts' values.
+func (x *createRequest) DecodeWire(b []byte, v uint32) (int, error) {
+	n, err := x.createMessage.DecodeWire(b, v)
+	if err != nil {
+		return n, err
+	}
+	x.Asked, err = readCreateContexts(x.Contexts)
+	return n, err
+}
+
+// maxCreateContexts is the most bytes a CREATE's contexts take, and the data of
+// one.
+//
+// decision: 1 MiB, past which the request is refused. MS-SMB2 sets no limit,
+// and a chain of the shortest contexts decodes to some fifteen times its bytes,
+// so the 8 MiB a message may hold would cost over 100 MiB. The largest a client
+// needs, a descriptor and a list of attributes past the 64 KiB a share takes,
+// which the service and not the codec refuses, is well inside it. Overturned by
+// a client that sends more.
+const maxCreateContexts = 1 << 20
+
+// createMessage is MS-SMB2 2.2.13's CREATE request. Its SecurityFlags and
 // SmbCreateFlags are reserved, and a client may send bytes in them. A name's
 // maximum is the longest a Windows path's 16-bit byte count holds.
-//
-// decision: the contexts take 1 MiB at most, past which the request is refused.
-// MS-SMB2 sets no limit, and a chain of the shortest contexts decodes to some
-// fifteen times its bytes, so the 8 MiB a message may hold would cost over 100
-// MiB. The largest a client needs, a descriptor and a list of attributes past
-// the 64 KiB a share takes, which the service and not the codec refuses, is
-// well inside it. Overturned by a client that sends more.
-type createRequest struct {
+type createMessage struct {
 	_                    uint16 `smb2:"size=57"`
 	_                    uint8  // SecurityFlags
 	RequestedOplockLevel uint8
@@ -34,7 +56,7 @@ type createRequest struct {
 	_                    uint16          `smb2:"name=NameLength"`
 	_                    uint32          `smb2:"name=CreateContextsOffset"`
 	_                    uint32          `smb2:"name=CreateContextsLength"`
-	Name                 string          `smb2:"offset=NameOffset,len=NameLength,max=65534,utf16"`
+	Name                 string          `smb2:"offset=NameOffset,len=NameLength,max=65534,align=8,utf16"`
 	Contexts             []createContext `smb2:"offset=CreateContextsOffset,len=CreateContextsLength,max=1048576,align=8,chain=Next"`
 }
 
@@ -69,7 +91,7 @@ type createContext struct {
 	_               uint16             // Reserved
 	_               uint16             `smb2:"name=DataOffset"`
 	_               uint32             `smb2:"name=DataLength"`
-	Name            []byte             `smb2:"offset=NameOffset,len=NameLength,max=65535,union"`
+	Name            []byte             `smb2:"offset=NameOffset,len=NameLength,max=65535,align=8,union"`
 	Durable         durableRequest     `smb2:"offset=DataOffset,len=DataLength,align=8,case=DHnQ,exact"`
 	Reconnect       durableReconnect   `smb2:"offset=DataOffset,len=DataLength,align=8,case=DHnC,exact"`
 	DurableV2       durableRequestV2   `smb2:"offset=DataOffset,len=DataLength,align=8,case=DH2Q,exact"`
@@ -192,11 +214,27 @@ type createResponse struct {
 }
 
 // A reply's contexts are at most one each of MxAc, QFid, DH2Q, the longer of
-// the two durable ones, and RqLs: a header with its 4-byte name padded to 8,
-// then the data, a second-version lease's 52 bytes padded to 8 too.
+// the two durable ones, and RqLs, each a header, a name and data at a multiple
+// of 8.
 const (
-	replyContextHeader = 16 + 8
-	maxReplyContexts   = (replyContextHeader + 8) + (replyContextHeader + 32) + (replyContextHeader + 8) + (replyContextHeader + 56)
+	nextLen       = 4
+	nameOffsetLen = 2
+	nameLengthLen = 2
+	reservedLen   = 2
+	dataOffsetLen = 2
+	dataLengthLen = 4
+	shortNameLen  = 4
+	shortNamePad  = 4
+	contextLead   = nextLen + nameOffsetLen + nameLengthLen + reservedLen + dataOffsetLen + dataLengthLen + shortNameLen + shortNamePad
+
+	maximalAccessReplyLen = 8
+	diskIDReplyLen        = 32
+	durableReplyV2Len     = 8
+	leaseContextV2Len     = 52
+	leaseContextV2Pad     = 4
+
+	maxReplyContexts = 4*contextLead +
+		maximalAccessReplyLen + diskIDReplyLen + durableReplyV2Len + leaseContextV2Len + leaseContextV2Pad
 )
 
 // createReplyContext is SMB2_CREATE_CONTEXT in a response, whose data differs
@@ -209,7 +247,7 @@ type createReplyContext struct {
 	_             uint16             // Reserved
 	_             uint16             `smb2:"name=DataOffset"`
 	_             uint32             `smb2:"name=DataLength"`
-	Name          []byte             `smb2:"offset=NameOffset,len=NameLength,max=4,union"`
+	Name          []byte             `smb2:"offset=NameOffset,len=NameLength,max=4,align=8,union"`
 	MaximalAccess maximalAccessReply `smb2:"offset=DataOffset,len=DataLength,align=8,case=MxAc,exact"`
 	DiskID        diskIDReply        `smb2:"offset=DataOffset,len=DataLength,align=8,case=QFid,exact"`
 	Durable       durableReply       `smb2:"offset=DataOffset,len=DataLength,align=8,case=DHnQ,exact"`

@@ -97,11 +97,14 @@ type FileFullEaInformation struct {
 // ErrEaCount is a list of more extended attributes than its caller takes.
 var ErrEaCount = errors.New("smb: more extended attributes than a list may hold")
 
-// eaAlign is what an entry's step is a multiple of, and eaFixed the length of
-// its fixed part: NextEntryOffset, Flags, EaNameLength and EaValueLength.
+// A FullEa's fixed fields, their length, and what its step is a multiple of.
 const (
-	eaAlign = 4
-	eaFixed = 4 + 1 + 1 + 2
+	eaNextEntryOffset = 4
+	eaFlags           = 1
+	eaNameLength      = 1
+	eaValueLength     = 2
+	eaFixed           = eaNextEntryOffset + eaFlags + eaNameLength + eaValueLength
+	eaAlign           = 4
 )
 
 // DecodeWithin is DecodeWire with the entries held to limit, refused with
