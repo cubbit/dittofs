@@ -182,7 +182,8 @@ func negotiate() script {
 		with("no context", invalid),
 		with("no hash", invalid, ciphers),
 		with("an unknown hash", noHash, hashes(unknownAlgorithm)),
-		with("two contexts of hashes", invalid, hash, hash),
+		// MS-SMB2 3.3.5.4 has two refused, and Samba reads the first.
+		with("two contexts of hashes", success, hash, hash),
 		with("a hash alone", success, hash),
 		with("AES-128-CCM", success, hash, algorithms(contextEncryption, ccm128)),
 		with("AES-128-GCM", success, hash, algorithms(contextEncryption, gcm128)),
@@ -340,7 +341,7 @@ func signsIn(what, name, answer string, as identity) []send {
 }
 
 // leg sends the next message of the sign-in called name. The session is there for later steps once
-// the server grants it, with the key it had first: a renewed proof changes none.
+// the server grants it.
 func (r *client) leg(ctx context.Context, c *smbclient.Client, name string) (uint64, error) {
 	g, id := r.signing[name], c.NextID
 
@@ -352,9 +353,6 @@ func (r *client) leg(ctx context.Context, c *smbclient.Client, name string) (uin
 	}
 
 	r.sessions[name] = g.session
-	if _, ok := r.keys[g.session.ID]; !ok {
-		r.keys[g.session.ID] = g.init.Context().Keys.Session
-	}
 
 	return id, nil
 }
@@ -385,6 +383,9 @@ func ask(name, answer string, k call) send {
 	return send{step{name: name, waits: k.waits}, k.send, answer}
 }
 
+// asItIs is q neither signed nor encrypted.
+func asItIs(_ *smbclient.Session, q smbclient.Request) []byte { return smbclient.Encode(q) }
+
 // session is the script of sign-ins and of what a request has to hold to be a session's. No step
 // binds a second connection to a session, which the client can't do yet.
 func session() script {
@@ -393,7 +394,11 @@ func session() script {
 	alice := connect("alice", pipes)
 
 	unsigned := alice
-	unsigned.write = func(_ *smbclient.Session, q smbclient.Request) []byte { return smbclient.Encode(q) }
+	unsigned.write = asItIs
+
+	// Nobody has a key that means anything, so a client signs nothing.
+	nobodys := connect("nobody", pipes)
+	nobodys.write = asItIs
 
 	tampered := alice
 	tampered.write = func(s *smbclient.Session, q smbclient.Request) []byte {
@@ -430,7 +435,7 @@ func session() script {
 
 		on(2, opened(hello("a third connection", 3))),
 		on(2, signsIn("no name", "nobody", success, nobody)...),
-		on(2, ask("a request of a null session", success, connect("nobody", pipes))),
+		on(2, ask("a request of a null session", success, nobodys)),
 
 		opening(3, "bob"),
 		on(4, opened(hello("a connection after bob's", 5))),
@@ -465,10 +470,13 @@ func sealed() script {
 		return signs.Encode(q)
 	}
 
+	first := connect("alice", files)
+	first.credits = 2 // the chain's
+
 	return script{"sealed", slices.Concat(
 		steps,
 		on(0,
-			ask("a request", success, connect("alice", files)),
+			ask("a request", success, first),
 			send{step{name: "a chain, first request"}, chain(openRoot("alice", files), closeLast("alice")), success},
 			send{step{name: "a chain, second request"}, nil, success}),
 		on(0, signsIn("the sign-in renewed", "alice", success, again("alice"))...),

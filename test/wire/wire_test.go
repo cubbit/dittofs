@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -121,9 +120,9 @@ func TestARedStep(t *testing.T) {
 	}
 }
 
-// An encrypted run read with another key than its own is an error. Catches one whose messages are
-// passed over, so that it compares nothing.
-func TestAWrongKey(t *testing.T) {
+// An encrypted run read with another password than its users' is an error. Catches one whose
+// messages are passed over, so that it compares nothing.
+func TestAWrongPassword(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "sealed.pcap")
 
 	p, err := sealed().play(t.Context(), file, servers.Host, server(servers.Ref))
@@ -131,12 +130,8 @@ func TestAWrongKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, key := range p.keys {
-		key[0] ^= 1
-	}
-
-	if _, err := p.dissect(t.Context(), file); err == nil || !strings.Contains(err.Error(), "left encrypted") {
-		t.Errorf("with a wrong key: %v, want an error for a message left encrypted", err)
+	if _, err := p.dissect(t.Context(), file, "not "+servers.Password); err == nil || !strings.Contains(err.Error(), "left encrypted") {
+		t.Errorf("with a wrong password: %v, want an error for a message left encrypted", err)
 	}
 }
 
@@ -197,7 +192,7 @@ func (s script) record(ctx context.Context, file string, host netip.Addr, addr n
 		return nil, err
 	}
 
-	t, err := p.dissect(ctx, file)
+	t, err := p.dissect(ctx, file, servers.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -211,9 +206,8 @@ func (s script) record(ctx context.Context, file string, host netip.Addr, addr n
 
 // played is what the client of one run knows.
 type played struct {
-	steps    []step            // as they were sent
-	answered []string          // those whose final response it read
-	keys     map[uint64][]byte // of its sessions, by ID
+	steps    []step   // as they were sent
+	answered []string // those whose final response it read
 }
 
 // play runs s against the server at addr, with the capture of it in file.
@@ -234,7 +228,6 @@ func newClient(domain, password string) *client {
 		got:      map[request]smbclient.Message{},
 		signing:  map[string]signing{},
 		sessions: map[string]*smbclient.Session{},
-		keys:     map[uint64][]byte{},
 		trees:    map[string]uint32{},
 		files:    map[string][]byte{},
 	}
@@ -250,8 +243,9 @@ func (s script) run(ctx context.Context, addr netip.AddrPort) (played, error) {
 		}
 	}()
 
-	r := newClient(servers.Domain, servers.Password)
-	done, over := played{keys: r.keys}, map[int]bool{}
+	var done played
+
+	r, over := newClient(servers.Domain, servers.Password), map[int]bool{}
 
 	for _, p := range s.steps {
 		if p.conn == len(conns) {
@@ -308,8 +302,11 @@ func tap(ctx context.Context, file string, host netip.Addr, addr netip.AddrPort)
 	}
 
 	// Each packet is handed over and written at once. AppArmor limits the files tcpdump may write,
-	// one it is given open too, so it writes to a pipe.
-	cmd := exec.CommandContext(ctx, "tcpdump", "-i", on, "-w", "-", "-U", "--immediate-mode", "-s", "0",
+	// one it is given open too, so it writes to a pipe. A packet takes a slot of the longest one's
+	// size in its buffer, whose usual 2 MiB hold too few for a burst.
+	const bufferKiB = "65536"
+
+	cmd := exec.CommandContext(ctx, "tcpdump", "-i", on, "-w", "-", "-U", "--immediate-mode", "-s", "0", "-B", bufferKiB,
 		fmt.Sprintf("host %s and host %s and (tcp port %d or udp port %d)", host, addr.Addr(), addr.Port(), discard))
 	cmd.Stdout = struct{ io.Writer }{f}
 
@@ -331,9 +328,15 @@ func tap(ctx context.Context, file string, host netip.Addr, addr netip.AddrPort)
 		if strings.Contains(lines.Text(), "listening on") {
 			return func() error {
 				err := errors.Join(sendTheEnd(ctx, file, addr.Addr()), cmd.Process.Signal(os.Interrupt))
-				_, _ = io.Copy(io.Discard, says) // how many packets it saw
+				for lines.Scan() {
+					said.WriteString(lines.Text() + "\n") // how many packets it saw, and how many it lost
+				}
 
-				return errors.Join(err, cmd.Wait(), f.Close())
+				if err = errors.Join(err, cmd.Wait(), f.Close()); err != nil {
+					return fmt.Errorf("%w: tcpdump: %s", err, said.String())
+				}
+
+				return nil
 			}, nil
 		}
 	}
@@ -395,9 +398,9 @@ func interfaceOf(a netip.Addr) (string, error) {
 	return "", fmt.Errorf("no interface holds %s", a)
 }
 
-// dissect is the transcript of the run whose capture is in file, as tshark reads it, what is
-// encrypted included.
-func (p played) dissect(ctx context.Context, file string) (transcript, error) {
+// dissect is the transcript of the run whose capture is in file, as tshark reads it. What is
+// encrypted it reads with the key it works out from the sign-in and password, its user's.
+func (p played) dissect(ctx context.Context, file, password string) (transcript, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -407,12 +410,8 @@ func (p played) dissect(ctx context.Context, file string) (transcript, error) {
 
 	var said strings.Builder
 
-	args := []string{"-r", "-", "-Y", "smb || smb2 || tcp.flags.fin == 1 || tcp.flags.reset == 1", "-T", "pdml", "-J", "tcp smb smb2"}
-	for id, key := range p.keys {
-		args = append(args, "-o", fmt.Sprintf(`uat:smb2_seskey_list:%x,%x,"",""`, binary.LittleEndian.AppendUint64(nil, id), key))
-	}
-
-	cmd := exec.CommandContext(ctx, "tshark", args...)
+	cmd := exec.CommandContext(ctx, "tshark", "-r", "-", "-Y", "smb || smb2 || tcp.flags.fin == 1 || tcp.flags.reset == 1",
+		"-T", "pdml", "-J", "tcp smb smb2", "-o", "ntlmssp.nt_password:"+password)
 	cmd.Env = append(os.Environ(), "TZ=UTC")
 	cmd.Stdin, cmd.Stderr = struct{ io.Reader }{f}, &said // a pipe, as tcpdump's
 
