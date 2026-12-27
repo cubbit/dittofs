@@ -593,6 +593,22 @@ func TestThrottledPutIsThrottled(t *testing.T) {
 			t.Fatalf("results %v, want the file Retry with its failed put", rs)
 		}
 	})
+	t.Run("throttled, then the pass failed", func(t *testing.T) {
+		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 73, 2*carver.MinBlockTarget+shortFile)
+		c.puts.Flow.Fail(throttled)
+		plans := 0
+		offload.OnPlanned(&c.p, func(carver.BlockPlan) error {
+			if plans++; plans == 2 {
+				return errPass
+			}
+			return nil
+		})
+		rs := offload.Run(t.Context(), c.d, c.p)
+
+		if plans < 2 || len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, errPass) {
+			t.Fatalf("%d plans, results %v; want the file Retry with the pass's failure", plans, rs)
+		}
+	})
 }
 
 // RFC 8 §6.3 (Intent), RFC 6 §7.6: an intent whose reply was lost was

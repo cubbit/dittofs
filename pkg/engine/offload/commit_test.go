@@ -50,6 +50,7 @@ var (
 	errCommit     = errors.New("an injected failed commit")
 	errCommitLost = errors.New("an injected lost commit reply")
 	errReport     = errors.New("an injected failed report")
+	errPass       = errors.New("an injected pass failure")
 )
 
 // failCommit fails the commit before it reaches the store.
@@ -591,7 +592,7 @@ func TestCrashAfterThePassLosesNoByte(t *testing.T) {
 	// The journal syncs no mark inside the pass, so the crash loses them all
 	// and the re-offer below has the committed refs to find.
 	if got := f.Offloaded(id); len(got) != 0 {
-		t.Fatalf("Offloaded after the crash %v, want every mark lost with the unsynced writes", got)
+		t.Fatalf("precondition: Offloaded after the crash %v, want every mark lost with the unsynced writes, so the re-offer has refs to find", got)
 	}
 	size := int64(len(content))
 	got := make([]byte, size)
@@ -654,8 +655,6 @@ func TestAttemptEndedByItsContextIsAbandoned(t *testing.T) {
 	}
 }
 
-var errPass = errors.New("an injected pass failure")
-
 // RFC 8 §6.3: a pass that fails after a file's every block committed and was
 // reported still ends that file Done; the file the failure caught is Retry
 // with it. A pass failure handed to every file would back off a file whose
@@ -668,8 +667,10 @@ func TestPassFailureLeavesReportedFilesDone(t *testing.T) {
 	write(t, f, a, 0, random(97, size))
 	write(t, f, b, 0, random(98, size))
 	c := newCarving(t, f, 0, a, b)
+	fired := false
 	offload.OnPlanned(&c.p, func(pl carver.BlockPlan) error {
 		if !slices.ContainsFunc(pl.Refs, func(r carver.ChunkInfo) bool { return r.File == a }) {
+			fired = true
 			return errPass // the first plan past a's last
 		}
 		return nil
@@ -677,8 +678,8 @@ func TestPassFailureLeavesReportedFilesDone(t *testing.T) {
 	f.Clock.Advance(maxAge)
 	rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(rs) != 2 {
-		t.Fatalf("%d results, want one per file", len(rs))
+	if !fired || len(rs) != 2 {
+		t.Fatalf("failure fired %v, %d results; want it fired on a plan of b alone, and 2 results", fired, len(rs))
 	}
 	if rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
 		t.Errorf("file a: %v, %v; want Done, all its blocks committed before the failure", rs[0].Outcome, rs[0].Err)
@@ -688,5 +689,36 @@ func TestPassFailureLeavesReportedFilesDone(t *testing.T) {
 	}
 	if rs[1].Outcome != workqueue.Retry || !errors.Is(rs[1].Err, errPass) {
 		t.Errorf("file b: %v, %v; want Retry with the pass's failure", rs[1].Outcome, rs[1].Err)
+	}
+}
+
+// RFC 8 §6.3, RFC 1 §3.3: files whose offer the limit cut are Retry, even
+// when every byte they were offered was reported: the first file's offer
+// ends at the limit, and the file after it is offered nothing. Read as
+// Done, both would leave the queue with dirty bytes never offered.
+func TestOfferCutByTheLimitIsRetry(t *testing.T) {
+	f := enginetest.New(t)
+	_, a := f.File("a")
+	_, b := f.File("b")
+	const size, limit = 3 * carver.MinBlockTarget, 2 * carver.MinBlockTarget
+	write(t, f, a, 0, random(99, size))
+	write(t, f, b, 0, random(100, shortFile))
+	c := newCarving(t, f, limit, a, b)
+	f.Clock.Advance(maxAge)
+	rs := offload.Run(t.Context(), c.d, c.p)
+
+	if len(rs) != 2 {
+		t.Fatalf("%d results, want 2", len(rs))
+	}
+	for i, r := range rs {
+		if r.Outcome != workqueue.Retry || r.Err != nil {
+			t.Errorf("file %d: %v, %v; want Retry with no error: its offer was cut at the limit", i, r.Outcome, r.Err)
+		}
+	}
+	if got := f.Offloaded(a); len(got) != 1 || got[0].Offset != 0 || got[0].End() > limit {
+		t.Errorf("file a: Offloaded %v, want a prefix within the limit %d", got, limit)
+	}
+	if got := f.Offloaded(b); len(got) != 0 {
+		t.Errorf("file b: Offloaded %v, want nothing: the limit was spent before it", got)
 	}
 }

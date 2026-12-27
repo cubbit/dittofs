@@ -224,7 +224,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R43 | A block's report waits for no other block, and a failed block holds back none | MUST NOT | RFC 8 §6.3 (O5), §6.8 | T15.9 |
 | R44 | A `report` error leaves the block's extents unmarked and **Dirty** | MUST | RFC 8 §6.3 (Mark) | T15.9 |
 | R45 | An attempt the pipeline gives up has its intent abandoned at once through the abandonment transaction | SHOULD | RFC 8 §6.3 (O4); RFC 6 §7.6 | T15.9 |
-| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9 |
+| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9, T15.10 |
 
 **Deadlines and retries**
 
@@ -290,7 +290,7 @@ other row has a test here.
   methods checked against the engine's calls, so an uncalled port method fails in its package. Rejected: declaring the pipeline's calls on the engine's
   interfaces, which the check would report as uncalled, since the calls are in `offload/`; and
   function fields, which no check holds to their callers (`Pass`'s per-pass engine callbacks,
-  `Capture`, `Guard`, `Register` and `Removed`, are fields by design: the engine's tests hand
+  `Capture`, `Guard`, `Register`, `Removed` and `WriteNamespace`, are fields by design: the engine's tests hand
   its own through `OffloadPass`). These ports supersede epic 11's T11.5 proposals for the carver, the chain pin and the put
   builder (its engine-level `Chain` and its `Deps.Puts` function field), so neither is built.
   Prior art: the first part's `CloneHold`,
@@ -1034,7 +1034,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   checked against hand-built offers in an internal test, since the journal stamps no cut until
   snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
   gives up its intent at once. A pass that fails after some commits landed still ends `Done`
-  each file whose offered content was all reported or held. `Pass.Guard` is required, as
+  each file whose offered content was all reported or held; an offer the limit may have cut is
+  `Retry` however much of it was reported (a `decision:` at `limitCut`). `Pass.Guard` is required, as
   `Capture` is: epic 16's source fills it with the engine's `offerGuard`, which `OffloadPass`
   in the engine's tests hands a pass today. The rows R46's spec names past the outcome itself
   (not counted toward O6, offered again by `offloadDue`) are handed to T15.10 by this note.
@@ -1044,7 +1045,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 **Subtask T15.10 estimate: 4.75 man-days.**
 
 - **Track:** B. **Depends on:** T15.9.
-- **Covers:** R5, R9 (the count), R47, R48, R51, R52, R53, R60, R63, R64.
+- **Covers:** R5, R9 (the count), R46 (the O6 and re-offer rows), R47, R48, R51, R52, R53, R60, R63, R64.
 - **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's and
   Commit's from the metadata deadline, Put's from `MaxAge` plus a transfer bound proportional to the
   block's size; a state past its deadline failing as one failure; the outcome per file (D11's count
