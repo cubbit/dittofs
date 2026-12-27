@@ -352,8 +352,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   withdrawn when RFC 26's recovery import defines the reader, which then owns the format. The file
   is synced, renamed, and its directory synced, and the directory is synced into its parent on
   every export, not only the one that made it, before `Forget` runs; a failed sync after the rename
-  removes the renamed file. A failed attempt removes its `.tmp-` file, and the loop's first
-  round at each start removes any `.tmp-` file under `salvage.path` a crash left. The file calls go
+  removes the renamed file. A failed attempt removes its `.tmp-` file, and the first round that
+  finds the path accepted removes the `.tmp-` files a crash left in each open journal's directory; a
+  journal that opens later is swept in its own first round. The file calls go
   through a small interface over `os`, so a pass-through recorder asserts the syncs reach the
   filesystem before `Forget` (CLAUDE.md "Outputs are not interactions"). Prior art: the
   write-to-temporary-then-rename of `git`'s object store and `rsync` (from memory).

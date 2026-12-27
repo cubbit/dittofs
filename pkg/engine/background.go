@@ -163,11 +163,13 @@ func (e *Engine) salvageTag(ctx context.Context, s salvager, jb salvageJob, refu
 	// recovery found under two tags is listed under its first alone, so the
 	// other tag's export would miss it and its Forget drop it (RFC 1 §3).
 	//
-	// ponytail: holds both tags of such a file until an operator forgets one.
-	// Export the file under both tags if conflicts are seen in practice.
+	// ponytail: holds both tags of such a file, with every other file under
+	// them, since nothing forgets a stranded tag unexported. A third tag of the
+	// file is not named by the journal and is not caught: the journal naming
+	// every tag of a file would close it.
 	for _, c := range st.TagConflicts {
 		if slices.Contains(c.Tags[:], jb.tag) {
-			return fmt.Errorf("engine: salvage tag %d: file %x is held under tags %d and %d, so an export would miss it: the tag stays held until an operator forgets one of the two", jb.tag, c.File.Bytes(), c.Tags[0], c.Tags[1])
+			return fmt.Errorf("engine: salvage tag %d: file %x is held under tags %d and %d, so an export would miss it: the tag stays held", jb.tag, c.File.Bytes(), c.Tags[0], c.Tags[1])
 		}
 	}
 

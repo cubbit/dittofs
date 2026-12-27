@@ -80,17 +80,21 @@ func heldBytes(f *enginetest.Fixture, tag journal.ShareTag) int64 {
 
 // Over the real journal: a file recovery rebuilt under two stranded tags,
 // as a clone or restore that skipped its re-mint leaves it, fails both tags'
-// salvage, naming them, and forgets neither, since the export of the tag the
-// journal does not list the file under would miss the file's bytes and its
-// Forget drop them (RFC 1 §3). A round that exports and forgets either tag
-// fails here.
+// salvage and forgets neither, since the export of the tag the journal does
+// not list the file under would miss the file's bytes and its Forget drop
+// them (RFC 1 §3). A tag beside them, in no conflict, is exported alone and
+// forgotten at a later try after a failed Forget. A round that exports and
+// forgets either conflicted tag, or that holds the tag beside them, fails here.
 func TestSalvageForgetsNeitherTagOfAFileUnderTwo(t *testing.T) {
 	f := enginetest.New(t)
-	const first, second journal.ShareTag = 0xbe2, 0xbe1 // no share record names either
+	const first, second, beside journal.ShareTag = 0xbe2, 0xbe1, 0xbe3 // no share record names any
 	const rivalOff = 1 << 20
 	id, v := f.LeaveTag(first, bytes.Repeat([]byte("first's "), 1536))
 	f.LeaveTag(second, bytes.Repeat([]byte("second's"), 768))
-	f.SalvageTo(t.TempDir())
+	f.LeaveTag(beside, []byte("in no conflict"))
+	dir := t.TempDir()
+	f.SalvageTo(dir)
+	f.FailForget(errors.New("an injected Forget failure"))
 	f.RestartAfter(func() {
 		f.LeaveRival(id, v, second, rivalOff, bytes.Repeat([]byte("rival's "), 8192))
 	})
@@ -98,12 +102,19 @@ func TestSalvageForgetsNeitherTagOfAFileUnderTwo(t *testing.T) {
 		t.Fatalf("the restart rebuilt conflicts %+v, want the planted file under two tags", cs)
 	}
 
-	eventually(t, "both tags' salvage refused, or a tag forgotten", func() bool {
-		return raisedFor(f, first) && raisedFor(f, second) || heldBytes(f, first) == 0 || heldBytes(f, second) == 0
+	eventually(t, "each tag's first try failed", func() bool {
+		return raisedFor(f, first) && raisedFor(f, second) && raisedFor(f, beside)
 	})
-	// Later tries, once their backoff passes, refuse again.
-	for range 2 {
+	// The three failed in one round, so they wait out the same backoff, and a
+	// round takes them by tag: beside, the highest, is tried last, so once it
+	// is forgotten both of the others were tried again.
+	f.FailForget(nil)
+	eventually(t, "the tag in no conflict forgotten at a later try", func() bool {
 		f.Clock.Advance(engine.SalvageRetry)
+		return heldBytes(f, beside) == 0
+	})
+	if got, err := filepath.Glob(filepath.Join(dir, "*", "tag-*.salvage")); err != nil || len(got) != 1 {
+		t.Errorf("the salvage path holds the exports %v (%v), want the tag in no conflict's alone", got, err)
 	}
 	for _, tag := range []journal.ShareTag{first, second} {
 		if got := heldBytes(f, tag); got == 0 {
