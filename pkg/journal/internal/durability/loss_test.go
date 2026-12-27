@@ -1745,3 +1745,24 @@ func TestAFailedRetryOfAnUnsyncedLossKeepsItsPieceHeld(t *testing.T) {
 		t.Errorf("the later open's ring holds %d events, want none: the loss was published once", got)
 	}
 }
+
+// NameCopy refused before its take — a done context — leaves the claim an
+// earlier loss holds on the same piece: the piece stays named, so a retry
+// writes no second record.
+func TestNameCopyRefusedBeforeItsTakeKeepsAnEarlierClaim(t *testing.T) {
+	e := newEnv(t)
+	l := loss(1)
+	l.Reason = core.LossSuperseded
+	l.Synced = true
+	if _, err := e.d.Lose(context.Background(), l); err != nil {
+		t.Fatalf("the earlier Lose: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.d.NameCopy(ctx, l); err == nil {
+		t.Fatal("NameCopy on a done context answered nil, want the refusal")
+	}
+	if !e.d.Named(l.Seq, l.Extent) {
+		t.Errorf("piece %d over %v is not named after the refused NameCopy, want the earlier loss's claim kept", l.Seq, l.Extent)
+	}
+}
