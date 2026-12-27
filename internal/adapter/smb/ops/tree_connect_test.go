@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -160,13 +161,15 @@ func connected(t *testing.T, rep smbharness.Reply, s *protocol.State) treeConnec
 	return res
 }
 
-// leftNothing fails t where a refused TREE_CONNECT on s left a tree, an ID or
-// a charge. The session's FileId table keeps nothing yet, so what a refusal
-// leaves there is not seen here.
+// leftNothing fails t where a refused TREE_CONNECT on s, its session's first,
+// left a tree, in the session's FileId table too, an ID or a charge.
 func (f *trees) leftNothing(t *testing.T, name string, s *protocol.State) {
 	t.Helper()
 	if s.Tree != nil || s.TreeMade || f.pool.Reserved() != 0 {
 		t.Errorf("%s: refused, it leaves its chain the tree %+v, made in it: %t, and %d bytes charged; want nothing", name, s.Tree, s.TreeMade, f.pool.Reserved())
+	}
+	if _, err := s.Files.Add(protocol.Open{Tree: 1}); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("%s: an open of tree 1 is answered %v, want core.ErrNoTree: the FileId table holds the refused tree", name, err)
 	}
 	if tree, err := s.Session.Trees.Add(protocol.Tree{}); err != nil || tree.ID != 1 {
 		t.Errorf("%s: the session's next tree is %+v, %v; want ID 1, the refused one having taken none", name, tree, err)

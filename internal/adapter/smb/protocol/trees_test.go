@@ -29,8 +29,8 @@ func mustAdd(t *testing.T, ts *Trees) *Tree {
 	return tree
 }
 
-// A tree is found under its ID until it is removed, once, and its ID is
-// never issued again.
+// A tree is found under its ID, and takes opens, until it is removed, once,
+// and its ID is never issued again.
 func TestATreesIDIsNeverIssuedAgain(t *testing.T) {
 	ts, _ := newTrees(8)
 	first, err := ts.Add(Tree{Pipe: true})
@@ -40,6 +40,7 @@ func TestATreesIDIsNeverIssuedAgain(t *testing.T) {
 	if got, ok := ts.Get(1); !ok || got != first {
 		t.Errorf("Get(1) = %p, %t; want the tree Add answered, %p", got, ok, first)
 	}
+	mustOpen(t, ts.files, openOf(1, 10))
 	if !ts.Remove(1) || ts.Remove(1) {
 		t.Error("two Removes of one tree: want the first alone to report it was connected")
 	}
@@ -51,8 +52,8 @@ func TestATreesIDIsNeverIssuedAgain(t *testing.T) {
 	}
 }
 
-// A session holds 1,024 trees; the next is refused and charged nothing, and
-// connects once one is gone.
+// A session holds 1,024 trees; the next is refused, charged nothing and in no
+// table, and connects once one is gone.
 func TestASessionHoldsAtMost1024Trees(t *testing.T) {
 	ts, pool := newTrees(2000)
 	for range 1024 {
@@ -60,6 +61,9 @@ func TestASessionHoldsAtMost1024Trees(t *testing.T) {
 	}
 	if _, err := ts.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
 		t.Errorf("the 1,025th tree: %v, want ErrTooManyTrees", err)
+	}
+	if _, err := ts.files.Add(openOf(1025, 10)); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of the refused tree: %v, want core.ErrNoTree", err)
 	}
 	if got := pool.Reserved(); got != 1024*costOfATree {
 		t.Errorf("1,024 trees and a refused one are charged %d bytes, want %d", got, 1024*costOfATree)

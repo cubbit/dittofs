@@ -36,7 +36,7 @@ var ErrTooManyTrees = errors.New("smb: no room for another tree in the session")
 // Trees is one session's table of tree connects, by tree ID. Every Session a
 // re-authentication publishes carries the same one. It is safe for concurrent
 // use, and its lock is held for the lookup only, never across a service call
-// (RFC 20 §6.9).
+// (RFC 20 §6.9). Add takes the FileId table's lock under it, never the reverse.
 type Trees struct {
 	pool  *resources.Budget
 	files *FileIDs

@@ -22,8 +22,9 @@ type treeDisconnectResponse struct {
 // treeDisconnect ends the request's tree (MS-SMB2 3.3.5.8) and leaves its
 // chain none. A tree another request ended first is core.ErrNoTree.
 //
-// ponytail: it closes no open, since the session's table keeps none. Close
-// each open of the tree here once it does.
+// ponytail: it closes no open and leaves the tree in the session's FileId
+// table, since no command makes an open yet. Take the tree out with
+// FileIDs.RemoveTree here, and close each open that answers, once one does.
 func (*Handlers) treeDisconnect(_ context.Context, r *core.Request, _ treeDisconnectRequest) (treeDisconnectResponse, error) {
 	s := r.State.(*protocol.State)
 	t := s.Tree
