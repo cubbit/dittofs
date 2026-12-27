@@ -71,7 +71,6 @@ type client struct {
 	got              map[request]smbclient.Message
 	signing          map[string]signing
 	sessions         map[string]*smbclient.Session // those signed in, by the script's name for each
-	keys             map[uint64][]byte             // theirs, by ID
 	trees            map[string]uint32
 	files            map[string][]byte
 }
@@ -133,6 +132,8 @@ type call struct {
 	write func(*smbclient.Session, smbclient.Request) []byte
 	// waits is set where the interim response is enough to go on.
 	waits bool
+	// credits is how many it asks for, if not the one it spends: a chain after it spends more.
+	credits uint16
 	// keep takes what later steps need out of a success.
 	keep func(*client, smbclient.Message)
 }
@@ -156,6 +157,7 @@ func (k call) request(r *client, s *smbclient.Session) (smbclient.Request, error
 
 	q := s.Request(k.cmd, bytes.Join([][]byte{k.body, file, k.after}, nil)...)
 	q.Tree = tree
+	q.Credits = max(q.Credits, k.credits)
 
 	return q, nil
 }
