@@ -5065,7 +5065,8 @@ compares:
   these;
 - server names, domain names and scopes;
 - a domain's SIDs. A well-known SID is compared as it is;
-- a volume's serial number, and its total and free space.
+- a volume's serial number, and its total and free space;
+- the offset of a buffer whose length is zero.
 
 A server's time is one token whatever its value, since whether two of them are
 equal depends on the step of the server's clock. A zero time, and a time the
@@ -5157,10 +5158,10 @@ assertion or an error, never a crash ([RFC 29 §4.6](rfc-29-test-harness.md#4.6%
 production profile. §7.4 runs in-process in `unit`, on the composed node, as
 RFC 8's and RFC 18's rows on it do; §7.5 runs in `e2e`, its Kerberos mounts in
 `e2e/kerberos`, and the NTLM pass-through row's end-to-end half runs in
-`integration/ad-dc`. No suite runs yet §8's wire tests, the pass-through's
-asserted SIDs, a wrong password's refusal to fall back to guest, or §6.10's
-end-to-end benchmark over SMB; over NFS it runs nightly in `nfs-night`, on the
-dedicated host against the kernel's NFS server.
+`integration/ad-dc`. §8's wire tests of SMB run in `smb-wire`. No suite runs yet
+those of NFS, the pass-through's asserted SIDs, a wrong password's refusal to
+fall back to guest, or §6.10's end-to-end benchmark over SMB; over NFS it runs
+nightly in `nfs-night`, on the dedicated host against the kernel's NFS server.
 
 ## 9. Invariants
 
