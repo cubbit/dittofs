@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,13 +86,14 @@ func TestWire(t *testing.T) {
 	}
 }
 
-// A step whose answer is not the script's is red, and so is one the two servers answer otherwise.
-// Each run leaves what there is to look at. Catches a mismatch that is only logged, and a red run
-// with nothing to look into.
+// A step whose answer is not the script's is red, and so are one that has no interim response where
+// the script says so and one the two servers answer otherwise. Each run leaves what there is to look
+// at. Catches a mismatch that is only logged, and a red run with nothing to look into.
 func TestARedStep(t *testing.T) {
 	s := negotiate()
 	s.steps = s.steps[:3]
 	s.steps[0].answer = closed
+	s.steps[2].waits = true
 
 	// The second server is asked for another dialect than the first.
 	first, then := s.steps[1].do, s.steps[2].do
@@ -107,8 +109,8 @@ func TestARedStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(red) != 2 || len(red[s.steps[0].name]) == 0 || len(red[s.steps[1].name]) == 0 {
-		t.Errorf("red: %v, want %s and %s", red, s.steps[0].name, s.steps[1].name)
+	if len(red) != 3 || slices.ContainsFunc(s.steps, func(p send) bool { return len(red[p.name]) == 0 }) {
+		t.Errorf("red: %v, want something of each of the three steps", red)
 	}
 
 	for f, holds := range map[string]string{
@@ -146,9 +148,9 @@ func TestNoReference(t *testing.T) {
 func server(a netip.Addr) netip.AddrPort { return netip.AddrPortFrom(a, smbPort) }
 
 // compare runs s against two servers from this host, whose address on their network is host, and
-// answers what is red, by step: an answer of the reference that is not the one s says, so that s
-// no longer tests what it means to, and what differs. The two captures and the differences are
-// left in dir.
+// answers what is red, by step: an answer, an interim response or a break of the reference that is
+// not as s says, so that s no longer tests what it means to, and what differs. The two captures and
+// the differences are left in dir.
 func (s script) compare(ctx context.Context, dir string, host netip.Addr, reference, other netip.AddrPort) (map[string][]string, error) {
 	a, err := s.record(ctx, filepath.Join(dir, "reference.pcap"), host, reference)
 	if err != nil {
@@ -160,7 +162,7 @@ func (s script) compare(ctx context.Context, dir string, host netip.Addr, refere
 		return nil, fmt.Errorf("against the other server: %w", err)
 	}
 
-	red := map[string][]string{}
+	red := a.astray()
 
 	for _, p := range s.steps {
 		if got := a.answer(p.name); got != p.answer {
@@ -206,12 +208,17 @@ func (s script) record(ctx context.Context, file string, host netip.Addr, addr n
 
 // played is what the client of one run knows.
 type played struct {
-	steps    []step   // as they were sent
-	answered []string // those whose final response it read
+	steps    []step            // as they were sent
+	answered []string          // those whose final response it read
+	status   map[string]uint32 // that response's, by the step
 }
 
 // play runs s against the server at addr, with the capture of it in file.
 func (s script) play(ctx context.Context, file string, host netip.Addr, addr netip.AddrPort) (played, error) {
+	if err := s.clear(ctx, addr); err != nil {
+		return played{}, err
+	}
+
 	stop, err := tap(ctx, file, host, addr)
 	if err != nil {
 		return played{}, err
@@ -222,6 +229,39 @@ func (s script) play(ctx context.Context, file string, host netip.Addr, addr net
 	return p, errors.Join(err, stop())
 }
 
+// clear takes away what an earlier run of s left on the server at addr.
+func (s script) clear(ctx context.Context, addr netip.AddrPort) error {
+	steps := enter(0, "alice")
+
+	for _, name := range s.made {
+		f := file{name: strings.TrimSuffix(name, `\`), how: openIt, access: toDelete, options: deleteOnClose | notADirectory}
+		if f.name != name {
+			f.options = deleteOnClose | aDirectory
+		}
+
+		steps = append(steps, on(0, once(name, success, f.by("alice"))...)...)
+	}
+
+	if len(s.made) == 0 {
+		return nil
+	}
+
+	p, err := script{steps: steps}.run(ctx, addr)
+	if err != nil {
+		return err
+	}
+
+	const noName, noPath = 0xc0000034, 0xc000003a
+
+	for _, name := range s.made {
+		if is, ok := p.status[name]; !ok || is != 0 && is != noName && is != noPath {
+			return fmt.Errorf("%s could not be taken away before %s: status %#x", name, s.name, is)
+		}
+	}
+
+	return nil
+}
+
 func newClient(domain, password string) *client {
 	return &client{
 		domain: domain, password: password,
@@ -229,7 +269,8 @@ func newClient(domain, password string) *client {
 		signing:  map[string]signing{},
 		sessions: map[string]*smbclient.Session{},
 		trees:    map[string]uint32{},
-		files:    map[string][]byte{},
+		takes:    map[request]func(*client, smbclient.Message){},
+		files:    map[string][]byte{previous: bytes.Repeat([]byte{0xff}, fileIDLen)},
 	}
 }
 
@@ -243,7 +284,7 @@ func (s script) run(ctx context.Context, addr netip.AddrPort) (played, error) {
 		}
 	}()
 
-	var done played
+	done := played{status: map[string]uint32{}}
 
 	r, over := newClient(servers.Domain, servers.Password), map[int]bool{}
 
@@ -282,6 +323,7 @@ func (s script) run(ctx context.Context, addr netip.AddrPort) (played, error) {
 		m, ok := r.got[request{conns[p.conn], p.id}]
 		if ok && m.Status != statusPending && !p.unsent && s.steps[i].answer != absent {
 			done.answered = append(done.answered, p.name)
+			done.status[p.name] = m.Status
 		}
 	}
 
