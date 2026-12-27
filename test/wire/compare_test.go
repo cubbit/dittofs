@@ -308,9 +308,11 @@ func compare(reference, dittofs transcript) []difference {
 
 		switch {
 		case a.is == unsent || b.is == unsent:
-			// The step before that did not get what this one needs has failed, and says so.
-			if a.is != b.is && len(ds) == 0 {
+			// Only a step with another status, or with no reply, explains a later one that was not
+			// sent: it did not get what that one needs. The first unsent step explains the rest.
+			if a.is != b.is && len(differs) == 0 {
 				ds = append(ds, difference{p.path, a.is, b.is})
+				differs[p.step] = true
 			}
 
 			skipped[p.step] = true
@@ -756,6 +758,17 @@ func TestAStepNotSent(t *testing.T) {
 	if got := compare(reference, transcribed(t, packets, steps)); !slices.Equal(got, want) {
 		t.Errorf("with nothing to explain it: differs in %+v, want %+v", got, want)
 	}
+
+	signed := field(t, packets[1], "smb2.flags.signature")
+	was := signed.Show
+	signed.Show = "False"
+
+	want = []difference{{"create-a/reply/smb2.flags.signature", was, "False"}, {"info/request", sent, unsent}}
+	if got := compare(reference, transcribed(t, packets, steps)); !slices.Equal(got, want) {
+		t.Errorf("after a reply with another flag: differs in %+v, want %+v", got, want)
+	}
+
+	signed.Show = was
 
 	create := field(t, packets[len(packets)-1], "smb2.nt_status")
 	create.Show, create.ShowName = "0xc0000022", "NT Status: STATUS_ACCESS_DENIED (0xc0000022)"

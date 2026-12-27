@@ -29,36 +29,49 @@ print $corpus/info/reference.pcap 'frame.number in {59..62}' listing
 python3 - "$corpus/io/reference.pcap" "$tmp" <<'PY'
 import struct, sys
 
-data = open(sys.argv[1], "rb").read()
-frames, at = [], 24
-while at < len(data):
-    size = struct.unpack("<I", data[at + 8:at + 12])[0]
-    frames.append((data[at:at + 8], data[at + 16:at + 16 + size]))
-    at += 16 + size
+# A capture: its header, then for each frame a stamp, the length kept, the length sent and the frame.
+FILE_HEADER, STAMP, LENGTHS = 24, 8, "<II"
+RECORD_HEADER = STAMP + struct.calcsize(LENGTHS)
+# A frame: the Ethernet header, which ends in the length or type, and the IP and TCP headers.
+ETHERNET, IP, IP_LENGTH, TCP_OFFSET, TCP_FLAGS, FIN_ACK = 14, 20, 2, 12, 13, 0x11
+WORD, OFFSET_SHIFT = 4, 4  # TCP's data offset: the high four bits of its byte, in words of four bytes
+DIRECT_TCP = ">I"  # what stands before an SMB2 message: its length
+SESSION_ID = slice(40, 48)  # in the SMB2 header
+MALFORMED = 80  # bytes: the SMB2 header and the start of a CREATE's reply
+# An encrypted message's header: these, the signature and the nonce, then ENCRYPTED and the session.
+PROTOCOL_ID, SIGNATURE_AND_NONCE, ENCRYPTED = b"\xfdSMB", bytes(range(1, 16 + 16 + 1)), 1
+OPEN = 14  # the open's request in the capture, from 0; its reply is the frame after
 
-ETHERNET, IP, TCP_FLAGS, FIN_ACK = 14, 20, 13, 0x11
-request, (when, reply) = frames[14], frames[15]
-payload = ETHERNET + IP + 4 * (reply[ETHERNET + IP + 12] >> 4)
+data = open(sys.argv[1], "rb").read()
+frames, at = [], FILE_HEADER
+while at < len(data):
+    size, _ = struct.unpack_from(LENGTHS, data, at + STAMP)
+    frame = at + RECORD_HEADER
+    frames.append((data[at:at + STAMP], data[frame:frame + size]))
+    at = frame + size
+
+request, (when, reply) = frames[OPEN], frames[OPEN + 1]
+payload = ETHERNET + IP + WORD * (reply[ETHERNET + IP + TCP_OFFSET] >> OFFSET_SHIFT)
 
 
 def answer(name, message, flags=None):
     """request, then a reply frame holding message, as one capture."""
     head = bytearray(reply[:payload])
-    body = struct.pack(">I", len(message)) + message if message else b""
-    head[ETHERNET + 2:ETHERNET + 4] = struct.pack(">H", payload - ETHERNET + len(body))
+    body = struct.pack(DIRECT_TCP, len(message)) + message if message else b""
+    struct.pack_into(">H", head, ETHERNET + IP_LENGTH, payload - ETHERNET + len(body))
     if flags:
         head[ETHERNET + IP + TCP_FLAGS] = flags
     with open(f"{sys.argv[2]}/{name}.pcap", "wb") as out:
-        out.write(data[:24])
+        out.write(data[:FILE_HEADER])
         for stamp, frame in (request, (when, bytes(head) + body)):
-            out.write(stamp + struct.pack("<II", len(frame), len(frame)) + frame)
+            out.write(stamp + struct.pack(LENGTHS, len(frame), len(frame)) + frame)
 
 
-message = reply[payload + 4:]
+message = reply[payload + struct.calcsize(DIRECT_TCP):]
 answer("closed", b"", FIN_ACK)
-answer("malformed", message[:80])
-session = message[40:48]
-answer("encrypted", b"\xfdSMB" + bytes(range(1, 33)) + struct.pack("<IHH", len(message), 0, 1) + session + message[::-1])
+answer("malformed", message[:MALFORMED])
+transform = PROTOCOL_ID + SIGNATURE_AND_NONCE + struct.pack("<IHH", len(message), 0, ENCRYPTED) + message[SESSION_ID]
+answer("encrypted", transform + message[::-1])
 PY
 for made in closed malformed encrypted; do
 	print "$tmp/$made.pcap" 'smb2 || tcp.flags.fin == 1' $made
