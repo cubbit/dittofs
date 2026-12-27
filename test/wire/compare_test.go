@@ -579,7 +579,7 @@ func TestOneChange(t *testing.T) {
 		}, []difference{
 			{"open-c/reply/smb2.nt_status", success, denied},
 			{"open-c/reply/smb2.flags.signature", "True", "False"},
-			{"open-c/reply/smb2.tid", "0xac29321f", "<tree of open-c/reply/smb2.tid>"},
+			{"open-c/reply/smb2.tid", "0xac29321f", "<tree of reply/smb2.tid>"},
 		}},
 		"a credit": {"lease", func(t *testing.T, ps []*node) []*node {
 			put(t, ps[frame(t, ps, "86")], "smb2.credits.granted", "1", "0100")
@@ -651,7 +651,7 @@ func TestOneChange(t *testing.T) {
 		"another async ID in the end": {"lease", func(t *testing.T, ps []*node) []*node {
 			put(t, ps[frame(t, ps, "92")], "smb2.aid", "0x00000000000000ff", "ff00000000000000")
 			return ps
-		}, []difference{{"open-b/reply/smb2.aid", "<async ID of open-b/interim/smb2.aid>", "<async ID of open-b/reply/smb2.aid>"}}},
+		}, []difference{{"open-b/reply/smb2.aid", "<async ID of interim/smb2.aid>", "<async ID of reply/smb2.aid>"}}},
 		"a reply to a CANCEL": {"cancel", func(t *testing.T, ps []*node) []*node {
 			reply := piece(t, "cancel")[frame(t, ps, "301")]
 			field(t, reply, "smb2.cmd").Show = "12"
@@ -747,9 +747,23 @@ func TestWhatTsharkAdds(t *testing.T) {
 }
 
 // What two correct servers do each in its own way is no difference: whether an interim response
-// came first where the script expects none, and which reply of a chain grants its credits.
-// Catches noise taken for a bug.
+// came first where the script expects none, which reply of a chain grants its credits, and where a
+// buffer that is empty would be. Catches noise taken for a bug, and the place of a buffer that is
+// not empty passed over with it.
 func TestFormsOfTheSameAnswer(t *testing.T) {
+	t.Run("an empty buffer's place", func(t *testing.T) {
+		const noContexts, information = "16", "24" // the frames of a reply with an empty buffer, and of one with a full
+
+		for in, want := range map[string]int{noContexts: 0, information: 1} {
+			other := piece(t, "open")
+			put(t, other[frame(t, other, in)], "smb2.olb.offset", "0x00000098", "9800")
+
+			reference := transcribed(t, piece(t, "open"), scripts["open"])
+			if ds := compare(reference, transcribed(t, other, scripts["open"])); len(ds) != want {
+				t.Errorf("in frame %s they differ: %+v, want %d differences", in, ds, want)
+			}
+		}
+	})
 	t.Run("an interim response", func(t *testing.T) {
 		steps := slices.Clone(scripts["lease"])
 		steps[1].waits = false

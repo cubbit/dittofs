@@ -163,7 +163,11 @@ func (t tokens) text(k kind, n *node, path string, m *message) string {
 		}
 	}
 
-	return t[id]
+	// A place in the same step is told without its name, so a rule that shows in every step reads
+	// the same in each.
+	step, _, _ := strings.Cut(path, "/")
+
+	return strings.Replace(t[id], " of "+step+"/", " of ", 1)
 }
 
 // text is a field's value as tshark shows it, after the name it gives the value, if any.
@@ -250,6 +254,8 @@ func (w *writer) walk(path, in string, nodes []*node) {
 		case n.Name == "" || n.XMLName.Local == "proto":
 			w.group(path, in, n)
 		case leftOut[n.Name], opaque[n.Name] && after.XMLName.Local == "proto":
+		case n.Name == "smb2.olb.offset" && after.Name == "smb2.olb.length" && after.Show == "0":
+			// Where a buffer that is empty would be.
 		case n.Name == "smb2.olb.length" && after.Name == "smb2.security_blob":
 			// The length of what holds a server's name.
 		case n.Name == "smb2.olb.length" && w.m.reply && w.m.cmd == cmdQueryDirectory:

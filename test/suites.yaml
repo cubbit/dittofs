@@ -17,7 +17,7 @@ groups:              # `dt run GROUP` runs every suite in it
   engine: [engine-conformance, engine-soak, engine-offload]
   vfs: [vfs-stress]
   syncer: [syncer-fairness, syncer-bench, syncer-bench-smoke]
-  adapters: [adapter-conformance]
+  adapters: [adapter-conformance, smb-wire]
   remote: [remote-service, remote-bench]
   carver: [carver-bench, carver-fault-sweep]
 
@@ -760,6 +760,19 @@ suites:
     cmd: go test -race -tags=adapter_conformance -run ^TestConformance ./internal/adapter/...
     known: test/adapter/known.yaml
     tier: pr
+  # The SMB adapter's wire tests (RFC 20 §8): each script runs against Samba and against a node,
+  # and what they put on the wire is compared field by field. They start the Samba servers
+  # themselves. `dt run smb-wire TestWire/lock` runs one script.
+  # decision: it reports and blocks nothing, as it needs a Samba built from Debian's packages and a
+  # network to fetch them. Make it blocking once its known.yaml is empty and it has been green for
+  # two weeks.
+  smb-wire:
+    format: go-json
+    cmd: go test -tags=wirediff -timeout=20m -artifacts -outputdir={out} ./test/wire/
+    known: test/wire/known.yaml
+    tier: nightly
+    blocking: false
+    needs: [linux, root, docker, tcpdump, tshark]
   integration:
     job: Integration Tests (1.26.x)
     format: go-json
