@@ -70,12 +70,13 @@ type Puts struct {
 	OtherSide *memory.Wrapper  // what it holds
 }
 
-// Uploads is a syncer flow that records the name of each Upload it passes
-// through, in call order, and fails the Uploads Fail scripts.
+// Uploads is a syncer flow that records the name and the size of each Upload
+// it passes through, in call order, and fails the Uploads Fail scripts.
 type Uploads struct {
 	syncerc.Flow
 	mu    sync.Mutex
 	names []remote.Name
+	sizes []int64
 	fails []error
 }
 
@@ -93,6 +94,7 @@ func (u *Uploads) Fail(errs ...error) {
 func (u *Uploads) Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error {
 	u.mu.Lock()
 	u.names = append(u.names, name)
+	u.sizes = append(u.sizes, size)
 	var fail error
 	if len(u.fails) > 0 {
 		fail, u.fails = u.fails[0], u.fails[1:]
@@ -102,6 +104,13 @@ func (u *Uploads) Upload(ctx context.Context, name remote.Name, size int64, atte
 		return fail
 	}
 	return u.Flow.Upload(ctx, name, size, attempt)
+}
+
+// Sizes is every size Upload was called with, in call order.
+func (u *Uploads) Sizes() []int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]int64(nil), u.sizes...)
 }
 
 // Names is every name Upload was called with, in call order.
@@ -114,11 +123,13 @@ func (u *Uploads) Names() []remote.Name {
 // NewPuts composes the put ports for namespace ns of st, whose record names
 // its configuration's scope.
 //
-// decision: the syncer runs on the host's clock, so a row whose puts fail
-// waits out the syncer's own backoff between tries, at most its four error
-// tries' jittered pauses, under a second; no row waits on that time, only on
-// Run returning. Hand the syncer a test clock the rows advance if a row ever
-// needs the throttled tries, whose pauses run to seconds.
+// The syncer runs on the host's clock, so a row whose puts fail runs inside
+// a testing/synctest bubble, where the syncer's backoff between tries passes
+// on the bubble's clock and nothing sleeps; the fixture and this rig start
+// and stop inside a bubble. A row cannot drive a test clock
+// here instead: the syncer arms a first-byte bound and a slow-tail timer on
+// every try beside its backoff, and a row advancing past the backoff would
+// fire those too.
 //
 // ponytail: it builds a content wiring of its own beside the fixture's
 // Offload, under a chunk-ID key of its own, so a row that cut under one and

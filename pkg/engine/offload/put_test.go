@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/carver"
@@ -154,23 +155,25 @@ func refused(t *testing.T, c *carving, rs []workqueue.Result, want error, text s
 // Upload, and the store holds one object, under that name. A pass that put
 // again under a new name would leave two.
 func TestPutRetriesALostResponseUnderItsName(t *testing.T) {
-	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 60, shortFile)
-	c.puts.Remote.Inject(memory.Rule{Op: "put", Count: 1}, memory.Lose())
-	rs := offload.Run(t.Context(), c.d, c.p)
+	synctest.Test(t, func(t *testing.T) {
+		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 60, shortFile)
+		c.puts.Remote.Inject(memory.Rule{Op: "put", Count: 1}, memory.Lose())
+		rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-		t.Fatalf("results %v, want the file Retry with no error: the put succeeded", rs)
-	}
-	names := c.puts.Flow.Names()
-	if len(names) != 1 {
-		t.Fatalf("Upload called for names %x, want one call", names)
-	}
-	if got := objects(t, c.puts.Remote); len(got) != 1 || got[0] != names[0] {
-		t.Errorf("the store holds %x, want the one block %x", got, names[0])
-	}
-	if n := c.puts.Remote.Load().Puts[names[0]]; n < 2 {
-		t.Errorf("%d puts reached the store under %x, want the lost one and the syncer's retry", n, names[0])
-	}
+		if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
+			t.Fatalf("results %v, want the file Retry with no error: the put succeeded", rs)
+		}
+		names := c.puts.Flow.Names()
+		if len(names) != 1 {
+			t.Fatalf("Upload called for names %x, want one call", names)
+		}
+		if got := objects(t, c.puts.Remote); len(got) != 1 || got[0] != names[0] {
+			t.Errorf("the store holds %x, want the one block %x", got, names[0])
+		}
+		if n := c.puts.Remote.Load().Puts[names[0]]; n < 2 {
+			t.Errorf("%d puts reached the store under %x, want the lost one and the syncer's retry", n, names[0])
+		}
+	})
 }
 
 // RFC 8 §6.3 O3, §6.6, E8: a put failing on every try fails its Upload once
@@ -179,38 +182,40 @@ func TestPutRetriesALostResponseUnderItsName(t *testing.T) {
 // a new name over the same chunks and stores the block under it. A retry
 // layer around Upload would call it again for the name and add puts to it.
 func TestPutFailingPastTheSyncersBoundIsNotRetried(t *testing.T) {
-	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 61, shortFile)
-	undo := c.puts.Remote.Inject(memory.Rule{Op: "put"}, memory.Cut(0))
-	rs := offload.Run(t.Context(), c.d, c.p)
+	synctest.Test(t, func(t *testing.T) {
+		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 61, shortFile)
+		undo := c.puts.Remote.Inject(memory.Rule{Op: "put"}, memory.Cut(0))
+		rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, remote.ErrTransient) {
-		t.Fatalf("results %v, want the file Retry with the store's transient failure", rs)
-	}
-	first := c.puts.Flow.Names()
-	if len(first) != 1 {
-		t.Fatalf("Upload called for names %x, want one call for the one block", first)
-	}
-	// The syncer's retry budget, not only its bound, decides how many tries
-	// the one Upload makes, so the row asks only that it retried.
-	tries := c.puts.Remote.Load().Puts[first[0]]
-	if tries < 2 {
-		t.Fatalf("%d puts reached the store under %x, want the syncer's retries within its one Upload", tries, first[0])
-	}
+		if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, remote.ErrTransient) {
+			t.Fatalf("results %v, want the file Retry with the store's transient failure", rs)
+		}
+		first := c.puts.Flow.Names()
+		if len(first) != 1 {
+			t.Fatalf("Upload called for names %x, want one call for the one block", first)
+		}
+		// The syncer's retry budget, not only its bound, decides how many tries
+		// the one Upload makes, so the row asks only that it retried.
+		tries := c.puts.Remote.Load().Puts[first[0]]
+		if tries < 2 {
+			t.Fatalf("%d puts reached the store under %x, want the syncer's retries within its one Upload", tries, first[0])
+		}
 
-	undo()
-	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-		t.Fatalf("second pass: results %v, want the file Retry with no error", rs)
-	}
-	names := c.puts.Flow.Names()
-	if len(names) != 2 || names[1] == names[0] {
-		t.Fatalf("Upload called for names %x, want a second call under a new name", names)
-	}
-	if n := c.puts.Remote.Load().Puts[names[0]]; n != tries {
-		t.Errorf("%d puts under the failed name after the second pass, want its Upload's %d alone", n, tries)
-	}
-	if got := objects(t, c.puts.Remote); len(got) != 1 || got[0] != names[1] {
-		t.Errorf("the store holds %x, want the second attempt's block %x alone", got, names[1])
-	}
+		undo()
+		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
+			t.Fatalf("second pass: results %v, want the file Retry with no error", rs)
+		}
+		names := c.puts.Flow.Names()
+		if len(names) != 2 || names[1] == names[0] {
+			t.Fatalf("Upload called for names %x, want a second call under a new name", names)
+		}
+		if n := c.puts.Remote.Load().Puts[names[0]]; n != tries {
+			t.Errorf("%d puts under the failed name after the second pass, want its Upload's %d alone", n, tries)
+		}
+		if got := objects(t, c.puts.Remote); len(got) != 1 || got[0] != names[1] {
+			t.Errorf("the store holds %x, want the second attempt's block %x alone", got, names[1])
+		}
+	})
 }
 
 // RFC 8 §6.3 (Intent), §6.6, RFC 5 Appendix B.2: a plan whose captured
@@ -611,5 +616,31 @@ func TestIntentWhoseReplyWasLostIsTriedAgainInPlace(t *testing.T) {
 	}
 	if objs := objects(t, c.puts.Remote); len(objs) != 1 {
 		t.Errorf("the store holds %d blocks, want one", len(objs))
+	}
+}
+
+// RFC 3 §1.3: an Upload is charged the block's largest encoded length, the
+// format's header cap and each carried chunk's largest encoding under the
+// pinned chain. A charge of the header alone, or of the bodies alone, would
+// let the flow admit more than its window holds.
+func TestPutChargesTheFlowTheBlocksLargestEncodedLength(t *testing.T) {
+	_, c, _, _ := agedPass(t, enginetest.PutsOptions{Encrypt: true}, 74, shortFile)
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Err != nil {
+		t.Fatalf("results %v, want no error", rs)
+	}
+	pin, err := c.puts.Chain.Pin(t.Context(), c.p.Namespace)
+	if err != nil {
+		t.Fatalf("pin the namespace's chain: %v", err)
+	}
+	defer pin.Release()
+	if c.p.HeaderCap <= 0 {
+		t.Fatalf("the pass's header cap is %d, want the block format's", c.p.HeaderCap)
+	}
+	want := c.p.HeaderCap
+	for _, ch := range c.chunks {
+		want += int64(pin.MaxEncodedLen(int(ch.Length)))
+	}
+	if got := c.puts.Flow.Sizes(); len(got) != 1 || got[0] != want {
+		t.Errorf("Upload sizes %v, want one of %d: the header cap %d and %d chunks' largest encodings", got, want, c.p.HeaderCap, len(c.chunks))
 	}
 }

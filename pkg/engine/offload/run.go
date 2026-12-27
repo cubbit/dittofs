@@ -58,7 +58,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	if removed {
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
 	}
-	// Nothing is put yet, so whatever a file had dirty is left unreported; a
+	// Nothing is committed yet, so whatever a file had dirty is left unreported; a
 	// file the offer left out, at the limit or behind an unread record, is
 	// still dirty too.
 	rs := slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
