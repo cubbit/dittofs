@@ -78,7 +78,7 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 				return err
 			},
 			"ListShares": func(c vfs.Call) error {
-				shares, err := s.ListShares(ctx, c)
+				shares, err := s.ListShares(ctx, c, "")
 				if err == nil && len(shares) == 0 {
 					return vfs.ErrWrongSecurity // left out, as its minimums refuse it
 				}
@@ -513,7 +513,7 @@ func TestHostCallsMeetTheRulesAndAZeroProfileMeetsTheMinimums(t *testing.T) {
 		t.Errorf("a host's Root of a share its rules refuse: %v, want ErrAccess (handle %v)", err, h)
 	}
 	// A host's ListShares leaves the share out.
-	list, err := s.ListShares(ctx, host)
+	list, err := s.ListShares(ctx, host, "")
 	s.must(t, err)
 	for _, i := range list {
 		if i.Name == "data" {

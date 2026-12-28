@@ -353,7 +353,13 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 
 		{"Root", vfs.OpRoot, "ok", func() error { _, _, err := svc.Root(ctx, admin, vfs.ShareRef{Name: "data"}); return err }},
 		{"SecInfo", vfs.OpSecInfo, "ok", func() error { _, err := svc.SecInfo(ctx, admin, root, []byte("f")); return err }},
-		{"ListShares", vfs.OpListShares, "ok", func() error { _, err := svc.ListShares(ctx, admin); return err }},
+		{"ListShares", vfs.OpListShares, "ok", func() error {
+			list, err := svc.ListShares(ctx, admin, "absent")
+			if len(list) != 0 {
+				t.Errorf("ListShares through Timed of a name no share has: %+v, want none", list)
+			}
+			return err
+		}},
 		{"StatFS", vfs.OpStatFS, "ok", func() error { _, err := svc.StatFS(ctx, admin, root); return err }},
 		{"Quota", vfs.OpQuota, "ok", func() error { _, _, err := svc.Quota(ctx, admin, root, s.fs.Admin.Principal); return err }},
 		{"Snapshots", vfs.OpSnapshots, "ok", func() error { _, err := svc.Snapshots(ctx, admin, root); return err }},

@@ -1,7 +1,6 @@
 package srvsvc
 
 import (
-	"bytes"
 	"context"
 	"slices"
 
@@ -78,19 +77,15 @@ func (s service) shareGetInfo(ctx context.Context, r *core.Request, q shareGetIn
 		reply.status = dcerpc.StatusAccessDenied
 		return reply, nil
 	}
-	shares, err := s.svc.ListShares(ctx, r.Call)
+	shares, err := s.svc.ListShares(ctx, r.Call, q.name)
 	if err != nil {
 		reply.status = dcerpc.StatusInternalError
 		return reply, nil
 	}
-	name := vfs.FoldUpcase.Fold([]byte(q.name)) // the fold share names are unique under
-	i := slices.IndexFunc(shares, func(sh vfs.ShareInfo) bool {
-		return bytes.Equal(vfs.FoldUpcase.Fold([]byte(sh.Name)), name)
-	})
-	if i < 0 {
+	if len(shares) == 0 {
 		reply.status = statusNoSuchShare
 		return reply, nil
 	}
-	reply.share = &shares[i]
+	reply.share = &shares[0]
 	return reply, nil
 }

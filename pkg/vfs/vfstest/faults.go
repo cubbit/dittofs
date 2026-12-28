@@ -714,11 +714,11 @@ func (f *FaultService) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, 
 	return f.inner.SecInfo(ctx, c, dir, name)
 }
 
-func (f *FaultService) ListShares(ctx context.Context, c vfs.Call) ([]vfs.ShareInfo, error) {
+func (f *FaultService) ListShares(ctx context.Context, c vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	if err := f.at(ctx, vfs.OpListShares); err != nil {
 		return nil, err
 	}
-	return f.inner.ListShares(ctx, c)
+	return f.inner.ListShares(ctx, c, name)
 }
 
 func (f *FaultService) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.FilesystemInfo, error) {
