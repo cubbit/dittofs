@@ -364,7 +364,8 @@ select_pulls_is "an unrelated label does not drop it" "other label" "[$(pull 74 
 select_pulls_is "every page is read, so a later page drops nobody" "two pages" "$page1
 $page2" "70 71 75"
 selected=$(printf '%s\n' "$page1" | select_pulls 2026-12-01 outside-contribution)
-if jq -e 'has("pull_request") and (.user.type == "User")' >/dev/null <<<"$selected"; then ok "a selected pull request carries the shape notify reads"; else fail "a selected pull request carries the shape notify reads: $selected"; fi
+want='{"number":70,"title":"t","html_url":"https://example.com/70","user":{"login":"stranger","type":"User"},"pull_request":{}}'
+if test "$(head -n1 <<<"$selected")" = "$want"; then ok "a selected pull request carries the shape notify reads"; else fail "a selected pull request carries the shape notify reads: $selected"; fi
 
 # The event mode on the quiet kinds: a teammate's issue and a bot's issue
 # post nothing, green.

@@ -93,11 +93,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # The sweep lists the open pull requests through the pulls API; the
-      # search API's index can hold a new pull request out past the lookback.
-      pull-requests: read
-      # The label goes through the issues API, the same permission ci-health.yml
-      # holds for its PR comments and the least GitHub offers that carries it.
+      # Write, not read: the sweep lists the open pull requests and labels
+      # them, and GitHub refuses a write to a pull request through the issues
+      # API from a token that holds issues: write alone.
+      pull-requests: write
       issues: write
     concurrency:
       group: notify-outsiders-sweep

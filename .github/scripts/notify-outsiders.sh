@@ -140,10 +140,10 @@ after_post() {
 # select_pulls SINCE LABEL: the open pull requests listing on stdin, as the
 # pulls API answers it (one JSON array per page), prints one compact object
 # per pull request opened on or after SINCE that does not already wear LABEL,
-# in the shape notify_stdin reads and marked a pull request. Reads the
-# repository itself: the search API's index can omit a new pull request for
-# longer than the lookback window, so it ages out unseen. Pure, so the test
-# covers the whole selection without a stand-in for gh.
+# in the shape notify_stdin reads and marked a pull request. The listing, not
+# a search: a search by a token that may not read pull requests leaves them
+# out and still succeeds, so every run is green and none is seen. Pure, so
+# the test covers the whole selection without a stand-in for gh.
 select_pulls() {
 	jq -cs --arg since "$1" --arg label "$2" '
 		add // []
