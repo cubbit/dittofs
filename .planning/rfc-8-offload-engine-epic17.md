@@ -878,7 +878,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   the uncovered part (catches a whole held run dropped when one span over it qualifies, R38); the
   two backstop legs, record gone and block deleted, asserting **Lost** and the captured log line,
   the carry a regression check of the first part's (catches a silent carry, R39), and the same batch
-  forced through two conflicts by the fault-injecting `kv.KV`, at `kvstore`'s `Resume`, one line and
+  forced through two conflicts by the fault-injecting `kv.KV`, at the store's `Resume`, one line and
   a count of 1 (catches a log inside the retried transaction, D8); the held fill, with
   `Stats.Fills` counting it `refused` (catches a fill installed over the removal, R40), and the
   same with a speculative fill, a hint on the destination held between its covering lookup and its
