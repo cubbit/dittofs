@@ -45,7 +45,7 @@ type OpenRequest struct {
 	H           Handle
 	Stream      []byte // the name of the file's named stream to open; empty: the file itself
 	Disposition Disposition
-	Create      CreateArgs // the object a create makes
+	Create      CreateArgs // the object a create makes; an overwrite takes its Xattrs, and its markers under OverwriteMarkers
 
 	Access, Deny  Access
 	DeleteOnClose bool

@@ -113,10 +113,12 @@ func attributes(t *testing.T, newFile func(t *testing.T) File) {
 		}
 	})
 
-	// A call that finds the file writes none of the xattrs it carries: an
-	// open, overwriting the file or not, an unchecked create, and an
-	// exclusive create's retry, even once the file's xattrs have changed.
-	t.Run("AFoundFileKeepsItsXattrs", func(t *testing.T) {
+	// A call that finds the file writes none of the xattrs it carries, unless
+	// it overwrites the file: an open, an unchecked create, and an exclusive
+	// create's retry, even once the file's xattrs have changed. An open that
+	// overwrites the file applies them over the file's own, and with none
+	// leaves those as they are.
+	t.Run("AFoundFilesXattrs", func(t *testing.T) {
 		f := newFile(t)
 		c, id := connected(t, f, vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("finder"), Boot: [8]byte{1}, Recovery: vfs.RecoverStatus})
 		exclusive := vfs.CreateArgs{Kind: vfs.CreateRegular, Verifier: &[8]byte{1}, Xattrs: []vfs.Xattr{xattr("tag", "created")}}
@@ -142,17 +144,27 @@ func attributes(t *testing.T, newFile func(t *testing.T) File) {
 		for _, row := range []struct {
 			name string
 			d    vfs.Disposition
+			xs   []vfs.Xattr
+			want []string
 		}{
-			{"OpenExisting", vfs.OpenExisting}, {"OpenOrCreate", vfs.OpenOrCreate}, {"Overwrite", vfs.Overwrite},
-			{"OverwriteOrCreate", vfs.OverwriteOrCreate}, {"Supersede", vfs.Supersede},
+			{"OpenExisting", vfs.OpenExisting, sent.Xattrs, []string{"tag=kept"}},
+			{"OpenOrCreate", vfs.OpenOrCreate, sent.Xattrs, []string{"tag=kept"}},
+			{"Overwrite with none", vfs.Overwrite, nil, []string{"tag=kept"}},
+			{"OverwriteOrCreate with none", vfs.OverwriteOrCreate, nil, []string{"tag=kept"}},
+			{"Supersede with none", vfs.Supersede, nil, []string{"tag=kept"}},
+			{"Overwrite", vfs.Overwrite, sent.Xattrs, []string{"new=sent", "tag=sent"}},
+			{"OverwriteOrCreate", vfs.OverwriteOrCreate, []vfs.Xattr{xattr("NEW", "")}, []string{"tag=sent"}},
+			{"Supersede", vfs.Supersede, []vfs.Xattr{xattr("tag", "last"), xattr("more", "m")}, []string{"more=m", "tag=last"}},
 		} {
+			create := sent
+			create.Xattrs = row.xs
 			if _, err := f.Open(t.Context(), c, vfs.OpenRequest{
-				Dir: f.Dir, Name: []byte("kept"), Disposition: row.d, Create: sent, Access: vfs.WriteData,
+				Dir: f.Dir, Name: []byte("kept"), Disposition: row.d, Create: create, Access: vfs.WriteData,
 				Owner: vfs.LockOwner{Client: id, Name: []byte(row.name)},
 			}); err != nil {
 				t.Errorf("an open, %s: %v", row.name, err)
 			}
-			holdsXattrs(t, f, made.Handle, "an open, "+row.name, "tag=kept")
+			holdsXattrs(t, f, made.Handle, "an open, "+row.name, row.want...)
 		}
 	})
 }

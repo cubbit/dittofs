@@ -410,6 +410,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 			if req.OverwriteMarkers {
 				need |= entity.WriteAttributes
 			}
+			if len(req.Create.Xattrs) != 0 {
+				need |= entity.WriteNamedAttrs
+			}
 		}
 		// Asking delete on close is decided as the unlink it defers too, so a
 		// sticky directory refuses the open, not the close, which could tell no
@@ -518,15 +521,16 @@ func markers(req vfs.OpenRequest) entity.FileFlags {
 	return req.Create.Attrs.Flags & entity.Markers
 }
 
-// overwrite truncates f, which h names, for an open recorded, and replaces its
-// markers where req asks: hidden, system and archive before the truncate, the
+// overwrite truncates f, which h names, for an open recorded, applies the
+// xattrs req carries first, so a refused list leaves the file as it was, and
+// replaces its markers where req asks: hidden, system and archive before the truncate, the
 // read-only one after it committed, as set before it would refuse the
 // truncate's clear of setuid and setgid, and the same open run again. what is
 // what committed, a failure's part included.
 //
-// decision: a truncate that fails leaves the markers set before it (RFC 17
-// §5.3): putting the old ones back is a change of its own that can fail as
-// well. Overturned if the store can commit the markers with the truncate.
+// decision: a step that fails leaves the xattrs and the markers set before it
+// (RFC 17 §5.3): putting the old ones back is a change of its own that can
+// fail as well. Overturned if the store can commit them with the truncate.
 func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRequest, h vfs.Handle, f vfs.File) (what openstate.ChangeMask, _ error) {
 	const first = entity.Markers &^ entity.FlagReadOnly
 	was, set := f.Flags, f.Flags
@@ -542,6 +546,12 @@ func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRe
 			what |= openstate.ChangeAttrs
 		}
 		return storeErr(err)
+	}
+	if xs := req.Create.Xattrs; len(xs) != 0 {
+		if err := fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, h, xs); err != nil {
+			return what, storeErr(err)
+		}
+		what |= openstate.ChangeAttrs
 	}
 	if err := mark(first); err != nil {
 		return what, err

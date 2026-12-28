@@ -1089,7 +1089,7 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the only open where privilege counts, since T5.3's `Call` leaves `PrivilegeOnEveryCall` unset (amendment A3; the refusals are T2.4's tests); masks total
   and round-tripping.
 - T7.5 `CREATE`: one `Open` with disposition, access, deny mode, directory, name and the options of
-  Appendix D; `ExtA` as `CreateArgs.Xattrs`, with the field and its apply in `Namespace.Create`; open by file ID and shared virtual disks refused; tests of
+  Appendix D; `ExtA` as `CreateArgs.Xattrs`, with the field and its apply in `Namespace.Create` and, on an overwrite, in `Open`; open by file ID and shared virtual disks refused; tests of
   a `CREATE` carrying `AAPL` and an unknown 16-byte tag, of each refused context pair, and of `ExtA`
   applied and refused, a list past the total bound and `FILE_NO_EA_KNOWLEDGE` beside it included; a named stream opened through
   T2.5's field as plan gap 25 settles (deferred, §6.5); a stream's delete refused before the call,

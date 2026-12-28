@@ -2327,7 +2327,10 @@ states: a set whose name matches a stored one replaces its value and keeps its
 spelling, and an empty value removes. A value past the share's value bound, or
 a list whose values together pass it, is `STATUS_EA_TOO_LARGE` and changes
 nothing, in a `SET_INFO` as in a `CREATE`. A `CREATE`'s `ExtA` list matches names the
-same way. A query by name lists with `Xattrs` and, among the names that match,
+same way: it is set on a file the `CREATE` makes, applied over the attributes of
+one it overwrites or supersedes, which needs `FILE_WRITE_EA`, and ignored when
+the file is only opened
+([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `Xattrs` and, among the names that match,
 takes the first in byte order; a full query shows every stored name. Two names
 match when `vfs.FoldUpcase` folds them alike
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). An EA set or removal through a FileId passes the
@@ -4318,7 +4321,7 @@ Every share, whatever its policy:
 | `DHnQ`, `DH2Q`, `DHnC`, `DH2C` (durable request, reconnect) | durability and reconnect ([§6.4](#6.4%20Durable%20and%20persistent%20handles)) |
 | `AlSi` (allocation size) | nothing: a hint the open accepts ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
 | `SecD` (security descriptor) | the new file's ACL, owner and group, in place of the inherited ACL ([§11](#11.%20Security%20descriptors)) |
-| `ExtA` (extended attributes) | `CreateArgs.Xattrs`, the extended attributes of a file the open creates ([§9.5](#9.5%20Extended%20attributes)) |
+| `ExtA` (extended attributes) | `CreateArgs.Xattrs`, the extended attributes of a file the open creates or overwrites ([§9.5](#9.5%20Extended%20attributes)) |
 | `TWrp` (timewarp) | the snapshot at that time ([§15](#15.%20Previous%20Versions)) |
 | `AppInstanceId`, `AppInstanceVersion` | RFC 14's `Durable.Instance`; a second open with the same id, from another client that may read the file, closes the first (§6.4) |
 | `SVHDX_OPEN_DEVICE_CONTEXT` (shared virtual disk) | `STATUS_NOT_SUPPORTED` |
