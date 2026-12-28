@@ -140,7 +140,7 @@ func (s service) shareEnumAll(ctx context.Context, r *core.Request, q shareEnumR
 		reply.status = dcerpc.StatusAccessDenied
 		return reply, nil
 	}
-	shares, err := s.svc.ListShares(ctx, r.Call)
+	shares, err := s.svc.ListShares(ctx, r.Call, "")
 	if err != nil {
 		reply.status = dcerpc.StatusInternalError
 		return reply, nil

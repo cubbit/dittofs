@@ -259,7 +259,7 @@ func testInterface(name string, svc vfs.Service) Interface {
 		Table: core.NewOpTable(ErrorTable(core.ErrorRow{Err: errTest, Status: testStatus}), false,
 			core.Row(opEcho, "Echo", core.NeedsNothing, func(_ context.Context, _ *core.Request, q blob) (blob, error) { return q, nil }),
 			core.Row(opCaller, "Caller", core.NeedsNothing, func(ctx context.Context, r *core.Request, _ raws) (number, error) {
-				if _, err := svc.ListShares(ctx, r.Call); err != nil {
+				if _, err := svc.ListShares(ctx, r.Call, ""); err != nil {
 					return number{}, err
 				}
 				return number{r.Call.Identity.Claims.UID}, nil

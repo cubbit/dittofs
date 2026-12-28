@@ -290,7 +290,9 @@ type Shares interface {
 	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
-	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
+	// ListShares is the shares not hidden that would admit c; with a name,
+	// the one of them it names, or none.
+	ListShares(ctx context.Context, c Call, name string) ([]ShareInfo, error)
 	// StatFS is the share's, or the tighter of it and h's project.
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)
 	// Quota is p's own, else the share's default for its kind.

@@ -1057,7 +1057,7 @@ type Locking interface {
 type Shares interface {
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root, ErrNotFound to a host call
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
-	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
+	ListShares(ctx context.Context, c Call, name string) ([]ShareInfo, error)             // every share it lists, or with a name the one of them so named, or none
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)                // the share's, or the tighter of it and h's project
 	Quota(ctx context.Context, c Call, h Handle, p Principal) (Usage, Quota, error)      // p's own, else the share's default for its kind; a zero p: the caller's, as the share maps it (§5.6)
 	Snapshots(ctx context.Context, c Call, h Handle) ([]SnapshotInfo, error)             // the snapshots visible at h's path (RFC 12 §2.5)
@@ -2242,7 +2242,9 @@ as a share does.
 **Share enumeration** — SMB `NetShareEnumAll` and `NetShareGetInfo`, NFS
 `showmount -e` — is `ListShares`: the shares whose policy is not hidden and to
 which the caller would be admitted; `NetShareGetInfo` is that list filtered by
-name.
+name. The filter is `ListShares`' own: given a name, it finds the share in the
+name index, under the share-name fold, admits the call to that share alone, and
+answers it, or no share where the full list would leave it out.
 
 ## 5. Orchestration
 

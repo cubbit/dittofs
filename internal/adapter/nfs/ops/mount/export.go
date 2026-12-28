@@ -46,7 +46,7 @@ const (
 // 6.3). A share left out still mounts by path. A share with no path, or one
 // past a dirpath's 1024 bytes, cannot be mounted and is not listed.
 func (h *Handlers) export(ctx context.Context, r *core.Request, _ void) (exports, error) {
-	shares, err := h.VFS.ListShares(ctx, r.Call)
+	shares, err := h.VFS.ListShares(ctx, r.Call, "")
 	if err != nil {
 		return exports{}, err
 	}
