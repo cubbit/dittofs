@@ -9,10 +9,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// errorTable is SMB's error table: core's own refusals that reach the table,
-// as RFC 22 §16.5 maps them, the stages' and the handlers' own, those the
-// service refuses a tree connect with, and every other error
-// STATUS_INTERNAL_ERROR.
+// errorTable is SMB's error table: core's own refusals that reach the table, a
+// node pool's among them, as RFC 22 §16.5 maps them, the stages' and the
+// handlers' own, those the service refuses a tree connect with, and every other
+// error STATUS_INTERNAL_ERROR.
+//
+// ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
+// answered at once. Each such row takes its Hold with the first command whose
+// call returns its error.
 func errorTable() *core.ErrorTable {
 	treeConnect := []uint32{wire.CommandTreeConnect}
 	return core.NewErrorTable(wire.StatusInternalError,
@@ -43,12 +47,16 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
 		core.ErrorRow{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
 		core.ErrorRow{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
+		core.ErrorRow{Err: core.ErrCancelled, Status: wire.StatusCancelled},
+		core.ErrorRow{Err: core.ErrTooManyPending, Status: wire.StatusInsufficientResources},
+		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: wire.StatusInsufficientResources},
+		// A drain's refusals: an interim, and no final reply.
+		core.ErrorRow{Err: core.ErrDraining, NoReply: true},
+		core.ErrorRow{Err: core.ErrMoved, NoReply: true},
 		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		core.ErrorRow{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		core.ErrorRow{Err: ioctl.ErrValidate, NoReply: true},
-		// A CANCEL is answered nothing (MS-SMB2 3.3.5.16).
-		core.ErrorRow{Err: protocol.ErrCancel, NoReply: true},
 	)
 }

@@ -336,6 +336,128 @@ func TestACallStillInTheServiceGetsAnInterim(t *testing.T) {
 	})
 }
 
+// A request of an Unannounced row that lasts past the interval in the service
+// gets no interim: its one reply, with the PutFH's before it, carries its own ID
+// and grants what it asked (§4.6). Catches an interim sent to a client that does
+// not expect one, and a reply in the form that follows one.
+func TestAnUnannouncedRequestHasOneReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+		s.tp.Tables()[1].Ops[testproto.OpCreate].Unannounced = true
+		hold := s.faults.Hold(vfs.OpCreate)
+		defer hold.Release()
+		msgs := s.heldChain(1, "f")
+		msgs[0].Credits, msgs[1].Credits = 2, 2
+		before := s.client.Balance()
+		s.serve(msgs...)
+		next := s.recvLater()
+		<-hold.Reached()
+		clk.Advance(time.Second)
+		if next.arrived() {
+			t.Fatalf("before the Create was answered the chain got %+v", next.rs)
+		}
+		hold.Release()
+		<-next.done
+		if next.err != nil || len(next.rs) != 2 || next.rs[0].Status != testproto.StatusOK || next.rs[1].Interim || next.rs[1].ID != 2 || next.rs[1].Status != testproto.StatusOK {
+			t.Errorf("the chain is answered %+v (%v), want the PutFH's success and the Create's under its own ID", next.rs, next.err)
+		}
+		if got := s.client.Balance() - before; got != 4 {
+			t.Errorf("the replies granted %d credits, want two each", got)
+		}
+	})
+}
+
+// A request of an Unannounced row that the service puts off gets no interim
+// either: the PutFH's reply goes out alone as its hold starts, so nothing of the
+// reply budget is kept while it waits, and its one reply, whatever ends the hold,
+// carries its own ID and grants what it asked (§4.6; RFC 24 §4.3). Catches an
+// interim, a hold that keeps the replies before it in their buffers, and an end
+// answered in the form that follows an interim.
+func TestAnUnannouncedHoldHasOneReply(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		hold time.Duration
+		end  func(s *served, clk *manualClock)
+		want core.Status
+	}{
+		{"served on its next attempt", time.Minute, func(_ *served, clk *manualClock) { clk.Advance(10 * time.Millisecond) }, testproto.StatusOK},
+		{"cancelled", time.Minute, func(s *served, _ *manualClock) { s.serve(cancelOf(2, 7)) }, testproto.StatusCancelled},
+		{"past its bound", 5 * time.Millisecond, func(_ *served, clk *manualClock) { clk.Advance(5 * time.Millisecond) }, testproto.StatusDelay},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clk := newManualClock()
+				s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+				s.tp.SetHold(c.hold)
+				s.tp.Tables()[1].Ops[testproto.OpCreate].Unannounced = true
+				s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+				msgs := s.heldChain(1, "f")
+				msgs[0].Credits, msgs[1].Credits = 2, 2
+				before := s.client.Balance()
+				s.serve(msgs...)
+				if r := s.recvOne(); r.ID != 1 || r.Interim || r.Status != testproto.StatusOK {
+					t.Fatalf("as the Create's hold starts the chain is answered %+v, want the PutFH's success alone", r)
+				}
+				synctest.Wait()
+				if reply := s.budgets.Reply.Reserved(); reply != 0 {
+					t.Errorf("while the Create is held the reply budget holds %d, want nothing", reply)
+				}
+				c.end(s, clk)
+				if r := s.recvOne(); r.ID != 2 || r.Interim || r.Status != c.want {
+					t.Errorf("the Create is answered %+v, want status %d under its own ID", r, c.want)
+				}
+				if got := s.client.Balance() - before; got != 4 {
+					t.Errorf("the replies granted %d credits, want two each", got)
+				}
+			})
+		})
+	}
+}
+
+// A drain's refusal is an interim on an Unannounced row too, with the credits it
+// asked and no final reply (§4.6). Catches a client left with fewer credits by
+// each such request a drain refuses.
+func TestADrainRefusesAnUnannouncedRequestWithAnInterim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newChained(t, 1<<20, adapter.Deps{})
+		s.tp.Tables()[1].Ops[testproto.OpEcho].Unannounced = true
+		s.p.Drain()
+		before := s.client.Balance()
+		echo := echoIn(1, 7)
+		echo.Credits = 2
+		s.serve(echo)
+		if r := s.recvOne(); !r.Interim || r.ID != keyOf(1) {
+			t.Errorf("the request the drain refused is answered %+v, want an interim", r)
+		}
+		if got := s.client.Balance() - before; got != 2 {
+			t.Errorf("the refusal granted %d credits, want the 2 asked", got)
+		}
+		if !s.sentNothing() {
+			t.Error("more was sent after the refusal")
+		}
+	})
+}
+
+// A request of an Unannounced row cannot park: it is answered the fault status at
+// once and nothing is left waiting (§4.7). Catches a park whose client is sent an
+// interim, or is told nothing for as long as it lasts.
+func TestAnUnannouncedRequestCannotPark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHeld(t, 1<<20, adapter.Deps{}, newManualClock())
+		s.tp.Tables()[1].Ops[testproto.OpPark].Unannounced = true
+		s.serve(s.parkChain(1, "f")...)
+		rs, err := s.client.Recv()
+		if err != nil || len(rs) != 2 || rs[0].Status != testproto.StatusOK || rs[1].Interim || rs[1].ID != 2 || rs[1].Status != testproto.StatusFault {
+			t.Errorf("the chain is answered %+v (%v), want the PutFH's success and the Park's fault", rs, err)
+		}
+		synctest.Wait()
+		if n := s.p.Runs(); n != 0 || s.exists("f") {
+			t.Errorf("%d requests still run and the file was made (%v), want neither", n, s.exists("f"))
+		}
+	})
+}
+
 // A held Create whose interim does not encode closes its connection as a
 // wiring fault, as the same stage failing off the held path does, never as a
 // violation, which §10.1 keeps for a protocol's own Conn.Close.

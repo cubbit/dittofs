@@ -210,6 +210,45 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	return out, err
 }
 
+// OverwriteMarkers sets the markers of the file h names that mask names to what
+// flags holds of them, for an open replacing the file's content: by the
+// overwrite's right, write data and write attributes, not ownership (RFC 7
+// §7.7). A mask naming any other flag, and a file with no content to replace,
+// a directory or a symbolic link, are refused.
+//
+// decision: a method of its own, though RFC 7 §7.7 gives this right to SetAttrs
+// through the open's grant, which SetAttrs does not take. Fold it into SetAttrs
+// once that takes an OpenGrant.
+func (f Files) OverwriteMarkers(ctx context.Context, id entity.Identity, h entity.Handle, flags, mask entity.FileFlags) (entity.File, error) {
+	if mask&^entity.Markers != 0 {
+		return entity.File{}, merrs.NewInvalidArgumentError("an overwrite replaces the markers alone")
+	}
+	var out entity.File
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		switch {
+		case file.IsDir():
+			return merrs.NewIsDirectoryError(file.ID.String())
+		case !file.HasContent():
+			return merrs.NewInvalidArgumentError("an overwrite of a file with no content")
+		}
+		if err := authorize(tx, id, file, entity.WriteData|entity.WriteAttributes); err != nil {
+			return err
+		}
+		out = file.Apply(entity.Attrs{}.WithFlagsIn(flags, mask), tx.Now())
+		changed(tx, &out)
+		return putFile(tx, file.Version, out)
+	})
+	return out, err
+}
+
 // folded is set as f, with the owner and group a change or a create leaves it,
 // stores it (entity.ACLSet.Folded). No caller matches an owner or a group
 // whose record is deleted, so no entry is folded into it.
