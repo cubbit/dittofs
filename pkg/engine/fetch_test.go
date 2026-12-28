@@ -107,6 +107,9 @@ type rigOpts struct {
 	// placeOn places lives on the device it names. Only the first device's
 	// journal is the rig's j, wrapped, with its faults and refusals.
 	second bool
+	// clones holds clones' sources in the real open-state table, so a
+	// clone's batches run.
+	clones bool
 }
 
 // The rig's journal identities and second device, when rigOpts.second asks
@@ -123,6 +126,9 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	r := &remoteRig{logs: &lockedBuffer{}, spans: &spanSink{}}
 	deps := []func(*engine.Deps){func(d *engine.Deps) {
 		d.Logger = slog.New(slog.NewTextHandler(r.logs, nil))
+		if c, ok := d.Content.(metadata.Content); ok {
+			d.Content = c.WithLogger(d.Logger) // as the fixture passes its own
+		}
 		d.Tracer = r.spans.tracer
 		if o.content != nil {
 			d.Content = o.content(d.Content)
@@ -149,7 +155,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 			}
 		})
 	}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }, unstarted: o.second})
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, openState: o.clones, kv: func(db kv.KV) kv.KV { r.db = db; return db }, unstarted: o.second})
 	if o.second {
 		r.startOnTwoDevices(t)
 	}
