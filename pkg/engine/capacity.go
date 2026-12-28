@@ -137,6 +137,14 @@ func (r row) answer() error {
 
 // tableAnswer is err as the table answers it when err is a capacity refusal,
 // without counting or logging it: for a call that answers no client.
+//
+// decision: a refusal answered here cancels no read-ahead, as answeringRefusals'
+// cancelFor does: the calls that come here (the removal loop's clone reserve,
+// a clone's staging, Forget at Drop) answer no client and retry, and a fill
+// that meets the same limit is refused by the journal, so the cost is a
+// prefetch's remote bytes wasted, never a write refused or data lost.
+// Withdrawn if background refusals are measured wasting remote egress on
+// prefetches.
 func tableAnswer(err error) (error, bool) {
 	r, ok := capacityRefusal(err)
 	if !ok {
