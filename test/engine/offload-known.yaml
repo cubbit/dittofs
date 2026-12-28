@@ -227,7 +227,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 clone resumed at a full limit, the remote half: a clone crashed before its phase 1 on a share at its journal limit with the remote down is resumed by the restart''s Start over every bound share; an open of the destination and a write into the source answer ErrDelay(DelayCapacity), never DelayClone; the clone finishes once the remote returns. Also waits on CrashAll, the restart that hands Start every bound share (epic 18). Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  reason: 'RFC 8 section 2.5 clone resumed at a full limit, the remote half: a clone crashed before its phase 1 on a share at its journal limit with the remote down is resumed by the restart''s Start over every bound share; an open of the destination and a write into the source answer ErrDelay(DelayCapacity), never DelayClone; the clone finishes once the remote returns. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/reachable
@@ -407,19 +407,19 @@
   issue: '#6315'
 
 - test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_offloaded
-  message: 'fixture: the restart of every bound share after a change is not built'
+  message: 'fixture: the lost-journal acknowledgement is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_nothing
-  message: 'fixture: the restart of every bound share after a change is not built'
+  message: 'fixture: the lost-journal acknowledgement is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg''s twin: with no removal recorded, the second share handed to Start beside the lost device''s share attaches, so the rm-row leg fails for the removal and not for the fixture. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg''s twin: with no removal recorded, the second share handed to Start beside the lost device''s share attaches, so the rm-row leg fails for the removal and not for the fixture. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/pieces_below_their_version
@@ -565,14 +565,6 @@
   category: feature
   reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where the cleared check attaches the refused device''s share: the other device''s share serves and the refused share attaches over its own journal, but a write after the late attach answers the verifier the served share answered before it. Fails at the late attach''s verifier, which epic 19''s T19.7 builds with the attach''s steps 6 and 7, and turns green there.'
   issue: '#6322'
-
-- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction
-  message: 'the restart of every bound share answering Start''s error is not built'
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the failed-start leg: with the first device refused and the served device''s start transaction (step 2, its shard''s incarnation) failing, Start returns that error and, once the check clears, nothing opens the directory. Fails at the fixture''s restart of every bound share answering Start''s error (epic 18''s T18.10); epic 19 turns it green.'
-  issue: '#6315'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_recovery
   message: 'the retried open''s recovery reads the failing segment: not within'

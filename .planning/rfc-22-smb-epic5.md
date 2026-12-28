@@ -228,7 +228,7 @@ Rules: 2, 7, 12.
 
 **Covers:** R2, R10, R11, R17, R18, R20, R49.
 
-**Deliverables:** `protocol/sessions.go`: the node ID and the node epoch read once per new session (§9, point 2), add, look up by connection and by ID, channels, the key source E3 declares, teardown once at the last channel, and a gate that holds a reconnect of a session until its cleanup ends or its `Disconnect` is handed to `Deps.Retry`; the end of a session is fired once here, and T5.4 decides `Last`, `Gen` and the retries; `ConnInfo.Session` set as §9, point 3 settles.
+**Deliverables:** `protocol/sessions.go`: the node ID and the node epoch read once per new session (§9, point 2), add, look up by connection and by ID, channels, a new session's `Trees` (epic 6, D3), carried by the `Session` a re-authentication publishes and ended with `RemoveAll` at teardown, the key source E3 declares, teardown once at the last channel, and a gate that holds a reconnect of a session until its cleanup ends or its `Disconnect` is handed to `Deps.Retry`; the end of a session is fired once here, and T5.4 decides `Last`, `Gen` and the retries; `ConnInfo.Session` set as §9, point 3 settles.
 
 **Acceptance criteria:** session IDs start at 1 and are never reused in a process; losing one of two channels calls nothing; losing the last calls `Disconnect` once; a slow cleanup of one session delays no other; the registry passes E3's key source conformance suite.
 

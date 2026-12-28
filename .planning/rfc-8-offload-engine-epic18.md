@@ -1043,13 +1043,18 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
 - **Acceptance criteria:**
   - A restart through each hands `Start` both of the fixture's shares when both were bound, and
     only the first when only it was.
-  - `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` resumes its clone in `Start`.
+  - `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` still stops at New's refusal of the
+    syncer (`fixture: the syncer is not composed`), so it cannot reach `CrashAll` yet; its entry
+    stays, its reason no longer naming `CrashAll`, and it resumes its clone in `Start` once epic 16
+    composes the syncer.
   - `TestRFC8A_AttachAfterDeviceLossAcknowledged`'s rm-row subtests run past the control: the leg
     fails on an engine that attaches a share whose rm row reads offloaded, and its twin, without
     the removal, shows the share attaching; both entries' messages are rewritten to the lost-journal
     acknowledgement's refusal, for epic 19.
   - `TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction` runs past
-    `RestartAllAnsweringStart` to `RefuseOpensOn`, epic 19's, its message rewritten to that refusal.
+    `RestartAllAnsweringStart` and passes, since `RefuseOpensOn` is already built, so its entry is
+    removed. Its fixture has two devices, which already hands `Start` the second share, so the
+    control's unit tests, not this row, cover the new hand-off.
 - **Tests:** a unit test per control over the fixture: the shares `Start` was handed, and for
   `RestartAllAnsweringStart` a failing start transaction answered as its error.
 - **Rules:** rule 6, the entries rewritten as above.

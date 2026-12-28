@@ -325,6 +325,24 @@ type Budget struct {
 	File  int // each file in the commit: its offload fence
 }
 
+// IntentDomain is what a put intent's epoch is the epoch of.
+type IntentDomain uint8
+
+const (
+	DomainShard IntentDomain = iota + 1
+	DomainGC
+)
+
+// Intent is a put intent: the name may still be put and committed, under
+// the epoch of its domain; for a shard, by the primary named.
+type Intent struct {
+	Domain    IntentDomain
+	ID        uint64
+	Epoch     uint64
+	Node      [16]byte
+	NodeEpoch uint64
+}
+
 // RemovalKind is the operation a removal record recorded.
 type RemovalKind uint8
 

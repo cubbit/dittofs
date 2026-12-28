@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -85,6 +86,12 @@ var vectors = []vector{
 		negotiateContext{ContextType: 8, Signing: signingCapabilities{Algorithms: []uint16{2}}},
 	)},
 	{"MULTI_PROTOCOL_NEGOTIATE", true, "multi-protocol-negotiate-reply", 0, sambaReply(0x02FF, 0x07, 0x01dd932a4993a446)},
+	{"TREE_CONNECT", false, "samba-tree-treeconnect-request", 0x0311, &wire.TreeConnectRequest{TreeConnect: wire.TreeConnect{Path: `\\ref.dittofs.ad\profiles`}}},
+	{"TREE_CONNECT", false, "samba-tree-treeconnect-ipc-request", 0x0311, &wire.TreeConnectRequest{TreeConnect: wire.TreeConnect{Path: `\\ref.dittofs.ad\IPC$`}}},
+	{"TREE_CONNECT", true, "samba-tree-treeconnect-reply", 0x0311, &treeConnectResponse{ShareType: 1, MaximalAccess: 0x001F01FF}},
+	{"TREE_CONNECT", true, "samba-tree-treeconnect-ipc-reply", 0x0311, &treeConnectResponse{ShareType: 2, MaximalAccess: 0x001F00A9}},
+	{"TREE_DISCONNECT", false, "samba-tree-treedisconnect-request", 0x0311, &treeDisconnectRequest{}},
+	{"TREE_DISCONNECT", true, "samba-tree-treedisconnect-reply", 0x0311, &treeDisconnectResponse{}},
 }
 
 // golden reads one of wire's golden messages.

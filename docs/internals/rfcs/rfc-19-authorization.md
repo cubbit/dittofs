@@ -429,7 +429,9 @@ after the service has admitted the call and resolved the caller
    write data and append
    ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)).
    The marker's refusal of a delete is the delete's own, not a right removed
-   here, since an open asking delete to rename the file is allowed.
+   here, since an open asking delete to rename the file is allowed. The marker
+   an open itself sets, on a file it makes or overwrites, removes nothing from
+   that open's `G`.
 9. **Cut to the ceiling**: the granted set `G` is what steps 3–8 granted, within
    `C`. `Granted` returns the part of its `want` in `G`. `Authorize` succeeds exactly when every right in
    `want` is in `G`, and is refused `ErrAccess` otherwise; a maximal request as
@@ -714,11 +716,24 @@ A share whose policy asks for access-based enumeration (the share setting of
 [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings),
 spelled on the wire by RFC 22) has every listing the service returns on it, to a
 call that does not state `ListsEveryEntry`
-([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), filter each entry: an entry is listed only when `Granted` on its file, through the
-listed directory, holds read data, read attributes, read extended attributes or
-read the ACL. Each entry's answer is an ordinary `Granted`, run at the chokepoint
-and keyed as RFC 7 §7.5 says; no adapter decides it. `LookupEntry` is a listing
-of one name and is filtered the same: a hidden name answers as a missing one.
+([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), filter each entry: an entry is listed only when its file itself grants the caller
+read data, read attributes, read extended attributes and read the ACL, all four,
+as MS-SMB2 3.3.5.18 asks. The file grants what steps 5 and 6 of §3.1 give: the owner's implicit rights, and the walk
+over its stored ACL or the ACL its mode implies. Step 7 does not count: the listed
+directory's list right does not make an entry's attributes readable here. A
+privileged caller is listed every entry (step 3). The chokepoint decides each
+entry, in the transaction that lists it; no adapter decides it. `LookupEntry` is a
+listing of one name and is filtered the same: a hidden name answers as a missing
+one. An entry hidden or listed selects no audit event, as a query that asks no
+right selects none (§3.6); the decision to list the directory is audited as any
+other.
+
+> decision: the filter is not an ordinary `Granted`. Whoever lists a directory
+> holds list on it, and step 7 grants read attributes on every file in it to
+> such a caller, so a filter counting that right would hide nothing. Nor may the
+> filter count read attributes where an implementation answers it to every caller
+> for the service's own reads of a file's record. Overturn when `Granted` can be
+> asked for the file's own answer, without the parent's.
 
 > decision: access-based enumeration filters every listing except one from a
 > profile stating `ListsEveryEntry`; both NFS profiles state it, so an NFS
@@ -1305,7 +1320,7 @@ server.
 | §3.4 privilege in access queries | On a mode-000 file owned by alice, on an export leaving root unsquashed: NFS `ACCESS` asking `READ` as uid 0 reports `READ`, and the read succeeds. Over SMB, a backup-intent open by an authenticated `admin` of a file whose DACL refuses it write: assert the open granted and `MaximalAccess` without write. |
 | §3.6 audit selection | With the share's policy honouring file entries and an inheritable failed-write audit entry on the root: a refused write by bob over SMB and over NFS each emit one event; a granted write emits none; with the policy off, none. A privileged caller's refused execute emits one. With a successful-read entry: a maximal-only open granted read emits one. With a failed-write entry: a maximal-only open of a file granting bob nothing emits one. An `ACCESS` query emits none. |
 | §3.5 system security | As a file's owner without `admin`: SMB query of the SACL is `STATUS_PRIVILEGE_NOT_HELD`, NFS `sacl` is refused. As an `admin` over `AUTH_SYS`, where `admin` is never set: refused. As an authenticated `admin`: both succeed, and an SMB open asking `ACCESS_SYSTEM_SECURITY` is granted with the right in its grant; a maximal request alone does not include it. Under an admission narrowed to read-only, as that `admin`: the open asking it is granted, a SACL query and a `sacl` `GETATTR` succeed, and a SACL set and a `sacl` `SETATTR` are refused. An open made before the narrowing cannot set the SACL after it. |
-| §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. |
+| §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. A file whose ACL grants bob all four rights: listed. One whose ACL lacks any one of them, or a directory of mode 0711, though he may list its parent: hidden, and `LookupEntry` of its name answers `ErrNotFound` as for a missing one. |
 | §3.8 locks outside an open | Over NFSv3's lock manager, as bob on alice's 0600 file: a read lock and a write lock refused. On a 0644 file: both allowed. As alice on her own 0200 file: a write lock allowed, by ownership. |
 | §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
 | §4.4 create-time ACL | Put an inheritable failed-write audit entry on the root. As bob, `OPEN(CREATE)` with an `acl` attribute, and over SMB a `CREATE` with a `SecD` without a SACL: assert the inherited audit entry kept, and another caller's refused write emits one event. A `SecD` carrying a SACL from a non-admin: refused. |
