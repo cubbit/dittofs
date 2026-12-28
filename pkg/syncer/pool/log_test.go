@@ -2,12 +2,15 @@ package pool_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -223,4 +226,68 @@ func TestSecondOutageLogsOnlyItsOwnRefusals(t *testing.T) {
 	if want := first + runs[1].healed - runs[1].turned; last.Transitions != 4 || last.Unhealthy != want {
 		t.Errorf("Stats after two outages: Transitions %d, Unhealthy %v; want 4, %v", last.Transitions, last.Unhealthy, want)
 	}
+}
+
+// heldLines is a slog.Handler that keeps each line's message, holding the
+// lines whose message is hold until release closes.
+type heldLines struct {
+	hold    string
+	release chan struct{}
+	mu      sync.Mutex
+	msgs    []string
+}
+
+func (h *heldLines) Enabled(context.Context, slog.Level) bool { return true }
+func (h *heldLines) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h *heldLines) WithGroup(string) slog.Handler            { return h }
+
+func (h *heldLines) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.hold {
+		<-h.release
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.msgs = append(h.msgs, r.Message)
+	return nil
+}
+
+// A store whose window tripped it on denials, so n is above one, is
+// re-admitted by its own probes, and the sink holds that re-admission's line
+// while the first put after it is denied, which turns put unhealthy again at
+// once. The lines still come in the order of the turns, the re-admission's
+// before the new outage's, so the log does not end on a healthy store that
+// refuses puts (RFC 3 §2.8).
+func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		h := &heldLines{hold: "store healthy", release: make(chan struct{})}
+		e := newCodec(t, envMax, remote.ChecksumNone)
+		startEnv(t, e, 1, 1, slog.New(h))
+		r := &probeRig{env: e, log: &probeLog{clock: e.clock}}
+		a := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		r.tripByWindow(t, a)
+		r.healedAt(t, a, remote.DirPut, r.clock.Elapsed()+pool.ReadmitCap)
+		synctest.Wait() // the re-admission's line is held in the sink
+
+		undo := a.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Fail(denied(remote.CauseAccess)))
+		defer undo()
+		p := blockOf(a.suite(t), 0, 1, trafficBlock)
+		errc := make(chan error, 1)
+		go func() { errc <- a.f.Upload(t.Context(), p.Name, 1, p.Attempt) }()
+		synctest.Wait() // the denied put's turn is waiting on, or wrote, its line
+		close(h.release)
+		if err := <-errc; !errors.Is(err, remote.ErrDenied) {
+			t.Fatalf("Upload after the re-admission = %v, want its denial", err)
+		}
+		synctest.Wait()
+
+		h.mu.Lock()
+		got := slices.Clone(h.msgs)
+		h.mu.Unlock()
+		got = slices.DeleteFunc(got, func(m string) bool { return m != "store healthy" && m != "store unhealthy" })
+		want := []string{"store unhealthy", "store healthy", "store unhealthy"}
+		if !slices.Equal(got, want) {
+			t.Errorf("lines %q, want %q: a turn's line comes after the line of the turn before it", got, want)
+		}
+	})
 }
