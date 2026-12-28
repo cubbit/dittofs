@@ -499,6 +499,9 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	authed, admin := bob, bob
 	authed.Authenticated, admin.Admin = true, true
 	anonymous := entity.Identity{Principal: entity.AnonymousPrincipal, Access: entity.AccessRead}
+	root := entity.Identity{Principal: entity.RootPrincipal, Group: entity.RootPrincipal, Access: entity.AccessRead}
+	wheel := bob
+	wheel.Group = entity.RootPrincipal
 	for _, c := range []struct {
 		who          entity.Principal
 		yes, no      entity.Identity
@@ -508,6 +511,7 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 		{entity.BuiltinUsers, authed, bob, "BUILTIN\\Users", "an asserted identity"},
 		{entity.Administrators, admin, bob, "Administrators", "a caller not marked admin"},
 		{entity.AnonymousPrincipal, anonymous, bob, "anonymous", "a caller acting as itself"},
+		{entity.RootPrincipal, root, wheel, "root", "a caller who only holds its gid"},
 	} {
 		must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: c.who}))
 		if err := files.Authorize(ctx, c.yes, h, nil, nil, read); err != nil {
@@ -538,9 +542,14 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	if _, err := files.SetACL(ctx, f.admin, h, unknownAudit); !isCode(err, merrs.ErrInvalidArgument) {
 		t.Errorf("an audit entry naming an unknown special principal: %v, want ErrInvalidArgument", err)
 	}
-	// No caller matches root yet, so a deny naming it would fail open.
-	if err := set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: entity.RootPrincipal}); !isCode(err, merrs.ErrInvalidArgument) {
-		t.Errorf("a deny naming root was stored: %v", err)
+	// Catches a deny naming root that is refused, or stored and held against
+	// nobody or against everybody in root's group.
+	must(t, set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: entity.RootPrincipal}, entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Everyone}))
+	if err := files.Authorize(ctx, root, h, nil, nil, read); !isDenied(err) {
+		t.Errorf("root under a deny naming it: %v, want denied", err)
+	}
+	if err := files.Authorize(ctx, wheel, h, nil, nil, read); err != nil {
+		t.Errorf("a caller who only holds root's gid, under a deny naming root: %v", err)
 	}
 
 	must(t, set(entity.ACE{Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: read, Who: entity.CreatorOwner},

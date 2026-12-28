@@ -536,8 +536,7 @@ func (a ACL) LimitsOwner() bool {
 // deny in Entries, audit and alarm in Audit, each naming a principal an
 // entry may hold. An entry of any kind naming a special principal that is
 // not well known is invalid (RFC 19 §2.8): no caller matches it, so a deny
-// would fail open, and any other entry has no ID to store. A deny naming
-// root is invalid too, for the same reason a deny naming the unknown one is.
+// would fail open, and any other entry has no ID to store.
 //
 // decision: an entry naming a bare number (NumericUser, NumericGroup) is
 // valid here, as an inherited CREATOR OWNER or CREATOR GROUP entry becomes
@@ -550,12 +549,6 @@ func (a ACL) LimitsOwner() bool {
 func (a ACL) Valid() bool {
 	for _, e := range a.Entries {
 		if (e.Type != ACEAllow && e.Type != ACEDeny) || !e.Who.nameable() {
-			return false
-		}
-		// decision: a deny naming root is refused like an unknown one, since no
-		// access check matches root until resolution maps a claimed uid 0 to
-		// it. Accept it once the check matches root's callers.
-		if e.Type == ACEDeny && e.Who == RootPrincipal {
 			return false
 		}
 	}

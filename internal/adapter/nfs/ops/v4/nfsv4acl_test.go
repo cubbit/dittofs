@@ -64,8 +64,8 @@ const everyListFlag = vfs.ACLProtected | vfs.ACLAutoInherited | vfs.ACLDefaulted
 // corpus is n ACLs the model holds, drawn from a seeded source: both lists,
 // each kind in its list, every entry flag, every right, every list flag, and
 // every special and well-known principal and the rig's users and groups,
-// with no deny naming root, which the store refuses, and no unfolded owner
-// pair, which a set folds. Each is in the form the store keeps.
+// with no unfolded owner pair, which a set folds. Each is in the form the
+// store keeps.
 func (r *aclRig) corpus(n int) []vfs.ACL {
 	rng := rand.New(rand.NewPCG(1, 2))
 	who := []vfs.Principal{
@@ -83,9 +83,6 @@ func (r *aclRig) corpus(n int) []vfs.ACL {
 				if rng.IntN(3) == 0 {
 					e.Flags |= f
 				}
-			}
-			if e.Type == vfs.ACEDeny && e.Who == vfs.RootPrincipal {
-				e.Type = vfs.ACEAllow
 			}
 			if k := len(es); k > 0 && (e.Who == vfs.CreatorOwner || e.Who == vfs.CreatorGroup) && (es[k-1].Who == vfs.Owner || es[k-1].Who == vfs.OwnerGroup) {
 				e.Mask = es[k-1].Mask ^ vfs.ReadData // never the second of an owner pair
