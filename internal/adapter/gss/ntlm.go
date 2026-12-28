@@ -40,6 +40,7 @@ type ntlm struct {
 	// its connection's again once Step returns.
 	negotiate, challenge []byte
 	ctx                  *Context
+	marksMIC             bool // the client the context names marks its MICs
 }
 
 // Step takes the NEGOTIATE, then the AUTHENTICATE. Every error is
@@ -78,6 +79,10 @@ func (n *ntlm) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 // every other but one is SignIn's to answer: a response with no user name,
 // refused here and recorded, since SignIn never sees it. Whoever sets a null
 // or a guest session up records it.
+//
+// decision: guest with an empty password never reaches SignIn, so an account of
+// that name with no password is only ever a guest session. RFC 22 §4.1 has the
+// reasons and what overturns it.
 func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (*Context, error) {
 	switch {
 	case a.User == "" && len(a.NTResponse) == 0 && (len(lm) == 0 || len(lm) == 1 && lm[0] == 0): // MS-NLMP 3.2.5.1.2
@@ -94,7 +99,13 @@ func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (
 	if err != nil {
 		return nil, err
 	}
-	return &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}, nil
+	// decision: MsvAvFlags is read once SignIn has accepted the response, so
+	// the bytes are the client's own and no one on the path can clear the mark.
+	// Overturned if SignIn ever answers the flags it read.
+	n.marksMIC = marksMIC(a.NTResponse)
+	c := &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}
+	c.MIC, c.VerifyMIC = ntlmMICs(res.Keys.Session, a.Flags)
+	return c, nil
 }
 
 // isGuest reports whether user is "guest", ASCII case ignored. EqualFold also
@@ -105,11 +116,17 @@ func isGuest(user string) bool {
 
 // noPassword is the NT hash of the empty password, MD4 of no bytes: public, so
 // checking a response against it gives the adapter no secret.
-var noPassword = [16]byte{0x31, 0xd6, 0xcf, 0xe0, 0xd1, 0x6a, 0xe9, 0x31, 0xb7, 0x3c, 0x59, 0xd7, 0xe0, 0xc0, 0x89, 0xc0}
+var noPassword = [md5.Size]byte{0x31, 0xd6, 0xcf, 0xe0, 0xd1, 0x6a, 0xe9, 0x31, 0xb7, 0x3c, 0x59, 0xd7, 0xe0, 0xc0, 0x89, 0xc0}
 
 // provesNoPassword reports whether a's NT response is the NTLMv2 response of
 // the empty password to challenge, for a guest's name and the domain as sent
 // (MS-NLMP 3.3.2).
+//
+// decision: a proof with no client blob after it is accepted when it matches,
+// though MS-NLMP 2.2.2.8 gives every NTLMv2 response one and SignIn refuses a
+// response without: an empty response gets the same guest session, so refusing
+// this one would keep nobody out. Overturned if a guest session ever depends on
+// what the blob holds.
 func provesNoPassword(a *vfs.NTLMAuthenticate, challenge [8]byte) bool {
 	if len(a.NTResponse) < md5.Size {
 		return false

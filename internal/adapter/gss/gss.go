@@ -1,7 +1,8 @@
 // Package gss is the GSS-API mechanisms both adapters drive: each turns a
-// peer's tokens into a Context through the service's SignIn. It holds no
-// secret: the keytab, the replay cache and every check of a ticket are the
-// authenticator's behind SignIn, which no adapter package imports.
+// peer's tokens into a Context, through the service's SignIn, but for a null or
+// a guest session's, which proves nothing. It holds no secret: the keytab, the
+// replay cache and every check of a ticket are the authenticator's behind
+// SignIn, which no adapter package imports.
 package gss
 
 import (
@@ -27,15 +28,18 @@ type Context struct {
 	// ProofSecret by NTLM, and ProofNone for a null or a guest session, which
 	// has no Evidence and no Keys. Identity answers it.
 	Proof vfs.ProofKind
-	// Guest is the user name a guest session's client presented. It is empty
-	// in every other context, and so tells a guest's from a null session's.
+	// Guest is the user name a guest session's client presented. It is empty in
+	// every other context, a signed-in user's too, so it tells a guest's from a
+	// null session's only once Proof is ProofNone.
 	Guest string
 	// Keys are what SignIn returned, Session the context key, kept whole.
 	// They key the context's per-message tokens and are never copied into an
 	// Identity.
 	Keys vfs.Keys
 
-	// The per-message operations are Kerberos's; NTLM's context has none.
+	// The per-message operations. Kerberos's context has all four. NTLM's has
+	// the first two, for the mechanism list's MIC alone (ntlmMICs), and a null
+	// or a guest session's has none.
 
 	// MIC is RFC 4121 §4.2.6.1's MIC token over msg's parts joined in order,
 	// each read where it lies: the RPCSEC_GSS verifier, and krb5i's checksum

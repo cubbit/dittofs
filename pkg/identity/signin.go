@@ -18,10 +18,11 @@ import (
 // anonymous session.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
-	// ServerNames is what an NTLM CHALLENGE says the server is called. It is
-	// ErrUnavailable while no settings are applied.
+	// ServerNames is what an NTLM CHALLENGE says the server is called, and
+	// whether a NEGOTIATE names Kerberos. It is ErrUnavailable while no
+	// settings are applied.
 	//
-	// decision: a caller reads the names for each CHALLENGE and keeps none. A
+	// decision: a caller reads them for each message and keeps none. A
 	// settings change, a join and a leave change them while the server runs,
 	// and a client's response names the computer it was told, which a domain
 	// controller may refuse once it is not the machine account's. Overturned if
@@ -56,6 +57,7 @@ type ServerNames struct {
 	DNSComputer string // the host's name as its operating system reports it, without a trailing dot, or Computer in lower case when it reports none
 	DNSDomain   string // the directory's realm in lower case when joined, else the host name's own domain, empty when it has none
 	Joined      bool   // the installation is joined to its directory's domain
+	Kerberos    bool   // a key is held for a cifs service name, so an SMB client's ticket can be checked
 }
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded

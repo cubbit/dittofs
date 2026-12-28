@@ -630,7 +630,7 @@ package identity // pkg/identity
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Keyless(ctx context.Context, k KeylessSetup) // records a setup that reached no SignIn (§3.6); decides nothing
-	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries, and whether a NEGOTIATE names Kerberos (RFC 22 §4.1)
 }
 
 // ServerNames are the installation's own names, the settings' and the directory's
@@ -640,6 +640,7 @@ type ServerNames struct {
 	DNSComputer            string // the gateway host's
 	DNSDomain              string // the realm when joined, else the host's own, or empty
 	Joined                 bool
+	Kerberos               bool   // a key is held for a cifs service name, imported or derived (§3.3)
 }
 
 // KeylessSetup is an SMB session setup the adapter answered without SignIn.

@@ -312,7 +312,8 @@ type Shares interface {
 type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)
-	// ServerNames is the names an NTLM CHALLENGE carries, read for each one.
+	// ServerNames is the names an NTLM CHALLENGE carries, and whether a
+	// NEGOTIATE names Kerberos, read for each one.
 	ServerNames(ctx context.Context) (ServerNames, error)
 	// Keyless records an SMB session setup that made no SignIn: a null or a
 	// guest session, or the refusal of one that is neither. It decides nothing.

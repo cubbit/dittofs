@@ -36,6 +36,7 @@ func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 	}{
 		{name: "nothing at all", edit: noResponses},
 		{name: "an LM response of one zero byte", edit: func(a *gsstest.NTLMAuthenticate) { noResponses(a); a.LM = []byte{0} }},
+		{name: "no responses, but a session key", edit: func(a *gsstest.NTLMAuthenticate) { a.LM, a.NT, a.MIC = nil, nil, nil }},
 		{name: "guest with the empty password", user: "guest", want: "guest"},
 		{name: "guest with the empty password, under a domain", user: "Guest", domain: "CORP", want: "Guest"},
 		{name: "guest with the empty password, under a domain in mixed case", user: "guest", domain: "Corp", want: "guest"},
@@ -49,6 +50,7 @@ func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 
 		{name: "guest with a password", user: "guest", password: password, want: signIn},
 		{name: "guest with the empty password's response changed", user: "guest", edit: func(a *gsstest.NTLMAuthenticate) { a.NT[len(a.NT)-1] ^= 1 }, want: signIn},
+		{name: "guest with the last byte of the proof changed", user: "guest", edit: func(a *gsstest.NTLMAuthenticate) { a.NT[15] ^= 1 }, want: signIn},
 		{name: "guest with a response cut short", user: "guest", edit: func(a *gsstest.NTLMAuthenticate) { a.NT = a.NT[:15] }, want: signIn},
 		{name: "guest with the response of another domain", user: "guest", domain: "CORP", edit: func(a *gsstest.NTLMAuthenticate) { a.Domain = "LAB" }, want: signIn},
 		{name: "guest spelled with a long s", user: "gue\u017ft", want: signIn},
