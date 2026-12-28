@@ -1489,11 +1489,13 @@ func TestAnOverwritingOpenBreaksReadCaching(t *testing.T) {
 		name     string
 		access   entity.AccessMask
 		key      LeaseKey // of the overwriting open, by the client it names
+		oplock   bool     // the grant is a batch oplock, not a lease
 		overs    bool
 		recalled bool
 	}{
 		{name: "reading", access: rd, overs: true, recalled: true},
 		{name: "reading attributes", access: attrs, overs: true, recalled: true},
+		{name: "reading attributes, over an oplock", access: attrs, oplock: true, overs: true, recalled: true},
 		{name: "reading, overwriting nothing", access: rd},
 		{name: "under the lease's own key", access: rd, key: LeaseKey{1}, overs: true},
 		{name: "under another key of its client", access: rd, key: LeaseKey{2}, overs: true, recalled: true},
@@ -1505,7 +1507,11 @@ func TestAnOverwritingOpenBreaksReadCaching(t *testing.T) {
 				who = a
 			}
 			file := anyFile()
-			_, g := f.grantOpen(t, a, file, OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rh})
+			held := OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rh}
+			if c.oplock {
+				held = OpenRequest{Access: rd, Want: rwh}
+			}
+			_, g := f.grantOpen(t, a, file, held)
 			req := OpenRequest{Access: c.access, Lease: c.key, Overwrites: c.overs}
 			_, err := f.open(who, file, req)
 			r := f.sink.takeRecalls()
@@ -1516,13 +1522,13 @@ func TestAnOverwritingOpenBreaksReadCaching(t *testing.T) {
 				return
 			}
 			if delayedFor(err) != DelayRecall || len(r) != 1 || r[0].g.ID != g.ID || r[0].to != GrantNone {
-				t.Fatalf("the open: %v, recalls %+v; want ErrDelay and the lease recalled to none", err, r)
+				t.Fatalf("the open: %v, recalls %+v; want ErrDelay and the grant recalled to none", err, r)
 			}
 			if err := f.ack(a, g, GrantNone); err != nil {
 				t.Fatal(err)
 			}
 			if o := f.mustOpen(t, who, file, req); o.Mode.Access != c.access {
-				t.Errorf("the open once the lease ended holds %#x, want %#x", o.Mode.Access, c.access)
+				t.Errorf("the open once the grant ended holds %#x, want %#x", o.Mode.Access, c.access)
 			}
 		})
 	}

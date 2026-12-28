@@ -2139,7 +2139,9 @@ read-attributes, write-attributes and synchronize, plus read-control against
 a lease, breaks no grant, whatever its deny (MS-FSA 2.1.4.12), so a
 client listing a directory's attributes keeps another's lease. An open that
 overwrites the file is no stat open: it is judged as one asking write data,
-whatever it asks. The set is
+whatever it asks. For one asking only attributes, MS-FSA 2.1.4.12 returns before
+it reads the disposition, but the content is gone all the same, and smbtorture's
+`smb2.oplock.exclusive5`, `batch13` and `batch16` expect the break. The set is
 narrower than [§6](#6.%20A%20deny%20mode%20is%20checked%20at%20open)'s: an
 open asking for extended attributes or the security descriptor is outside the
 sharing check but still breaks write caching. "Against a lease" reads the grant,
