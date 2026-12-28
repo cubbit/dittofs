@@ -3,9 +3,12 @@ package gss
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -19,8 +22,9 @@ const maxToken = 1<<16 - 1
 // NEGOTIATE with a CHALLENGE it makes itself: eight bytes read from challenge,
 // crypto/rand's Reader outside tests, and the server's names, asked of svc for
 // each one. The AUTHENTICATE that comes back goes to svc.SignIn with step's
-// Client and the bytes of all three messages, which SignIn checks: it computes
-// no proof itself, and NTLMv1 and LM responses are SignIn's to refuse.
+// Client and the bytes of all three messages, which SignIn checks: NTLMv1 and
+// LM responses are its to refuse. A null and a guest sign-in prove nothing and
+// make no SignIn: their context is keyless, with NTLM turned off too.
 func NTLM(svc vfs.Service, step vfs.SignInStep, challenge io.Reader) Mechanism {
 	return &ntlm{svc: svc, step: step, rand: challenge}
 }
@@ -58,19 +62,69 @@ func (n *ntlm) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 		n.over = false
 		return out, false, nil
 	}
-	a, err := decodeAuthenticate(in)
+	a, lm, err := decodeAuthenticate(in)
 	if err != nil {
 		return nil, false, ntlmFailure(fmt.Errorf("%w: %w", vfs.ErrInvalid, err))
 	}
 	a.Negotiate, a.Challenge = n.negotiate, n.challenge
+	if n.ctx, err = n.accept(ctx, a, lm); err != nil {
+		return nil, false, ntlmFailure(err)
+	}
+	return nil, true, nil
+}
+
+// accept is the context of the AUTHENTICATE a, whose LM response is lm. It
+// tells a null and a guest sign-in from every other as RFC 22 §4.1 does, and
+// every other but one is SignIn's to answer: a response with no user name,
+// refused here and recorded, since SignIn never sees it. Whoever sets a null
+// or a guest session up records it.
+func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (*Context, error) {
+	switch {
+	case a.User == "" && len(a.NTResponse) == 0 && (len(lm) == 0 || len(lm) == 1 && lm[0] == 0): // MS-NLMP 3.2.5.1.2
+		return &Context{}, nil
+	case a.User == "":
+		n.svc.Keyless(ctx, vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: n.step.Client})
+		return nil, errors.New("a response with no user name")
+	case isGuest(a.User) && (len(a.NTResponse) == 0 || provesNoPassword(a, n.step.Challenge)):
+		return &Context{Guest: a.User}, nil
+	}
 	step := n.step
 	step.NTLM = a
 	res, err := n.svc.SignIn(ctx, step)
 	if err != nil {
-		return nil, false, ntlmFailure(err)
+		return nil, err
 	}
-	n.ctx = &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}
-	return nil, true, nil
+	return &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}, nil
+}
+
+// isGuest reports whether user is "guest", ASCII case ignored. EqualFold also
+// folds the long s to an s, but that one takes two bytes.
+func isGuest(user string) bool {
+	return len(user) == len("guest") && strings.EqualFold(user, "guest")
+}
+
+// noPassword is the NT hash of the empty password, MD4 of no bytes: public, so
+// checking a response against it gives the adapter no secret.
+var noPassword = [16]byte{0x31, 0xd6, 0xcf, 0xe0, 0xd1, 0x6a, 0xe9, 0x31, 0xb7, 0x3c, 0x59, 0xd7, 0xe0, 0xc0, 0x89, 0xc0}
+
+// provesNoPassword reports whether a's NT response is the NTLMv2 response of
+// the empty password to challenge, for a guest's name and the domain as sent
+// (MS-NLMP 3.3.2).
+func provesNoPassword(a *vfs.NTLMAuthenticate, challenge [8]byte) bool {
+	if len(a.NTResponse) < md5.Size {
+		return false
+	}
+	proof, blob := a.NTResponse[:md5.Size], a.NTResponse[md5.Size:]
+	key := hmacMD5(noPassword[:], utf16LE(strings.ToUpper(a.User)+a.Domain))
+	return hmac.Equal(proof, hmacMD5(key, challenge[:], blob))
+}
+
+func hmacMD5(key []byte, parts ...[]byte) []byte {
+	m := hmac.New(md5.New, key)
+	for _, p := range parts {
+		m.Write(p)
+	}
+	return m.Sum(nil)
 }
 
 // offer is the CHALLENGE that answers the NEGOTIATE in, and keeps both.
