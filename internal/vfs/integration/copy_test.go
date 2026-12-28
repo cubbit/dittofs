@@ -68,11 +68,11 @@ func TestV22CopyAndClone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Every journal write holds a spare while it runs, and each of the
-			// fixture's two streams takes one more at its first roll: the
+			// fixture's streams takes one more at its first roll: the
 			// fixture's pool of two can refuse the row's byte write
 			// retry-later whenever its refill lags behind the row's first
-			// writes. Four covers two writes at once and both first rolls.
-			c := compose(t, enginetest.WithSpares(2+2))
+			// writes. The pool here covers two writes at once and every first roll.
+			c := compose(t, enginetest.WithSpares(2+enginetest.Streams))
 			src := c.written(t, "src", c.alice.Principal, 0o644, []byte("copy"))
 			dst := c.written(t, "dst", c.alice.Principal, 0o6777, []byte("data"))
 			ctx, cancel := context.WithTimeout(t.Context(), backstop)
@@ -171,7 +171,10 @@ func TestV26(t *testing.T) {
 	})
 
 	t.Run("a copy past its deadline is short and its running chunk completes", func(t *testing.T) {
-		c := compose(t)
+		// The first writes below take a spare at each stream's first roll, and
+		// each chunk of the copy reserves cloneSpares at once: a pool with room
+		// for both refuses no chunk while its refill lags.
+		c := compose(t, enginetest.WithSpares(enginetest.Streams+cloneSpares))
 		const size = 200 << 20
 		// Each file holds a marker at the start and the end of each chunk,
 		// and holes between, so the share's small journal holds it.
