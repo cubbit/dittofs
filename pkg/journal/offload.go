@@ -40,13 +40,14 @@ type Offer struct {
 //
 // Stamped is false only for a version whose stamp was lost, refused or
 // failed to append; it is offered all the same, and the offload commit
-// rebuilds its born from the file's record in metadata. A neighbour carries no
+// gives it the zero cut until snapshots create cuts to rebuild it from (the
+// decision at the engine's fileCommits). A neighbour carries no
 // stamp: its born is the one on the ref it comes from.
 type OfferedExtent struct {
 	Extent  Extent
 	Version Version
 	Cut     SnapshotCut // the cut its existence commit read; valid only when Stamped
-	Stamped bool        // false: the stamp was lost; the offload commit rebuilds born
+	Stamped bool        // false: the stamp was lost; see the comment above for its born
 }
 
 // Capture names one file to offload and Through, the version the caller's own

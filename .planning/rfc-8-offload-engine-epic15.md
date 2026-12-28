@@ -224,7 +224,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R43 | A block's report waits for no other block, and a failed block holds back none | MUST NOT | RFC 8 §6.3 (O5), §6.8 | T15.9 |
 | R44 | A `report` error leaves the block's extents unmarked and **Dirty** | MUST | RFC 8 §6.3 (Mark) | T15.9 |
 | R45 | An attempt the pipeline gives up has its intent abandoned at once through the abandonment transaction | SHOULD | RFC 8 §6.3 (O4); RFC 6 §7.6 | T15.9 |
-| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9, T15.10 |
+| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan, or in the tail held at its young end, `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9, T15.10 |
 
 **Deadlines and retries**
 
@@ -1033,13 +1033,17 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   than in its `kv.KV`: the store's own conflict retry is `kvtest`'s and `metadatatest`'s. Born is
   checked against hand-built offers in an internal test, since the journal stamps no cut until
   snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
-  gives up its intent at once. A pass that fails after some commits landed still ends `Done`
+  gives up its intent at once, bounded by `abandonTimeout` (ten seconds) of its own so a store
+  that answers nothing cannot hold the pass. The engine's fenced content view records `Intend`,
+  `Commit` and `Abandon` as write transactions (RFC 8 §11.2). A pass that fails after some commits landed still ends `Done`
   each file whose offered content was all reported or held; an offer the limit may have cut is
   `Retry` however much of it was reported (a `decision:` at `limitCut`, relying on the order
   `OffloadMany`'s contract now states); and a throttled file is `Retry` with the pass's failure
   only when that failure stopped bytes of it before any plan took them. `Pass.Guard` is required, as
-  `Capture` is: epic 16's source fills it with the engine's `offerGuard`, which `OffloadPass`
-  in the engine's tests hands a pass today. The rows R46's spec names past the outcome itself
+  `Capture` is, and a self-fenced node refuses it: epic 16's source fills it with the engine's
+  `offerGuard` behind `fenceGate`, as `OffloadPass` in the engine's tests hands a pass today.
+  T16.3 names both, and the limit-cut file's outcome, `Done` and posted again. RFC 8 §6.3 now
+  says a file held by rule returns `Done` (amended 2026-12-28). The rows R46's spec names past the outcome itself
   (not counted toward O6, offered again by `offloadDue`) are handed to T15.10 by this note.
 
 ### T15.10 Deadlines, outcomes and the checks
@@ -1079,8 +1083,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   reached outside the file state's lock, R64); the crash legs above, whose fresh `Run` starts from no state of the first and
   offloads everything (R5); each series read from `offload.Stats`
   after a pass (R51); an unsampled pass's span allocating nothing (R52). O1's crash leg, red (R63).
-  A file whose only unreported extents are in a held last plan or a held young tail is not
-  counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
+  A file whose only unreported extents are in a held last plan or a held young tail, or whose
+  offer the limit cut (once T16.3 answers it `Done`), is not counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
   the maximum age (handed here by T15.9's as-built note, R46, D11).
 - **Rules:** rule 6, the new entry; rule 8, the crash leg's real journal.
 

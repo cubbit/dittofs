@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -42,8 +43,20 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	slices.SortFunc(ids, func(x, y entity.FileID) int { return bytes.Compare(x[:], y[:]) })
 	// decision: the commit waits on a guard a removal holds, as the capture
 	// does, until the removal ends or ctx does; a wait that ctx ends fails
-	// the commit and abandons its attempt. Take the guards without waiting,
-	// and answer the file Retry, if removals are seen to stall passes.
+	// the commit and abandons its attempt. The guards are taken after the
+	// put, in identity order, holding the ones already taken while waiting
+	// on the next, so a truncate or delete of an earlier file of the block
+	// stalls behind that wait until ctx ends, the pass keeping its later
+	// blocks and its segment pins meanwhile and losing the uploaded block.
+	// The guards are held for the whole Store.Commit too, whose ref
+	// replacement grows with the block's chunks. Take the guards without
+	// waiting, and answer the file Retry, if removals are seen to stall
+	// passes or writes to wait on commits.
+	//
+	// decision: neither the commit nor the mark checks the namespace's key
+	// records for destroyed material (RFC 8 §10.4). Add both with the key
+	// lifecycle's destruction; until then nothing evicts what a pass
+	// reported, so no read depends on a block whose material was destroyed.
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
@@ -171,17 +184,26 @@ func overlap[T any](xs []T, ext func(T) journal.Extent, off, end int64) []T {
 	return xs[i:k]
 }
 
+// abandonTimeout bounds an abandon past its pass's context.
+const abandonTimeout = 10 * time.Second
+
 // abandon gives up block name's attempt for cause: its put intent, if it was
 // recorded, is abandoned at once through the store (RFC 8 §6.3 O4), so its
 // object, if any landed, is deleted without waiting for the shard's epoch. A
 // commit that landed with its reply lost consumed the intent, so the abandon
 // finds none and leaves the block and its refs as they are. It runs past
-// ctx's end, since an attempt that ctx's deadline failed is abandoned too.
+// ctx's end, since an attempt that ctx's deadline failed is abandoned too,
+// bounded by abandonTimeout of its own: an abandon cut there leaves the
+// intent for the shard's epoch to supersede, as a crash does.
 //
-// ponytail: the abandon has no deadline of its own, as the store's local
-// transaction ends on its own. Bound it when the store is remote.
+// ponytail: a put the syncer refused at admission never ran, yet its block
+// costs an intent and an abandon, a retired record the deleter visits for an
+// object that never existed. Skip the intent until the put starts if
+// throttled passes are seen to load the store.
 func abandon(ctx context.Context, d Deps, p Pass, name entity.BlockName, cause error) error {
-	if err := d.Store.Abandon(context.WithoutCancel(ctx), p.Namespace, []entity.BlockName{name}); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
+	defer cancel()
+	if err := d.Store.Abandon(ctx, p.Namespace, []entity.BlockName{name}); err != nil {
 		return errors.Join(cause, fmt.Errorf("offload: abandon block %x's put intent: %w", name, err))
 	}
 	return cause

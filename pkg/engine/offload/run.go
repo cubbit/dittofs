@@ -69,6 +69,11 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			return a.finish(d.Clock.Now())
 		})
 	}
+	// decision: a pass whose offered content was wholly removed ends every
+	// file Done, one the offer left out or the limit cut included, since a
+	// removal leaves nothing of the offered files to offload. A file it did
+	// not cover waits for its next age tick, no more. Answer such a file
+	// Retry if removals are seen to strand dirty bytes past that tick.
 	if removed {
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
 	}
@@ -90,7 +95,10 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			if errors.Is(rs[i].Err, remote.ErrThrottled) {
 				rs[i].Outcome = workqueue.Throttled
 				// A pass failure that stopped bytes of the file before any
-				// plan took them is a failure besides its throttled put.
+				// plan took them is a failure besides its throttled put. A
+				// tail Carve held at the limit is in neither, so a pass
+				// failure there turns the file Retry too, erring toward a
+				// retry.
 				if err != nil && (!offered || !covered(o.Dirty, slices.Concat(a.held[f.ID], a.taken[f.ID]))) {
 					rs[i] = workqueue.Result{Outcome: workqueue.Retry, Err: err}
 				}
@@ -113,8 +121,11 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 // without spending the limit, in a segment a repack holds or past the pin
 // bounds, and those it spent the limit on and then dropped as unreadable.
 // Such a file is Done, its bytes still Dirty, and waits for the next
-// offloadDue. Have the journal mark an offer it cut if any of these is seen
-// to cost passes or to strand bytes.
+// offloadDue. Superseded versions count toward the sum though no pass
+// carves them, so once snapshots place hold marks a file offered only them
+// is Done under the limit and Retry at it, never offloaded; carve them then.
+// Have the journal mark an offer it cut if any of these is seen to cost
+// passes or to strand bytes.
 func limitCut(limit int64, offers []journal.Offer) map[journal.FileID]bool {
 	if limit <= 0 {
 		return nil

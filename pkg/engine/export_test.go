@@ -659,7 +659,12 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
 			return e.offerCapture(ctx, b, files)
 		},
-		Guard: e.offerGuard,
+		Guard: func(ctx context.Context, files []entity.FileID) (func(), error) {
+			if err := e.fenceGate(b); err != nil {
+				return nil, err
+			}
+			return e.offerGuard(ctx, files)
+		},
 	}, nil
 }
 

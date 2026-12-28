@@ -412,8 +412,9 @@ func (p *recordedPuts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name 
 
 // RFC 8 §6.3 (Commit), RFC 6 §2.3: the block's record carries the census its
 // stored put answered, each transform's ID, version and material with its
-// fingerprint, and each chunk's place in the block. A census dropped or cut
-// at the conversion fails a field.
+// fingerprint, each chunk's place in the block, and the block's size, the
+// stored object's. A census dropped or cut at the conversion, or a size
+// short of the object, fails a field.
 func TestCommitRecordsTheStoredCensus(t *testing.T) {
 	f, c, id, content := agedPass(t, enginetest.PutsOptions{Encrypt: true}, 88, shortFile)
 	puts := &recordedPuts{Puts: c.d.Puts}
@@ -432,6 +433,12 @@ func TestCommitRecordsTheStoredCensus(t *testing.T) {
 	for _, r := range ranges {
 		at[r.Hash] = r.Range
 	}
+	var start remote.Cursor
+	const listed = 2 // the one block, and room to see a second
+	objs, _, _, err := c.puts.Remote.List(t.Context(), start, listed)
+	if err != nil || len(objs) != 1 {
+		t.Fatalf("objects %v, %v; want the one block", objs, err)
+	}
 	for _, s := range spans(t, f, id, int64(len(content))) {
 		encs := s.Loc.Encodings
 		if len(encs) != len(census) {
@@ -447,6 +454,9 @@ func TestCommitRecordsTheStoredCensus(t *testing.T) {
 					t.Errorf("encoding %d material %d %+v, want %+v", i, k, g.Material[k], m)
 				}
 			}
+		}
+		if s.Loc.BlockSize != objs[0].Size {
+			t.Errorf("a block of %d bytes recorded, want the %d stored", s.Loc.BlockSize, objs[0].Size)
 		}
 		if r := at[s.Ref.Chunk]; s.Loc.Position != r.Off || s.Loc.Length != r.Len {
 			t.Errorf("chunk %x at [%d, +%d), want the stored range [%d, +%d)", s.Ref.Chunk, s.Loc.Position, s.Loc.Length, r.Off, r.Len)
@@ -749,4 +759,53 @@ func TestOfferUnderTheLimitIsDone(t *testing.T) {
 	if got := f.Offloaded(id); !slices.Equal(got, whole(size)) {
 		t.Errorf("Offloaded %v, want the whole file", got)
 	}
+}
+
+// hangingAbandon is the metadata store's content view whose Commit fails and
+// whose Abandon answers only once its context ends, as a store a partition
+// cut off does, or once the test gives up and closes release.
+type hangingAbandon struct {
+	offload.Store
+	release chan struct{}
+}
+
+func (hangingAbandon) Commit(context.Context, entity.BlockCommit) (entity.CommitResult, error) {
+	return nil, errCommit
+}
+
+func (h hangingAbandon) Abandon(ctx context.Context, _ entity.NamespaceID, _ []entity.BlockName) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-h.release:
+		return errAbandonReleased
+	}
+}
+
+var errAbandonReleased = errors.New("an abandon the test released past its backstop")
+
+// RFC 8 §6.3 O1: an abandon over a store that answers nothing ends at its
+// own bound, and the pass returns Retry with both failures. An abandon with no bound past the pass's context never
+// returns, and the pass is still running at the backstop.
+func TestAbandonEndsAtItsBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 102, shortFile)
+		release := make(chan struct{})
+		c.d.Store = hangingAbandon{Store: c.d.Store, release: release}
+		done := make(chan []workqueue.Result, 1)
+		go func() { done <- offload.Run(t.Context(), c.d, c.p) }()
+		var rs []workqueue.Result
+		const backstop = time.Minute // on the bubble's clock, past any bound the abandon has
+		select {
+		case rs = <-done:
+		case <-time.After(backstop):
+			close(release) // so the pass ends and the fixture can close
+			<-done
+			t.Fatalf("the pass still waits on its abandon after %v", backstop)
+		}
+
+		if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, errCommit) || !errors.Is(rs[0].Err, context.DeadlineExceeded) {
+			t.Fatalf("results %v, want the file Retry with the failed commit and the abandon's bound", rs)
+		}
+	})
 }

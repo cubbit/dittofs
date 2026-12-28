@@ -155,7 +155,8 @@ type Pass struct {
 	Capture func(ctx context.Context, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error)
 	// Guard takes the guards of files, sorted by identity and distinct, in
 	// that order, for one block's commit, and answers the function that
-	// releases them; on an error it holds none.
+	// releases them; on an error it holds none. A self-fenced node refuses
+	// it, as it refuses the capture, so it commits nothing.
 	Guard func(ctx context.Context, files []entity.FileID) (unlock func(), err error)
 	// Register records the offers in the caller's pass registry. The pass
 	// calls it while it still holds the files' guards, and calls the release

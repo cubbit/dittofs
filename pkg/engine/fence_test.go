@@ -352,29 +352,54 @@ func TestSelfFenceNotAfterAFailedOneShot(t *testing.T) {
 
 // A one-shot call held past 30 s fences the node, and once it ends by its
 // caller's context, no transaction outstanding or failing, the fence lifts
-// with no commit: Bind with a 35 s context while the store stalls 40 s.
+// with no commit: Bind, and offload's intent, commit and abandon on the
+// engine's content view, each with a 35 s context while the store stalls
+// 40 s. A content view that let an offload call through untimed
+// acknowledges the write at 31 s.
 func TestSelfFenceLiftsWhenAOneShotEnds(t *testing.T) {
-	u := newFenceUnit(t)
-	a := u.create(t, "a")
-	second := enginetest.AddShare(t, u.fs.Store, "second", 1<<30)
-	armed := u.fault(t, nextUpdate(sim.FaultAction{Delay: 40 * time.Second, Err: context.DeadlineExceeded}))
-	ctx := &endingCtx{Context: context.Background(), done: make(chan struct{})}
-	bound := make(chan error, 1)
-	go func() { bound <- u.e.Bind(ctx, second) }()
-	held(t, armed)
+	for _, r := range []struct {
+		name string
+		call func(ctx context.Context, u *fenceUnit, c engine.Content, second engine.Share) error
+	}{
+		{"bind", func(ctx context.Context, u *fenceUnit, _ engine.Content, second engine.Share) error {
+			return u.e.Bind(ctx, second)
+		}},
+		{"intend", func(ctx context.Context, u *fenceUnit, c engine.Content, _ engine.Share) error {
+			return c.Intend(ctx, u.share.Namespace, entity.BlockName{1}, entity.Intent{})
+		}},
+		{"commit", func(ctx context.Context, u *fenceUnit, c engine.Content, _ engine.Share) error {
+			_, err := c.Commit(ctx, entity.BlockCommit{Namespace: u.share.Namespace})
+			return err
+		}},
+		{"abandon", func(ctx context.Context, u *fenceUnit, c engine.Content, _ engine.Share) error {
+			return c.Abandon(ctx, u.share.Namespace, []entity.BlockName{{1}})
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			u := newFenceUnit(t)
+			a := u.create(t, "a")
+			second := enginetest.AddShare(t, u.fs.Store, "second", 1<<30)
+			_, content, _ := u.e.StoreViews()
+			armed := u.fault(t, nextUpdate(sim.FaultAction{Delay: 40 * time.Second, Err: context.DeadlineExceeded}))
+			ctx := &endingCtx{Context: context.Background(), done: make(chan struct{})}
+			ended := make(chan error, 1)
+			go func() { ended <- r.call(ctx, u, content, second) }()
+			held(t, armed)
 
-	u.clock.Advance(31 * time.Second)
-	if _, err := u.tryWrite(a); !fenced(err) {
-		t.Fatalf("a write with Bind's raise stalled 31s: %v, want ErrDelay(DelayCommit)", err)
-	}
-	u.clock.Advance(4 * time.Second)
-	ctx.end(context.DeadlineExceeded)
-	u.clock.Advance(5 * time.Second) // the store answers
-	if err := <-bound; err == nil {
-		t.Fatal("Bind past its deadline succeeded")
-	}
-	if _, err := u.tryWrite(a); err != nil {
-		t.Errorf("a write once the one-shot ended: %v, want acknowledged", err)
+			u.clock.Advance(31 * time.Second)
+			if _, err := u.tryWrite(a); !fenced(err) {
+				t.Fatalf("a write with the %s stalled 31s: %v, want ErrDelay(DelayCommit)", r.name, err)
+			}
+			u.clock.Advance(4 * time.Second)
+			ctx.end(context.DeadlineExceeded)
+			u.clock.Advance(5 * time.Second) // the store answers
+			if err := <-ended; err == nil {
+				t.Fatalf("the %s past its deadline succeeded", r.name)
+			}
+			if _, err := u.tryWrite(a); err != nil {
+				t.Errorf("a write once the %s ended: %v, want acknowledged", r.name, err)
+			}
+		})
 	}
 }
 
@@ -1517,5 +1542,66 @@ func TestSelfFenceGroupCommitSplitCut(t *testing.T) {
 				t.Errorf("owner failing after %s: %v, want %v", tc.name, got, tc.failing)
 			}
 		})
+	}
+}
+
+// Offload's calls that may succeed writing nothing, an Intend finding its
+// intent recorded, an Abandon finding none and a zero-ref Commit committing
+// nothing, neither restart a fenced node's clock nor lift its fence, over a
+// store that refuses every write and answers an empty transaction. A
+// content view that counts such a success as a commit acknowledges the
+// write.
+func TestSelfFenceIgnoresOffloadsEmptySuccesses(t *testing.T) {
+	u := newFenceUnit(t)
+	a := u.create(t, "a")
+	_, ct, lc := u.e.StoreViews()
+	ns := u.share.Namespace
+	recorded, never := entity.BlockName{1}, entity.BlockName{2}
+	if err := ct.Intend(t.Context(), ns, recorded, entity.Intent{}); err != nil {
+		t.Fatalf("record an intent: %v", err)
+	}
+	owner := engine.WithRetryingOwner(t.Context())
+	to, err := lc.VersionLimits(owner, []entity.ShareID{u.share.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.fault(t, everyUpdate(sim.FaultAction{Err: errInjected}))
+	if err := lc.RaiseVersionLimits(owner, to); !errors.Is(err, errInjected) {
+		t.Fatalf("the raise over a failing store: %v", err)
+	}
+	u.clock.Advance(31 * time.Second)
+	if _, err := u.tryWrite(a); !fenced(err) {
+		t.Fatalf("a write 31s into the raise failing: %v, want ErrDelay(DelayCommit)", err)
+	}
+	// From here the store refuses every write and answers an empty
+	// transaction; the raise's owner stays failing.
+	u.fault(t,
+		sim.Rule{Op: kvtest.OpSet, Key: "*", Action: sim.FaultAction{Err: errInjected}},
+		sim.Rule{Op: kvtest.OpDelete, Key: "*", Action: sim.FaultAction{Err: errInjected}})
+
+	if err := ct.Intend(t.Context(), ns, never, entity.Intent{}); !errors.Is(err, errInjected) {
+		t.Fatalf("an Intend over a store refusing writes: %v", err)
+	}
+	for _, r := range []struct {
+		name string
+		call func() error
+	}{
+		{"an Intend finding its intent recorded", func() error {
+			return ct.Intend(t.Context(), ns, recorded, entity.Intent{})
+		}},
+		{"an Abandon finding no intent", func() error {
+			return ct.Abandon(t.Context(), ns, []entity.BlockName{never})
+		}},
+		{"a zero-ref Commit committing nothing", func() error {
+			_, err := ct.Commit(t.Context(), entity.BlockCommit{Namespace: ns})
+			return err
+		}},
+	} {
+		if err := r.call(); err != nil {
+			t.Fatalf("%s: %v, want nil, writing nothing", r.name, err)
+		}
+		if _, err := u.tryWrite(a); !fenced(err) {
+			t.Fatalf("a write after %s: %v, want ErrDelay(DelayCommit)", r.name, err)
+		}
 	}
 }

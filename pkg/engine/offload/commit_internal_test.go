@@ -11,8 +11,9 @@ import (
 // RFC 8 §6.3 ("Snapshot holds"), RFC 6 §6.5: each ref is born at the newest
 // cut among the stamped dirty extents under it; an unstamped extent, and a
 // neighbour, give the zero cut. Its versions span every offered byte under
-// it, dirty and neighbours both. A born taken from the first extent alone,
-// from an unstamped extent's cut or from a neighbour, fails a row.
+// it, dirty and neighbours both, in whatever order the versions run. A born
+// taken from the first extent alone, from an unstamped extent's cut or from
+// a neighbour, or a version taken from the first or last extent, fails a row.
 func TestFileCommitsBornIsTheNewestStampedCut(t *testing.T) {
 	const span = 100 // each offered extent's bytes
 	id := entity.FileID{1}
@@ -23,9 +24,9 @@ func TestFileCommitsBornIsTheNewestStampedCut(t *testing.T) {
 	offers := map[journal.FileID]journal.Offer{journal.NewFileID(id): {
 		Dirty: []journal.OfferedExtent{
 			dirty(0, 1, 3, true),
-			dirty(span, 2, 7, true),
-			dirty(2*span, 3, 9, false),
-			dirty(3*span, 4, 5, true),
+			dirty(span, 4, 7, true),
+			dirty(2*span, 2, 9, false),
+			dirty(3*span, 3, 5, true),
 		},
 		Neighbours: []journal.Held{{Extent: journal.Extent{Off: 4 * span, Len: span}, Version: ver(5)}},
 	}}
@@ -36,10 +37,11 @@ func TestFileCommitsBornIsTheNewestStampedCut(t *testing.T) {
 		oldest, newest uint64
 	}{
 		{"one stamped extent", 0, 3, 1, 1},
-		{"the newest of two stamped", span / 2, 7, 1, 2},
-		{"an unstamped extent gives zero", 2 * span, 0, 3, 3},
-		{"stamped beside unstamped", 2*span + span/2, 5, 3, 4},
-		{"a neighbour gives zero", 3*span + span/2, 5, 4, 5},
+		{"the newest of two stamped", span / 2, 7, 1, 4},
+		{"an older extent after a newer one", span + span/2, 7, 2, 4},
+		{"an unstamped extent gives zero", 2 * span, 0, 2, 2},
+		{"stamped beside unstamped", 2*span + span/2, 5, 2, 3},
+		{"a neighbour adds no cut", 3*span + span/2, 5, 3, 5},
 		{"neighbours alone", 4 * span, 0, 5, 5},
 	} {
 		t.Run(r.name, func(t *testing.T) {

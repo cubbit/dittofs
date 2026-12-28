@@ -552,6 +552,14 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     delivers each batch, is kept, now around the pass. The pass's `Namespace` and `Settings` are read
     once from the binding when the pass is built, and every chunk ID of the pass is computed under
     them (epic 15's R12, its T15.6 as-built note).
+  - A file whose offer the limit cut answers `Done` and is posted again, rather than `Retry`:
+    `Done` resets its backoff, and the post makes it pending once more, where `Retry` would double
+    the wait between two passes of a file larger than one pass. `offload.Run` tells the source
+    which files the limit cut (epic 15's T15.9 as-built note; its `limitCut` today folds them into
+    `Retry`).
+  - The pass's `Guard` is the engine's `offerGuard` behind `fenceGate` and the share's gate, as
+    the capture's guard is, so a self-fenced node takes no guard to commit and an unbind waits for
+    a commit in flight (epic 15's `Pass.Guard` contract).
   - In `health.go`, `offload.Stats` copied into epic 11's fields and into `Stats.Carver
     map[entity.NamespaceID]CarverStats` (epic 15 D14).
   - In `enginetest`: `RunPass(ctx, share)` made real, posting every dirty file of the share and

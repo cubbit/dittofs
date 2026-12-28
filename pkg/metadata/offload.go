@@ -478,6 +478,8 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	if ok {
 		fv = fb
 	}
+	// Written even unchanged: the engine's self-fence counts a commit that
+	// reports an extent as one that wrote.
 	if err := tx.Set(fkey, fv); err != nil {
 		return nil, err
 	}
@@ -541,7 +543,9 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 // a commit on Badger in memory against the 5 ms p99 target, and fileCost
 // has already looked up the same refs once to charge the file. Read the refs
 // over the whole commit's extent once per file, charge and replace them
-// from that one view, when the offload benchmark is gated.
+// from that one view, when the offload benchmark is gated, or when writes
+// to a block's files are seen to wait on the guards the commit holds
+// meanwhile (about 130 ms at the 1024-chunk cap).
 func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks) ([]entity.Extent, error) {
 	existing, err := refsOver(tx, share, nr.File, nr.Extent())
 	if err != nil {
