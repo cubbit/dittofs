@@ -630,8 +630,8 @@ func matches(id entity.Identity, f entity.File, who entity.Principal) bool {
 		return id.Authenticated
 	case entity.Administrators:
 		return id.Admin
-	case entity.AnonymousPrincipal:
-		return id.Principal == who
+	case entity.AnonymousPrincipal, entity.RootPrincipal:
+		return id.Principal == who // not one who only holds its gid
 	}
 	switch who.Kind {
 	case entity.PrincipalGroup:
