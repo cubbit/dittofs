@@ -128,7 +128,8 @@ func (s *Sessions) NewConfirm() (c [8]byte, err error) {
 //
 // decision: a proposal is charged to the pool and not to its address's quarter,
 // since the service, asked first, already bounds the proposals one source may
-// have pending. Overturned if that bound goes.
+// have pending: 16 KiB of them by default, 4 MiB at the setting's highest.
+// Overturned if that bound goes.
 func (s *Sessions) Propose(name []byte, p Pending) error {
 	s.mu.Lock()
 
@@ -514,7 +515,8 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 // lowering fore until the session takes no more than its share of what addr has
 // left, then back and fore until the pool takes them: the one reservation of
 // the session. What does not fit is given up before the pool is asked, since it
-// counts and logs each refusal, and a session granted fewer slots is none.
+// counts and logs each refusal at the address's quarter, and a session granted
+// fewer slots is none.
 func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backCached uint32) (
 	resources.Reservation,
 	error,
@@ -542,10 +544,11 @@ func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backC
 	}
 
 	for {
-		for left := s.budget.Left(addr); n() > left && fewer(); {
+		left := s.budget.Left(addr)
+		for n() > left && fewer() {
 		}
 
-		// Another protocol's sessions may have taken what was left.
+		// Another charge may have taken what was left.
 		res, err := s.budget.ReserveFor(addr, n())
 		if err == nil {
 			return res, nil

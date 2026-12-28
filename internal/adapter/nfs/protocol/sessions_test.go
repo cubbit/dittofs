@@ -669,19 +669,17 @@ func TestCreateRefusesWhenNoSlotFits(t *testing.T) {
 }
 
 // A session granted with fewer back slots than it asked for is no refusal: only
-// a CREATE_SESSION turned away is counted and logged, and once, however many
-// slots it offered to give up.
+// a CREATE_SESSION turned away at its address's quarter is counted and logged,
+// and once, however many slots it offered to give up.
 func TestCreateLogsOnlyTheSessionsItRefuses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		// An address's quarter holds one session of one slot and three back slots.
+		s, pool := registry(t, 4*(wantSessionCost+wantSlot8K+3*wantSlotCost))
+
 		var log bytes.Buffer
 
-		old := slog.Default()
+		pool.LogTo(slog.New(slog.NewTextHandler(&log, nil)))
 
-		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-		t.Cleanup(func() { slog.SetDefault(old) })
-
-		// An address's quarter holds one session of one slot and three back slots.
-		s, _ := registry(t, 4*(wantSessionCost+wantSlot8K+3*wantSlotCost))
 		spec := Spec{
 			Addr:     netip.MustParseAddr("192.0.2.1"),
 			Fore:     ask(8, 4096, 8<<10, 8),

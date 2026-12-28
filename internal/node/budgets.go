@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/prometheus/client_golang/prometheus"
@@ -44,8 +45,8 @@ type pool struct {
 // newBudgets builds the node's budgets on the request path, receive and
 // reply waiting and connection state and hold refusing, each at poolCeiling,
 // and its connection count at connectionLimit (RFC 24 §2.3, §2.5, §4.4),
-// with the pools that read them.
-func newBudgets() (*resources.Budgets, []pool) {
+// with the pools that read them. The refusing two log to log.
+func newBudgets(log *slog.Logger) (*resources.Budgets, []pool) {
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", poolCeiling),
 		Reply:      resources.NewWaitBudget("reply", poolCeiling),
@@ -53,6 +54,8 @@ func newBudgets() (*resources.Budgets, []pool) {
 		Hold:       resources.NewBudget("hold", poolCeiling),
 		Conns:      resources.NewConnLimit(connectionLimit),
 	}
+	b.Connection.LogTo(log)
+	b.Hold.LogTo(log)
 	return b, []pool{
 		{"receive", b.Receive.Reserved},
 		{"reply", b.Reply.Reserved},

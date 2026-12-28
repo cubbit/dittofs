@@ -406,6 +406,7 @@ package resources // pkg/resources
 // Budget is a counted pool that refuses at its ceiling (§2.3): connection state, hold, open state.
 type Budget struct{ /* name, ceiling, reserved */ }
 func NewBudget(name string, ceiling int64) *Budget
+func (b *Budget) LogTo(l *slog.Logger) // called once, before the budget is used; slog's default without it
 func (b *Budget) Reserve(n int64) (Reservation, error) // refuses at once past the ceiling
 // ReserveFor is Reserve for what addr's sessions hold (§4.5): it also refuses, with ErrAddrQuarter,
 // what would take addr's charges past a quarter of the ceiling.
@@ -1226,9 +1227,10 @@ The two fixed costs are proposed at 4 KiB and 256 bytes and settled by §8's M2.
 They are charged however small a cache the client asks for, so a session that
 caches nothing still costs its slots. Whether the session fits is decided on
 the sum of all three. Where the pool cannot charge the slots asked for,
-the session is granted the fore channel slots it can charge, at least one (the
-back channel's echo is never reduced); where it cannot
-charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`. The charge of every
+the session has fewer callbacks in flight, down to no back channel, and then
+fewer fore channel slots, at least one (what the back channel echoes is never
+reduced); where it cannot charge one, `CREATE_SESSION` is answered
+`NFS4ERR_DELAY`. The charge of every
 slot the client retires is released. The copies kept by NFSv3's and NFSv4.0's
 duplicate request cache and by SMB's replay are charged nowhere yet
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
