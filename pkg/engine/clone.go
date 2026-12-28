@@ -627,7 +627,8 @@ func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) erro
 }
 
 // size resolves the source extent in windows of copyBuf, keeping its held
-// runs but where the destination already holds their copies (kept), and
+// runs but where the adoption takes their bytes (narrow) or the destination
+// already holds their copies (kept), and
 // reserves on the destination's handle every record byte and write the
 // copies need, so no copy is refused part-way. It answers the newest version the
 // source was read at.
@@ -650,6 +651,9 @@ func (e *Engine) size(ctx context.Context, c *cloneRun, client bool) (journal.Ve
 		w := buf[:min(int64(len(buf)), end-off)]
 		_, _, held, at, err := c.sb.h.ReadAt(ctx, fileID(c.src), off, w)
 		if err != nil {
+			return journal.Version{}, err
+		}
+		if held, err = e.narrow(ctx, c, off, int64(len(w)), held); err != nil {
 			return journal.Version{}, err
 		}
 		c.runs = append(c.runs, held...)
@@ -688,6 +692,43 @@ func (e *Engine) size(ctx context.Context, c *cloneRun, client bool) (journal.Ve
 		c.res = res
 	}
 	return asOf, nil
+}
+
+// narrow is held, the source's runs the journal holds in [off, off+n), with
+// every piece cut out that a carved span of the source's covering lookup
+// over that window covers, its chunk located and its ref's Newest at or
+// above the piece's version: the adoption takes such a piece's bytes from
+// the ref, so it is not copied (RFC 8 §9.1, per span, never per whole run).
+// A piece over a ref whose chunk is gone, or under no ref, stays, so the
+// journal's copy serves it rather than the missing-chunk backstop. It never
+// fetches: Loc's presence is read, not its body.
+//
+// decision: a source whose share has no flow is not narrowed and is looked
+// up for nothing, so a node with offload off copies every held run, as
+// before offload; refs carved while offload was on are then copied over as
+// well, which costs journal capacity, never content. Narrow every source
+// once offload is on by default.
+//
+// ponytail: each window's lookup joins the location, two batch reads more
+// per window, though narrow reads only whether Loc is present. Look up
+// without the join here if clone time shows it in a profile.
+func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []journal.Held) ([]journal.Held, error) {
+	if c.sb.flow == nil || len(held) == 0 {
+		return held, nil
+	}
+	for sp, err := range e.d.Content.Covering(ctx, c.sb.share.ID, c.src, off, n) {
+		if err != nil {
+			return nil, e.storeErr(err)
+		}
+		if sp.Class != entity.Carved || sp.Loc.Block == (entity.BlockName{}) {
+			continue
+		}
+		newest := journal.VersionFromBytes(sp.Ref.Newest)
+		held = cutOut(held, journal.Extent{Off: sp.Offset, Len: sp.Length}, func(h journal.Held) bool {
+			return h.Version.Compare(newest) <= 0
+		})
+	}
+	return held, nil
 }
 
 // runClone is the clone from its journal step on, on its own goroutine under
@@ -828,7 +869,7 @@ func (e *Engine) copyAll(ctx context.Context, c *cloneRun) error {
 	return err
 }
 
-// copyRuns copies every source run size found held into the destination,
+// copyRuns copies every source run size kept into the destination,
 // through the reservation, each a pending write of the destination's above
 // the clone's version, with no Done, as no client write is charged; it
 // answers the newest copy's version. A run the journal no longer holds is
@@ -841,7 +882,11 @@ func (e *Engine) copyAll(ctx context.Context, c *cloneRun) error {
 // bytes, and source writes held for one clone's length, capped by
 // clone_max_len for CLONE, by one chunk for a copy. Offload first instead,
 // as one path, if clones of large dirty extents are shown to push the
-// journal into pacing.
+// journal into pacing. A held piece size left to the adoption is read from
+// the source's refs again by each batch, after size: the source's writes
+// answer ErrDelay through the clone, so a ref an offload commits over the
+// piece meanwhile carries the same bytes at or above its version, and the
+// piece's chunk stays live while a ref names it.
 func (e *Engine) copyRuns(ctx context.Context, c *cloneRun) (journal.Version, error) {
 	var newest journal.Version
 	if len(c.runs) == 0 {
