@@ -262,7 +262,7 @@ internal/adapter/smb/
     close.go         CLOSE: structs, handler                   [T7.1, T7.7]
     read.go          READ: structs, handler                    [T7.6b]
     write.go         WRITE: structs, handler                   [T7.6b]
-    flush.go         FLUSH: structs, handler                   [T7.6b, T7.7]
+    flush.go         FLUSH: structs, handler                   [T7.7]
     codec_gen.go     generated from those structs              [T7.1, T7.6b]
     table.go         the rows added to the command table       [T7.5b to T7.7]
     handlers.go      the read pool's field                     [T7.6b]
@@ -698,8 +698,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Track:** C. **Depends on:** T7.1, T7.2b, T7.5b, T7.6a, E3's T3.8.
 - **Covers:** R9, R23, R24, R26, R27, R28, R29, R30, R31, R36, R39, R40.
 - **Deliverables:**
-  - The `READ`, `WRITE` and `FLUSH` structs in `ops/read.go`, `ops/write.go` and `ops/flush.go`,
-    and the `READ` and `WRITE` rows, with dispatch to a pipe or a file.
+  - The `READ` and `WRITE` structs in `ops/read.go` and `ops/write.go`, and their rows, with dispatch to a pipe or a file.
   - A `Bound` hook on `READ`'s row that sizes the reply by the request's count, so `core` does not
     reserve the 8 MiB maximum for every `READ`. A count up to 8 MiB is lowered to what fits the room
     `core` hands the hook, never below one byte, as `Invocation.Bound` asks. The hook only lowers:
@@ -732,7 +731,8 @@ pkg/vfs, internal/vfs, pkg/metadata
     `STATUS_PENDING`.
   - Decode and encode allocate nothing.
 - **Tests:**
-  - Golden vectors of `READ`, `WRITE` and `FLUSH` in the SMB codec's suite, and their fuzz:
+  - T7.7's tests that send a `READ` or a `WRITE`: a closed `FileId` in a `READ`, and its two chains.
+  - Golden vectors of `READ` and `WRITE` in the SMB codec's suite, and their fuzz:
     catches a field at the wrong offset.
   - A `WRITE` in the harness, without a socket, with a wrapper recording the service's `Write`,
     asserting that its data is a slice of the request bytes handed in: catches a copy made in the
@@ -790,10 +790,12 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 **Subtask T7.7 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** T7.2b, T7.5b, T7.6b, E3's T3.8.
+- **Track:** C. **Depends on:** T7.2b, T7.5b, E3's T3.8.
 - **Covers:** R24, R25, R41.
 - **Deliverables:**
-  - `FLUSH` as `Commit`.
+  - `FLUSH` as `Commit` of the whole file, `STATUS_ACCESS_DENIED` through an open that may neither
+    write nor append (MS-SMB2 3.3.5.11), and success on a file with no content, a directory or a
+    symlink.
   - `CLOSE` as `Close`. When the request asks for the post-query attributes, one `GetAttr` comes
     before it, since `Close` answers no `File` and can delete the file, mapped by T7.4's functions; a
     `GetAttr` that fails clears the reply's flag and the `Close` still runs (R41). The entry is removed
@@ -804,7 +806,8 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Acceptance criteria:**
   - A loss is reported to each open once; a second `FLUSH` on the same open succeeds.
   - A closed `FileId` names nothing.
-- **Tests:**
+- **Tests:** those that send a `READ` or a `WRITE` are written with T7.6b, and the pipe's with T6.3.
+  - Golden vectors of `FLUSH` in the SMB codec's suite, and its fuzz.
   - A `CLOSE` with the flag and one without, on a file written since its `CREATE`; one with the flag
     on a delete-on-close file, which has the attributes and leaves no name; and one whose `GetAttr` a
     fault wrapper fails, the flag 0, the fields 0 and the open closed. Catches stale attributes, a
@@ -879,7 +882,6 @@ flowchart LR
   T3 --> T8
   T6 --> T7["T7.6b READ and WRITE"]
   T6 --> T8["T7.7 FLUSH and CLOSE"]
-  T7 --> T8
   classDef sync fill:none,stroke:#888,stroke-width:2px
   class S2 sync
 ```

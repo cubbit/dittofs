@@ -145,6 +145,8 @@ var vectors = []vector{
 		Flags: 1, CreationTime: 0x0807060504030201, LastAccessTime: 0x1817161514131211, LastWriteTime: 0x2827262524232221, ChangeTime: 0x3837363534333231,
 		AllocationSize: 0x4847464544434241, EndOfFile: 0x5857565554535251, FileAttributes: 0x64636261,
 	}},
+	{"FLUSH", false, "flush-request", 0x0311, &flushRequest{FileIDPersistent: 0x0807060504030201, FileIDVolatile: 0x1817161514131211}},
+	{"FLUSH", true, "flush-reply", 0x0311, &flushResponse{}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},
