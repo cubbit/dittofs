@@ -2346,8 +2346,8 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
-  floor. A `Park` the drain refuses once the timer's interim went out is sent
-  nothing more, as a park the drain ends is (§4.7).
+  floor. A `Park` the drain refuses once its request's interim went out, the
+  timer's or its hold's, is sent nothing more, as a park the drain ends is (§4.7).
 
 > decision: a held request's bound follows the adapter's live settings, not
 > its connection's snapshot. A hold outlives the settings change it straddles,
@@ -2951,7 +2951,7 @@ type ErrorRow struct {
 	Err      error    // matched with errors.Is: a sentinel matches its whole class, a typed value its own kind only (RFC 17 §4.3)
 	Ops      []uint32 // nil: every operation
 	Versions *Range   // nil: every version
-	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits; Status unused
+	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits, unless the request already had one; Status unused
 	// CloseAfter closes the connection once Status is sent, after the records
 	// already handed to the writer have gone out; Conn.Close, which drops
 	// them, is not used for it. Once such a refusal is mapped the connection
@@ -3484,7 +3484,7 @@ type HoldCodec interface {
 	// with the hold pool full, §4.6), only what keeps the client's balance at
 	// one. The chain members answered before it are granted theirs by their own
 	// replies, sent with it. For a NoReply row (a drain's
-	// refusal) it grants the request's credits and those of the chain
+	// refusal), of a request that had no interim yet, it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and
 	// sums them, saturating at the connection's credit target (RFC 22 §3.3)

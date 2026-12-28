@@ -1650,11 +1650,109 @@ func TestADrainRefusesAPendingParkWithNoSecondInterim(t *testing.T) {
 		s.p.Drain()
 		read.Release()
 		synctest.Wait()
-		if s.exists("f") || !s.sentNothing() {
-			t.Errorf("the refused park made its file (%v) or was sent more than its interim", s.exists("f"))
+		if s.exists("f") {
+			t.Error("the refused park made its file")
+		}
+		if !s.sentNothing() {
+			t.Error("the refused park was sent more than its interim")
 		}
 		if n, reply := s.p.Runs(), s.budgets.Reply.Reserved(); n != 0 || reply != 0 {
 			t.Errorf("once refused %d run and the reply budget holds %d, want the park ended", n, reply)
+		}
+	})
+}
+
+// answering has each version 2 Echo answered by h. An Echo needs no filehandle, so
+// it can come alone.
+func (s *served) answering(h func(r *core.Request) error) {
+	type none struct{}
+	s.tp.Tables()[1].Ops[testproto.OpEcho].Decode = core.Bind(
+		func(b []byte, _ core.Version, _ *none) (int, error) { return len(b), nil },
+		func(*core.Request, *none, int) (int, bool) { return 0, true }, nil, nil, nil,
+		func(_ context.Context, r *core.Request, _ *none) (*none, error) { return &none{}, h(r) },
+		func(*none, core.Version, *resources.Buf) error { return nil },
+	)
+}
+
+// A lone request whose park a drain refuses is sent nothing after its interim,
+// the timer's or the one its hold starts with (§4.6, §4.7). Catches the interim
+// left out of a second one in chains alone.
+func TestADrainRefusesALoneParkWithNoSecondInterim(t *testing.T) {
+	park := func(r *core.Request) error {
+		done, err := r.Park(func() {})
+		if err == nil {
+			done(nil)
+		}
+		return err
+	}
+	for _, held := range []bool{false, true} {
+		t.Run("held "+strconv.FormatBool(held), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clk := newManualClock()
+				s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+				s.tp.SetHold(time.Minute)
+				drained, tries := make(chan struct{}), 0
+				s.answering(func(r *core.Request) error {
+					if tries++; held && tries == 1 {
+						return vfs.ErrDelay
+					}
+					<-drained
+					return park(r)
+				})
+				s.serve(echoIn(1, 7))
+				synctest.Wait()
+				if !held {
+					clk.Advance(time.Second) // the interim's interval
+				}
+				if r := s.recvOne(); !r.Interim || r.ID != keyOf(1) {
+					t.Fatalf("the request is answered %+v, want its interim", r)
+				}
+				s.p.Drain()
+				close(drained)
+				if held {
+					clk.Advance(10 * time.Millisecond) // the hold's next attempt
+				}
+				if !s.sentNothing() {
+					t.Error("the refused park was sent more than its interim")
+				}
+				if n, reply := s.p.Runs(), s.budgets.Reply.Reserved(); n != 0 || reply != 0 {
+					t.Errorf("once refused %d run and the reply budget holds %d, want the park ended", n, reply)
+				}
+			})
+		})
+	}
+}
+
+// A held request of an Unannounced row that a drain refuses is owed the interim
+// its hold never sent, with the credits it asked (§4.6). Catches a client left
+// with fewer credits by each one.
+func TestAnUnannouncedHoldADrainRefusesHasOneInterim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+		s.tp.SetHold(time.Minute)
+		s.tp.Tables()[1].Ops[testproto.OpEcho].Unannounced = true
+		refusal := vfs.ErrDelay
+		s.answering(func(*core.Request) error { return refusal })
+		before := s.client.Balance()
+		echo := echoIn(1, 7)
+		echo.Credits = 2
+		s.serve(echo)
+		next := s.recvLater()
+		if next.arrived() {
+			t.Fatalf("the hold sent %+v", next.rs)
+		}
+		refusal = core.ErrDraining
+		clk.Advance(10 * time.Millisecond) // the hold's next attempt
+		<-next.done
+		if next.err != nil || len(next.rs) != 1 || !next.rs[0].Interim || next.rs[0].ID != keyOf(1) {
+			t.Errorf("the refused request is answered %+v (%v), want an interim", next.rs, next.err)
+		}
+		if got := s.client.Balance() - before; got != 2 {
+			t.Errorf("the refusal granted %d credits, want the 2 asked", got)
+		}
+		if !s.sentNothing() {
+			t.Error("more was sent after the interim")
 		}
 	})
 }

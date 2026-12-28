@@ -848,7 +848,8 @@ type answerer interface {
 	// answered takes the message's encoded reply, its key, its status and
 	// whether that status is a failure (RFC 20 §4.3).
 	answered(tr *track, h Header, reply *resources.Buf, key uint64, s Status, failed bool, err error)
-	// unanswered ends a message a NoReply row answered.
+	// unanswered ends a message a NoReply row answered: with an interim where
+	// tb holds, and with nothing where tb is nil, its interim being out.
 	unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func())
 	// pended sends the interim of a message that went pending, keyed key,
 	// with the replies answered before it.
@@ -1493,12 +1494,12 @@ func (p *pipeline) mapped(tr *track, errs *ErrorTable, err error, op *Op, v Vers
 	return r.Status, !r.NoReply, r.NotFailure
 }
 
-// unanswered ends a request refused with a NoReply row, err: no final
-// reply, and where tb holds, an interim in reply's place: tb is nil for one
-// that has its interim. Nothing is
-// stored, so its own mark, the one its miss made, is dropped: a request the
-// replay check refused while its call still runs made none, and clearing
-// that call's mark would free its next copy to rerun it (§4.7).
+// unanswered ends a request refused with a NoReply row, err: no final reply,
+// and where tb holds, an interim in reply's place. tb is nil for one that has
+// its interim. Nothing is stored, so its own mark, the one its miss made, is
+// dropped: a request the replay check refused while its call still runs made
+// none, and clearing that call's mark would free its next copy to rerun it
+// (§4.7).
 func (p *pipeline) unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func()) {
 	if tr.marked {
 		p.st.Replay.Drop(h)
