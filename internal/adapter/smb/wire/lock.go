@@ -21,8 +21,8 @@ type LockRequest struct {
 //
 // decision: any flag bits, offset and length decode, a combination the
 // section does not list and a range past the last byte among them: the
-// handler refuses those over the whole list before any range is touched (RFC
-// 22 section 7).
+// handler refuses those as it reads the list, before its one call (RFC 22
+// section 7).
 type LockElement struct {
 	Offset uint64
 	Length uint64
