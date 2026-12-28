@@ -497,6 +497,41 @@ func TestCreateOnATreeDisconnectedMeanwhile(t *testing.T) {
 	})
 }
 
+// A directory of the path removed between its lookup and the Open is a path that
+// is not found, where the root gone stale is the share's end.
+func TestCreateInADirectoryRemovedMeanwhile(t *testing.T) {
+	for name, d := range map[string]uint32{
+		"supersede": supersede, "open": openOnly, "create": makeNew,
+		"open if": openIf, "overwrite": overwrite, "overwrite if": overwriteIf,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			f.make(t, "a", vfs.CreateArgs{Kind: vfs.CreateDir})
+			hold, removed := f.Faults.Hold(vfs.OpOpen), make(chan error, 1)
+			go func() {
+				<-hold.Reached()
+				_, err := f.Mem.Rmdir(t.Context(), f.Mem.Admin(), vfs.Target{H: f.Mem.Store.Root}, []byte("a"))
+				removed <- err
+				hold.Release()
+			}()
+			status, _ := f.create(t, createMessage{Name: `a\b`, DesiredAccess: readData | writeData, CreateDisposition: d}, true)
+			if err := <-removed; err != nil {
+				t.Fatalf("the removal of the directory: %v", err)
+			}
+			if status != statusObjectPathNotFound {
+				t.Errorf("the CREATE is answered %#x, want %#x", uint32(status), uint32(statusObjectPathNotFound))
+			}
+		})
+	}
+	t.Run("the root", func(t *testing.T) {
+		f := newOpened(t, 0)
+		f.Faults.Fail(vfs.OpOpen, vfs.ErrStale)
+		if status, _ := f.create(t, createMessage{Name: "b", CreateDisposition: openIf}, true); status != statusNetworkNameDeleted {
+			t.Errorf("a CREATE in a stale root is answered %#x, want %#x", uint32(status), uint32(statusNetworkNameDeleted))
+		}
+	})
+}
+
 // An open the FileId table refuses for any cause but its tree's end is not
 // closed: the Open was the CREATE's one call.
 func TestCreateWhoseOpenHasNoFileID(t *testing.T) {

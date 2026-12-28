@@ -26,7 +26,9 @@ var (
 // decision: every permission bit, with the umask apart. The mode limits the
 // ACL a file inherits and the umask does not (RFC 19 §4.4), so an inherited
 // ACL is kept whole, as Windows keeps it, and a file that inherits none is its
-// owner's to write and everyone's to read, 0644, and a directory 0755.
+// owner's to write and everyone's to read, 0644, and a directory 0755. The
+// cost: nobody may run a program made where nothing is inherited until its
+// mode or an ACL grants execute.
 // Overturned by a share that states the mode of its new files.
 const (
 	createMode     = 0o777
@@ -63,8 +65,11 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	req.Dir, req.Name, req.H = at.dir, at.name, at.h
 	res, err := h.VFS.Open(ctx, r.Call, req)
 	if err != nil {
-		if req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}) {
+		switch {
+		case req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
 			err = &symlinkError{target: res.File.Target}
+		case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
+			err = errPathNotFound // a directory the walk found, removed since
 		}
 		return createResponse{}, err
 	}

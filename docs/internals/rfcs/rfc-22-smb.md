@@ -3401,7 +3401,9 @@ onto them and onto the file's type:
 
   > decision: a mode of 0644 alone would cut an inherited "Finance: modify" to
   > read, and 0777 alone would let everyone write a file that inherits nothing.
-  > Overturned by a share setting that states the mode of its new files.
+  > The cost: nobody, its owner included, may run a program made where nothing
+  > is inherited until its mode or an ACL grants execute. 0022 for files would
+  > show every document as executable over NFS. Overturned by a share setting that states the mode of its new files.
 - **Times.** In `FileBasicInformation`, 0 leaves a time unchanged and −1 and −2
   suspend and resume it (§9.3); a value below −2 is `STATUS_INVALID_PARAMETER`
   and changes nothing (MS-FSA 2.1.5.15.2); any other value is a client-given
