@@ -28,9 +28,10 @@ const (
 // reach a share.
 type calls struct {
 	vfs.Service
-	made  []vfs.Op
-	opens []vfs.OpenRequest
-	caps  vfs.Caps // of the last Open's call
+	made    []vfs.Op
+	opens   []vfs.OpenRequest
+	caps    vfs.Caps // of the last Open's call
+	commits []commit
 
 	// farOpen has an Open answer an ID no FileId has room for, a fault the
 	// service reaches only after 2^40 opens.
