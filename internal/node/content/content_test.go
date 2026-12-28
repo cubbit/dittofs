@@ -27,6 +27,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -578,6 +579,78 @@ func TestComposeLogsASkippedMarkToTheEnginesLogger(t *testing.T) {
 	want := fmt.Sprintf(`journal=%s device="" key=07`, hex.EncodeToString(j[:]))
 	if !strings.Contains(logs.String(), want) {
 		t.Errorf("the engine's logger holds %q, want a warning naming %q", logs.String(), want)
+	}
+}
+
+// A clone batch that carries a source ref whose chunk record is gone logs
+// it at Error to the engine's logger through the content view Compose
+// builds, as the store logs it once the batch commits.
+func TestComposeLogsALostCarryToTheEnginesLogger(t *testing.T) {
+	var db kv.KV
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
+		var err error
+		if db, err = badgerkv.Open(badgerkv.Options{}); err != nil {
+			tb.Fatal(err)
+		}
+		tb.Cleanup(func() { _ = db.Close() })
+		return db
+	})
+	var logs bytes.Buffer
+	_, d, err := content.Compose(content.Params{
+		Node: node, Store: fs.Store,
+		Clock:  sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("Compose: %v", err)
+	}
+	ctx := t.Context()
+	const n = 4 * 1024 // the one chunk's bytes
+	share := fs.Share.ID
+	_, src := fs.Create(t, fs.Admin, fs.Root, "src", metadata.Regular(0o644))
+	_, dst := fs.Create(t, fs.Admin, fs.Root, "dst", metadata.Regular(0o644))
+	v := entity.VersionOf(1)
+	if failed, err := fs.Store.Existence().Commit(ctx, []metadata.PendingExistence{{Share: share, File: src.ID,
+		Ops: []metadata.PendingOp{{Version: v, Kind: metadata.OpWrite, Extent: entity.Extent{Length: n}}}}}, nil); err != nil || failed[src.ID] != nil {
+		t.Fatalf("commit the source's existence: %v, %v", err, failed[src.ID])
+	}
+	sh, _, err := fs.Store.ShareIndex().Share(ctx, share)
+	if err != nil || len(sh.Namespaces) == 0 {
+		t.Fatalf("the share's namespaces: %v, %v", sh.Namespaces, err)
+	}
+	ns := sh.Namespaces[0].Namespace
+	block, chunk := entity.BlockName{1}, entity.ChunkHash{2}
+	if err := fs.Store.Content().Intend(ctx, ns, block, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
+		t.Fatalf("Intend: %v", err)
+	}
+	if _, err := fs.Store.Content().Commit(ctx, metadata.BlockCommit{Namespace: ns, Name: block, Size: n,
+		Chunks: []metadata.ChunkAt{{Hash: chunk, Length: n}},
+		Files:  []metadata.FileCommit{{Share: share, File: src.ID, Refs: []entity.ChunkRef{{Length: n, Chunk: chunk, Oldest: v, Newest: v}}}}}); err != nil {
+		t.Fatalf("Commit the source's ref: %v", err)
+	}
+	// The chunk's record and its block's go together, as the store's own
+	// consistency check at cleanup holds a block to its chunk records.
+	if err := db.Update(ctx, func(tx kv.Txn) error {
+		return errors.Join(tx.Delete(keys.ID(keys.ID([]byte{keys.KindC}, ns[:]), chunk[:])),
+			tx.Delete(keys.ID(keys.ID([]byte{keys.KindB}, ns[:]), block[:])))
+	}); err != nil {
+		t.Fatalf("drop the chunk's record and its block's: %v", err)
+	}
+	op := metadata.CloneOp{Share: share, File: dst.ID, Version: entity.VersionOf(5), Time: time.Unix(1_900_000_005, 0),
+		Spec: entity.CloneSpec{SrcShare: share, Src: src.ID, Len: n}}
+	if err := fs.Store.Existence().Clone(ctx, op, nil); err != nil {
+		t.Fatalf("Clone: %v", err)
+	}
+	c, ok := d.Content.(metadata.Content)
+	if !ok {
+		t.Fatalf("Compose's content view is %T, want the store's", d.Content)
+	}
+	if _, err := c.Resume(ctx, share, dst.ID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	want := fmt.Sprintf(`level=ERROR msg="a clone carried a source ref with no chunk as lost" share=%s file=%s`, share, dst.ID)
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("the engine's logger holds %q, want a line holding %q", logs.String(), want)
 	}
 }
 

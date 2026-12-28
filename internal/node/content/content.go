@@ -96,7 +96,7 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 			return engine.JournalOf(j), nil
 		},
 		Existence: p.Store.Existence(),
-		Content:   p.Store.Content(),
+		Content:   p.Store.Content().WithLogger(p.Logger),
 		Lifecycle: p.Store.Lifecycle().WithLogger(p.Logger),
 		Holds:     EngineHolds(open, p.Store.Opens()),
 		Clock:     p.Clock,
