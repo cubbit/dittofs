@@ -582,7 +582,7 @@ func TestComposeLogsASkippedMarkToTheEnginesLogger(t *testing.T) {
 	}
 }
 
-// A clone batch that carries a source ref whose chunk record is gone logs
+// A clone batch that carries a source ref whose block record is gone logs
 // it at Error to the engine's logger through the content view Compose
 // builds, as the store logs it once the batch commits.
 func TestComposeLogsALostCarryToTheEnginesLogger(t *testing.T) {
@@ -614,38 +614,25 @@ func TestComposeLogsALostCarryToTheEnginesLogger(t *testing.T) {
 		Ops: []metadata.PendingOp{{Version: v, Kind: metadata.OpWrite, Extent: entity.Extent{Length: n}}}}}, nil); err != nil || failed[src.ID] != nil {
 		t.Fatalf("commit the source's existence: %v, %v", err, failed[src.ID])
 	}
-	sh, _, err := fs.Store.ShareIndex().Share(ctx, share)
-	if err != nil || len(sh.Namespaces) == 0 {
-		t.Fatalf("the share's namespaces: %v, %v", sh.Namespaces, err)
-	}
-	ns := sh.Namespaces[0].Namespace
+	ns := enginetest.ShareOf(t, fs.Store, share, 0).Namespace
 	block, chunk := entity.BlockName{1}, entity.ChunkHash{2}
 	if err := fs.Store.Content().Intend(ctx, ns, block, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
 		t.Fatalf("Intend: %v", err)
 	}
-	if _, err := fs.Store.Content().Commit(ctx, metadata.BlockCommit{Namespace: ns, Name: block, Size: n,
+	if res, err := fs.Store.Content().Commit(ctx, metadata.BlockCommit{Namespace: ns, Name: block, Size: n,
 		Chunks: []metadata.ChunkAt{{Hash: chunk, Length: n}},
-		Files:  []metadata.FileCommit{{Share: share, File: src.ID, Refs: []entity.ChunkRef{{Length: n, Chunk: chunk, Oldest: v, Newest: v}}}}}); err != nil {
-		t.Fatalf("Commit the source's ref: %v", err)
+		Files:  []metadata.FileCommit{{Share: share, File: src.ID, Refs: []entity.ChunkRef{{Length: n, Chunk: chunk, Oldest: v, Newest: v}}}}}); err != nil || len(res[src.ID]) == 0 {
+		t.Fatalf("Commit the source's ref: offloaded %v, %v; want its extent", res[src.ID], err)
 	}
-	// The chunk's record and its block's go together, as the store's own
-	// consistency check at cleanup holds a block to its chunk records.
-	if err := db.Update(ctx, func(tx kv.Txn) error {
-		return errors.Join(tx.Delete(keys.ID(keys.ID([]byte{keys.KindC}, ns[:]), chunk[:])),
-			tx.Delete(keys.ID(keys.ID([]byte{keys.KindB}, ns[:]), block[:])))
-	}); err != nil {
-		t.Fatalf("drop the chunk's record and its block's: %v", err)
+	if err := db.Update(ctx, func(tx kv.Txn) error { return tx.Delete(keys.ID(keys.ID([]byte{keys.KindB}, ns[:]), block[:])) }); err != nil {
+		t.Fatalf("drop the block's record: %v", err)
 	}
 	op := metadata.CloneOp{Share: share, File: dst.ID, Version: entity.VersionOf(5), Time: time.Unix(1_900_000_005, 0),
 		Spec: entity.CloneSpec{SrcShare: share, Src: src.ID, Len: n}}
 	if err := fs.Store.Existence().Clone(ctx, op, nil); err != nil {
 		t.Fatalf("Clone: %v", err)
 	}
-	c, ok := d.Content.(metadata.Content)
-	if !ok {
-		t.Fatalf("Compose's content view is %T, want the store's", d.Content)
-	}
-	if _, err := c.Resume(ctx, share, dst.ID); err != nil {
+	if _, err := d.Content.Resume(ctx, share, dst.ID); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
 	want := fmt.Sprintf(`level=ERROR msg="a clone carried a source ref with no chunk as lost" share=%s file=%s`, share, dst.ID)
