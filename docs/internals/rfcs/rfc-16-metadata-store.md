@@ -1797,7 +1797,7 @@ type Inspect interface {
 	Entries(ctx context.Context, dir FileID, after []byte) iter.Seq2[Entry, error]
 	Walk(ctx context.Context, root FileID, after WalkCursor) iter.Seq2[WalkStep, error] // depth-first, resumable
 	ACL(ctx context.Context, id FileID) (ACL, error)
-	Refs(ctx context.Context, file FileID, from int64) iter.Seq2[ChunkRef, error] // live and history refs alike (RFC 12 §2.4), each saying which
+	Refs(ctx context.Context, share ShareID, file FileID, from int64) iter.Seq2[ChunkRef, error] // live and history refs alike (RFC 12 §2.4), each saying which
 	Chunk(ctx context.Context, h ChunkHash) (Chunk, error)
 	Block(ctx context.Context, name BlockName) (Block, error)
 }

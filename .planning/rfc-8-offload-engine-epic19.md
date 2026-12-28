@@ -129,7 +129,7 @@ cited by number and title and not copied.
 | rule 3, **Observability follows RFC 25** | T19.3, T19.6, T19.10, T19.11 | `engine_reseed_files_remaining` into `JournalStats.ReseedFilesRemaining`, `engine_ledger_mismatches_total` into `Stats.LedgerMismatches`, a ledger mismatch logged at `Warn` with its file and extent, a reseed's root span; `journal_unreconciled` per share or per journal in `Stats`, `share_journal_unmatched` per share in `Stats`, naming the refusal it met and the identities the shards name |
 | rule 4, **Profiling** | T19.3, T19.10, T19.12 | the reseed walk, the reconcile walk and the lost journal's retry are goroutines the fixture's `prof.Watch` checks across `Close`; no allocation assertion: neither is a hot path RFC 8 names |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | the reseed's bit is asserted at the journal's `Release` and an eviction, which consume it; a reconcile's drop at a read; the census at the view RFC 5 epic 10 reads; the acknowledgement at `Start`'s `Stats` |
-| rule 6, **Known failures shrink** | T19.2 to T19.5, T19.7, T19.8, T19.10 to T19.12 | each row's entry leaves `test/engine/offload-known.yaml` in the change that turns it green; T19.2 rewrites every entry whose message was `WithRefs`'s refusal, T19.10 every one whose message was `ReopenOwingReconcile`'s |
+| rule 6, **Known failures shrink** | T19.2 to T19.5, T19.7, T19.8, T19.10 to T19.12 | each row's entry leaves `test/engine/offload-known.yaml` in the change that turns it green; T19.2 rewrites any entry whose message was `WithRefs`'s refusal, T19.10 every one whose message was `ReopenOwingReconcile`'s |
 | rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | T19.2, T19.3, T19.6, T19.8 | `Deps.Refs` is an engine-declared interface over `entity` types, and the reseed's destroyed read is epic 18's `Content.Materials`; the engine never imports `kvstore`, `keys`' implementation or the key records' codec, and holds no key material (D2) |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T19.3, T19.5, T19.10 to T19.12 | the crash legs and the reconcile rows run over the real journal with its crash seam once S6 lands; the census and the acknowledgement over `kvstore` on every backend `kvstoretest` runs |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T19.1, T19.5, T19.6, T19.8, T19.10, T19.11 | RFC 8 §2.5's four reconcile `decision:`s and its `newest` `ponytail:` at their sites; this epic's markers named in §4 |
@@ -454,7 +454,7 @@ pkg/engine/
   enginetest/journal.go   T19.3  MarkOffloaded; T19.10 DropOlder, Reconciled, each after its suite row
   conformance/            the rows' entries removed, each with the subtask that turns it green
 internal/node/reconcile_test.go  T19.6  a test only: a refused Bind ends as a final refusal, over the node harness and the real engine, as `TestReconcileRetriesABindTheEngineRefused` runs; no production code, which epic 21 owns
-test/engine/offload-known.yaml  T19.2  messages rewritten; T19.4 to T19.12 entries removed
+test/engine/offload-known.yaml  T19.2  any message of `WithRefs`'s refusal rewritten; T19.4 to T19.12 entries removed
 .planning/rfc-8-offload-engine-plan.md  the two §6.1 rows of D5 and D9; the census row over relocation and import (D1)
 docs/internals/rfcs/rfc-8-engine.md     T19.8  §15.1's "§2.5 journal gone" row wording (D6)
 ```
@@ -519,16 +519,18 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Covers:** R5.
 - **Deliverables:** in `kvstore`, the `Inspect` view, which it does not have yet, with its first method,
   `func (i Inspect) Refs(ctx context.Context, share entity.ShareID, file entity.FileID, from int64)
-  iter.Seq2[entity.ChunkRef, error]`, the share argument as `Covering` takes it, (live and history refs in offset order, a history ref
-  telling itself by its `Died`), with its `kvstoretest` rows. The reseed's destroyed read is epic
-  18's `Content.Materials` (D2), so nothing is added for it here. In `enginetest`, `WithRefs()` made real: the fixture passes the store's
-  `Inspect` as `Refs`; every `known.yaml` entry whose message is `WithRefs`'s refusal rewritten to the
-  failure it meets now. Consumed by T19.3 and T19.10.
+  iter.Seq2[entity.ChunkRef, error]`, the share argument as `Covering` takes it, (live and history refs
+  in offset order, a history ref telling itself by its `Died`), with its `kvstoretest` rows. The
+  reseed's destroyed read is epic 18's `Content.Materials` (D2), so nothing is added for it here. In
+  `enginetest`, `WithRefs()` and `DropRefs` made real over the store: `WithRefs()` refuses nothing, and
+  T19.3 hands the store's `Inspect` to the engine as `Refs`; any `known.yaml` entry whose message is
+  `WithRefs`'s refusal rewritten to the failure it meets now. Consumed by T19.3 and T19.10.
 - **Acceptance criteria:**
-  - `Refs` yields every live and history ref of the file from `from`, once each, in offset order.
+  - `Refs` yields every live and history ref of the file that starts at or after `from`, once each, in
+    offset order, when no commit changes the file's refs during the listing.
 - **Tests:** in `kvstoretest`: a file with live refs, a history ref and a ref past `from` (catches a
   missing history ref or a wrong start, R5). No double.
-- **Rules:** rule 6, the messages rewritten.
+- **Rules:** rule 6, any message of `WithRefs`'s refusal rewritten.
 
 ### T19.3 The reseed's walk and its marks
 
@@ -541,12 +543,17 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   in-flight and done sets, and a failed read's retry after 30 s on the injected clock; a file's visit
   reads `Refs` and epic 18's `Materials`, marks with `MarkOffloaded` per ref at its `Oldest` and
   `Newest` under epic 18's lock less what `Materials` reads as destroyed or the notice has reported
-  (D3), clears with `Unmark` every set bit no ref covers, and calls epic 18's `unmarkCovered` for
-  every bit over destroyed material (D2), counting `LedgerMismatches` and logging each at `Warn`;
-  `ReseedFilesRemaining` per journal; the `engine.reseed` root span. `Deps` gains `Refs`; `Handle`
-  gains `MarkOffloaded`, and the in-memory journal it, passing its journal suite row. `HoldNextVisit`
-  made real in `enginetest`. `Close` cancels and joins the walk at its step 3. D3's `decision:` at
-  the mark. Consumed by T19.4 and T19.10.
+  (D3), clears with `Unmark` every set bit no ref covers, and calls epic 18's `unmarkCovered` for every
+  bit over destroyed material (D2), counting `LedgerMismatches` and logging each at `Warn`;
+  `ReseedFilesRemaining` per journal; the `engine.reseed` root span. The visit reads `Refs` with `from`
+  0, since a ref that starts before `from` is not listed even when it runs past it. `Refs` reads a page
+  at a time, each page in its own transaction, so a listing is not one snapshot: a run cut into other
+  refs between two pages can be listed twice, as the old refs and as the new ones, or not at all. This
+  subtask settles what the visit does in each case, with a test for each. `Deps` gains `Refs`, which the
+  fixture's `WithRefs()` fills with the store's `Inspect`; `Handle` gains `MarkOffloaded`, and the
+  in-memory journal it, passing its journal suite row. `HoldNextVisit` made real in `enginetest`.
+  `Close` cancels and joins the walk at its step 3. D3's `decision:` at the mark. Consumed by T19.4 and
+  T19.10.
 - **Acceptance criteria:**
   - After a reseed every held extent a ref covers has its bit, none other has, and none over a destroyed
     chunk has, whatever the bits were before.
@@ -562,16 +569,18 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   R6); a destroy reported through `keystest`'s notice while a hook in the visit, set from
   `export_test.go`, holds it between read and mark (catches a mark outside the lock, R11); 64 files with
   the store's `Refs` held through a pass-through wrapper that blocks until released and counts the open
-  calls, never above eight (catches an unbounded walk, R12); `Stats` and the log after a mismatch
-  (R13); `Close` during a held visit returning only after it (R48); a walk visit held by `HoldNextVisit`
-  while an offload run is handed the same file, one visit counted and no mismatch (catches a double
-  visit, D4); the walk's visit of one file held by `HoldNextVisit` while the files after it finish,
-  so the walk has passed it, and an eviction asking for that file waits and releases nothing until the visit is
+  calls, never above eight (catches an unbounded walk, R12); `Stats` and the log after a mismatch (R13);
+  `Close` during a held visit returning only after it (R48); a walk visit held by `HoldNextVisit` while
+  an offload run is handed the same file, one visit counted and no mismatch (catches a double visit,
+  D4); the walk's visit of one file held by `HoldNextVisit` while the files after it finish, so the walk
+  has passed it, and an eviction asking for that file waits and releases nothing until the visit is
   released (catches a cursor past an unfinished file counted as visited, D4); `Refs` failing for one
-  file through a kind 3 wrapper until the clock passes 30 s twice, the file not released meanwhile,
-  the gauge still counting it, and released once the third visit succeeds (catches a failed visit
-  dropped or counted visited, D4). Doubles: the injected clock, the hook, the blocking wrapper, the
-  fault wrapper.
+  file through a kind 3 wrapper until the clock passes 30 s twice, the file not released meanwhile, the
+  gauge still counting it, and released once the third visit succeeds (catches a failed visit dropped or
+  counted visited, D4); a run cut into other refs between two pages of `Refs`, once listed twice and
+  once not at all (catches a visit that takes the listing for one snapshot, R8, R9); a held extent whose
+  ref starts before it, marked (catches a read from the extent's own offset, R8). Doubles: the injected
+  clock, the hook, the blocking wrapper, the fault wrapper.
 - **Rules:** rule 3, the gauge, the counter, the log and the span; rule 12, `Refs` and
   `MarkOffloaded` with their caller.
 
