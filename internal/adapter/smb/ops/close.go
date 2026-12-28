@@ -39,10 +39,12 @@ type closeResponse struct {
 }
 
 // close closes an open and takes it out of the session's table (MS-SMB2
-// 3.3.5.10). The attributes are read before the Close, which may delete the
-// file, and ones that cannot be read are left out of the reply and stop
-// nothing. An open whose Close failed keeps its entry, for the next CLOSE or
-// the session's end, unless the service no longer has it.
+// 3.3.5.10), once a LOCK that waits on it is answered (RFC 22 §7), which the
+// connection's end does not stop. The attributes are read before the Close,
+// which may delete the file, and ones that cannot be read are left out of the
+// reply and stop nothing. An open whose Close failed keeps its entry, for the
+// next CLOSE or the session's end, unless the service no longer has it, and
+// takes no LOCK.
 func (h *Handlers) close(ctx context.Context, r *core.Request, a closeRequest) (closeResponse, error) {
 	s := r.State.(*protocol.State)
 	open, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
@@ -60,6 +62,9 @@ func (h *Handlers) close(ctx context.Context, r *core.Request, a closeRequest) (
 			}
 		}
 	}
+	outlasting, cancel := r.Outlast(ctx)
+	open.Locks.Close(outlasting)
+	cancel()
 	if _, err := h.VFS.Close(ctx, r.Call, open.Ref, vfs.Seqs{}); err != nil {
 		return closeResponse{}, afterCall(s, open, err)
 	}

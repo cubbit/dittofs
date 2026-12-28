@@ -611,6 +611,11 @@ func (c *chain) answered(tr *track, h Header, reply *resources.Buf, key uint64, 
 // where its table holds, which grants its credits and those of the members
 // after it, whose headers alone are decoded (§4.7). tb is nil for a member
 // whose interim is out, which is sent nothing more.
+//
+// decision: with tb nil the members after it are granted no credits, since there
+// are none: Park refuses a member before the last, and the drain's check runs
+// before the call. Overturned if a handler can return a NoReply error after its
+// interim, before the last member, on a connection that stays open.
 func (c *chain) unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func()) {
 	p := c.p
 	release()

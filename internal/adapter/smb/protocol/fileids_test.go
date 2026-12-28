@@ -49,8 +49,9 @@ func TestAPersistentHalfNamesTheServicesOpen(t *testing.T) {
 	if got, err := vfs.DecodeFileID(id.Persistent); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("the persistent half %#x decodes to %+v, %v; want %+v", id.Persistent, got, err, want)
 	}
-	o.ID = id
-	if got, ok := f.Get(1, id); !ok || !reflect.DeepEqual(got, o) {
+	got, ok := f.Get(1, id)
+	o.ID, o.Locks = id, got.Locks // the entry's own
+	if !ok || !reflect.DeepEqual(got, o) {
 		t.Errorf("Get = %+v, %t; want the open as it was added, under its FileId, %+v", got, ok, o)
 	}
 }

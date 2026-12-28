@@ -117,9 +117,10 @@ func (t *Trees) Remove(id uint32) bool {
 }
 
 // endShare ends every tree of share, with the FileIds of its opens, which have
-// ended at the service. It ends none, and is true, where the share moved and one of
-// them is continuously available: its client has to connect again.
-func (t *Trees) endShare(share vfs.ShareID, moved bool) (reconnect bool) {
+// ended at the service, and returns those opens. It ends none, and reconnect is
+// true, where the share moved and one of them is continuously available: its client
+// has to connect again.
+func (t *Trees) endShare(share vfs.ShareID, moved bool) (ended []Open, reconnect bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var of []uint32
@@ -127,7 +128,7 @@ func (t *Trees) endShare(share vfs.ShareID, moved bool) (reconnect bool) {
 		switch {
 		case c.tree.Share != share:
 		case moved && c.tree.Available:
-			return true
+			return nil, true
 		default:
 			of = append(of, id)
 		}
@@ -136,9 +137,9 @@ func (t *Trees) endShare(share vfs.ShareID, moved bool) (reconnect bool) {
 		c := t.trees[id]
 		delete(t.trees, id)
 		c.cost.Release()
-		t.files.RemoveTree(id)
+		ended = append(ended, t.files.RemoveTree(id)...)
 	}
-	return false
+	return ended, false
 }
 
 // RemoveAll ends every tree with its session, giving each one's cost back; Add

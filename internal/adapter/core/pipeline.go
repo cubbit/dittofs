@@ -1728,11 +1728,12 @@ func (p *pipeline) send(tr *track, h Header, reply *resources.Buf, key uint64) b
 	return sent
 }
 
-// interim sends the interim a NoReply row gets in a table that holds, which
-// grants the request's credits back, in the request's own reply buffer while
-// it still holds one, or else in a status's buffer, which waits for room:
-// releasing the reservation first could hand its bytes to a request waiting
-// on the pool and leave the interim, and so the client's credits, behind it.
+// interim sends the interim a NoReply row gets in a table that holds, unless the
+// request already had one, which grants the request's credits back, in the
+// request's own reply buffer while it still holds one, or else in a status's
+// buffer, which waits for room: releasing the reservation first could hand its
+// bytes to a request waiting on the pool and leave the interim, and so the
+// client's credits, behind it.
 func (p *pipeline) interim(ctx context.Context, h Header, buf *resources.Buf) {
 	if buf == nil {
 		if buf = p.sh.reserveStatus(ctx, p.l.remote, p.st.Header.ReplyLen(h), time.Time{}, p.l.close); buf == nil {

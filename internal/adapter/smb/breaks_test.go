@@ -12,8 +12,10 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
+	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -104,6 +106,8 @@ func (c *client) notified(t *testing.T) reply {
 // given: its session's call and state.
 type lending struct {
 	svc      *memory.Service
+	srv      *core.Server
+	handlers *ops.Handlers
 	sessions *protocol.Registry
 	at       netip.AddrPort
 	echoed   chan holder
@@ -112,12 +116,18 @@ type lending struct {
 func lend(t *testing.T) *lending {
 	t.Helper()
 	d, svc := withPassword(t)
+	return lendOver(t, d, svc)
+}
+
+// lendOver is lend over d, whose service is svc or passes its calls to it.
+func lendOver(t *testing.T, d adapter.Deps, svc *memory.Service) *lending {
+	t.Helper()
 	l := &lending{svc: svc, echoed: make(chan holder, 1)}
-	srv, sessions := echoServer(t, d, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
+	srv, h, sessions := echoServer(t, d, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
 		l.echoed <- holder{svc: svc, call: r.Call, state: *r.State.(*protocol.State)}
 		return echoResponse{}, nil
 	})
-	l.sessions, l.at = sessions, start(t, srv)
+	l.srv, l.handlers, l.sessions, l.at = srv, h, sessions, start(t, srv)
 	return l
 }
 
@@ -535,7 +545,7 @@ func TestAnOplocksAcknowledgement(t *testing.T) {
 // too, and one that never looks for where its share went.
 func TestAShareThatIsGoneEndsItsTrees(t *testing.T) {
 	revoked := func(l *lending, of vfs.ClientID, why vfs.RevokeReason, moved bool) {
-		smb.NewCallbacks(l.sessions).Revoked(t.Context(), vfs.Revocation{
+		smb.NewCallbacks(l.sessions, l.handlers).Revoked(t.Context(), vfs.Revocation{
 			Client: of, Share: l.svc.Store.Share.ID, Reason: why, Moved: moved,
 		})
 	}

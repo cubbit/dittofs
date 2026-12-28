@@ -8,6 +8,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -31,6 +32,22 @@ const (
 // file. The service would end it at that byte and grant it.
 var errLockRange = errors.New("smb: a LOCK's range past the last byte")
 
+// lockReply is LOCK's reply. A LOCK that waits returns it before its answer is known,
+// so granted points at what the handler says of it before it answers: the response's
+// body follows a success alone.
+type lockReply struct{ granted *bool }
+
+func (x *lockReply) EncodeWire(v core.Version, out *resources.Buf) error {
+	if x == nil || !*x.granted {
+		return nil
+	}
+	return new(wire.LockResponse).EncodeWire(v, out)
+}
+
+func (x *lockReply) MaxWire(v core.Version) int { return new(wire.LockResponse).MaxWire(v) }
+
+func (x *lockReply) IsZero() bool { return x.granted == nil }
+
 // unlocks reports whether a LOCK of locks unlocks, which its first element says
 // for all of them (MS-SMB2 3.3.5.14).
 func unlocks(locks []wire.LockElement) bool {
@@ -51,18 +68,21 @@ func lockRole(_ *core.Request, a *wire.LockRequest) core.Role {
 // for the open its FileId names, which owns them (RFC 22 §7). The service takes
 // a list of locks whole or not at all, and stops a list of unlocks at the first
 // range not held. A bad element refuses a list of locks before the call; one of
-// unlocks has the ranges before it unlocked first, and is refused then.
-func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest) (wire.LockResponse, error) {
+// unlocks has the ranges before it unlocked first, and is refused then. A lock that
+// conflicts waits unless it is to fail at once, and ends the wait of an earlier LOCK
+// of the open, which an unlock leaves.
+func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest) (lockReply, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
-		return wire.LockResponse{}, err
+		return lockReply{}, err
 	}
 	release := unlocks(a.Locks)
 	locks, bad := lockRanges(a.Locks)
 	if bad != nil && (!release || len(locks) == 0) {
-		return wire.LockResponse{}, bad
+		return lockReply{}, bad
 	}
+	rep := lockReply{granted: new(bool)}
 	owner, replay := o.LockOwner(r.Call.Client), lockSequence(o, a.LockSequence)
 	if bad != nil {
 		replay = nil // since the request does not succeed, and only a success is replayed
@@ -74,12 +94,20 @@ func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest
 		}
 		_, err = h.VFS.Unlock(ctx, r.Call, o.Ref, &owner, ranges, vfs.Seqs{}, replay)
 	} else {
-		_, err = h.VFS.Lock(ctx, r.Call, o.Ref, vfs.LockReq{Ranges: locks, Owner: owner, Replay: replay})
+		q := vfs.LockReq{Ranges: locks, Owner: owner, Replay: replay}
+		if a.Locks[0].Flags&flagFailImmediately == 0 { // the one element of its list
+			q.Wait = vfs.WaitCallback
+		}
+		err = h.takeLocks(ctx, r, o, q, rep)
+	}
+	if errors.Is(err, core.ErrParked) {
+		return rep, err // rep is its answer's from here on, which may have come already
 	}
 	if err == nil {
 		err = bad
 	}
-	return wire.LockResponse{}, afterCall(s, o, err)
+	*rep.granted = err == nil
+	return rep, afterCall(s, o, err)
 }
 
 // lockRanges is the range of each of locks up to the first bad one, and that one's

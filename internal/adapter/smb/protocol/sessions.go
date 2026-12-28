@@ -170,8 +170,8 @@ func (r *Registry) End(ctx context.Context, session uint64, logoff bool) error {
 	return nil
 }
 
-// cleanUp ends session, which no connection holds any more, at the service, and
-// then forgets it.
+// cleanUp ends session, which no connection holds any more, at the service, once the
+// LOCKs that wait on its opens are answered, and then forgets it.
 func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, logoff bool) {
 	defer func() {
 		r.mu.Lock()
@@ -182,6 +182,9 @@ func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, l
 	}()
 	if e.session != nil {
 		e.session.Trees.RemoveAll()
+		out, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeWait)
+		e.session.Trees.files.closeLocks(out)
+		cancel()
 		r.end(ctx, e.session, logoff)
 	}
 }

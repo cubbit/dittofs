@@ -180,6 +180,30 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 			}
 		}
 	}
+	// withdrawing withdraws the waiting lock of ref once for each of answers, which
+	// a fault gives where it is an error, before a Lock through ref or after it.
+	withdrawing := func(ref vfs.OpenRef, after bool, answers ...error) func(*testing.T) func(context.Context, *core.Request) error {
+		return func(*testing.T) func(context.Context, *core.Request) error {
+			return func(ctx context.Context, _ *core.Request) error {
+				lock := func() {
+					_, _ = rn.Rec.Lock(ctx, opener, ref, vfs.LockReq{Ranges: []vfs.LockRange{{ByteRange: vfs.ByteRange{Length: 1}}}})
+				}
+				if after {
+					lock()
+				}
+				for _, err := range answers {
+					if err != nil {
+						rn.Faults.Fail(vfs.OpCancelLock, err)
+					}
+					_, _ = rn.Rec.CancelLock(ctx, opener, ref, vfs.LockOwner{Client: opener.Client}, vfs.ByteRange{Length: 1})
+				}
+				if !after {
+					lock()
+				}
+				return nil
+			}
+		}
+	}
 	for _, c := range []struct {
 		name string
 		row  func(t *testing.T) func(context.Context, *core.Request) error
@@ -387,6 +411,16 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 			Expect{TreeOpens: opens[4:]}, "a Close call, where the request is due none"},
 		{"a Close of one open of the tree disconnected and none of another", closing(opens[2], nil),
 			Expect{TreeOpens: opens[2:4]}, "no Close call of open"},
+		{"a CancelLock of the open's earlier wait, repeated until it succeeds, then its Lock", withdrawing(opens[3], false, vfs.ErrIO, nil),
+			Expect{Call: vfs.OpLock, Waits: opens[3:4]}, ""},
+		{"a CancelLock of the open's earlier wait, repeated once it succeeded", withdrawing(opens[3], false, nil, nil),
+			Expect{Call: vfs.OpLock, Waits: opens[3:4]}, "2 mutating calls, CancelLock, Lock"},
+		{"a CancelLock of the open's earlier wait after its Lock", withdrawing(opens[3], true, nil),
+			Expect{Call: vfs.OpLock, Waits: opens[3:4]}, "2 mutating calls, Lock, CancelLock"},
+		{"a CancelLock of another open's wait", withdrawing(opens[3], false, nil),
+			Expect{Call: vfs.OpLock, Waits: opens[4:]}, "2 mutating calls, CancelLock, Lock"},
+		{"a Lock with no CancelLock of the open's earlier wait", withdrawing(opens[3], false),
+			Expect{Call: vfs.OpLock, Waits: opens[3:4]}, "no CancelLock call of open"},
 		{"an Open that fails on a tree now gone", func(*testing.T) func(context.Context, *core.Request) error {
 			return func(ctx context.Context, _ *core.Request) error {
 				rn.Faults.Fail(vfs.OpOpen, vfs.ErrIO)

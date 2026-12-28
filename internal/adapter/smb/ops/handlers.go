@@ -26,4 +26,6 @@ type Handlers struct {
 	// Settings is the adapter's settings now, which bound how long a request is
 	// held.
 	Settings func() settings.SMB
+
+	waits lockWaits
 }

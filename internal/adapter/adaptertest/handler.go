@@ -79,6 +79,11 @@ type Expect struct {
 	// TREE_DISCONNECT). It is due to close each, and its Close of one, with
 	// the repeats of one that failed, is outside the rule.
 	TreeOpens []vfs.OpenRef
+	// Waits is the opens a request ends the waiting lock of before it takes a
+	// lock through one or closes it (SMB's LOCK and TREE_DISCONNECT). It is due
+	// to withdraw each, and its CancelLock of one before then, with the repeats
+	// of one that failed, is outside the rule.
+	Waits []vfs.OpenRef
 	// TreeGone is a request whose tree was disconnected while it ran (SMB's
 	// CREATE). It is due to close the open its own Open made, and that Close,
 	// with the repeats of one that failed, is outside the rule.
@@ -212,8 +217,13 @@ func verdict(calls []vfstest.Mutation, refused bool, e Expect) error {
 		return fmt.Errorf("a %s call, where the request is due a %s", counted[0], e.Call)
 	}
 	for _, o := range ex.closes {
-		if _, ok := lastClose(calls, o); !ok {
+		if _, ok := last(calls, vfs.OpClose, o); !ok {
 			return fmt.Errorf("no Close call of open %+v, which the request is due to close", o)
+		}
+	}
+	for _, o := range e.Waits {
+		if _, ok := last(calls, vfs.OpCancelLock, o); !ok {
+			return fmt.Errorf("no CancelLock call of open %+v, whose waiting lock the request is due to end", o)
 		}
 	}
 	return nil
@@ -232,10 +242,10 @@ func closes(calls []vfstest.Mutation, e Expect) []vfs.OpenRef {
 	return opens
 }
 
-// lastClose is the last Close of o among calls, and whether there is one.
-func lastClose(calls []vfstest.Mutation, o vfs.OpenRef) (m vfstest.Mutation, ok bool) {
+// last is the last call of op on o among calls, and whether there is one.
+func last(calls []vfstest.Mutation, op vfs.Op, o vfs.OpenRef) (m vfstest.Mutation, ok bool) {
 	for _, c := range calls {
-		if c.Op == vfs.OpClose && sameOpen(*c.Open, o) {
+		if c.Op == op && sameOpen(*c.Open, o) {
 			m, ok = c, true
 		}
 	}
@@ -289,6 +299,9 @@ type exemptions struct {
 func (x *exemptions) exempt(before []vfstest.Mutation, m vfstest.Mutation) bool {
 	switch m.Op {
 	case vfs.OpCancelLock:
+		if x.endsWait(before, *m.Open) {
+			return true
+		}
 		return x.refused && x.take(before, func(p vfstest.Mutation) bool {
 			return p.Op == vfs.OpLock && reflect.DeepEqual(p.Open, m.Open) && reflect.DeepEqual(p.Owner, m.Owner)
 		})
@@ -303,8 +316,7 @@ func (x *exemptions) exempt(before []vfstest.Mutation, m vfstest.Mutation) bool 
 		if !slices.ContainsFunc(x.closes, func(o vfs.OpenRef) bool { return sameOpen(o, *m.Open) }) {
 			return false
 		}
-		last, again := lastClose(before, *m.Open)
-		return !again || last.Err != nil
+		return first(before, vfs.OpClose, *m.Open)
 	case vfs.OpDisconnect:
 		// A repeat at the non-zero Gen the previous one returned, as often as
 		// each answers one: zero says the entry is gone.
@@ -329,6 +341,25 @@ func (x *exemptions) exempt(before []vfstest.Mutation, m vfstest.Mutation) bool 
 		return x.e.NamesPrincipal
 	}
 	return false
+}
+
+// endsWait reports whether a CancelLock of o, made after before, withdraws an
+// earlier request's waiting lock, which this one is due to end before it takes a
+// lock through o or closes it.
+func (x *exemptions) endsWait(before []vfstest.Mutation, o vfs.OpenRef) bool {
+	if !slices.ContainsFunc(x.e.Waits, func(w vfs.OpenRef) bool { return sameOpen(w, o) }) {
+		return false
+	}
+	_, locked := last(before, vfs.OpLock, o)
+	_, closed := last(before, vfs.OpClose, o)
+	return !locked && !closed && first(before, vfs.OpCancelLock, o)
+}
+
+// first reports whether a call of op on o, made after before, is the first or
+// repeats one that failed.
+func first(before []vfstest.Mutation, op vfs.Op, o vfs.OpenRef) bool {
+	m, again := last(before, op, o)
+	return !again || m.Err != nil
 }
 
 // once reports whether done was unset, and sets it.

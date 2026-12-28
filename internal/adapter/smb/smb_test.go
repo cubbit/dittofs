@@ -365,12 +365,12 @@ type echoResponse struct {
 // credits.
 func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, *smbclient.Client) {
 	t.Helper()
-	srv, _ := echoServer(t, d, call)
+	srv, _, _ := echoServer(t, d, call)
 	return srv, ready(t, start(t, srv), credits)
 }
 
-// echoServer is serveEcho's server before it starts, and its sessions.
-func echoServer(t *testing.T, d adapter.Deps, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, *protocol.Registry) {
+// echoServer is serveEcho's server before it starts, its handlers and its sessions.
+func echoServer(t *testing.T, d adapter.Deps, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, *ops.Handlers, *protocol.Registry) {
 	t.Helper()
 	h, sessions := handled(d)
 	tb := ops.Table(h)
@@ -381,7 +381,7 @@ func echoServer(t *testing.T, d adapter.Deps, call func(context.Context, *core.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv, sessions
+	return srv, h, sessions
 }
 
 // nodeEpoch is the node's epoch where a test names a session.
@@ -397,8 +397,9 @@ func handled(d adapter.Deps) (*ops.Handlers, *protocol.Registry) {
 		Log:     slog.New(slog.DiscardHandler),
 	}
 	sessions := protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
-	clients.Callbacks = smb.NewCallbacks(sessions)
-	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now, Settings: loopback}, sessions
+	h := &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now, Reads: protocol.NewReadPool(), Settings: loopback}
+	clients.Callbacks = smb.NewCallbacks(sessions, h)
+	return h, sessions
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {
