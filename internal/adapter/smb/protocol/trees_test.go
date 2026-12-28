@@ -200,6 +200,22 @@ func TestTreeIDsEndBelowAllOnes(t *testing.T) {
 	}
 }
 
+// The table of a session that has ended takes no open, and still finds those it has.
+// Catches a CREATE answered beside the LOGOFF, whose open would keep the connection for
+// good, and a request that loses its open while it runs.
+func TestAnEndedSessionTakesNoOpen(t *testing.T) {
+	ts, _ := newTrees(1)
+	tree := mustAdd(t, ts).ID
+	id := mustOpen(t, ts.files, openOf(tree, 10))
+	ts.RemoveAll()
+	if got, err := ts.files.Add(openOf(tree, 11)); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of the ended session: %+v, %v; want core.ErrNoTree", got, err)
+	}
+	if _, ok := ts.files.Get(tree, id); !ok {
+		t.Error("the ended session's open is not found, want it left for the requests on it")
+	}
+}
+
 // 32 goroutines connect, look up and disconnect trees of one session while it
 // ends, under -race: no ID is given twice, no tree is ended twice, and nothing
 // is left charged. A profile run reports the wait for the table's lock (RFC 20

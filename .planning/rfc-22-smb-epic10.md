@@ -119,7 +119,7 @@ Kind: MUST and MUST NOT are RFC 22's or RFC 14's own words; invariant is a row o
 | R16 | For an open under a lease and without delete on close, the create names the open's file, compared under the share's case rule; another name, an empty one included, is `STATUS_INVALID_PARAMETER` and leaves the open as it was. An open whose name an unlink or a rename over it cleared is not compared, and a rename that spells the old name in another case still moves the open's name on a case-insensitive share. | rule | RFC 22 §6.4; RFC 14 §8.1, §9.4 (D2, D7) | T10.2a, T10.6 |
 | R17 | A successful reconnect attaches the open to the reconnecting session and tree in the step that reconnects it. | MUST | RFC 22 §6.4; invariant S29 | T10.2a |
 | R18 | After the primary is lost, a reconnect of a durable open is `STATUS_OBJECT_NAME_NOT_FOUND` and is not accepted as a reclaim; a persistent open reconnects with its lease. | MUST NOT | RFC 22 §6.4 | T10.2a, T10.5 |
-| R19 | A connection is kept from the idle timeout while one of its sessions holds a durable open. | rule | RFC 20 §4.7, §6.4 | T10.2a |
+| R19 | A connection is kept from the idle timeout while one of its sessions holds an open. | rule | RFC 20 §4.7, §6.4 | T10.2a |
 | R20 | An open under no lease that reconnects from another non-zero `ClientGuid` moves to that client in the step that reconnects it, with its oplock, locks, state references and charges, and is committed under it before the answer. A connection with an all-zero `ClientGuid`, a session with a record of its own, or a client that already holds an open of the same non-zero `CreateGuid`, is refused. | rule | RFC 22 §6.4; RFC 14 §8.1 (D5) | T10.2b |
 | R31 | After a rename's transaction answers an error, the names move only as `Moved` answers, and it answers "not moved" only for an error raised before the commit that does not wrap `kv.ErrInDoubt`, or from a transaction that committed a write of the old entry, unchanged. Until it answers, no record of the file's opens is written or deleted, no reconnect matches them, no change is admitted through `CheckChange`, and the close of a persistent open is refused and leaves it open. | MUST, MUST NOT | RFC 14 §9.4 (D7) | T10.6 |
 | R32 | Once a store has sent a commit whose outcome it does not know, every error `Update` returns wraps `kv.ErrInDoubt` beside its own cause. | MUST | RFC 16 §4.1 | T10.6 |
@@ -250,7 +250,7 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 
 **Covers:** R7, R9 to R19, R30 (a reconnect's response).
 
-**Deliverables:** the `DHnC` and `DH2C` contexts; the routing by `FileId`; the attach to session and tree; the name match of D2, the write-through mark of D3 and `ErrAccess` for another principal in `pkg/openstate`, `pkg/vfs` and `internal/vfs`; the `CheckIO` answer of D3; `create.go` setting `OpenRequest.WriteThrough` (R7); `WriteThrough` on `AttrChange`, `OpenUpdate` and `OpenResult`, and T8.4's `SET_INFO` `Mode` calling it, or T8.4 calling it itself when it lands later; the `decision:` comment on the stable-write rule in `internal/vfs` that D3 makes false, corrected; `Conn.Keep` for a session holding a durable open and its release; the comments on `Reconnect` in `pkg/openstate` and on `OpenRequest` in `pkg/vfs` that leave the name to the adapter, corrected as D2 has them.
+**Deliverables:** the `DHnC` and `DH2C` contexts; the routing by `FileId`; the attach to session and tree; the name match of D2, the write-through mark of D3 and `ErrAccess` for another principal in `pkg/openstate`, `pkg/vfs` and `internal/vfs`; the `CheckIO` answer of D3; `create.go` setting `OpenRequest.WriteThrough` (R7); `WriteThrough` on `AttrChange`, `OpenUpdate` and `OpenResult`, and T8.4's `SET_INFO` `Mode` calling it, or T8.4 calling it itself when it lands later; the `decision:` comment on the stable-write rule in `internal/vfs` that D3 makes false, corrected; `Conn.Keep` for a session holding an open and its release; the comments on `Reconnect` in `pkg/openstate` and on `OpenRequest` in `pkg/vfs` that leave the name to the adapter, corrected as D2 has them.
 
 **Acceptance criteria:**
 
@@ -282,7 +282,7 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 - A v1 reconnect of an open made with a `CreateGuid`, and a lease reconnect with an empty name (catches: a zero `CreateGuid` taken as a match of any, an empty name read as no check).
 - Names that differ by a trailing dot or space, by a private use code point, by the case of a non-ASCII letter, and an unlink spelled in another case, each compared after `internal/vfs` has spelled the name (catches: the name of the request compared instead of the stored spelling).
 - Fuzz target over both reconnect contexts (catches: a panic or an allocation past the message size).
-- Idle timeout with and without a durable open (catches: a kept channel never released, or a durable session cut as idle).
+- Idle timeout with and without an open (catches: a kept connection never released, or one cut as idle under an open file).
 - Each channel of a session with two is kept, and both are released when its last durable open is closed, taken over by an app instance, revoked, or left not durable by a break (catches: a channel kept for good).
 
 **Rules:** 1, 2, 4, 7, 8, 9, 11.

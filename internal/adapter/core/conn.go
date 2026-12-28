@@ -168,7 +168,7 @@ func (c *Conn) Established() {
 	c.idle()
 }
 
-// Keep marks state the client relies on (an SMB session's durable open, an
+// Keep marks state the client relies on (an SMB session's opens, an
 // NFSv4.1 back channel) so the idle timeout passes the connection over until
 // every release is called. A release is its own: calling it twice releases
 // nothing a second time, and the last one may start the idle deadline's

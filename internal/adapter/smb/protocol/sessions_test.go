@@ -560,6 +560,27 @@ func TestAClosedConnectionTakesNoSession(t *testing.T) {
 	}
 }
 
+// A connection that joins a session with an open is kept for it as the others are, and
+// is forgotten once it closes. Catches one cut as idle under an open made before it
+// joined, and a session that holds on to every connection it was ever on.
+func TestASessionKeepsTheConnectionsItIsOn(t *testing.T) {
+	r := serving{noSessions()}
+	a, b := r.connect(), r.connect()
+	a.conn, b.conn = &core.Conn{}, &core.Conn{}
+	id := r.setUp(a, Held{})
+	files := a.Held(id).Files
+	files.AddTree(1)
+	mustOpen(t, files, openOf(1, 1))
+	r.bind(b, id, nil)
+	if files.on[a.conn] == nil || files.on[b.conn] == nil {
+		t.Errorf("a session with an open keeps the connection it was made on: %t, and the one that joined: %t; want both", files.on[a.conn] != nil, files.on[b.conn] != nil)
+	}
+	b.Close(t.Context())
+	if _, there := files.on[b.conn]; there || len(files.on) != 1 {
+		t.Errorf("the session knows %d connections, want the one that is open", len(files.on))
+	}
+}
+
 // A connection shows the sessions that are set up on it or bound to it, in the
 // order they joined, and one no more once it ends. Catches a session shown before
 // its sign-in, one left once it is gone, one shown on another's connection, and one

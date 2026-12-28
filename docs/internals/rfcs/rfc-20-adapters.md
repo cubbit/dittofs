@@ -3433,7 +3433,7 @@ func (c *Conn) Send(h Header, msg *Buf, before uint64) error
 // and core itself where a TLS upgrade's handshake succeeds.
 func (c *Conn) Established()
 
-// Keep marks state the client relies on — an SMB session's durable open, an
+// Keep marks state the client relies on — an SMB session's opens, an
 // NFSv4.1 back channel — so the idle timeout passes the connection over until
 // every release is called (§6.4).
 func (c *Conn) Keep() (release func())
@@ -4462,8 +4462,14 @@ each adapter's own under `adapters.<protocol>`; the request deadline is fixed
 ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)); the connection limit is
 [RFC 24 §4.4](rfc-24-resources.md#4.4%20Connections)'s, and the accept backoff
 is fixed. A connection holding state the client relies on — an NFSv4.1
-back channel, an SMB session with durable opens — is not idle while that
+back channel, an SMB session with opens — is not idle while that
 state lives: the protocol says so with `Conn.Keep` (§4.7).
+
+> decision: any open keeps its connection, not a durable one alone. Closed over an
+> ordinary open, the connection would take the file from a client that only paused.
+> Samba's `deadtime` counts open files the same way, and keepalive finds a client
+> that is gone. Overturned if quiet clients that leave files open are seen to hold a
+> node at its connection limit.
 
 Beside the deadline, the pipeline puts each call's request ID in the context
 with `vfs.WithRequestID`, built from the protocol's retry identity as

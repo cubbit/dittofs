@@ -145,9 +145,9 @@ func (t *Trees) endShare(share vfs.ShareID, moved bool) (reconnect bool) {
 // refuses from then on. A second call does nothing.
 //
 // It leaves the opens in the FileId table, which goes with the session, for the
-// requests still running, and gives back what they are charged: the service's
-// Disconnect ends the session's opens, and keeps the durable ones a client may
-// reconnect (RFC 22 section 4.3).
+// requests still running, gives back what they are charged and lets the session's
+// connections go idle: the service's Disconnect ends the session's opens, and keeps
+// the durable ones a client may reconnect (RFC 22 section 4.3).
 func (t *Trees) RemoveAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()

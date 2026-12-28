@@ -355,6 +355,9 @@ func (c *ConnSessions) join(session uint64, as func(*registered) *Held) bool {
 		c.mu.Lock()
 		c.carried = append(c.carried, session)
 		c.mu.Unlock()
+		if c.conn != nil {
+			h.Files.carriedBy(c.conn)
+		}
 	}
 	c.r.mu.Unlock()
 	if h == nil {
@@ -374,7 +377,10 @@ func (c *ConnSessions) Close(ctx context.Context) {
 	c.r.mu.Lock()
 	c.closed = true
 	c.mu.Lock()
-	for id := range c.held {
+	for id, h := range c.held {
+		if h.Files != nil {
+			h.Files.leftBy(c.conn)
+		}
 		e := c.r.byID[id]
 		e.on = slices.DeleteFunc(e.on, func(on *ConnSessions) bool { return on == c })
 		if len(e.on) == 0 {

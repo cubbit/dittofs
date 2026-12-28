@@ -379,6 +379,39 @@ type FileIDs struct {
 	last  uint64 // the volatile half issued last; 0 before the first
 	opens map[uint64]Open
 	trees map[uint32]struct{}
+	on    map[*core.Conn]func() // the connections that carry the session, each with the release of its Keep, nil while it is not kept
+}
+
+// carriedBy says that c carries the session, until it closes and leftBy says so.
+func (f *FileIDs) carriedBy(c *core.Conn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.on == nil {
+		f.on = map[*core.Conn]func(){}
+	}
+	f.on[c] = nil
+	f.keep()
+}
+
+// leftBy forgets c, which is closing, where the session may go on without it.
+func (f *FileIDs) leftBy(c *core.Conn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.on, c)
+}
+
+// keep keeps the session's connections from the idle timeout while the table holds an
+// open, and lets them go with the last one (RFC 20 §6.4). The caller holds the lock.
+func (f *FileIDs) keep() {
+	for c, release := range f.on {
+		switch {
+		case release == nil && len(f.opens) > 0:
+			f.on[c] = c.Keep()
+		case release != nil && len(f.opens) == 0:
+			release()
+			f.on[c] = nil
+		}
+	}
 }
 
 // Reserve is the open a CREATE of path is about to make, of which only Path is
@@ -428,6 +461,7 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 		f.opens = map[uint64]Open{}
 	}
 	f.opens[f.last] = open
+	f.keep()
 	return open.ID, nil
 }
 
@@ -534,21 +568,34 @@ func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 func (f *FileIDs) Remove(id wire.FileID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if o, ok := f.find(id); ok {
-		o.Release()
-		delete(f.opens, id.Volatile)
+	if _, ok := f.find(id); ok {
+		f.remove(id.Volatile)
 	}
 }
 
-// end gives back what the opens' paths are charged and refuses every later
-// Add, once the session has ended. The opens stay for the requests still
-// running on them.
+// remove takes the entry v out and gives back what its path is charged. The caller
+// holds the lock.
+func (f *FileIDs) remove(v uint64) {
+	o := f.opens[v]
+	o.Release()
+	delete(f.opens, v)
+	f.keep()
+}
+
+// end gives back what the opens' paths are charged, lets the session's
+// connections go and refuses every later Add, once the session has ended. The
+// opens stay for the requests still running on them.
 func (f *FileIDs) end() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.trees = nil
 	for _, o := range f.opens {
 		o.Release()
+	}
+	for _, release := range f.on {
+		if release != nil {
+			release()
+		}
 	}
 }
 
@@ -584,8 +631,7 @@ func (f *FileIDs) RemoveTree(tree uint32) []Open {
 	for v, o := range f.opens {
 		if o.Tree == tree {
 			opens = append(opens, o)
-			o.Release()
-			delete(f.opens, v)
+			f.remove(v)
 		}
 	}
 	return opens
