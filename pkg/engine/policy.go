@@ -39,22 +39,17 @@ type journalStats struct {
 	// RepackThreshold is Settings.RepackThreshold.
 	RepackThreshold float64
 
-	// Segments is the inspection's per-segment accounting, every share's
+	// Segments is one inspection's per-segment accounting, every share's
 	// bytes counted.
 	Segments []journal.SegmentInfo
-	// Entries is the inspection's index entries of the files in eviction's
-	// scope: every file for the journal's own capacity, a share's files for
-	// its limit, so no other share's bytes are released for it.
-	Entries []indexEntry
-	// Stranded is the journal's stranded tags, whose bytes are never
-	// released.
+	// Entries is the same inspection's index entries of the files in
+	// eviction's scope, by file: every file for the journal's own capacity,
+	// a share's files for its limit, so no other share's bytes are released
+	// for it.
+	Entries map[journal.FileID][]journal.IndexEntry
+	// Stranded is the engine's own set of the journal's stranded tags, whose
+	// bytes are never released.
 	Stranded []journal.ShareTag
-}
-
-// indexEntry is one index entry with the file it belongs to.
-type indexEntry struct {
-	File  journal.FileID
-	Entry journal.IndexEntry
 }
 
 // readInfo is what fill reads of one read.
@@ -236,6 +231,12 @@ func evictable(seg journal.SegmentInfo) bool {
 // does no I/O and keeps no state; now is unread, an extent's age being its
 // segment's place in the append order.
 //
+// ponytail: eviction by age is first in, first out, with a miss as the second
+// chance: a read-only working set is evicted and filled again once per
+// journal turnover, and a repack makes the old content it copies look new.
+// Keep an in-memory access stamp per segment, updated on hits and never
+// persisted, when refetches of a read-mostly hot set show in remote traffic.
+//
 // ponytail: segment order is the age of a segment's oldest byte, and a slow
 // stream's open segment holds new bytes under a low ID; the per-segment
 // offloaded bytes come from walking the whole inspection, which copies the
@@ -247,11 +248,6 @@ func evictable(seg journal.SegmentInfo) bool {
 // undetected, so a drift that lost a committed body loses the held copy too.
 // Withdrawn once a recheck of the remote copy runs before a release.
 func evict(_ time.Time, s journalStats, need int64) []evictUnit {
-	stranded := make(map[journal.ShareTag]bool, len(s.Stranded))
-	for _, t := range s.Stranded {
-		stranded[t] = true
-	}
-
 	type candidate struct {
 		info     journal.SegmentInfo
 		released int64
@@ -265,14 +261,15 @@ func evict(_ time.Time, s journalStats, need int64) []evictUnit {
 		}
 	}
 
-	for _, fe := range s.Entries {
-		e := fe.Entry
-		c := cands[e.Location.Segment]
-		if c == nil || e.Kind != journal.EntryHeld || !e.Offloaded || stranded[e.Tag] || e.Extent.Len <= 0 {
-			continue
+	for f, es := range s.Entries {
+		for _, e := range es {
+			c := cands[e.Location.Segment]
+			if c == nil || e.Kind != journal.EntryHeld || !e.Offloaded || slices.Contains(s.Stranded, e.Tag) {
+				continue
+			}
+			c.units[f] = append(c.units[f], e.Extent)
+			c.released += e.Extent.Len
 		}
-		c.units[fe.File] = append(c.units[fe.File], e.Extent)
-		c.released += e.Extent.Len
 	}
 
 	ranked := make([]*candidate, 0, len(cands))

@@ -16,20 +16,25 @@ const (
 // evFile is the test file n.
 func evFile(n byte) journal.FileID { return journal.NewFileID([16]byte{n}) }
 
-// sealed is a sealed segment of evSeg bytes holding held bytes.
-func sealed(id journal.SegmentID, held int64) journal.SegmentInfo {
+// evSealed is a sealed segment of evSeg bytes holding held bytes.
+func evSealed(id journal.SegmentID, held int64) journal.SegmentInfo {
 	return journal.SegmentInfo{ID: id, Sealed: true, Allocated: evSeg, HeldBytes: held}
 }
 
-// entry is a held entry of file f at off, evEntry long, in seg, with the
-// offloaded bit set as offloaded says.
-func entry(f byte, seg journal.SegmentID, off int64, offloaded bool) indexEntry {
-	return indexEntry{File: evFile(f), Entry: journal.IndexEntry{
+// evHeld is a held entry at off, evEntry long, in seg, with the offloaded
+// bit set as offloaded says.
+func evHeld(seg journal.SegmentID, off int64, offloaded bool) journal.IndexEntry {
+	return journal.IndexEntry{
 		Kind:      journal.EntryHeld,
 		Extent:    journal.Extent{Off: off, Len: evEntry},
 		Location:  journal.RecordRef{Segment: seg},
 		Offloaded: offloaded,
-	}}
+	}
+}
+
+// evOne is the entries of test file 1 alone.
+func evOne(es ...journal.IndexEntry) map[journal.FileID][]journal.IndexEntry {
+	return map[journal.FileID][]journal.IndexEntry{evFile(1): es}
 }
 
 // segmentsOf is the segment each unit names, in unit order.
@@ -57,27 +62,27 @@ func unitBytes(units []evictUnit) int64 {
 func TestEvictLeavesOut(t *testing.T) {
 	const strandedTag journal.ShareTag = 7
 
-	retained := entry(1, 1, 0, true)
-	retained.Entry.Kind = journal.EntryRetained
-	stranded := entry(1, 1, 0, true)
-	stranded.Entry.Tag = strandedTag
+	retained := evHeld(1, 0, true)
+	retained.Kind = journal.EntryRetained
+	stranded := evHeld(1, 0, true)
+	stranded.Tag = strandedTag
 
 	for _, c := range []struct {
 		name  string
 		seg   journal.SegmentInfo
-		entry indexEntry
+		entry journal.IndexEntry
 	}{
-		{name: "dirty bytes only", seg: sealed(1, evEntry), entry: entry(1, 1, 0, false)},
-		{name: "an active segment of offloaded bytes", seg: journal.SegmentInfo{ID: 1, Allocated: evSeg, HeldBytes: evEntry}, entry: entry(1, 1, 0, true)},
-		{name: "a damaged segment", seg: func() journal.SegmentInfo { s := sealed(1, evEntry); s.Damaged = true; return s }(), entry: entry(1, 1, 0, true)},
-		{name: "a retired segment", seg: func() journal.SegmentInfo { s := sealed(1, evEntry); s.Retired = true; return s }(), entry: entry(1, 1, 0, true)},
-		{name: "a suspect segment", seg: func() journal.SegmentInfo { s := sealed(1, evEntry); s.Suspect = true; return s }(), entry: entry(1, 1, 0, true)},
-		{name: "a retained entry", seg: sealed(1, 0), entry: retained},
-		{name: "a stranded tag", seg: sealed(1, evEntry), entry: stranded},
-		{name: "an entry of a segment the inspection does not list", seg: sealed(2, 0), entry: entry(1, 1, 0, true)},
+		{name: "dirty bytes only", seg: evSealed(1, evEntry), entry: evHeld(1, 0, false)},
+		{name: "an active segment of offloaded bytes", seg: journal.SegmentInfo{ID: 1, Allocated: evSeg, HeldBytes: evEntry}, entry: evHeld(1, 0, true)},
+		{name: "a damaged segment", seg: func() journal.SegmentInfo { s := evSealed(1, evEntry); s.Damaged = true; return s }(), entry: evHeld(1, 0, true)},
+		{name: "a retired segment", seg: func() journal.SegmentInfo { s := evSealed(1, evEntry); s.Retired = true; return s }(), entry: evHeld(1, 0, true)},
+		{name: "a suspect segment", seg: func() journal.SegmentInfo { s := evSealed(1, evEntry); s.Suspect = true; return s }(), entry: evHeld(1, 0, true)},
+		{name: "a retained entry", seg: evSealed(1, 0), entry: retained},
+		{name: "a stranded tag", seg: evSealed(1, evEntry), entry: stranded},
+		{name: "an entry of a segment the inspection does not list", seg: evSealed(2, 0), entry: evHeld(1, 0, true)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := journalStats{Segments: []journal.SegmentInfo{c.seg}, Entries: []indexEntry{c.entry}, Stranded: []journal.ShareTag{strandedTag}}
+			s := journalStats{Segments: []journal.SegmentInfo{c.seg}, Entries: evOne(c.entry), Stranded: []journal.ShareTag{strandedTag}}
 			if got := evict(testNow, s, evSeg); len(got) != 0 {
 				t.Errorf("evict = %v, want no unit", got)
 			}
@@ -90,7 +95,7 @@ func TestEvictLeavesOut(t *testing.T) {
 func TestEvictFailedSegmentAndZeroNeed(t *testing.T) {
 	s := journalStats{
 		Segments: []journal.SegmentInfo{{ID: 1, Failed: true, Allocated: evSeg, HeldBytes: evEntry}},
-		Entries:  []indexEntry{entry(1, 1, 0, true)},
+		Entries:  evOne(evHeld(1, 0, true)),
 	}
 	if got := segmentsOf(evict(testNow, s, 1)); !slices.Equal(got, []journal.SegmentID{1}) {
 		t.Errorf("evict over a failed segment names segments %v, want [1]", got)
@@ -109,14 +114,15 @@ func TestEvictTakesEmptiestSegmentsWhole(t *testing.T) {
 	// least.
 	s := journalStats{
 		Segments: []journal.SegmentInfo{
-			sealed(1, 2*evEntry+evSeg/2),
-			sealed(2, 3*evEntry),
-			sealed(3, 2*evEntry),
+			evSealed(1, 2*evEntry+evSeg/2),
+			evSealed(2, 3*evEntry),
+			evSealed(3, 2*evEntry),
 		},
-		Entries: []indexEntry{
-			entry(1, 1, 0, true), entry(1, 1, evEntry, true),
-			entry(2, 2, 0, true), entry(3, 2, 0, true), entry(2, 2, 2*evEntry, false),
-			entry(4, 3, evEntry, true), entry(4, 3, 0, true),
+		Entries: map[journal.FileID][]journal.IndexEntry{
+			evFile(1): {evHeld(1, 0, true), evHeld(1, evEntry, true)},
+			evFile(2): {evHeld(2, 0, true), evHeld(2, 2*evEntry, false)},
+			evFile(3): {evHeld(2, 0, true)},
+			evFile(4): {evHeld(3, evEntry, true), evHeld(3, 0, true)},
 		},
 	}
 
@@ -136,16 +142,61 @@ func TestEvictTakesEmptiestSegmentsWhole(t *testing.T) {
 	}
 }
 
+// Segments rank by the fraction of their allocation still held after
+// eviction, retained bytes counted, never by the fraction held before it.
+func TestEvictRanksByFractionLeft(t *testing.T) {
+	const (
+		half  = evSeg / 2
+		fifth = evSeg / 5
+		tenth = evSeg / 10
+	)
+	offloaded := func(seg journal.SegmentID, n int64) journal.IndexEntry {
+		return journal.IndexEntry{Kind: journal.EntryHeld, Extent: journal.Extent{Len: n}, Location: journal.RecordRef{Segment: seg}, Offloaded: true}
+	}
+	withRetained := evSealed(1, tenth)
+	withRetained.RetainedBytes = half
+
+	for _, c := range []struct {
+		name  string
+		segs  []journal.SegmentInfo
+		first journal.SegmentID
+	}{
+		// Segment 1 is half held, all of it offloaded, so empty after; 2 is a
+		// fifth held, half of it offloaded, so a tenth after.
+		{name: "after, not before", segs: []journal.SegmentInfo{evSealed(1, half), evSealed(2, fifth)}, first: 1},
+		// Segment 1's offloaded tenth leaves its retained half; 2 leaves a
+		// tenth.
+		{name: "retained bytes stay", segs: []journal.SegmentInfo{withRetained, evSealed(2, fifth)}, first: 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := c.segs[0]
+			s := journalStats{Segments: c.segs, Entries: map[journal.FileID][]journal.IndexEntry{
+				evFile(1): {offloaded(1, first.HeldBytes)},
+				evFile(2): {offloaded(2, tenth)},
+			}}
+			if got := segmentsOf(evict(testNow, s, 1)); !slices.Equal(got, []journal.SegmentID{c.first}) {
+				t.Errorf("evict names segments %v, want [%d] alone", got, c.first)
+			}
+		})
+	}
+}
+
 // Two segments of equal live fraction are taken lower ID first: the higher
-// one holds a fresh fill and a repack copy, which are newer bytes, and evict
-// reads age only from the append order.
+// one holds a fresh fill and a repack copy, whose content versions are older
+// than the lower one's, and evict reads age only from the append order.
 func TestEvictEqualFractionTakesLowerIDFirst(t *testing.T) {
+	newer := journal.Version{Counter: 9}
+	fill, copied := evHeld(5, 0, true), evHeld(5, 0, true)
+	fill.Version, copied.Version = journal.Version{Counter: 1}, journal.Version{Counter: 2}
+	low, high := evHeld(4, 0, true), evHeld(4, evEntry, true)
+	low.Version, high.Version = newer, newer
+
 	s := journalStats{
-		Segments: []journal.SegmentInfo{sealed(5, 2*evEntry), sealed(4, 2*evEntry)},
-		Entries: []indexEntry{
-			entry(1, 5, 0, true), // the fresh fill
-			entry(2, 5, 0, true), // the repack copy
-			entry(3, 4, 0, true), entry(3, 4, evEntry, true),
+		Segments: []journal.SegmentInfo{evSealed(5, 2*evEntry), evSealed(4, 2*evEntry)},
+		Entries: map[journal.FileID][]journal.IndexEntry{
+			evFile(1): {fill},
+			evFile(2): {copied},
+			evFile(3): {low, high},
 		},
 	}
 	if got, want := segmentsOf(evict(testNow, s, evEntry)), []journal.SegmentID{4}; !slices.Equal(got, want) {
@@ -158,13 +209,13 @@ func TestEvictEqualFractionTakesLowerIDFirst(t *testing.T) {
 func TestEvictMostlyDirtySegments(t *testing.T) {
 	const third = evSeg / 3
 
-	var s journalStats
+	s := journalStats{Entries: map[journal.FileID][]journal.IndexEntry{}}
 	for id := journal.SegmentID(1); id <= 3; id++ {
 		s.Segments = append(s.Segments, journal.SegmentInfo{ID: id, Sealed: true, Allocated: evSeg, HeldBytes: 3 * third})
-		s.Entries = append(s.Entries,
-			indexEntry{File: evFile(byte(id)), Entry: journal.IndexEntry{Kind: journal.EntryHeld, Extent: journal.Extent{Len: 2 * third}, Location: journal.RecordRef{Segment: id}}},
-			indexEntry{File: evFile(byte(id)), Entry: journal.IndexEntry{Kind: journal.EntryHeld, Extent: journal.Extent{Off: 2 * third, Len: third}, Location: journal.RecordRef{Segment: id}, Offloaded: true}},
-		)
+		s.Entries[evFile(byte(id))] = []journal.IndexEntry{
+			{Kind: journal.EntryHeld, Extent: journal.Extent{Len: 2 * third}, Location: journal.RecordRef{Segment: id}},
+			{Kind: journal.EntryHeld, Extent: journal.Extent{Off: 2 * third, Len: third}, Location: journal.RecordRef{Segment: id}, Offloaded: true},
+		}
 	}
 	if got, want := unitBytes(evict(testNow, s, 3*third)), int64(3*third); got != want {
 		t.Errorf("evict releases %d bytes, want %d: every segment's offloaded third", got, want)
@@ -175,7 +226,7 @@ func TestEvictMostlyDirtySegments(t *testing.T) {
 func TestEvictNeverSplitsAnEntry(t *testing.T) {
 	for _, need := range []int64{1, evEntry - 1, evEntry} {
 		t.Run(fmt.Sprint(need), func(t *testing.T) {
-			s := journalStats{Segments: []journal.SegmentInfo{sealed(1, evEntry)}, Entries: []indexEntry{entry(1, 1, 0, true)}}
+			s := journalStats{Segments: []journal.SegmentInfo{evSealed(1, evEntry)}, Entries: evOne(evHeld(1, 0, true))}
 			units := evict(testNow, s, need)
 			if len(units) != 1 || !slices.Equal(units[0].extents, []journal.Extent{{Off: 0, Len: evEntry}}) {
 				t.Errorf("evict(need %d) = %v, want one unit of the whole entry [0, %d)", need, units, evEntry)
@@ -191,7 +242,7 @@ func TestRepackDue(t *testing.T) {
 	const (
 		maxBytes  = 100 << 20
 		threshold = 0.25
-		at        = maxBytes / 4 // threshold × maxBytes
+		at        = int64(threshold * maxBytes)
 	)
 	for _, c := range []struct {
 		name              string
