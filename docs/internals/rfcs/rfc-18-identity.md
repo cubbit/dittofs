@@ -643,10 +643,19 @@ type ServerNames struct {
 
 // KeylessSetup is an SMB session setup the adapter answered without SignIn.
 type KeylessSetup struct {
-	Outcome KeylessOutcome // Anonymous, Guest, or Invalid: an empty user name with a response, or a re-authentication that would change the session's kind
-	Name    string         // the user name as presented; empty but for a guest
+	Outcome KeylessOutcome
+	Name    string // the user name as presented; empty but for a guest
 	Client  netip.Addr
 }
+
+// KeylessOutcome is what such a setup was answered.
+type KeylessOutcome uint8
+
+const (
+	KeylessInvalid   KeylessOutcome = iota // refused: an empty user name with a response, or a re-authentication that would change the session's kind
+	KeylessAnonymous
+	KeylessGuest
+)
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded
 // NTLM AUTHENTICATE with the challenge the adapter sent. NTLM's NEGOTIATE and
@@ -1445,7 +1454,7 @@ no user, or a guest one, naming the guest account.
 - **Their events are folded.** Per outcome and client address (an IPv4 address,
   an IPv6 /64), the first after 60 s with none is emitted at once, and every
   later one is counted into one summary event at the end of each 60 s window,
-  counted from that first, that saw any, as
+  counted from that first, that saw any, naming an IPv6 client by its /64, as
   [RFC 25 §4.4](rfc-25-observability.md#4.4%20Bounds%2C%20drops%20and%20gap%20records)
   folds quota refusals. At most 1,024 windows are open on a node; a setup that
   needs one more is folded per outcome alone, its events naming no client. The
