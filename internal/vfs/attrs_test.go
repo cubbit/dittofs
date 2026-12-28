@@ -1624,11 +1624,11 @@ func TestChangeOfNamesWhatOpenStateJudges(t *testing.T) {
 // A time set through an open asks write attributes in the open's grant,
 // write data being none of it; a mode set beside it keeps the store's owner
 // rule, so a write-ACL holder sets no setuid on another's file; an ACL set
-// beside it is never the open's time set, judged on the caller's own
-// rights, so a caller whose entry grants write attributes and write the ACL
-// makes it through an open holding neither; and an admin under SMB's
-// profile sets times through a read-only open on its own rights only when
-// that open was granted privileged, a backup-intent open.
+// beside it is decided by the open's grant and the time with it, so an open
+// without write attributes refuses both, whatever the file's ACL grants its
+// caller; and an admin under SMB's profile sets times through a read-only
+// open on its own rights only when that open was granted privileged, a
+// backup-intent open.
 func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()

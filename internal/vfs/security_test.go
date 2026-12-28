@@ -372,6 +372,69 @@ func TestAGroupGivenThroughAnOpenMeetsItsQuota(t *testing.T) {
 	}
 }
 
+// A change of owner or group through an open is judged by the open's privilege
+// before its quota is asked, as the store judges it: a full group is refused its
+// quota through an open taken with backup intent, and the change itself through
+// one taken without, whatever the caller's share grant says by then. Catches the
+// quota asked by one privilege and the change by another.
+func TestTheQuotaOfAGroupGivenFollowsTheOpensPrivilege(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		backup bool
+		now    entity.ShareAccess // the caller's grant when the group is given
+		check  func(err error) bool
+		want   string
+	}{
+		{"with backup intent, by one no longer an administrator", true, entity.AccessReadWrite, func(err error) bool { return quotaScope(err) == vfs.QuotaGroup }, "the group's quota"},
+		{"without backup intent, by an administrator", false, entity.AccessAdmin, func(err error) bool { return errors.Is(err, vfs.ErrPerm) }, "ErrPerm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDeleter(t)
+			ctx := t.Context()
+			carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
+			pc := d.smbClient(t, "carol-pc", carol.Principal)
+			staff := d.group(t, "staff")
+			h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
+			d.allow(t, h, carol.Principal, entity.WriteOwner)
+			full, _ := d.fs.Create(t, d.fs.Admin, d.dir, "g", metadata.Regular(0o600))
+			d.set(t, full, entity.Attrs{}.WithGroup(staff))
+			d.must(t, errOf(d.cp.SetQuota(ctx, d.share, entity.Quota{Principal: staff, Hard: entity.Limit{Files: 1}}, 0)))
+			req := byName(d.dir, "f", vfs.OpenExisting, entity.WriteOwner)
+			req.Backup = tc.backup
+			r, err := d.Open(ctx, pc, req)
+			d.must(t, err)
+			d.must(t, errOf(d.cp.SetGrant(ctx, entity.ShareGrant{Share: d.share, Principal: carol.Principal, Access: tc.now}, grantVersion(t, d.cp, d.share, carol.Principal))))
+			if _, err := d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &r.Ref}, vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(staff)}); !tc.check(err) {
+				t.Errorf("a full group given through an open: %v, want %s", err, tc.want)
+			}
+		})
+	}
+}
+
+// The read-only marker refuses a size sent with an ACL as it does a size alone,
+// though the open was granted writing before the marker was set. Catches the
+// marker left out where the open's grant decides.
+func TestTheReadOnlyMarkerRefusesASizeBesideAnACL(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
+	const held = entity.WriteData | entity.WriteACL
+	d.allow(t, h, d.alice.Principal, held)
+	ref := d.opened(t, "f", held)
+	d.set(t, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+	acl := setting(allowing(entity.Everyone, entity.ReadData))
+	beside := acl
+	beside.Attrs = size(0).Attrs
+	for name, ch := range map[string]vfs.AttrChange{"alone": size(0), "beside an ACL": beside} {
+		if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, ch); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a size %s on a read-only file: %v, want ErrAccess", name, err)
+		}
+	}
+	if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, acl); err != nil {
+		t.Errorf("an ACL alone on a read-only file: %v", err)
+	}
+}
+
 // An open that asks the system-security right, or a create that names the
 // audit list, answers the refusal's cause to a caller who is no administrator,
 // and one refused for its directory or its file answers none. Catches one
