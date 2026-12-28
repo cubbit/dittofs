@@ -901,6 +901,38 @@ func TestRefusedOpenTakesBackTheLeaseWhileTheStoreFails(t *testing.T) {
 	}
 }
 
+// An open whose lease takes its client to the grant budget and whose write is
+// refused gives the lease back, so nothing is recalled; the next one to reach
+// the budget asks the client. Catches a client told to return grants when it
+// has room.
+func TestRefusedOpenAtTheBudgetRecallsNothing(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a := f.caller(t, smb("pc-a"))
+	other, _ := f.fileIn(t, "other")
+	f.mustOpen(t, a, other, OpenRequest{Access: rd}) // writes the client's record, so only the next open's is refused
+	file, r := f.fileIn(t, "disk")
+	r.Access, r.Lease, r.Want = rd, LeaseKey{1}, rh
+	r = keep(r, entity.DurabilityPersistent, s1, time.Minute, 1)
+	unchecked.Store(f.Table, true) // the count below is of grants the table does not hold
+	f.idx.Lock()
+	f.granted[a.Client] = maxGrants - 1
+	f.idx.Unlock()
+	st.fail.Store(true)
+	_, err := f.open(a, file, r)
+	st.fail.Store(false)
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("an open over a refusing store: %v, want its error", err)
+	}
+	if got := f.sink.takeRecallAny(); len(got) != 0 {
+		t.Errorf("RecallAny after the refused open: %+v, want none", got)
+	}
+	f.mustOpen(t, a, file, r)
+	if got := f.sink.takeRecallAny(); len(got) != 1 || got[0].c != a.Client {
+		t.Errorf("RecallAny after the open that reached the budget: %+v, want one", got)
+	}
+}
+
 // An open that widens a lease cut to none and whose write is refused leaves
 // the lease out of its client's grant budget, as it was.
 func TestRefusedOpenLeavesALeaseAtNoneUncounted(t *testing.T) {
