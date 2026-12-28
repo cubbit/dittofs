@@ -616,6 +616,24 @@ func TestARefusedChangeIsAudited(t *testing.T) {
 	}
 }
 
+// An owner whom an owner-rights entry leaves without write attributes is refused the
+// server's time beside its own name as owner by the chokepoint, which audits it. Catches
+// it judged on write data, as a non-owner's is: the store then refuses it, unaudited.
+func TestAnOwnersRefusedTimeBesideItsOwnNameIsAudited(t *testing.T) {
+	s, rec := auditedAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes, Who: entity.OwnerRights}}}
+	s.must(t, errOf(s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, acl)))
+	set := entity.Attrs{}.WithOwner(s.alice.Principal).WithModifyNow()
+	if _, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: set}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("alice's change without write attributes: %v, want ErrAccess", err)
+	}
+	if got := refusals(rec, vfs.OpSetAttr); len(got) != 1 || got[0].Want != entity.WriteAttributes {
+		t.Errorf("the refused change's events: %+v, want one asking write attributes", got)
+	}
+}
+
 // Each attribute asks its own right: a caller an entry grants write the ACL
 // changes the mode without owning the file or holding write attributes, and
 // not the group, which asks change the owner of a non-owner; a group writer
@@ -1311,7 +1329,9 @@ func TestAChgrpHoldingTheRightNamesTheCallersGroups(t *testing.T) {
 
 // A time set to the server's beside a new owner or group asks write data, or write
 // attributes, as it does alone, and one the caller gives asks write attributes (RFC
-// 7 §7.7). Catches both refused in one request to a caller who may make each alone.
+// 7 §7.7). Catches both refused in one request to a caller who may make each alone,
+// and a refusal made only after open state was asked, which recalls another client's
+// grant for nothing.
 func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1321,6 +1341,8 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
 	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
 	group, owner := entity.Attrs{}.WithGroup(staff.Principal), entity.Attrs{}.WithOwner(s.bob.Principal)
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
 	for _, row := range []struct {
 		name   string
 		rights entity.AccessMask
@@ -1338,8 +1360,12 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 		was := s.record(t, h)
 		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}}}
 		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		asked.changes.Store(0)
 		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set}); !errors.Is(err, row.want) {
 			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if n := asked.changes.Load(); row.want != nil && n != 0 {
+			t.Errorf("%s: refused, it asked open state %d times, want never", row.name, n)
 		}
 		now, applied := s.record(t, h), row.want == nil
 		if changed := now.Owner != was.Owner || now.Group != was.Group; changed != applied || now.Modify.After(was.Modify) != applied {

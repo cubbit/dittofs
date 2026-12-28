@@ -353,8 +353,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	want, touch := rightsOf(a.caller.Identity, f, ch.Attrs), false
-	beside := ch.Attrs // what goes with a new owner or group, which ask their own right
-	beside.Mask &^= entity.AttrOwner | entity.AttrGroup
+	beside := ch.Attrs // what goes with a new owner or group, which ask a non-owner their own right
+	if a.caller.Principal != f.Owner {
+		beside.Mask &^= entity.AttrOwner | entity.AttrGroup
+	}
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
 	} else if beside.OnlyServerTimes() {
