@@ -181,7 +181,7 @@ cite them. Sections are RFC 3's unless named.
 | R15 | A dispatched fetch belongs to the flow that started it: a caller that joins takes no worker and no turn of its own, and the fetch counts against its starter's caps | invariant | §4.3 | T6.4 |
 | R16 | A demand joining an undispatched fetch, a speculative one or a background read, re-homes it: it moves to the demanding caller's flow, in the demand class, keeping its callers | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.3, T6.4, T6.6 |
 | R17 | One caller leaving does not cancel a joined fetch, which runs while any caller still waits on it; the first reader's timeout never fails the others | MUST NOT | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
-| R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A verification failure a caller's own get may never read (another chunk's, or one naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
+| R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A failure a caller's own get may not read (another chunk's verification failure, or a verification failure or invalid range naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R19 | A demand joining a speculative fetch, queued or running, promotes it, and from then on it is a demand: a reader never waits at speculative priority because a guess got there first | MUST NOT | §4.3; §4.4; §7.2, "§4.3 joining" | T6.3, T6.4, T6.6 |
 | R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
 
@@ -325,7 +325,8 @@ T4.7), which this epic runs on the flight unchanged.
   its starter's class once its starter is its one caller left). The rules on joined entries in this
   item were decided on 2026-12-17. On an entry's first admitted join, an entry queued and not
   dispatched since its last `Add` is **converted**: its starter's waiter leaves the bound, the
-  starter counted nowhere from then on, and the entry holds no waiter of its own, now or on any
+  starter counted nowhere from then on, and the entry holds no waiter of its own, unless a guess
+  goes back to its own class through a fresh `Add`, where it is a waiter again; now or on any
   later requeue. A starter that leaves a converted entry others still wait on calls no `Leave`,
   and the entry stays queued; `Remove` is for the last caller only. Any other entry keeps its
   starter's waiter whenever it is queued, a requeue included.
@@ -647,8 +648,9 @@ pkg/syncer/
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
   try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
   caller it leaves goes on from its first missing chunk, and they join one fetch again;
-  or a verification failure a joined caller's own get may never read (another chunk's, or one
-  naming no chunk: a whole-block get's header or layout, another range, a body cut short),
+  or a failure a joined caller's own get may not read (another chunk's verification failure, or
+  a verification failure or invalid range naming no chunk: a whole-block get's header or layout,
+  another range, a body cut short),
   fetched on its own, so N such
   callers make N gets of their rests. A caller's move past a chunk never waits on the flight, so its ctx
   ends its wait while an earlier caller holds the chunk. Any other error reaches every caller, as R18 says, a destroyed block's material among

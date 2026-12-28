@@ -359,10 +359,11 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 // call fetches the rest of its run on its own flow (RFC 3 §4.3): another
 // flow's closed refusal while c's flow is open, since a close detaches other
 // flows' callers rather than failing them; or, for a caller joined for some
-// chunks, a verification failure of a chunk it was not owed, or one that
-// names no chunk, which may lie outside c's chunks and which a get of its
-// own then never reads. Any other error is the shared fetch's, and reaches
-// every caller.
+// chunks, a verification failure (ErrCorrupt, or ErrMalformed, which wraps
+// it) of a chunk it was not owed, or a verification failure or invalid range
+// (ErrInvalid) that names no chunk, which may lie outside c's chunks and
+// which a get of its own then may not read. Any other error is the shared
+// fetch's, and reaches every caller.
 //
 // decision: only a verification failure counts as one chunk's, even where
 // another error carries a chunk's hash, such as a block's material
@@ -386,14 +387,15 @@ func (fl *flight) foreign(c *caller) bool {
 		// chunks if a retry ever goes on without the index.
 		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0 || len(fl.want) > 0 || fl.index != nil)
 	}
-	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) {
+	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) && !errors.Is(fl.err, remote.ErrInvalid) {
 		return false
 	}
 	hash := fl.errHash()
 	if hash == [32]byte{} {
 		// A failure that names no chunk may lie outside c's chunks: in a
-		// whole-block get's header, name or layout, or in another range or
-		// a body cut short. c's own get tells, and cannot loop.
+		// whole-block get's header, name or layout, in another range, bad or
+		// past the chain's bound, or in a body cut short. c's own get tells,
+		// and cannot loop.
 		return true
 	}
 	return !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })

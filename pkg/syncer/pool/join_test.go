@@ -446,10 +446,10 @@ func TestAGuessGoesBackOnlyWhenItsLastDemandLeaves(t *testing.T) {
 }
 
 // A demand that joins A's queued background read and is cancelled, once A's
-// background queue has filled meanwhile, leaves the read queued where it is:
-// A's read is yielded its block (a read moved back to its own full queue is
-// refused queue_full, failing a live read because another flow's demand
-// left).
+// background queue has filled meanwhile, sends the read back to that queue,
+// past its length: A's read is yielded its block (a read moved back through
+// admission is refused queue_full, failing a live read because another flow's
+// demand left).
 func TestACancelledDemandFailsNoBackgroundReadItJoined(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -501,44 +501,168 @@ func TestACancelledDemandFailsNoBackgroundReadItJoined(t *testing.T) {
 	})
 }
 
-// A joiner of chunk 0 in a ranged fetch whose last range is past the chain's
-// bound is yielded chunk 0 from a get of its own: the fetch's ErrCorrupt
-// names no chunk, so it may not be the joiner's (a joiner yielded every
-// unnamed failure fails a read its own get serves).
-func TestJoinerOfARangedFetchRefetchesPastAFailureNamingNoChunk(t *testing.T) {
+// A demand that joins A's queued background read and is cancelled, a queue
+// length of times, leaves every read back in A's background queue: B's demand
+// queue holds none, B's next demand is served, A's next background read is
+// refused queue_full until its queue drains, and every read A queued is
+// yielded its block (a read left in B's demand queue grows it with every
+// cancelled demand, until B's own demand is refused).
+func TestCancelledDemandsLeaveNoBackgroundReadInTheirQueue(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		const pastBound = 1 << 40 // a range length past any chain's decode bound
+		const rounds = pool.QueueMultiple // a queue length, at a pool of 1
 		e := newFetchEnv(t, 1)
 		held, _, _ := e.putBlock(t, 0)
-		name, cs, ranges := e.putBlock(t, 1)
-		bad := slices.Clone(ranges)
-		bad[len(bad)-1].Range.Len = pastBound
+		fresh, freshCs, _ := e.putBlock(t, 1)
+		a, err := e.s.OpenFlow(e.id, true)
+		if err != nil {
+			t.Fatalf("OpenFlow(background) = %v, want nil", err)
+		}
+		b := openFlow(t, e.s, e.id)
 
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
 		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
-		starter := fetchAsync(e.f.Fetch(t.Context(), name, bad, nil))
+		var reads []<-chan result
+		var blocks [][]remote.Chunk
+		for i := range rounds {
+			name, cs, _ := e.putBlock(t, 2+i)
+			reads = append(reads, fetchAsync(a.Fetch(t.Context(), name, nil, nil)))
+			blocks = append(blocks, cs)
+			synctest.Wait()
+			ctx, cancel := context.WithCancel(t.Context())
+			demand := fetchAsync(b.Fetch(ctx, name, nil, nil))
+			synctest.Wait()
+			cancel()
+			if res := <-demand; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+				t.Fatalf("round %d: the cancelled demand yielded %v, want context.Canceled once", i, res.errs)
+			}
+		}
+		if ss := e.storeStats(t); ss.Rehomed != rounds {
+			t.Errorf("Rehomed = %d, want %d: each demand re-homed the read it joined", ss.Rehomed, rounds)
+		}
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{}) {
+			t.Errorf("B's queue depth once its demands were cancelled = %+v, want none", d)
+		}
+		if d := flowStats(t, e.s, a.ID()).QueueDepth; d != (syncer.ByClass[int]{Background: rounds}) {
+			t.Errorf("A's queue depth = %+v, want %d background reads", d, rounds)
+		}
+		extra, _, _ := e.putBlock(t, 2+rounds)
+		if res := <-fetchAsync(a.Fetch(t.Context(), extra, nil, nil)); len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrThrottled) || !strings.Contains(res.errs[0].Error(), "queue_full") {
+			t.Errorf("A's background read past its full queue yielded %v, want one error wrapping remote.ErrThrottled that says queue_full", res.errs)
+		}
+		demand := fetchAsync(b.Fetch(t.Context(), fresh, nil, nil))
 		synctest.Wait()
-		joined := e.storeStats(t).Joined
-		joiner := fetchAsync(e.f.Fetch(t.Context(), name, ranges[:1], nil))
+
+		release()
+		if res := <-holder; len(res.errs) != 0 {
+			t.Errorf("the holder yielded %v, want no error", res.errs)
+		}
+		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, freshCs) {
+			t.Errorf("B's fresh demand yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		for i, r := range reads {
+			if res := <-r; len(res.errs) != 0 || !sameChunks(res.cs, blocks[i]) {
+				t.Errorf("A's read %d yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A demand that joins A's queued background read, then A's close, then the
+// demand's cancel, leaves the read where it is rather than return it to a
+// flow the scheduler no longer holds, and every call ends (a return to the
+// closed flow panics).
+func TestCancelledDemandLeavesAClosedFlowsReadInPlace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		name, _, _ := e.putBlock(t, 1)
+		a, err := e.s.OpenFlow(e.id, true)
+		if err != nil {
+			t.Fatalf("OpenFlow(background) = %v, want nil", err)
+		}
+		b := openFlow(t, e.s, e.id)
+
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
-		if got := e.storeStats(t).Joined - joined; got != 1 {
-			t.Fatalf("%d callers joined, want the joiner of chunk 0", got)
+		read := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		demand := fetchAsync(b.Fetch(ctx, name, nil, nil))
+		synctest.Wait()
+		if err := a.Close(); err != nil {
+			t.Fatalf("A's Close = %v, want nil", err)
+		}
+		cancel()
+		if res := <-demand; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+			t.Fatalf("the cancelled demand yielded %v, want context.Canceled once", res.errs)
+		}
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{Demand: 1}) {
+			t.Errorf("B's queue depth after A's close and the cancel = %+v, want A's read still in it", d)
 		}
 
 		release()
 		if res := <-holder; len(res.errs) != 0 {
 			t.Errorf("the holder yielded %v, want no error", res.errs)
 		}
-		if res := <-starter; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrCorrupt) {
-			t.Errorf("the starter yielded %d chunks and %v, want none and one error wrapping remote.ErrCorrupt", len(res.cs), res.errs)
-		}
-		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs[:1]) {
-			t.Errorf("the joiner of chunk 0 yielded %x and %v, want chunk 0 and no error", hashes(res.cs), res.errs)
-		}
+		<-read // its flow closed: a block or the close's refusal both end it
 		noWaiters(t, e.s)
 	})
+}
+
+// A joiner of chunk 0 in a ranged fetch whose last range is past the chain's
+// bound, or empty, is yielded chunk 0 from a get of its own: the fetch's
+// ErrCorrupt or ErrInvalid names no chunk, so it may not be the joiner's (a
+// joiner yielded every unnamed failure fails a read its own get serves).
+func TestJoinerOfARangedFetchRefetchesPastAFailureNamingNoChunk(t *testing.T) {
+	const pastBound = 1 << 40 // a range length past any chain's decode bound
+	for _, tc := range []struct {
+		name    string
+		lastLen int64
+		err     error
+	}{
+		{"a range past the bound", pastBound, remote.ErrCorrupt},
+		{"an empty range", 0, remote.ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			synctest.Test(t, func(t *testing.T) {
+				e := newFetchEnv(t, 1)
+				held, _, _ := e.putBlock(t, 0)
+				name, cs, ranges := e.putBlock(t, 1)
+				bad := slices.Clone(ranges)
+				bad[len(bad)-1].Range.Len = tc.lastLen
+
+				release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+				holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+				synctest.Wait()
+				starter := fetchAsync(e.f.Fetch(t.Context(), name, bad, nil))
+				synctest.Wait()
+				joined := e.storeStats(t).Joined
+				joiner := fetchAsync(e.f.Fetch(t.Context(), name, ranges[:1], nil))
+				synctest.Wait()
+				if got := e.storeStats(t).Joined - joined; got != 1 {
+					t.Fatalf("%d callers joined, want the joiner of chunk 0", got)
+				}
+
+				release()
+				if res := <-holder; len(res.errs) != 0 {
+					t.Errorf("the holder yielded %v, want no error", res.errs)
+				}
+				if res := <-starter; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], tc.err) {
+					t.Errorf("the starter yielded %d chunks and %v, want none and one error wrapping %v", len(res.cs), res.errs, tc.err)
+				}
+				if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs[:1]) {
+					t.Errorf("the joiner of chunk 0 yielded %x and %v, want chunk 0 and no error", hashes(res.cs), res.errs)
+				}
+				noWaiters(t, e.s)
+			})
+		})
+	}
 }
 
 // A demand joining A's running Prefetch, or A's running background fetch,

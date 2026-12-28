@@ -52,8 +52,8 @@ type StoreStats struct {
 
 	// QueueDepth is syncer_queue_depth, the transfers waiting, and Waiters is
 	// syncer_waiters: the queued transfers no join converted, the joined
-	// callers, and the starter of each queued transfer a join converted,
-	// counted outside both. Only the first count against the half's waiter
+	// callers, and the starter of each transfer a join converted, queued or
+	// running, counted outside both. Only the first count against the half's waiter
 	// bound, and joined callers against their flow's cap. Both are summed
 	// over the store's flows, by class. Kind: gauge.
 	QueueDepth, Waiters ByClass[int]

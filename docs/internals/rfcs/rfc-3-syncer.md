@@ -1599,7 +1599,8 @@ Each half runs its own scheduler over its own pool:
   under the bound: each flow holds at most a queue length of joined callers
   per class, and a join past that is refused as `queue_full`. So one flow's
   joins never cause another flow's call to be refused as `waiters_full`. A
-  transfer whose first join found it queued holds no waiter from then on: its
+  transfer whose first join found it queued holds no waiter from then on, unless
+  it goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again: its
   starter waits as its caller, counted by neither. So the half's joined
   callers are bounded by its flows times the queue length per class, outside
   the waiter bound; like a queue, they bound bookkeeping, not memory. Waiting
@@ -1985,9 +1986,10 @@ Joining requires each of the following:
   detached ([§1.3](#1.3%20Interface)), each at the chunk it has reached, and fetch again on their
   own flows. A share being removed is not a failure of another share's read.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
-  error, unless it is a verification failure the caller's own get may never read:
-  of another chunk, or one that names no chunk, such as a whole-block get's header
-  or layout, another range, or a body cut short. That caller fetches the rest of
+  error, unless it is a failure the caller's own get may not read: a
+  verification failure of another chunk, or a verification failure or invalid
+  range that names no chunk, such as a whole-block get's header or layout,
+  another range, or a body cut short. That caller fetches the rest of
   its want again, and its own get tells; the next demand after it starts a fresh fetch. A remembered failure is a
   latch ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 - **A demand joining a speculative fetch promotes it.** From then on it is a

@@ -11,7 +11,8 @@ import "fmt"
 // bound counts queued entries alone, so no flow's joins take a slot another
 // flow's call needs, and no join displaces or evicts (RFC 3 §2.9). The first
 // admitted join of an entry queued fresh converts it: the entry holds no
-// slot of the bound from then on, a Requeue of it adding none, and its
+// slot of the bound from then on, a Requeue or Return of it adding none, until a
+// Remove and a fresh Add, and its
 // starter, waiting on it as its caller, is counted nowhere and calls no
 // Leave. Any other entry keeps its own waiter whenever queued, its
 // starter's, as Requeue gives it, whatever its joins. So the half's joined
@@ -115,6 +116,33 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // Release. Take that waiter out of the bound at the join instead if the pool
 // cannot tell which flow it sits on.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
+	s.move(e, f, Demand)
+}
+
+// Return moves e, queued and joined, back to flow f's queue of class c, the
+// background class, when the demands that re-homed it have left: at its
+// tail, or behind f's released requeued entries if it is requeued, as
+// Rehome moves one. It is never refused for the queue's length, which it may
+// pass, so f's next call of that class is refused as QueueFull until its
+// queue drains: a returned entry's starter still waits on it, and only a
+// fresh call is refused. Its join marks and waiter stay as they were. It
+// panics on a class other than background, on an entry not queued or not
+// joined, and on a flow not open on e's store.
+//
+// decision: a guess goes back through Remove and Add instead, admitted as a
+// fresh guess, which keeps speculation inside its own queue and age order.
+// Return a guess this way too if refusing it at its re-add is ever unwanted.
+func (s *Sched) Return(e *Entry, f FlowKey, c Class) {
+	if c != Background {
+		panic(fmt.Sprintf("sched: Return to class %d, not background", c))
+	}
+
+	s.move(e, f, c)
+}
+
+// move moves e, queued and joined, to flow f's queue of class c, for Rehome
+// and Return.
+func (s *Sched) move(e *Entry, f FlowKey, c Class) {
 	if e.state != waiting && e.state != backoff || !e.joined {
 		panic(fmt.Sprintf("sched: Rehome of an entry in state %d, joined %v", e.state, e.joined))
 	}
@@ -124,7 +152,7 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 		panic(fmt.Sprintf("sched: Rehome to flow %d, not open on the entry's store", f))
 	}
 
-	from, to := e.fc, &fl.fc[Demand]
+	from, to := e.fc, &fl.fc[c]
 	if from == to {
 		return
 	}
@@ -152,7 +180,7 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 	}
 
 	to.len++
-	e.fc, e.Flow, e.Class = to, f, Demand
+	e.fc, e.Flow, e.Class = to, f, c
 
 	if from.len == 0 {
 		s.emptied(from)

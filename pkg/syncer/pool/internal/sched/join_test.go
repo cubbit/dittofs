@@ -149,6 +149,36 @@ func TestRehomeIntoFullDemandQueue(t *testing.T) {
 	}
 }
 
+// A re-homed background entry returned to its flow's full background queue
+// passes the queue's length, stays converted, and leaves the demand queue
+// empty; the flow's next background call is refused as QueueFull (a return
+// through Add refuses the entry itself; one left in the demand queue grows it
+// with every cancelled demand).
+func TestReturnPassesAFullQueue(t *testing.T) {
+	const queueLen = 4
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: queueLen, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2)
+	read := r.add(1, Background, block, 1)[0]
+	r.join(2, Demand, read)
+	r.s.Rehome(read, 2)
+	r.add(1, Background, block, queueLen)
+
+	w1 := r.s.FlowWaiters(1)
+	r.s.Return(read, 1, Background)
+	r.checkWaiters("after the return")
+
+	if got := r.fc(2, Demand).len; got != 0 {
+		t.Fatalf("flow 2's demand queue holds %d after the return, want 0", got)
+	}
+	if got := r.fc(1, Background).len; got != queueLen+1 || read.state != waiting || read.Class != Background || !read.Converted() {
+		t.Fatalf("flow 1's background queue holds %d, entry state %d class %d converted %v; want %d, queued, background, converted", got, read.state, read.Class, read.Converted(), queueLen+1)
+	}
+	if got := r.s.FlowWaiters(1); got != w1 {
+		t.Fatalf("flow 1 counts %d waiters after the return, want %d unchanged", got, w1)
+	}
+	r.refused(1, Background, QueueFull)
+}
+
 // The first join of a queued entry converts it: its starter's waiter leaves
 // the bound and is counted nowhere in the scheduler, and the entry stays
 // queued, to be dispatched (a conversion that keeps the

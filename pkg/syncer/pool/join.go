@@ -26,12 +26,13 @@ type flightKey struct {
 }
 
 // fetch serves a call of class c on f, of name and want: it walks want in
-// order as runs, each joined to one flight that will still bring all of it or
-// fetched as one get of its own, served one after the other. A run whose
+// order as runs, each joined to one flight that will still bring all of it
+// or fetched as one get of its own, served one after the other. A run whose
 // flight ended whole without every chunk it wanted, or with an error that is
 // not the run's (see foreign), goes on from the first missing one, fetched
-// again: on its own after another chunk's corruption, and joining one
-// another's after another flow's close. Any other error or refusal is
+// again: on its own after a failure it may not read (another chunk's
+// corruption, or a corruption or invalid range naming no chunk), and joining
+// one another's after another flow's close. Any other error or refusal is
 // yielded once and ends the call.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
@@ -56,11 +57,11 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			// handed is fetched again. After another flow's close it may
 			// join the fetch another caller of the closed one starts.
 			//
-			// decision: after a verification failure it was not owed it
-			// fetches on its own, so it never joins one failing fetch
-			// after another; N such callers of one flight then make N
-			// gets of their rests, not one shared get. Let them join a
-			// fresh flight that brings none of the failed bytes if a
+			// decision: after a failure it may not read, another chunk's
+			// corruption or one naming no chunk, it fetches on its own, so it
+			// never joins one failing fetch after another; N such callers of one
+			// flight then make N gets of their rests, not one shared get. Let
+			// them join a fresh flight that brings none of the failed bytes if a
 			// corrupt block's many readers are seen multiplying gets.
 			if len(want) == 0 && cr.got > 0 {
 				// A whole-block run goes on by the block's index (see
@@ -118,31 +119,36 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 			}
 		}
 		// Its own run stops at the first chunk a flight brings: each of
-		// want's hashes past the first maps to its lowest index, and the
-		// joinable flights' positions still to come are looked up in it. A
+		// want's hashes past the first maps to its lowest index, built at
+		// the first ranged flight that may bring one, and the joinable
+		// flights' positions still to come are looked up in it. A
 		// whole-block flight adds none: the loop above joined any that
 		// brings a chunk.
-		if fs := h.flights[key]; run > 1 && len(fs) > 0 {
-			at := make(map[[32]byte]int, run-1)
-			for k := 1; k < run; k++ {
-				if _, ok := at[want[k].Hash]; !ok {
-					at[want[k].Hash] = k
-				}
+		var at map[[32]byte]int
+		for _, fl := range h.flights[key] {
+			if run == 1 {
+				break
 			}
-			for _, fl := range fs {
-				if !h.joinable(fl, cr.class) {
-					continue
-				}
-				fl.mu.Lock()
-				if len(fl.callers) > 0 && len(fl.want) > 0 {
-					for _, w := range fl.want[fl.handed:] {
-						if k, ok := at[w.Hash]; ok && k < run {
-							run = k
+			if !h.joinable(fl, cr.class) {
+				continue
+			}
+			fl.mu.Lock()
+			if len(fl.callers) > 0 && len(fl.want) > 0 {
+				if at == nil {
+					at = make(map[[32]byte]int, run-1)
+					for k := 1; k < run; k++ {
+						if _, ok := at[want[k].Hash]; !ok {
+							at[want[k].Hash] = k
 						}
 					}
 				}
-				fl.mu.Unlock()
+				for _, w := range fl.want[fl.handed:] {
+					if k, ok := at[w.Hash]; ok && k < run {
+						run = k
+					}
+				}
 			}
+			fl.mu.Unlock()
 		}
 	}
 	if h.startHook != nil {
@@ -260,21 +266,24 @@ func (h *half) rehome(cl *call, f *flow) {
 	cl.sh.rehomed.Add(1)
 }
 
-// demote moves fl's entry, a guess re-homed to a demand's flow and not
-// dispatched, back to its starter's flow and class once its starter is its
-// one caller left, so a guess no demand waits on holds no place in a demand
-// queue and speculation stays bounded by its own queue (RFC 3 §4.3, RFC 8
-// §7.4). It is admitted again as a fresh call: at its queue's tail, as the
-// youngest guess, its wait counted from there, and a full waiter bound may
-// displace another flow's entry for it. Its starter's queue may refuse it,
-// and the starter is then yielded that refusal, as a guess's caller can be.
-// The caller holds the lock.
+// demote moves fl's entry, re-homed to a demand's flow and not dispatched,
+// back to its starter's flow and class once its starter is its one caller
+// left, so a demand queue holds no entry past its demands (RFC 3 §4.3). A
+// guess is admitted again as a fresh call, so speculation stays bounded by
+// its own queue (RFC 8 §7.4): at its queue's tail, as the youngest guess,
+// its wait counted from there, and a full waiter bound may displace another
+// flow's entry for it. Its starter's queue may refuse it, and the starter is
+// then yielded that refusal, as a guess's caller can be. A background read
+// is returned past its queue's length instead, never refused, since a
+// refusal would fail a read admitted and still wanted because another flow's
+// demand left (RFC 3 §4.3: one reader's timeout fails no other); its flow's
+// next background call is refused until the queue drains. The caller holds
+// the lock.
 //
-// decision: a background starter's entry is not moved, since a refusal at
-// the re-add would fail a read admitted and still wanted because another
-// flow's demand left (RFC 3 §4.3: one reader's timeout fails no other), and
-// background is deferrable without it. Move it too if re-homed background
-// reads are seen holding demand queues.
+// decision: a background read whose starter's flow has closed stays where it
+// is, since that flow has left the scheduler and its starter is ended by the
+// close's refusal once the entry runs. Return it to be refused at once if
+// such reads are seen holding demand queues.
 //
 // decision: an entry its loop requeued after a dispatch stays where it is,
 // since its wait and backoff belong to that loop, not to the queue; and one
@@ -284,7 +293,21 @@ func (h *half) rehome(cl *call, f *flow) {
 // demand queues past their demands.
 func (h *half) demote(fl *flight) {
 	e, st := &fl.cl.e, fl.starter
-	if fl.cl.fl == nil || st.class != sched.Speculation || e.Class == st.class || !h.s.Remove(e) {
+	if fl.cl.fl == nil || e.Class == st.class {
+		return
+	}
+	if st.class == sched.Background {
+		if st.flow.closed.Load() {
+			return
+		}
+		h.queued(fl.cl, -1)
+		h.s.Return(e, sched.FlowKey(st.flow.id), st.class)
+		fl.cl.fh = &st.flow.halves[h.i]
+		h.queued(fl.cl, 1)
+		fl.l.demand = false
+		return
+	}
+	if !h.s.Remove(e) {
 		return
 	}
 	h.unqueue(fl.cl)
