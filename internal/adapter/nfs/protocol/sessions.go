@@ -128,7 +128,8 @@ func (s *Sessions) NewConfirm() (c [8]byte, err error) {
 //
 // decision: a proposal is charged to the pool and not to its address's quarter,
 // since the service, asked first, already bounds the proposals one source may
-// have pending: 16 KiB of them by default, 4 MiB at the setting's highest.
+// have pending: at pendingCost each, 16 KiB for openstate's
+// DefaultProposalsPerSource of them and 4 MiB for its MaxProposalsPerSource.
 // Overturned if that bound goes.
 func (s *Sessions) Propose(name []byte, p Pending) error {
 	s.mu.Lock()
@@ -548,7 +549,10 @@ func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backC
 		for n() > left && fewer() {
 		}
 
-		// Another charge may have taken what was left.
+		// Another charge may have taken what was left of the pool, but not of
+		// the address's quarter: nothing else calls ReserveFor, and s.mu is
+		// held. With a second caller, a session could be logged as refused and
+		// then granted with fewer slots.
 		res, err := s.budget.ReserveFor(addr, n())
 		if err == nil {
 			return res, nil

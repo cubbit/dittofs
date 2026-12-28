@@ -143,7 +143,8 @@ func NewBudget(name string, ceiling int64) *Budget {
 }
 
 // LogTo has the budget log to l, where slog's default is what it logs to
-// otherwise. It is called once, before the budget is used.
+// otherwise. It is called once, before the budget is used and never on one in
+// use, since the budget reads its logger without a lock.
 func (b *Budget) LogTo(l *slog.Logger) { b.c.log = l }
 
 // Reserve charges n bytes, or refuses at once past the ceiling. It decides

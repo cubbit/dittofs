@@ -1226,11 +1226,13 @@ pool:
 The two fixed costs are proposed at 4 KiB and 256 bytes and settled by §8's M2.
 They are charged however small a cache the client asks for, so a session that
 caches nothing still costs its slots. Whether the session fits is decided on
-the sum of all three. Where the pool cannot charge the slots asked for,
-the session has fewer callbacks in flight, down to no back channel, and then
-fewer fore channel slots, at least one (what the back channel echoes is never
-reduced); where it cannot charge one, `CREATE_SESSION` is answered
-`NFS4ERR_DELAY`. The charge of every
+the sum of all three. The fore channel's slots are first lowered to the
+address's share of what it has left
+([RFC 21 §3.1](rfc-21-nfs.md#3.1%20Slot%20tables)). Where the pool still cannot
+charge them, the session has fewer callbacks in flight, down to no back
+channel, and then fewer fore channel slots, at least one (what the back channel
+echoes is never reduced); where it cannot charge one, `CREATE_SESSION` is
+answered `NFS4ERR_DELAY`. The charge of every
 slot the client retires is released. The copies kept by NFSv3's and NFSv4.0's
 duplicate request cache and by SMB's replay are charged nowhere yet
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s

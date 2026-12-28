@@ -27,8 +27,7 @@ func TestJournalPathsKeepsEveryJournalInOrder(t *testing.T) {
 }
 
 // The connection-state and hold pools name an address they refuse in the log
-// they are built with. Catches one left on the process's own logger, whose lines
-// lack the node's attributes.
+// they are built with. Catches one left on the process's own logger.
 func TestTheRefusingBudgetsLogToTheLogGiven(t *testing.T) {
 	var log bytes.Buffer
 	b, _ := newBudgets(slog.New(slog.NewTextHandler(&log, nil)))
