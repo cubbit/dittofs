@@ -2143,8 +2143,8 @@ handler builds an `Identity` or a `Call` of its own, NFSv4's included.
 > will. Withdraw it only if RFC 18 §3.8 widens.
 
 **The `Call` is built beside the `Identity`, never inside it.** Every service
-method but `SignIn`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`
-takes a `vfs.Call`
+method but `SignIn`, `Keyless`, `ServerNames`, `Spell`, `NoticeCallbacks` and
+`Lease` takes a `vfs.Call`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the same `Router`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and

@@ -3123,7 +3123,7 @@ state (§16.4) and the errors that come back (§16.5); then how the translations
 are tested (§16.6) and watched (§16.7).
 
 The adapter reaches the core only through `vfs.Service`
-([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `SignIn`, `ServerNames`,
+([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `SignIn`, `Keyless`, `ServerNames`,
 `Spell` and `Find` for identities, SIDs and names, and the file and state calls for everything
 else. It imports no identity, metadata or open-state package. What it must keep
 beyond a connection it keeps in the opaque `Adapter` bytes of a record, which

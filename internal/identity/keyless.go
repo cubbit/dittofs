@@ -19,6 +19,10 @@ const (
 // Keyless counts a setup that made no SignIn and records its logon event,
 // folded with the others of its outcome and client. It asks and tells the
 // throttle nothing: no credential was checked, and none names an account.
+//
+// decision: with no Deps.Logons the setup is counted and its event lost, where
+// SignIn refuses: the adapter decided this setup itself, so nothing is left to
+// refuse. Overturned if identity comes to decide it.
 func (s *Server) Keyless(ctx context.Context, k identity.KeylessSetup) {
 	oc := outcomeInvalid
 	switch k.Outcome {
