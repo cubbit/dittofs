@@ -350,7 +350,7 @@ func TestTheLongestPathIsLookedUp(t *testing.T) {
 
 // The reply's maximal access is the one Root answers its caller, here one a
 // read-only share narrows, and the tree keeps what StatFS answers of the
-// share: its ID, its files' high half, its fold and its name rule.
+// share: its ID, its name, its files' high half, its fold and its name rule.
 func TestATreeHoldsWhatTheServiceAnswers(t *testing.T) {
 	f := newTrees(t, memory.NewCaseInsensitive)
 	f.Mem.ReadOnly(t, f.Mem.Store.Share.ID)
@@ -372,8 +372,8 @@ func TestATreeHoldsWhatTheServiceAnswers(t *testing.T) {
 		t.Errorf("the reply's maximal access is %#x, want Root's %#x", res.MaximalAccess, uint32(info.MaximalAccess))
 	}
 	tree := *s.Tree
-	if tree.Share != f.Mem.Store.Share.ID || !slices.Equal(tree.Root, root) || tree.Pipe {
-		t.Errorf("the tree is of share %v at %x, a pipe's: %t; want %v at %x, a share's", tree.Share, tree.Root, tree.Pipe, f.Mem.Store.Share.ID, root)
+	if tree.Share != f.Mem.Store.Share.ID || tree.Name != f.Mem.Store.Share.Name || !slices.Equal(tree.Root, root) || tree.Pipe {
+		t.Errorf("the tree is of share %v, %q, at %x, a pipe's: %t; want %v, %q, at %x, a share's", tree.Share, tree.Name, tree.Root, tree.Pipe, f.Mem.Store.Share.ID, f.Mem.Store.Share.Name, root)
 	}
 	if tree.FileIDHigh != fs.FileIDHigh || tree.Fold != fs.Capabilities.Fold || tree.Names != fs.Capabilities.Names {
 		t.Errorf("the tree keeps %#x, fold %v, names %v; want StatFS's %#x, %v, %v", tree.FileIDHigh, tree.Fold, tree.Names, fs.FileIDHigh, fs.Capabilities.Fold, fs.Capabilities.Names)

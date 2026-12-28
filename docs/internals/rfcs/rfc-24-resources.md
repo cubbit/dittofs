@@ -1247,7 +1247,12 @@ is released however the tree ends: by its disconnect, with its share's removal
 or move, or with its session. It is proposed at 512 bytes and settled by §8's
 M2, so a session at its bound of 1,024 trees (§5.1) holds 512 KiB of the pool,
 as much as an NFSv4.1 session's largest reply cache. Where the pool cannot charge it, the `TREE_CONNECT` is answered
-`STATUS_INSUFFICIENT_RESOURCES` and makes no tree.
+`STATUS_INSUFFICIENT_RESOURCES` and makes no tree. Each open of the session keeps
+the path its `CREATE` named, up to 64 KiB of the client's own bytes, for the
+information classes that answer it: its length is charged to the same pool, and
+released when the open leaves the session's table, by its `CLOSE`, its tree's
+disconnect or the session's end. Where the pool cannot charge it, the `CREATE` is
+answered `STATUS_INSUFFICIENT_RESOURCES`.
 
 **One address's sessions hold at most a quarter of the connection-state pool.**
 What the pool is charged for them counts together, whatever the protocol: the

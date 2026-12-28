@@ -297,7 +297,8 @@ type Shares interface {
 	ListShares(ctx context.Context, c Call, name string) ([]ShareInfo, error)
 	// StatFS is the share's, or the tighter of it and h's project.
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)
-	// Quota is p's own, else the share's default for its kind.
+	// Quota is p's own, else the share's default for its kind. The zero p is
+	// the principal the share maps the caller to, which a squash replaces.
 	Quota(ctx context.Context, c Call, h Handle, p Principal) (Usage, Quota, error)
 	Snapshots(ctx context.Context, c Call, h Handle) ([]SnapshotInfo, error)
 	// MoveTarget is, while this node drains, another gateway node serving

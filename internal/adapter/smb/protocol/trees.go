@@ -53,8 +53,9 @@ type connected struct {
 }
 
 // NewTrees is the empty table of a session whose opens files keeps, its trees
-// charged to pool, the node's connection-state budget.
+// and its opens' paths charged to pool, the node's connection-state budget.
 func NewTrees(pool *resources.Budget, files *FileIDs) *Trees {
+	files.pool = pool
 	return &Trees{pool: pool, files: files, trees: map[uint32]connected{}}
 }
 
@@ -118,9 +119,10 @@ func (t *Trees) Remove(id uint32) bool {
 // RemoveAll ends every tree with its session, giving each one's cost back; Add
 // refuses from then on. A second call does nothing.
 //
-// It leaves the FileId table as it is, which goes with the session: the
-// service's Disconnect ends the session's opens, and keeps the durable ones a
-// client may reconnect (RFC 22 section 4.3).
+// It leaves the opens in the FileId table, which goes with the session, for the
+// requests still running, and gives back what they are charged: the service's
+// Disconnect ends the session's opens, and keeps the durable ones a client may
+// reconnect (RFC 22 section 4.3).
 func (t *Trees) RemoveAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -128,4 +130,5 @@ func (t *Trees) RemoveAll() {
 		c.cost.Release()
 	}
 	t.trees = nil
+	t.files.end()
 }

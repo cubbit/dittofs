@@ -168,6 +168,17 @@ func (s *Service) squash(t *testing.T, share vfs.ShareID, to entity.Squash) {
 	must(t, err)
 }
 
+// Limit holds p, or the whole share for the zero principal, to n bytes on
+// share: a hard limit in place of any quota it had there.
+func (s *Service) Limit(t *testing.T, share vfs.ShareID, p vfs.Principal, n int64) {
+	t.Helper()
+	cp := s.Store.Store.ControlPlane()
+	q, _, err := cp.Quota(t.Context(), share, p)
+	must(t, err)
+	_, err = cp.SetQuota(t.Context(), share, entity.Quota{Principal: p, Hard: entity.Limit{Bytes: n}}, q.Version)
+	must(t, err)
+}
+
 // Unserve makes share one the node has read but not bound, as a node holds a
 // share between its create and the reconcile pass that binds it: every call
 // into it is refused ErrDelay until Serve.

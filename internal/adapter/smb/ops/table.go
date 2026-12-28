@@ -24,6 +24,7 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandRead, "READ", core.NeedsTree, h.read, core.Hooks[readRequest]{Bound: readBound}),
 		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write),
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
+		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 	}
 	for _, r := range rows {

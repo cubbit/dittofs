@@ -2398,7 +2398,15 @@ same way: it is set on a file the `CREATE` makes, applied over the attributes of
 one it overwrites or supersedes, which needs `FILE_WRITE_EA`, and ignored when
 the file is only opened
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `Xattrs` and, among the names that match,
-takes the first in byte order; a full query shows every stored name. Two names
+takes the first in byte order; a full query shows every stored name. A name the
+file does not have is answered with an empty value. A full query lists as many
+whole entries as the buffer takes and the next one of the open goes on after
+them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
+`STATUS_BUFFER_TOO_SMALL` where not one fits, `STATUS_NO_MORE_EAS` past the last
+and `STATUS_NO_EAS_ON_FILE` where the file has none. An entry counts at most
+65,535 bytes of value, so a longer one, which NFS may set, is left out of the
+list, and a query that names it is `STATUS_EA_TOO_LARGE`. `EaSize` is the length
+of the full query's answer. Two names
 match when `vfs.FoldUpcase` folds them alike
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). An EA set or removal through a FileId passes the
 open to the service as its `Target`'s `Open`
@@ -3713,6 +3721,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
 | no service error — a `LOCK` element, lock or unlock, that has a length and passes offset 2^64 − 1 (§7) | `STATUS_INVALID_LOCK_RANGE`, before the call for a lock; for an unlock, once the elements before it are unlocked |
 | no service error — a `LOCK` with no element, and a `CHANGE_NOTIFY` whose `OutputBufferLength` is over `MaxTransactSize` (§7, §8) | `STATUS_INVALID_PARAMETER`, before the call |
+| no service error — a `QUERY_INFO` whose class is not served or whose output buffer is short | a class MS-FSCC documents and [Appendix E.1](#E.1%20Supported) does not list: `STATUS_NOT_SUPPORTED`; any other: `STATUS_INVALID_INFO_CLASS`. A buffer below the class's fixed part: `STATUS_INFO_LENGTH_MISMATCH`; one that holds it but not the whole name or list after it: `STATUS_BUFFER_OVERFLOW` with what fits, which is no failure (MS-SMB2 3.3.5.20.1, 3.3.5.20.2). A scan of extended attributes: §9.5's |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
 | `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7); the table's own row, which a waiting lock never reaches, is the fault, `STATUS_INTERNAL_ERROR` |
@@ -4437,9 +4446,9 @@ A context the table does not list is ignored
 
 | Query | Classes |
 | --- | --- |
-| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported)), `NormalizedName` |
+| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
-| file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (4096) |
+| file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (logical 512, physical 4096: a disk that writes 4096 bytes at a time and takes a smaller write) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
 | quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); `QuotaThreshold` is the soft limit and `QuotaLimit` the hard one; a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4); a SID list is answered in its order until the next entry does not fit the output buffer, or with `ReturnSingle` for its first SID only (MS-SMB2 2.2.37.1), and no SID past the answered ones is looked up; a query with no SID list is E.3's |
 
@@ -4558,8 +4567,8 @@ request that names an open and whose row makes no service call makes one
 | `IOCTL` ODX, integrity, compression, `SVHDX_*`, resiliency | not supported ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) | |
 | `QUERY_DIRECTORY` | `ReadDir`; `LookupEntry` for a pattern with no wildcard; `GetAttr` for `.` and `Lookup` for `..` | [§12.2](#12.2%20Case) |
 | `CHANGE_NOTIFY` | `Watch` | |
-| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`, `All`; none for `Access` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
-| `QUERY_INFO` file system classes | `StatFS`; `Quota` too for `FsSize`, `FsFullSize`, with a zero principal, the caller's own | the total is the lower of `StatFS`'s and the quota's limit, and the caller's free space the lower of `StatFS`'s and what the quota leaves, each decided on its own; `FsFullSize`'s actual free space is `StatFS`'s |
+| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`, `All`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
+| `QUERY_INFO` file system classes | `StatFS` and `Quota` for `FsSize`, `FsFullSize`, the latter with a zero principal, the caller's own; none for the others, which the tree holds | the total is the lower of `StatFS`'s and the quota's limit, and the caller's free space the lower of `StatFS`'s and what the quota leaves, each decided on its own; `FsFullSize`'s actual free space is `StatFS`'s |
 | `QUERY_INFO` security | `GetACL` through the open | the owner and group come with it ([§11](#11.%20Security%20descriptors)) |
 | `QUERY_INFO` quota | `Quota` | |
 | `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |

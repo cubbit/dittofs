@@ -178,6 +178,12 @@ func errorTable() *core.ErrorTable {
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		{Err: errEndOfFile, Status: wire.StatusEndOfFile},
 		{Err: errLockRange, Status: wire.StatusInvalidLockRange},
+		{Err: errInfoClass, Status: wire.StatusInvalidInfoClass},
+		{Err: errInfoRoom, Status: wire.StatusInfoLengthMismatch},
+		{Err: errNoEAs, Status: wire.StatusNoEAsOnFile},
+		{Err: errNoMoreEAs, Status: wire.StatusNoMoreEAs},
+		{Err: errNoSuchEA, Status: wire.StatusNonexistentEaEntry},
+		{Err: errEARoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
@@ -222,7 +228,8 @@ func errorTable() *core.ErrorTable {
 // each has a row on its one command alone, and Gaps asks one on every command.
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
-		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
+		protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
