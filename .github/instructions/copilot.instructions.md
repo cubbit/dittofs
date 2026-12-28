@@ -192,7 +192,7 @@ You are reviewing pull requests for **DittoFS**, a modular virtual filesystem wr
 - ✅ New features are documented in appropriate docs/ files
 - ✅ Configuration examples are provided
 - ✅ Breaking changes are clearly marked
-- ✅ CHANGELOG.md is left alone: it is written at release time, in its own PR
+- ✅ CHANGELOG.md is left alone: it is written at release time, in its own PR; only a hotfix PR carries its own section
 
 **Critical Files to Update:**
 - `docs/CONFIGURATION.md` - for config changes
