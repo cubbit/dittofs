@@ -890,7 +890,9 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   of several `copyBuf` windows, a pass-through recorder of the engine's content view seeing one
   covering lookup per window, over that window (catches one lookup over the whole source); a source
   share, and a destination share, with no flow, every held run copied (catches narrowing on a node
-  with offload off, or into a share that cannot read the adopted refs); the remote
+  with offload off, or into a share that cannot read the adopted refs); a source the store answers
+  stale for at the narrowing, `Clone` answering `ErrStale` (catches a store answer surfaced as a
+  journal failure); the remote
   unavailable throughout the first case, asserting the clone completes (catches a clone that
   fetches, R38).
 
