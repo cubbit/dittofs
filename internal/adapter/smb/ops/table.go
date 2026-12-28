@@ -14,7 +14,7 @@ import (
 // NEGOTIATE comes before there is one. A command the table lacks is answered
 // STATUS_NOT_SUPPORTED. CANCEL has no row, since none reaches the table.
 func Table(h *Handlers) *core.OpTable {
-	codes := ioctls(ioctl.Table(&ioctl.Handlers{Installation: h.Installation, VFS: h.VFS}))
+	codes := ioctls(ioctl.Table(&ioctl.Handlers{VFS: h.VFS, Installation: h.Installation}))
 	rows := []*core.Op{
 		core.Row(wire.CommandTreeConnect, "TREE_CONNECT", core.NeedsSession, h.treeConnect),
 		core.Row(wire.CommandTreeDisconnect, "TREE_DISCONNECT", core.NeedsTree, h.treeDisconnect),

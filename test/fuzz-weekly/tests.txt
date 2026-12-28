@@ -60,5 +60,7 @@ internal/adapter/translate/FuzzCreateMasks owner=rif
 # A symbolic link's target and the request for it, here only, as DCE/RPC is.
 # Minimization is off, as a sign-in's: it stalls the run.
 internal/adapter/smb/ops/FuzzGetReparsePoint owner=rif -- -fuzzminimizetime=0
+# The chunks of a server-side copy, here only, as DCE/RPC is.
+internal/adapter/smb/ops/ioctl/FuzzCopyChunks owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
 # until its known divergence is fixed; then it joins here.

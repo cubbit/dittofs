@@ -160,6 +160,8 @@ func TestAControlCodesFileID(t *testing.T) {
 	f.state.Files.AddTree(f.state.Tree.ID + 1)
 	other := enter(t, f.state, f.state.Tree.ID+1, 12)
 	const none = 0 // what a code that takes an open is answered as below
+	// What a code served answers on an open, with no input.
+	served := map[uint32]core.Status{requestResumeKey: statusOK, copychunk: statusInvalidParameter, copychunkWrite: statusInvalidParameter, getReparsePoint: statusNotAReparsePoint}
 	for code, noOpen := range map[uint32]core.Status{
 		0x00060194: statusFsDriverRequired, // DFS_GET_REFERRALS
 		0x000601B0: statusFsDriverRequired, // DFS_GET_REFERRALS_EX
@@ -167,7 +169,7 @@ func TestAControlCodesFileID(t *testing.T) {
 		0x00110018: statusNotSupported,     // PIPE_WAIT
 
 		0x000980C8: none, 0x000940CF: none, // SET_ZERO_DATA, QUERY_ALLOCATED_RANGES
-		0x00140078: none, 0x001440F2: none, 0x001480F2: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
+		requestResumeKey: none, copychunk: none, copychunkWrite: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
 		0x00098344: none, 0x000983E8: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
 		getReparsePoint: none, setReparsePoint: none, deleteReparsePoint: none,
 		0x000900C0: none, 0x0009009C: none, // CREATE_OR_GET_OBJECT_ID, GET_OBJECT_ID
@@ -195,8 +197,8 @@ func TestAControlCodesFileID(t *testing.T) {
 			if noOpen == none {
 				want = c.open
 			}
-			if code == getReparsePoint && c.id == id {
-				want = statusNotAReparsePoint // it is served, and the file is no link
+			if s, ok := served[code]; ok && c.id == id {
+				want = s
 			}
 			f.state.Current = nil
 			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state})

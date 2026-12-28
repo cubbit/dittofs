@@ -35,15 +35,26 @@ var vectors = []struct {
 	reply bool
 	file  string // in wire's golden directory, from the SMB2 header on
 	want  codec
+	at, n int // where in the input or output the struct lies; zero: all of it
 }{
 	{0x00140204, false, "samba-ioctl-validatenegotiate-request", &validateRequest{
 		Capabilities: 0x7f, GUID: [16]byte{0x46, 0xe7, 0x97, 0x63, 0x79, 0x02, 0x92, 0x44, 0x95, 0x22, 0x6f, 0xa1, 0x36, 0x49, 0x1b, 0xf4},
 		SecurityMode: 3, Dialects: []uint16{0x0300, 0x0302},
-	}},
+	}, 0, 0},
 	{0x00140204, true, "samba-ioctl-validatenegotiate-reply", &validateResponse{
 		Capabilities: 0x4f, GUID: [16]byte{'r', 'e', 'f'}, SecurityMode: 1, Dialect: 0x0302,
-	}},
+	}, 0, 0},
+	{0x00140078, true, "samba-ioctl-resumekey-reply", &resumeKeyResponse{Persistent: 0x5b886d52, Volatile: 0x6cff04fc, Mark: [8]byte{0x78, 0, 0x14}}, 0, 0},
+	{0x001440F2, false, "samba-ioctl-copychunk-request", &copyHead{Persistent: 0xf7909542, Volatile: 0xdfda2fd0, Mark: [8]byte{0x78, 0, 0x14}, ChunkCount: 1}, 0, copyHeadLen},
+	{0x001440F2, false, "samba-ioctl-copychunk-request", &copyChunk{Length: 4096}, copyHeadLen, copyChunkLen},
+	{0x001440F2, true, "samba-ioctl-copychunk-reply", &copyResponse{ChunksWritten: 1, TotalBytesWritten: 4096}, 0, 0},
+	{0x001480F2, false, "samba-ioctl-copychunk-write-request", &copyHead{Persistent: 0x0828df7c, Volatile: 0x9f8526ce, Mark: [8]byte{0x78, 0, 0x14}, ChunkCount: 1}, 0, copyHeadLen},
+	{0x001480F2, false, "samba-ioctl-copychunk-write-request", &copyChunk{Length: 4096}, copyHeadLen, copyChunkLen},
+	{0x001480F2, true, "samba-ioctl-copychunk-write-reply", &copyResponse{ChunksWritten: 1, TotalBytesWritten: 4096}, 0, 0},
 }
+
+// noInput is the control codes whose request carries nothing of its own.
+var noInput = map[uint32]bool{0x00140078: true}
 
 // A validation takes as many dialects as the NEGOTIATE it repeats: were its
 // max lower, a client whose NEGOTIATE was taken would be disconnected here.
@@ -93,6 +104,9 @@ func TestGoldenVectors(t *testing.T) {
 	for _, v := range vectors {
 		have[kind{v.code, v.reply}] = true
 		b, got := golden(t, v.file, v.reply), fresh(v.want)
+		if v.n != 0 {
+			b = b[v.at:][:v.n]
+		}
 		if n, err := got.DecodeWire(b, 0x0302); err != nil || n != len(b) || !reflect.DeepEqual(got, v.want) {
 			t.Errorf("%s decodes to\n%+v (%d of %d bytes, %v)\nwant\n%+v", v.file, got, n, len(b), err, v.want)
 		}
@@ -114,7 +128,7 @@ func TestGoldenVectors(t *testing.T) {
 		if _, ok := refused[code]; ok || noStruct[code] {
 			continue
 		}
-		if !have[kind{code, false}] || !have[kind{code, true}] {
+		if !have[kind{code, false}] && !noInput[code] || !have[kind{code, true}] {
 			t.Errorf("control code %#x lacks a golden input or output in vectors", code)
 		}
 	}
@@ -126,7 +140,7 @@ func TestGoldenVectors(t *testing.T) {
 // 5.4). Seeded with every vector.
 func FuzzCodec(f *testing.F) {
 	for i, v := range vectors {
-		f.Add(append([]byte{byte(i)}, golden(f, v.file, v.reply)...))
+		f.Add(append([]byte{byte(i)}, golden(f, v.file, v.reply)[v.at:]...))
 	}
 	f.Fuzz(func(t *testing.T, in []byte) {
 		if len(in) < 1 {
