@@ -738,7 +738,18 @@ func TestFolded(t *testing.T) {
 		if !slices.Equal(set.ACL.Entries, c.in) || !slices.Equal(set.ACL.Audit, c.in) {
 			t.Errorf("%s: the fold changed the set it was given to %+v", c.name, set.ACL)
 		}
-		set.Parts &^= ACLFoldOwner
+		for _, one := range []ACLParts{ACLAccess, ACLAudit} {
+			set.Parts = one | ACLFoldOwner
+			got := set.Folded(c.owner, c.group)
+			access, audit := c.want, c.in
+			if one == ACLAudit {
+				access, audit = c.in, c.want
+			}
+			if !slices.Equal(got.ACL.Entries, access) || !slices.Equal(got.ACL.Audit, audit) {
+				t.Errorf("%s: a set naming list %#x alone is stored as %+v, want the other list as sent", c.name, one, got.ACL)
+			}
+		}
+		set.Parts = ACLAccess | ACLAudit
 		if got := set.Folded(c.owner, c.group); !slices.Equal(got.ACL.Entries, c.in) || !slices.Equal(got.ACL.Audit, c.in) {
 			t.Errorf("%s: a set not naming the fold is stored as %+v, want as sent", c.name, got.ACL)
 		}

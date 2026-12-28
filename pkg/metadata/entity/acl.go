@@ -124,9 +124,9 @@ func (s ACLSet) Over(a ACL) ACL {
 }
 
 // Folded is s as a file of owner and group stores it: s itself, or, where s
-// names ACLFoldOwner, s with each list's entries folded into OWNER@ and
-// GROUP@, which a security descriptor has no name for and spells with the
-// owner's and the group's own SIDs (RFC 22 §11):
+// names ACLFoldOwner, s with the entries of each list it names folded into
+// OWNER@ and GROUP@, which a security descriptor has no name for and spells
+// with the owner's and the group's own SIDs (RFC 22 §11):
 //   - First, a pair is one entry: one naming owner with no inherit flags,
 //     directly followed by an inherit-only CREATOR OWNER one of the same
 //     kind, mask and other flags, is one OWNER@ entry carrying the second's
@@ -140,8 +140,14 @@ func (s ACLSet) Over(a ACL) ACL {
 // An entry naming an owner or a group no caller matches stays named, as every
 // other does, a deny naming owner among them.
 func (s ACLSet) Folded(owner, group Principal) ACLSet {
-	if s.Parts&ACLFoldOwner != 0 {
-		s.ACL.Entries, s.ACL.Audit = foldOwner(s.ACL.Entries, owner, group), foldOwner(s.ACL.Audit, owner, group)
+	if s.Parts&ACLFoldOwner == 0 {
+		return s
+	}
+	if s.Parts&ACLAccess != 0 {
+		s.ACL.Entries = foldOwner(s.ACL.Entries, owner, group)
+	}
+	if s.Parts&ACLAudit != 0 {
+		s.ACL.Audit = foldOwner(s.ACL.Audit, owner, group)
 	}
 	return s
 }
