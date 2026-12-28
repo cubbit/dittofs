@@ -1,0 +1,16 @@
+# A WRITE response written by hand from MS-SMB2 2.2.22, each byte of a number
+# another, so a field read at another's place differs.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 9, 1 credit, Flags 1, NextCommand 0
+00 00 00 00 09 00 01 00
+01 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+11 00                       # [64,66)    StructureSize 17
+00 00                       # [66,68)    Reserved
+01 02 03 04                 # [68,72)    Count
+00 00 00 00                 # [72,76)    Remaining 0
+00 00                       # [76,78)    WriteChannelInfoOffset 0
+00 00                       # [78,80)    WriteChannelInfoLength 0

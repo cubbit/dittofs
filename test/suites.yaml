@@ -235,7 +235,7 @@ suites:
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.

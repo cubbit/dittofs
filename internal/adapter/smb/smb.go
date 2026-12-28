@@ -36,6 +36,6 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if d.Clock != nil {
 		now = d.Clock.Now
 	}
-	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now})
+	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now, Reads: protocol.NewReadPool()})
 	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t)})
 }

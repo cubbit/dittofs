@@ -1,0 +1,17 @@
+# A READ response of no data, written by hand from MS-SMB2 2.2.20: it still
+# carries one byte, which its StructureSize counts.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 8, 1 credit, Flags 1, NextCommand 0
+00 00 00 00 08 00 01 00
+01 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+11 00                       # [64,66)    StructureSize 17
+00                          # [66,67)    DataOffset 0: no data
+00                          # [67,68)    Reserved
+00 00 00 00                 # [68,72)    DataLength 0
+00 00 00 00                 # [72,76)    DataRemaining 0
+00 00 00 00                 # [76,80)    Flags 0
+00                          # [80,81)    Buffer: one byte, of no data

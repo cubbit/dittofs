@@ -45,6 +45,7 @@ const (
 	CommandClose          = 0x0006
 	CommandFlush          = 0x0007
 	CommandRead           = 0x0008
+	CommandWrite          = 0x0009
 	CommandLock           = 0x000A
 	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
@@ -122,6 +123,7 @@ const (
 	StatusStoppedOnSymlink       = 0x8000002D
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
+	StatusEndOfFile              = 0xC0000011
 	StatusMoreProcessingRequired = 0xC0000016
 	StatusAccessDenied           = 0xC0000022
 	StatusObjectNameInvalid      = 0xC0000033
