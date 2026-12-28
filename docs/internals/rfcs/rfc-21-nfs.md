@@ -461,8 +461,8 @@ a channel is how many requests may be in flight on it at once.
 
 - The fore channel offers at most **64 slots**. The call that opens a session
   (`CREATE_SESSION`) grants the lesser of what the client asks and that, and
-  fewer where the node cannot charge the session's reply cache, or the client's
-  address would pass its quarter of the pool: the slots it can charge, at least
+  fewer as the client's address nears its quarter of the pool the session's reply
+  cache is charged to, or where the node cannot charge that cache: at least
   one; where it cannot charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`
   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 - The back channel echoes what the client offers: `CREATE_SESSION` returns its
@@ -2936,8 +2936,10 @@ auditing off, so both protocols gate them alike
   `who` is resolved in. It is not stored.
 - **Owner pairs.** An effective `OWNER@` or `GROUP@` entry with no inherit flags
   directly followed by the CREATOR OWNER or CREATOR GROUP inherit-only entry that
-  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so no stored ACL
-  holds an unfolded pair whichever protocol wrote it.
+  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so neither protocol
+  stores the two apart. NFSv4 folds the literal `OWNER@` and `GROUP@` pairs
+  whoever owns the file: it spells them as themselves, so it needs no owner and
+  cannot tell an owner no caller matches.
 
 **`who`.** Every principal an entry can name has a spelling
 ([RFC 19 §5.2](rfc-19-authorization.md#5.2%20Principals%20on%20the%20wire)):
@@ -3148,7 +3150,7 @@ empty list.
 | `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
 | `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on `DEALLOCATE`, `COPY` and `CLONE`, `NFS4ERR_WRONG_TYPE` for every type, as RFC 7862 §15.4.3, §15.2.3 and §15.13.3 require of anything but a regular file; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2, or RFC 7862 §11.2 for an NFSv4.2 operation (`SEEK` among them), lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.6 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
 | `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR`, and on `DEALLOCATE`, `COPY` and `CLONE`, which RFC 7862 §15.4.3, §15.2.3 and §15.13.3 refuse `NFS4ERR_WRONG_TYPE` for anything but a regular file | `NFS3ERR_ISDIR` |
-| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
+| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), and a create's `SystemSecurity` cause ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
 | `ErrDelay`: a recall or break in progress, a write held behind a clone past its own deadline or past what its session lets wait (`DelayClone`, §9.3), a share frozen for a move (§7.4), any transient refusal [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes as retry-later, a stability reply waiting on a stalled store (§9.1), a stable write whose sync may have lost it (`DelayCommit`, §9.1), or a store conflict still unresolved at the caller's deadline (`DelayConflict`, [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_DELAY`, for as long as the cause lasts | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD` |
