@@ -125,6 +125,10 @@ func (s *Sessions) NewConfirm() (c [8]byte, err error) {
 // Propose holds p under its owner name, replacing the name's earlier proposal.
 // A full connection-state budget is ErrDelay of DelayResources, the refusal
 // the request resends against.
+//
+// decision: a proposal is charged to the pool and not to its address's quarter,
+// since the service, asked first, already bounds the proposals one source may
+// have pending. Overturned if that bound goes.
 func (s *Sessions) Propose(name []byte, p Pending) error {
 	s.mu.Lock()
 
@@ -282,8 +286,8 @@ const (
 	slotCost    int64 = 256
 )
 
-// leftShare is the part one session's slots may take of what its address still
-// has of the connection-state pool: one in leftShare (RFC 24 section 4.5).
+// leftShare is the part one session may take of what its address still has of
+// the connection-state pool: one in leftShare (RFC 24 section 4.5).
 const leftShare = 64
 
 // SessionID is a session's ID on the wire: 16 bytes drawn from the
@@ -509,7 +513,8 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 // charge reserves the session's cost and its slots for addr's sessions,
 // lowering fore until the session takes no more than its share of what addr has
 // left, then back and fore until the pool takes them: the one reservation of
-// the session.
+// the session. What does not fit is given up before the pool is asked, since it
+// counts and logs each refusal, and a session granted fewer slots is none.
 func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backCached uint32) (
 	resources.Reservation,
 	error,
@@ -522,18 +527,31 @@ func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backC
 		}
 	}
 
-	for {
-		res, err := s.budget.ReserveFor(addr, n())
-		if err == nil {
-			return res, nil
-		}
-
+	// fewer gives up one slot, where the session has one to give.
+	fewer := func() bool {
 		switch {
 		case *back > 0:
 			*back--
 		case *fore > 1:
 			*fore--
 		default:
+			return false
+		}
+
+		return true
+	}
+
+	for {
+		for left := s.budget.Left(addr); n() > left && fewer(); {
+		}
+
+		// Another protocol's sessions may have taken what was left.
+		res, err := s.budget.ReserveFor(addr, n())
+		if err == nil {
+			return res, nil
+		}
+
+		if !fewer() {
 			return resources.Reservation{}, &vfs.Delay{Cause: vfs.DelayResources}
 		}
 	}

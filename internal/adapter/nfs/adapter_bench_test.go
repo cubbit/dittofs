@@ -110,7 +110,7 @@ func (fullReads) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int6
 // ceiling.
 //
 // decision: the pools are as wide as the node builds them, where
-// adaptertest's are 8 MiB, so that a parallel run's GOMAXPROCS requests of
+// adaptertest's but the connection one are 8 MiB, so that a parallel run's GOMAXPROCS requests of
 // 1 MiB in flight never wait on a pool, nor its connections find theirs
 // full, as they would not on a node: a wait would time the pool, not the
 // adapter. Overturned if the benchmark must show the pools' contention.

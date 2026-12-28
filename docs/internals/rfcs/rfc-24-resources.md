@@ -1271,7 +1271,7 @@ Nothing already set up is ended for this.
 > accept. It is a share and not a count, because one address may be a host with
 > hundreds of users, each with an SMB session of their own: on an 8 GiB node a
 > quarter is 128 MiB, about 26,000 SMB sessions with two trees each, or about
-> 480 of a Linux client's NFSv4.1 ones, the first 180 with every slot. With its
+> 480 of a Linux client's NFSv4.1 ones, the first 181 with every slot. With its
 > connections, one address then holds at most three eighths of the pool, its
 > RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count
 > because one connection's hold up to 2 MiB, so about 250 signed-in connections
@@ -1288,7 +1288,7 @@ whichever is less, and always at least one.
 > decision: a 64th of what is left. With all the slots each client asks for
 > until the quarter is spent, 244 Linux clients behind one NAT get 64 slots
 > each on an 8 GiB node, the next one what is left, and the one after it
-> cannot mount. With a 64th the first 180 or so get all 64, those after them
+> cannot mount. With a 64th the first 181 get all 64, those after them
 > fewer and fewer, and about 480 get in. A larger part keeps every slot for
 > more of them and lets fewer in: with an eighth, 1,000 clients of 16 slots
 > each do not fit. The ceiling: on a node of less than about 2.1 GiB even an
