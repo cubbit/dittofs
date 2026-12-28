@@ -220,7 +220,7 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 - A rename refused for want of free space leaves the file removable, and so does one whose outcome is asked for on a store that is full.
 - What a rename keeps past its call, its names and handles, is its own copy.
 - A pending delete follows a rename in its record as in memory.
-- A store that does not answer `Moved` is asked again once a second at most, however many calls and files wait.
+- After an ask of `Moved` that failed, no new one starts for a second, however many calls and files wait.
 
 **Tests:** the steps of RFC 14 L75, read from the record after a restart. T10.2a repeats the crash with a reconnect.
 
@@ -235,7 +235,7 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 - On a share that folds case, `Report.txt` opened delete on close, renamed as `REPORT.TXT` to `new.txt` and closed: `new.txt` is gone (catches: `Renamed` comparing byte for byte).
 - A rename whose reply is lost, then the caller's bytes overwritten before `Moved` is asked again: the delete on close removes the file under its new name (catches: the names kept as slices of a request's buffer).
 - A file marked for deletion by another client's close as its rename begins: the mark's record has the new name, when `Moved` answered late and when the record's write failed at first too (catches: the mark moved in memory alone).
-- Several calls on two files whose renames are unknown: `Moved` is asked once a second in all (catches: each call waiting for the store in turn).
+- Calls one after another on two files whose renames are unknown: after an ask of `Moved` that failed, none is made for a second (catches: each call waiting for the store in turn).
 - A rename whose conflict outlasts the deadline answers `DelayConflict`, and one whose commit has an unknown outcome does not (catches: a rename that may have committed held and run again).
 - A listing of the shares whose read of one share meets a conflict until the deadline answers `DelayConflict` and lists nothing (catches: the conflict taken for a paused share, so a share never read is listed or the call panics).
 - The `kvtest` suite: an error after a commit of unknown outcome wraps `kv.ErrInDoubt`, one raised by `fn` before any commit does not (catches: a retry's own error returned without the mark).

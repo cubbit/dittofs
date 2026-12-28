@@ -148,6 +148,11 @@ func (t *Table) move(e *entry, r *renaming) {
 // if it was committed. An ask may wait for a store that does not answer, with the
 // file's other calls and the timer behind it, so for settleAgain after one that
 // failed the last answer stands, for the rename of any file asked about before.
+//
+// ponytail: one deadline serves every file, so a file whose ask keeps failing for a
+// reason of its own holds back one whose ask would succeed, for as long as it is
+// the first to ask each time. Give each rename a deadline of its own once a store is
+// seen to fail for one file alone.
 func (t *Table) settle(e *entry) {
 	r := e.renaming
 	if r == nil || (r.err != nil && t.d.Clock.Elapsed() < time.Duration(t.settleFrom.Load())) {

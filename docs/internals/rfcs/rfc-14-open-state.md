@@ -3046,8 +3046,10 @@ record, keeps the file's entry in the table and its delete pending, and hands
 over no deferred unlink, since the name to remove is not known; the step that
 gets the answer hands it over with the right name, through `Sink.Closed` when no
 close is there to return it. The step that
-moves the names moves a pending delete's too, and writes its record again while a
-persistent open holds the file.
+moves the names moves a pending delete's too. While a persistent open holds the
+file, its record is written again after that, by the rename's own step or by the
+timer, so a crash before that write leaves the old name, and the deferred unlink
+then removes nothing.
 
 **A removed name is cleared after the commit.** After an unlink of the entry, or
 a rename over it, the service calls `Renamed` with no new name and no
