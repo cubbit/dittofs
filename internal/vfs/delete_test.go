@@ -47,7 +47,7 @@ func deleterOver(t *testing.T, n *names) *deleter {
 // set changes h's attributes as an admin, past open state.
 func (d *deleter) set(t *testing.T, h vfs.Handle, a entity.Attrs) {
 	t.Helper()
-	_, err := d.fs.Store.Files().SetAttrs(t.Context(), d.fs.Admin, h, a, nil, nil)
+	_, err := d.fs.Store.Files().SetAttrs(t.Context(), d.fs.Admin, h, a, nil, nil, nil)
 	d.must(t, err)
 }
 

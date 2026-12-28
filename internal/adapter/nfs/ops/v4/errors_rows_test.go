@@ -126,6 +126,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"ErrExist":            {vfs.ErrExist, true},
 		"ErrNotEmpty":         {vfs.ErrNotEmpty, true},
 		"ReadOnly(marker)":    {&vfs.AccessError{Cause: vfs.AccessReadOnly}, true},
+		"system-security":     {&vfs.AccessError{Cause: vfs.AccessSystemSecurity}, true},
 		"Cross(share)":        {&vfs.CrossError{Kind: vfs.CrossShare}, true},
 		"Cross(project)":      {&vfs.CrossError{Kind: vfs.CrossProject}, true},
 		"Quota(share)":        {&vfs.QuotaError{Scope: vfs.QuotaShare}, true},

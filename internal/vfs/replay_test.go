@@ -150,7 +150,7 @@ func TestAReplayFollowsItsOpenNotItsName(t *testing.T) {
 			n.must(t, err)
 		}, []string{"f", "g"}},
 		{"its directory closed to the caller", func(t *testing.T, n *names, _ vfs.Call) {
-			_, err := n.fs.Store.Files().SetAttrs(t.Context(), n.fs.Admin, n.fs.Root, entity.Attrs{}.WithMode(0o700), nil, nil)
+			_, err := n.fs.Store.Files().SetAttrs(t.Context(), n.fs.Admin, n.fs.Root, entity.Attrs{}.WithMode(0o700), nil, nil, nil)
 			n.must(t, err)
 		}, []string{"f"}},
 	} {

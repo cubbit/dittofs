@@ -36,6 +36,14 @@ type ACLSet struct {
 	Parts ACLParts
 }
 
+// ACLView is what a read returns: the parts it named, and the owner and group
+// the file held in that same read, which a security descriptor spells OWNER@
+// and GROUP@ with.
+type ACLView struct {
+	ACL          ACL
+	Owner, Group Principal
+}
+
 // ErrInvalidACL is an ACL read or set CheckRead or Check refuses.
 var ErrInvalidACL = errors.New("entity: invalid ACL read or set")
 

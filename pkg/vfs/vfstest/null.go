@@ -140,8 +140,8 @@ func (Null) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, 
 	return false, nil
 }
 
-func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
-	return vfs.ACL{}, nil
+func (Null) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, parts vfs.ACLParts) (vfs.ACLView, error) {
+	return vfs.ACLView{}, nil
 }
 
 func (Null) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {

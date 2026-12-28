@@ -131,11 +131,11 @@ func (f *aclFixture) set(t *testing.T, h vfs.Handle, s vfs.ACLSet) {
 // stored is h's whole ACL as the service holds it.
 func (f *aclFixture) stored(t *testing.T, h vfs.Handle) vfs.ACL {
 	t.Helper()
-	a, err := f.rn.Mem.GetACL(t.Context(), f.admin, h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
+	a, err := f.rn.Mem.GetACL(t.Context(), f.admin, vfs.Target{H: h}, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
 	if err != nil {
 		t.Fatalf("GetACL: %v", err)
 	}
-	return a
+	return a.ACL
 }
 
 // setattr runs SETATTR of vals, the values of bits, on h as c, due e.

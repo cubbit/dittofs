@@ -193,8 +193,10 @@ type Attributes interface {
 	// SetAttr changes a's attributes, all or none, but that a size change
 	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
-	// GetACL is the parts named of h's ACL, and nothing else.
-	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
+	// GetACL is the parts named of t's ACL, no other part, and the owner and
+	// group its file held in the same read. Through an open t names by its ID,
+	// that open's grant decides it, and not the file's mode or ACL.
+	GetACL(ctx context.Context, c Call, t Target, parts ACLParts) (ACLView, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)

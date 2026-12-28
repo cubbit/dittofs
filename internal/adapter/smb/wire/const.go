@@ -134,6 +134,7 @@ const (
 	StatusFileLockConflict       = 0xC0000054
 	StatusLockNotGranted         = 0xC0000055
 	StatusDeletePending          = 0xC0000056
+	StatusPrivilegeNotHeld       = 0xC0000061
 	StatusLogonFailure           = 0xC000006D
 	StatusRangeNotLocked         = 0xC000007E
 	StatusDiskFull               = 0xC000007F

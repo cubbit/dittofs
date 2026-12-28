@@ -358,10 +358,8 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				acl.Entries = append(entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir()).Entries, acl.Entries...)
 			}
 			if nf.ACL != nil {
-				if nf.ACL.Parts&entity.ACLAudit != 0 {
-					if err := authorize(tx, id, f, entity.SystemSecurity); err != nil {
-						return err
-					}
+				if nf.ACL.Parts&entity.ACLAudit != 0 && !id.Admin {
+					return &merrs.StoreError{Code: merrs.ErrAccessDenied, Message: "the create names the audit list", Cause: entity.ErrSystemSecurity}
 				}
 				set, err := folded(tx, *nf.ACL, f)
 				if err != nil {

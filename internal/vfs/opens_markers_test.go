@@ -103,7 +103,7 @@ func (s *attrs) marked(t *testing.T, mode uint32, flags entity.FileFlags) vfs.Ha
 	t.Helper()
 	h := s.file(t, "f", s.alice.Principal, mode)
 	s.fixture.stored(t, fileOf(h))
-	s.must(t, errOf(s.fs.Store.Files().SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithFlags(flags), nil, nil)))
+	s.must(t, errOf(s.fs.Store.Files().SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithFlags(flags), nil, nil, nil)))
 	return h
 }
 
@@ -203,7 +203,7 @@ func TestEveryOverwriteReplacesTheMarkers(t *testing.T) {
 	alice := s.smb(t, "alice-pc", s.alice.Principal)
 	for _, d := range []vfs.Disposition{vfs.Overwrite, vfs.OverwriteOrCreate, vfs.Supersede} {
 		for _, by := range []string{"name", "handle"} {
-			s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(0), nil, nil)))
+			s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)))
 			req := overwriting(s.fs.Root, "f", markArchive, entity.ReadData)
 			req.Disposition = d
 			if by == "handle" {
