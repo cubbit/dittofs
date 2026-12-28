@@ -315,8 +315,8 @@ func TestACloneLooksUpItsSourceOncePerCopyWindow(t *testing.T) {
 	}
 }
 
-// A source share with no flow, offload off, is not narrowed: the clone looks
-// nothing up and copies every held run, as before offload.
+// A clone within a share with no flow, offload off, is not narrowed: the
+// clone looks nothing up and copies every held run, as before offload.
 func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 	var calls *coveringCalls
 	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
@@ -338,17 +338,17 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 
 // A clone at a source offset, onto another destination offset, over
 // several copy windows is narrowed by each window's own lookup, at the
-// window's source offsets: a qualifying ref that only the second window
-// reaches is left to the adoption, and every other held byte is copied to
+// window's source offsets, never window-relative or destination ones: a
+// qualifying ref that only the second window reaches is left to the adoption, and every other held byte is copied to
 // its destination offset.
 func TestACloneAtOffsetsAcrossWindowsIsNarrowedPerWindow(t *testing.T) {
 	r := newRemote(t, rigOpts{clones: true})
 	const (
 		window = engine.CopyBuf
-		srcOff = 4 * narrowChunk
-		dstOff = 9 * narrowChunk
+		srcOff = 9 * narrowChunk
+		dstOff = 4 * narrowChunk // below srcOff, so a window looked up at destination offsets misses the ref
 		n      = 2 * window
-		refAt  = 2 * window // in the second window, past the first's reach
+		refAt  = 2*window + dstOff // in the second window's tail, past the first window's reach
 		refLen = 2 * narrowChunk
 	)
 	p := payload(n+2*srcOff, 18)
@@ -368,7 +368,7 @@ func TestACloneAtOffsetsAcrossWindowsIsNarrowedPerWindow(t *testing.T) {
 	r.read(t, dst, dstOff, p[srcOff:srcOff+n])
 }
 
-// merged is xs, sorted, with touching extents joined.
+// merged is xs, sorted in place, with touching extents joined.
 func merged(xs []journal.Extent) []journal.Extent {
 	slices.SortFunc(xs, func(a, b journal.Extent) int { return cmp.Compare(a.Off, b.Off) })
 	var out []journal.Extent
@@ -380,29 +380,6 @@ func merged(xs []journal.Extent) []journal.Extent {
 		out = append(out, x)
 	}
 	return out
-}
-
-// A clone from a share with no flow into one with a flow is not narrowed:
-// with offload off at the source, every held run is copied, as before
-// offload, and the source is never looked up.
-func TestACloneFromAShareWithoutAFlowIsNotNarrowed(t *testing.T) {
-	var calls *coveringCalls
-	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
-	other := r.shareInNamespace(t, "other")
-	r.openFlow(t, other)
-	p := payload(2*narrowChunk, 19)
-	src, v := r.heldFile(t, "src", p)
-	r.carveHeld(t, src, 0, p, v)
-	r.e.SetFlowForTest(r.share.ID, nil)
-	dst := r.createIn(t, other, "dst")
-	before := len(calls.of(src))
-	if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
-		t.Fatalf("Clone from the share with no flow: %v", err)
-	}
-	if got := calls.of(src)[before:]; len(got) != 0 {
-		t.Errorf("covering lookups of the source %v, want none", got)
-	}
-	r.readIn(t, other, dst, 0, p)
 }
 
 // staleCovering is the engine's content view with each covering lookup of
@@ -456,25 +433,42 @@ func (r *remoteRig) shareInNamespace(t *testing.T, name string) entity.ShareID {
 	return sh.ID
 }
 
-// A clone into a share with no flow is not narrowed, though its source's
-// share has one: the destination could not read an adopted ref, so the held
-// run is copied and the destination reads the source's bytes.
-func TestACloneIntoAShareWithoutAFlowIsNotNarrowed(t *testing.T) {
-	var calls *coveringCalls
-	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
-	other := r.shareInNamespace(t, "other")
-	p := payload(2*narrowChunk, 16)
-	src, v := r.heldFile(t, "src", p)
-	r.carveHeld(t, src, 0, p, v)
-	dst := r.createIn(t, other, "dst")
-	before := len(calls.of(src))
-	if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
-		t.Fatalf("Clone into the other share: %v", err)
+// A clone between two shares, one of them with no flow, is not narrowed:
+// with offload off at the source, every held run is copied, as before
+// offload; with none at the destination, it could not read an adopted ref.
+// The source is never looked up, and the destination reads its bytes.
+func TestACloneAcrossSharesWithoutAFlowIsNotNarrowed(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// flows moves the flow from the source's share to the destination's
+		// one when set; otherwise only the source's share has one.
+		flows bool
+	}{
+		{"into a share with no flow", false},
+		{"from a share with no flow", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls *coveringCalls
+			r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
+			other := r.shareInNamespace(t, "other")
+			if c.flows {
+				r.openFlow(t, other)
+				r.e.SetFlowForTest(r.share.ID, nil)
+			}
+			p := payload(2*narrowChunk, 16)
+			src, v := r.heldFile(t, "src", p)
+			r.carveHeld(t, src, 0, p, v)
+			dst := r.createIn(t, other, "dst")
+			before := len(calls.of(src))
+			if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
+				t.Fatalf("Clone to the other share: %v", err)
+			}
+			if got := calls.of(src)[before:]; len(got) != 0 {
+				t.Errorf("covering lookups of the source %v, want none", got)
+			}
+			r.readIn(t, other, dst, 0, p)
+		})
 	}
-	if got := calls.of(src)[before:]; len(got) != 0 {
-		t.Errorf("covering lookups of the source %v, want none", got)
-	}
-	r.readIn(t, other, dst, 0, p)
 }
 
 // lostLine is the store's log line for a source ref a clone carries with no
