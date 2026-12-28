@@ -122,9 +122,9 @@ Sources are RFC 22 sections unless they name another document.
 | R8 | The control bits carry protected, auto-inherited and defaulted for each list, both ways. | invariant | §11 | T12.2 |
 | R9 | A null DACL is stored as one allow entry giving `EVERYONE@` every right, and counted. An empty DACL is stored empty, and a SACL present with no SACL is the empty audit list. A query answers every list it was asked for with its present bit set. | invariant | §11 | T12.2 |
 | R10 | In a part the set names, an object or callback entry, a label, resource attribute or scoped policy entry, an unknown kind, an audit entry in the DACL, or an allow or deny entry in the SACL refuses the whole descriptor. So does a list the security information names whose present bit is clear. | MUST | §11, RFC 19 §2.8 | T12.2 |
-| R11 | A list over 128 entries, counted as the descriptor spells them and without those naming the null SID, or an ACL over 64 KiB is refused whole, before any SID of it is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
-| R12 | An entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | RFC 19 §2.8 | T12.2 |
-| R13 | An entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. | MUST | RFC 19 §2.8 | T12.2 |
+| R11 | A list the set names that is over 128 entries, counted as the descriptor spells them and without those naming the null SID, or an ACL over 64 KiB is refused whole, before any SID of it is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R12 | In a list the set names, an entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R13 | In a list the set names, an entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. No SID of a part the set does not name is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R14 | No entry is left out of a set, except one naming the null SID, which is left out and counted. | MUST NOT | RFC 19 §2.8, §5.2 | T12.2, T12.3 |
 | R15 | Reading both lists of an ACL as a descriptor and writing them back leaves every caller the same rights on the file, the same accesses audited, and the files later created below it deciding the same, until the owner, group, mode or ACL next changes, within §11's five limits. The stored entries and `Mode` may differ. | MUST | §11, RFC 19 §5.1, Z8 | T12.4b |
 | R16 | The translation is a set of stateless functions that import the standard library and `pkg/vfs` alone, do no lookup of their own and decide nothing about access. | MUST | RFC 19 §5.1, RFC 20 §2.3 | T12.1, T12.2 |
@@ -143,12 +143,12 @@ Sources are RFC 22 sections unless they name another document.
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
 | R21 | A query returns only the parts its security information names. A label, attribute or scope part is never returned and does not fail the query: a query naming only those still asks read the ACL and answers a descriptor holding no part. A query naming no part asks no right, makes no `GetACL` and answers the same. A bit that names no part of any descriptor is ignored, on a query as on a set. | invariant | §11 | T12.4b |
-| R22 | A set changes only the parts it names, all in one transaction with the mode the list implies. A set naming no part asks no right, changes nothing and succeeds. | invariant | §11, RFC 7 §2.6 | T12.4a, T12.4b |
+| R22 | A set changes only the parts it names, all in one transaction with the mode the list implies. A set naming no part asks no right, changes nothing and succeeds, unless its bytes are no whole descriptor, which is refused first. | invariant | §11, RFC 7 §2.6 | T12.4a, T12.4b |
 | R23 | The owner, group and DACL are read with the right to read the ACL: a query for the owner or the group alone names the access list in its `GetACL`, and leaves the list out of the answer. The owner is set with the right to change the owner, the group by the file's owner or with that right, and the DACL with the right to write the ACL. | invariant | §11 | T12.4a, T12.4b |
 | R24 | The SACL is read or set only through the system-security right, which only an administrator holds, or a caller through an open that was granted it. A set also needs write the ACL in the call's ceiling. A query or a set of the SACL through a handle without the right is `STATUS_ACCESS_DENIED`, and the rest of the descriptor is not returned without a word about the SACL. A `CREATE` refused the right, one asking `ACCESS_SYSTEM_SECURITY` or carrying a `SecD` with a SACL from a caller who is no administrator, is `STATUS_PRIVILEGE_NOT_HELD`. | MUST | §11, RFC 19 §3.5, MS-SMB2 3.3.5.21.3, MS-FSA 2.1.5.14 and 2.1.5.17 | T12.4a, T12.4b, T12.4c |
 | R25 | A request through a handle is decided by the grant of that handle's open, after the ACL changed too. | invariant | §11, §17, RFC 17 §4.6 | T12.4a, T12.4b |
 | R26 | The adapter leaves `PrivilegeOnEveryCall` unset, so privilege counts only through an open made with backup intent. | invariant | §11, RFC 19 §3.5 | T12.4b |
-| R27 | An owner SID no principal holds is `STATUS_INVALID_OWNER`, and such a group SID `STATUS_INVALID_PRIMARY_GROUP`. An owner or group the security information names and the descriptor does not carry is refused the same way. | invariant | §11 | T12.2, T12.4b |
+| R27 | In a set naming the owner or the group, an owner SID no principal holds is `STATUS_INVALID_OWNER`, and such a group SID `STATUS_INVALID_PRIMARY_GROUP`. An owner or group the security information names and the descriptor does not carry is refused the same way. | invariant | §11 | T12.2, T12.4b |
 | R28 | Setting an owner or a group the caller may not give is `STATUS_ACCESS_DENIED`. | invariant | §11, RFC 7 §7.4 | T12.4b |
 | R29 | A set computes no inheritance: it stores the entries it was sent, inherited flags included, and adds none from a parent. A list keeps its auto-inherited flag only when the descriptor carries both that flag and the list's request bit. The request bit is never stored. | invariant | §11 | T12.2, T12.4b |
 | R30 | A read naming neither list, a read naming `ACLFoldOwner`, and a set naming `ACLFoldOwner` with neither list are `ErrInvalid`. | invariant | RFC 7 §2.6 | T12.4a |
@@ -282,10 +282,10 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
   - A list of 129 entries whose SIDs nobody has looked up: refused with no lookup made. One of 128
     entries and one naming the null SID: taken. Catches a list over the limit asked of the directory
     first, or the entry left out counted.
-  - A set naming the DACL alone, of a descriptor whose SACL holds a callback entry and whose owner
-    no principal holds: taken, and the owner not looked up. The same set with the SACL's bytes cut
-    short: refused. Catches a part the set does not name refusing it, or not being checked for its
-    form.
+  - A set naming the DACL alone, of a descriptor whose SACL holds a callback entry and one for a
+    SID no principal holds, and whose owner no principal holds: taken, and neither looked up. The
+    same set with the SACL's bytes cut short: refused. Catches a part the set does not name refusing
+    it, or not being checked for its form.
   - An entry with each of the four generic bits: stored with the file rights §6.1 gives it, and no
     generic bit left. Catches the bit cleared, or the set refused.
   - `PrincipalBySID` failing with an error other than `ErrUnknownPrincipal`: that error comes out.
@@ -412,7 +412,9 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
   - An administrator's handle opened without `ACCESS_SYSTEM_SECURITY` asks for the SACL:
     `STATUS_ACCESS_DENIED`. Catches the caller's flag used in place of the open's grant.
   - A query and a set naming no security information bit: success, no service call for the
-    descriptor, nothing changed. Catches a right asked for nothing.
+    descriptor, nothing changed. The same set with its descriptor cut short:
+    `STATUS_INVALID_SECURITY_DESCR`. Catches a right asked for nothing, and a set that names nothing
+    answered before its bytes are checked.
   - Property test: a random ACL of the model whose descriptor form is within the limits, both lists,
     queried and written back. Every caller of a small fixed set (the owner, a member of the group,
     one holding the group deny-only, an administrator, a stranger, an anonymous one) is granted the
@@ -589,7 +591,8 @@ A suggestion only: one pull request per subtask works as well.
   group, the fold in the store, no inherited entry recomputed at a set, and the answers of a small
   buffer, an unknown quota SID and a quota set.
 - **O8.** Settled: the SMB plan carries this document's figures.
-- **O9.** On `develop` an entry naming root matches nobody, where RFC 18 §2.1 has it match root's
-  callers, so a set with a deny naming root is `ErrInvalid`, by a `decision:` in
-  `pkg/metadata/entity/acl.go`. RFC 19 §2.8 stores it. A file of root's with a deny for `OWNER@`
-  reads as such a deny, so writing back what was read is refused. Owner: #9091, before T12.5 closes.
+- **O9.** On `develop` a set with a deny naming root is `ErrInvalid` until a claimed uid 0 resolves
+  to root, by a `decision:` in `pkg/metadata/entity/acl.go`, while RFC 19 §2.8 stores it. A file of
+  root's with a deny for `OWNER@` reads as such a deny, so writing back what was read is refused.
+  Owner: the RFC 18 plan's E3 (T3.10), which makes the check match root and can then lift the
+  refusal.

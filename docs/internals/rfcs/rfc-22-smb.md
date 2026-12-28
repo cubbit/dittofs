@@ -2430,14 +2430,19 @@ This section is that spelling.
   part asks no right, changes nothing and succeeds. A bit that names no part of
   any descriptor, `BACKUP_SECURITY_INFORMATION` among them, is ignored, so a set
   of such bits alone succeeds and stores nothing; the label, attribute and scope
-  bits name parts, and a set of one is refused (below). Ignoring the backup bit
-  leaves a SHOULD of MS-SMB2 3.3.5.21.3, which refuses a set naming it through an
-  open without `WRITE_DAC`, `WRITE_OWNER` and `ACCESS_SYSTEM_SECURITY`: here each
-  part a set names asks its own right. The parts a set names
+  bits name parts, and a set of one is refused (below). The parts a set names
   change together, in one transaction, with `Mode`
   ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)): one
   `SetAttr` through the open carries the owner and group in its attributes and
   the lists in its ACL set.
+
+  > decision: the backup bit is ignored, where MS-SMB2 3.3.5.21.3 says a server
+  > SHOULD refuse a set naming it through an open without `WRITE_DAC`,
+  > `WRITE_OWNER` and `ACCESS_SYSTEM_SECURITY`. Each part a set names asks its own
+  > right all the same, so nothing is changed without it. The cost: a backup tool
+  > whose open lacks one of the three learns it part by part, not at once.
+  > Overturned if one is seen to rely on the refusal.
+
 - **A descriptor larger than the query's `OutputBufferLength`**, zero included,
   is `STATUS_BUFFER_TOO_SMALL` with the size needed, 4 bytes, as its error data
   (MS-SMB2 3.3.5.20.3; on 3.1.1 inside one error context whose `ErrorId` is 0),
@@ -2640,11 +2645,10 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
   holding gid 0 or 65534 and a named entry does not, and an entry naming
   anonymous matches an anonymous caller without gid 65534 and `GROUP@` does not,
   so an entry for one can come back as the other. Where the owner is that same
-  principal, a `GROUP@` allow with no `OWNER@` beside it comes back as `OWNER@`,
-  which such a caller does not match, and a `GROUP@` allow stored before the
-  `OWNER@` one, neither with an inherit flag, comes back as `OWNER@` and that one
-  as `GROUP@`, so the two have each other's rights, and such a caller then holds
-  what the `OWNER@` entry gave;
+  principal, the allows for `OWNER@` and `GROUP@` with no inherit flag come back
+  in the places the rule for one principal as both gives them, whichever each
+  was, so a caller who only holds gid 0 or 65534 can gain what an `OWNER@` entry
+  gave and lose what a `GROUP@` one did;
 - an inheritable entry spelled with the null SID is left out, so a file later
   created below the directory that would inherit no other effective access entry
   takes the access its create's mode implies
@@ -4070,7 +4074,7 @@ name, a SID, a principal or a client address
 | §11 malformed descriptor | Set a DACL from a descriptor whose DACL offset is past the buffer, then from one whose owner SID is cut short: assert each `STATUS_INVALID_SECURITY_DESCR` and the descriptor unchanged. | a read past the end of the request, or a part of it applied |
 | §11 descriptor size | Query a file's owner, group and DACL with an output buffer of 0 bytes, then of one byte less than the descriptor: assert each `STATUS_BUFFER_TOO_SMALL` with the needed size as its error data, on 3.0.2 and on 3.1.1, and no descriptor bytes; with that size, assert the descriptor whole. | a truncated DACL answered as a warning, or no size for Explorer to retry with |
 | §11 query through the handle | As an `admin` a file's DACL excludes, query its descriptor through a handle opened with the intent: assert it returned. Through a handle opened without `READ_CONTROL`, as the file's owner, query the owner alone: assert `STATUS_ACCESS_DENIED`. Deny alice every right in the DACL of a file she does not own, after she opened it with `READ_CONTROL`: assert her handle still reads the descriptor. Through a handle opened with `FILE_READ_ATTRIBUTES` alone, query with no security-information bit: assert a descriptor holding no part. | a query decided on the caller's rights now, not the open's grant |
-| Appendix E quota by SID | As an `admin`, on a share with a quota for alice and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage and limit, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, or "no limit" sent as a limit of 0 bytes |
+| Appendix E quota by SID | As an `admin`, on a share with a quota for alice, its soft and hard limits apart, and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage, the soft limit as `QuotaThreshold` and the hard one as `QuotaLimit`, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, "no limit" sent as a limit of 0 bytes, or the two limits swapped |
 
 **Release goal.** These suites are the end-to-end layer over §16.6's rows and
 this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
@@ -4326,7 +4330,8 @@ A context the table does not list is ignored
 > ([E.3](#E.3%20Not%20supported)), where MS-SMB2 has the server
 > enumerate the volume's quotas, by the rule of 3.3.5.20.4. `Quota` answers one
 > principal's, and nothing lists them. The cost: Explorer's quota entries window
-> is empty. Overturned if a client is seen to need the list.
+> is empty. Overturned if an operator is seen to need the list there, the management
+> API's not being enough.
 
 > decision: `QuotaThreshold`, which MS-FSCC 2.4.41 calls a warning, is the soft
 > limit, since it is the first one whose crossing can end in a refused write;
@@ -4357,7 +4362,7 @@ maximum component length 255; and the file system name `NTFS`
 | `FileFsLabelInformation` (set) | `STATUS_ACCESS_DENIED` | the label is the share name, set by the management API |
 | `FileObjectIdInformation` (set) | `STATUS_NOT_SUPPORTED` | object ids are derived ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) |
 | mandatory label, resource attribute and scoped policy (`LABEL_SECURITY_INFORMATION`, `ATTRIBUTE_SECURITY_INFORMATION`, `SCOPE_SECURITY_INFORMATION`) | left out of a query's answer; a set is `STATUS_INVALID_SECURITY_DESCR` ([§11](#11.%20Security%20descriptors)) | no record holds them |
-| `SMB2_0_INFO_QUOTA` (query) with no SID list, a start SID given or not | `STATUS_NO_MORE_ENTRIES` | it enumerates the volume's quotas (MS-SMB2 2.2.37.1), and `Quota` answers one principal's ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) |
+| `SMB2_0_INFO_QUOTA` (query) with no SID list, a start SID given or not | `STATUS_NO_MORE_ENTRIES` | it enumerates the volume's quotas (MS-SMB2 3.3.5.20.4), and `Quota` answers one principal's ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) |
 | `SMB2_0_INFO_QUOTA` and `FileFsControlInformation` (set) | `STATUS_ACCESS_DENIED` | quotas are set by the management API |
 
 ## Appendix F — control codes

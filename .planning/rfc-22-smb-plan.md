@@ -1787,8 +1787,9 @@ thread is named.
 
 ### 6.3 Risks
 
-1. **Track A is the critical path.** E3, E5, E9 and E10 run in sequence, and the workload's handle
-   needs all four plus S5 and S6a outside this plan; its run with Windows needs S6b and S7 too.
+1. **Track A is the workload's critical path.** E3, E5, E9 and E10 run in sequence, and the
+   workload's handle needs all four plus S5 and S6a outside this plan; its run with Windows needs S6b
+   and S7 too. Track B is longer, but the workload waits for neither its E12 nor its E14.
 2. **S1 freezes RFC 20 §4.7 before SMB exercises it.** `testproto` proves the surface's mechanisms,
    not SMB's holds by cause or a break's order. Gap 1 is settled; plan gap 4's resolution is an
    RFC 17 and RFC 14 change that leaves RFC 20 §4.7 as it is, and plan gap 6 is an RFC 20 §4.5
