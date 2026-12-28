@@ -65,7 +65,9 @@ func (e *entry) unsaved() bool {
 
 // persistLease writes the record of each persistent open on e that g
 // covers, so each carries the lease's kind and epoch as they now stand.
-// last's record, if g covers it, is written after every other one.
+// The record of last, if it has one and g covers it, is written after every
+// other one. An open that only keeps an unlinked file has a record too,
+// written once: a start installs no such open, so the lease in it is not read.
 //
 // ponytail: one write per record, so a failure part way leaves the records
 // written before it ahead of the table. A refused open saves them again;
@@ -81,7 +83,7 @@ func (t *Table) persistLease(ctx context.Context, e *entry, g *grant, last *open
 			}
 		}
 	}
-	if last != nil && last.persistent() && last.Grant == g.id {
+	if last != nil && (last.durable || last.persistent()) && last.Grant == g.id {
 		return t.persist(ctx, e, last)
 	}
 	return nil
@@ -115,11 +117,24 @@ func (e *entry) grantOf(o *open) *CachingGrant {
 	return nil
 }
 
-// handleCached reports whether o is covered by a grant holding handle
-// caching, the one under which a durable open is kept.
-func (e *entry) handleCached(o *open) bool {
-	g := e.grants[o.Grant.Token]
-	return g != nil && g.id == o.Grant && g.fsm.Kind&GrantHandle != 0
+// caching is what the grant covering o caches, none where a break took it all
+// or no grant covers it.
+func (e *entry) caching(o *open) GrantKind {
+	if g := e.grants[o.Grant.Token]; g != nil && g.id == o.Grant {
+		return g.fsm.Kind
+	}
+	return GrantNone
+}
+
+// held is o as its client is told of it: with the durability a disconnect at
+// this moment leaves it. A durable open that no grant holding handle caching
+// covers says none, with no Timeout: MS-SMB2 3.3.5.9.7 refuses to reconnect it.
+func (e *entry) held(o *open) Open {
+	h := o.Open
+	if !o.persistent() && (o.Durability == entity.DurabilityNone || e.caching(o)&GrantHandle == 0) {
+		h.Durability, h.Durable.Timeout = entity.DurabilityNone, 0
+	}
+	return h
 }
 
 // sessionKey names one session of one client.
@@ -140,23 +155,24 @@ func (t *Table) endedLocked(c entity.ClientID, s entity.SessionRef) bool {
 	return s != (entity.SessionRef{}) && gone
 }
 
-// persistOpen writes o, just granted on e, where it is persistent, and the
-// persistent opens the lease covering it covers, whose kind the open may
-// have widened. o's record is written last, so a failed write of another
-// leaves none of o's. A failed write takes o back out, as if it was refused;
-// the caller puts a widened lease back.
+// persistOpen writes o, just granted on e, where it is persistent or keeps an
+// unlinked file, and the persistent opens the lease covering it covers, whose
+// kind the open may have widened. o's record is written last, so a failed write
+// of another leaves none of o's. A failed write takes o back out, as if it was
+// refused; the caller takes back what it was offered.
 //
-// decision: after a failed write o's record, which the store may still have
-// committed, is deleted once, best effort, finding none when the failure
-// came before it: the store is failing writes, and if the delete fails too
-// the next start installs the record and closes it at its Timeout. Retry the
-// delete on the timer if a store is found failing one write and not the
-// next.
+// decision: after a failed write a persistent o's record, which the store may
+// still have committed, is deleted once, best effort, finding none when the
+// failure came before it: the store is failing writes, and if the delete fails
+// too the next start installs the record and closes it at its Timeout. Retry
+// the delete on the timer if a store is found failing one write and not the
+// next. The record of an o that only keeps an unlinked file is left: the end
+// of the next start's grace closes it, and raises the file it leaves orphaned.
 func (t *Table) persistOpen(ctx context.Context, e *entry, o *open) error {
 	var err error
 	if g := e.grants[o.Grant.Token]; g != nil && g.id == o.Grant {
 		err = t.persistLease(ctx, e, g, o) // writes o's record too, last
-	} else if o.persistent() {
+	} else if o.durable || o.persistent() {
 		err = t.persist(ctx, e, o)
 	}
 	if err != nil && o.persistent() {
@@ -234,12 +250,12 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 		_ = t.step(h.file, func(e *entry) error {
 			switch o := e.opens[h.ref.Token]; {
 			case o == nil || o.Session != s || o.parked != 0:
-			case end.Logoff, o.Durability == entity.DurabilityNone, !o.persistent() && !e.handleCached(o):
-				// decision: a durable open without handle caching, which it
-				// was granted with and a break may have taken, is closed at
-				// disconnect, not parked: MS-SMB2 3.3.5.9.7 refuses to
-				// reconnect it, so parking would only hold its deny mode
-				// against others. Park it if a client is seen reconnecting one.
+			case end.Logoff, e.held(o).Durability == entity.DurabilityNone:
+				// decision: a durable open whose handle caching a break took
+				// is closed at disconnect, not parked: MS-SMB2 3.3.5.9.7
+				// refuses to reconnect it, so parking would only hold its
+				// deny mode against others. Park it if a client is seen
+				// reconnecting one.
 				t.closeByTable(ctx, e, o, &out)
 			default:
 				t.park(ctx, e, o, &out)
@@ -503,7 +519,7 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		t.cmu.Lock()
 		delete(t.adopted, o.Client) // it came back: its installed state is its own again
 		t.cmu.Unlock()
-		res.Open, res.Grant = o.Open, e.grantOf(o)
+		res.Open, res.Grant = e.held(o), e.grantOf(o)
 		return nil
 	})
 	return res, err

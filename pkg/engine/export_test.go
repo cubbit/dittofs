@@ -89,6 +89,9 @@ func (e *Engine) QueuedHintsForTest(s entity.ShareID) int {
 // ReadaheadBlock is the block the read-ahead window counts in.
 const ReadaheadBlock = readaheadBlock
 
+// CopyBuf is the window a clone resolves and copies its source in.
+const CopyBuf = copyBuf
+
 // HintConsumers is the most read-ahead consumers one share runs at once.
 const HintConsumers = hintConsumers
 

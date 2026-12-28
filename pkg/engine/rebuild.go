@@ -167,28 +167,34 @@ func keptRuns(s replayStep, spec journal.CloneSpec) []journal.Extent {
 // uncovered is runs with every byte kept covers cut out.
 func uncovered(runs []journal.Held, kept []journal.Extent) []journal.Held {
 	for _, k := range kept {
-		var next []journal.Held
-
-		for _, h := range runs {
-			x := h.Extent
-			if k.Off >= opEnd(x) || opEnd(k) <= x.Off {
-				next = append(next, h)
-				continue
-			}
-
-			if x.Off < k.Off {
-				next = append(next, journal.Held{Extent: journal.Extent{Off: x.Off, Len: k.Off - x.Off}, Version: h.Version})
-			}
-
-			if opEnd(k) < opEnd(x) {
-				next = append(next, journal.Held{Extent: journal.Extent{Off: opEnd(k), Len: opEnd(x) - opEnd(k)}, Version: h.Version})
-			}
-		}
-
-		runs = next
+		runs = cutOut(runs, k, func(journal.Held) bool { return true })
 	}
 
 	return runs
+}
+
+// cutOut is runs with k cut out of each run cuts reports true for, the
+// others kept whole.
+func cutOut(runs []journal.Held, k journal.Extent, cuts func(journal.Held) bool) []journal.Held {
+	var next []journal.Held
+
+	for _, h := range runs {
+		x := h.Extent
+		if k.Off >= opEnd(x) || opEnd(k) <= x.Off || !cuts(h) {
+			next = append(next, h)
+			continue
+		}
+
+		if x.Off < k.Off {
+			next = append(next, journal.Held{Extent: journal.Extent{Off: x.Off, Len: k.Off - x.Off}, Version: h.Version})
+		}
+
+		if opEnd(k) < opEnd(x) {
+			next = append(next, journal.Held{Extent: journal.Extent{Off: opEnd(k), Len: opEnd(x) - opEnd(k)}, Version: h.Version})
+		}
+	}
+
+	return next
 }
 
 // rebuildRemoval rebuilds the clone whose removal u start step 4 listed not

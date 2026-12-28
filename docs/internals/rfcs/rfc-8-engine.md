@@ -3641,7 +3641,12 @@ refusal of the first chunk returns the error.
 > the price is journal capacity, a second upload of those bytes, and source
 > writes held for one clone's length — capped by `clone_max_len`
 > for `CLONE`, by one chunk for a copy. Offload first instead, as one path, if
-> clones of large dirty extents are shown to push the journal into pacing.
+> clones of large dirty extents are shown to push the journal into pacing. A
+> held piece left to the adoption is read from the source's refs again by each
+> batch: the source's writes answer `ErrDelay` through the clone, so a ref an
+> offload commits over the piece meanwhile carries the same bytes at or above
+> its version, and that ref's chunk stays live while the ref names it. A clone
+> whose source or destination share has no flow copies every held run.
 
 ## 10. Local space
 

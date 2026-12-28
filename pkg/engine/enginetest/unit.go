@@ -91,7 +91,7 @@ func NewUnit(t *testing.T, o UnitOptions) *Unit {
 			return j, nil
 		},
 		Existence: u.FS.Store.Existence(),
-		Content:   u.FS.Store.Content(),
+		Content:   u.FS.Store.Content().WithLogger(logger),
 		Lifecycle: u.FS.Store.Lifecycle().WithLogger(logger), // as content composes it
 		Clock:     u.Clock,
 		Logger:    logger,

@@ -270,7 +270,7 @@ func TestRemovalBatches(t *testing.T) {
 	for {
 		var more bool
 		if err := f.s.kv.Update(context.Background(), func(tx kv.Txn) (err error) {
-			more, err = f.s.resumeBatch(tx, f.share, file)
+			more, err = f.s.resumeBatch(tx, f.share, file, new([]entity.Extent))
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -399,7 +399,7 @@ func TestHoleCredit(t *testing.T) {
 				}
 				f.checkUsage()
 				if err := f.s.kv.Update(context.Background(), func(tx kv.Txn) (err error) {
-					more, err = f.s.resumeBatch(tx, f.share, file)
+					more, err = f.s.resumeBatch(tx, f.share, file, new([]entity.Extent))
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -716,7 +716,7 @@ func TestHoleCreditOtherPaths(t *testing.T) {
 			for more := true; more; {
 				before, was := f.get(file), doneCount()
 				if err := f.s.kv.Update(context.Background(), func(tx kv.Txn) (err error) {
-					more, err = f.s.resumeBatch(tx, f.share, file)
+					more, err = f.s.resumeBatch(tx, f.share, file, new([]entity.Extent))
 					return err
 				}); err != nil {
 					t.Fatal(err)

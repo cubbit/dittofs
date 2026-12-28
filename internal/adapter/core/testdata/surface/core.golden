@@ -7,6 +7,11 @@ const (
 )
 
 const (
+	RedriveFirst = 10 * time.Millisecond
+	RedriveMax   = time.Second
+)
+
+const (
 	RoleNone Role = iota
 	RoleContext
 	RoleFlush
@@ -30,6 +35,8 @@ func (c *Conn) Settings() settings.Settings
 func (c *Conn) StartTLS(cfg *tls.Config) error
 
 func (c *Conn) TLS() bool
+
+func (r *Request) Outlast(ctx context.Context) (out context.Context, cancel func())
 
 func (r *Request) Park(cancel func()) (done func(err error), err error)
 

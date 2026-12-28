@@ -931,7 +931,7 @@ marked to pass down, in the create's transaction, and takes the `Mode` the new
 list implies. An inherited list holding no effective access entry, as a parent
 passing down only audit entries gives, or only file-inherit entries to a new
 directory, gets the access list the create's mode implies beside the entries it
-keeps, so the new file takes that mode, its umask ignored, and not one granting
+keeps, so the new file takes that mode, its umask applied, and not one granting
 nothing. A parent with no inheritable entry gives the new file no stored
 ACL, and its `Mode` governs. The inherited list is computed from the parent's
 lists, each entry in stored order, as [RFC 8881 §6.4.3](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3)
@@ -974,13 +974,28 @@ and MS-DTYP 2.5.3.4 compute it:
   inherited ACL did not hold, but to a list inheriting no effective access
   entry, which gets the entries the create's mode implies (above). A umask the create carries apart from the mode
   ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)) is ignored when the new file
-  inherits an entry and applied to the mode when it inherits none. As
-  [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys it,
-  what counts is what the table above gives the new file, not whether the
+  inherits an effective access entry and applied to the mode when it inherits
+  none. What counts is what the table above gives the new file, not whether the
   parent holds inheritable entries: a file created under a parent whose only
   inheritable entries are directory inherit gets none, and its umask applies.
   So an inherited "Finance: modify" is not cut to read and execute by a umask
   the client applied for a parent without them.
+
+  > decision: the umask also applies to a new file that inherits only audit
+  > entries, and to a new directory that inherits only inherit-only ones,
+  > where [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)
+  > says a server SHOULD ignore it when any entry is inherited. Neither entry
+  > grants anything on the new file itself, so the create's mode alone decides
+  > its access, and a umask ignored there would leave a mode of 0777 writable
+  > by everyone. [RFC 8275 §6](https://www.rfc-editor.org/rfc/rfc8275.html#section-6)
+  > calls ignoring the umask a relaxation, allowed for inherited permissions;
+  > here no inherited permission reaches the new file. The cost: an NFSv4.2
+  > client that counts on §5's wording gets a narrower mode there than §5
+  > would give it, and has to `chmod` the file. A new directory still passes
+  > its inherit-only entries on to its files, but a umask that removes search,
+  > such as 027, can keep the people they name from opening those files by
+  > path until the directory's owner runs a `chmod`.
+  > Overturned if a client is found to rely on the umask being ignored there.
 - **A create whose set names the access list** sets the new file's access list
   in place of the inherited one, and takes the `Mode` that list implies with only setuid,
   setgid and sticky from the create's mode, as a set of the ACL and the mode
@@ -1341,7 +1356,7 @@ server.
 | §3.5 system security | As a file's owner without `admin`: an SMB open asking `ACCESS_SYSTEM_SECURITY` is `STATUS_PRIVILEGE_NOT_HELD`, an SMB query of the SACL through an open made without it is `STATUS_ACCESS_DENIED`, and NFS `sacl` is refused. As an `admin` over `AUTH_SYS`, where `admin` is never set: refused. As an authenticated `admin`: both succeed, and an SMB open asking `ACCESS_SYSTEM_SECURITY` is granted with the right in its grant; a maximal request alone does not include it. Under an admission narrowed to read-only, as that `admin`: the open asking it is granted, a SACL query and a `sacl` `GETATTR` succeed, and a SACL set and a `sacl` `SETATTR` are refused. An open made before the narrowing cannot set the SACL after it. |
 | §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. A file whose ACL grants bob all four rights: listed. One whose ACL lacks any one of them, or a directory of mode 0711, though he may list its parent: hidden, and `LookupEntry` of its name answers `ErrNotFound` as for a missing one. |
 | §3.8 locks outside an open | Over NFSv3's lock manager, as bob on alice's 0600 file: a read lock and a write lock refused. On a 0644 file: both allowed. As alice on her own 0200 file: a write lock allowed, by ownership. |
-| §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
+| §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. Create a file with mode 0666 and a umask of 022 in a parent whose only inheritable entries are audit entries, and a directory with mode 0777 and a umask of 022 in one whose only inheritable entries are file inherit: assert the umask applied to each, 0644 and 0755, and the inherited entries kept. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
 | §4.4 create-time ACL | Put an inheritable failed-write audit entry on the root. As bob, `OPEN(CREATE)` with an `acl` attribute, and over SMB a `CREATE` with a `SecD` without a SACL: assert the inherited audit entry kept, and another caller's refused write emits one event. A `SecD` carrying a SACL from a non-admin: refused. |
 | §2.3 kinds | A user entry for a principal whose UID equals a group's GID: assert a member of that group is not matched. |
 | §2.7 stored order | Over SMB set `allow EVERYONE@ write data`, then `deny bob write data`: assert bob granted write over both protocols, and both reads return that order. A build that canonicalises fails. |

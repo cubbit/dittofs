@@ -121,9 +121,10 @@ func testGroupByChangeOwner(t *testing.T, kvo Opener) {
 }
 
 // A caller other than the owner, holding change the owner, names the owner and
-// the group in one change, or either beside a time it gives: all of it applies
-// when each part may be set, and none of it otherwise. Catches a time given
-// beside a new owner or group refused to one who may set both.
+// the group in one change, or either beside a time: all of it applies when each
+// part may be set, the server's time on write data alone and one the caller gives
+// on write attributes, and none of it otherwise. Catches a time beside a new owner
+// or group refused to one who may set both.
 func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -132,7 +133,7 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 	bob := f.member("bob", entity.Principal{}, staff)
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	at := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
-	both := entity.WriteOwner | entity.WriteAttributes
+	both, writer := entity.WriteOwner|entity.WriteAttributes, entity.WriteOwner|entity.WriteData
 	for _, row := range []struct {
 		name  string
 		right entity.AccessMask
@@ -144,12 +145,17 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), true},
 		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
 		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), true},
+		{"a group and a time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
+		{"a group and the server's time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
+		{"itself and the server's time, with write data", writer, entity.Attrs{}.WithOwner(bob.Principal).WithModifyNow(), true},
+		{"a group and the server's time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
+		{"a group and the server's time, with neither", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
 	} {
 		h, was := f.create(alice, pub, row.name, regular(0o644))
 		acl := entity.ACLFromMode(0o644, false)
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
 		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
-		_, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
+		got, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
 		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) {
 			t.Errorf("%s: %v, want applied %v, or ErrPermissionDenied", row.name, err, row.ok)
 		}
@@ -161,7 +167,12 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 			if row.set.Changes(entity.AttrGroup) {
 				group = staff
 			}
-			if row.set.Changes(entity.AttrModify) {
+			switch {
+			case row.set.Changes(entity.AttrModifyNow):
+				if modify = got.Modify; !modify.After(was.Modify) {
+					t.Errorf("%s: the modify time went from %v to %v", row.name, was.Modify, modify)
+				}
+			case row.set.Changes(entity.AttrModify):
 				modify = at
 			}
 		}
@@ -1868,7 +1879,7 @@ func testACLSetIsOneTransaction(t *testing.T, kvo Opener) {
 // setgid and sticky taken from the create's mode and the umask ignored. The
 // audit list stays the inherited one unless the set names it, which asks the
 // system-security right. A file inheriting only audit entries gets the
-// access list the create's mode implies, the umask ignored. A set RFC 19
+// access list the create's mode implies, the umask applied. A set RFC 19
 // §2.8 refuses creates nothing. An inherited list is auto-inherited as the
 // parent's is, and one the set names is not. All of it is the create's own transaction.
 func testCreateWithACL(t *testing.T, kvo Opener) {
@@ -1942,18 +1953,17 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	}
 
 	// A parent, its lists not auto-inherited, passing down only an audit
-	// entry: the new file inherits an
-	// entry, so the umask is ignored, and its list, holding no access entry,
-	// holds the one the mode sent implies, defaulted, which grants the owner
-	// the file.
+	// entry: the new file inherits no access entry, so the umask is applied,
+	// and its list holds the entries the mode left implies, defaulted, which
+	// grant the owner the file.
 	logged, _ := f.create(alice, pub, "logged", directory(0o777))
 	must(t, errOf(files.SetAttrs(ctx, sec, logged, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAudit, ACL: entity.ACL{
 		Audit: []entity.ACE{audit(entity.Everyone, inherits)},
 	}})))
 	inherited = []entity.ACE{audit(entity.Everyone, 0)}
 	h, made = f.create(alice, logged, "notes", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022})
-	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
-		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", made.Mode, got, want)
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o644 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 644 and %+v", made.Mode, got, want)
 	}
 	if err := files.Authorize(ctx, alice, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %v", err)
@@ -1992,8 +2002,8 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 
 // RFC 19 §4.4: a parent whose access entries are all file inherit gives a new
 // directory only inherit-only copies, no effective access entry, so it gets
-// the access list its mode implies beside them, the umask ignored as an entry
-// was inherited, and still passes them to a file created in it.
+// the access list its mode implies beside them, the umask applied as neither
+// grants anything on it, and still passes them to a file created in it.
 func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -2006,14 +2016,14 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 		{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: bob.Principal},
 	}
 	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: passed})))
-	d, made := f.create(alice, top, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o750, Umask: 0o077})
+	d, made := f.create(alice, top, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o027})
 	want := entity.ACLFromMode(0o750, true).Entries
 	for _, e := range passed {
 		e.Flags |= entity.ACEInheritOnly
 		want = append(want, e)
 	}
 	if got := f.acl(d); made.Mode&entity.ModeRWX != 0o750 || !reflect.DeepEqual(got.Entries, want) || got.Flags != 0 {
-		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
+		t.Errorf("a directory with mode 0777 and umask 027 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
 	}
 	if err := files.Authorize(ctx, alice, d, nil, nil, entity.AddFile|entity.ListDirectory); err != nil {
 		t.Errorf("the owner's add a file and list of her directory: %v", err)
@@ -2037,6 +2047,20 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	}
 	if got := f.acl(d); !reflect.DeepEqual(got, entity.ACL{Entries: want, Flags: entity.ACLAutoInherited}) {
 		t.Errorf("a directory inheriting only inherit-only entries of an auto-inherited list holds %+v; want %+v, auto-inherited", got, want)
+	}
+
+	// A deny counts as an effective access entry, and so does an allow the
+	// mode limits to nothing: a file inheriting either alone gets no entry
+	// from its mode, and grants nobody anything.
+	for name, e := range map[string]entity.ACE{
+		"denied":  {Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: entity.WriteData, Who: bob.Principal},
+		"limited": {Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.WriteData, Who: bob.Principal},
+	} {
+		must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: []entity.ACE{allow(entity.Everyone, entity.ModeRights(7, true)), e}})))
+		h, made := f.create(alice, top, name, metadata.NewFile{Type: entity.Regular, Mode: 0o644, Umask: 0o022})
+		if got := f.acl(h); made.Mode != 0 || len(got.Entries) != 1 {
+			t.Errorf("a file inheriting one %v entry that grants nothing: mode %o and entries %+v; want 0 and that entry alone", e.Type, made.Mode, got.Entries)
+		}
 	}
 }
 

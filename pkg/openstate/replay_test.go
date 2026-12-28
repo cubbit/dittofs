@@ -32,8 +32,8 @@ func TestCreateReplay(t *testing.T) {
 	if err != nil || !again.Replayed || again.Open.ID != first.Open.ID || again.Grant == nil || again.Grant.ID != first.Grant.ID {
 		t.Errorf("the replay %+v, %v; want the first open and its lease, Replayed", again, err)
 	}
-	if _, err := f.Opens().Open(ctx, Caller{Client: a.Client, Principal: entity.NewUser(), Caps: a.Caps}, file, r); !errors.Is(err, ErrNotYours) {
-		t.Errorf("another principal's replay: %v, want ErrNotYours", err)
+	if _, err := f.Opens().Open(ctx, Caller{Client: a.Client, Principal: entity.NewUser(), Caps: a.Caps}, file, r); !errors.Is(err, ErrAccess) {
+		t.Errorf("another principal's replay: %v, want ErrAccess", err)
 	}
 	r.Session = s2
 	if res, err := f.Opens().Open(ctx, a, file, r); !errors.Is(err, ErrCreateInUse) {
@@ -598,8 +598,8 @@ func TestUnversionedCreateKeepsAVersionedOpen(t *testing.T) {
 
 // A replayed create naming another lease key than its open's is refused; one
 // carrying no lease context is still the open's replay, and so is one naming
-// a key where the open has none, as MS-SMB2 3.3.5.9 compares the key only of
-// an open under a lease.
+// a key where neither a lease nor an oplock covers the open, as MS-SMB2
+// 3.3.5.9 compares the key only of an open under a lease.
 func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, smbMachine("pc-a"))
@@ -607,8 +607,8 @@ func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	r := keep(OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rh}, entity.DurabilityDurable, s1, time.Minute, 7)
 	first := f.mustOpen(t, a, file, r)
 	r.Replay, r.Lease = true, LeaseKey{2}
-	if res, err := f.Opens().Open(ctx, a, file, r); err == nil {
-		t.Errorf("a replay under another lease key: Replayed %v, %v; want it refused", res.Replayed, err)
+	if res, err := f.Opens().Open(ctx, a, file, r); !errors.Is(err, ErrAccess) {
+		t.Errorf("a replay under another lease key: Replayed %v, %v; want ErrAccess", res.Replayed, err)
 	}
 	r.Lease, r.Want = LeaseKey{}, 0
 	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || !res.Replayed || res.Open.ID != first.ID {

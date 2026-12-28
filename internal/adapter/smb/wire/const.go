@@ -29,20 +29,27 @@ const MaxDialects = 64
 // answers (RFC 22 section 3.1) is IsMultiProtocolNegotiate's.
 const ProtocolSMB2 = 0x424D53FE
 
-// The commands the table serves and those the protocol's stages tell from
-// every other (MS-SMB2 2.2.1.2).
+// The commands the server tells from every other (MS-SMB2 2.2.1.2).
 const (
 	// CommandNegotiate is NEGOTIATE, which a connection serves once.
-	CommandNegotiate = 0x0000
+	CommandNegotiate    = 0x0000
+	CommandSessionSetup = 0x0001
+	CommandLogoff       = 0x0002
 	// CommandTreeConnect is TREE_CONNECT, whose reply's header names the tree
 	// it made (MS-SMB2 3.3.5.7).
 	CommandTreeConnect    = 0x0003
 	CommandTreeDisconnect = 0x0004
-	// CommandCreate is CREATE, which alone waits before its chain's last member.
-	CommandCreate = 0x0005
-	CommandIoctl  = 0x000B
+	CommandCreate         = 0x0005
+	CommandClose          = 0x0006
+	CommandFlush          = 0x0007
+	CommandRead           = 0x0008
+	CommandLock           = 0x000A
+	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
-	CommandCancel = 0x000C
+	CommandCancel       = 0x000C
+	CommandChangeNotify = 0x000F
+	CommandQueryInfo    = 0x0010
+	CommandOplockBreak  = 0x0012
 )
 
 // The dialects a NEGOTIATE names (MS-SMB2 2.2.3, 2.2.4).
@@ -59,7 +66,7 @@ const (
 // lastCommand is OPLOCK_BREAK, the highest of the command codes MS-SMB2
 // 2.2.1.2 defines, all those from 0 to it. MS-SMB2 2.2.1.1 adds 0x0013,
 // SERVER_TO_CLIENT_NOTIFICATION, which only a server sends (MS-SMB2 2.2.44).
-const lastCommand = 0x0012
+const lastCommand = CommandOplockBreak
 
 // Flags bits (MS-SMB2 2.2.1.1).
 const (
@@ -106,16 +113,43 @@ const (
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
-	StatusPending               = 0x00000103
-	StatusInvalidParameter      = 0xC000000D
-	StatusAccessDenied          = 0xC0000022
-	StatusInsufficientResources = 0xC000009A
-	StatusNotSupported          = 0xC00000BB
-	StatusNetworkNameDeleted    = 0xC00000C9
-	StatusBadNetworkName        = 0xC00000CC
-	StatusInternalError         = 0xC00000E5
-	StatusCancelled             = 0xC0000120
-	StatusUserSessionDeleted    = 0xC0000203
+	StatusPending                = 0x00000103
+	StatusNotifyEnumDir          = 0x0000010C
+	StatusBufferOverflow         = 0x80000005
+	StatusInvalidHandle          = 0xC0000008
+	StatusInvalidParameter       = 0xC000000D
+	StatusMoreProcessingRequired = 0xC0000016
+	StatusAccessDenied           = 0xC0000022
+	StatusObjectNameInvalid      = 0xC0000033
+	StatusObjectNameNotFound     = 0xC0000034
+	StatusObjectNameCollision    = 0xC0000035
+	StatusSharingViolation       = 0xC0000043
+	StatusEaTooLarge             = 0xC0000050
+	StatusFileLockConflict       = 0xC0000054
+	StatusLockNotGranted         = 0xC0000055
+	StatusDeletePending          = 0xC0000056
+	StatusLogonFailure           = 0xC000006D
+	StatusRangeNotLocked         = 0xC000007E
+	StatusDiskFull               = 0xC000007F
+	StatusInsufficientResources  = 0xC000009A
+	StatusMediaWriteProtected    = 0xC00000A2
+	StatusFileIsADirectory       = 0xC00000BA
+	StatusNotSupported           = 0xC00000BB
+	StatusNetworkNameDeleted     = 0xC00000C9
+	StatusBadNetworkName         = 0xC00000CC
+	StatusNotSameDevice          = 0xC00000D4
+	StatusInternalError          = 0xC00000E5
+	StatusUnexpectedIOError      = 0xC00000E9
+	StatusDirectoryNotEmpty      = 0xC0000101
+	StatusNotADirectory          = 0xC0000103
+	StatusCancelled              = 0xC0000120
+	StatusCannotDelete           = 0xC0000121
+	StatusFileClosed             = 0xC0000128
+	StatusUserSessionDeleted     = 0xC0000203
+	StatusDuplicateObjectID      = 0xC000022A
+	StatusNetworkSessionExpired  = 0xC000035C
+	StatusFileNotAvailable       = 0xC0000467
+	StatusDiskQuotaExceeded      = 0xC0000802
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
 	StatusNoPreauthOverlap = 0xC05D0000
 )

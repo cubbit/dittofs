@@ -44,7 +44,7 @@ var (
 	ErrNotEmpty       = errors.New("openstate: directory is not empty")
 	ErrFileOpen       = errors.New("openstate: file has an open, so it is not released")
 	ErrReleasing      = errors.New("openstate: file is being released") // answered as for a released file, stale
-	ErrAccess         = errors.New("openstate: the open was not granted the access the request needs")
+	ErrAccess         = errors.New("openstate: the open was not granted the access the request needs, or is another principal's, or a replay's lease key fails its match")
 	ErrLocked         = state.ErrLocked // as *LockedError from a lock request, naming the holder
 	ErrRangeNotLocked = errors.New("openstate: unlock of a range the owner does not hold")
 	ErrBadSeqID       = errors.New("openstate: owner sequence out of order")

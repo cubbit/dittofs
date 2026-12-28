@@ -307,16 +307,19 @@ func (fs *Filesystem) replayed(ctx context.Context, a *admitted, c vfs.Call, req
 }
 
 // heldOpen is the answer for o, an open the caller held before this call: its
-// file as it stands, the access stored with it, its grant, and the caller's
-// maximal access, without
-// privilege unless privilege counts on every call, as a new open answers it.
+// file as it stands, the access stored with it, its grant and durability, and
+// the caller's maximal access, without privilege unless privilege counts on
+// every call, as a new open answers it.
 func (fs *Filesystem) heldOpen(ctx context.Context, a *admitted, c vfs.Call, o openstate.OpenResult) (vfs.OpenResult, error) {
 	h := entity.NewHandle(a.share.ID, o.Open.File)
 	var via vfs.Handle
 	if !o.Open.Via.IsZero() {
 		via = entity.NewHandle(a.share.ID, o.Open.Via)
 	}
-	r := vfs.OpenResult{Ref: vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}, Granted: o.Open.Mode.Access, Grant: o.Grant}
+	r := vfs.OpenResult{
+		Ref:     vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h},
+		Granted: o.Open.Mode.Access, Grant: o.Grant, Durability: o.Open.Durability, Timeout: o.Open.Durable.Timeout,
+	}
 	var err error
 	if r.File, err = fs.file(ctx, a, h); err != nil {
 		return r, err
@@ -500,7 +503,10 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	if file.IsReadOnly() && !file.IsDir() {
 		maximal &^= entity.WriteData | entity.AppendData
 	}
-	return vfs.OpenResult{Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant, Confirm: o.Confirm}, nil, nil
+	return vfs.OpenResult{
+		Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant,
+		Durability: o.Open.Durability, Timeout: o.Open.Durable.Timeout, Confirm: o.Confirm,
+	}, nil, nil
 }
 
 // markers is the markers req's Create.Attrs hold, a flag mask ignored, as a
