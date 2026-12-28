@@ -1311,7 +1311,9 @@ func TestAChgrpHoldingTheRightNamesTheCallersGroups(t *testing.T) {
 
 // A time set to the server's beside a new owner or group asks write data, or write
 // attributes, as it does alone, and one the caller gives asks write attributes (RFC
-// 7 §7.7). Catches both refused in one request to a caller who may make each alone.
+// 7 §7.7). Catches both refused in one request to a caller who may make each alone,
+// and a refusal made only after open state was asked, which recalls another client's
+// grant for nothing.
 func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1321,6 +1323,8 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
 	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
 	group, owner := entity.Attrs{}.WithGroup(staff.Principal), entity.Attrs{}.WithOwner(s.bob.Principal)
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
 	for _, row := range []struct {
 		name   string
 		rights entity.AccessMask
@@ -1338,8 +1342,12 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 		was := s.record(t, h)
 		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}}}
 		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		asked.changes.Store(0)
 		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set}); !errors.Is(err, row.want) {
 			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if n := asked.changes.Load(); row.want != nil && n != 0 {
+			t.Errorf("%s: refused, it asked open state %d times, want never", row.name, n)
 		}
 		now, applied := s.record(t, h), row.want == nil
 		if changed := now.Owner != was.Owner || now.Group != was.Group; changed != applied || now.Modify.After(was.Modify) != applied {
