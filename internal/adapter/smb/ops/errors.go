@@ -72,8 +72,11 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrReadOnly, Status: wire.StatusMediaWriteProtected},
 		{Err: vfs.ErrLogonFailure, Status: wire.StatusLogonFailure},
 
-		// Space: any quota is a full disk, since the free space a client is told
-		// counts them all.
+		// decision: any quota is a full disk, as Samba answers it, since Windows
+		// programs handle a full disk and not a quota's own status. A client is
+		// not told which quota it hit, and may be shown free space still, which
+		// counts neither a group's quota nor a limit on the number of files.
+		// Revisit once a Windows program is seen to act on a quota's status.
 		{Err: vfs.ErrNoSpace, Status: wire.StatusDiskFull},
 		{Err: vfs.ErrQuota, Status: wire.StatusDiskFull},
 
@@ -106,6 +109,12 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrGrace, Status: wire.StatusFileNotAvailable},
 
 		// Content. An IOCTL reads the source of a server-side copy.
+		//
+		// decision: ErrCorrupt on these is a damaged file, though the engine also
+		// answers it for a sound file its journal holds under another share, and
+		// an IOCTL that zeroes a range can meet that one: either is a file the
+		// server cannot vouch for. Tell them apart if the engine gives the second
+		// an error of its own.
 		{Err: vfs.ErrIO, Status: wire.StatusIODeviceError},
 		{Err: vfs.ErrUnavailable, Status: wire.StatusIODeviceError},
 		{Err: vfs.ErrIncomplete, Status: wire.StatusIODeviceError},

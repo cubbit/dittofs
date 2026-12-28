@@ -120,7 +120,8 @@ to report it like this:
 
 A share quota looks like a full disk to the client because, for the client, the share is
 the disk. Over SMB so does a user's or a group's, because Windows programs handle a full
-disk and the free space they are shown already counts the user's quota.
+disk and not a quota's own error. So an SMB client is not told which quota it hit, and no
+command shows it yet.
 
 An advisory limit refuses nothing. Crossing it is recorded as a quota event, but no
 command or API route shows those events yet, so an advisory limit has no visible effect
