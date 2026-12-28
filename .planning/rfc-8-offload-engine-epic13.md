@@ -187,18 +187,20 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
   which serves one shard. Changing it after epic 14 would rewrite the engine's `Run`, which assumes
   one shard. No marker: the doc comment of `Run` says it. Prior art: client-go's workqueue hands
   out one key at a time, oldest first (from memory); none found for batches.
-- **D2, fairness is two-level stride scheduling, counted in items.** Each source with dispatchable
-  work holds a pass advanced by the items it was given ÷ its `Weight`, and each of its tenants a
-  pass advanced the same way by the tenant's weight; the dispatcher serves the lowest pass at each
-  level, among those with a free slot (R25). Each level keeps a floor, the highest pass it
-  has picked, taken before the pick advances it; a source or tenant that becomes active joins at the
-  higher of its own pass and the floor, so idle time earns no credit and no debt is forgiven. One
-  long held at its bound was never idle: once freed it catches up, within its bound. `ponytail:` at
-  the pick: it scans a source's tenants, O(tenants) per dispatch, and counts items, not `Cost`, so a
-  source whose items are heavier gets more work per share; upgrade to a heap of passes when a
-  profile at the engine's 10⁴ shares shows the scan, and to `Cost` with positive-rate pacing (RFC
-  9), which gives `Cost` its first reader. Prior art: Waldspurger and Weihl's stride scheduling
-  (1995) and Linux CFS's placement of a waking thread at the minimum virtual runtime (from memory).
+- **D2, fairness is two-level stride scheduling, counted in items.** Each source holds a pass
+  advanced by the items it was given ÷ its `Weight`, and each of its tenants a pass advanced the
+  same way by the tenant's weight; the dispatcher serves the lowest pass at each level, among those
+  with an entry dispatchable now (R23). Each level keeps a floor, the highest pass it has picked,
+  taken before the pick advances it; a source or tenant that becomes active joins at the higher of
+  its own pass and the floor, so idle time earns no credit and no debt is forgiven. Active means
+  having an entry due, its key in no run, held back by a bound or not: a run in flight with no entry
+  due does not count, though it does for the tenant's bound (D13). One long held at a bound with
+  entries due was never idle: once freed it catches up, within its bounds. `ponytail:` at the pick:
+  it scans a source's tenants, O(tenants) per dispatch, and counts items, not `Cost`, so a source
+  whose items are heavier gets more work per share; upgrade to a heap of passes when a profile at
+  the engine's 10⁴ shares shows the scan, and to `Cost` with positive-rate pacing (RFC 9), which
+  gives `Cost` its first reader. Prior art: Waldspurger and Weihl's stride scheduling (1995) and
+  Linux CFS's placement of a waking thread at the minimum virtual runtime (from memory).
 - **D3, jitter is a hash, not a random source.** `New` takes no random source and §6.1.1 freezes
   it, so the delay of a key's n-th consecutive failure is drawn between d/2 and d, and never below
   `BackoffMin`, where d is `BackoffMin` doubled n times and stopped at `BackoffMax` (doubling stops
@@ -451,11 +453,12 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
 - **Tests:** at the batches the workload receives, the order between sources read at D9's launch
   hook, since batches reach the workload from their own goroutines: a table of weights and tenant
   counts, each asserting the in-flight maximum per source and per tenant (catches a missing or
-  rounded-down bound, R25); the first 400 items launched of two sources, each with
-  a free slot, and a contended run of three tenants of one source, counting the items of each
-  against its weight within one batch (catches a dispatcher that serves in arrival
-  order, R26); a tenant idle for 100 dispatches, then posting, whose next 20 dispatches stay within
-  its share (catches credit for idle time). No test double.
+  rounded-down bound, R25); the first 400 items launched of two sources, each with a free slot, and
+  a contended run of three tenants of one source, counting the items of each against its weight
+  within one batch (catches a dispatcher that serves in arrival order, R26); a tenant idle for 100
+  dispatches, then posting, whose next 20 dispatches stay within its share (catches credit for idle
+  time); the same for a tenant, and for a source, that has only a run in flight and no entry due
+  through the 100 (catches active read as D13's "with work"). No test double.
 - **Rules:** rule 9: D2's `ponytail:`.
 
 ### T13.3 Backoff, deadlines and pausing

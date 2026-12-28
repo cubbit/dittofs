@@ -259,14 +259,14 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   hands one key to one worker and leaves batching to the caller (from memory).
 - **D2, a skipped pass pauses its tenant and answers `Done`; the age tick re-posts its files.**
   RFC 8 §6.3 returns a skipped pass's files "pending, not failed", and the scheduler has no pending
-  outcome: `Retry` grows the backoff, which R22 forbids. `Done` grows nothing and counts nothing, and
-  the age tick posts every due file again (epic 14's R17, R18), so once the store answers the file is
-  dispatched within one tick, R25's bound. `Done` also resets the file's backoff (RFC 8 §6.1): a file
-  that was backing off for its own failures is retried from `offload.retry_min` once the store
-  returns. Before answering, the skip records the put-unhealthy health and pauses the tenant through
-  D13's writer, so the next tick compares against what the skip saw. A `decision:` at the skip names
-  the reset, withdrawn if the scheduler gains an outcome that keeps a key pending. Prior art: none
-  found.
+  outcome: `Retry` backs the file off as failed, and a skipped file did not fail (R22). `Done` grows
+  nothing and counts nothing, and the age tick posts every due file again (epic 14's R17, R18), so
+  once the store answers the file is dispatched within one tick, R25's bound. `Done` also resets the
+  file's backoff (RFC 8 §6.1): a file that was backing off for its own failures is retried from
+  `offload.retry_min` once the store returns. Before answering, the skip records the put-unhealthy
+  health and pauses the tenant through D13's writer, so the next tick compares against what the skip
+  saw. A `decision:` at the skip names the reset, withdrawn if the scheduler gains an outcome that
+  keeps a key pending. Prior art: none found.
 - **D3, a wholly removed pass aborts once, before its first Intent.** RFC 8 §8.3 lets it abort, and
   §14 counts it. A removal's journal step, under the file's guard (§6.4), adds its version and extent
   to the file's registry entry, which has its own mutex, so the pass never takes the guard
