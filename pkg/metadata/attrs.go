@@ -300,6 +300,18 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 	if err := JudgeOwnerChange(id, f, a); err != nil {
 		return err
 	}
+	const owners = entity.AttrOwner | entity.AttrGroup
+	if a.Mask&owners != 0 && !owner {
+		// A non-owner's chown or chgrp asks change the owner (RFC 19 §3.1),
+		// which one may hold without write attributes. What goes with it is
+		// judged as it is on its own.
+		if err := authorize(r, id, f, entity.WriteOwner); err != nil {
+			return err
+		}
+		if a.Mask &^= owners; a.Mask == 0 {
+			return nil
+		}
+	}
 	// A writer sets the access and modify times to the server's on write
 	// data alone, as utimensat's UTIME_NOW allows (RFC 7 §7.7); one refused
 	// write data is judged as for a time it gives, and a change naming any
@@ -314,8 +326,8 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 	switch {
 	case turned&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
-	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
-		if a.Mask&^(times|entity.AttrOwner|entity.AttrGroup) != 0 {
+	case a.Mask != 0 && !owner:
+		if a.Mask&^times != 0 {
 			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")
 		}
 		// A non-owner sets a time it gives only through write attributes
@@ -329,16 +341,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 			return merrs.NewPermissionDeniedError("only the owner, or write attributes in an ACL, changes the times")
 		}
 	}
-	want := entity.WriteAttributes
-	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 && !owner {
-		// A non-owner's chown or chgrp asks change the owner (RFC 19 §3.1),
-		// which one may hold without write attributes.
-		want = entity.WriteOwner
-		if a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 {
-			want |= entity.WriteAttributes
-		}
-	}
-	return authorize(r, id, f, want)
+	return authorize(r, id, f, entity.WriteAttributes)
 }
 
 // times are the attributes a non-owner may set with write attributes from

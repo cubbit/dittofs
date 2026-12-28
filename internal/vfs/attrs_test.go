@@ -1309,6 +1309,45 @@ func TestAChgrpHoldingTheRightNamesTheCallersGroups(t *testing.T) {
 	}
 }
 
+// A time set to the server's beside a new owner or group asks write data, or write
+// attributes, as it does alone, and one the caller gives asks write attributes (RFC
+// 7 §7.7). Catches both refused in one request to a caller who may make each alone.
+func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{
+		{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
+	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
+	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
+	group, owner := entity.Attrs{}.WithGroup(staff.Principal), entity.Attrs{}.WithOwner(s.bob.Principal)
+	for _, row := range []struct {
+		name   string
+		rights entity.AccessMask
+		set    entity.Attrs
+		want   error
+	}{
+		{"a group, holding write data", entity.WriteOwner | entity.WriteData, group.WithModifyNow(), nil},
+		{"the caller as owner, holding write data", entity.WriteOwner | entity.WriteData, owner.WithModifyNow(), nil},
+		{"a group, holding write attributes", entity.WriteOwner | entity.WriteAttributes, group.WithModifyNow(), nil},
+		{"a group, holding neither", entity.WriteOwner, group.WithModifyNow(), vfs.ErrAccess},
+		{"a group, holding write data and not change the owner", entity.WriteData, group.WithModifyNow(), vfs.ErrAccess},
+		{"a group and a time the caller gives, holding write data", entity.WriteOwner | entity.WriteData, group.WithModify(time.Unix(1, 0)), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		was := s.record(t, h)
+		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}}}
+		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		now, applied := s.record(t, h), row.want == nil
+		if changed := now.Owner != was.Owner || now.Group != was.Group; changed != applied || now.Modify.After(was.Modify) != applied {
+			t.Errorf("%s: owner %v, group %v, modify %v after %v, %v, %v; want changed %v", row.name, now.Owner, now.Group, now.Modify, was.Owner, was.Group, was.Modify, applied)
+		}
+	}
+}
+
 // A truncate's clear of setuid and setgid changes the mode alone: a named
 // entry of the stored ACL, which a chmod would merge, is kept as it was.
 func TestATruncatesSetIDClearKeepsTheACL(t *testing.T) {
