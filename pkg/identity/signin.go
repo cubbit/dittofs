@@ -5,9 +5,9 @@ import (
 	"net/netip"
 )
 
-// Authenticator verifies one handshake round, and says what the server is
-// called. Its methods are the same shape as vfs.Principals' of those names, so
-// the filesystem passes them through.
+// Authenticator verifies one handshake round, says what the server is called
+// and records the sign-ins it had no part in. Its methods are the same shape as
+// vfs.Principals' of those names, so the filesystem passes them through.
 //
 // Before it returns, SignIn binds what it verified to one principal and sets
 // Evidence.Principal; every call on that security context then acts as that
@@ -27,7 +27,26 @@ type Authenticator interface {
 	// controller may refuse once it is not the machine account's. Overturned if
 	// loading the State and reading the host's name shows in a profile.
 	ServerNames(ctx context.Context) (ServerNames, error)
+	// Keyless records an SMB session setup the adapter answered without
+	// SignIn, so every sign-in is on one record. It decides nothing.
+	Keyless(ctx context.Context, k KeylessSetup)
 }
+
+// KeylessSetup is an SMB session setup the adapter answered without SignIn.
+type KeylessSetup struct {
+	Outcome KeylessOutcome
+	Name    string // the user name as presented, a guest's; empty otherwise
+	Client  netip.Addr
+}
+
+// KeylessOutcome is what such a setup was answered.
+type KeylessOutcome uint8
+
+const (
+	KeylessInvalid   KeylessOutcome = iota // refused: a response with no user name, or a re-authentication that would change the session's kind
+	KeylessAnonymous                       // an anonymous (null) session
+	KeylessGuest                           // a guest session
+)
 
 // ServerNames are the installation's own names: the settings' and the
 // directory's from one applied state, the host's as it is at the call.

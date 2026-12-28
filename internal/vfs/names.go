@@ -81,6 +81,12 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // may also traverse it, as Lookup would refuse them the same, and a caller
 // who may not gets names and numbers alone, each number the one its entry
 // row carries. Each File is joined with the engine's overlay, as GetAttr's.
+// An entry listing hides from the caller is left out and does not count
+// toward max.
+//
+// ponytail: a page reads past every hidden entry until it is full or dir
+// ends, so one call may read a whole directory of them. End a page early,
+// its cursor on a hidden entry, when such a listing shows in a profile.
 //
 // ponytail: the join reads the overlay one entry at a time, a read per file
 // listed. Batch the overlay reads per primary when READDIRPLUS of a large
@@ -102,7 +108,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 	if want, err = fs.listable(ctx, a, vfs.OpReadDir, dir, nil, want); err != nil {
 		return vfs.Page{}, err
 	}
-	ns := fs.meta.Namespace()
+	ns := fs.listing(a, c)
 	list := ns.Entries
 	if want&vfs.EntryFile != 0 {
 		list = ns.EntriesPlus
@@ -113,7 +119,8 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 // LookupEntry is ReadDir of one name: the entry name names in dir, compared
 // as Lookup compares it, exactly as ReadDir lists it, on ReadDir's rights and
 // with its fields. A name ReadDir would not list is ErrNotFound, "." and ".."
-// and a name the share's rule refuses among them.
+// and a name the share's rule refuses among them; a name listing hides is
+// refused the same, so the caller cannot tell it from a missing one.
 func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -133,7 +140,7 @@ func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handl
 		return vfs.DirEntry{}, err
 	}
 	row := func(yield func(metadata.Listed, error) bool) {
-		yield(fs.meta.Namespace().LookupEntry(ctx, a.caller.Identity, dir, name))
+		yield(fs.listing(a, c).LookupEntry(ctx, a.caller.Identity, dir, name))
 	}
 	p, err := fs.page(ctx, a, dir, row, 0, want)
 	if err != nil {
@@ -143,6 +150,22 @@ func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handl
 		return vfs.DirEntry{}, vfs.ErrNotFound
 	}
 	return p.Entries[0], nil
+}
+
+// listing is the store's names as c's listings read them: on a share with
+// access-based enumeration, without the entries of files the caller cannot
+// read, unless c states it lists every entry.
+//
+// decision: an entry hidden, or shown, emits no access event. The listing
+// asked for the directory, and that decision is audited; which entries it
+// names is a question of rights, which refuses nothing. Audit it if a policy
+// is asked to record what a listing left out.
+func (fs *Filesystem) listing(a *admitted, c vfs.Call) metadata.Namespace {
+	ns := fs.meta.Namespace()
+	if a.policy.SMB&entity.SMBAccessBasedEnumeration != 0 && !listsEveryEntry(c) {
+		return ns.HidingUnreadable()
+	}
+	return ns
 }
 
 // listable decides op's listing of dir, of the one entry name when it is
@@ -428,12 +451,19 @@ func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, 
 	defer release()
 	name = a.spelled(c, name)
 	fs.through(ctx, a, c, dir.Open)
+	grant := func() (*entity.OpenGrant, bool, error) {
+		if dir.Open == nil || dir.Open.Kind != openstate.RefOpened {
+			return nil, false, nil
+		}
+		g, _, err := fs.opens.OpenGrant(ctx, a.who(), *dir.Open)
+		return &g, false, openErr(err)
+	}
 	for {
 		seen, err := fs.entry(ctx, a, dir.H, name)
 		if err != nil {
 			return vfs.UnlinkResult{}, err
 		}
-		r, again, err := fs.unlinkLocked(ctx, a, c, dir, name, seen, op)
+		r, again, err := fs.unlinkLocked(ctx, a, c, dir, name, seen, op, grant)
 		if !again {
 			return r, err
 		}
@@ -441,36 +471,62 @@ func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, 
 }
 
 // unlinkLocked is one attempt of unlinkAt, holding the steps of dir and of
-// seen, the file name named when looked up; again is set when name no
-// longer names it.
-func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call, dir vfs.Target, name []byte, seen vfs.File, op vfs.Op) (_ vfs.UnlinkResult, again bool, _ error) {
+// seen, the file name named when looked up. again is set when name names
+// another file by then. grant is asked under the steps for the grant of the open
+// the unlink comes through, which then decides it, whatever rights the caller
+// has left on dir: nil for none, the caller's own rights deciding, traverse of
+// dir included, or again when that open's entry has moved.
+func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call, dir vfs.Target, name []byte, seen vfs.File, op vfs.Op, grant func() (*entity.OpenGrant, bool, error)) (_ vfs.UnlinkResult, again bool, _ error) {
 	d, k := lockorder.Key(fileOf(dir.H)), lockorder.Key(seen.ID)
 	unlock, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{d, k}, Enter: []lockorder.Key{d}, Accept: []lockorder.Key{d, k}})
 	if err != nil {
 		return vfs.UnlinkResult{}, false, errContended
 	}
 	defer unlock()
-	f, err := fs.entry(ctx, a, dir.H, name)
-	if err != nil || f.ID != seen.ID {
-		return vfs.UnlinkResult{}, err == nil, err
+	g, again, err := grant()
+	if err != nil || again {
+		return vfs.UnlinkResult{}, again, err
+	}
+	var f vfs.File
+	if g == nil {
+		f, err = fs.entry(ctx, a, dir.H, name)
+	} else if now, nerr := fs.named(ctx, dir.H, name); now != nil {
+		f = *now
+	} else if err = nerr; err == nil {
+		err = vfs.ErrNotFound
+	}
+	if err != nil {
+		return vfs.UnlinkResult{}, false, err
+	}
+	if f.ID != seen.ID {
+		return vfs.UnlinkResult{}, true, nil
 	}
 	if op == vfs.OpRmdir && !f.IsDir() {
 		return vfs.UnlinkResult{}, false, vfs.ErrNotDir
 	}
 	h := entity.NewHandle(a.share.ID, f.ID)
-	// decision: a change through an open is authorised by the caller's own
-	// rights, not the open's grant, and the open is passed to open state
-	// alone, which checks it is the caller's open of the file. So a delete
-	// through a handle opened with DELETE by a caller without delete-child
-	// on the directory is refused. Decide through the open's grant once
-	// the store's calls take an open's grant.
-	if err := fs.authz.Decide(ctx, a.caller, op, h, dir.H, name, entity.Delete); err != nil {
+	if g != nil {
+		err = fs.authz.DecideThrough(ctx, a.caller, op, *g, h, dir.H, name)
+	} else {
+		err = fs.authz.Decide(ctx, a.caller, op, h, dir.H, name, entity.Delete)
+	}
+	if err != nil {
 		return vfs.UnlinkResult{}, false, storeErr(err)
 	}
-	if f.IsReadOnly() {
+	if f.IsReadOnly() && (g == nil || !g.IgnoreReadOnly) {
 		// The store's unlink refuses it too; refused here, the unlink
 		// recalls nothing first (RFC 7 §7.9).
 		return vfs.UnlinkResult{}, false, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	}
+	if op == vfs.OpSetAttr && f.IsDir() {
+		// A disposition on a directory holding an entry is not empty first,
+		// whatever is open in it, as one that marks is.
+		switch held, err := fs.meta.Namespace().HasEntries(ctx, f.Share, f.ID); {
+		case err != nil:
+			return vfs.UnlinkResult{}, false, storeErr(err)
+		case held:
+			return vfs.UnlinkResult{}, false, vfs.ErrNotEmpty
+		}
 	}
 	if err := onSession(c, dir.Open); err != nil {
 		return vfs.UnlinkResult{}, false, err
@@ -481,7 +537,7 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 	var r vfs.UnlinkResult
 	r.Dir.Before = fs.before(ctx, a, dir.H)
 	orphan, err := fs.unlinkDurable(ctx, f, func(open []entity.OpenRecord) (metadata.Orphaned, error) {
-		return fs.meta.Namespace().Unlink(ctx, a.caller.Identity, dir.H, name, open...)
+		return fs.meta.Namespace().Unlink(ctx, a.caller.Identity, dir.H, name, g, open...)
 	})
 	if err != nil {
 		return vfs.UnlinkResult{}, false, err
@@ -570,6 +626,12 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.RenameResult{}, false, vfs.ErrExist
 	}
 	srcH := entity.NewHandle(a.share.ID, src.ID)
+	// decision: a rename through an open is authorised by the caller's own
+	// rights, not the open's grant, and the open is passed to open state
+	// alone, which checks it is the caller's open of the file. So a rename
+	// through a handle opened with DELETE by a caller without delete-child
+	// on the directory is refused. Decide through the open's grant once the
+	// store's Rename takes one.
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpRename, srcH, from.H, fromName, entity.Delete); err != nil {
 		return vfs.RenameResult{}, false, storeErr(err)
 	}
@@ -822,7 +884,7 @@ func (fs *Filesystem) entryIf(ctx context.Context, a *admitted, dir vfs.Handle, 
 
 // named is entryIf without the traverse decision or dir's read: the file
 // name names in dir, nil where it names nothing, for a caller that looked
-// the name up through entryIf already.
+// the name up through entryIf already, or has it from an open or its mark.
 func (fs *Filesystem) named(ctx context.Context, dir vfs.Handle, name []byte) (*vfs.File, error) {
 	f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
 	switch err = storeErr(err); {
@@ -889,8 +951,8 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 
 // newFile is what the store creates for ca: its mode from ca's attributes, a
 // symlink's 0777 where they name none, a device number's major in its high
-// 32 bits, as NFS's specdata pairs them, and ca's umask and ACL set, which
-// the store's create applies in its transaction. A symlink with no target
+// 32 bits, as NFS's specdata pairs them, and ca's umask, ACL set and xattrs,
+// which the store's create applies in its transaction. A symlink with no target
 // is invalid.
 func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
@@ -900,7 +962,7 @@ func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	nf := metadata.NewFile{
 		Type: t, Mode: ca.Attrs.Mode, Attrs: ca.Attrs, Target: ca.Target,
 		Device: entity.DeviceID{Major: uint32(ca.Dev >> 32), Minor: uint32(ca.Dev)},
-		Umask:  ca.Umask, ACL: ca.ACL,
+		Umask:  ca.Umask, ACL: ca.ACL, Xattrs: ca.Xattrs,
 	}
 	if t == entity.Symlink && !ca.Attrs.Changes(entity.AttrMode) {
 		nf.Mode = 0o777

@@ -360,10 +360,12 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 		{"MoveTarget", vfs.OpMoveTarget, "ok", func() error { _, err := svc.MoveTarget(ctx, admin, root); return err }},
 
 		// The fixture has no sign-in or name service (Deps.Auth,
-		// Deps.Names), so the Principals area refuses every call.
+		// Deps.Names), so the Principals area refuses every call but Keyless,
+		// which has no error to refuse with and drops its report.
 		{"SignIn", vfs.OpSignIn, "error", func() error { _, err := svc.SignIn(ctx, vfs.SignInStep{}); return err }},
 		{"Spell", vfs.OpSpell, "error", func() error { _, err := svc.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID); return err }},
 		{"ServerNames", vfs.OpServerNames, "error", func() error { _, err := svc.ServerNames(ctx); return err }},
+		{"Keyless", vfs.OpKeyless, "ok", func() error { svc.Keyless(ctx, vfs.KeylessSetup{}); return nil }},
 		{"Find", vfs.OpFind, "error", func() error { _, err := svc.Find(ctx, admin, vfs.Spelling{}); return err }},
 
 		{"Lease", vfs.OpLease, "ok", func() error { _, err := svc.Lease(ctx); return err }},

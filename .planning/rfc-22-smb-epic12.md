@@ -146,7 +146,7 @@ Sources are RFC 22 sections unless they name another document.
 | R21 | A query returns only the parts its security information names. A label, attribute or scope part is never returned and does not fail the query: a query naming only those still asks read the ACL and answers a descriptor holding no part. A query naming no part asks no right, makes no `GetACL` and answers the same. | invariant | §11 | T12.4b |
 | R22 | A set changes only the parts it names, all in one transaction with the mode the list implies. A set naming no part asks no right, changes nothing and succeeds. | invariant | §11, RFC 7 §2.6 | T12.4a, T12.4b |
 | R23 | The owner, group and DACL are read with the right to read the ACL: a query for the owner or the group alone names the access list in its `GetACL`, and leaves the list out of the answer. The owner is set with the right to change the owner, the group by the file's owner or with that right, and the DACL with the right to write the ACL. | invariant | §11 | T12.4a, T12.4b |
-| R24 | The SACL is read or set only through the system-security right, which only an administrator holds. A set also needs write the ACL in the call's ceiling. A query or a set of the SACL through a handle without the right is `STATUS_ACCESS_DENIED`, and the rest of the descriptor is not returned without a word about the SACL. A `CREATE` refused the right, one asking `ACCESS_SYSTEM_SECURITY` or carrying a `SecD` with a SACL from a caller who is no administrator, is `STATUS_PRIVILEGE_NOT_HELD` (O4). | MUST | §11, RFC 19 §3.5, MS-SMB2 3.3.5.21.3, MS-FSA 2.1.5.14 and 2.1.5.17 | T12.4a, T12.4b, T12.4c |
+| R24 | The SACL is read or set only through the system-security right, which only an administrator holds. A set also needs write the ACL in the call's ceiling. A query or a set of the SACL through a handle without the right is `STATUS_ACCESS_DENIED`, and the rest of the descriptor is not returned without a word about the SACL. A `CREATE` refused the right, one asking `ACCESS_SYSTEM_SECURITY` or carrying a `SecD` with a SACL from a caller who is no administrator, is `STATUS_PRIVILEGE_NOT_HELD`. | MUST | §11, RFC 19 §3.5, MS-SMB2 3.3.5.21.3, MS-FSA 2.1.5.14 and 2.1.5.17 | T12.4a, T12.4b, T12.4c |
 | R25 | A request through a handle is decided by the grant of that handle's open, after the ACL changed too. | invariant | §11, §17, RFC 17 §4.6 | T12.4a, T12.4b |
 | R26 | The adapter leaves `PrivilegeOnEveryCall` unset, so privilege counts only through an open made with backup intent. | invariant | §11, RFC 19 §3.5 | T12.4b |
 | R27 | An owner SID no principal holds is `STATUS_INVALID_OWNER`, and such a group SID `STATUS_INVALID_PRIMARY_GROUP`. An owner or group the security information names and the descriptor does not carry is refused the same way. | invariant | §11 | T12.2, T12.4b |
@@ -189,8 +189,9 @@ Sources are RFC 22 sections unless they name another document.
 - **D5. A quota query follows the service's rule on who may ask.** The code lets a caller who may
   read the file's attributes read any principal's quota, as its `decision:` says. The adapter adds no
   check (O1).
-- **D6. A quota query with no SID list answers no entry.** The service has no call that lists
-  quotas, so `STATUS_NO_MORE_ENTRIES` is answered with a `ponytail:` marker until O2 settles.
+- **D6. A quota query with no SID list, a start SID given or not, answers no entry.** The service
+  has no call that lists quotas, so `STATUS_NO_MORE_ENTRIES` is answered with a `ponytail:` marker
+  until O2 settles.
 
 ## 5. Target tree
 
@@ -247,7 +248,7 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 **Subtask T12.2 estimate: 3.5 man-days.**
 
-- **Track:** B. **Depends on:** T12.1, #8836.
+- **Track:** B. **Depends on:** T12.1, T12.4a for `ACLFoldOwner`, #8836.
 - **Covers:** R2 to R14, R16, R27, R29, R32.
 - **Deliverables:** the two functions of RFC 19 §5.1 with `DescriptorParts` and `DescriptorSet`,
   where `ACLFromDescriptor` takes no owner or group and its set names `ACLFoldOwner`; `SID` and
@@ -334,8 +335,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     the file has after it, in the same transaction.
   - `GetACL` through an open checks the open with `Opens.Entry`.
   - An `ErrAccess` with a cause of its own where a `CREATE` is refused the system-security right,
-    one asking `ACCESS_SYSTEM_SECURITY` or naming the audit list, with its row in the error tables
-    (O4). NFS answers it as any `ErrAccess`.
+    one asking `ACCESS_SYSTEM_SECURITY` or naming the audit list, with its row in the error tables.
+    NFS answers it as any `ErrAccess`.
 - **Acceptance criteria:**
   - A call with no open decides as it does today, and every test of the NFS adapter passes with only
     its call changed.
@@ -496,7 +497,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     looked up for an answer that holds one.
   - A SID list whose length passes the buffer, or whose next offset points back:
     `STATUS_INVALID_PARAMETER`. The list is fuzzed. Catches an endless loop.
-  - No SID list: `STATUS_NO_MORE_ENTRIES`. Catches an answer that says success with no entry.
+  - No SID list, then a start SID in its place: `STATUS_NO_MORE_ENTRIES`. Catches an answer that
+    says success with no entry.
   - A quota set and an `FsControl` set by an administrator: `STATUS_ACCESS_DENIED` and no call.
     Catches a set that reports success and stores nothing.
   - The SMB half of the §18 rows on `memory.New`; the NFS half and the real clients are T16.6's and
@@ -507,13 +509,15 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 ## 7. Order of work
 
-T12.1 and T12.4a start together: neither reads the other's code. T12.4b joins them with E8's rows.
+T12.1 and T12.4a start together: neither reads the other's code. T12.2 needs both, since its set
+names T12.4a's `ACLFoldOwner`. T12.4b joins them with E8's rows.
 
 ```mermaid
 flowchart LR
   S2{{"S2 test foundations"}}:::sync --> T1["T12.1 codec"]
   S2 --> T4a["T12.4a service"]
   T1 --> T2["T12.2 translation"]
+  T4a --> T2
   T2 --> T3["T12.3 principals by SID"]
   S6a{{"S6a names answer"}}:::sync -.-> T3
   S6a -.-> T4b
@@ -540,9 +544,9 @@ A suggestion only: one pull request per subtask works as well.
 
 | PR | Subtasks | Man-days | After | Why together |
 |----|----------|----------|-------|--------------|
-| 1 | T12.1, T12.2 | 6 | S2, #8836 | the codec has no caller without the translation |
-| 2 | T12.4a | 4.5 | S2, #8836 | service and store, reviewed by other people |
-| 3 | T12.3, T12.4b | 5.5 | PR 1, 2, T7.5, T8.3b, T8.4b | the first rows that use the names |
+| 1 | T12.4a | 4.5 | S2, #8836 | service and store, reviewed by other people |
+| 2 | T12.1, T12.2 | 6 | PR 1 | the codec has no caller without the translation |
+| 3 | T12.3, T12.4b | 5.5 | PR 2, T7.5, T8.3b, T8.4b | the first rows that use the names |
 | 4 | T12.4c, T12.5 | 4.5 | PR 3 | the last callers and the epic's §18 rows |
 
 ## 9. Open points
@@ -554,17 +558,13 @@ A suggestion only: one pull request per subtask works as well.
   call that lists them. D6 answers that there is none. Owner: unowned; the RFC 17 change that adds
   the call.
 - **O3.** `Find` can mint a principal record before the `SetAttr` that needs it is authorised, so a
-  refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect.
+  refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect,
+  and the quota query's lookups can each ask the directory, with no cap for a signed-in caller.
   Owner: the RFC 18 plan, before T12.4b's `SET_INFO`, T12.4c's `SecD` and T12.5's quota rows close,
   as the SMB plan's table of deferred points says.
-- **O4.** The status of a refused system-security right. RFC 22 §11 answers
-  `STATUS_PRIVILEGE_NOT_HELD` to "a request for it by anyone else", and RFC 19's §3.5 test row
-  gives it to an SMB query of the SACL. MS-SMB2 3.3.5.21.3 and MS-FSA 2.1.5.14 and 2.1.5.17 answer
-  `STATUS_ACCESS_DENIED` to a handle without the right. This document follows them for a query and
-  a set, and keeps `STATUS_PRIVILEGE_NOT_HELD` for a `CREATE`, as Samba answers it, though MS-FSA
-  2.1.5.1.1 says `STATUS_ACCESS_DENIED` there too. The service does not yet tell an
-  adapter why it refused, so T12.4a adds the cause. Owner: a change to RFC 22 §11 and §16.5,
-  RFC 19 §12 and RFC 17's error causes, before T12.4a closes.
+- **O4.** Settled: RFC 22 §11 and §16.5 and RFC 17 §4.3 give the status of a refused
+  system-security right and its cause. T12.4a adds the cause to the code
+  and removes RFC 17's sentence on what the code answers today.
 - **O5.** The service's `Quota` keeps no default per kind, while RFC 17's comment has it answer "p's
   own, else the share's default for its kind". `FsControl` reports no default meanwhile. Owner: the
   RFC 17 plan.

@@ -362,6 +362,50 @@ func TestAFailedReclaimKeepsTheHeldOpen(t *testing.T) {
 	}
 }
 
+// A reclaim in a shard that lost nothing overwrites the file only once another
+// client's delegation on it has ended.
+func TestAReclaimsOverwriteRecallsALease(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	g, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
+	n.stored(t, f.ID)
+	carol := n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
+	c := n.nfs41(t, "v41", 4321, 1)
+	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
+	req := vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner}
+	if _, err := n.Open(ctx, c, req); err != nil {
+		t.Fatal(err)
+	}
+	// The client owes a reclaim in another share's shard, which lost its state.
+	who := openstate.Caller{Client: c.Client, Principal: carol.Principal, Sessioned: true}
+	elsewhere := openstate.FileKey{Share: entity.ShareID{9}, Shard: 9, ID: entity.NewFileID()}
+	n.must(t, n.tab.Recovery().ServeShard(ctx, elsewhere.Share, elsewhere.Shard, 1))
+	_, err := n.tab.Opens().Open(ctx, who, elsewhere, openstate.OpenRequest{Access: entity.ReadData, Owner: owner})
+	n.must(t, err)
+	n.must(t, n.tab.Recovery().ServeShard(ctx, elsewhere.Share, elsewhere.Shard, 2))
+	holder := n.smbClient(t, "holder", carol.Principal)
+	lease := leased(t, n.shares, holder.Client, carol.Principal, 1, f.ID, 1)
+
+	size := func() int64 {
+		t.Helper()
+		got, err := n.GetAttr(ctx, proven(n.fs.Admin.Principal, inLab), g)
+		n.must(t, err)
+		return got.Size
+	}
+	was := size()
+	req.Disposition, req.Reclaim = vfs.Overwrite, true
+	if _, err := n.Open(ctx, c, req); !errors.Is(err, vfs.ErrDelay) {
+		t.Fatalf("a reclaim overwriting under another client's lease: %v, want ErrDelay", err)
+	}
+	if now := size(); now != was || was == 0 {
+		t.Errorf("the size while the lease is recalled is %d, want %d, unchanged and not 0", now, was)
+	}
+	n.must(t, n.tab.Grants().AckRecall(ctx, openstate.Caller{Client: holder.Client, Principal: carol.Principal, Caps: vfs.SMBCaps, Sessioned: true}, lease.ID, openstate.GrantNone))
+	if _, err := n.Open(ctx, c, req); err != nil || size() != 0 {
+		t.Errorf("the reclaim once the lease ended: %v, size %d; want it answered and the file empty", err, size())
+	}
+}
+
 // An NFSv4.0 owner's failed upgrade puts back the modes and the reference it
 // widened: another client is judged against the open as the owner held it,
 // and the owner's stateid and next number still close it.

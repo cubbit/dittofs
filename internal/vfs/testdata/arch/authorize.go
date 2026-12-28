@@ -8,4 +8,6 @@ func authorizeLockFlags(f interface{ AuthorizeLockFlags() error }) error {
 
 func authorizeOpened(f interface{ AuthorizeOpened() error }) error { return f.AuthorizeOpened() }
 
+func authorizeUnlink(f interface{ AuthorizeUnlink() error }) error { return f.AuthorizeUnlink() }
+
 func granted(f interface{ Granted() error }) error { return f.Granted() }

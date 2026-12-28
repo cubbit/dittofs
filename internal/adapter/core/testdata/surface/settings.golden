@@ -26,11 +26,23 @@ type Adapter struct {
 	DisabledOperations []string `json:"disabled_operations" class:"live"`
 }
 
+type ImplDate struct {
+	Seconds  int64  `json:"seconds"`
+	NSeconds uint32 `json:"nseconds"`
+}
+
+type ImplID struct {
+	Domain string   `json:"domain"`
+	Name   string   `json:"name"`
+	Date   ImplDate `json:"date"`
+}
+
 type NFS struct {
 	Adapter
 	TLS TLS `json:"tls"      class:"live"`
 
 	Versions VersionRange `json:"versions" class:"live"`
+	ImplID   ImplID       `json:"impl_id"  class:"live"`
 }
 
 type SMB struct {

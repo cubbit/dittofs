@@ -25,6 +25,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
@@ -101,7 +102,21 @@ type rigOpts struct {
 	heapSlack uint64
 	// fetchWorkers is the syncer's fetch workers; zero is rigFetchWorkers.
 	fetchWorkers int
+	// second adds a second journal device, rigSecond, whose journal is a
+	// fake of its own: the rig's share stays on the first, and a share
+	// placeOn places lives on the device it names. Only the first device's
+	// journal is the rig's j, wrapped, with its faults and refusals.
+	second bool
 }
+
+// The rig's journal identities and second device, when rigOpts.second asks
+// for one.
+const (
+	rigFirst  = "unit" // the unit's own device, enginetest's default: renamed with it
+	rigSecond = "second"
+)
+
+var rigJournals = [...]journal.JournalID{{1}, {2}} // the first device's, then the second's
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	t.Helper()
@@ -122,7 +137,22 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		r.fillFaults = append(r.fillFaults, ff)
 		return ff
 	}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
+	if o.second {
+		deps = append(deps, func(d *engine.Deps) {
+			d.Devices, d.JournalPerDevice = append(d.Devices, rigSecond), true
+			open := d.Open
+			d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+				if dir == rigSecond {
+					return enginetest.NewFakeJournal(), nil
+				}
+				return open(ctx, dir, floor, expect, marks)
+			}
+		})
+	}
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }, unstarted: o.second})
+	if o.second {
+		r.startOnTwoDevices(t)
+	}
 	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
 
@@ -176,6 +206,35 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	}
 	r.flow = r.openFlow(t, r.share.ID)
 	return r
+}
+
+// startOnTwoDevices records the rig's two journals, places its share on the
+// first, and starts the engine and binds the share there, as newUnitWith does
+// for a unit of one device.
+func (r *remoteRig) startOnTwoDevices(t *testing.T) {
+	t.Helper()
+	for i, dir := range []string{rigFirst, rigSecond} {
+		if err := r.fs.Store.RecordJournal(t.Context(), rigJournals[i], entity.NodeID{1}, entity.JournalDir(dir)); err != nil {
+			t.Fatalf("RecordJournal of %s: %v", dir, err)
+		}
+	}
+	r.placeOn(t, r.share, 0)
+	if err := r.e.Start(t.Context(), []engine.Share{r.share}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := r.e.Bind(t.Context(), r.share); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	r.h = r.rec.raw(0)
+	r.limit = r.j.Stats().VersionLimit.Counter
+}
+
+// placeOn places share s on the rig's i-th device, before its Bind.
+func (r *remoteRig) placeOn(t *testing.T, s engine.Share, i int) {
+	t.Helper()
+	if err := metadatatest.PlaceShard(t.Context(), r.fs.Counts, r.fs.Store, s.ID, s.Shard, rigJournals[i]); err != nil {
+		t.Fatalf("PlaceShard: %v", err)
+	}
 }
 
 // openFlow opens a flow on the rig's store and sets it on share s.
@@ -344,18 +403,27 @@ func (r *remoteRig) carvedFile(t *testing.T, name string, chunks ...[]byte) (ent
 // chunk c.
 func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.FileID {
 	t.Helper()
-	grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
-		t.Fatal(err)
+	_, made := r.fs.Create(t, r.fs.Admin, r.rootOf(t, s), "carved", metadata.Regular(0o644))
+	r.exist(t, s, made.ID, 0, int64(len(c)))
+	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
+	return made.ID
+}
+
+// rootOf is share s's root directory, the store's admin granted on s, as the
+// fixture grants it on the rig's share.
+func (r *remoteRig) rootOf(t *testing.T, s entity.ShareID) entity.Handle {
+	t.Helper()
+	if s != r.share.ID {
+		grant := entity.ShareGrant{Share: s, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
+		if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, made := r.fs.Create(t, r.fs.Admin, root, "carved", metadata.Regular(0o644))
-	r.exist(t, s, made.ID, 0, int64(len(c)))
-	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
-	return made.ID
+	return root
 }
 
 // fillerLen is the length of the chunk chunkedFile puts first in its block:

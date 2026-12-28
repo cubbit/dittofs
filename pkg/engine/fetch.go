@@ -184,7 +184,7 @@ func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Locat
 		return int(p.off - off), false, fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
 	blocks := blocksOf(carved)
-	r.decline = r.declines(r.fillStats())
+	r.decline = r.declines(r.e.fillStats(r.b))
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
 	errs := make([]error, len(carved))

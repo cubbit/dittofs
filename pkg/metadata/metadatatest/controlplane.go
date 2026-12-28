@@ -858,7 +858,7 @@ func testProjects(t *testing.T, kvo Opener) {
 	full, _ := f.create(f.admin, f.root, "full", directory(0o777))
 	_, file := f.create(alice, full, "a", regular(0o644))
 	f.create(alice, tree, "tmp", regular(0o644))
-	_, err := f.s.Namespace().Unlink(ctx, alice, tree, []byte("tmp"))
+	_, err := f.s.Namespace().Unlink(ctx, alice, tree, []byte("tmp"), nil)
 	must(t, err)
 
 	if _, err := files.SetProject(ctx, alice, tree); !isCode(err, merrs.ErrPrivilegeRequired) {

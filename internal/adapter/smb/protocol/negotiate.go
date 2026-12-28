@@ -29,6 +29,11 @@ const (
 	capEncryption        = 0x00000040
 )
 
+// SecurityMode is what the server says of signing to every client,
+// SMB2_NEGOTIATE_SIGNING_ENABLED and _REQUIRED: every client signs from session
+// setup on (RFC 22 §4.1).
+const SecurityMode uint16 = 0x0001 | 0x0002
+
 // The signing algorithms, by the ID a signing context names each with
 // (MS-SMB2 2.2.3.1.7).
 const (
@@ -96,21 +101,21 @@ func (c *Conn) Highest(offered []uint16) uint16 {
 	return 0
 }
 
-// NewNegotiated is what a connection on dialect settles with a client that
-// asks for capabilities asked: the one function from a dialect and its
-// negotiate contexts to Caps (RFC 20 §4.9). ciphers and signing are what the
-// client's encryption and signing contexts name, read on 3.1.1 alone.
-func NewNegotiated(dialect uint16, asked uint32, client [16]byte, ciphers []Cipher, signing []SigningAlg) *Negotiated {
-	n := &Negotiated{ClientGuid: client, dialect: dialect}
+// NewNegotiated is what a connection on dialect settles with client: the one
+// function from a dialect, the capabilities the client asks and its negotiate
+// contexts to Caps (RFC 20 §4.9). ciphers and signing are what the client's
+// encryption and signing contexts name, read on 3.1.1 alone.
+func NewNegotiated(dialect uint16, client Client, ciphers []Cipher, signing []SigningAlg) *Negotiated {
+	n := &Negotiated{Client: client, dialect: dialect}
 	n.Caps = Caps{Signing: SigningHMACSHA256, Leases: LeaseFile, Durable: DurableV1, LargeMTU: true}
 	if dialect < wire.Dialect300 {
 		return n
 	}
 	n.Caps.Durable = DurableV2
-	if asked&capPersistentHandles != 0 {
+	if client.Capabilities&capPersistentHandles != 0 {
 		n.Caps.Durable = DurablePersistent
 	}
-	n.Caps.Multichannel = asked&capMultiChannel != 0
+	n.Caps.Multichannel = client.Capabilities&capMultiChannel != 0
 	// AES-CMAC signs 3.0 and 3.0.2, and a 3.1.1 connection whose client names
 	// no algorithm the server has (MS-SMB2 3.3.5.4).
 	n.Caps.Signing = SigningAESCMAC
@@ -118,7 +123,7 @@ func NewNegotiated(dialect uint16, asked uint32, client [16]byte, ciphers []Ciph
 	case dialect == wire.Dialect311:
 		n.Caps.Encryption = preferred(cipherOrder, ciphers, CipherNone)
 		n.Caps.Signing = preferred(signingOrder, signing, SigningAESCMAC)
-	case asked&capEncryption != 0:
+	case client.Capabilities&capEncryption != 0:
 		n.Caps.Encryption = CipherAES128CCM
 	}
 	return n

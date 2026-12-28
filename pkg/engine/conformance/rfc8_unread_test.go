@@ -381,7 +381,7 @@ func TestRFC8A_StartSkipsAnUnreadFileTheStoreNoLongerHolds(t *testing.T) {
 
 	// The release committed in the store, and the journal still holds the
 	// file's records: the crash came before the settle.
-	if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("gone")); err != nil {
+	if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("gone"), nil); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
 
@@ -468,7 +468,7 @@ var removalOps = []struct {
 	{"Delete", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) error {
 		// A release the store refuses while the file keeps a name; the second
 		// call's unlink finds none, and is of no matter.
-		_, _ = f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("held"))
+		_, _ = f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("held"), nil)
 
 		_, err := f.E.Delete(t.Context(), f.Share.ID, id)
 		return err

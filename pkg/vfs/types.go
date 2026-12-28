@@ -123,6 +123,7 @@ const (
 	ACLAudit       = entity.ACLAudit
 	ACLAuditIfHeld = entity.ACLAuditIfHeld
 	ACLListFlags   = entity.ACLListFlags
+	ACLFoldOwner   = entity.ACLFoldOwner
 )
 
 // An ACL entry's kinds and flags, each list's flags, and the rights an entry
@@ -262,6 +263,8 @@ type (
 	NTLMAuthenticate = identity.NTLMAuthenticate
 	SignInResult     = identity.SignInResult
 	ServerNames      = identity.ServerNames
+	KeylessSetup     = identity.KeylessSetup
+	KeylessOutcome   = identity.KeylessOutcome
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
@@ -273,6 +276,10 @@ const (
 	ProofClaimed = identity.ProofClaimed
 	ProofSecret  = identity.ProofSecret
 	ProofTicket  = identity.ProofTicket
+
+	KeylessInvalid   = identity.KeylessInvalid
+	KeylessAnonymous = identity.KeylessAnonymous
+	KeylessGuest     = identity.KeylessGuest
 
 	ProtectionNone      = identity.ProtectionNone
 	ProtectionIntegrity = identity.ProtectionIntegrity
@@ -387,11 +394,20 @@ type Page struct {
 // when set, is an ACL set by its parts, applied with the attributes in one
 // transaction: a set naming the access list is stored as sent, and only
 // setuid, setgid and sticky are then taken from the mode.
+//
+// IgnoreReadOnly and DeleteNow are ErrInvalid unless DeleteOnClose is set and
+// true. With IgnoreReadOnly the read-only marker does not refuse the delete
+// through an open granted write attributes. DeleteNow unlinks the open's
+// entry in the call, where renames have moved it, and marks nothing: the
+// other opens keep the file alive. A change naming it names nothing else but
+// IgnoreReadOnly.
 type AttrChange struct {
 	Attrs
 	Owners          Owners
 	Guard           *time.Time
 	DeleteOnClose   *bool
+	IgnoreReadOnly  bool
+	DeleteNow       bool
 	Suspend, Resume TimeMask
 	ModeMask        *uint32
 	ACL             *ACLSet
@@ -575,7 +591,11 @@ const (
 // applied in the create's transaction: an access list it names takes the
 // inherited one's place and gives the file its permission bits, umask or
 // not, and naming the audit list asks the system-security right, ErrAccess
-// without it.
+// without it. Xattrs are the new file's xattrs, applied in order in the
+// create's transaction as ChangeXattrs applies a list, with no right asked on
+// the new file: a list it refuses creates nothing, with the same error, and a
+// create or an open that finds the file, overwriting it or not, leaves that
+// file's xattrs as they are.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
@@ -586,6 +606,7 @@ type CreateArgs struct {
 	Unchecked bool
 	Umask     uint32
 	ACL       *ACLSet
+	Xattrs    []Xattr
 }
 
 // ReadResult is what Read answers: N, the bytes read, whether they reach the

@@ -300,11 +300,15 @@ func testCreateCost(t *testing.T, kvo Opener) {
 	f.create(f.admin, f.root, "warm", regular(0o644))
 	for i := range 300 {
 		f.c.Take()
+		f.c.TakeReads()
 		f.create(f.admin, f.root, "f"+string(rune('a'+i%26))+string(rune('a'+i/26)), regular(0o644))
 		// The file, its entry, the directory's delta, the version-index
 		// entries of the file and the delta, and the usage delta.
 		if n := f.c.Take(); n.Sets != 6 || n.Deletes != 0 || n.Scanned != 0 {
 			t.Fatalf("create %d wrote %+v", i, n)
+		}
+		if n := f.c.TakeReads(); n != 5 {
+			t.Fatalf("create %d made %d reads, want 5", i, n)
 		}
 	}
 }
@@ -332,7 +336,7 @@ func testGetAndGrant(t *testing.T, kvo Opener) {
 // still answers the store's error checks.
 func testOpError(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
-	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("missing"))
+	_, err := f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("missing"), nil)
 	var oe *metadata.OpError
 	if !errors.As(err, &oe) || oe.Op != "unlink" || string(oe.Name) != "missing" || !bytes.Equal(oe.Dir, f.root) {
 		t.Fatalf("unlink of a missing name: %#v", err)

@@ -38,8 +38,9 @@ offload plan's epic 18 "Done when", which names issue #5757's four rows.
   per binding that sets each shard's offload tenant from the kept put health and the journal's
   pressure, through which epic 14's pressure cap runs, so a pressure change this epic makes reaches
   the tenants only through it (T18.7);
-- epic 17's T17.7 `(*speculator).cancelQueued(j)`, the one entry point that cancels the queued
-  speculation of journal `j`'s shares under capacity pressure, which the pacing path calls (T18.7);
+- epic 17's T17.7 `(*speculator).cancelFor(b, r)`, the one entry point that cancels queued
+  speculation under capacity pressure, for the shares the limit bears on, which the pacing path
+  calls (T18.7);
   its fill, which T18.4 puts under the destroyed-material lock; and its **Lost** read, which T18.6's
   row asserts;
 - sync point **S5**'s RFC 5 half: `keys.DestroyedNotice` on `keystest`'s in-memory provider, and the
@@ -107,7 +108,7 @@ listed in the sources.
   destroyed material" asserts: epic 15 (T15.8); this epic's row asserts it.
 - A remote-only chunk under destroyed material reading **Lost**: epic 17, whose read path tells the
   errors apart; this epic's row asserts it.
-- Cancelling speculation on pressure: epic 17's `cancelQueued` (its T17.7, its D10), which it already
+- Cancelling speculation on pressure: epic 17's `cancelFor` (its T17.7, its D10), which it already
   calls from the first part's refusal path; this epic adds only the call from the pacing path
   (T18.7).
 - Setting a shard's offload tenant: epic 16's `retune(b)`; this epic only changes the journal's
@@ -881,8 +882,9 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   injected clock's `After` under the caller's context (its deadline, or RFC 17's 30 s default with
   none), inside an `engine.pace` child span with the share, the file, the bytes and the outcome, the
   delay observed in `PacingSeconds` in the `request` buckets; a delay past the deadline answers
-  `ErrDelay` (`DelayCapacity`) at once, counted as a refusal. Every paced or refused write calls epic
-  17's `(*speculator).cancelQueued(j)` for its journal before it waits (epic 17's D10). In
+  `ErrDelay` (`DelayCapacity`) at once, counted as a refusal. Every write it paces, or refuses for a
+  delay past the deadline, calls epic 17's `(*speculator).cancelFor` before it waits, with the
+  limit whose measure is the nearer, the share's or the journal's (epic 17's D10). In
   `queue.go`, D5's posts with its `decision:`: `Pressure(on)` from a write whose `nearS` is set,
   `Pressure(off)` only from the tick. The state change reaches each shard's offload tenant only
   through epic 16's `retune(b)` for every binding on the journal (epic 16's D13); this epic calls no
@@ -907,10 +909,11 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     (catches a counter added after the wait, D3);
   - at the tracer the fixture passes, a paced write's `engine.pace` span with its four attributes
     (R50), and `PacingSeconds` holding its delay (R49);
-  - a read-ahead hint queued on a share, then a write paced on its journal, then a second hint
-    queued while still paced and a second write: both hints are cancelled and never fetched, read at
-    the remote store's get count (catches a pacing path that does not call `cancelQueued`, or calls
-    it once per change);
+  - a read-ahead hint queued on a share and one on another share of its journal, then a write
+    paced by the first share's own measure, then a second hint queued on it while still paced and a
+    second write: both of its hints are cancelled and never fetched, and the other share's is
+    fetched, read at the remote store's get count (catches a pacing path that does not call
+    `cancelFor`, calls it once per change, or calls it with the journal's limit);
   - **pressure band** (R38): *M* held oscillating 1 % either side of *S* for 10 simulated minutes;
     `QueueEvents["pressure"]` counts one change (catches a toggle at *S*);
   - two shares, A past its *S* and B below 0.9 of its own: writes to B never turn pressure off, and
@@ -1043,13 +1046,18 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
 - **Acceptance criteria:**
   - A restart through each hands `Start` both of the fixture's shares when both were bound, and
     only the first when only it was.
-  - `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` resumes its clone in `Start`.
+  - `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` still stops at New's refusal of the
+    syncer (`fixture: the syncer is not composed`), so it cannot reach `CrashAll` yet; its entry
+    stays, its reason no longer naming `CrashAll`, and it resumes its clone in `Start` once epic 16
+    composes the syncer.
   - `TestRFC8A_AttachAfterDeviceLossAcknowledged`'s rm-row subtests run past the control: the leg
     fails on an engine that attaches a share whose rm row reads offloaded, and its twin, without
     the removal, shows the share attaching; both entries' messages are rewritten to the lost-journal
     acknowledgement's refusal, for epic 19.
   - `TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction` runs past
-    `RestartAllAnsweringStart` to `RefuseOpensOn`, epic 19's, its message rewritten to that refusal.
+    `RestartAllAnsweringStart` and passes, since `RefuseOpensOn` is already built, so its entry is
+    removed. Its fixture has two devices, which already hands `Start` the second share, so the
+    control's unit tests, not this row, cover the new hand-off.
 - **Tests:** a unit test per control over the fixture: the shares `Start` was handed, and for
   `RestartAllAnsweringStart` a failing start transaction answered as its error.
 - **Rules:** rule 6, the entries rewritten as above.
@@ -1061,7 +1069,7 @@ flowchart TD
   EPIC15(["epic 15: Commit, Mark, encodings, Intent refusal"]):::sync
   EPIC14(["epic 14: pressure state"]):::sync
   EPIC16(["epic 16: binding health, gates' switch, retune"]):::sync
-  EPIC17(["epic 17: fill, Lost read, cancelQueued"]):::sync
+  EPIC17(["epic 17: fill, Lost read, cancelFor"]):::sync
   S5(["S5: RFC 5's notice and key records"]):::sync
   T18_1["T18.1 in-memory journal calls"] --> T18_2["T18.2 evict and repackDue"] --> T18_3["T18.3 eviction loop"]
   EPIC16 --> T18_3

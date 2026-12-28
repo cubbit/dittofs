@@ -52,7 +52,7 @@ func (s *fillSeries) decline(reason string) {
 	}
 }
 
-// fillStats is what fill reads of the read's journal: its free capacity, the
+// fillStats is what fill reads of share b's journal: its free capacity, the
 // part of its maximum not allocated, and the low-water mark. A write's
 // reserved bytes lie inside allocated segments, so allocation counts them.
 //
@@ -66,13 +66,13 @@ func (s *fillSeries) decline(reason string) {
 // ponytail: each read that fetches takes the journal's whole Stats snapshot,
 // its per-share maps included, for three figures. Read them through a narrow
 // accessor of the journal if the snapshot shows in a cold read's profile.
-func (r *reader) fillStats() journalStats {
-	st := r.b.j.Stats()
+func (e *Engine) fillStats(b *binding) journalStats {
+	st := b.j.Stats()
 	free := 1.0
 	if st.MaxBytes > 0 {
 		free = float64(st.MaxBytes-st.UsedBytes) / float64(st.MaxBytes)
 	}
-	return journalStats{Free: free, FillLowWater: r.e.settings.Load().FillLowWater}
+	return journalStats{Free: free, FillLowWater: e.settings.Load().FillLowWater}
 }
 
 // declines is why fill declines the read's spans, empty when it takes them:

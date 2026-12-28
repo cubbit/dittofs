@@ -67,6 +67,9 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 		r.continues, r.scan = sn.continues, sn.scan
 	}
 	n, err := r.window(ctx, off, dst)
+	if sn.used > 0 && r.answered && err == nil {
+		e.spec.used.Add(sn.used)
+	}
 	// A read that failed once the journal answered still reads ahead: a hint
 	// fails no read, and the read table has moved past its bytes already.
 	//

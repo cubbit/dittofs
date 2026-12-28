@@ -521,7 +521,7 @@ func (u *unit) unlink(t *testing.T, tb *openstate.Table, key openstate.FileKey, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = u.fs.Store.Namespace().Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte(name), recs...)
+	_, err = u.fs.Store.Namespace().Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte(name), nil, recs...)
 	commit(err == nil)
 	if err != nil {
 		t.Fatal(err)
@@ -709,7 +709,7 @@ func TestRemovalsOfACloningDestinationWaitForIt(t *testing.T) {
 	if err := u.e.Clone(held, s, other, s, dst, vfserr.Extent{DstOff: mib, Len: mib}); !isDelay(err, vfserr.DelayClone) {
 		t.Errorf("a clone onto the destination during phase 2: %v, want DelayClone", err)
 	}
-	if _, err := u.fs.Store.Namespace().Unlink(ctx, u.fs.Admin, u.fs.Root, []byte("dst")); err != nil {
+	if _, err := u.fs.Store.Namespace().Unlink(ctx, u.fs.Admin, u.fs.Root, []byte("dst"), nil); err != nil {
 		t.Fatal(err)
 	}
 	ch, err := u.e.Delete(held, s, dst)

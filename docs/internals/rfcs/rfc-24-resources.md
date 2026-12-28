@@ -410,6 +410,7 @@ func (b *Budget) Reserve(n int64) (Reservation, error) // refuses at once past t
 // ReserveFor is Reserve for what addr's sessions hold (§4.5): it also refuses, with ErrAddrQuarter,
 // what would take addr's charges past a quarter of the ceiling.
 func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error)
+func (b *Budget) Left(addr netip.Addr) int64 // what ReserveFor would still charge for addr now (§4.5)
 // Reclaim charges n past the ceiling, refusing only past twice it; a durable one never refuses (§4.6).
 func (b *Budget) Reclaim(n int64, durable bool) (Reservation, error)
 func (b *Budget) Reserved() int64 // for gauges and the leak check (§2.7)
@@ -434,12 +435,13 @@ var ErrTooLarge = errors.New("resources: charge past the ceiling")
 type Reservation struct{ /* unexported: the budget it came from, the key, the bytes */ }
 func (r *Reservation) Release()
 // Shrink lowers the Reservation to n bytes and returns the rest to its
-// budget; a negative n is taken as zero, and an n at or above what it holds
-// changes nothing, so a Reservation never grows. It MUST be called only on a
-// Budget's Reservation, never on the request path's WaitBudgets: there it
-// would return the bytes and grant waiters as Release does, but §4.2's share
-// count would keep the call's whole charge until the call ends. Release is
-// still required; after Shrink(0) it returns nothing.
+// budget, and to the count of the address it was charged for; a negative n is
+// taken as zero, and an n at or above what it holds changes nothing, so a
+// Reservation never grows. It MUST be called only on a Budget's Reservation,
+// never on the request path's WaitBudgets: there it would return the bytes
+// and grant waiters as Release does, but §4.2's share count would keep the
+// call's whole charge until the call ends. Release is still required; after
+// Shrink(0) it returns nothing.
 func (r *Reservation) Shrink(n int64)
 
 // Budgets is what an adapter is handed (RFC 20 §3.4): the four budgets on the
@@ -1269,14 +1271,30 @@ Nothing already set up is ended for this.
 > accept. It is a share and not a count, because one address may be a host with
 > hundreds of users, each with an SMB session of their own: on an 8 GiB node a
 > quarter is 128 MiB, about 26,000 SMB sessions with two trees each, or about
-> 240 NFSv4.1 ones with every slot and the largest reply cache. With its
+> 480 of a Linux client's NFSv4.1 ones, the first 180 with every slot. With its
 > connections, one address then holds at most three eighths of the pool, its
 > RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count
 > because one connection's hold up to 2 MiB, so about 250 signed-in connections
 > could fill the pool with them alone. The ceiling: a NAT with more
-> NFSv4.1 clients behind it than that has its later sessions granted fewer
-> slots. Raise the share when a named deployment needs more of one node; never
-> remove it.
+> NFSv4.1 clients behind it than that has the next ones answered
+> `NFS4ERR_DELAY` until a session ends. Raise the share when a named deployment
+> needs more of one node; never remove it.
+
+**An NFSv4.1 session gets fewer slots as its address nears that quarter.** Its
+fore channel is granted no more slots than keep the whole session within a 64th
+of what its address may still be charged, the rest of the quarter or of the pool,
+whichever is less, and always at least one.
+
+> decision: a 64th of what is left. With all the slots each client asks for
+> until the quarter is spent, 244 Linux clients behind one NAT get 64 slots
+> each on an 8 GiB node, the next one what is left, and the one after it
+> cannot mount. With a 64th the first 180 or so get all 64, those after them
+> fewer and fewer, and about 480 get in. A larger part keeps every slot for
+> more of them and lets fewer in: with an eighth, 1,000 clients of 16 slots
+> each do not fit. The ceiling: on a node of less than about 2.1 GiB even an
+> address's first session gets fewer than 64 slots, 30 at 1 GiB; and a session
+> does not get slots back when others end. Withdraw it for slots that grow and
+> shrink with use, the `ponytail:` note above, once those exist.
 
 ### 4.6 Open state
 

@@ -2,6 +2,7 @@ package ops
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 )
@@ -12,9 +13,11 @@ import (
 // lacks is answered STATUS_NOT_SUPPORTED, except a CANCEL, which the router
 // refuses before the table and which is answered nothing.
 func Table(h *Handlers) *core.OpTable {
+	codes := ioctls(ioctl.Table(&ioctl.Handlers{Installation: h.Installation}))
 	rows := []*core.Op{
 		core.Row(wire.CommandTreeConnect, "TREE_CONNECT", core.NeedsSession, h.treeConnect),
 		core.Row(wire.CommandTreeDisconnect, "TREE_DISCONNECT", core.NeedsTree, h.treeDisconnect),
+		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 	}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.Dialect210, Last: wire.Dialect311}

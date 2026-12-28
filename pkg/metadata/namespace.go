@@ -19,9 +19,27 @@ import (
 // order them against a commit by another primary of the file's shard. On
 // one node there is no other primary; read the fence once a shard can change
 // hands.
-type Namespace struct{ s *Store }
+type Namespace struct {
+	s              *Store
+	hideUnreadable bool // listings leave out the entries listedTo refuses the caller
+}
 
-func (s *Store) Namespace() Namespace { return Namespace{s} }
+func (s *Store) Namespace() Namespace { return Namespace{s: s} }
+
+// HidingUnreadable is n whose Entries, EntriesPlus and LookupEntry leave out
+// each entry of a file that does not grant the caller all of read data, read
+// attributes, read extended attributes and read the ACL, as if dir did not
+// hold it. Each entry is decided in the transaction that lists it, and a
+// cookie resumes as in n, one of an entry left out included. Its other calls
+// are n's.
+func (n Namespace) HidingUnreadable() Namespace {
+	n.hideUnreadable = true
+	return n
+}
+
+// hides reports whether n's listings leave entries out for id: a privileged
+// caller can read every file.
+func (n Namespace) hides(id entity.Identity) bool { return n.hideUnreadable && !id.Privileged }
 
 // maxNameBytes is the longest name any share accepts.
 const maxNameBytes = 255
@@ -152,8 +170,9 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 // decision: Named decides no access, so a caller that already looked the
 // name up through Lookup, holding the locks that keep the name, can confirm
 // what it names without deciding traverse on dir again. A caller holding no
-// such earlier answer looks up through Lookup. Overturned if a caller ever
-// reaches it with a name no Lookup answered.
+// such earlier answer looks up through Lookup. An open's recorded name is such
+// an answer, whatever rights its caller has left on dir. Overturned if a
+// caller ever reaches it with a name no Lookup answered.
 func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_ entity.File, found bool, err error) {
 	defer opError(&err, "named", dir, name)
 	share, dirID, err := dir.Parse()
@@ -195,8 +214,13 @@ type NewFile struct {
 	// and the file's permission bits are then that list's, only setuid,
 	// setgid and sticky coming from Mode. The audit list stays the
 	// inherited one unless the set names it, which asks the system-security
-	// right.
-	ACL      *entity.ACLSet
+	// right. A set naming the fold is folded against the new file's owner and
+	// group (entity.ACLSet.Folded).
+	ACL *entity.ACLSet
+	// Xattrs are the new file's xattrs, applied in order in the create's
+	// transaction as ChangeXattrs applies a list, with no right asked on the
+	// new file. A list it refuses makes no file.
+	Xattrs   []entity.Xattr
 	Target   []byte
 	Device   entity.DeviceID
 	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
@@ -234,6 +258,9 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err := invalidACL(nf.ACL.Check()); err != nil {
 			return nil, entity.File{}, err
 		}
+	}
+	if err := checkXattrs(nf.Xattrs); err != nil {
+		return nil, entity.File{}, err
 	}
 	share, _, err := dir.Parse()
 	if err != nil {
@@ -333,7 +360,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 						return err
 					}
 				}
-				acl = nf.ACL.Over(acl)
+				set, err := folded(tx, *nf.ACL, f)
+				if err != nil {
+					return err
+				}
+				acl = set.Over(acl)
 			}
 			// The list built is within RFC 19 §2.8's limit or the create
 			// fails, never storing it truncated (§4.4).
@@ -347,6 +378,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		if err := putFile(tx, entity.JournalVersion{}, f); err != nil {
 			return err
+		}
+		if len(nf.Xattrs) > 0 { // a create carrying none scans nothing
+			if err := applyXattrs(tx, f, nf.Xattrs); err != nil {
+				return err
+			}
 		}
 		if err := chargeFile(tx, share, nil, &f); err != nil {
 			return err

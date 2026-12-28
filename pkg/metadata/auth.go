@@ -429,20 +429,31 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 	if want == 0 {
 		return got, nil
 	}
-	// The owner's implicit rights hold unless the ACL names owner rights,
-	// so they are taken away only once it is read.
-	b, ok, err := get(r, aclKey(f.Share, f.ID))
+	acl, _, err := get(r, aclKey(f.Share, f.ID)) // nil when none is stored
 	if err != nil {
 		return 0, err
 	}
-	if !ok {
+	rest, err := storedGrants(id, f, acl, want)
+	if err != nil {
+		return 0, err
+	}
+	return got | rest, nil
+}
+
+// storedGrants is the part of want that the file's own record gives the
+// caller: stored, its stored ACL's bytes, or its mode when nil, and the
+// owner's implicit rights, which hold unless the ACL names owner rights.
+func storedGrants(id entity.Identity, f entity.File, stored []byte, want entity.AccessMask) (entity.AccessMask, error) {
+	var got entity.AccessMask
+	owner := id.Principal == f.Owner
+	if stored == nil {
 		if owner {
 			got |= want & ownerImplicit
 			want &^= ownerImplicit
 		}
 		return got | want&modeAllows(id, f), nil
 	}
-	acl, err := decodeACL(b)
+	acl, err := decodeACL(stored)
 	if err != nil {
 		return 0, err
 	}
@@ -451,6 +462,27 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 		want &^= ownerImplicit
 	}
 	return got | aclGranted(id, f, acl, want), nil
+}
+
+// listedRights are the rights a file must all grant its caller to be listed in
+// a listing that hides what the caller cannot read.
+const listedRights = entity.ReadData | entity.ReadAttributes | entity.ReadNamedAttrs | entity.ReadACL
+
+// listedTo reports whether a listing that hides what the caller cannot read
+// lists f, whose stored ACL is stored, nil for none, to a caller that is not
+// privileged: whether the file grants it every one of listedRights. The listing's
+// own check has decided the share grant, and no flag or narrowing withholds a
+// right to read.
+//
+// decision: read attributes counts only where the file's ACL or mode grants
+// it. Granted answers it to every caller, for the filesystem's own reads of a
+// record, and the directory's list right would imply it for each entry: by
+// either, every entry would be listed to whoever may list the directory, and
+// nothing hidden. Ask Granted instead once it answers read attributes from
+// the file alone.
+func listedTo(id entity.Identity, f entity.File, stored []byte) (bool, error) {
+	got, err := storedGrants(id, f, stored, listedRights)
+	return got == listedRights, err
 }
 
 // aclGrants reports whether the file's stored ACL gives the caller every
@@ -588,22 +620,8 @@ func modeAllows(id entity.Identity, f entity.File) entity.AccessMask {
 // costs nothing there; revisit if an SMB client is refused a change it
 // could make on Windows.
 func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
-	access, err := grantFor(r, d.Share, id)
-	if err != nil {
+	if err := removable(r, id, d, child); err != nil {
 		return err
-	}
-	switch {
-	case access == entity.AccessNone:
-		return merrs.NewAccessDeniedError("no grant on the share")
-	case id.ReadOnly != entity.NotNarrowed:
-		return narrowed(id)
-	case access < entity.AccessReadWrite:
-		return merrs.NewAccessDeniedError("the share grant does not allow removal")
-	}
-	for _, f := range []entity.File{d, child} {
-		if f.IsImmutable() || f.IsAppendOnly() {
-			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
-		}
 	}
 	if ok, err := allows(r, id, d, entity.Execute, false); err != nil {
 		return err
@@ -623,8 +641,84 @@ func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
 	if !onDir && !onFile {
 		return merrs.NewAccessDeniedError("neither delete on the file nor delete-a-child on the directory")
 	}
-	if d.Mode&entity.ModeSticky != 0 && !id.Privileged && id.Principal != child.Owner && id.Principal != d.Owner {
+	return sticky(id.Principal, id.Privileged, d, child)
+}
+
+// sticky refuses who the removal of child from d, a sticky directory, unless
+// who owns either or is privileged.
+func sticky(who entity.Principal, privileged bool, d, child entity.File) error {
+	if d.Mode&entity.ModeSticky != 0 && !privileged && who != child.Owner && who != d.Owner {
 		return merrs.NewAccessDeniedError("sticky directory: only an owner removes")
+	}
+	return nil
+}
+
+// mayUnlink is mayRemove for an unlink that may come through an open: the
+// open's grant then stands for every right mayRemove walks, decided when the
+// open was made, so neither the file nor the directory is asked again (RFC 7
+// §7.2, §7.7). It stands only for the file it was granted on, in the
+// directory the open is resolved through, and only when it holds delete,
+// privileged or not. What no grant outlives still refuses (removable), and so
+// does the sticky rule: a file's own ACL grants an open delete whatever the
+// directory's mode, and only an owner removes from a sticky one. Privilege is
+// the open's, not id's, which a caller may hold for its lookups alone.
+func mayUnlink(r kv.Reader, id entity.Identity, d, child entity.File, through *entity.OpenGrant) error {
+	if through == nil {
+		return mayRemove(r, id, d, child)
+	}
+	share, via, err := through.Via.Parse()
+	if err != nil || share != d.Share || via != d.ID || through.File != child.ID {
+		return merrs.NewAccessDeniedError("the open's grant is on another entry")
+	}
+	if through.Granted&entity.Delete == 0 {
+		return merrs.NewAccessDeniedError("the open was not granted delete")
+	}
+	if err := removable(r, id, d, child); err != nil {
+		return err
+	}
+	return sticky(id.Principal, through.Privileged, d, child)
+}
+
+// AuthorizeUnlink decides the removal of the file h from the directory via,
+// through an open whose grant is g, as Unlink decides it.
+func (f Files) AuthorizeUnlink(ctx context.Context, id entity.Identity, h, via entity.Handle, g entity.OpenGrant) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, child, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		_, d, err := resolveIn(r, share, via)
+		if err != nil {
+			return err
+		}
+		return mayUnlink(r, id, d, child, &g)
+	})
+}
+
+// removable is the part of mayRemove that an open's grant does not outlive:
+// the caller's access to the share, and the flags of the file and of its
+// directory.
+func removable(r kv.Reader, id entity.Identity, d, child entity.File) error {
+	access, err := grantFor(r, d.Share, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case access == entity.AccessNone:
+		return merrs.NewAccessDeniedError("no grant on the share")
+	case id.ReadOnly != entity.NotNarrowed:
+		return narrowed(id)
+	case access < entity.AccessReadWrite:
+		return merrs.NewAccessDeniedError("the share grant does not allow removal")
+	}
+	for _, f := range []entity.File{d, child} {
+		if f.IsImmutable() || f.IsAppendOnly() {
+			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
+		}
 	}
 	return nil
 }

@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Adapter is what every adapter reads; core reads only this.
@@ -87,14 +89,37 @@ type VersionRange struct {
 	Max string `json:"max"`
 }
 
-// NFS is the NFS adapter's whole shape: the common part, NFS over TLS and the
-// versions served.
+// ImplID is the nfs_impl_id4 every EXCHANGE_ID reply carries: the domain, the
+// name and the date the server gives a client for its implementation (RFC
+// 8881 section 18.35.3). Any caller that reaches the port can read it. A change
+// applies to connections accepted afterwards.
+//
+// Domain and Name hold at most 1024 bytes of UTF-8 and no control character;
+// an empty one is sent empty, never read as unset. A Domain is not checked as
+// a DNS name.
+type ImplID struct {
+	Domain string   `json:"domain"`
+	Name   string   `json:"name"`
+	Date   ImplDate `json:"date"`
+}
+
+// ImplDate is an nfstime4 (RFC 8881 section 3.3.1): seconds since 1970, below
+// zero for a date before it, and the nanoseconds, below one second, added to
+// them.
+type ImplDate struct {
+	Seconds  int64  `json:"seconds"`
+	NSeconds uint32 `json:"nseconds"`
+}
+
+// NFS is the NFS adapter's whole shape: the common part, NFS over TLS, the
+// versions served and the implementation id given to clients.
 type NFS struct {
 	Adapter
 	TLS TLS `json:"tls"      class:"live"`
 	// Versions are among "3", "4.0", "4.1" and "4.2"; "3" includes its
 	// auxiliary programs MOUNT, NLM and NSM.
 	Versions VersionRange `json:"versions" class:"live"`
+	ImplID   ImplID       `json:"impl_id"  class:"live"`
 }
 
 // SMB is the SMB adapter's whole shape: the common part, the dialect range
@@ -135,6 +160,7 @@ func DefaultNFS() NFS {
 		Adapter:  defaultAdapter(12049),
 		TLS:      TLS{Mode: "off"},
 		Versions: VersionRange{Min: "3", Max: "4.2"},
+		ImplID:   ImplID{Domain: "dittofs.io", Name: "DittoFS"},
 	}
 }
 
@@ -152,6 +178,14 @@ func DefaultSMB() SMB {
 const (
 	breakDeadline   = 35 * time.Second
 	requestDeadline = 30 * time.Second
+)
+
+// maxImplText is the most bytes ImplID's Domain and Name each hold, the bound
+// the reply's encoder has for them. maxNSeconds is an nfstime4's most
+// nanoseconds.
+const (
+	maxImplText = 1024
+	maxNSeconds = 999_999_999
 )
 
 // tlsModes, nfsVersions and dialects are the values those fields take;
@@ -176,6 +210,7 @@ func (s NFS) Validate() error {
 	var r refusals
 	s.validate(&r)
 	s.Versions.validate(&r, "Versions", nfsVersions)
+	s.ImplID.validate(&r)
 	t := s.TLS
 	switch {
 	case !slices.Contains(tlsModes, t.Mode):
@@ -219,6 +254,33 @@ func (s SMB) Validate() error {
 		r.refuse("RecallTimeout", "%s does not exceed the break deadline (%s)", s.RecallTimeout, breakDeadline)
 	}
 	return errors.Join(r...)
+}
+
+// validate refuses a Domain or Name past maxImplText, not UTF-8 or holding a
+// control character, and a Date whose nanoseconds make a whole second. An
+// error does not echo the text, which can be long or unprintable.
+func (id ImplID) validate(r *refusals) {
+	for _, f := range []struct {
+		field, v string
+	}{
+		{"ImplID.Domain", id.Domain},
+		{"ImplID.Name", id.Name},
+	} {
+		switch {
+		case len(f.v) > maxImplText:
+			r.refuse(f.field, "%d bytes is above %d", len(f.v), maxImplText)
+		case !utf8.ValidString(f.v):
+			r.refuse(f.field, "is not valid UTF-8")
+		case strings.ContainsFunc(f.v, unicode.IsControl):
+			// A client can print the text unescaped, where a line feed starts
+			// a line of its own and a NUL cuts the text (RFC 21 section 3.3).
+			r.refuse(f.field, "holds a control character")
+		}
+	}
+
+	if id.Date.NSeconds > maxNSeconds {
+		r.refuse("ImplID.Date.NSeconds", "%d is above %d", id.Date.NSeconds, maxNSeconds)
+	}
 }
 
 // validate refuses a bound not among known, which is in order, and Min above

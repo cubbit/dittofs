@@ -712,6 +712,7 @@ const mib = 1 << 20
 // whose class is live, restart, next write or bound. "<protocol>" stands for
 // any one adapter's name. A key under one of these is that setting's field.
 var settingKeys = []string{
+	"adapters.nfs.impl_id",
 	"adapters.nfs.tls",
 	"adapters.nfs.versions",
 	"adapters.<protocol>.disabled_operations",

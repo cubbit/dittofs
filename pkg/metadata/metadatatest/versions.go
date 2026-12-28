@@ -48,7 +48,7 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 	// release unlinks the file and runs a release's phase 1 at ver.
 	release := func(f *fs, file entity.FileID, ver uint64) {
 		f.t.Helper()
-		must(f.t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("data"))))
+		must(f.t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("data"), nil)))
 		must(f.t, f.release(file, ver))
 	}
 	// listed is the removals of the file the share's unfinished list holds,
