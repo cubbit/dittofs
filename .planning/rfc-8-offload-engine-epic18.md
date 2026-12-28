@@ -583,8 +583,8 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   until the released bytes cover `need`; stranded tags and damaged, retired and suspect segments are
   left out. The caller computes `need` from `UsedBytes` less `UnreclaimedBytes` less the target, so
   bytes already released and awaiting repack count as freed (R14). `repackDue` answers true when
-  unreclaimed bytes pass `RepackThreshold` of the journal's maximum, or when the journal is at its
-  maximum. RFC 8 §10.1's eviction `ponytail:` and D2's at `evict`; D8's drift `decision:` at
+  unreclaimed bytes reach `RepackThreshold` of the journal's maximum, or when the journal is at its
+  maximum: one more segment cap would pass it. RFC 8 §10.1's eviction `ponytail:` and D2's at `evict`; D8's drift `decision:` at
   `evict`. Consumed by T18.3 and T18.8.
 - **Acceptance criteria:**
   - No unit names a Dirty or Offered extent, an extent of an active segment, or part of an entry,
@@ -615,8 +615,11 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   `decision:`), one loop per open journal on the injected clock at a fixed 1 s tick (§4.3's
   `ponytail:`): each tick reads `Stats()` once and stores D3's snapshot, then, unless a round is in
   flight, starts one: when `UsedBytes` less `UnreclaimedBytes` passes `EvictionTarget` of the
-  journal's maximum, or a share's used bytes its limit's, it gathers the inspection, calls `evict`
-  for the bytes over the target, `Release`s each unit as D9 allows (a `NotOffloadedError` from a unit
+  journal's maximum, or a share's used bytes its limit's, it gathers the inspection, leaving out the
+  files it may not release now (a file under two tags, a namespace whose destroy notice it cannot
+  read), so their bytes never count toward the need, calls `evict` for the bytes over the target,
+  `Release`s each unit as D9 allows, split between its extents so no call draws more headroom
+  records than the headroom holds (the `ponytail:` at `evict`) (a `NotOffloadedError` from a unit
   an overwrite or a destroy raced skips that unit; a refusal by the headroom or the index bound ends
   the round, logged), and `Repack`s exactly the segments it released from at the journal's
   `RepackReserveBytes`; then, if `repackDue`, an unscoped `Repack`. `EvictedBytes` counts what each
@@ -642,6 +645,10 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - the fixture's `AtRepackSelected` hook holding every repack for ten ticks: the bytes released in
     total never pass the first round's need (catches a need read from `UsedBytes` alone, which
     evicts the whole cache, R14).
+  - a file under two tags in the emptiest segment: the next round releases from another segment
+    (catches a skipped file's bytes counted toward the need, so every round picks it again).
+  - one file's offloaded entries in one segment past the headroom's records: the round releases
+    them over several calls and none is refused (catches an unsplit unit refused every round).
   - a pass-through wrapper on the journal recording each `Repack`'s scope: a round's repack names
     exactly the segments it released from (catches an unscoped repack, R17).
   - at the store's write counter, a wrapper that records each transaction and passes it through,

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"testing"
 
@@ -32,9 +34,9 @@ func evHeld(seg journal.SegmentID, off int64, offloaded bool) journal.IndexEntry
 	}
 }
 
-// evOne is the entries of test file 1 alone.
-func evOne(es ...journal.IndexEntry) map[journal.FileID][]journal.IndexEntry {
-	return map[journal.FileID][]journal.IndexEntry{evFile(1): es}
+// evOne yields the entries of test file 1 alone.
+func evOne(es ...journal.IndexEntry) iter.Seq2[journal.FileID, []journal.IndexEntry] {
+	return maps.All(map[journal.FileID][]journal.IndexEntry{evFile(1): es})
 }
 
 // segmentsOf is the segment each unit names, in unit order.
@@ -103,6 +105,10 @@ func TestEvictFailedSegmentAndZeroNeed(t *testing.T) {
 	if got := evict(testNow, s, 0); len(got) != 0 {
 		t.Errorf("evict with a need of 0 = %v, want no unit", got)
 	}
+	s.Entries = nil
+	if got := evict(testNow, s, 1); len(got) != 0 {
+		t.Errorf("evict with no entries = %v, want no unit", got)
+	}
 }
 
 // Of three sealed segments, a need two of them cover takes the two whose live
@@ -118,12 +124,12 @@ func TestEvictTakesEmptiestSegmentsWhole(t *testing.T) {
 			evSealed(2, 3*evEntry),
 			evSealed(3, 2*evEntry),
 		},
-		Entries: map[journal.FileID][]journal.IndexEntry{
+		Entries: maps.All(map[journal.FileID][]journal.IndexEntry{
 			evFile(1): {evHeld(1, 0, true), evHeld(1, evEntry, true)},
 			evFile(2): {evHeld(2, 0, true), evHeld(2, 2*evEntry, false)},
 			evFile(3): {evHeld(2, 0, true)},
 			evFile(4): {evHeld(3, evEntry, true), evHeld(3, 0, true)},
-		},
+		}),
 	}
 
 	units := evict(testNow, s, 3*evEntry)
@@ -143,7 +149,8 @@ func TestEvictTakesEmptiestSegmentsWhole(t *testing.T) {
 }
 
 // Segments rank by the fraction of their allocation still held after
-// eviction, retained bytes counted, never by the fraction held before it.
+// eviction, retained bytes counted and allocations of different sizes
+// compared, never by the fraction held before it.
 func TestEvictRanksByFractionLeft(t *testing.T) {
 	const (
 		half  = evSeg / 2
@@ -155,29 +162,46 @@ func TestEvictRanksByFractionLeft(t *testing.T) {
 	}
 	withRetained := evSealed(1, tenth)
 	withRetained.RetainedBytes = half
+	large := evSealed(2, evSeg+tenth)
+	large.Allocated = 4 * evSeg
 
 	for _, c := range []struct {
-		name  string
-		segs  []journal.SegmentInfo
-		first journal.SegmentID
+		name       string
+		segs       []journal.SegmentInfo
+		off1, off2 int64 // the offloaded bytes of segments 1 and 2
+		first      journal.SegmentID
 	}{
 		// Segment 1 is half held, all of it offloaded, so empty after; 2 is a
 		// fifth held, half of it offloaded, so a tenth after.
-		{name: "after, not before", segs: []journal.SegmentInfo{evSealed(1, half), evSealed(2, fifth)}, first: 1},
+		{name: "after, not before", segs: []journal.SegmentInfo{evSealed(1, half), evSealed(2, fifth)}, off1: half, off2: tenth, first: 1},
 		// Segment 1's offloaded tenth leaves its retained half; 2 leaves a
 		// tenth.
-		{name: "retained bytes stay", segs: []journal.SegmentInfo{withRetained, evSealed(2, fifth)}, first: 2},
+		{name: "retained bytes stay", segs: []journal.SegmentInfo{withRetained, evSealed(2, fifth)}, off1: tenth, off2: tenth, first: 2},
+		// Segment 1 keeps 0.4 of its allocation; 2 keeps more bytes, a whole
+		// evSeg, but only a quarter of its larger allocation.
+		{name: "a fraction, not bytes", segs: []journal.SegmentInfo{evSealed(1, half), large}, off1: tenth, off2: tenth, first: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			first := c.segs[0]
-			s := journalStats{Segments: c.segs, Entries: map[journal.FileID][]journal.IndexEntry{
-				evFile(1): {offloaded(1, first.HeldBytes)},
-				evFile(2): {offloaded(2, tenth)},
-			}}
+			s := journalStats{Segments: c.segs, Entries: maps.All(map[journal.FileID][]journal.IndexEntry{
+				evFile(1): {offloaded(1, c.off1)},
+				evFile(2): {offloaded(2, c.off2)},
+			})}
 			if got := segmentsOf(evict(testNow, s, 1)); !slices.Equal(got, []journal.SegmentID{c.first}) {
 				t.Errorf("evict names segments %v, want [%d] alone", got, c.first)
 			}
 		})
+	}
+}
+
+// Each unit carries the tag of the share whose handle releases it.
+func TestEvictUnitCarriesTag(t *testing.T) {
+	const tag journal.ShareTag = 3
+
+	e := evHeld(1, 0, true)
+	e.Tag = tag
+	units := evict(testNow, journalStats{Segments: []journal.SegmentInfo{evSealed(1, evEntry)}, Entries: evOne(e)}, 1)
+	if len(units) != 1 || units[0].tag != tag {
+		t.Errorf("evict = %v, want one unit with tag %d", units, tag)
 	}
 }
 
@@ -193,11 +217,11 @@ func TestEvictEqualFractionTakesLowerIDFirst(t *testing.T) {
 
 	s := journalStats{
 		Segments: []journal.SegmentInfo{evSealed(5, 2*evEntry), evSealed(4, 2*evEntry)},
-		Entries: map[journal.FileID][]journal.IndexEntry{
+		Entries: maps.All(map[journal.FileID][]journal.IndexEntry{
 			evFile(1): {fill},
 			evFile(2): {copied},
 			evFile(3): {low, high},
-		},
+		}),
 	}
 	if got, want := segmentsOf(evict(testNow, s, evEntry)), []journal.SegmentID{4}; !slices.Equal(got, want) {
 		t.Errorf("evict names segments %v, want %v", got, want)
@@ -209,14 +233,16 @@ func TestEvictEqualFractionTakesLowerIDFirst(t *testing.T) {
 func TestEvictMostlyDirtySegments(t *testing.T) {
 	const third = evSeg / 3
 
-	s := journalStats{Entries: map[journal.FileID][]journal.IndexEntry{}}
+	var s journalStats
+	entries := map[journal.FileID][]journal.IndexEntry{}
 	for id := journal.SegmentID(1); id <= 3; id++ {
 		s.Segments = append(s.Segments, journal.SegmentInfo{ID: id, Sealed: true, Allocated: evSeg, HeldBytes: 3 * third})
-		s.Entries[evFile(byte(id))] = []journal.IndexEntry{
+		entries[evFile(byte(id))] = []journal.IndexEntry{
 			{Kind: journal.EntryHeld, Extent: journal.Extent{Len: 2 * third}, Location: journal.RecordRef{Segment: id}},
 			{Kind: journal.EntryHeld, Extent: journal.Extent{Off: 2 * third, Len: third}, Location: journal.RecordRef{Segment: id}, Offloaded: true},
 		}
 	}
+	s.Entries = maps.All(entries)
 	if got, want := unitBytes(evict(testNow, s, 3*third)), int64(3*third); got != want {
 		t.Errorf("evict releases %d bytes, want %d: every segment's offloaded third", got, want)
 	}
@@ -236,11 +262,14 @@ func TestEvictNeverSplitsAnEntry(t *testing.T) {
 }
 
 // repackDue answers true once unreclaimed bytes reach the threshold of the
-// maximum, and at capacity with nothing unreclaimed; never for a journal with
-// no maximum.
+// maximum, and at capacity with nothing unreclaimed: where one more segment
+// would pass the maximum, as the journal refuses one, so a maximum that is
+// no multiple of the segment cap is reached short of it. Never for a journal
+// with no maximum.
 func TestRepackDue(t *testing.T) {
 	const (
-		maxBytes  = 100 << 20
+		segCap    = 256 << 20
+		maxBytes  = 12*segCap + segCap/2 // twelve and a half segments
 		threshold = 0.25
 		at        = int64(threshold * maxBytes)
 	)
@@ -249,15 +278,18 @@ func TestRepackDue(t *testing.T) {
 		max, used, unrecl int64
 		want              bool
 	}{
-		{name: "one byte below the threshold", max: maxBytes, used: maxBytes / 2, unrecl: at - 1},
-		{name: "at the threshold", max: maxBytes, used: maxBytes / 2, unrecl: at, want: true},
-		{name: "at capacity with nothing unreclaimed", max: maxBytes, used: maxBytes, want: true},
+		{name: "one byte below the threshold", max: maxBytes, used: 6 * segCap, unrecl: at - 1},
+		{name: "at the threshold", max: maxBytes, used: 6 * segCap, unrecl: at, want: true},
+		{name: "one more segment fits", max: maxBytes, used: 11 * segCap},
+		{name: "twelve segments of twelve and a half, refused", max: maxBytes, used: 12 * segCap, want: true},
+		{name: "at a maximum of whole segments", max: 12 * segCap, used: 12 * segCap, want: true},
+		{name: "a maximum below one segment", max: segCap / 2, want: true},
 		{name: "no maximum", used: maxBytes, unrecl: maxBytes},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := journalStats{MaxBytes: c.max, UsedBytes: c.used, UnreclaimedBytes: c.unrecl, RepackThreshold: threshold}
+			s := journalStats{MaxBytes: c.max, UsedBytes: c.used, UnreclaimedBytes: c.unrecl, SegmentCap: segCap, RepackThreshold: threshold}
 			if got := repackDue(s); got != c.want {
-				t.Errorf("repackDue(max %d, used %d, unreclaimed %d) = %v, want %v", c.max, c.used, c.unrecl, got, c.want)
+				t.Errorf("repackDue(max %d, used %d, unreclaimed %d, segment cap %d) = %v, want %v", c.max, c.used, c.unrecl, int64(segCap), got, c.want)
 			}
 		})
 	}
