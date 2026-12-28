@@ -218,7 +218,7 @@ func pastTheEnd(t *testing.T, e Env) {
 // never yields it under the hold; one that decodes chunk 1 into chunk 0's
 // buffer changes the bytes the caller holds.
 func yieldAtOnce(t *testing.T, e Env) {
-	_, f := openFlow(t, e)
+	id, f := openFlow(t, e)
 	cs := chunks(e, "yield at once", fetchChunks)
 	p := stored(t, e, cs)
 
@@ -253,27 +253,22 @@ func yieldAtOnce(t *testing.T, e Env) {
 		}
 	}()
 
-	// The get is held before chunk 1, so chunk 0's yield needs no time.
-	yielded := settled(e, func() bool {
-		select {
-		case <-first:
-			return true
-		default:
-			return false
-		}
-	})
+	// Chunk 0's bytes take what time the store takes to send them, so the
+	// row waits for its yield. A fetch that read chunk 1 first would sit
+	// under the hold until one of the syncer's bounds cut the get, and yield
+	// chunk 0 only from a retry.
+	e.Wait(first)
 
-	var before []byte
-	if yielded {
-		before = slices.Clone(held.Bytes)
-	} else {
-		t.Errorf("chunk 0 was not yielded while the get was held at chunk 1's first body byte")
+	if st := storeStats(t, e.Syncer.Stats().Fetch, id); st.Retries != (syncer.Retries{}) {
+		t.Errorf("chunk 0 was yielded after fetch retries %+v, want it yielded by the first get, held at chunk 1's first body byte", st.Retries)
 	}
+
+	before := slices.Clone(held.Bytes)
 
 	release()
 	e.Settle()
 
-	if yielded && (held.Hash != cs[0].Hash || !bytes.Equal(held.Bytes, before) || !bytes.Equal(before, cs[0].Bytes)) {
+	if held.Hash != cs[0].Hash || !bytes.Equal(held.Bytes, before) || !bytes.Equal(before, cs[0].Bytes) {
 		t.Errorf("chunk 0's bytes changed while its caller held it, or were never chunk 0's")
 	}
 
