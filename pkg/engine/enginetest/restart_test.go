@@ -111,7 +111,8 @@ func TestCrashAllFinishesACloneOfTheSecondShare(t *testing.T) {
 	if _, err := f.HandleOf(f.Second.Tag).Sync(ctx, journal.NewFileID(src.ID)); err != nil {
 		t.Fatalf("Sync the source: %v", err)
 	}
-	f.AwaitSpares(1)
+	const cloneSpares = (size+SegmentCap-1)/SegmentCap + 1 // what the clone's reservation holds at once
+	f.AwaitSpares(cloneSpares)
 	entered, release := f.HoldNextClone()
 	e, cloned := f.E, make(chan error, 1)
 	go func() {
