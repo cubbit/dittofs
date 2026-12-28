@@ -1309,7 +1309,7 @@ classes; RFC 19 §2, §3.4, §3.5, §4.4, §5.1, §5.2; RFC 18 §4.4.
   changed with them, and the SMB harness's row of a `Find` per SID before one `SetACL`, which
   becomes one `SetAttr` (T2.1); a security set through an open is decided by its grant, and
   `Files.SetAttrs` takes RFC 7 §2.6's `ACLFoldOwner`, the owner and group fold, and
-  `GetACL` through an open checks it with `Opens.Entry` (RFC 17 §4.6).
+  `GetACL` through an open is decided by the grant `Opens.OpenGrant` answers (RFC 17 §4.6).
 - T12.5 The quota class by SID through `Quota`, and `FsControl`; §18's §11 rows on
   `memory.New`.
 

@@ -269,17 +269,18 @@ func later(a, b time.Time) time.Time {
 // the store then refuses. Overturned once the store's rules can be judged
 // before the apply, or a staged truncate can be withdrawn.
 //
-// decision: a change through an open is decided against the file, not the
-// open's stored grant, which the store cannot be handed: a truncate through
-// an open whose caller has since lost write on the file, or whose file has
-// since taken the read-only marker, is refused. A time set through an open
+// decision: a change through an open is decided against the file, not by the
+// open's grant, unless it changes the file's security: an ACL, an owner or a
+// group is decided by that grant (security), with whatever is sent beside it.
+// So a truncate through an open whose caller has since lost write on the file,
+// or whose file has since taken the read-only marker, is refused; the marker
+// refuses it beside a change of security too. A time set through an open
 // by a caller the owner rule refuses, which RFC 7 §7.7 lets an open holding
 // write attributes make whoever owns the file, is decided the same way,
 // admitted by open state only when the open's grant holds write attributes,
 // then written as privileged, since the store's owner rule cannot see the
-// open; a change setting anything beside times keeps that rule. A change of
-// security, an ACL, an owner or a group, is decided by the open's grant
-// (security). Overturned once every change through an open is.
+// open; a change setting anything beside times keeps that rule. Overturned
+// once every change through an open is decided by its grant.
 func (fs *Filesystem) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch vfs.AttrChange) (w vfs.WCC, err error) {
 	if (ch.IgnoreReadOnly || ch.DeleteNow) && (ch.DeleteOnClose == nil || !*ch.DeleteOnClose) {
 		return vfs.WCC{}, vfs.ErrInvalid
@@ -433,6 +434,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// closed. Overturned once the store's owner rules are a read-only check
 	// this can call.
 	id := a.caller.Identity
+	if grant != nil {
+		id.Privileged = grant.Privileged // as the store judges it
+	}
 	onOpen := t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
