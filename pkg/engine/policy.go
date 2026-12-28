@@ -54,9 +54,10 @@ type journalStats struct {
 	// for it. The caller leaves out a file it may not release now, one under
 	// two tags or of a namespace whose destroy notice it cannot read, so its
 	// bytes never count toward the need and no round picks them again. It
-	// is a snapshot of one inspection, read once, a file at a time, that
-	// yields without I/O or locks, so the caller holds no second copy of the
-	// index; nil yields nothing.
+	// is read once, a file at a time, so the caller holds no second copy of
+	// the index; each file is consistent on its own, not the index as a
+	// whole, and Release refuses a file that changed since. Nil yields
+	// nothing.
 	Entries iter.Seq2[journal.FileID, []journal.IndexEntry]
 	// Stranded is the journal's stranded tags, from the engine's own list, whose
 	// bytes are never released.
@@ -255,8 +256,8 @@ func evictable(seg journal.SegmentInfo) bool {
 // roughly: a segment's ID is drawn when its spare is made or recycled, not
 // when a stream takes it, and a slow stream's open segment holds new bytes
 // under a low ID; the per-segment offloaded bytes come from walking the
-// whole index once per round. Keep a per-segment last-append time in memory when
-// repack bytes per byte freed pass 5.7, and have the journal serve each
+// whole index once per round. Keep a per-segment last-append time in memory
+// when repack bytes per byte freed pass 5.7, and have the journal serve each
 // segment's offloaded bytes when the walk shows in a profile.
 //
 // ponytail: a unit has no size bound, while Release is all-or-nothing and on
