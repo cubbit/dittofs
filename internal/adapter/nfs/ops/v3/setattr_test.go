@@ -241,6 +241,35 @@ func TestSetattrByAnotherUser(t *testing.T) {
 	}
 }
 
+// A SETATTR of the size and the server's modify time in one, which Linux sends for
+// ftruncate(2) and O_TRUNC, is NFS3_OK for a user the file's ACL grants write data
+// alone, and cuts the file; the size beside a time the client gives is NFS3ERR_ACCES.
+func TestSetattrTruncatesOnWriteDataAlone(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	other := readWriter(t, g)
+	acl := vfs.ACL{Entries: []vfs.ACE{{Type: vfs.ACEAllow, Mask: vfs.ReadData | vfs.ReadAttributes | vfs.WriteData, Who: other.Identity.Evidence.Principal}}}
+	if _, err := g.rn.Mem.SetACL(t.Context(), g.admin, vfs.Target{H: h}, acl); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		size uint64
+		time setTime
+		want uint32
+	}{
+		{"the server's time", 9, setTime{How: setToServerTime}, 0},                                            // NFS3_OK
+		{"a client's time", 5, setTime{How: setToClientTime, Time: time3Of(time.Unix(1_950_000_000, 0))}, 13}, // NFS3ERR_ACCES
+	} {
+		set := sattr3{Size: &setUint64{Value: c.size}, Mtime: c.time}
+		got := g.callAs(t, other, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: set}, setattr)
+		f, err := g.rn.Mem.GetAttr(t.Context(), g.admin, h)
+		if status := got[:4]; !bytes.Equal(status, words(c.want)) || err != nil || f.Size != 9 {
+			t.Errorf("a SETATTR of size %d and %s answered status %x, the file %d bytes after it, %v; want %d and 9 bytes", c.size, c.name, status, f.Size, err, c.want)
+		}
+	}
+}
+
 // A SETATTR of mode 02755 by the owner of a file whose owner and group are
 // uid and gid 65534, under AUTH_SYS: claiming gid 65534 it is in the file's
 // group and the file keeps setgid; claiming gid 65533 it is not, and the bit
