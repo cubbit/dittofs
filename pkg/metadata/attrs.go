@@ -237,15 +237,15 @@ func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLPart
 
 // JudgeOwnerChange refuses the owner and group a change a of f names that
 // the caller may not set: a different owner other than the caller only by a
-// privileged caller, a different group only by a privileged caller or by f's
-// owner in it. It reads nothing, so a caller may judge a change before
-// charging the owner and group it names.
+// privileged caller, a different group only by a privileged caller or by one in
+// it. It reads nothing, so a caller may judge a change before charging the
+// owner and group it names.
 //
 // decision: an unprivileged caller may set the owner to itself, taking the
-// file, though this reads nothing and so does not ask the change-the-owner
-// right that RFC 7 §7.4 makes the condition of it: mayChange asks it of a
-// caller other than f's owner after this allows the change, and the owner
-// setting itself changes nothing. A caller of this alone, as the service's
+// file, or the group to one it is in, though this reads nothing and so does
+// not ask the change-the-owner right that RFC 7 §7.4 makes the condition of
+// both: mayChange asks it of a caller other than f's owner after this allows
+// the change. A caller of this alone, as the service's
 // quota rehoming is, relies on the right being asked elsewhere, as the
 // service asks it first (rightsOf). Ask it here, reading the ACL, once a path
 // judges an owner change with this alone and no rights check.
@@ -255,7 +255,7 @@ func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
 		return nil
 	case a.Changes(entity.AttrOwner) && a.Owner != f.Owner && a.Owner != id.Principal:
 		return merrs.NewPrivilegeRequiredError("change owner")
-	case a.Changes(entity.AttrGroup) && a.Group != f.Group && (id.Principal != f.Owner || !id.InGroup(a.Group)):
+	case a.Changes(entity.AttrGroup) && a.Group != f.Group && !id.InGroup(a.Group):
 		return merrs.NewPermissionDeniedError("change group")
 	}
 	return nil
@@ -328,11 +328,11 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		}
 	}
 	want := entity.WriteAttributes
-	if a.Changes(entity.AttrOwner) && !owner {
-		// A non-owner's chown asks change the owner (RFC 19 §3.1), which a
-		// taker may hold without write attributes.
+	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 && !owner {
+		// A non-owner's chown or chgrp asks change the owner (RFC 19 §3.1),
+		// which one may hold without write attributes.
 		want = entity.WriteOwner
-		if a.Mask&^entity.AttrOwner != 0 {
+		if a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 {
 			want |= entity.WriteAttributes
 		}
 	}

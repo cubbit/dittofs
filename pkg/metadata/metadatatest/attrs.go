@@ -86,6 +86,37 @@ func testTakeOwnership(t *testing.T, kvo Opener) {
 	}
 }
 
+// An unprivileged caller other than the owner sets the group only to one it is
+// in, and only holding change the owner (RFC 7 §7.4), which it may hold without
+// write attributes and which write attributes does not stand for.
+func testGroupByChangeOwner(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	staff, finance := f.group("staff"), f.group("finance")
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{}, staff)
+	carol := f.member("carol", entity.Principal{}, staff)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, was := f.create(alice, pub, "f", regular(0o644))
+	acl := entity.ACLFromMode(0o644, false)
+	acl.Entries = append(acl.Entries,
+		entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteOwner, Who: bob.Principal},
+		entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteAttributes, Who: carol.Principal})
+	must(t, errOf(files.SetACL(ctx, alice, h, acl)))
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithGroup(staff), nil, nil); !isDenied(err) {
+		t.Errorf("a group set by a caller holding write attributes alone: %v, want ErrAccessDenied", err)
+	}
+	if _, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithGroup(finance), nil, nil); !isCode(err, merrs.ErrPermissionDenied) {
+		t.Errorf("a group the caller holding change the owner is not in: %v, want ErrPermissionDenied", err)
+	}
+	if now, err := files.Get(ctx, alice, h); err != nil || now.Group != was.Group {
+		t.Errorf("the refused changes left the group %v, %v, want %v", now.Group, err, was.Group)
+	}
+	if got, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithGroup(staff), nil, nil); err != nil || got.Group != staff || got.Owner != alice.Principal {
+		t.Errorf("a group set by a caller in it holding change the owner: group %v, owner %v, %v, want %v, %v", got.Group, got.Owner, err, staff, alice.Principal)
+	}
+}
+
 // A chmod asks write the ACL: a non-owner granted it changes the permission
 // bits but never sets setuid or setgid on the owner's file, keeps a
 // directory's setgid, neither sets nor clears the sticky bit, one granted write
