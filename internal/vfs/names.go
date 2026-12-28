@@ -81,6 +81,12 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // may also traverse it, as Lookup would refuse them the same, and a caller
 // who may not gets names and numbers alone, each number the one its entry
 // row carries. Each File is joined with the engine's overlay, as GetAttr's.
+// An entry listing hides from the caller is left out and does not count
+// toward max.
+//
+// ponytail: a page reads past every hidden entry until it is full or dir
+// ends, so one call may read a whole directory of them. End a page early,
+// its cursor on a hidden entry, when such a listing shows in a profile.
 //
 // ponytail: the join reads the overlay one entry at a time, a read per file
 // listed. Batch the overlay reads per primary when READDIRPLUS of a large
@@ -102,7 +108,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 	if want, err = fs.listable(ctx, a, vfs.OpReadDir, dir, nil, want); err != nil {
 		return vfs.Page{}, err
 	}
-	ns := fs.meta.Namespace()
+	ns := fs.listing(a, c)
 	list := ns.Entries
 	if want&vfs.EntryFile != 0 {
 		list = ns.EntriesPlus
@@ -113,7 +119,8 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 // LookupEntry is ReadDir of one name: the entry name names in dir, compared
 // as Lookup compares it, exactly as ReadDir lists it, on ReadDir's rights and
 // with its fields. A name ReadDir would not list is ErrNotFound, "." and ".."
-// and a name the share's rule refuses among them.
+// and a name the share's rule refuses among them; a name listing hides is
+// refused the same, so the caller cannot tell it from a missing one.
 func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, want vfs.EntryFields) (vfs.DirEntry, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -133,7 +140,7 @@ func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handl
 		return vfs.DirEntry{}, err
 	}
 	row := func(yield func(metadata.Listed, error) bool) {
-		yield(fs.meta.Namespace().LookupEntry(ctx, a.caller.Identity, dir, name))
+		yield(fs.listing(a, c).LookupEntry(ctx, a.caller.Identity, dir, name))
 	}
 	p, err := fs.page(ctx, a, dir, row, 0, want)
 	if err != nil {
@@ -143,6 +150,22 @@ func (fs *Filesystem) LookupEntry(ctx context.Context, c vfs.Call, dir vfs.Handl
 		return vfs.DirEntry{}, vfs.ErrNotFound
 	}
 	return p.Entries[0], nil
+}
+
+// listing is the store's names as c's listings read them: on a share with
+// access-based enumeration, without the entries of files the caller cannot
+// read, unless c states it lists every entry.
+//
+// decision: an entry hidden, or shown, emits no access event. The listing
+// asked for the directory, and that decision is audited; which entries it
+// names is a question of rights, which refuses nothing. Audit it if a policy
+// is asked to record what a listing left out.
+func (fs *Filesystem) listing(a *admitted, c vfs.Call) metadata.Namespace {
+	ns := fs.meta.Namespace()
+	if a.policy.SMB&entity.SMBAccessBasedEnumeration != 0 && !listsEveryEntry(c) {
+		return ns.HidingUnreadable()
+	}
+	return ns
 }
 
 // listable decides op's listing of dir, of the one entry name when it is
@@ -889,8 +912,8 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 
 // newFile is what the store creates for ca: its mode from ca's attributes, a
 // symlink's 0777 where they name none, a device number's major in its high
-// 32 bits, as NFS's specdata pairs them, and ca's umask and ACL set, which
-// the store's create applies in its transaction. A symlink with no target
+// 32 bits, as NFS's specdata pairs them, and ca's umask, ACL set and xattrs,
+// which the store's create applies in its transaction. A symlink with no target
 // is invalid.
 func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
@@ -900,7 +923,7 @@ func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	nf := metadata.NewFile{
 		Type: t, Mode: ca.Attrs.Mode, Attrs: ca.Attrs, Target: ca.Target,
 		Device: entity.DeviceID{Major: uint32(ca.Dev >> 32), Minor: uint32(ca.Dev)},
-		Umask:  ca.Umask, ACL: ca.ACL,
+		Umask:  ca.Umask, ACL: ca.ACL, Xattrs: ca.Xattrs,
 	}
 	if t == entity.Symlink && !ca.Attrs.Changes(entity.AttrMode) {
 		nf.Mode = 0o777

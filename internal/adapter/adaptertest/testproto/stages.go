@@ -97,8 +97,14 @@ func (security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (cor
 
 // Wrap seals every reply in reply under its session, in place, and a reply
 // flagged signed only checksums: once for a chain, since a second pass would
-// XOR the arguments back and sum them clear.
+// XOR the arguments back and sum them clear. A reply that lent segments is
+// made one part first, in the room its reservation counts for them, since
+// sealing a segment where it lies would change a buffer the reply only
+// borrows.
 func (security) Wrap(_ core.Header, reply *resources.Buf) error {
+	if !reply.Join() {
+		return errNoRoom
+	}
 	for off := 0; ; {
 		h, err := headerAt(reply.B, off)
 		if err != nil {
@@ -116,6 +122,8 @@ func (security) Wrap(_ core.Header, reply *resources.Buf) error {
 		}
 	}
 }
+
+var errNoRoom = errors.New("testproto: a reply with no room to seal what it lent")
 
 // creditTarget is the most credits a connection holds at once.
 const creditTarget = 64
@@ -376,7 +384,7 @@ func (r *replay) Store(h core.Header, reply *resources.Buf) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m[replayKey{hd.session(), hd.seq()}] = bytes.Clone(reply.B)
+	r.m[replayKey{hd.session(), hd.seq()}] = bytes.Join(reply.AppendBuffers(nil), nil)
 }
 
 // Drop does nothing: this cache keeps no in-progress mark.

@@ -654,6 +654,17 @@ func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle
 // their folds. Read the names alone, or keep a folded index, when a file with
 // many large xattrs shows in a profile.
 func (f Files) ChangeXattrs(ctx context.Context, id entity.Identity, h entity.Handle, xs []entity.Xattr) error {
+	if err := checkXattrs(xs); err != nil {
+		return err
+	}
+	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+		return applyXattrs(tx, file, xs)
+	})
+}
+
+// checkXattrs is what ChangeXattrs and a create refuse of a list before any
+// file is read.
+func checkXattrs(xs []entity.Xattr) error {
 	total := 0
 	for _, x := range xs {
 		if err := CheckXattr(x); err != nil {
@@ -664,52 +675,55 @@ func (f Files) ChangeXattrs(ctx context.Context, id entity.Identity, h entity.Ha
 	if total > maxXattrValue {
 		return entity.ErrXattrTooBig
 	}
-	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
-		stored, err := xattrsOf(tx, file)
+	return nil
+}
+
+// applyXattrs applies xs to file's xattrs in tx, as ChangeXattrs says.
+func applyXattrs(tx kv.Txn, file entity.File, xs []entity.Xattr) error {
+	stored, err := xattrsOf(tx, file)
+	if err != nil {
+		return err
+	}
+	held := map[string][]string{} // by folded name, its spellings in byte order
+	for _, x := range stored {
+		k := string(entity.FoldUpcase.Fold(x.Name))
+		held[k] = append(held[k], string(x.Name))
+	}
+	count := len(stored)
+	last := map[string][]byte{} // each name changed, its last value, empty where removed
+	for _, x := range xs {
+		k := string(entity.FoldUpcase.Fold(x.Name))
+		names := held[k]
+		if len(x.Value) == 0 {
+			for _, n := range names {
+				last[n] = nil
+			}
+			count -= len(names)
+			delete(held, k)
+			continue
+		}
+		if len(names) == 0 {
+			names = []string{string(x.Name)}
+			held[k] = names
+			count++
+		}
+		last[names[0]] = x.Value
+	}
+	if count > maxXattrs {
+		return errXattrsFull()
+	}
+	for _, n := range slices.Sorted(maps.Keys(last)) {
+		key := xattrKey(file.Share, file.ID, []byte(n))
+		if v := last[n]; len(v) == 0 {
+			err = tx.Delete(key)
+		} else {
+			err = tx.Set(key, encodeXattr(v))
+		}
 		if err != nil {
 			return err
 		}
-		held := map[string][]string{} // by folded name, its spellings in byte order
-		for _, x := range stored {
-			k := string(entity.FoldUpcase.Fold(x.Name))
-			held[k] = append(held[k], string(x.Name))
-		}
-		count := len(stored)
-		last := map[string][]byte{} // each name changed, its last value, empty where removed
-		for _, x := range xs {
-			k := string(entity.FoldUpcase.Fold(x.Name))
-			names := held[k]
-			if len(x.Value) == 0 {
-				for _, n := range names {
-					last[n] = nil
-				}
-				count -= len(names)
-				delete(held, k)
-				continue
-			}
-			if len(names) == 0 {
-				names = []string{string(x.Name)}
-				held[k] = names
-				count++
-			}
-			last[names[0]] = x.Value
-		}
-		if count > maxXattrs {
-			return errXattrsFull()
-		}
-		for _, n := range slices.Sorted(maps.Keys(last)) {
-			key := xattrKey(file.Share, file.ID, []byte(n))
-			if v := last[n]; len(v) == 0 {
-				err = tx.Delete(key)
-			} else {
-				err = tx.Set(key, encodeXattr(v))
-			}
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // errXattrsFull is the refusal of an xattr past maxXattrs.

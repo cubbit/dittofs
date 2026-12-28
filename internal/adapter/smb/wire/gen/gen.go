@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -29,6 +30,7 @@ const (
 	kInt     kind = iota // uint8 to uint64, or a type named over one
 	kFixed               // [N]byte
 	kBytes               // []byte
+	kLent                // *resources.Buf: bytes lent to the reply, never copied into it (RFC 20 section 5.3)
 	kString              // string, UTF-16LE
 	kUint16s             // []uint16
 	kChain               // []T
@@ -47,6 +49,7 @@ var allowed = map[kind][]string{
 	kInt:     {"size", "empty", "name", "union", "since"},
 	kFixed:   {"since"},
 	kBytes:   {"offset", "len", "max", "align", "union", "default", "known", "since", "nul"},
+	kLent:    {"offset", "len", "max", "align", "since"},
 	kString:  {"offset", "len", "max", "align", "utf16", "since"},
 	kUint16s: {"count", "max", "since"},
 	kChain:   {"offset", "len", "count", "max", "align", "chain", "most", "pad", "since", "if"},
@@ -272,6 +275,12 @@ func (g *gen) field(st string, f *ast.Field) *field {
 			g.errorf(fl.pos, where, "an array or slice it cannot encode")
 			return nil
 		}
+	case *ast.StarExpr:
+		if types.ExprString(t.X) != "resources.Buf" {
+			g.errorf(fl.pos, where, "a pointer to a type other than resources.Buf")
+			return nil
+		}
+		fl.kind = kLent
 	default:
 		g.errorf(fl.pos, where, "a type it cannot encode")
 		return nil
@@ -357,7 +366,7 @@ func (g *gen) check(s *strct) {
 	users := map[string]*field{}  // the field each label locates or sizes
 	before := map[string]*field{} // the named fields before this one
 	unions := 0
-	pastVariable, pastRest := false, false
+	pastVariable, pastRest, pastLent := false, false, false
 	for _, f := range s.fields {
 		where := s.name + "." + f.name
 		bad := func(format string, args ...any) { g.errorf(f.pos, where, format, args...) }
@@ -375,8 +384,13 @@ func (g *gen) check(s *strct) {
 		if pastRest {
 			bad("a field after a chain that fills the rest of its structure")
 		}
+		// The encoder attaches a lent field once the rest is written, so
+		// nothing can follow it.
+		if pastLent {
+			bad("a field after a lent one")
+		}
 		if f.variable() {
-			pastVariable, pastRest = true, f.rest()
+			pastVariable, pastRest, pastLent = true, f.rest(), f.kind == kLent
 		}
 		if f.union {
 			if unions++; unions > 1 {
@@ -428,9 +442,14 @@ func (g *gen) check(s *strct) {
 			case f.label != "":
 				labels[f.label] = f
 			}
-		case kBytes, kString:
+		case kBytes, kLent, kString:
 			if f.length == "" {
 				bad("a variable-length field with no len")
+			}
+			// Past its first byte the StructureSize's fill would follow the
+			// lent bytes, which the encoder cannot append to.
+			if f.kind == kLent && carried(s) > least(s)+1 {
+				bad("a lent field in a structure whose StructureSize counts more than its first byte")
 			}
 			if f.kind == kString && !f.utf16 {
 				bad("a string with no utf16")
@@ -448,6 +467,9 @@ func (g *gen) check(s *strct) {
 		}
 		if len(f.known) > 0 && !f.def {
 			bad("known on no default arm")
+		}
+		if (f.kind == kArm || f.kind == kChain) && lent(g.byName[f.typ]) {
+			bad("a type holding a lent field, which only a structure of its own lends")
 		}
 		if (f.kind == kArm || f.kind == kChain && f.link == "") && (f.typ == s.name || g.holds(g.byName[f.typ], s.name, map[string]bool{})) {
 			bad("a type that holds itself, so no maximum")
@@ -523,6 +545,11 @@ func (g *gen) check(s *strct) {
 			taken[v] = def
 		}
 	}
+}
+
+// lent reports whether s ends in a lent field.
+func lent(s *strct) bool {
+	return slices.ContainsFunc(s.fields, func(f *field) bool { return f.kind == kLent })
 }
 
 // caseValue is v as d's switch compares it: an integer discriminant's value
@@ -667,7 +694,7 @@ func (g *gen) bounds() {
 		switch f.kind {
 		case kInt, kFixed:
 			return uint64(f.n)
-		case kBytes, kString:
+		case kBytes, kLent, kString:
 			return add(uint64(f.align-1), uint64(f.max+f.null())) //nolint:gosec // a tag's align and max are never negative
 		case kUint16s:
 			return mul(2, uint64(f.max))

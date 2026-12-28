@@ -38,6 +38,9 @@ type Mutation struct {
 	Watch   vfs.WatchID    // Unwatch's waiter
 	Refs    []vfs.GraceRef // the grace instances ReclaimComplete named
 
+	// Keyless is the setup a Keyless call told of; nil in any other call.
+	Keyless *vfs.KeylessSetup
+
 	// The answer, set when the call returns.
 	Err  error
 	Gen  uint64       // the Gen Disconnect returned
@@ -435,6 +438,12 @@ func (rec *Mutations) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme)
 func (rec *Mutations) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) {
 	defer rec.start(Mutation{Op: vfs.OpServerNames})(&err)
 	return rec.s.ServerNames(ctx)
+}
+
+func (rec *Mutations) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	var err error
+	defer rec.start(Mutation{Op: vfs.OpKeyless, Keyless: &k})(&err)
+	rec.s.Keyless(ctx, k)
 }
 
 func (rec *Mutations) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {

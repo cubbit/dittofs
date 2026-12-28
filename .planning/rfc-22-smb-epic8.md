@@ -601,15 +601,18 @@ internal/adapter/smb/
   - For every name a listing yields it returns that entry; for every other it is `ErrNotFound`.
   - It is authorised as the listing is, not as `Lookup` is, and applies the access-based filter.
   - On an access-based enumeration share a call not stating `ListsEveryEntry` lists only the
-    entries whose `Granted` holds read data, read attributes, read extended attributes or read the
-    ACL, and pages with no entry lost or repeated.
+    entries whose file itself grants the caller read data, read attributes, read extended
+    attributes and read the ACL, all four, by its ACL, its mode or its owner's implicit rights; the
+    directory's list right does not count as read attributes, and a privileged caller is listed
+    every entry (RFC 19 §3.7). It pages with no entry lost or repeated.
 - **Tests:**
   - A property test over names known to trouble SMB clients: `LookupEntry` and a full `ReadDir`
     return the same entry. Catches a different fold or the caller's spelling returned.
   - On an access-based enumeration share, a hidden name is `ErrNotFound`. Catches the filter skipped.
   - `ReadDir` of one directory with `SMBCaps` and with `NFSv3Caps`, the share asking the filter and
     not. Catches an unfiltered listing, or NFS filtered.
-  - A file the caller may only read the attributes of is listed. Catches a filter on read data alone.
+  - A file whose ACL lacks any one of the four rights is hidden. Catches a filter that any one
+    satisfies, or one on read data alone.
   - Small pages with filtered entries at a page edge. Catches a cursor lost on a skipped entry.
   - A caller with search but no list right on the directory is refused. Catches `Lookup`'s rights used.
   - Storetest rows for case-sensitive and case-insensitive shares. Catches a byte compare.

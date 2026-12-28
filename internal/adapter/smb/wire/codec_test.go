@@ -3,6 +3,7 @@ package wire_test
 import (
 	"bytes"
 	"encoding/binary"
+	"net/netip"
 	"reflect"
 	"runtime"
 	"strings"
@@ -759,6 +760,7 @@ func TestCodecMaxWire(t *testing.T) {
 		{&EncryptionCapabilities{}, 2 + 2*8, 2 + 2*8},
 		{&WriteRequest{}, 48 + 8<<20 + 1024, 48 + 8<<20 + 1024},
 		{&EchoRequest{}, 4, 4},
+		{&ReadResponse{}, 16 + 8<<20, 16 + 8<<20},
 		{&wire.LockRequest{}, 24 + 65535*(7+24), 24 + 65535*(7+24)},
 		{&wire.LockElement{}, 24, 24},
 		{&wire.LockResponse{}, 4, 4},
@@ -788,6 +790,8 @@ func TestCodecIsZero(t *testing.T) {
 			v.SetUint(1)
 		case reflect.String:
 			v.SetString("x")
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
 		case reflect.Slice:
 			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
 		case reflect.Array:
@@ -807,7 +811,7 @@ func TestCodecIsZero(t *testing.T) {
 	shapes := []shape{
 		&CloseRequest{}, &CreateRequest{}, &CreateContext{}, &DurableHandleRequestV2{}, &AllocationSize{},
 		&NegotiateRequest{}, &NegotiateResponse{}, &NegotiateContext{}, &PreauthIntegrityCapabilities{},
-		&EncryptionCapabilities{}, &WriteRequest{}, &EchoRequest{},
+		&EncryptionCapabilities{}, &WriteRequest{}, &EchoRequest{}, &ReadResponse{},
 		&wire.LockRequest{}, &wire.LockElement{}, &wire.LockResponse{}, &wire.ChangeNotifyRequest{},
 		&wire.ChangeNotifyResponse{}, &wire.FileNotifyInformation{},
 		&wire.OplockBreak{}, &wire.LeaseBreakNotification{}, &wire.LeaseBreakAck{},
@@ -830,5 +834,111 @@ func TestCodecIsZero(t *testing.T) {
 				t.Errorf("%T with %s set is zero", c, typ.Field(i).Name)
 			}
 		}
+	}
+}
+
+// lentPool is a pool and the budget that counts what its buffers hold.
+func lentPool() (*resources.BufPool, *resources.WaitBudget) {
+	b := resources.NewWaitBudget("lent", 64<<20)
+	return resources.NewBufPool(b), b
+}
+
+// pooled is a buffer of p holding data.
+func pooled(t testing.TB, p *resources.BufPool, data []byte) *resources.Buf {
+	b, ok := p.TryGet(netip.Addr{}, len(data))
+	if !ok {
+		t.Fatal("the pool's budget is full")
+	}
+	b.B = append(b.B, data...)
+	return b
+}
+
+// A struct whose data is lent encodes to the bytes it does with the data
+// copied in, after a reply chained before it and its own header, the data
+// sent from the buffer it lies in, which goes back once both the handler and
+// the reply have released it (RFC 20 section 5.3).
+func TestCodecLentFieldEncodesAsCopied(t *testing.T) {
+	before := bytes.Repeat([]byte{0xee}, 80+wire.HeaderLen)
+	for _, data := range [][]byte{nil, []byte("x"), []byte("hello"), bytes.Repeat([]byte("data"), 16<<10)} {
+		copied := resources.Buf{B: bytes.Clone(before)}
+		if err := (&CopiedReadResponse{DataRemaining: 7, Flags: 9, Data: data}).EncodeWire(0x311, &copied); err != nil {
+			t.Fatal(err)
+		}
+		p, held := lentPool()
+		seg := pooled(t, p, data)
+		out := resources.Buf{B: bytes.Clone(before)}
+		if err := (&ReadResponse{DataRemaining: 7, Flags: 9, Data: seg}).EncodeWire(0x311, &out); err != nil {
+			t.Fatal(err)
+		}
+		parts := out.AppendBuffers(nil)
+		if got := bytes.Join(parts, nil); !bytes.Equal(got, copied.B) {
+			t.Errorf("%d bytes lent encode to\n  %.200x\nwant\n  %.200x", len(data), got, copied.B)
+		}
+		if len(data) > 0 && &parts[len(parts)-1][0] != &seg.B[0] {
+			t.Errorf("%d bytes lent are sent from a copy", len(data))
+		}
+		charge := seg.Charge()
+		seg.Release() // the handler's
+		if len(data) > 0 && held.Reserved() != charge {
+			t.Errorf("%d bytes lent: %d reserved while the reply holds them, want %d", len(data), held.Reserved(), charge)
+		}
+		out.Release()
+		if n := held.Reserved(); n != 0 {
+			t.Errorf("%d bytes lent: %d still reserved after the last release", len(data), n)
+		}
+	}
+	var none, empty resources.Buf
+	if err := (&ReadResponse{}).EncodeWire(0x311, &none); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&CopiedReadResponse{}).EncodeWire(0x311, &empty); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(none.B, empty.B) {
+		t.Errorf("a reply with no buffer encodes to %x, want %x", none.B, empty.B)
+	}
+}
+
+// A lent field past its maximum is refused, the output left as it was and the
+// buffer not kept: its holder's release gives it back.
+func TestCodecLentFieldRefusedIsNotKept(t *testing.T) {
+	p, held := lentPool()
+	seg := pooled(t, p, make([]byte, 8<<20+1))
+	out := resources.Buf{B: []byte("before")}
+	if err := (&ReadResponse{Data: seg}).EncodeWire(0x311, &out); err == nil {
+		t.Error("encoded data past its maximum")
+	}
+	if got := bytes.Join(out.AppendBuffers(nil), nil); string(got) != "before" {
+		t.Errorf("the output became %d bytes, want it left as it was", len(got))
+	}
+	seg.Release()
+	if n := held.Reserved(); n != 0 {
+		t.Errorf("%d bytes still reserved after the holder's release, want 0", n)
+	}
+}
+
+// Encoding a lent field into a pooled reply allocates nothing.
+func TestCodecLentFieldAllocatesNothing(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("under -race sync.Pool keeps allocating")
+	}
+	p, _ := lentPool()
+	seg := pooled(t, p, []byte("hello"))
+	defer seg.Release()
+	x := &ReadResponse{Data: seg}
+	round := func() {
+		out, ok := p.TryGet(netip.Addr{}, wire.HeaderLen)
+		if !ok {
+			t.Fatal("the pool's budget is full")
+		}
+		out.B = out.B[:wire.HeaderLen]
+		if err := x.EncodeWire(0x311, out); err != nil {
+			t.Fatal(err)
+		}
+		out.Release()
+	}
+	testing.AllocsPerRun(10, round) // the pool's and the parts' lists' first use
+	if n := testing.AllocsPerRun(100, round); n != 0 {
+		t.Errorf("an encode allocates %v times, want 0", n)
 	}
 }

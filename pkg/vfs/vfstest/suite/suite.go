@@ -21,12 +21,14 @@ func Run(t *testing.T, newService func(t *testing.T) vfs.Service) {
 	t.Run("Errors", func(t *testing.T) { neutralErrors(t, newService) })
 }
 
-// File is a serving service, a regular file it holds, and a call the service
-// admits to read and change that file.
+// File is a serving service, a regular file it holds, the directory that
+// holds the file, and a call the service admits to read and change the file
+// and to add names to the directory.
 type File struct {
 	vfs.Service
 	Call vfs.Call
 	H    vfs.Handle
+	Dir  vfs.Handle
 	// Lose loses the file's run [off, off+n), which one Write wrote, as a
 	// record that no longer verifies does: a Read stops before it. nil: the
 	// case reading up to a lost run is skipped, naming it.
@@ -36,6 +38,24 @@ type File struct {
 	// Read stops before it. nil: the case reading up to a carved run is
 	// skipped, naming it.
 	Carve func(t *testing.T, off, n int64)
+}
+
+// Listing is a serving service whose share asks access-based enumeration, a
+// call under SMB's profile that may list and traverse Dir, a directory of the
+// share, and the names Dir holds: those the caller can read, and those it
+// cannot.
+type Listing struct {
+	vfs.Service
+	Call          vfs.Call
+	Dir           vfs.Handle
+	Shown, Hidden []string
+}
+
+// RunOnListing runs the cases that list a directory holding entries the
+// caller cannot read against the listings newListing makes: a fresh one, its
+// service serving, for each case.
+func RunOnListing(t *testing.T, newListing func(t *testing.T) Listing) {
+	t.Run("AccessBasedEnumeration", func(t *testing.T) { accessBasedEnumeration(t, newListing) })
 }
 
 // RunOnFile runs the cases that act on one file against the files newFile
