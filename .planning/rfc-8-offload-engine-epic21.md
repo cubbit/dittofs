@@ -227,7 +227,7 @@ epic's code must honour them.
 | R30 | Several shares, one journal per device, each keeping its own limit, one device's loss touching only its shares; capacity; cold reads after eviction and a restart, never zeros, a lost extent failing; share create, remove and re-create with no resurrection and a new tag, removal forgetting the tag, a restart with a removal pending; at the filesystem service's integration tier | test row | [`rfc-1-journal-epic2.md`](rfc-1-journal-epic2.md) §7.1; RFC 0 I1 | T21.10 |
 | R31 | Durability through the protocols, the reference workloads, process limits, start and devices, and process death against power loss, on a real `dfs` with kernel clients | test row | [`rfc-1-journal-epic2.md`](rfc-1-journal-epic2.md) §7.2 | T21.11 |
 | R32 | "§11.5 full journal", its leg with the store unreachable for 2 minutes past the caller's deadline: every retry `NFS4ERR_DELAY` or `NFS3ERR_JUKEBOX`, never `NFS4ERR_NOSPC`, success once the store returns | test row | RFC 21 §13 | T21.12 |
-| R33 | "§16.5 remote outage on reads": `STATUS_PENDING` and success once the store returns, `STATUS_UNEXPECTED_IO_ERROR` past `pending_timeout`, and a half-evicted file read with `MinimumCount` its length pending, not short | test row | RFC 22 §18 | T21.12 |
+| R33 | "§16.5 remote outage on reads": `STATUS_PENDING` and success once the store returns, `STATUS_IO_DEVICE_ERROR` past `pending_timeout`, and a half-evicted file read with `MinimumCount` its length pending, not short | test row | RFC 22 §18 | T21.12 |
 
 ## 4. Decisions this epic takes
 

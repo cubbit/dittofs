@@ -167,8 +167,8 @@ cited by number and title and not copied.
 |---|-------------|------|--------|----------|
 | R23 | A `WRITE` is unstable unless it carries `SMB2_WRITEFLAG_WRITE_THROUGH`, the open has `FILE_WRITE_THROUGH`, or the open is persistent or its share continuously available. | invariant | RFC 22 §9.4 | T7.6b |
 | R24 | A stable write and a `FLUSH` are answered once the journal has synced every covered byte, the existence commit of every pending overwrite of committed content has committed and, where the range covers committed content, a recorded sync mark covers the sync. An append or hole fill waits for no existence commit. | MUST | RFC 22 §9.4 | T7.6b, T7.7 |
-| R25 | A `FLUSH` through an open whose loss sequence is behind the file's is `STATUS_UNEXPECTED_IO_ERROR`, once per open, except as RFC 8 §5.1 says for a device re-initialisation. | invariant | RFC 22 §9.4, §16.5 | T7.7 |
-| R26 | A read that reaches `MinimumCount` with at least one byte is answered with the bytes read. One that meets `ErrUnavailable` below it, or with no byte read, is never answered short or empty: E9's T9.5 holds it, `STATUS_UNEXPECTED_IO_ERROR` past the pending timeout, and until T9.5 it is that status at once. One that meets `ErrIO` there is `STATUS_UNEXPECTED_IO_ERROR` at once, never held, and one that meets `ErrCorrupt` or `ErrLost` is answered at once with the status E3's O6 settles for it. | invariant | RFC 22 §9.4, §16.5, RFC 17 §5.2 | T7.6b |
+| R25 | A `FLUSH` through an open whose loss sequence is behind the file's is `STATUS_IO_DEVICE_ERROR`, once per open, except as RFC 8 §5.1 says for a device re-initialisation. | invariant | RFC 22 §9.4, §16.5 | T7.7 |
+| R26 | A read that reaches `MinimumCount` with at least one byte is answered with the bytes read. One that meets `ErrUnavailable` below it, or with no byte read, is never answered short or empty: E9's T9.5 holds it, `STATUS_IO_DEVICE_ERROR` past the pending timeout, and until T9.5 it is that status at once. One that meets `ErrIO` there is `STATUS_IO_DEVICE_ERROR` at once, never held, and one that meets `ErrCorrupt` or `ErrLost` is answered at once with the status E3's O6 settles for it. | invariant | RFC 22 §9.4, §16.5, RFC 17 §5.2 | T7.6b |
 | R27 | A reply is never padded with zeros for bytes that were not read. | invariant | RFC 17 §5.2 | T7.6b |
 | R28 | `READ` and `WRITE` payloads are not copied by the adapter: the data is a slice of the receive buffer or the buffer the service filled, sent in one gathered write. A reply inside a compound is the exception: `core` copies it once into the joined record (RFC 20 §4.7). So are signing and encryption, as RFC 20 §5.5 says. | invariant | RFC 20 §5.3, §5.5 | T7.6a, T7.6b |
 | R29 | A `WRITE`'s buffer is kept until the request has its final answer and every borrower has released it, and a create-context value kept past its request is copied. | invariant | RFC 20 §5.3 | T7.5b, T7.6b |
@@ -726,7 +726,7 @@ pkg/vfs, internal/vfs, pkg/metadata
     available stability is the service's (RFC 17 V19).
 - **Acceptance criteria:**
   - A read that meets `ErrUnavailable` below `MinimumCount`, or with no byte read, is
-    `STATUS_UNEXPECTED_IO_ERROR` at once, with no bytes; one that reaches `MinimumCount` with at least
+    `STATUS_IO_DEVICE_ERROR` at once, with no bytes; one that reaches `MinimumCount` with at least
     one byte is answered with the bytes read. E9's T9.5 adds the table's `Hold`, and with it §18's
     `STATUS_PENDING`.
   - Decode and encode allocate nothing.
@@ -763,7 +763,7 @@ pkg/vfs, internal/vfs, pkg/metadata
   - `testing.AllocsPerRun` on each codec, registered in the `unit/adapter-allocs` cell: catches an
     escape on the data path; the slice tests above catch copies.
   - A read ended by `ErrUnavailable` from `vfstest.Faults`, with a `MinimumCount` of 0 and no byte
-    read, below `MinimumCount` and at it: `STATUS_UNEXPECTED_IO_ERROR` with no bytes twice, then the
+    read, below `MinimumCount` and at it: `STATUS_IO_DEVICE_ERROR` with no bytes twice, then the
     bytes. The same with `ErrIO`, and with `ErrCorrupt` and `ErrLost`, each with the
     status of its row in T3.8's table, which E3's O6 settles. Catches a short, empty or
     zero-padded reply. §18's remote-outage row, with its `STATUS_PENDING`, is T9.5's.

@@ -144,17 +144,17 @@ const (
 	StatusBadNetworkName         = 0xC00000CC
 	StatusNotSameDevice          = 0xC00000D4
 	StatusInternalError          = 0xC00000E5
-	StatusUnexpectedIOError      = 0xC00000E9
 	StatusDirectoryNotEmpty      = 0xC0000101
+	StatusFileCorruptError       = 0xC0000102
 	StatusNotADirectory          = 0xC0000103
 	StatusCancelled              = 0xC0000120
 	StatusCannotDelete           = 0xC0000121
 	StatusFileClosed             = 0xC0000128
+	StatusIODeviceError          = 0xC0000185
 	StatusUserSessionDeleted     = 0xC0000203
 	StatusDuplicateObjectID      = 0xC000022A
 	StatusNetworkSessionExpired  = 0xC000035C
 	StatusFileNotAvailable       = 0xC0000467
-	StatusDiskQuotaExceeded      = 0xC0000802
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
 	StatusNoPreauthOverlap = 0xC05D0000
 )
