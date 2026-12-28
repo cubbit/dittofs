@@ -31,14 +31,7 @@ func newOpened(t *testing.T, n int) *opened {
 	f := &opened{trees: newTrees(t, memory.New)}
 	f.call = f.signedIn()
 	f.call.Session = vfs.SessionRef{ID: 1}
-	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
-	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte("reconnect"))); err != nil {
-		t.Fatal(err)
-	}
-	var err error
-	if f.call.Client, _, err = f.Mem.Connect(t.Context(), f.call, info, &vfstest.Callbacks{}); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
+	f.connectClient(t)
 	made, err := f.Mem.Create(t.Context(), f.Mem.Admin(), f.Mem.Store.Root, []byte("file.txt"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o600)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -57,6 +50,19 @@ func newOpened(t *testing.T, n int) *opened {
 		}
 	}
 	return f
+}
+
+// connectClient connects a client of f.call's caller, and f.call names it.
+func (f *opened) connectClient(t *testing.T) {
+	t.Helper()
+	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
+	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte("reconnect"))); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if f.call.Client, _, err = f.Mem.Connect(t.Context(), f.call, info, &vfstest.Callbacks{}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
 }
 
 // disconnect sends the tree's TREE_DISCONNECT, fails t where it is not

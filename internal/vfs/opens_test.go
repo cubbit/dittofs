@@ -446,6 +446,11 @@ func TestAReadOnlyShareStripsAMaximalOpen(t *testing.T) {
 	if _, err := n.Open(ctx, asAlice, byName(d, "f", vfs.OpenExisting, vfs.MaximumAllowed|entity.Delete)); !errors.Is(err, vfs.ErrReadOnly) {
 		t.Errorf("an open asking delete on a read-only share: %v, want ErrReadOnly", err)
 	}
+	for disposition, want := range map[vfs.Disposition]error{vfs.OpenExisting: vfs.ErrNotFound, vfs.Overwrite: vfs.ErrReadOnly, vfs.Supersede: vfs.ErrReadOnly} {
+		if _, err := n.Open(ctx, asAlice, byName(d, "missing", disposition, entity.ReadData)); !errors.Is(err, want) {
+			t.Errorf("an open of a missing file on a read-only share, disposition %v: %v, want %v", disposition, err, want)
+		}
+	}
 }
 
 // V28: a creating open into a directory marked delete on close is refused,

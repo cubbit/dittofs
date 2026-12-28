@@ -393,12 +393,12 @@ internal/adapter/smb/
 
 **Subtask T8.3d estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** S2. Whichever of this and E7's
-  T7.5 merges second makes `CREATE` keep the granted access on the open's entry, and whichever of this
+- **Track:** C. **Depends on:** S2. E7's T7.5b adds `protocol.Open`'s `Access` and makes `CREATE` keep
+  the granted access there. Whichever of this
   and E6's T6.1 merges second makes `TREE_CONNECT` keep the digest on the tree.
 - **Covers:** R10, R19, R60.
-- **Deliverables:** `OpenResult.Granted` (RFC 17 §3.0), on a reconnect and a replay too; an `Access`
-  field on `protocol.Open` set from it (O15); the digest of the `ShareID` under the share's digest key
+- **Deliverables:** `OpenResult.Granted` (RFC 17 §3.0), on a reconnect and a replay too, which the entry's `Access` is set
+  from (O15); the digest of the `ShareID` under the share's digest key
   (RFC 7 §6.5), answered by `StatFS` as `FilesystemInfo.FileIDHigh` and kept on `protocol.Tree` (O15).
 - **Acceptance criteria:**
   - An open asking `MAXIMUM_ALLOWED` carries the resolved mask, never the bit.

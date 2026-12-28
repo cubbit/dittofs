@@ -13,11 +13,15 @@ import (
 var errFileClosed = errors.New("smb: a FileId that names no open")
 
 // openOf is the open a request that sends id is on, one of its tree, and makes
-// it the chain's current one. A related member is on the open the member before
-// it used or made, whatever FileId it sends itself, and is core.ErrNoFH where
-// none did (MS-SMB2 3.3.5.2.7.2). An id that names no open is errFileClosed, as
+// it the chain's current one. A related member is on the last open a member
+// before it used or made, whatever FileId it sends itself, and is core.ErrNoFH
+// where none did (MS-SMB2 3.3.5.2.7.2). An id that names no open is errFileClosed, as
 // all ones is in any other request, and leaves the current open as it was. A
 // row that calls it needs a tree, so s has one and the session's table.
+//
+// decision: a member with no FileId, such as an ECHO, leaves the current open as
+// it was, where MS-SMB2 3.3.5.2.7.2 has the members after it refused.
+// Overturned if a client is seen to count on the refusal.
 //
 // decision: the current open is looked up in the table again and never taken
 // from the chain's copy, so one closed by a member of the chain, by another

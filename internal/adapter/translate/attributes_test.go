@@ -1,7 +1,9 @@
 package translate
 
 import (
+	"errors"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -79,5 +81,54 @@ func TestSMBFileInfo(t *testing.T) {
 		if got := SMBFileInfo(vfs.File{Charged: charged}).AllocationSize; got != want {
 			t.Errorf("a file charged %d bytes is allocated %d, want %d", charged, got, want)
 		}
+	}
+}
+
+// Each FileAttributes bit alone, under each disposition, of a file and of a
+// directory: refused, or the markers it asks and archive for a file, set on
+// one that is made or overwritten and never on one only opened.
+func TestCreateAttributes(t *testing.T) {
+	const refused, temporary = 0xFFFF8048, 0x100
+	asks := map[uint32]vfs.FileFlags{0x1: vfs.FlagReadOnly, 0x2: vfs.FlagHidden, 0x4: vfs.FlagSystem, 0x20: vfs.FlagArchive}
+	for _, d := range []vfs.Disposition{vfs.Supersede, vfs.OpenExisting, vfs.CreateNew, vfs.OpenOrCreate, vfs.Overwrite, vfs.OverwriteOrCreate} {
+		for _, kind := range []vfs.CreateKind{vfs.CreateRegular, vfs.CreateDir} {
+			for i := range 33 { // the last is no bit at all
+				bit := uint32(uint64(1) << i)
+				was := vfs.OpenRequest{Disposition: d, Create: vfs.CreateArgs{Kind: kind}}
+				want, wantErr := was, error(nil)
+				creates := d != vfs.OpenExisting && d != vfs.Overwrite
+				switch {
+				case bit&refused != 0, bit == temporary && kind == vfs.CreateDir && creates:
+					wantErr = ErrFileAttributes
+				case d != vfs.OpenExisting:
+					flags := asks[bit]
+					if kind == vfs.CreateRegular {
+						flags |= vfs.FlagArchive
+					}
+					want.Create.Attrs = want.Create.Attrs.WithFlags(flags)
+					want.OverwriteMarkers = d != vfs.CreateNew && d != vfs.OpenOrCreate
+				}
+				got := was
+				if err := CreateAttributes(bit, &got); !errors.Is(err, wantErr) || !reflect.DeepEqual(got, want) {
+					t.Errorf("attribute %#x, disposition %d, kind %d asks %+v, %v; want %+v, %v", bit, d, kind, got, err, want, wantErr)
+				}
+			}
+		}
+	}
+	stream := vfs.OpenRequest{Disposition: vfs.Overwrite, Stream: []byte("s"), Create: vfs.CreateArgs{Kind: vfs.CreateRegular}}
+	if err := CreateAttributes(0x2, &stream); err != nil || stream.OverwriteMarkers {
+		t.Errorf("an overwrite of a stream: %v, replaces its file's markers %t; want them kept", err, stream.OverwriteMarkers)
+	}
+}
+
+// A token is a time warp's second, and a share's serial the first bytes of its
+// ID, the lowest first.
+func TestSnapshotTokenAndVolumeSerial(t *testing.T) {
+	at := time.Date(2026, 11, 25, 10, 21, 43, 0, time.UTC)
+	if got := string(SnapshotToken(Filetime(at) + 9_999_999)); got != "@GMT-2026.11.25-10.21.43" {
+		t.Errorf("the token of %v is %s", at, got)
+	}
+	if got := VolumeSerial(vfs.ShareID{0x78, 0x56, 0x34, 0x12, 0xff}); got != 0x12345678 {
+		t.Errorf("the serial is %#x, want 0x12345678", got)
 	}
 }

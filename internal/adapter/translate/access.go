@@ -93,6 +93,7 @@ var (
 	ErrDisposition    = errors.New("translate: no such create disposition")
 	ErrCreateOption   = errors.New("translate: a create option that does not exist, or that a directory does not take")
 	ErrOptionUnserved = errors.New("translate: a create option this server does not serve")
+	ErrFileAttributes = errors.New("translate: file attributes no create takes")
 	ErrNoAccess       = errors.New("translate: a create that asks no access")
 	ErrImpersonation  = errors.New("translate: no such impersonation level")
 )
@@ -239,11 +240,12 @@ const (
 // of the one an open takes, delete on close, and backup intent. The caller
 // reads FILE_WRITE_THROUGH and FILE_NO_EA_KNOWLEDGE, which have no field on r.
 //
-// A refusal leaves r unchanged. In order: a bit no option has is
+// A refusal but ErrNoAccess leaves r unchanged. In order: a bit no option has is
 // ErrCreateOption; an option this server does not serve is ErrOptionUnserved,
 // beside FILE_DIRECTORY_FILE too; that option beside another, or a
 // disposition, no directory takes is ErrCreateOption, the other type option
-// included; and a request that asks no right is ErrNoAccess.
+// included; and a request that asks no right is ErrNoAccess, with r set, since
+// MS-FSA 2.1.5.1 has the file attributes judged before it.
 //
 // FILE_NO_INTERMEDIATE_BUFFERING clears the request's own FILE_APPEND_DATA
 // (MS-SMB2 3.3.5.9), before the generic bits are mapped, so a GENERIC_WRITE
@@ -265,9 +267,6 @@ func CreateOptions(desired uint32, d vfs.Disposition, options uint32, r *vfs.Ope
 	if options&optNoBuffering != 0 {
 		desired &^= uint32(vfs.AppendData)
 	}
-	if desired == 0 {
-		return ErrNoAccess
-	}
 	r.Access, r.Disposition = fileRights(desired), d
 	r.Create.Kind = vfs.CreateRegular
 	if directory {
@@ -277,6 +276,9 @@ func CreateOptions(desired uint32, d vfs.Disposition, options uint32, r *vfs.Ope
 	r.RefuseSymlink = options&optReparsePoint == 0
 	r.DeleteOnClose = options&optDeleteOnClose != 0
 	r.Backup = options&optBackupIntent != 0
+	if desired == 0 {
+		return ErrNoAccess
+	}
 	return nil
 }
 

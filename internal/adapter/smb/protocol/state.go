@@ -165,26 +165,29 @@ type Session struct {
 // RFC 22 §5.1). On IPC$ all but ID and Pipe are zero. A Tree never changes
 // once a State holds it.
 type Tree struct {
-	ID         uint32
-	Share      vfs.ShareID
-	Root       vfs.Handle
-	Pipe       bool         // the IPC$ endpoint of named pipes
-	Encrypt    bool         // every later request on it must be encrypted
-	Available  bool         // its share is continuously available
-	FileIDHigh uint64       // the high half of the 128-bit ID of every file of the share
-	Fold       vfs.FoldRule // how the share compares file names
-	Names      vfs.NameRule // how SMB spells the share's file names
+	ID           uint32
+	Share        vfs.ShareID
+	Root         vfs.Handle
+	Pipe         bool         // the IPC$ endpoint of named pipes
+	Encrypt      bool         // every later request on it must be encrypted
+	Available    bool         // its share is continuously available
+	FileIDHigh   uint64       // the high half of the 128-bit ID of every file of the share
+	Fold         vfs.FoldRule // how the share compares file names
+	Names        vfs.NameRule // how SMB spells the share's file names
+	MaxNameBytes int          // the longest file name the share stores
 }
 
 // Open is one entry of a session's table of opens: the FileId it was
 // answered, the ID of the tree it was made or reconnected on, the service's
-// open and whether it was made with FILE_WRITE_THROUGH, which makes every
-// WRITE on it stable (RFC 22 §9.4). A named pipe has no service open: its Ref
-// is zero.
+// open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
+// rights resolved, and whether it was made with FILE_WRITE_THROUGH, which makes
+// every WRITE on it stable (RFC 22 §9.4). A named pipe has no service open: its
+// Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
 	Ref          vfs.OpenRef
+	Access       vfs.Access
 	WriteThrough bool
 }
 

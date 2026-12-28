@@ -20,6 +20,7 @@ type (
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
 	AttrMask   = entity.AttrMask
+	FileFlags  = entity.FileFlags
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet

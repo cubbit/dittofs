@@ -11,9 +11,25 @@ const (
 	attrDirectory    uint32 = 0x0010
 	attrArchive      uint32 = 0x0020
 	attrNormal       uint32 = 0x0080
+	attrTemporary    uint32 = 0x0100
 	attrSparse       uint32 = 0x0200
 	attrReparsePoint uint32 = 0x0400
 )
+
+// attrRefused is the bits a CREATE's FileAttributes may not hold, whatever its
+// disposition (RFC 22 §16.3).
+const attrRefused uint32 = 0xFFFF8048
+
+// markers is each marker and the bit that names it.
+var markers = [...]struct {
+	flag vfs.FileFlags
+	bit  uint32
+}{
+	{vfs.FlagReadOnly, attrReadOnly},
+	{vfs.FlagHidden, attrHidden},
+	{vfs.FlagSystem, attrSystem},
+	{vfs.FlagArchive, attrArchive},
+}
 
 // allocationUnit is what an allocation size is a multiple of (RFC 22 §9.3).
 const allocationUnit = 4096
@@ -49,19 +65,48 @@ func fileAttributes(f vfs.File) uint32 {
 	case vfs.TypeSymlink:
 		bits = attrReparsePoint
 	}
-	for _, m := range [...]struct{ held, bit uint32 }{
-		{uint32(f.Flags & vfs.FlagReadOnly), attrReadOnly},
-		{uint32(f.Flags & vfs.FlagHidden), attrHidden},
-		{uint32(f.Flags & vfs.FlagSystem), attrSystem},
-		{uint32(f.Flags & vfs.FlagArchive), attrArchive},
-		{uint32(f.Flags & vfs.FlagSparse), attrSparse},
-	} {
-		if m.held != 0 {
+	for _, m := range markers {
+		if f.Flags&m.flag != 0 {
 			bits |= m.bit
 		}
+	}
+	if f.Flags&vfs.FlagSparse != 0 {
+		bits |= attrSparse
 	}
 	if bits == 0 {
 		return attrNormal
 	}
 	return bits
+}
+
+// CreateAttributes sets on r, which CreateOptions filled and which names its
+// stream, the markers a CREATE's FileAttributes ask for a file it makes or
+// overwrites: read-only, hidden, system and archive, archive always for one
+// that is no directory. Any other bit is ignored, but one no create takes, and
+// TEMPORARY where a directory may be made, are ErrFileAttributes and leave r
+// unchanged. An open that only opens sets nothing.
+func CreateAttributes(attributes uint32, r *vfs.OpenRequest) error {
+	creates := r.Disposition != vfs.OpenExisting && r.Disposition != vfs.Overwrite
+	directory := r.Create.Kind == vfs.CreateDir
+	if attributes&attrRefused != 0 || attributes&attrTemporary != 0 && directory && creates {
+		return ErrFileAttributes
+	}
+	if r.Disposition == vfs.OpenExisting {
+		return nil
+	}
+	var flags vfs.FileFlags
+	if !directory {
+		flags = vfs.FlagArchive
+	}
+	for _, m := range markers {
+		if attributes&m.bit != 0 {
+			flags |= m.flag
+		}
+	}
+	r.Create.Attrs = r.Create.Attrs.WithFlags(flags)
+	switch r.Disposition {
+	case vfs.Supersede, vfs.Overwrite, vfs.OverwriteOrCreate:
+		r.OverwriteMarkers = len(r.Stream) == 0
+	}
+	return nil
 }

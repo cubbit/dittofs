@@ -271,7 +271,7 @@ func TestDirectoryOptions(t *testing.T) {
 
 // An unbuffered open does not ask the append its own bit asks, and still asks
 // a generic bit's; one left asking nothing is refused, as one that asked
-// nothing is, and r is as it was.
+// nothing is, with the rest of r set for the attributes' judge.
 func TestCreateAccess(t *testing.T) {
 	const unbuffered = 0x00000008
 	const read, extend, maximum, write = 0x1, 0x4, 0x02000000, 0x40000000
@@ -293,7 +293,7 @@ func TestCreateAccess(t *testing.T) {
 		}
 		var got vfs.OpenRequest
 		err := CreateOptions(c.desired, vfs.OpenExisting, c.options, &got)
-		if !errors.Is(err, wantErr) || got.Access != c.want || err != nil && !reflect.DeepEqual(got, vfs.OpenRequest{}) {
+		if !errors.Is(err, wantErr) || got.Access != c.want || got.Disposition != vfs.OpenExisting {
 			t.Errorf("access %#x with options %#x asks %+v, %v; want access %#x, %v", c.desired, c.options, got, err, c.want, wantErr)
 		}
 	}
