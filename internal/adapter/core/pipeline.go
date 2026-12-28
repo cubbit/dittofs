@@ -61,6 +61,12 @@ type shared struct {
 	// hold pool, in requests and in their records' receive charge (§4.6).
 	floorRequests int
 	floorBytes    int64
+
+	// drained ends with the drain, at its deadline where a request still runs,
+	// by endDrain, for the calls a connection's close does not end
+	// (Request.Outlast).
+	drained  context.Context
+	endDrain context.CancelFunc
 }
 
 // newShared is a server's shared state over reply, the pool every reply
@@ -99,6 +105,7 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	if sh.traceIDs == nil {
 		sh.traceIDs = newTraceID
 	}
+	sh.drained, sh.endDrain = context.WithCancel(context.Background())
 	sh.fam, sh.wire = newFamilies(d.Metrics)
 	sh.connFlight, sh.flightLimit = newFlightFamilies(d.Metrics)
 	sh.holdPool = sh.fam[vHoldPoolBytes]()

@@ -544,6 +544,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	} else {
 		s.mu.Unlock()
 	}
+	s.sh.endDrain()
 	for _, c := range conns {
 		// A connection still running at the drain's end is closed as one the
 		// drain abandoned (§10.1); the quiet ones as the adapter stops. The

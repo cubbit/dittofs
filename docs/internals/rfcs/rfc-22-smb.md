@@ -3621,7 +3621,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
-| `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7) |
+| `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7); the table's own row, which a waiting lock never reaches, is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `STATUS_NETWORK_NAME_DELETED` for every request on a tree connected to it, so the client drops the tree; a new `TREE_CONNECT` to its name, now free, is `STATUS_BAD_NETWORK_NAME`; a durable handle's reconnect is `STATUS_OBJECT_NAME_NOT_FOUND`. A request held pending on the share's state is answered when `Revoked` reports it as `RevokedShare` with `Moved` unset ([RFC 14 §11](rfc-14-open-state.md#11.%20Interface), [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)): an outstanding `CHANGE_NOTIFY` with `STATUS_NOTIFY_CLEANUP`, a waiting lock or any other with `STATUS_NETWORK_NAME_DELETED`; the waiter is already gone, so no `CancelLock` precedes it |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `STATUS_DISK_FULL` at once |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_DISK_FULL` at once for a share-wide or project quota, the volume the client sees; `STATUS_DISK_QUOTA_EXCEEDED` at once for a user or group one |
@@ -3636,6 +3636,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrCross` (`CrossProject`) — a rename or link across tree quotas ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_NOT_SAME_DEVICE` at once; Explorer copies and deletes instead |
 | `ErrCross` (`CrossNamespace`) — a copy or clone between shares in different namespaces (§10) | `STATUS_NOT_SUPPORTED` at once; the client copies the bytes itself |
 | `ErrLost` on `FLUSH` — a loss of the file's acknowledged writes since this open last flushed (§9.4) | `STATUS_UNEXPECTED_IO_ERROR`, once per open, except as §9.4 says for a device re-initialisation |
+| `ErrCorrupt`, and `ErrLost` but on `FLUSH` — content that fails its check, or acknowledged writes that are gone ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)) | `STATUS_UNEXPECTED_IO_ERROR` at once on a `READ`, and on an `IOCTL` reading a copy's or a clone's source, as `ErrIO` is; on another command the fault, `STATUS_INTERNAL_ERROR`: a `WRITE`, or another change to a file, meets `ErrCorrupt` where the journal holds that file under another share |
 | `ErrState` (`NoReclaim`) — a reconnect whose open is gone, an administrator's revoke included ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)) | `STATUS_OBJECT_NAME_NOT_FOUND` (§6.4) |
 | `ErrState` (`NoGrace`) — a reclaim from a client with nothing left to reclaim ([RFC 14 §4.2](rfc-14-open-state.md#4.2%20Grace%20makes%20volatile%20state%20safe)) | not met: SMB reclaims only by `Reconnect`, which is never refused `NoGrace`; were it met, `STATUS_OBJECT_NAME_NOT_FOUND` as for `NoReclaim` |
 | `ErrState` (`ReclaimConflict`) — a reclaim that conflicts with one already reclaimed in the same grace ([RFC 14 §4.2](rfc-14-open-state.md#4.2%20Grace%20makes%20volatile%20state%20safe)) | not met: a reconnect reclaims a persistent open its durable record holds, which no other reclaim can hold; were it met, `STATUS_OBJECT_NAME_NOT_FOUND` as for `NoReclaim` |
@@ -3655,10 +3656,10 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrLocked` | `STATUS_FILE_LOCK_CONFLICT` for I/O; `STATUS_LOCK_NOT_GRANTED` for a lock asked to fail at once |
 | `ErrRangeNotLocked` | `STATUS_RANGE_NOT_LOCKED`: an unlock element names a range the open does not hold; the elements before it stay unlocked (§7) |
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
-| `ErrPastEnd` — not reached: `QUERY_ALLOCATED_RANGES` clamps its range to the file's size before calling `Seek` | `STATUS_SUCCESS` with no ranges, should it ever be reached |
+| `ErrPastEnd` — not reached: `QUERY_ALLOCATED_RANGES` clamps its range to the file's size before calling `Seek` | `STATUS_SUCCESS` with no ranges, should it ever be reached, by that code's handler, since a success needs its reply; the table's own row is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrLogonFailure`: a credential or account `SignIn` refuses at `SESSION_SETUP` (§4.1) | `STATUS_LOGON_FAILURE`, the protocol's logon failure ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) |
-| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
-| `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2) |
+| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero; the table's own row, which the handlers answer before, is the fault, `STATUS_INTERNAL_ERROR` |
+| `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2); the table's own row, which the handler answers before, is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrState` (`ClientInUse`) | never met: it refuses a client name whose record names another owner, and an SMB record names none (§16.4); the fault, `STATUS_INTERNAL_ERROR`, should one arrive |
 | `ErrState` (`ClientBusy`) | never met: only `Destroy` answers it, and no SMB command calls `Destroy` (Appendix G); the fault, as for `ClientInUse` |
 | `ErrState` (`RecordChanged`) | never met: only `AddSession` answers it, and SMB never calls it, its node being listed by `Connect` ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client), §16.4); the fault, as for `ClientInUse` |
@@ -3733,9 +3734,11 @@ follows (§14's Witness move, **(cluster)**, comes first). A parked request ende
 gets no final response either, its interim having gone out when it parked: a waiting lock has `CancelLock` called first, and one it reports
 granted is answered success. On a continuously available share the client
 replays the lock or the notification once it reconnects, so the application
-sees no `ERROR_OPERATION_ABORTED`. `ErrNotNegotiated`,
-`ErrNoFH` and `ErrTooLong` are settled against MS-SMB2 when the table is
-built; the totality test fails until they have rows.
+sees no `ERROR_OPERATION_ABORTED`. `ErrNotNegotiated` and `ErrTooLong` map to
+`STATUS_INTERNAL_ERROR`, and neither is met: a command before `NEGOTIATE` is
+refused `ErrVersion` first, and only a compound's row raises `ErrTooLong`.
+`ErrNoFH` maps to `STATUS_INVALID_HANDLE`, the answer to a related member with
+no `FileId` to inherit (MS-SMB2 3.3.5.2.7.2).
 
 **A reply's header** is its request's, with `SMB2_FLAGS_SERVER_TO_REDIR` set;
 of the request's flags it keeps only `SMB2_FLAGS_RELATED_OPERATIONS`,
@@ -3803,7 +3806,8 @@ handler returns beside the status and the `IOCTL` encoder writes. The Linux clie
 that status as success, so with the error body it would read "no data left" and
 a sparse-aware copy would lose data. The
 totality test pins the table's `NotFailure` rows to exactly the pairs marked
-above, but the named-pipe `READ`, which never arises
+above, less two that never arise here, the named-pipe `READ`'s and
+`FSCTL_DFS_GET_REFERRALS`'s
 ([RFC 20 §7.3](rfc-20-adapters.md#7.3%20The%20error%20tables%20are%20total)).
 A `SESSION_SETUP` answered `STATUS_MORE_PROCESSING_REQUIRED` is no failure, so
 a related member after it reaches `Unwrap`, which looks its inherited session

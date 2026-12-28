@@ -132,6 +132,7 @@ var openCodes = []struct {
 	{openstate.ErrRecordChanged, &vfs.StateError{Kind: vfs.StateRecordChanged}},
 	{openstate.ErrInvalid, vfs.ErrInvalid},
 	{openstate.ErrGrace, vfs.ErrGrace},
+	{openstate.ErrInstanceVersion, vfs.ErrInstanceVersion}, // before ErrShareViolation, which it wraps
 	{openstate.ErrShareViolation, vfs.ErrShareViolation},
 	{openstate.ErrDeletePending, vfs.ErrDeletePending},
 	{openstate.ErrNotEmpty, vfs.ErrNotEmpty},

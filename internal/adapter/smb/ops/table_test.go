@@ -52,7 +52,6 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 		{"a second NEGOTIATE", protocol.ErrNegotiated, 0, false},
 		{"a request with no session", core.ErrNoSession, statusUserSessionDeleted, true},
 		{"a request with no tree", core.ErrNoTree, statusNetworkNameDeleted, true},
-		{"a missing file", vfs.ErrNotFound, statusInternalError, true}, // a missing share's status is TREE_CONNECT's alone
 		{"another error", errors.New("other"), statusInternalError, true},
 	} {
 		for _, err := range []error{c.err, fmt.Errorf("wrapped: %w", c.err)} {

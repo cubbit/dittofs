@@ -236,34 +236,24 @@ const (
 
 // CreateOptions sets on r what a CREATE's DesiredAccess, its disposition d and
 // its CreateOptions ask: the rights, the type of the object a create makes and
-// an open takes, delete on close, and backup intent. FILE_WRITE_THROUGH and
-// FILE_NO_EA_KNOWLEDGE have no field on r, and the caller reads them.
+// of the one an open takes, delete on close, and backup intent. The caller
+// reads FILE_WRITE_THROUGH and FILE_NO_EA_KNOWLEDGE, which have no field on r.
 //
 // A refusal leaves r unchanged. In order: a bit no option has is
 // ErrCreateOption; an option this server does not serve is ErrOptionUnserved,
 // beside FILE_DIRECTORY_FILE too; that option beside another, or a
-// disposition, no directory takes is ErrCreateOption, since an overwrite asked
-// of a directory would truncate a file; delete on close of a file already there,
-// under a type option the open cannot state, is ErrOptionUnserved; and a request
-// that asks no right is ErrNoAccess.
+// disposition, no directory takes is ErrCreateOption, the other type option
+// included; and a request that asks no right is ErrNoAccess.
 //
 // FILE_NO_INTERMEDIATE_BUFFERING clears the request's own FILE_APPEND_DATA
 // (MS-SMB2 3.3.5.9), before the generic bits are mapped, so a GENERIC_WRITE
 // beside it still asks append.
 //
-// decision: FILE_NON_DIRECTORY_FILE opens a regular file alone, but not
-// beside FILE_OPEN_REPARSE_POINT, which asks for a symlink itself; that pair
-// then opens a directory too. FILE_DIRECTORY_FILE types only what a create
-// makes, so an open under it takes a file. Neither may ask delete on close with
-// any disposition but FILE_CREATE, or the close would delete an object of the
-// type not asked for; the cost is that such an open of the right type is refused
-// too. Overturned when an open can state
-// that it takes a directory alone, any type but a directory, or no symlink:
-// each type option then sets its own field whatever stands beside it, a
-// CREATE without FILE_OPEN_REPARSE_POINT refuses a symlink, and RegularOnly,
-// which refuses a directory's named stream too, is no longer set.
+// Each type option sets its own field, and an open without
+// FILE_OPEN_REPARSE_POINT refuses a symlink. RegularOnly is never set: it
+// refuses a symlink opened as itself and a directory's named stream.
 func CreateOptions(desired uint32, d vfs.Disposition, options uint32, r *vfs.OpenRequest) error {
-	directory, nonDirectory := options&optDirectory != 0, options&optNonDirectory != 0
+	directory := options&optDirectory != 0
 	switch {
 	case options&^(optMapped|optCallers|optUnserved|optHints) != 0:
 		return ErrCreateOption
@@ -271,8 +261,6 @@ func CreateOptions(desired uint32, d vfs.Disposition, options uint32, r *vfs.Ope
 		return ErrOptionUnserved
 	case directory && (options&^optBesideDirectory != 0 || d != vfs.CreateNew && d != vfs.OpenExisting && d != vfs.OpenOrCreate):
 		return ErrCreateOption
-	case options&optDeleteOnClose != 0 && d != vfs.CreateNew && (directory || nonDirectory && options&optReparsePoint != 0):
-		return ErrOptionUnserved
 	}
 	if options&optNoBuffering != 0 {
 		desired &^= uint32(vfs.AppendData)
@@ -285,7 +273,8 @@ func CreateOptions(desired uint32, d vfs.Disposition, options uint32, r *vfs.Ope
 	if directory {
 		r.Create.Kind = vfs.CreateDir
 	}
-	r.RegularOnly = nonDirectory && options&optReparsePoint == 0
+	r.DirectoryOnly, r.NonDirectory = directory, options&optNonDirectory != 0
+	r.RefuseSymlink = options&optReparsePoint == 0
 	r.DeleteOnClose = options&optDeleteOnClose != 0
 	r.Backup = options&optBackupIntent != 0
 	return nil

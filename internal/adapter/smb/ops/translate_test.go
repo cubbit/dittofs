@@ -25,9 +25,10 @@ const statusBadImpersonation core.Status = 0xC00000A5
 // change nothing here, so they are held to MS-SMB2 2.2.13's values too, or a
 // wrong one would pass for a hint.
 func TestCreateOptionsAreWires(t *testing.T) {
-	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting}
-	dir, only, deleted, backup := regular, regular, regular, regular
-	dir.Create.Kind, only.RegularOnly, deleted.DeleteOnClose, backup.Backup = vfs.CreateDir, true, true, true
+	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting, RefuseSymlink: true}
+	dir, only, link, deleted, backup := regular, regular, regular, regular, regular
+	dir.Create.Kind, dir.DirectoryOnly, only.NonDirectory, link.RefuseSymlink = vfs.CreateDir, true, true, false
+	deleted.DeleteOnClose, backup.Backup = true, true
 	for _, c := range []struct {
 		name    string
 		options uint32
@@ -36,7 +37,7 @@ func TestCreateOptionsAreWires(t *testing.T) {
 	}{
 		{"FileDirectoryFile", wire.FileDirectoryFile, dir, 0},
 		{"FileNonDirectoryFile", wire.FileNonDirectoryFile, only, 0},
-		{"FileNonDirectoryFile and FileOpenReparsePoint", wire.FileNonDirectoryFile | wire.FileOpenReparsePoint, regular, 0},
+		{"FileOpenReparsePoint", wire.FileOpenReparsePoint, link, 0},
 		{"FileDeleteOnClose", wire.FileDeleteOnClose, deleted, 0},
 		{"FileOpenForBackupIntent", wire.FileOpenForBackupIntent, backup, 0},
 		{"FileWriteThrough", wire.FileWriteThrough, regular, 0},

@@ -1,6 +1,9 @@
 package ops
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -9,54 +12,197 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// errorTable is SMB's error table: core's own refusals that reach the table, a
-// node pool's among them, as RFC 22 §16.5 maps them, the stages' and the
-// handlers' own, those the service refuses a tree connect with, and every other
-// error STATUS_INTERNAL_ERROR.
+// The answers a command's handler returns beside its reply that MS-SMB2
+// 3.3.4.4 does not count as failures, each returned by that command alone; an
+// IOCTL's are its control codes'.
+var (
+	errMoreProcessing = errors.New("smb: the sign-in takes another leg")
+	errInfoCut        = errors.New("smb: the information is cut to the client's buffer")
+	errNotifyEnumDir  = errors.New("smb: more changes than the client's buffer lists")
+)
+
+// errorTable is SMB's error table (RFC 22 §16.5): every service error, core's
+// refusals, and the stages' and the handlers' own.
+//
+// A row sees the error, the command and the dialect. Where the answer turns on
+// more, the handler that knows answers with an error of its own, whose row
+// lands with it: an earlier component of a CREATE's path, a parent directory
+// removed under it, a symbolic link one refuses to follow, a directory query
+// that finds nothing or whose directory was removed under its open, a durable
+// reconnect to a file that is gone, a rename or a delete of a directory with an
+// open child or through a stream's open, and what a break acknowledgement or a
+// security descriptor is refused for, a SID no principal holds included.
 //
 // ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
-// answered at once. Each such row takes its Hold with the first command whose
-// call returns its error.
+// answered at once the status its hold would end with. The rows that will are
+// ErrDelay's but DelayResources and a moved DelayFrozen, ErrGrace and
+// ErrUnavailable; each takes its Hold once the adapter is handed the settings
+// that bound it.
 func errorTable() *core.ErrorTable {
-	treeConnect := []uint32{wire.CommandTreeConnect}
-	return core.NewErrorTable(wire.StatusInternalError,
-		core.ErrorRow{Err: core.ErrNotSupported, Status: wire.StatusNotSupported},
-		// A command before NEGOTIATE chose a dialect.
-		core.ErrorRow{Err: core.ErrVersion, Status: wire.StatusNotSupported},
-		core.ErrorRow{Err: core.ErrDecode, Status: wire.StatusInvalidParameter},
-		core.ErrorRow{Err: core.ErrNoSession, Status: wire.StatusUserSessionDeleted},
-		core.ErrorRow{Err: core.ErrNoTree, Status: wire.StatusNetworkNameDeleted},
-		core.ErrorRow{Err: vfs.ErrAccess, Status: wire.StatusAccessDenied},
-		core.ErrorRow{Err: vfs.ErrWrongSecurity, Status: wire.StatusAccessDenied},
-		// A name no share has, or one a share being removed has freed.
-		core.ErrorRow{Err: vfs.ErrNotFound, Ops: treeConnect, Status: wire.StatusBadNetworkName},
-		core.ErrorRow{Err: vfs.ErrStale, Ops: treeConnect, Status: wire.StatusBadNetworkName},
-		core.ErrorRow{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
-		core.ErrorRow{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
-		core.ErrorRow{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
-		core.ErrorRow{Err: errPathParameter, Status: wire.StatusInvalidParameter},
-		core.ErrorRow{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
-		core.ErrorRow{Err: errStreamTarget, Status: wire.StatusNotSupported},
-		core.ErrorRow{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
-		core.ErrorRow{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
-		// A CREATE's last name, or the stream it names, is missing.
-		core.ErrorRow{Err: vfs.ErrNotFound, Ops: []uint32{wire.CommandCreate}, Status: wire.StatusObjectNameNotFound},
-		core.ErrorRow{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
-		core.ErrorRow{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
-		core.ErrorRow{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
-		core.ErrorRow{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
-		core.ErrorRow{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
-		core.ErrorRow{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
-		core.ErrorRow{Err: core.ErrCancelled, Status: wire.StatusCancelled},
-		core.ErrorRow{Err: core.ErrTooManyPending, Status: wire.StatusInsufficientResources},
-		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: wire.StatusInsufficientResources},
-		// A drain's refusals: an interim, and no final reply.
-		core.ErrorRow{Err: core.ErrDraining, NoReply: true},
-		core.ErrorRow{Err: core.ErrMoved, NoReply: true},
-		core.ErrorRow{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
+	const fault = wire.StatusInternalError
+	return core.NewErrorTable(fault, []core.ErrorRow{
+		// Names and files.
+		{Err: vfs.ErrNotFound, Status: wire.StatusObjectNameNotFound},
+		{Err: vfs.ErrNotFound, Ops: []uint32{wire.CommandTreeConnect}, Status: wire.StatusBadNetworkName},
+		{Err: vfs.ErrExist, Status: wire.StatusObjectNameCollision},
+		{Err: vfs.ErrNotEmpty, Status: wire.StatusDirectoryNotEmpty},
+		{Err: vfs.ErrNotDir, Status: wire.StatusNotADirectory},
+		{Err: vfs.ErrNotDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusInvalidParameter},
+		{Err: vfs.ErrIsDir, Status: wire.StatusFileIsADirectory},
+		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter},
+		{Err: vfs.ErrNameTooLong, Status: wire.StatusObjectNameInvalid},
+		{Err: vfs.ErrInvalid, Status: wire.StatusInvalidParameter},
+		{Err: &vfs.InvalidError{Cause: vfs.BadName}, Status: wire.StatusObjectNameInvalid},
+		{Err: &vfs.InvalidError{Cause: vfs.TooBig}, Status: wire.StatusEaTooLarge},
+		// Through an open a stale handle is a share being removed. A directory
+		// removed is stale too, a path's parent as the path is walked or one read
+		// through its open: the handler that meets it answers that one itself.
+		{Err: vfs.ErrStale, Status: wire.StatusNetworkNameDeleted},
+		{Err: vfs.ErrStale, Ops: []uint32{wire.CommandTreeConnect}, Status: wire.StatusBadNetworkName},
+		{Err: &vfs.CrossError{Kind: vfs.CrossShare}, Status: wire.StatusNotSameDevice},
+		{Err: &vfs.CrossError{Kind: vfs.CrossProject}, Status: wire.StatusNotSameDevice},
+		{Err: &vfs.CrossError{Kind: vfs.OtherShard}, Status: wire.StatusNotSameDevice},
+		{Err: &vfs.CrossError{Kind: vfs.CrossNamespace}, Status: wire.StatusNotSupported},
+
+		// Access and identity.
+		{Err: vfs.ErrAccess, Status: wire.StatusAccessDenied},
+		{Err: &vfs.AccessError{Cause: vfs.AccessReadOnly}, Status: wire.StatusCannotDelete},
+		{Err: vfs.ErrPerm, Status: wire.StatusAccessDenied},
+		{Err: vfs.ErrWrongSecurity, Status: wire.StatusAccessDenied},
+		{Err: vfs.ErrReadOnly, Status: wire.StatusMediaWriteProtected},
+		{Err: vfs.ErrLogonFailure, Status: wire.StatusLogonFailure},
+
+		// Space: a share's or a project's quota is the volume the client sees.
+		{Err: vfs.ErrNoSpace, Status: wire.StatusDiskFull},
+		{Err: vfs.ErrQuota, Status: wire.StatusDiskFull},
+		{Err: &vfs.QuotaError{Scope: vfs.QuotaUser}, Status: wire.StatusDiskQuotaExceeded},
+		{Err: &vfs.QuotaError{Scope: vfs.QuotaGroup}, Status: wire.StatusDiskQuotaExceeded},
+
+		// Opens, locks and the client's record.
+		{Err: vfs.ErrShareViolation, Status: wire.StatusSharingViolation},
+		{Err: vfs.ErrDeletePending, Status: wire.StatusDeletePending},
+		{Err: vfs.ErrLocked, Status: wire.StatusFileLockConflict},
+		{Err: vfs.ErrLocked, Ops: []uint32{wire.CommandLock}, Status: wire.StatusLockNotGranted},
+		{Err: vfs.ErrRangeNotLocked, Status: wire.StatusRangeNotLocked},
+		{Err: &vfs.StateError{Kind: vfs.StateStaleState}, Status: wire.StatusFileClosed},
+		{Err: &vfs.StateError{Kind: vfs.StateBadState}, Status: wire.StatusFileClosed},
+		{Err: &vfs.StateError{Kind: vfs.StateStaleClient}, Status: wire.StatusFileClosed},
+		{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: wire.StatusFileClosed},
+		{Err: &vfs.StateError{Kind: vfs.StateOpenMode}, Status: wire.StatusAccessDenied},
+		{Err: &vfs.StateError{Kind: vfs.StateCreateInUse}, Status: wire.StatusDuplicateObjectID},
+		{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: wire.StatusObjectNameNotFound},
+		{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: wire.StatusObjectNameNotFound},
+		{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: wire.StatusObjectNameNotFound},
+
+		// Delays, by cause alone. A clone's is met by I/O to the range it holds.
+		{Err: &vfs.Delay{Cause: vfs.DelayRecall}, Status: wire.StatusFileNotAvailable},
+		{Err: &vfs.Delay{Cause: vfs.DelayClone}, Status: wire.StatusFileLockConflict},
+		{Err: &vfs.Delay{Cause: vfs.DelayConflict}, Status: wire.StatusFileNotAvailable},
+		{Err: &vfs.Delay{Cause: vfs.DelayFrozen}, Status: wire.StatusFileNotAvailable},
+		{Err: &vfs.Delay{Cause: vfs.DelayFrozen, Moved: true}, Status: wire.StatusNetworkNameDeleted},
+		{Err: &vfs.Delay{Cause: vfs.DelayCapacity}, Status: wire.StatusDiskFull},
+		{Err: &vfs.Delay{Cause: vfs.DelayCommit}, Status: wire.StatusUnexpectedIOError},
+		{Err: &vfs.Delay{Cause: vfs.DelayJournal}, Status: wire.StatusUnexpectedIOError},
+		{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: wire.StatusInsufficientResources},
+		{Err: vfs.ErrGrace, Status: wire.StatusFileNotAvailable},
+
+		// Content. An IOCTL reads the source of a server-side copy.
+		{Err: vfs.ErrIO, Status: wire.StatusUnexpectedIOError},
+		{Err: vfs.ErrUnavailable, Status: wire.StatusUnexpectedIOError},
+		{Err: vfs.ErrIncomplete, Status: wire.StatusUnexpectedIOError},
+		{Err: vfs.ErrInconsistent, Status: wire.StatusUnexpectedIOError},
+		{Err: vfs.ErrCorrupt, Ops: []uint32{wire.CommandRead, wire.CommandIoctl}, Status: wire.StatusUnexpectedIOError},
+		{Err: vfs.ErrLost, Ops: []uint32{wire.CommandRead, wire.CommandIoctl, wire.CommandFlush}, Status: wire.StatusUnexpectedIOError},
+
+		// decision: these reach the fault on purpose. ErrState's other kinds
+		// are NFS's, never met, or answered by the OPLOCK_BREAK handler
+		// (NoRecall) before the table; the service never returns an ErrCross
+		// that names no kind or an ErrDelay that names no cause; the handlers
+		// of a security descriptor and a quota query answer
+		// ErrUnknownPrincipal by where the principal stands; a waiting lock is
+		// parked, never answered ErrBlocked; the range query answers
+		// ErrPastEnd a success with no ranges, which an error's row cannot
+		// carry; ErrLost is met by the commands named above alone, and past
+		// them ErrCorrupt is a change or a flush of a file its journal holds
+		// under another share, a fault of the server's. Revisit a row if SMB
+		// is shown to meet its error.
+		{Err: vfs.ErrState, Status: fault},
+		{Err: vfs.ErrUnknownPrincipal, Status: fault},
+		{Err: vfs.ErrCross, Status: fault},
+		{Err: vfs.ErrDelay, Status: fault},
+		{Err: vfs.ErrBlocked, Status: fault},
+		{Err: vfs.ErrPastEnd, Status: fault},
+		{Err: vfs.ErrCorrupt, Status: fault},
+		{Err: vfs.ErrLost, Status: fault},
+
+		// core's refusals.
+		{Err: core.ErrNotSupported, Status: wire.StatusNotSupported},
+		{Err: core.ErrVersion, Status: wire.StatusNotSupported},
+		{Err: core.ErrNoSession, Status: wire.StatusUserSessionDeleted},
+		{Err: core.ErrNoTree, Status: wire.StatusNetworkNameDeleted},
+		{Err: core.ErrExpired, Status: wire.StatusNetworkSessionExpired},
+		{Err: core.ErrTooManyPending, Status: wire.StatusInsufficientResources},
+		{Err: core.ErrDecode, Status: wire.StatusInvalidParameter},
+		{Err: core.ErrCancelled, Status: wire.StatusCancelled},
+		// A drain's refusals end with no final response.
+		{Err: core.ErrDraining, NoReply: true},
+		{Err: core.ErrMoved, NoReply: true},
+		// A member that would wait before its chain's last, as Windows answers it.
+		{Err: core.ErrNotLast, Status: fault},
+		// Never met: a chain sends its replies early rather than refuse one.
+		{Err: core.ErrReplyTooBig, Status: fault},
+		// decision: a command before NEGOTIATE meets ErrVersion first, since
+		// no row but NEGOTIATE's serves version 0, so ErrNotNegotiated is
+		// never the answer. Overturned by a row that serves it.
+		{Err: core.ErrNotNegotiated, Status: fault},
+		// decision: STATUS_INVALID_HANDLE is what MS-SMB2 3.3.5.2.7.2 answers
+		// a related member with no file ID. No row needs a current filehandle,
+		// so core never refuses for one; overturned if a row does.
+		{Err: core.ErrNoFH, Status: wire.StatusInvalidHandle},
+		// decision: only a compound row caps its members, and SMB has none, so
+		// this is the fault, as ErrReplyTooBig is. Overturned by such a row.
+		{Err: core.ErrTooLong, Status: fault},
+
+		// The stages' and the handlers' own.
+		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
+		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
+		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
+		{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
+		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
+		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
+		{Err: errStreamTarget, Status: wire.StatusNotSupported},
+		{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
+		{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
+		{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
+		{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
+		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
-		core.ErrorRow{Err: protocol.ErrNegotiated, NoReply: true},
+		{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
-		core.ErrorRow{Err: ioctl.ErrValidate, NoReply: true},
-	)
+		{Err: ioctl.ErrValidate, NoReply: true},
+
+		// No failures, so the related members after one run (RFC 22 §16.5).
+		{Err: errMoreProcessing, Ops: []uint32{wire.CommandSessionSetup}, Status: wire.StatusMoreProcessingRequired, NotFailure: true},
+		{Err: errInfoCut, Ops: []uint32{wire.CommandQueryInfo}, Status: wire.StatusBufferOverflow, NotFailure: true},
+		{Err: errNotifyEnumDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusNotifyEnumDir, NotFailure: true},
+		{Err: ioctl.ErrPipeCut, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusBufferOverflow, NotFailure: true},
+		{Err: ioctl.ErrReparseCut, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusBufferOverflow, NotFailure: true},
+		{Err: ioctl.ErrCopyLimits, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter, NotFailure: true},
+	}...)
+}
+
+// receives is what SMB's table is handed (RFC 20 §7.3): every service error,
+// since its commands reach the whole service, every refusal of core's, and the
+// stages' and the handlers' own. The answers that are no failures are left out:
+// each has a row on its one command alone, and Gaps asks one on every command.
+func receives() []error {
+	return slices.Concat(vfs.Errors(), core.Errors(), []error{
+		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, ioctl.ErrValidate,
+		errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrNoAccess,
+		translate.ErrOptionUnserved, translate.ErrImpersonation,
+	})
 }

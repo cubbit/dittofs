@@ -187,7 +187,7 @@ func TestDispositions(t *testing.T) {
 // Every option bit alone sets the one field it maps to, changes nothing, or
 // is refused with r as it was; the type options, beside other options, too.
 func TestCreateOptions(t *testing.T) {
-	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting}
+	regular := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateRegular}, Access: vfs.ReadData, Disposition: vfs.OpenExisting, RefuseSymlink: true}
 	with := func(set func(*vfs.OpenRequest)) vfs.OpenRequest {
 		r := regular
 		set(&r)
@@ -195,12 +195,16 @@ func TestCreateOptions(t *testing.T) {
 	}
 	mapped := map[uint32]vfs.OpenRequest{
 		0x00000000: regular,
-		0x00000001: with(func(r *vfs.OpenRequest) { r.Create.Kind = vfs.CreateDir }),
-		0x00000040: with(func(r *vfs.OpenRequest) { r.RegularOnly = true }),
+		0x00000001: with(func(r *vfs.OpenRequest) { r.Create.Kind, r.DirectoryOnly = vfs.CreateDir, true }),
+		0x00000040: with(func(r *vfs.OpenRequest) { r.NonDirectory = true }),
 		0x00001000: with(func(r *vfs.OpenRequest) { r.DeleteOnClose = true }),
 		0x00004000: with(func(r *vfs.OpenRequest) { r.Backup = true }),
-		0x00200040: regular, // a symlink itself is no regular file
-		0x00005042: with(func(r *vfs.OpenRequest) { r.RegularOnly, r.DeleteOnClose, r.Backup = true, true, true }),
+		0x00200000: with(func(r *vfs.OpenRequest) { r.RefuseSymlink = false }),
+		0x00200040: with(func(r *vfs.OpenRequest) { r.NonDirectory, r.RefuseSymlink = true, false }),
+		0x00201001: with(func(r *vfs.OpenRequest) {
+			r.Create.Kind, r.DirectoryOnly, r.DeleteOnClose, r.RefuseSymlink = vfs.CreateDir, true, true, false
+		}),
+		0x00005042: with(func(r *vfs.OpenRequest) { r.NonDirectory, r.DeleteOnClose, r.Backup = true, true, true }),
 	}
 	refused := map[uint32]error{
 		0x00000080: ErrOptionUnserved, 0x00002000: ErrOptionUnserved, 0x00100000: ErrOptionUnserved,
@@ -217,7 +221,7 @@ func TestCreateOptions(t *testing.T) {
 	}
 	for options, want := range mapped {
 		// What the request held before is set again, not added to.
-		got := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateSymlink}, RegularOnly: true, DeleteOnClose: true, Backup: true, Access: vfs.Delete, Disposition: vfs.Supersede}
+		got := vfs.OpenRequest{Create: vfs.CreateArgs{Kind: vfs.CreateSymlink}, DirectoryOnly: true, NonDirectory: true, DeleteOnClose: true, Backup: true, Access: vfs.Delete, Disposition: vfs.Supersede}
 		if err := CreateOptions(0x1, vfs.OpenExisting, options, &got); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("options %#x ask %+v, %v; want %+v", options, got, err, want)
 		}
@@ -239,11 +243,10 @@ const besideDirectory uint32 = 0x00000002 | 0x00000010 | 0x00000020 | 0x00000100
 // and an option not served keeps its own refusal beside it.
 func TestDirectoryOptions(t *testing.T) {
 	const directory, unserved = 0x00000001, 0x00102080
-	const deleteOnClose = 0x00001000 // refused beside it for a file already there
 	for i := 1; i < 24; i++ {
 		var want error
 		switch bit := uint32(1) << i; {
-		case (unserved|deleteOnClose)&bit != 0:
+		case unserved&bit != 0:
 			want = ErrOptionUnserved
 		case besideDirectory&bit == 0:
 			want = ErrCreateOption
@@ -262,30 +265,6 @@ func TestDirectoryOptions(t *testing.T) {
 		}
 		if err := CreateOptions(0x1, d, 0, &r); err != nil || r.Disposition != d {
 			t.Errorf("disposition %d alone: %v, disposition %d asked", d, err, r.Disposition)
-		}
-	}
-}
-
-// Until an open can state its type, one that would delete an object of the type
-// not asked for as it closes is refused, and one that makes the object is not.
-func TestDeleteOnCloseStatesItsType(t *testing.T) {
-	const directory, nonDirectory, deleteOnClose, reparse = 0x00000001, 0x00000040, 0x00001000, 0x00200000
-	for _, c := range []struct {
-		name    string
-		options uint32
-		d       vfs.Disposition
-		want    error
-	}{
-		{"FILE_DIRECTORY_FILE, FILE_OPEN", directory, vfs.OpenExisting, ErrOptionUnserved},
-		{"FILE_DIRECTORY_FILE, FILE_OPEN_IF", directory, vfs.OpenOrCreate, ErrOptionUnserved},
-		{"FILE_DIRECTORY_FILE, FILE_CREATE", directory, vfs.CreateNew, nil},
-		{"FILE_NON_DIRECTORY_FILE beside a reparse point, FILE_OPEN", nonDirectory | reparse, vfs.OpenExisting, ErrOptionUnserved},
-		{"FILE_NON_DIRECTORY_FILE beside a reparse point, FILE_CREATE", nonDirectory | reparse, vfs.CreateNew, nil},
-		{"FILE_NON_DIRECTORY_FILE, FILE_OPEN", nonDirectory, vfs.OpenExisting, nil},
-	} {
-		var r vfs.OpenRequest
-		if err := CreateOptions(uint32(vfs.Delete), c.d, c.options|deleteOnClose, &r); !errors.Is(err, c.want) || r.DeleteOnClose != (c.want == nil) {
-			t.Errorf("%s with FILE_DELETE_ON_CLOSE: %v, deleted on close %t; want %v", c.name, err, r.DeleteOnClose, c.want)
 		}
 	}
 }

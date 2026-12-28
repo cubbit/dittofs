@@ -107,6 +107,9 @@ type rigOpts struct {
 	// placeOn places lives on the device it names. Only the first device's
 	// journal is the rig's j, wrapped, with its faults and refusals.
 	second bool
+	// clones holds clones' sources in the real open-state table, so a
+	// clone's batches run.
+	clones bool
 }
 
 // The rig's journal identities and second device, when rigOpts.second asks
@@ -123,6 +126,11 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	r := &remoteRig{logs: &lockedBuffer{}, spans: &spanSink{}}
 	deps := []func(*engine.Deps){func(d *engine.Deps) {
 		d.Logger = slog.New(slog.NewTextHandler(r.logs, nil))
+		c, ok := d.Content.(metadata.Content)
+		if !ok {
+			t.Fatalf("the unit's content view is %T, want the store's to give the rig's logger", d.Content)
+		}
+		d.Content = c.WithLogger(d.Logger) // the rig's logger in place of the unit's
 		d.Tracer = r.spans.tracer
 		if o.content != nil {
 			d.Content = o.content(d.Content)
@@ -149,7 +157,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 			}
 		})
 	}
-	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, kv: func(db kv.KV) kv.KV { r.db = db; return db }, unstarted: o.second})
+	r.unit = newUnitWith(t, unitConfig{deps: deps, wrap: wrap, heapSlack: o.heapSlack, openState: o.clones, kv: func(db kv.KV) kv.KV { r.db = db; return db }, unstarted: o.second})
 	if o.second {
 		r.startOnTwoDevices(t)
 	}
@@ -409,6 +417,13 @@ func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.F
 	return made.ID
 }
 
+// createIn creates an empty file name in share s.
+func (r *remoteRig) createIn(t *testing.T, s entity.ShareID, name string) entity.FileID {
+	t.Helper()
+	_, made := r.fs.Create(t, r.fs.Admin, r.rootOf(t, s), name, metadata.Regular(0o644))
+	return made.ID
+}
+
 // rootOf is share s's root directory, the store's admin granted on s, as the
 // fixture grants it on the rig's share.
 func (r *remoteRig) rootOf(t *testing.T, s entity.ShareID) entity.Handle {
@@ -447,12 +462,10 @@ func (r *remoteRig) chunkedFile(t *testing.T, name string, chunks ...[]byte) (en
 func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash, block entity.BlockName) {
 	t.Helper()
 	chunk := keys.ID(keys.ID([]byte{keys.KindC}, r.ns[:]), h[:])
-	blk := keys.ID(keys.ID([]byte{keys.KindB}, r.ns[:]), block[:])
-	if err := r.db.Update(t.Context(), func(tx kv.Txn) error {
-		return errors.Join(tx.Delete(chunk), tx.Delete(blk))
-	}); err != nil {
-		t.Fatalf("drop chunk %v's record and its block's: %v", h, err)
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(chunk) }); err != nil {
+		t.Fatalf("drop chunk %v's record: %v", h, err)
 	}
+	r.dropBlockRecord(t, block)
 }
 
 // fetches is engine_fetches_total, both shapes.
