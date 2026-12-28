@@ -185,9 +185,19 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		// The commit left usage deltas. A fold turn finding any rewrites the
 		// share's usage rows, and every advance of the clock releases a turn,
 		// which may come late, between those two reads. One finding none
-		// rewrites nothing.
+		// rewrites nothing. The turns that ended before this loop are dropped, so
+		// that it counts its own.
+		for len(folds) != 0 {
+			<-folds
+		}
+
+		const maxTurns = 20
+
 		deltas := append(keys.ID([]byte{keys.KindS}, sh.ID[:]), keys.SUd)
-		for len(rawRows(t, w.fault, deltas)) != 0 {
+		for turn := 0; len(rawRows(t, w.fault, deltas)) != 0; turn++ {
+			if turn == maxTurns {
+				t.Fatalf("the share still has usage deltas after %d fold turns", maxTurns)
+			}
 			w.h.Clock().Advance(node.FoldInterval)
 			awaitFold(t, folds)
 		}
