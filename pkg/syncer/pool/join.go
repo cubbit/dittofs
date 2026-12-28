@@ -31,9 +31,9 @@ type flightKey struct {
 // flight ended whole without every chunk it wanted, or with an error that is
 // not the run's (see foreign), goes on from the first missing one, fetched
 // again: on its own after a failure it may not read (another chunk's
-// corruption, or a corruption or invalid range naming no chunk), and joining
-// one another's after another flow's close. Any other error or refusal is
-// yielded once and ends the call.
+// corruption, its own chunk's at another range, or a corruption or invalid
+// range naming no chunk), and joining one another's after another flow's
+// close. Any other error or refusal is yielded once and ends the call.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
 // run looked up only once the run before it ended, so a flight may pass a
@@ -282,10 +282,12 @@ func (h *half) rehome(cl *call, f *flow) {
 //
 // decision: a background read whose starter's flow has closed stays where it
 // is, since that flow has left the scheduler and its starter is ended by the
-// close's refusal once the entry runs. Return it to be refused at once if
+// close's refusal once the entry runs. Remove it and refuse its starter at once if
 // such reads are seen holding demand queues.
 //
-// decision: an entry its loop requeued after a dispatch stays where it is,
+// A dispatched entry is never moved: dispatch clears fl.cl.fl.
+//
+// decision: a guess its loop requeued after a dispatch stays where it is,
 // since its wait and backoff belong to that loop, not to the queue; and one
 // any other caller still waits on stays too, since the re-add clears its
 // join marks and would leave those callers' entry displaceable. Move these
@@ -301,7 +303,7 @@ func (h *half) demote(fl *flight) {
 			return
 		}
 		h.queued(fl.cl, -1)
-		h.s.Return(e, sched.FlowKey(st.flow.id), st.class)
+		h.s.Return(e, sched.FlowKey(st.flow.id))
 		fl.cl.fh = &st.flow.halves[h.i]
 		h.queued(fl.cl, 1)
 		fl.l.demand = false

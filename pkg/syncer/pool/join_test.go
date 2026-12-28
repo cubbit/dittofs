@@ -542,10 +542,10 @@ func TestCancelledDemandsLeaveNoBackgroundReadInTheirQueue(t *testing.T) {
 			t.Errorf("Rehomed = %d, want %d: each demand re-homed the read it joined", ss.Rehomed, rounds)
 		}
 		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{}) {
-			t.Errorf("B's queue depth once its demands were cancelled = %+v, want none", d)
+			t.Fatalf("B's queue depth once its demands were cancelled = %+v, want none", d)
 		}
 		if d := flowStats(t, e.s, a.ID()).QueueDepth; d != (syncer.ByClass[int]{Background: rounds}) {
-			t.Errorf("A's queue depth = %+v, want %d background reads", d, rounds)
+			t.Fatalf("A's queue depth = %+v, want %d background reads", d, rounds)
 		}
 		extra, _, _ := e.putBlock(t, 2+rounds)
 		if res := <-fetchAsync(a.Fetch(t.Context(), extra, nil, nil)); len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrThrottled) || !strings.Contains(res.errs[0].Error(), "queue_full") {
@@ -579,7 +579,7 @@ func TestCancelledDemandLeavesAClosedFlowsReadInPlace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		held, _, _ := e.putBlock(t, 0)
-		name, _, _ := e.putBlock(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
 		a, err := e.s.OpenFlow(e.id, true)
 		if err != nil {
 			t.Fatalf("OpenFlow(background) = %v, want nil", err)
@@ -609,7 +609,13 @@ func TestCancelledDemandLeavesAClosedFlowsReadInPlace(t *testing.T) {
 		if res := <-holder; len(res.errs) != 0 {
 			t.Errorf("the holder yielded %v, want no error", res.errs)
 		}
-		<-read // its flow closed: a block or the close's refusal both end it
+		// Its flow closed: the block, or the close's refusal, ends it.
+		res := <-read
+		served := len(res.errs) == 0 && sameChunks(res.cs, cs)
+		refused := len(res.errs) == 1 && errors.Is(res.errs[0], remote.ErrInvalid)
+		if !served && !refused {
+			t.Errorf("A's read yielded %x and %v, want every chunk, or one error wrapping remote.ErrInvalid", hashes(res.cs), res.errs)
+		}
 		noWaiters(t, e.s)
 	})
 }
@@ -1843,5 +1849,78 @@ func TestJoinerGetsDestroyedMaterialsError(t *testing.T) {
 		if got := callsOf(m.mem, "get") - before; got != 1 {
 			t.Errorf("%d gets reached the store, want 1: the joiner is yielded the shared fetch's error", got)
 		}
+	})
+}
+
+// A reader of the last chunk joined to a whole-block fetch is yielded it,
+// though the header gives that chunk another length, which no check of the
+// header sees: the fetch fails on the last chunk, read at a range the
+// reader's own get never asks for (a joiner told that error fails a read of a
+// sound chunk).
+func TestJoinerOfTheLastChunkIsServedPastItsLengthInADamagedHeader(t *testing.T) {
+	const (
+		lengthWord = 4 // the header ends with the last chunk's length, as the empty chain has no census
+		everyGet   = 0 // Flip's times: every get, so the reader's own get passes the flipped byte too
+	)
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 2)
+		name, cs, ranges := e.putBlock(t, 1)
+		last := len(ranges) - 1
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		undo, _ := e.faults(t).Flip(ranges[0].Range.Off-lengthWord, everyGet)
+		defer undo()
+		starter := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		joiner := fetchAsync(e.f.Fetch(t.Context(), name, ranges[last:], nil))
+		synctest.Wait()
+		if n := e.storeStats(t).Joined; n != 1 {
+			t.Fatalf("Joined = %d, want 1", n)
+		}
+		release()
+		if res := <-starter; len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrCorrupt) {
+			t.Errorf("the whole-block fetch yielded %v, want one error wrapping remote.ErrCorrupt", res.errs)
+		}
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs[last:]) {
+			t.Errorf("the joiner of the last chunk yielded %x and %v, want its chunk and no error", hashes(res.cs), res.errs)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A demand left alone on a guess whose caller went first keeps the demand
+// queue: an entry sent back whoever is left on it has the demand wait as
+// speculation, on the guess's flow.
+func TestADemandLeftAloneOnAGuessStaysADemand(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		name, cs, _ := e.putBlock(t, 1)
+		a, b := openFlow(t, e.s, e.id), openFlow(t, e.s, e.id)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+		synctest.Wait()
+		guessCtx, cancelGuess := context.WithCancel(t.Context())
+		guess := fetchAsync(a.Prefetch(guessCtx, name, nil, nil))
+		synctest.Wait()
+		demand := fetchAsync(b.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		otherCtx, cancelOther := context.WithCancel(t.Context())
+		other := fetchAsync(b.Fetch(otherCtx, name, nil, nil))
+		synctest.Wait()
+		cancelGuess()
+		<-guess
+		cancelOther()
+		<-other
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{Demand: 1}) {
+			t.Errorf("B's queue depth with its demand the one caller left = %+v, want it in demand", d)
+		}
+		release()
+		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the demand yielded %d chunks and %v, want every chunk", len(res.cs), res.errs)
+		}
+		<-holder
+		noWaiters(t, e.s)
 	})
 }

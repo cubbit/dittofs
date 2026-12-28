@@ -119,25 +119,21 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 	s.move(e, f, Demand)
 }
 
-// Return moves e, queued and joined, back to flow f's queue of class c, the
-// background class, when the demands that re-homed it have left: at its
+// Return moves e, queued and joined, back to flow f's background queue, when
+// the demands that re-homed it have left: at its
 // tail, or behind f's released requeued entries if it is requeued, as
 // Rehome moves one. It is never refused for the queue's length, which it may
 // pass, so f's next call of that class is refused as QueueFull until its
 // queue drains: a returned entry's starter still waits on it, and only a
 // fresh call is refused. Its join marks and waiter stay as they were. It
-// panics on a class other than background, on an entry not queued or not
-// joined, and on a flow not open on e's store.
+// panics, as Rehome does and with its messages, on an entry not queued or
+// not joined, and on a flow not open on e's store.
 //
 // decision: a guess goes back through Remove and Add instead, admitted as a
 // fresh guess, which keeps speculation inside its own queue and age order.
 // Return a guess this way too if refusing it at its re-add is ever unwanted.
-func (s *Sched) Return(e *Entry, f FlowKey, c Class) {
-	if c != Background {
-		panic(fmt.Sprintf("sched: Return to class %d, not background", c))
-	}
-
-	s.move(e, f, c)
+func (s *Sched) Return(e *Entry, f FlowKey) {
+	s.move(e, f, Background)
 }
 
 // move moves e, queued and joined, to flow f's queue of class c, for Rehome

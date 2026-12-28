@@ -1576,7 +1576,9 @@ Each half runs its own scheduler over its own pool:
 - **Each queue has a fixed length, and the half has one waiter bound shared by
   every flow.** The waiter bound counts queued transfers
   ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), so a thousand flows cannot hold a thousand queues' worth of
-  waiters. A call that finds its flow's queue full **MUST** be refused. **A
+  waiters. A call that finds its flow's queue full **MUST** be refused. A
+  transfer moved between queues by a join, or by the leave that undoes it, is not a call: it may pass a queue's
+  length, and only the next call there is refused. **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
   of flows holding waiters, this one included. Otherwise a queued transfer of
@@ -1600,7 +1602,7 @@ Each half runs its own scheduler over its own pool:
   per class, and a join past that is refused as `queue_full`. So one flow's
   joins never cause another flow's call to be refused as `waiters_full`. A
   transfer whose first join found it queued holds no waiter from then on, unless
-  it goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again: its
+  it is a guess that goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again: its
   starter waits as its caller, counted by neither. So the half's joined
   callers are bounded by its flows times the queue length per class, outside
   the waiter bound; like a queue, they bound bookkeeping, not memory. Waiting
@@ -1987,8 +1989,8 @@ Joining requires each of the following:
   own flows. A share being removed is not a failure of another share's read.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
   error, unless it is a failure the caller's own get may not read: a
-  verification failure of another chunk, or a verification failure or invalid
-  range that names no chunk, such as a whole-block get's header or layout,
+  verification failure or invalid range of another chunk, of the caller's own
+  chunk at a range that is not the caller's, or that names no chunk, such as a whole-block get's header or layout,
   another range, or a body cut short. That caller fetches the rest of
   its want again, and its own get tells; the next demand after it starts a fresh fetch. A remembered failure is a
   latch ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
@@ -1998,8 +2000,11 @@ Joining requires each of the following:
   and not dispatched yet, when its own caller is the only one left, every demand
   that joined it gone, goes back to its own class, which may refuse it as it
   refuses a new guess. One that another caller still waits on, or that was
-  dispatched and queued again, stays a demand. A background read stays a demand
-  too: a refusal would fail a reader that still wants it.
+  dispatched and queued again, stays a demand. A background read goes back to its
+  own queue too, but past that queue's length and never refused, since a refusal
+  would fail a reader that still wants it; its flow's next background call is
+  refused as `queue_full` until the queue drains. One whose flow has closed
+  stays where it is.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach

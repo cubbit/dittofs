@@ -164,7 +164,7 @@ func TestReturnPassesAFullQueue(t *testing.T) {
 	r.add(1, Background, block, queueLen)
 
 	w1 := r.s.FlowWaiters(1)
-	r.s.Return(read, 1, Background)
+	r.s.Return(read, 1)
 	r.checkWaiters("after the return")
 
 	if got := r.fc(2, Demand).len; got != 0 {

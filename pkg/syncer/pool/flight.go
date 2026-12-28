@@ -360,18 +360,18 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 // flow's closed refusal while c's flow is open, since a close detaches other
 // flows' callers rather than failing them; or, for a caller joined for some
 // chunks, a verification failure (ErrCorrupt, or ErrMalformed, which wraps
-// it) of a chunk it was not owed, or a verification failure or invalid range
-// (ErrInvalid) that names no chunk, which may lie outside c's chunks and
-// which a get of its own then may not read. Any other error is the shared
+// it) or an invalid range (ErrInvalid) that c's own get may not read: of a
+// chunk c was not owed, of one it was owed but at another range than c's (a
+// header's wrong length), or naming no chunk. Any other error is the shared
 // fetch's, and reaches every caller.
 //
-// decision: only a verification failure counts as one chunk's, even where
-// another error carries a chunk's hash, such as a block's material
-// destroyed: the codec reports that error per chunk, but every chunk of a
-// block is sealed under the one material its name's chain ID pins (RFC 5
-// §2.8), so it fails the block for every caller. Widen it if another error
-// is ever shown to belong to its chunk alone, or if a block's chunks can
-// ever be sealed under more than one material.
+// decision: only a verification failure or invalid range counts as one
+// chunk's, even where another error carries a chunk's hash, such as a
+// block's material destroyed: the codec reports that error per chunk, but
+// every chunk of a block is sealed under the one material its name's chain
+// ID pins (RFC 5 §2.8), so it fails the block for every caller. Widen it if
+// another error is ever shown to belong to its chunk alone, or if a block's
+// chunks can ever be sealed under more than one material.
 func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal can end a fetch past chunks it handed, in a
@@ -390,7 +390,7 @@ func (fl *flight) foreign(c *caller) bool {
 	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) && !errors.Is(fl.err, remote.ErrInvalid) {
 		return false
 	}
-	hash := fl.errHash()
+	hash, asked := fl.errHash(), fl.want
 	if hash == [32]byte{} {
 		// A failure that names no chunk may lie outside c's chunks: in a
 		// whole-block get's header, name or layout, in another range, bad or
@@ -398,7 +398,12 @@ func (fl *flight) foreign(c *caller) bool {
 		// and cannot loop.
 		return true
 	}
-	return !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
+	if len(asked) == 0 {
+		// The ranges the header gave, which a whole-block get cuts its
+		// bodies by: one that is not c's is not what c's own get reads.
+		asked = fl.index
+	}
+	return !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash && slices.Contains(asked, w) })
 }
 
 // errLeft is the end of a transfer whose callers all left: it says nothing

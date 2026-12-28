@@ -181,7 +181,7 @@ cite them. Sections are RFC 3's unless named.
 | R15 | A dispatched fetch belongs to the flow that started it: a caller that joins takes no worker and no turn of its own, and the fetch counts against its starter's caps | invariant | §4.3 | T6.4 |
 | R16 | A demand joining an undispatched fetch, a speculative one or a background read, re-homes it: it moves to the demanding caller's flow, in the demand class, keeping its callers | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.3, T6.4, T6.6 |
 | R17 | One caller leaving does not cancel a joined fetch, which runs while any caller still waits on it; the first reader's timeout never fails the others | MUST NOT | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
-| R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A failure a caller's own get may not read (another chunk's verification failure, or a verification failure or invalid range naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
+| R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A failure a caller's own get may not read (a verification failure or invalid range of another chunk, of its own chunk at a range not its own, or naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R19 | A demand joining a speculative fetch, queued or running, promotes it, and from then on it is a demand: a reader never waits at speculative priority because a guess got there first | MUST NOT | §4.3; §4.4; §7.2, "§4.3 joining" | T6.3, T6.4, T6.6 |
 | R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
 
@@ -344,7 +344,10 @@ T4.7), which this epic runs on the flight unchanged.
   requeued entry that is not converted holds its starter's waiter, so `Rehome` moves that waiter
   to `f` with it. No other waiter moves: the demanding caller's join stays on `f`, and a converted
   entry's starter on its own flow. `Rehome` takes only a joined entry, so one not dispatched since
-  its last `Add` is converted and holds none. A running entry sits in no queue
+  its last `Add` is converted and holds none. `Return(e, f)` is its inverse for a background
+  read whose demands left: it moves the entry back to `f`'s background queue the same way, never
+  refused for the length, so `f`'s next background call is refused until the queue drains. A
+  running entry sits in no queue
   but was charged to its flow's
   deficit for its class at dispatch, and deficits are per flow and class (E3's D3), so promoting one
   is `Promote(e)`, which sets its `Class` to demand and moves that charge to the flow's demand
@@ -648,8 +651,9 @@ pkg/syncer/
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
   try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
   caller it leaves goes on from its first missing chunk, and they join one fetch again;
-  or a failure a joined caller's own get may not read (another chunk's verification failure, or
-  a verification failure or invalid range naming no chunk: a whole-block get's header or layout,
+  or a failure a joined caller's own get may not read (a verification failure or invalid range of
+  another chunk, of its own chunk at a range not its own, as a header's wrong length gives, or
+  naming no chunk: a whole-block get's header or layout,
   another range, a body cut short),
   fetched on its own, so N such
   callers make N gets of their rests. A caller's move past a chunk never waits on the flight, so its ctx
@@ -665,7 +669,10 @@ pkg/syncer/
   queue, and its retries spend the demand reserve (RFC 3 §4.3, amended 2026-12-26). A guess queued
   and not dispatched yet whose starter is its one caller left goes back to its starter's flow and
   class, at its queue's tail, so a demand queue holds no such guess past its demands; one another
-  caller still waits on, one dispatched and requeued, and a background read stay.
+  caller still waits on, and one dispatched and requeued, stay. A background read goes back
+  through `sched.Return` instead, to its own queue past the queue length, never refused, so its
+  flow's next background call is refused `queue_full` until the queue drains; one whose flow has
+  closed stays.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.
@@ -684,8 +691,10 @@ pkg/syncer/
   - The same `Prefetch` with B's demand cancelled instead goes back to A's speculation queue, or,
     that queue full, is yielded `queue_full`; it stays in B's demand queue while a second demand
     still waits on it.
-  - A's queued background read joined by B's demand stays queued when B's demand is cancelled, A's
-    background queue full meanwhile, and A is yielded its block.
+  - A's queued background read joined by B's demand goes back to A's background queue when B's
+    demand is cancelled, past that queue's length if it filled meanwhile, and A is yielded its
+    block; a queue length of such rounds leaves B's demand queue empty, and A's next background
+    read is refused `queue_full`.
   - A join in an unhealthy get direction is refused before anything is attached.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
   `Hold`, `Fail` and `Link`, in a bubble; gets at the in-memory store's record, joins and re-homes at
