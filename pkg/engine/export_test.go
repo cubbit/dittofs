@@ -72,6 +72,12 @@ func (e *Engine) ReadWindowForTest(f entity.FileID) (int64, bool) {
 	return el.Value.(*readState).window, true
 }
 
+// SpeculationWaitingForTest is how many of share s's read-ahead consumers
+// wait for room in its speculation budget.
+func (e *Engine) SpeculationWaitingForTest(s entity.ShareID) int {
+	return int(e.table()[s].spec.waiting.Load())
+}
+
 // QueuedHintsForTest is how many read-ahead hints share s has queued.
 func (e *Engine) QueuedHintsForTest(s entity.ShareID) int {
 	b := e.table()[s]

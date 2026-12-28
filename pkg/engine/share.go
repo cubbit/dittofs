@@ -49,8 +49,10 @@ type binding struct {
 	flow syncer.Flow
 	// fillBound is the bytes of the share's demanded fills in flight.
 	fillBound fillBound
-	// hints is the share's queued read-ahead and its consumers.
+	// hints is the share's queued read-ahead and its consumers, and spec
+	// its speculative bytes in flight.
 	hints hints
+	spec  specBudget
 }
 
 // quiesced answers whether the share is quiesced.
@@ -355,6 +357,7 @@ func (b *binding) change(s Share) error {
 	default:
 		b.state.Store(uint32(s.State))
 		b.settings.Store(&s.Settings)
+		b.spec.wake() // a consumer waiting for room tries the new budget
 
 		return nil
 	}

@@ -200,12 +200,29 @@ var (
 		"journal",
 		"source",
 	)
+	fetches       = engineDesc("fetches_total", "Demand fetches from the remote, by their shape.", "shape")
+	fetchBytes    = engineDesc("fetch_bytes_total", "Bytes demand fetches brought from the remote.")
+	fills         = engineDesc("fills_total", "Fills of remote bytes into the journal, by their result; a declined fill also by its reason.", "result", "reason")
+	specBytes     = engineDesc("speculation_bytes_total", "Speculative bytes fetched.")
+	specUsedBytes = engineDesc("speculation_used_bytes_total", "Speculative bytes a later read reached.")
+	reresolves    = engineDesc("reresolves_total", "Re-resolutions after an absent object.")
+	specInflight  = engineDesc(
+		"speculation_inflight_bytes",
+		"Speculative bytes in flight, per share with a flow open under the worst-n rule; share=\"\" is the total.",
+		"share",
+	)
+	specInflightMax = engineDesc(
+		"speculation_inflight_bytes_limit",
+		"The share's speculation budget, for the shares the in-flight gauge names; share=\"\" is the sum over every share with a flow open.",
+		"share",
+	)
 )
 
 func (engineSeries) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		selfFences, stabilityPoints, writeRefusals, pendingOps, commitSplits, reads, readSeconds,
 		lockWaits, removalRuns, queueEntries, queueLimit, removalsPending, removalsOldest,
+		fetches, fetchBytes, fills, specBytes, specUsedBytes, reresolves, specInflight, specInflightMax,
 	} {
 		ch <- d
 	}
@@ -255,12 +272,12 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	// undercount.
 	//
 	// decision: the labelled rows rank the shares Stats lists, those
-	// refused, with a condition or with removals not done, not every attached
-	// share as the journal gauges do: a refused or conditioned share can show
-	// a 0 row, and a share that is neither loses its row once its removals
-	// are done. The worst shares, those an operator looks for, are listed
-	// either way. Rank every attached share if a panel needs a drained
-	// share's row to read 0.
+	// refused, with a condition, with removals not done or with a flow open,
+	// not every attached share as the journal gauges do: a share listed for
+	// another reason can show a 0 row, and a share that is none of these
+	// loses its row once its removals are done. The worst shares, those an
+	// operator looks for, are listed either way. Rank every attached share if
+	// a panel needs a drained share's row to read 0.
 	pendingOf := func(sh engine.ShareStats) float64 { return float64(sh.RemovalsPending) }
 	oldestOf := func(sh engine.ShareStats) float64 { return sh.OldestRemoval.Seconds() }
 
@@ -273,6 +290,53 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 		gauge(removalsOldest, row.value, row.share)
 	}
 	gauge(removalsOldest, s.OldestRemoval.Seconds(), "")
+
+	// decision: the remote's series appear while a share has a flow open,
+	// which its non-zero limit shows, and stay once the engine counted a
+	// fetch, a speculative byte or a re-resolution: a node with no flow, as
+	// offload's flag left off leaves every node, exports none of them, not
+	// their zeros. Fetches and fills by label appear with their first, as
+	// Stats reports them. The speculation gauges' share="" rows sum every
+	// share with a flow open, bytes in flight and budgets alike, so the two
+	// read as one ratio past the worst-n cut. Export them from start at 0,
+	// every shape and result included, once an alert reads one.
+	var flows []shareRow // a row per share with a flow open, its bytes in flight
+	limits := make(map[string]int64)
+	var inflight, limit int64
+	for id, sh := range s.Shares {
+		if sh.SpeculationInflightLimit > 0 {
+			flows = append(flows, shareRow{share: id.String(), value: float64(sh.SpeculationInflightBytes)})
+			limits[id.String()] = sh.SpeculationInflightLimit
+			inflight += sh.SpeculationInflightBytes
+			limit += sh.SpeculationInflightLimit
+		}
+	}
+	if len(flows) > 0 || s.Fetches != nil || s.SpeculationBytes > 0 || s.Reresolves > 0 {
+		for shape, n := range s.Fetches {
+			counter(fetches, n, shape)
+		}
+		counter(fetchBytes, s.FetchBytes)
+		counter(specBytes, s.SpeculationBytes)
+		counter(specUsedBytes, s.SpeculationUsedBytes)
+		counter(reresolves, s.Reresolves)
+	}
+	for result, n := range s.Fills {
+		if result != "declined" { // the declined total, rebuilt below by reason
+			counter(fills, n, result, "")
+		}
+	}
+	for reason, n := range s.FillDeclines {
+		counter(fills, n, "declined", reason)
+	}
+	sortShareRows(flows)
+	for _, row := range flows[:min(len(flows), topShares)] {
+		gauge(specInflight, row.value, row.share)
+		gauge(specInflightMax, float64(limits[row.share]), row.share)
+	}
+	if len(flows) > 0 {
+		gauge(specInflight, float64(inflight), "")
+		gauge(specInflightMax, float64(limit), "")
+	}
 
 	for _, js := range s.Journals {
 		// decision: a journal with no open behind it, or no identity, serves
