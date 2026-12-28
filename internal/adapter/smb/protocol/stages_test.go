@@ -267,14 +267,9 @@ func TestReplyLenBoundsEncode(t *testing.T) {
 	}
 }
 
-// newRouter is a connection's router over an empty table, with the error
-// rows the stages' table carries: ErrDecode's answer and CANCEL's row with
-// no reply (MS-SMB2 3.3.5.16).
+// newRouter is a connection's router over an empty table with ErrDecode's row.
 func newRouter() *router {
-	errs := core.NewErrorTable(statusInternalError,
-		core.ErrorRow{Err: core.ErrDecode, Status: statusInvalidParameter},
-		core.ErrorRow{Err: ErrCancel, NoReply: true},
-	)
+	errs := core.NewErrorTable(statusInternalError, core.ErrorRow{Err: core.ErrDecode, Status: statusInvalidParameter})
 	return &router{table: core.NewOpTable(errs, false), conn: &core.Conn{}, smb: &Conn{}}
 }
 
@@ -285,9 +280,6 @@ func newRouter() *router {
 // take. Each is a connection's first, since a second NEGOTIATE is refused.
 func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 	for cmd := uint16(0); cmd <= 0x0012; cmd++ {
-		if cmd == cmdCancel {
-			continue // answered nothing, in its own test
-		}
 		for _, flags := range []uint32{0, related} {
 			r := newRouter()
 			h, err := headerStage{r.smb}.Decode(&resources.Buf{B: request(cmd, flags, 0, 1, 8, 0)}, 0)
@@ -397,27 +389,6 @@ func TestHeaderStageAllocs(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Errorf("a reply's encode allocates %v times, want 0", n)
-	}
-}
-
-// A CANCEL, in either form, is refused with the table and its sentinel, and
-// no request: the stages' table maps the sentinel to its row with no reply,
-// so nothing is answered (MS-SMB2 3.3.5.16).
-func TestACancelIsAnsweredNothing(t *testing.T) {
-	r := newRouter()
-	for _, flags := range []uint32{0, wire.FlagAsyncCommand} {
-		req := request(cmdCancel, flags, 0, 42, 36, 0)
-		h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, rq, err := r.Route(h, nil)
-		if !errors.Is(err, ErrCancel) || rq != nil || got != r.table {
-			t.Errorf("a CANCEL of flags %#x routes %p, %v, %v; want the table, no request and ErrCancel", flags, got, rq, err)
-		}
-	}
-	if _, send, _, _ := r.table.Errors.Map(ErrCancel, nil, 0); send {
-		t.Error("the table sends a CANCEL a reply, which MS-SMB2 3.3.5.16 answers nothing")
 	}
 }
 

@@ -38,9 +38,10 @@ const (
 	// it made (MS-SMB2 3.3.5.7).
 	CommandTreeConnect    = 0x0003
 	CommandTreeDisconnect = 0x0004
-	CommandIoctl          = 0x000B
-	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
-	// the protocol's router refuses it, ErrCancel in hand.
+	// CommandCreate is CREATE, which alone waits before its chain's last member.
+	CommandCreate = 0x0005
+	CommandIoctl  = 0x000B
+	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
 	CommandCancel = 0x000C
 )
 
@@ -105,6 +106,7 @@ const (
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
+	StatusPending               = 0x00000103
 	StatusInvalidParameter      = 0xC000000D
 	StatusAccessDenied          = 0xC0000022
 	StatusInsufficientResources = 0xC000009A
@@ -112,6 +114,7 @@ const (
 	StatusNetworkNameDeleted    = 0xC00000C9
 	StatusBadNetworkName        = 0xC00000CC
 	StatusInternalError         = 0xC00000E5
+	StatusCancelled             = 0xC0000120
 	StatusUserSessionDeleted    = 0xC0000203
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
 	StatusNoPreauthOverlap = 0xC05D0000

@@ -245,7 +245,7 @@ Rules: 3, 4, 8, 11.
 
 **Covers:** R1 to R14, R16, R37, R49, R55 to R57, R60.
 
-**Deliverables:** the handler and its row: SPNEGO through one `Exchanges` per connection, keyed by session ID, `SignIn`, keys derived, the final response signed, the identity and `Call` of RFC 22 §16.1, keyless sessions, sessions in setup with their cap and timer, `Established`.
+**Deliverables:** the handler and its row, `Unannounced` (RFC 22 §16.5): SPNEGO through one `Exchanges` per connection, keyed by session ID, `SignIn`, keys derived, the final response signed, the identity and `Call` of RFC 22 §16.1, keyless sessions, sessions in setup with their cap and timer, `Established`.
 
 **Acceptance criteria:** on `memory.New`, NTLMv2 and Kerberos sessions reach a signed success (Kerberos with T4.3 and S6b); a wrong password is `STATUS_LOGON_FAILURE` and leaves no session; the 65th first leg is refused; after 60 s, in a `testing/synctest` bubble, a later leg is refused; a null and a guest session hold no key and accept an unsigned request; an SMB request's `Call` has `OpenFilesKeepNames` and not `PrivilegeOnEveryCall`.
 
