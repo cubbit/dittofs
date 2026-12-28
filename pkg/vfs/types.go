@@ -120,6 +120,7 @@ const (
 	ACLAudit       = entity.ACLAudit
 	ACLAuditIfHeld = entity.ACLAuditIfHeld
 	ACLListFlags   = entity.ACLListFlags
+	ACLFoldOwner   = entity.ACLFoldOwner
 )
 
 // An ACL entry's kinds and flags, each list's flags, and the rights an entry

@@ -1238,9 +1238,10 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 		t.Errorf("a read of the access list by a caller it does not grant read the ACL: %v, want access denied", err)
 	}
 
-	// A read names a list, the audit list where held alone naming none.
+	// A read names a list, the audit list where held alone naming none, and
+	// not the fold, which only a set asks.
 	for _, id := range []entity.Identity{bob, sec} {
-		for _, parts := range []entity.ACLParts{0, entity.ACLListFlags, entity.ACLAuditIfHeld} {
+		for _, parts := range []entity.ACLParts{0, entity.ACLListFlags, entity.ACLAuditIfHeld, entity.ACLFoldOwner, entity.ACLAccess | entity.ACLFoldOwner} {
 			if got, err := files.ACL(ctx, id, h, parts); !isCode(err, merrs.ErrInvalidArgument) {
 				t.Errorf("a read of parts %b: %+v, %v; want an invalid argument", parts, got, err)
 			}
@@ -1252,6 +1253,7 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	for name, s := range map[string]entity.ACLSet{
 		"naming the audit list where held":   {ACL: first, Parts: entity.ACLAccess | entity.ACLAuditIfHeld},
 		"naming neither list":                {ACL: first, Parts: entity.ACLListFlags},
+		"folding neither list":               {ACL: first, Parts: entity.ACLFoldOwner},
 		"holding an entry of the wrong list": {ACL: entity.ACL{Entries: first.Audit}, Parts: entity.ACLAccess},
 		"past the entry limit":               {ACL: entity.ACL{Audit: oversize(audit(entity.Everyone, 0))}, Parts: entity.ACLAudit},
 	} {
@@ -1281,6 +1283,78 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	}
 	if got := f.acl(h); !reflect.DeepEqual(got, want) {
 		t.Errorf("the refused sets left %+v, want %+v", got, want)
+	}
+}
+
+// RFC 7 §2.6: a set naming the fold has its entries folded into OWNER@ and
+// GROUP@ in its own transaction, against the owner and group the file has
+// after it, whatever they were before and whoever makes the set. Catches a
+// fold against the owner a chown in the same set replaces, or against the
+// caller's group where a create takes its directory's.
+func testACLFoldOwner(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files, sec := f.s.Files(), f.security()
+	eng, finance := f.group("eng"), f.group("finance")
+	alice, bob := f.member("alice", eng, eng), f.member("bob", eng, eng)
+	const rw = entity.ReadData | entity.WriteData
+	const parts = entity.ACLAccess | entity.ACLAudit | entity.ACLFoldOwner
+	child := entity.ACEFileInherit | entity.ACEDirInherit | entity.ACEInheritOnly
+	pair := []entity.ACE{audit(alice.Principal, 0), audit(entity.CreatorOwner, child)}
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "doc", directory(0o755))
+
+	named := []entity.ACE{allow(alice.Principal, rw), allow(eng, entity.ReadData), allow(bob.Principal, entity.ReadData)}
+	made, err := files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: named, Audit: pair}, Parts: parts})
+	must(t, err)
+	want := entity.ACL{
+		Entries: []entity.ACE{allow(entity.Owner, rw), allow(entity.OwnerGroup, entity.ReadData), allow(bob.Principal, entity.ReadData)},
+		Audit:   []entity.ACE{audit(entity.Owner, child&^entity.ACEInheritOnly)},
+		Flags:   entity.ACLDefaulted,
+	}
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, want.Entries) || !reflect.DeepEqual(got.Audit, want.Audit) {
+		t.Errorf("a set naming the fold stored %+v, want %+v and %+v", got, want.Entries, want.Audit)
+	}
+	if made.Mode != 0o640 {
+		t.Errorf("a set naming the fold left the mode %04o, want 0640, its owner's and its group's bits", made.Mode)
+	}
+
+	// The same entries, sent with a new owner and group: the new ones' are
+	// folded, and the old owner stays named.
+	_, err = files.SetAttrs(ctx, sec, h, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), nil,
+		&entity.ACLSet{ACL: entity.ACL{Entries: append(slices.Clone(named), allow(finance, entity.Execute))}, Parts: entity.ACLAccess | entity.ACLFoldOwner})
+	must(t, err)
+	moved := []entity.ACE{allow(alice.Principal, rw), allow(eng, entity.ReadData), allow(entity.Owner, entity.ReadData), allow(entity.OwnerGroup, entity.Execute)}
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, moved) {
+		t.Errorf("a set naming the fold and a new owner and group stored %+v, want %+v", got.Entries, moved)
+	}
+
+	// Without the fold a set is stored as sent.
+	sent := []entity.ACE{allow(bob.Principal, rw), allow(finance, entity.ReadData)}
+	must(t, errOf(files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: sent}, Parts: entity.ACLAccess})))
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, sent) {
+		t.Errorf("a set not naming the fold stored %+v, want it as sent, %+v", got.Entries, sent)
+	}
+
+	// A create folds against the file it makes: its group is the
+	// set-group-ID directory's, not its creator's.
+	setgid, _ := f.create(f.admin, f.root, "shared", metadata.NewFile{Type: entity.Directory, Mode: 0o777})
+	must(t, errOf(files.SetAttrs(ctx, f.admin, setgid, entity.Attrs{}.WithGroup(finance), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, setgid, entity.Attrs{}.WithMode(0o2777), nil, nil)))
+	entries := []entity.ACE{allow(alice.Principal, rw), allow(finance, rw), allow(eng, entity.ReadData)}
+	n, file := f.create(alice, setgid, "new", metadata.NewFile{Type: entity.Regular, Mode: 0o600, ACL: &entity.ACLSet{ACL: entity.ACL{Entries: entries}, Parts: entity.ACLAccess | entity.ACLFoldOwner}})
+	created := []entity.ACE{allow(entity.Owner, rw), allow(entity.OwnerGroup, rw), allow(eng, entity.ReadData)}
+	if got := f.acl(n); file.Group != finance || !reflect.DeepEqual(got.Entries, created) {
+		t.Errorf("a create naming the fold, its group %v, stored %+v; want group %v and %+v", file.Group, got.Entries, finance, created)
+	}
+
+	// No caller matches an owner or a group whose record is gone: an entry
+	// naming one stays named, for OWNER@ and GROUP@ would pass it to the next.
+	cp := f.s.ControlPlane()
+	must(t, cp.DeleteUser(ctx, alice.Principal, userGeneration(t, f.s, alice.Principal)))
+	must(t, cp.DeleteGroup(ctx, finance, groupGeneration(t, cp, finance)))
+	must(t, errOf(files.SetAttrs(ctx, sec, n, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: entries}, Parts: entity.ACLAccess | entity.ACLFoldOwner})))
+	if got := f.acl(n); !reflect.DeepEqual(got.Entries, entries) {
+		t.Errorf("a set naming the fold on a file of a deleted owner and group stored %+v, want it as sent, %+v", got.Entries, entries)
 	}
 }
 
