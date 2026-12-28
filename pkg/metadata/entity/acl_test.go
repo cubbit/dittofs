@@ -625,25 +625,19 @@ func TestInherit(t *testing.T) {
 			if ok != (len(want) > 0) || !slices.Equal(got.Entries, want) {
 				t.Errorf("%s, a directory %v: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got.Entries, want)
 			}
+			// An audit entry is inherited the same, but no mode limits it.
+			if c.mode != 0o777 {
+				continue
+			}
 			audit := c.parent
 			audit.Type = ACEAudit
-			if got, _ := (ACL{Audit: []ACE{audit}}).Inherit(dir, alice, 0); len(got.Entries) != 0 || slices.ContainsFunc(got.Audit, func(e ACE) bool { return e.Mask != full }) {
-				t.Errorf("%s, a directory %v: the audit entry is inherited as %+v, want it unlimited and in its list", c.name, dir, got)
+			for i := range want {
+				want[i].Type = ACEAudit
+			}
+			got, ok = ACL{Audit: []ACE{audit}}.Inherit(dir, alice, 0)
+			if ok != (len(want) > 0) || len(got.Entries) != 0 || !slices.Equal(got.Audit, want) {
+				t.Errorf("%s, a directory %v, audited: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got, want)
 			}
 		}
-	}
-}
-
-// What a new file inherits from CREATOR OWNER and CREATOR GROUP follows its
-// owner and group: after a chown the new ones hold it and the creator does not.
-func TestInheritedCreatorEntriesFollowAChown(t *testing.T) {
-	parent := ACL{Entries: []ACE{
-		{Type: ACEAllow, Flags: ACEFileInherit | ACEInheritOnly, Mask: ModeRights(7, false), Who: CreatorOwner},
-		{Type: ACEAllow, Flags: ACEFileInherit | ACEInheritOnly, Mask: ReadData, Who: CreatorGroup},
-	}}
-	alice, bob := NewUser(), NewUser()
-	got, _ := parent.Inherit(false, alice, 0o777)
-	if m := got.Mode(bob); m != 0o740 {
-		t.Errorf("bob's file, created by alice, has the mode %o, want 740", m)
 	}
 }

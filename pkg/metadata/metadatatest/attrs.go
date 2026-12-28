@@ -1831,6 +1831,22 @@ func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
 	if _, _, err := ns.Create(ctx, alice, top, []byte("listed"), metadata.NewFile{Type: entity.Directory, Mode: 0o770, ACL: sent}); err != nil {
 		t.Errorf("a create whose access list takes the place of one past the limit: %v", err)
 	}
+	// A directory's copy of a CREATOR OWNER entry is one OWNER@ entry that a
+	// descriptor spells as two, so half the limit fits and one more does not;
+	// a file's copy counts one.
+	pass.Flags, pass.Who = entity.ACEFileInherit|entity.ACEDirInherit, entity.CreatorOwner
+	for _, c := range []struct {
+		entries int
+		typ     entity.FileType
+		full    bool
+	}{{entity.MaxACEs / 2, entity.Directory, false}, {entity.MaxACEs/2 + 1, entity.Directory, true}, {entity.MaxACEs/2 + 1, entity.Regular, false}} {
+		must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: append(slices.Repeat([]entity.ACE{pass}, c.entries),
+			allow(entity.Everyone, entity.ModeRights(7, true)))})))
+		name := fmt.Appendf(nil, "owner-%d-%v", c.entries, c.typ)
+		if _, _, err := ns.Create(ctx, alice, top, name, metadata.NewFile{Type: c.typ, Mode: 0o770}); isCode(err, merrs.ErrNoSpace) != c.full || (err != nil) != c.full {
+			t.Errorf("a create of type %v under %d inheritable CREATOR OWNER entries: %v, want it refused for space %v", c.typ, c.entries, err, c.full)
+		}
+	}
 }
 
 // MoveAccess stores each file's time and changes nothing else in its record,
