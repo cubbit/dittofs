@@ -507,19 +507,23 @@ func TestSecInfoAnswersTheRemedy(t *testing.T) {
 }
 
 // ListShares lists every share the caller would be admitted to, by its name
-// and path, a quiesced one included, and no hidden one; a quiesced share its client rules refuse
+// and path, a quiesced one included, and no hidden one nor one
+// it holds no grant on; a quiesced share its client rules refuse
 // is not listed, by ListShares or by the pseudo-filesystem. Asked for one
 // share by name, in any case, it answers that share alone, or none for one it
 // would not list.
 func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
-	s.addShare(t, "admin$", "/admin")
+	private := s.addShare(t, "admin$", "/admin")
+	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: private, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	quiet := s.addShare(t, "quiet", "/quiet")
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: quiet, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	s.must(t, s.cp.SetShareState(ctx, quiet, entity.ShareEnabled, entity.ShareQuiesced))
 	hidden := s.addShare(t, "hidden", "/hidden")
+	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: hidden, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: hidden, SMB: entity.SMBHidden}, 0)))
+	s.addShare(t, "ungranted", "/ungranted")
 	closed := s.addShare(t, "closed", "/closed")
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: closed, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: closed,
@@ -540,7 +544,7 @@ func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 			t.Errorf("ListShares, the refusing share paused %v: %v", paused, got)
 		}
 		for name, want := range map[string]string{"data": "data", "DaTa": "data", "quiet": "quiet",
-			"admin$": "", "hidden": "", "closed": "", "absent": "", "/data": ""} {
+			"admin$": "", "hidden": "", "ungranted": "", "closed": "", "absent": "", "/data": ""} {
 			reads := 0
 			s.beforeShareRead = func() { reads++ }
 			list, err := s.ListShares(ctx, admin, name)

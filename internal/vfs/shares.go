@@ -98,12 +98,12 @@ func shareInfo(sh entity.Share, p entity.ExportPolicy) vfs.ShareInfo {
 // show it gone for the pause. Leave it out if a client is found that maps a
 // listed share it cannot reach yet to an error it does not retry.
 //
-// decision: the listing runs admission alone and consults no grant, so a
-// share is listed to a caller its grants refuse, as an SMB server's share
-// enumeration lists a share whose ACL refuses the caller. Only a share's
-// existence and name are shown; Root refuses the caller. Check the grant
-// on the root, as the pseudo-filesystem's listing does, if share names are
-// found to be secret.
+// decision: the listing runs admission alone, which refuses a caller no grant
+// reaches, and judges nothing on the share's root, so a share whose root's
+// access list refuses the caller is listed, as an SMB server's share
+// enumeration lists one. Only its existence and name are shown. Judge the root
+// too, as the pseudo-filesystem's listing does, if share names are found to be
+// secret.
 func (fs *Filesystem) ListShares(ctx context.Context, c vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
