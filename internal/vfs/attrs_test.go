@@ -1267,6 +1267,48 @@ func TestAChownHoldingTheRightNamesOnlyTheCaller(t *testing.T) {
 	}
 }
 
+// A chgrp by a caller other than the file's owner asks change the owner too,
+// and gives the file only a group the caller is in (RFC 7 §7.4). Catches a
+// chgrp kept to the file's owner, whatever its ACL grants.
+func TestAChgrpHoldingTheRightNamesTheCallersGroups(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	ids := func(gid, sid string) entity.ProtocolIDs {
+		return entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: gid}, {Scheme: entity.SchemeSID, Value: sid}}
+	}
+	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: ids("2000", "sid-staff")}
+	finance := entity.Group{Principal: entity.NewGroup(), Name: "finance", IDs: ids("2001", "sid-finance")}
+	for _, g := range []entity.Group{staff, finance} {
+		s.must(t, errOf(s.cp.PutGroup(ctx, g, 0, entity.Alloc{})))
+	}
+	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
+	for _, row := range []struct {
+		name  string
+		right entity.AccessMask
+		to    entity.Principal
+		want  error
+	}{
+		{"bob holding change the owner gives alice's file a group of his", entity.WriteOwner, staff.Principal, nil},
+		{"bob holding change the owner gives alice's file another group", entity.WriteOwner, finance.Principal, vfs.ErrPerm},
+		{"bob holding write attributes gives alice's file a group of his", entity.WriteAttributes, staff.Principal, vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		want := s.record(t, h).Group
+		if row.want == nil {
+			want = row.to
+		}
+		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.right, Who: s.bob.Principal}}}
+		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(row.to)}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if got := s.record(t, h).Group; got != want {
+			t.Errorf("%s: the file has the group %v after, want %v", row.name, got, want)
+		}
+	}
+}
+
 // A truncate's clear of setuid and setgid changes the mode alone: a named
 // entry of the stored ACL, which a chmod would merge, is kept as it was.
 func TestATruncatesSetIDClearKeepsTheACL(t *testing.T) {
