@@ -1880,7 +1880,8 @@ func testACLSetIsOneTransaction(t *testing.T, kvo Opener) {
 // audit list stays the inherited one unless the set names it, which asks the
 // system-security right. A file inheriting only audit entries gets the
 // access list the create's mode implies, the umask applied. A set RFC 19
-// §2.8 refuses creates nothing. All of it is the create's own transaction.
+// §2.8 refuses creates nothing. An inherited list is auto-inherited as the
+// parent's is, and one the set names is not. All of it is the create's own transaction.
 func testCreateWithACL(t *testing.T, kvo Opener) {
 	var faults *kvtest.FaultKV
 	f := newFS(t, func(tb testing.TB) kv.KV {
@@ -1893,7 +1894,8 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	top, _ := f.create(alice, pub, "audited", directory(0o777))
 	inherits := entity.ACEFileInherit | entity.ACEDirInherit
-	must(t, errOf(files.SetAttrs(ctx, sec, top, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAccess | entity.ACLAudit, ACL: entity.ACL{
+	must(t, errOf(files.SetAttrs(ctx, sec, top, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags, ACL: entity.ACL{
+		Flags: entity.ACLAutoInherited, AuditFlags: entity.ACLAutoInherited,
 		Entries: []entity.ACE{
 			allow(entity.Everyone, entity.ModeRights(7, true)),
 			{Type: entity.ACEAllow, Flags: inherits, Mask: entity.ReadData, Who: finance},
@@ -1908,8 +1910,8 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	// audit list is kept, and the mode is the list's, 0660, where the mode
 	// sent gives 0644 and the umask would cut the group's write.
 	h, made := f.create(sec, top, "listed", metadata.NewFile{Type: entity.Regular, Mode: 0o4644, Umask: 0o022, ACL: access})
-	if got := f.acl(h); made.Mode != 0o4660 || !reflect.DeepEqual(got, entity.ACL{Entries: sent, Audit: inherited}) {
-		t.Errorf("a create carrying an access list: mode %o and ACL %+v; want 4660, the list as sent and the inherited audit list %+v", made.Mode, got, inherited)
+	if got := f.acl(h); made.Mode != 0o4660 || !reflect.DeepEqual(got, entity.ACL{Entries: sent, Audit: inherited, AuditFlags: entity.ACLAutoInherited}) {
+		t.Errorf("a create carrying an access list: mode %o and ACL %+v; want 4660, the list as sent with no flag, and the inherited audit list %+v, auto-inherited", made.Mode, got, inherited)
 	}
 
 	// Naming the audit list asks the system-security right, and creates
@@ -1927,6 +1929,14 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 		t.Errorf("an administrator's create naming both lists stored %+v, want both as sent", got)
 	}
 
+	// The lists' flags are the set's where it names them.
+	flagged := &entity.ACLSet{ACL: entity.ACL{Entries: sent, Audit: own, Flags: entity.ACLAutoInherited, AuditFlags: entity.ACLProtected},
+		Parts: entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags}
+	h, _ = f.create(sec, top, "flagged", metadata.NewFile{Type: entity.Regular, Mode: 0o644, ACL: flagged})
+	if got := f.acl(h); !reflect.DeepEqual(got, flagged.ACL) {
+		t.Errorf("a create naming both lists and their flags stored %+v, want %+v as sent", got, flagged.ACL)
+	}
+
 	// The audit list alone, with nothing inherited: the mode governs, the
 	// umask applied, its list defaulted (RFC 19 §4.1), beside the audit
 	// list sent.
@@ -1942,13 +1952,15 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 		t.Errorf("a create naming the access list without its flags stored access flags %b, want none", got.Flags)
 	}
 
-	// A parent passing down only an audit entry: the new file inherits no
-	// access entry, so the umask is applied, and its list holds the entries
-	// the mode left implies, defaulted, which grant the owner the file.
+	// A parent, its lists not auto-inherited, passing down only an audit
+	// entry: the new file inherits no access entry, so the umask is applied,
+	// and its list holds the entries the mode left implies, defaulted, which
+	// grant the owner the file.
 	logged, _ := f.create(alice, pub, "logged", directory(0o777))
 	must(t, errOf(files.SetAttrs(ctx, sec, logged, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAudit, ACL: entity.ACL{
 		Audit: []entity.ACE{audit(entity.Everyone, inherits)},
 	}})))
+	inherited = []entity.ACE{audit(entity.Everyone, 0)}
 	h, made = f.create(alice, logged, "notes", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022})
 	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o644 || !reflect.DeepEqual(got, want) {
 		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 644 and %+v", made.Mode, got, want)
@@ -2007,7 +2019,7 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	d, made := f.create(alice, top, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o027})
 	want := entity.ACLFromMode(0o750, true).Entries
 	for _, e := range passed {
-		e.Flags |= entity.ACEInheritOnly | entity.ACEInherited
+		e.Flags |= entity.ACEInheritOnly
 		want = append(want, e)
 	}
 	if got := f.acl(d); made.Mode&entity.ModeRWX != 0o750 || !reflect.DeepEqual(got.Entries, want) || got.Flags != 0 {
@@ -2021,6 +2033,20 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	h, _ := f.create(alice, d, "f", regular(0o660))
 	if err := files.Authorize(ctx, bob, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("bob's read and write of a file the entry kept inherit-only reaches: %v", err)
+	}
+
+	// Under an auto-inherited list the copies are marked and the new list is
+	// auto-inherited; the entries the mode implies come from no parent, and
+	// are not marked.
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: passed, Flags: entity.ACLAutoInherited})))
+	d, _ = f.create(alice, top, "auto", directory(0o750))
+	want = entity.ACLFromMode(0o750, true).Entries
+	for _, e := range passed {
+		e.Flags |= entity.ACEInheritOnly | entity.ACEInherited
+		want = append(want, e)
+	}
+	if got := f.acl(d); !reflect.DeepEqual(got, entity.ACL{Entries: want, Flags: entity.ACLAutoInherited}) {
+		t.Errorf("a directory inheriting only inherit-only entries of an auto-inherited list holds %+v; want %+v, auto-inherited", got, want)
 	}
 
 	// A deny counts as an effective access entry, and so does an allow the

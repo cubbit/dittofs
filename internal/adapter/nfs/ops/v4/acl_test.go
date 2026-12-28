@@ -667,10 +667,10 @@ func (f *aclFixture) dirWith(t *testing.T, name string, s vfs.ACLSet) vfs.Handle
 }
 
 // inheritedByDir is e, inheritable by files and directories, as a new
-// directory inherits it: one entry, in effect and passed on, marked inherited
-// (RFC 19 section 4.4).
+// directory inherits it: one entry, in effect and passed on, and not marked
+// inherited, since the parent's list is not auto-inherited (RFC 19 section
+// 4.4).
 func inheritedByDir(e vfs.ACE) []vfs.ACE {
-	e.Flags |= vfs.ACEInherited
 	return []vfs.ACE{e}
 }
 

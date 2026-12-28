@@ -668,7 +668,7 @@ func testInheritance(t *testing.T, kvo Opener) {
 	inherits := entity.ACEFileInherit | entity.ACEDirInherit
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	top, _ := f.create(alice, pub, "projects", directory(0o755))
-	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: []entity.ACE{
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Flags: entity.ACLAutoInherited, Entries: []entity.ACE{
 		{Type: entity.ACEAllow, Mask: full, Who: entity.Owner}, // alice's own, not inherited
 		{Type: entity.ACEAllow, Flags: inherits, Mask: full, Who: entity.CreatorOwner},
 		{Type: entity.ACEAllow, Flags: inherits, Mask: modify, Who: finance},
@@ -677,7 +677,7 @@ func testInheritance(t *testing.T, kvo Opener) {
 	sub, _ := f.create(bob, top, "bobs", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o022})
 	doc, _ := f.create(bob, sub, "doc", metadata.NewFile{Type: entity.Regular, Mode: 0o777, Umask: 0o022})
 	holds := func(acl entity.ACL, flags entity.ACEFlags) bool {
-		return slices.Equal(acl.Entries, []entity.ACE{
+		return acl.Flags == entity.ACLAutoInherited && slices.Equal(acl.Entries, []entity.ACE{
 			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: full, Who: entity.Owner},
 			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: modify, Who: finance},
 		})
@@ -685,12 +685,12 @@ func testInheritance(t *testing.T, kvo Opener) {
 	subACL, err := files.ACL(ctx, f.admin, sub, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
 	if !holds(subACL, inherits) {
-		t.Errorf("the subdirectory should hold OWNER@ full and finance modify, each in effect and inheritable: %+v", subACL.Entries)
+		t.Errorf("the subdirectory should hold OWNER@ full and finance modify, each in effect, inheritable and inherited, in an auto-inherited list: %+v", subACL)
 	}
 	docACL, err := files.ACL(ctx, f.admin, doc, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
 	if !holds(docACL, 0) {
-		t.Errorf("the file should hold OWNER@ full and finance modify: %+v", docACL.Entries)
+		t.Errorf("the file should hold OWNER@ full and finance modify, each inherited, in an auto-inherited list: %+v", docACL)
 	}
 	if err := files.Authorize(ctx, bob, doc, nil, nil, entity.WriteData|entity.Delete); err != nil {
 		t.Errorf("bob cannot write or delete his own file: %v", err)
@@ -703,7 +703,7 @@ func testInheritance(t *testing.T, kvo Opener) {
 	bobsACL, err := files.ACL(ctx, f.admin, bobs, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
 	if !holds(bobsACL, 0) {
-		t.Errorf("bob's file in alice's subfolder should hold OWNER@ full and finance modify: %+v", bobsACL.Entries)
+		t.Errorf("bob's file in alice's subfolder should hold OWNER@ full and finance modify, each inherited, in an auto-inherited list: %+v", bobsACL)
 	}
 	must(t, errOf(files.SetAttrs(ctx, f.admin, bobs, entity.Attrs{}.WithOwner(carol.Principal), nil, nil)))
 	if err := files.Authorize(ctx, carol, bobs, nil, nil, entity.WriteData|entity.Delete); err != nil {

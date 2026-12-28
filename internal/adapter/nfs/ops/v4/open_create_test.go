@@ -553,10 +553,10 @@ func TestACreateNamingNoFileIsInval(t *testing.T) {
 }
 
 // inheritedByFile is e, inheritable by files, as a new file inherits it: the
-// entry in effect, its inheritance flags dropped, marked inherited (RFC 8881
-// section 6.4.3).
+// entry in effect, its inheritance flags dropped, and not marked inherited,
+// since the parent's list is not auto-inherited (RFC 19 section 4.4).
 func inheritedByFile(e vfs.ACE) vfs.ACE {
-	e.Flags = e.Flags&^(vfs.ACEFileInherit|vfs.ACEDirInherit) | vfs.ACEInherited
+	e.Flags &^= vfs.ACEFileInherit | vfs.ACEDirInherit
 	return e
 }
 

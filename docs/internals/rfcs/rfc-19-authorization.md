@@ -954,8 +954,21 @@ and MS-DTYP 2.5.3.4 compute it:
   would give it. RFC 22 spells the one entry as two on the wire ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 - **The inherited flag.** A copy carries the inherited flag when the parent's
   list carries the auto-inherited flag, and the new list carries the
-  auto-inherited flag when the parent's does. A parent's protected flag does not
-  pass to children; a list with the protected flag set inherits nothing.
+  auto-inherited flag when the parent's does. A list with no copy in it, or one
+  the create's set names, does not take the flag from the parent. A parent's
+  protected flag does not pass to children; a list with the protected flag set
+  inherits nothing.
+
+  > decision: [RFC 8881 §6.4.3.2](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3.2)
+  > says a server SHOULD set the inherited flag on every copy, whatever the
+  > parent's list says, and that a new object's lists should take the parent's
+  > auto-inherited flag, copy or no copy. This follows Windows instead
+  > (MS-DTYP 2.5.3.4.2), so a file reads the same over both protocols. The
+  > cost: a new directory that inherits no audit entry shows no auto-inherited
+  > flag on its audit list, so an NFSv4.1 client that propagates by that
+  > section takes a new audit entry no further down than that directory.
+  > Overturned if a client is found to propagate audit entries that way.
+
 - **The create's mode is an *and*.** It limits the inherited effective entries
   as a `chmod` merge would limit them, and never adds an entry or a right the
   inherited ACL did not hold, but to a list inheriting no effective access
