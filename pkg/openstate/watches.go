@@ -18,7 +18,10 @@ type Watches interface {
 	// Watch registers who's watch of the changes to dir that m names, and
 	// with recursive of those below it too. It is volatile and never
 	// reclaimed: in grace it is ErrGrace, and it ends with the client's
-	// lease, a revoke or Unwatch. A client past its watches here is ErrDelay.
+	// lease, a revoke or Unwatch, or once dir is marked for deletion or
+	// removed, which its client is told by one last ChangeDeletePending,
+	// whatever m names. On a directory so marked it is ErrDeletePending. A
+	// client past its watches here is ErrDelay.
 	Watch(ctx context.Context, who Caller, dir FileKey, recursive bool, m ChangeMask) (WatchID, error)
 	// Unwatch ends who's watch w, dropping the changes it has not reported.
 	Unwatch(ctx context.Context, who Caller, w WatchID) error
@@ -80,6 +83,9 @@ func (v watches) Watch(ctx context.Context, who Caller, dir FileKey, recursive b
 		if _, err := t.admit(who, dir.Shard, false); err != nil {
 			return err
 		}
+		if e.pending != nil {
+			return ErrDeletePending
+		}
 		// decision: a watch carries no session mark, as only an open, a lock
 		// state and a grant are marked: a watch is SMB's, whose every call has
 		// a session, so the mark would never refuse one. Mark it from
@@ -126,6 +132,15 @@ func (t *Table) dropWatch(e *entry, w *watch) {
 	delete(e.watches, w.id.Token)
 	t.release(e, watchRef(w.id))
 	_ = t.charge(w.client, cappedWatches, -1, false)
+}
+
+// endWatches ends every watch on e's directory, which is marked for deletion or
+// removed, and has out tell each so in place of the changes it held.
+func (t *Table) endWatches(e *entry, out *outbox) {
+	for _, w := range e.watches {
+		t.dropWatch(e, w)
+		out.notes = append(out.notes, noteOut{w.client, w.id, []Change{{What: ChangeDeletePending}}})
+	}
 }
 
 func (v watches) Changed(ctx context.Context, dir FileKey, ch Change) {

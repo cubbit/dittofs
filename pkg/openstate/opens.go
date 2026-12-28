@@ -151,7 +151,7 @@ type OpenPrior struct {
 // OpenUpdate is a change made through an open; nil or zero fields change
 // nothing.
 type OpenUpdate struct {
-	Delete          *bool // set or clear the file's delete pending, the disposition
+	Delete          *bool // set or clear the file's delete pending, the disposition; set on a directory, it ends the watches on it
 	Suspend, Resume entity.TimeMask
 }
 
@@ -218,8 +218,9 @@ type Opens interface {
 	//
 	// A nil tx, with a nil toName and a zero toDir, is the entry's removal, by
 	// an unlink or a rename over it that has committed: the opens made through
-	// it keep no entry, as one made by handle keeps none. A nil tx beside a
-	// toName is ErrInvalid. The service calls Renamed under f's admission lock.
+	// it keep no entry, as one made by handle keeps none, and a directory's
+	// watches end. A nil tx beside a toName is ErrInvalid. The service calls
+	// Renamed under f's admission lock.
 	Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte, fold entity.FoldRule, tx *RenameTx) error
 	// Entry is the entry the open o of f was made through, its directory
 	// and its name there as renames have moved them, or a lock state's
@@ -1511,10 +1512,12 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 
 func (v opens) Update(ctx context.Context, who Caller, id entity.OpenID, u OpenUpdate) error {
 	t := v.t
-	if _, err := t.running(); err != nil {
+	sink, err := t.running()
+	if err != nil {
 		return err
 	}
-	return t.withOpen(who, OpenRef{Kind: RefOpened, Open: id}, nil, seqOther, func(e *entry, o *open) error {
+	var out outbox
+	err = t.withOpen(who, OpenRef{Kind: RefOpened, Open: id}, nil, seqOther, func(e *entry, o *open) error {
 		if u.Delete != nil && o.Mode.Access&entity.Delete == 0 {
 			return ErrAccess
 		}
@@ -1551,10 +1554,13 @@ func (v opens) Update(ctx context.Context, who Caller, id entity.OpenID, u OpenU
 				e.pending = nil
 			case e.pending == nil:
 				e.pending = pendingFrom(o, who.Principal)
+				t.endWatches(e, &out)
 			}
 		}
 		return nil
 	})
+	out.raise(t, sink)
+	return err
 }
 
 func (v opens) DeletePending(_ context.Context, f FileKey) (pending bool, err error) {
@@ -1681,11 +1687,13 @@ func (t *Table) unrecord(ctx context.Context, e *entry, o *open) (bool, error) {
 // closeOpen drops o from e, its file's entry, under its step, with the lock
 // states under it, their locks and their waiters, and the grant covering it
 // if it was the last open covered; the waiters either frees go to out. A
-// mark, which closePending answers, makes the file delete pending, and the
-// last close of a delete-pending file returns the pending unlink.
+// mark, which closePending answers, makes the file delete pending, which ends a
+// directory's watches, and the last close of a delete-pending file returns the
+// pending unlink.
 func (t *Table) closeOpen(ctx context.Context, e *entry, o *open, mark *entity.DeleteRecord, out *outbox) *entity.DeleteRecord {
 	if mark != nil {
 		e.pending = mark
+		t.endWatches(e, out)
 	}
 	freed := false
 	for _, ls := range e.lstates {

@@ -69,13 +69,15 @@ func (r *renaming) of(dir entity.FileID, name []byte) bool {
 // transaction if a reconnect is seen refused for the old name.
 func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte, fold entity.FoldRule, tx *RenameTx) error {
 	t := v.t
-	if _, err := t.running(); err != nil {
+	sink, err := t.running()
+	if err != nil {
 		return err
 	}
 	if tx == nil && toName != nil {
 		return fmt.Errorf("%w: a rename to a new name with no transaction", ErrInvalid)
 	}
-	return t.step(f.ID, func(e *entry) error {
+	var out outbox
+	err = t.step(f.ID, func(e *entry) error {
 		if err := e.unsettled(); err != nil {
 			return err
 		}
@@ -110,6 +112,7 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 			return err
 		case tx == nil:
 			t.move(e, r)
+			t.endWatches(e, &out)
 			for _, o := range kept {
 				t.save(ctx, e, o)
 			}
@@ -124,6 +127,8 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 		}
 		return nil
 	})
+	out.raise(t, sink)
+	return err
 }
 
 // move gives the opens of e made through r's old entry its new one, and the

@@ -46,17 +46,18 @@ const (
 
 // The values of open state's enumerations.
 const (
-	ChangeRemove    = state.ChangeRemove
-	ChangeRename    = state.ChangeRename
-	ChangeAddEntry  = state.ChangeAddEntry
-	ChangeAttrs     = state.ChangeAttrs
-	ChangeSetID     = state.ChangeSetID
-	ChangeSize      = state.ChangeSize
-	ChangeTimes     = state.ChangeTimes
-	ChangeSecurity  = state.ChangeSecurity
-	ChangeStreams   = state.ChangeStreams
-	ChangeEnumerate = state.ChangeEnumerate
-	ChangeReplace   = state.ChangeReplace
+	ChangeRemove        = state.ChangeRemove
+	ChangeRename        = state.ChangeRename
+	ChangeAddEntry      = state.ChangeAddEntry
+	ChangeAttrs         = state.ChangeAttrs
+	ChangeSetID         = state.ChangeSetID
+	ChangeSize          = state.ChangeSize
+	ChangeTimes         = state.ChangeTimes
+	ChangeSecurity      = state.ChangeSecurity
+	ChangeStreams       = state.ChangeStreams
+	ChangeEnumerate     = state.ChangeEnumerate
+	ChangeDeletePending = state.ChangeDeletePending
+	ChangeReplace       = state.ChangeReplace
 
 	GrantNone   = state.GrantNone
 	GrantRead   = state.GrantRead

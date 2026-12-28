@@ -360,7 +360,7 @@ func (fs *Filesystem) createLocked(ctx context.Context, a *admitted, c vfs.Call,
 	}
 	r.Dir.After = fs.attrs(ctx, a, dir)
 	if added {
-		fs.changedIn(ctx, dir, openstate.Change{What: openstate.ChangeAddEntry, Name: name})
+		fs.changedIn(ctx, dir, openstate.Change{What: openstate.ChangeAddEntry, Name: name, Dir: r.File.IsDir()})
 	}
 	return r, nil
 }
@@ -546,7 +546,7 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.UnlinkResult{}, false, err
 	}
 	r.Dir.After = fs.attrs(ctx, a, dir.H)
-	fs.changedIn(ctx, dir.H, openstate.Change{What: openstate.ChangeRemove, Name: name})
+	fs.changedIn(ctx, dir.H, openstate.Change{What: openstate.ChangeRemove, Name: name, Dir: f.IsDir()})
 	fs.entryGone(ctx, a, f, fileOf(dir.H), name)
 	fs.releaseOrphan(ctx, f, orphan)
 	return r, false, nil
@@ -736,10 +736,10 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		r.Moved = &vfs.WCC{After: fs.attrs(ctx, a, srcH)}
 	}
 	if fd == td {
-		fs.changedIn(ctx, from.H, openstate.Change{What: openstate.ChangeRename, Name: fromName, To: toName})
+		fs.changedIn(ctx, from.H, openstate.Change{What: openstate.ChangeRename, Name: fromName, To: toName, Dir: src.IsDir()})
 	} else {
-		fs.changedIn(ctx, from.H, openstate.Change{What: openstate.ChangeRemove, Name: fromName})
-		fs.changedIn(ctx, to, openstate.Change{What: openstate.ChangeAddEntry, Name: toName})
+		fs.changedIn(ctx, from.H, openstate.Change{What: openstate.ChangeRemove, Name: fromName, Dir: src.IsDir()})
+		fs.changedIn(ctx, to, openstate.Change{What: openstate.ChangeAddEntry, Name: toName, Dir: src.IsDir()})
 	}
 	if replaces {
 		fs.entryGone(ctx, a, *dst, fileOf(to), toName)
@@ -823,8 +823,9 @@ func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.Fi
 	return orphan, moved.Load(), openErr(err)
 }
 
-// entryGone tells open state that name in dir, an entry of f, is removed,
-// so the opens made through it no longer name it.
+// entryGone tells open state that name in dir, an entry of f, is removed, so
+// the opens made through it no longer name it and, for a directory, the watches
+// on it end.
 func (fs *Filesystem) entryGone(ctx context.Context, a *admitted, f vfs.File, dir entity.FileID, name []byte) {
 	if err := fs.opens.Renamed(ctx, keyOf(f), dir, name, entity.FileID{}, nil, a.share.Fold, nil); err != nil {
 		// The entry is gone; an open's stale name only reports a change

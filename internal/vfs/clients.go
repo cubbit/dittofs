@@ -54,10 +54,10 @@ func (fs *Filesystem) whoFor(ctx context.Context, c vfs.Call, cl vfs.ClientID, r
 //
 // decision: a disabled or deleted principal is release-only (RFC 18 §3.7,
 // RFC 19 §3.1). The calls that only give state back, Close, Unlock,
-// CancelLock, FreeState, TestState, ReclaimComplete and AckRecall, act as the
-// principal resolution names in its refusal, so a client whose account went
-// can still close, unlock and free what it holds, which would otherwise block
-// every other client until its lease ends. Every other call, each that grants
+// CancelLock, Unwatch, FreeState, TestState, ReclaimComplete and AckRecall, act
+// as the principal resolution names in its refusal, so a client whose account
+// went can still close, unlock and free what it holds, which would otherwise
+// block every other client until its lease ends. Every other call, each that grants
 // state or reads or writes data, takes resolution's refusal: this is the one
 // place a refusal becomes an answer, and only for a ReleaseOnly. Such a
 // caller acts with no groups, no grant and no flag, and open state still

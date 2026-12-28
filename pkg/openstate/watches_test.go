@@ -3,6 +3,7 @@ package openstate
 import (
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -155,6 +156,57 @@ func TestWatchInGrace(t *testing.T) {
 	g.renew(t, a)
 	if _, err := g.Watches().Watch(ctx, a, in(1), false, names); !errors.Is(err, ErrGrace) {
 		t.Errorf("Watch in grace: %v, want ErrGrace", err)
+	}
+}
+
+// RFC 14 L74: marking a directory for deletion, by a disposition or by the close of an
+// open that asked delete on close, ends each watch on it at once, though another open
+// still holds the directory. Its client is told in place of the changes the watch held,
+// whatever its filter, and never again; the watch above hears nothing; and no watch is
+// taken until the mark is cleared. Catches a client told only when the directory is
+// unlinked, which its own open puts off, and a filter that drops the word.
+func TestAMarkEndsADirectorysWatches(t *testing.T) {
+	for _, onClose := range []bool{false, true} {
+		f := newFixture(t)
+		a, b := f.caller(t, smb("a")), f.caller(t, smb("b"))
+		dir, r := f.dirIn(t, "d", false)
+		above := FileKey{Share: dir.Share, Shard: dir.Shard, ID: r.Via}
+		r.Access = rd | del
+		kept := f.mustOpen(t, b, dir, r)
+		r.DeleteOnClose = onClose
+		marker := f.mustOpen(t, a, dir, r)
+		w := f.watch(t, b, dir, false, ChangeSize)
+		f.watch(t, a, above, true, ^ChangeMask(0))
+		f.changed(dir, ChangeSize, "x", false)
+		f.changed(dir, ChangeSize, "held", false)
+		f.sink.takeNotes()
+
+		set := func(o Open, who Caller, v bool) error {
+			return f.Opens().Update(ctx, who, o.ID, OpenUpdate{Delete: &v})
+		}
+		if onClose {
+			f.close(t, a, marker)
+		} else if err := set(marker, a, true); err != nil {
+			t.Fatal(err)
+		}
+		want := []noteOut{{b.Client, w, []Change{{What: ChangeDeletePending}}}}
+		if got := f.sink.takeNotes(); !reflect.DeepEqual(got, want) {
+			t.Errorf("delete on close %v: the mark reported %+v, want %+v", onClose, got, want)
+		}
+		if err := f.Watches().Unwatch(ctx, b, w); !errors.Is(err, ErrBadState) {
+			t.Errorf("delete on close %v: Unwatch of the ended watch: %v, want ErrBadState", onClose, err)
+		}
+		if _, err := f.Watches().Watch(ctx, b, dir, false, names); !errors.Is(err, ErrDeletePending) {
+			t.Errorf("delete on close %v: a new watch on the marked directory: %v, want ErrDeletePending", onClose, err)
+		}
+		if err := set(kept, b, false); err != nil {
+			t.Fatal(err)
+		}
+		again := f.watch(t, b, dir, false, ChangeSize)
+		f.changed(dir, ChangeSize, "y", false)
+		if got := f.sink.takeNotes(); len(got) != 1 || got[0].w != again {
+			t.Errorf("delete on close %v: once the mark was cleared a change reported %+v, want it on the new watch alone", onClose, got)
+		}
 	}
 }
 

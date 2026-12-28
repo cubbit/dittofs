@@ -67,6 +67,13 @@ func (ws *watchers) on(share entity.ShareID, what openstate.ChangeMask) (set, re
 	return set, recursive
 }
 
+// forget drops watch w, which has ended.
+func (ws *watchers) forget(w vfs.WatchID) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	delete(ws.set, w)
+}
+
 // drop ends client c's watches on share, or every one of them for the zero
 // share.
 func (ws *watchers) drop(c entity.ClientID, share entity.ShareID) {
@@ -93,7 +100,9 @@ func (ws *watchers) dropShard(c entity.ClientID, s openstate.ShardID) {
 
 // Watch sets a watch of w.Dir for the call's client: of its entries'
 // changes that w.Filter names, and with w.Recursive of those below it too.
-// The caller must be granted listing the directory.
+// The caller must be granted listing the directory. One marked for deletion, or
+// removed and held by an open alone, is ErrDeletePending: nothing changes in it
+// any more.
 //
 // decision: a pseudo directory is refused ErrInvalid: it holds no open
 // state, and changes only with the share list. Overturned by a client seen
@@ -127,6 +136,9 @@ func (fs *Filesystem) Watch(ctx context.Context, c vfs.Call, w vfs.WatchSpec) (v
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpWatch, w.Dir, nil, nil, entity.ListDirectory); err != nil {
 		return vfs.WatchID{}, storeErr(err)
 	}
+	if d.Nlink == 0 && !d.IsRoot() {
+		return vfs.WatchID{}, vfs.ErrDeletePending
+	}
 	// The watch is recorded here before a change it matches can be
 	// delivered: a delivery waits on this lock.
 	fs.watchers.mu.Lock()
@@ -147,7 +159,7 @@ func (fs *Filesystem) Unwatch(ctx context.Context, c vfs.Call, w vfs.WatchID) er
 		return err
 	}
 	defer done()
-	who, err := fs.who(ctx, c, c.Client)
+	who, err := fs.whoFor(ctx, c, c.Client, true)
 	if err != nil {
 		return err
 	}
@@ -174,16 +186,16 @@ func (fs *Filesystem) Unwatch(ctx context.Context, c vfs.Call, w vfs.WatchID) er
 	if err := fs.watches.Unwatch(ctx, who, w); err != nil {
 		return openErr(err)
 	}
-	fs.watchers.mu.Lock()
-	delete(fs.watchers.set, w)
-	fs.watchers.mu.Unlock()
+	fs.watchers.forget(w)
 	return nil
 }
 
 // Notify delivers the changes client c's watch w matched, those its holder
 // may traverse to, decided at delivery, after every Notify called for c
-// before it. A watch no longer held here
-// delivers nothing: one raised beside its end arrives after it.
+// before it. A watch no longer held here delivers nothing: one raised beside
+// its end arrives after it. A ChangeDeletePending names no entry, so it is
+// delivered whatever its holder may traverse, and the watch, which it ended, is
+// forgotten.
 //
 // decision: the holder is decided as admitted when it set the watch, not
 // admitted afresh, as a delivery comes on no call: a share grant withdrawn
@@ -203,7 +215,11 @@ func (fs *Filesystem) Notify(c entity.ClientID, w openstate.WatchID, ch []openst
 		if !ok {
 			return
 		}
-		ch = slices.DeleteFunc(slices.Clone(ch), func(x openstate.Change) bool { return !fs.reaches(ctx, h, x) })
+		if ch[0].What == openstate.ChangeDeletePending { // it comes alone
+			fs.watchers.forget(w)
+		} else {
+			ch = slices.DeleteFunc(slices.Clone(ch), func(x openstate.Change) bool { return !fs.reaches(ctx, h, x) })
+		}
 		if len(ch) > 0 && cb.Notify(ctx, w, ch) != nil {
 			fs.callbackErrors.WithLabelValues("Notify").Inc()
 		}
@@ -312,7 +328,7 @@ func (fs *Filesystem) entryChanged(ctx context.Context, a *admitted, ref *vfs.Op
 	if ref != nil && (ref.Kind == openstate.RefOpened || ref.Kind == openstate.RefLocked) {
 		dir, name, err := fs.opens.Entry(ctx, a.who(), keyOf(f), *ref)
 		if err == nil && name != nil {
-			fs.changedIn(ctx, entity.NewHandle(f.Share, dir), openstate.Change{What: what, Name: name})
+			fs.changedIn(ctx, entity.NewHandle(f.Share, dir), openstate.Change{What: what, Name: name, Dir: f.IsDir()})
 			return
 		}
 	}
@@ -324,7 +340,7 @@ func (fs *Filesystem) entryChanged(ctx context.Context, a *admitted, ref *vfs.Op
 		return
 	}
 	if name, err := fs.nameIn(ctx, up, f.ID); err == nil {
-		fs.changed(ctx, up, openstate.Change{What: what, Name: name})
+		fs.changed(ctx, up, openstate.Change{What: what, Name: name, Dir: true})
 	}
 }
 
