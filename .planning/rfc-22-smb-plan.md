@@ -846,7 +846,7 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   HMAC-SHA256, AES-CMAC and AES-GMAC; an unsigned request after setup and a bad signature each
   `STATUS_ACCESS_DENIED` on its message ID with the connection kept, but a `CANCEL` with a bad
   signature closing it unanswered; the AES-GMAC cancel bit; keyless sessions exempt; Microsoft's
-  published test vectors, or a Windows client's captures where none is published; the session
+  published test vectors, or a Samba capture where none is published; the session
   key's first 16 bytes for signing, the whole key only for AES-256 encryption (MS-SMB2
   3.3.5.5.3), with a 32-byte Kerberos key's vector run under both AES-128 and AES-256 (catching
   the whole key used under 128 and a cut key under 256), and on 2.x its first 16 bytes signing

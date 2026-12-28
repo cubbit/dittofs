@@ -4195,7 +4195,8 @@ encrypted SMB message, the inner one. A connection with no transform has no
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2
     3.3.5.2.4 fails it, and 3.3.4.1.1 zeroes the signature of the response to
-    a request the client did not sign.
+    a request the client did not sign. An interim is not signed either
+    (3.3.4.1.1): the final reply is, under the same message ID.
   - `RPCSEC_GSS`'s failed integrity or privacy check is `GARBAGE_ARGS`, an
     accepted reply whose verifier is the checksum of the request's sequence
     number under the context its header verifier proved (RFC 2203 §5.3.3.2),
@@ -4220,14 +4221,16 @@ encrypted SMB message, the inner one. A connection with no transform has no
   further one.
   A reply with lent segments (§5.3) is signed in its first part, where its
   header lies, moving only the reply's own bytes after it (`GrowHead`); a
-  checksum reads each part where it lies; a seal first joins the segments
-  into the reply's own buffer (`Join`), in the room its reservation already
-  counts for them, and seals there: the one copy, since sealing a segment
-  where it lies would encrypt a buffer the reply only borrows.
+  checksum reads each part where it lies, but SMB's; a seal first joins the
+  segments into the reply's own buffer (`Join`), in the room its reservation
+  already counts for them, and seals there: the one copy, since sealing a
+  segment where it lies would encrypt a buffer the reply only borrows. SMB
+  signs a joined reply too: Go's AES-GCM, which computes AES-GMAC, takes what
+  it authenticates in one piece.
 - Each transform is tested on its own with published test vectors (RFC 3961's,
-  and Microsoft's for SMB, or a Windows client's captures where none is
-  published), and the pipeline's tests run every
-  message kind through each transform and back.
+  and Microsoft's for SMB, or a Samba capture's where none is published; the
+  tests with a Windows client cover Windows itself), and the pipeline's tests
+  run every message kind through each transform and back.
 
 > ponytail: unwrap on the reader. One connection's receive rate is capped by
 > one core's decryption, about 2 GB/s for AES-GCM; multichannel and NFS
