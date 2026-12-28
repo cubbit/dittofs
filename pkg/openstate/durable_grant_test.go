@@ -61,6 +61,50 @@ func TestAnOpenIsDurableOnlyUnderHandleCaching(t *testing.T) {
 	}
 }
 
+// An open of a file with no entry left is recorded with the durability its
+// client is told of, not the one it asked. Catches the record written before
+// the open's durability is judged.
+func TestAnUnlinkedFilesOpenIsRecordedAsGranted(t *testing.T) {
+	const timeout = time.Minute
+	for name, c := range map[string]struct {
+		lease LeaseKey
+		want  GrantKind
+		held  entity.Durability
+	}{
+		"under no caching":              {},
+		"under a lease caching reads":   {lease: LeaseKey{1}, want: GrantRead},
+		"under a lease caching handles": {lease: LeaseKey{1}, want: rh, held: entity.DurabilityDurable},
+		"under a batch oplock":          {want: rwh, held: entity.DurabilityDurable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a := f.caller(t, smb("pc-a"))
+			file, r := f.fileIn(t, "disk")
+			r.Access = rd
+			first := f.mustOpen(t, a, file, r) // keeps the file through the unlink
+			f.unlink(t, file, "disk")
+			f.close(t, a, first)
+
+			r.Unlinked, r.Lease, r.Want = true, c.lease, c.want
+			o := f.mustOpen(t, a, file, keep(r, entity.DurabilityDurable, s1, timeout, 1))
+			kept := time.Duration(0)
+			if c.held != entity.DurabilityNone {
+				kept = timeout
+			}
+			if o.Durability != c.held || o.Durable.Timeout != kept {
+				t.Fatalf("answered durability %v for %v, want %v for %v", o.Durability, o.Durable.Timeout, c.held, kept)
+			}
+			got := f.stored(t, file)
+			if len(got) != 1 || got[0].Nonce != o.Ref.Token {
+				t.Fatalf("stored opens: %v, want the open's", ids(got))
+			}
+			if got[0].Durability != c.held || got[0].Timeout != kept {
+				t.Errorf("recorded with durability %v for %v, want %v for %v", got[0].Durability, got[0].Timeout, c.held, kept)
+			}
+		})
+	}
+}
+
 // Handle caching that a later open under the same lease key adds makes no
 // earlier open durable: its client was told it is not, so a replay still says
 // none, and its session's end closes it with its deny mode while the later one

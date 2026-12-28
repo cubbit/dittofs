@@ -65,7 +65,8 @@ func (e *entry) unsaved() bool {
 
 // persistLease writes the record of each persistent open on e that g
 // covers, so each carries the lease's kind and epoch as they now stand.
-// last's record, if g covers it, is written after every other one.
+// The record of last, if it has one and g covers it, is written after every
+// other one.
 //
 // ponytail: one write per record, so a failure part way leaves the records
 // written before it ahead of the table. A refused open saves them again;
@@ -81,7 +82,7 @@ func (t *Table) persistLease(ctx context.Context, e *entry, g *grant, last *open
 			}
 		}
 	}
-	if last != nil && last.persistent() && last.Grant == g.id {
+	if last != nil && (last.durable || last.persistent()) && last.Grant == g.id {
 		return t.persist(ctx, e, last)
 	}
 	return nil
@@ -153,23 +154,24 @@ func (t *Table) endedLocked(c entity.ClientID, s entity.SessionRef) bool {
 	return s != (entity.SessionRef{}) && gone
 }
 
-// persistOpen writes o, just granted on e, where it is persistent, and the
-// persistent opens the lease covering it covers, whose kind the open may
-// have widened. o's record is written last, so a failed write of another
+// persistOpen writes o, just granted on e, where it is persistent or keeps an
+// unlinked file, and the persistent opens the lease covering it covers, whose
+// kind the open may have widened. o's record is written last, so a failed write of another
 // leaves none of o's. A failed write takes o back out, as if it was refused;
 // the caller puts a widened lease back.
 //
-// decision: after a failed write o's record, which the store may still have
-// committed, is deleted once, best effort, finding none when the failure
-// came before it: the store is failing writes, and if the delete fails too
-// the next start installs the record and closes it at its Timeout. Retry the
-// delete on the timer if a store is found failing one write and not the
-// next.
+// decision: after a failed write a persistent o's record, which the store may
+// still have committed, is deleted once, best effort, finding none when the
+// failure came before it: the store is failing writes, and if the delete fails
+// too the next start installs the record and closes it at its Timeout. Retry
+// the delete on the timer if a store is found failing one write and not the
+// next. The record of an o that only keeps an unlinked file is left: the end
+// of the next start's grace closes it, and raises the file it leaves orphaned.
 func (t *Table) persistOpen(ctx context.Context, e *entry, o *open) error {
 	var err error
 	if g := e.grants[o.Grant.Token]; g != nil && g.id == o.Grant {
 		err = t.persistLease(ctx, e, g, o) // writes o's record too, last
-	} else if o.persistent() {
+	} else if o.durable || o.persistent() {
 		err = t.persist(ctx, e, o)
 	}
 	if err != nil && o.persistent() {

@@ -953,22 +953,18 @@ func (t *Table) addOpen(ctx context.Context, e *entry, f FileKey, o *open, r Ope
 	if !e.unlinked && !r.Unlinked {
 		return nil
 	}
-	// The file has no entry and this open holds it: it is written durable
-	// before the answer, guarding the File against the release, which finds
-	// its holders only in the store. Its record is keyed by an ID, which an
-	// NFS open takes now.
-	err := error(nil)
+	// The file has no entry and this open holds it: persistOpen writes its
+	// record before the answer, guarding the File against the release, which
+	// finds its holders only in the store. The record is keyed by an ID, which
+	// an NFS open takes now.
 	if o.ID == 0 {
-		if o.ID, err = t.nextOpenID(ctx); err == nil {
-			t.nameByID(o)
+		id, err := t.nextOpenID(ctx)
+		if err != nil {
+			t.dropOpen(e, o)
+			return err
 		}
-	}
-	if err == nil {
-		err = t.d.Opens.Put(ctx, o.share, o.record())
-	}
-	if err != nil {
-		t.dropOpen(e, o)
-		return err
+		o.ID = id
+		t.nameByID(o)
 	}
 	o.durable = true
 	return nil

@@ -598,8 +598,8 @@ func TestUnversionedCreateKeepsAVersionedOpen(t *testing.T) {
 
 // A replayed create naming another lease key than its open's is refused; one
 // carrying no lease context is still the open's replay, and so is one naming
-// a key where the open has none, as MS-SMB2 3.3.5.9 compares the key only of
-// an open under a lease.
+// a key where neither a lease nor an oplock covers the open, as MS-SMB2
+// 3.3.5.9 compares the key only of an open under a lease.
 func TestCreateReplayUnderAnotherLeaseKey(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, smbMachine("pc-a"))
