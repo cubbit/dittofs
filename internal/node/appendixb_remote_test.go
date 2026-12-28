@@ -9,8 +9,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +218,88 @@ func TestRemoteSectionsRequireTheirKeys(t *testing.T) {
 	judged(t, "a namespace without remote.prefix", err, settings.ErrRequired, "remote.prefix")
 	err = f.check(t, settings.Delete(probeNamespace, "encrypts"), false)
 	judged(t, "a namespace without encrypts", err, settings.ErrRequired, "encrypts")
+}
+
+// storeCreateLine opens a store create a page shows as a command to run.
+var storeCreateLine = regexp.MustCompile(`^\s*(\$ )?dfsctl store create(\s|$)`)
+
+// missingInStoreCreates is every required key a store create shown in text
+// leaves out, each with the command's line, and how many commands were
+// judged. A command shown with the error it answers is not judged.
+func missingInStoreCreates(text string, required []string) (missing []string, judged int) {
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		if !storeCreateLine.MatchString(lines[i]) {
+			continue
+		}
+
+		at, command := i+1, lines[i]
+		for strings.HasSuffix(lines[i], `\`) && i+1 < len(lines) {
+			i++
+			command += "\n" + lines[i]
+		}
+
+		if i+1 < len(lines) && strings.HasPrefix(lines[i+1], "Error:") {
+			continue
+		}
+
+		judged++
+
+		for _, key := range required {
+			flag := `--setting[ =]['"]?` + regexp.QuoteMeta(key) + `=`
+			if key == "remote.credential" { // a file's content, never typed as a setting
+				flag = `--credential-file[ =]`
+			}
+
+			if !regexp.MustCompile(flag).MatchString(command) {
+				missing = append(missing, fmt.Sprintf("line %d: %s", at, key))
+			}
+		}
+	}
+
+	return missing, judged
+}
+
+// Every store create the README and the guide tell a reader to run states
+// each key the node requires of a store, so none of them is refused as
+// written. The generated command reference is not judged: it shows the flags,
+// not a command to run.
+func TestDocumentedStoreCreatesNameEveryRequiredSetting(t *testing.T) {
+	t.Parallel()
+
+	pages, err := filepath.Glob("../../docs/guide/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	required := remoteTable().RequiredAt(probeRemote.Kind)
+	if len(required) == 0 {
+		t.Fatal("the remote sections require no key of a store")
+	}
+
+	total := 0
+
+	for _, page := range append(pages, "../../README.md") {
+		if filepath.Base(page) == "cli.md" {
+			continue
+		}
+
+		text, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		missing, judged := missingInStoreCreates(string(text), required)
+		for _, m := range missing {
+			t.Errorf("%s %s is required and not stated by this store create", page, m)
+		}
+
+		total += judged
+	}
+
+	if total == 0 {
+		t.Error("no store create found in the README or the guide")
+	}
 }
 
 // Each write of a remote key Check judges over a whole record whose trust
