@@ -36,16 +36,20 @@ func askedCaching(s *protocol.State, a *createRequest) caching {
 	case wire.OplockLevelBatch:
 		return caching{want: allCaching}
 	case wire.OplockLevelLease:
-		var c caching
-		if v2 := a.Asked.LeaseV2; v2 != nil {
-			c = caching{lease: *v2, v2: true}
-		} else if v1 := a.Asked.Lease; v1 != nil {
-			c.lease = leaseContextV2{LeaseKey: v1.LeaseKey, LeaseState: v1.LeaseState}
-		}
-		if c.isLease() {
+		if c := askedLease(a); c.isLease() {
 			c.want = leaseKind(wire.LeaseState(c.lease.LeaseState))
 			return c
 		}
+	}
+	return caching{}
+}
+
+// askedLease is the lease a's context names, no lease without one.
+func askedLease(a *createRequest) caching {
+	if v2 := a.Asked.LeaseV2; v2 != nil {
+		return caching{lease: *v2, v2: true}
+	} else if v1 := a.Asked.Lease; v1 != nil {
+		return caching{lease: leaseContextV2{LeaseKey: v1.LeaseKey, LeaseState: v1.LeaseState}}
 	}
 	return caching{}
 }

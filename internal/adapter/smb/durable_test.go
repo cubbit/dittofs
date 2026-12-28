@@ -2,6 +2,7 @@ package smb_test
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -53,6 +54,49 @@ func TestACreateSentAgainOverTheWire(t *testing.T) {
 	}
 	if n := counted(t, d.Metrics, "dittofs_adapter_record_replays_total"); n != 1 {
 		t.Errorf("%v replays were counted, want 1", n)
+	}
+}
+
+// A client whose connection died signs in over another, naming the session it had, and
+// goes on with the file it had open: its reconnect is answered the same open, and the
+// FileId of that answer is served (RFC 22 §6.4). Catches a durable open closed with its
+// session, a context read at the wrong bytes, and an open taken back that no request on
+// the new session reaches.
+func TestAnOpenOutlivesItsConnection(t *testing.T) {
+	const (
+		cmdRead         = 0x0008
+		oplockBatch     = 0x09
+		statusEndOfFile = 0xC0000011
+
+		fileID = 64 // of a CREATE's reply (MS-SMB2 2.2.14)
+	)
+	d, svc := withPassword(t)
+	file(t, svc)
+	_, at := serve(t, d)
+	guid := bytes.Repeat([]byte{7}, 16)
+	old := signedIn(t, at)
+	first := old.asks(t, cmdCreate, old.connects(t, svc.Store.Share.Name), createsAt("f", readData, oplockBatch, "DH2Q", append(make([]byte, 16), guid...)))
+	if first.Status != 0 || !bytes.Contains(first.Body, []byte("DH2Q")) {
+		t.Fatalf("the CREATE was answered %+v, want a durable open", first)
+	}
+
+	c := on311(t, at)
+	c.Previous = old.ID
+	if r := c.signsIn(t, bare()); r.Status != 0 {
+		t.Fatalf("the second sign-in was answered %+v, want a success", r)
+	}
+	tree := c.connects(t, svc.Store.Share.Name)
+	back := slices.Concat(first.Body[fileID:fileID+16], guid, make([]byte, 4)) // no flags (MS-SMB2 2.2.13.2.12)
+	again := c.asks(t, cmdCreate, tree, createsAt("f", readData, 0, "DH2C", back))
+	if again.Status != 0 || !bytes.Equal(again.Body[fileID:fileID+8], first.Body[fileID:fileID+8]) || again.Body[2] != oplockBatch || bytes.Contains(again.Body, []byte("DH2Q")) {
+		t.Fatalf("the reconnect was answered %+v, want the open and its oplock, and no durable handle", again)
+	}
+
+	read := make([]byte, 49) // MS-SMB2 2.2.19
+	read[0], read[4] = 49, 1 // one byte, of an empty file
+	copy(read[16:], again.Body[fileID:fileID+16])
+	if r := c.asks(t, cmdRead, tree, read); r.Status != statusEndOfFile {
+		t.Errorf("a READ through it was answered %#x, want %#x", r.Status, uint32(statusEndOfFile))
 	}
 }
 

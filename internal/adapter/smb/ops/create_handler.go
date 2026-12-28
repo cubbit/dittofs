@@ -66,45 +66,24 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	if t.Pipe {
 		return createAnswer{}, errUnserved
 	}
-	req, path, err := openRequest(t, &a)
-	if err != nil {
-		return createAnswer{}, err
-	}
-	at, err := h.resolve(ctx, r.Call, t.Root, path, true)
+	c, err := h.creation(ctx, r, &a)
 	if err != nil {
 		return stopped(s, a.Name, err)
 	}
-	req.Dir, req.Name, req.H = at.dir, at.name, at.h
-	asked := askedCaching(s, &a)
-	asked.ask(s, &req)
-	d := req.Disposition
-	askDurable(s, r.Call.Channel.Replay, &a, &req)
-	// decision: the SIDs of a descriptor are looked up before the Open authorises
-	// the CREATE, so one that is then refused can leave a record of each principal
-	// it names. The ceiling is the directory's size, one record for each account it
-	// holds. Overturned by a lookup that makes no record.
-	undescribed := describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call}, &req)
-	if undescribed != nil && d == vfs.CreateNew {
-		return createAnswer{}, undescribed
-	}
-	name := a.Name
-	if path.stream == nil {
-		name, _, _ = strings.Cut(name, ":") // "f::$DATA" is f
-	}
-	open, err := s.Files.Reserve(name)
+	open, err := s.Files.Reserve(c.name)
 	if err != nil {
 		return createAnswer{}, err
 	}
-	res, err := h.VFS.Open(ctx, r.Call, req)
+	res, err := h.VFS.Open(ctx, r.Call, c.req)
 	if err != nil {
 		open.Release()
 		switch {
-		case undescribed != nil && errors.Is(err, vfs.ErrNotFound):
-			err = undescribed
-		case req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
-			err = &symlinkError{target: res.File.Target, before: len(path.dirs)}
-		case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
-			err = errPathNotFound // a directory the walk found, removed since
+		case c.undescribed != nil && errors.Is(err, vfs.ErrNotFound):
+			err = c.undescribed
+		case c.req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
+			err = &symlinkError{target: res.File.Target, before: c.before}
+		case c.gone != nil && errors.Is(err, vfs.ErrStale):
+			err = c.gone
 		}
 		return stopped(s, a.Name, err)
 	}
@@ -117,10 +96,10 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		open.Release()
 		open = first
 	} else {
-		open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, req.Lease
-		open.Action = translate.CreateAction(res.Created, d)
-		open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
-		open.LockReplay = a.Asked.DurableV2 != nil && res.Durability != vfs.DurabilityNone
+		open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, c.req.Lease
+		open.Action = translate.CreateAction(res.Created, c.disposition)
+		open.WriteThrough = res.WriteThrough
+		open.LockReplay = (a.Asked.DurableV2 != nil || a.Asked.ReconnectV2 != nil) && res.Durability != vfs.DurabilityNone
 		if g := res.Grant; g != nil && g.Key == (vfs.LeaseKey{}) {
 			open.Oplock = g.ID
 		} else if g != nil {
@@ -139,9 +118,67 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	}
 	setCurrent(s, open)
 	out := createAnswer{createResponse: createReply(t, &a, open, res)}
-	answerDurable(&a, asked.want, &res, &out.createResponse)
-	asked.answer(res.Grant, res.File.IsDir(), &out.createResponse)
+	answerDurable(&a, c.asked.want, &res, &out.createResponse)
+	c.asked.answer(res.Grant, res.File.IsDir(), &out.createResponse)
 	return out, nil
+}
+
+// creation is the one Open a CREATE makes, and what its refusal and its reply need of
+// what the client asked.
+type creation struct {
+	req         vfs.OpenRequest
+	asked       caching
+	name        string          // the path its open is kept with
+	disposition vfs.Disposition // the client's, where req's may be narrower (describe)
+	before      int             // how many components of the path come before its last
+	gone        error           // what a refusal as stale is answered, nil for the refusal itself
+	undescribed error           // why its descriptor cannot be given to a new file, nil if it can
+}
+
+// creation is what a, the CREATE r, asks. A refusal as stale says of a reconnect that the
+// open's file or its share is gone (RFC 22 §16.5), and else that a directory the walk
+// found was removed since.
+func (h *Handlers) creation(ctx context.Context, r *core.Request, a *createRequest) (creation, error) {
+	s := r.State.(*protocol.State)
+	if a.Asked.reconnects() {
+		return reconnectRequest(s, a)
+	}
+	req, path, err := openRequest(s.Tree, a)
+	if err != nil {
+		return creation{}, err
+	}
+	at, err := h.resolve(ctx, r.Call, s.Tree.Root, path, true)
+	if err != nil {
+		return creation{}, err
+	}
+	req.Dir, req.Name, req.H = at.dir, at.name, at.h
+	c := creation{asked: askedCaching(s, a), name: path.kept(a.Name), disposition: req.Disposition, before: len(path.dirs)}
+	if c.before > 0 {
+		c.gone = errPathNotFound
+	}
+	c.asked.ask(s, &req)
+	askDurable(s, r.Call.Channel.Replay, a, &req)
+	// A share that outlives its server loses no write it answered (RFC 22 §9.4).
+	outlives := s.Tree.Available && s.Conn.Negotiated.Load().Caps.Durable == protocol.DurablePersistent
+	req.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0 || outlives
+	// decision: the SIDs of a descriptor are looked up before the Open authorises
+	// the CREATE, so one that is then refused can leave a record of each principal
+	// it names. The ceiling is the directory's size, one record for each account it
+	// holds. Overturned by a lookup that makes no record.
+	c.undescribed = describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call}, &req)
+	if c.undescribed != nil && c.disposition == vfs.CreateNew {
+		return creation{}, c.undescribed
+	}
+	c.req = req
+	return c, nil
+}
+
+// kept is name, whose parts are p, as its open is kept with it: "f::$DATA" is f.
+func (p smbPath) kept(name string) string {
+	if p.stream == nil {
+		name, _, _ = strings.Cut(name, ":")
+	}
+	return name
 }
 
 // stopped is the answer of a CREATE of name on s's tree that err ends: a symbolic
@@ -300,16 +337,13 @@ func xattrs(eas []createEA) []vfs.Xattr {
 	return xs
 }
 
-// unservedContexts refuses the contexts of a CREATE that may not stand
-// together (RFC 22 Appendix D) and, after them, those that ask what is not
-// served: a reconnect, answered as one whose open is gone, and a shared virtual disk.
+// unservedContexts refuses the contexts of a CREATE that may not stand together
+// (RFC 22 Appendix D) and, after them, one that asks what is not served, a shared
+// virtual disk.
 func unservedContexts(c *createContexts) error {
-	v1 := c.Durable || c.Reconnect != nil
 	switch {
-	case c.DurableV2 != nil && (v1 || c.ReconnectV2 != nil), c.ReconnectV2 != nil && v1:
+	case c.DurableV2 != nil && c.Durable:
 		return errDurablePair
-	case c.Reconnect != nil, c.ReconnectV2 != nil:
-		return vfs.ErrNotFound
 	case c.SharedDisk:
 		return errUnserved
 	}

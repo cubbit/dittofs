@@ -1731,9 +1731,11 @@ naming it is `STATUS_OBJECT_NAME_NOT_FOUND`, whatever lease key it presents.
 FileId's persistent half, which names the open and its shard (§6.1), to that
 shard's primary, and find the open there. The path in the request is not used
 to route: a rename since the disconnect, or a shard move of the path, would
-send it to a primary that holds no such open. It succeeds only if every one of
-these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`, but for the name
-and the principal:
+send it to a primary that holds no such open. Nothing else the request asks is
+judged or carried out: not its access, its disposition, its options or a path that
+names no file. Its response states the caching the open holds, whatever level the
+request asks. It succeeds only if every one of these holds, and is otherwise
+`STATUS_OBJECT_NAME_NOT_FOUND`, but for the name and the principal:
 
 - the open is durable or persistent and its timeout has not run out;
 - the session's principal is the open's. Another principal is
@@ -1769,6 +1771,11 @@ holds an open of the same non-zero `CreateGuid`.
 > v1 status. For v1 too, the name is judged after the other conditions, where
 > 3.3.5.9.7 judges it before most of them: smbtorture's v1 test expects
 > `STATUS_OBJECT_NAME_NOT_FOUND` for another name with no lease context.
+
+> decision: `DH2C` is read on 2.1 too, where MS-SMB2 3.3.5.9.12 speaks of 3.x
+> alone. Ignored there, as `DH2Q` is, it would leave an ordinary `CREATE`, whose
+> disposition may truncate the file its client only wants back. Samba reads it so
+> too. Overturned if a 2.1 client is seen to send one.
 
 > decision: compare the name's last component alone, not its path, where
 > MS-SMB2 3.3.5.9.7 compares the file name the lease holds. The open keeps its

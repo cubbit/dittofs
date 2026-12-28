@@ -63,8 +63,48 @@ func askDurable(s *protocol.State, replay bool, a *createRequest, req *vfs.OpenR
 	}
 }
 
+// reconnects reports whether c names a durable open to take back.
+func (c *createContexts) reconnects() bool { return c.Reconnect != nil || c.ReconnectV2 != nil }
+
+// reconnectRequest is the Open of a, a CREATE on s that takes a durable open back after
+// its connection was lost, and the caching its reply is to tell of: whatever the open
+// holds. The FileId alone finds the open, so a's path is not looked up, and what else a
+// asks counts for nothing. Its last name is what a leased open's is compared with, one
+// that is no file's as an empty one, which is no open's (RFC 22 §6.4).
+//
+// decision: a DH2C is read on 2.1 too, where MS-SMB2 3.3.5.9.12 speaks of 3.x alone.
+// Ignored there it would leave an ordinary CREATE, which may truncate the file its client
+// only wants back (RFC 22 §6.4).
+func reconnectRequest(s *protocol.State, a *createRequest) (creation, error) {
+	var id uint64
+	var create [16]byte
+	switch c := &a.Asked; {
+	case c.DurableV2 != nil, c.ReconnectV2 != nil && (c.Durable || c.Reconnect != nil):
+		return creation{}, errDurablePair
+	case c.ReconnectV2 != nil:
+		id, create = c.ReconnectV2.FileIDPersistent, c.ReconnectV2.CreateGUID
+	default:
+		id = c.Reconnect.FileIDPersistent
+	}
+	ref, err := vfs.DecodeFileID(id)
+	if err != nil {
+		return creation{}, vfs.ErrNotFound
+	}
+	path, _ := parsePath(a.Name, s.Tree.Names, s.Tree.MaxNameBytes, false)
+	asked := askedLease(a)
+	if !asked.isLease() {
+		asked.want = allCaching
+	}
+	return creation{asked: asked, name: path.kept(a.Name), disposition: vfs.OpenExisting, gone: vfs.ErrNotFound, req: vfs.OpenRequest{
+		H:   s.Tree.Root, // which names the share where Name is empty
+		Dir: s.Tree.Root, Name: path.name, Disposition: vfs.OpenExisting,
+		Reconnect: &ref, CreateID: create, Lease: asked.lease.LeaseKey, Adopt: s.OfMachine(),
+	}}, nil
+}
+
 // answerDurable puts in out what res says that the open a asked holds: the durability
-// and the timeout the service answers, on a replay too, and never what a asked.
+// and the timeout the service answers, on a replay too, and never what a asked. A
+// reconnect is told neither (MS-SMB2 3.3.5.9.7, 3.3.5.9.12).
 //
 // A replay that asks less than a batch oplock, of an open that has one and is not
 // persistent, is told of no durability, though the open keeps it: want is the caching
@@ -72,7 +112,7 @@ func askDurable(s *protocol.State, replay bool, a *createRequest, req *vfs.OpenR
 func answerDurable(a *createRequest, want vfs.GrantKind, res *vfs.OpenResult, out *createResponse) {
 	persistent := res.Durability == vfs.DurabilityPersistent
 	leased := res.Grant != nil && res.Grant.Key != (vfs.LeaseKey{})
-	if res.Durability == vfs.DurabilityNone || (!persistent && !leased && want&vfs.GrantHandle == 0) {
+	if a.Asked.reconnects() || res.Durability == vfs.DurabilityNone || (!persistent && !leased && want&vfs.GrantHandle == 0) {
 		return
 	}
 	if a.Asked.DurableV2 == nil {
