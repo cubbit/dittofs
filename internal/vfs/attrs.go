@@ -359,9 +359,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	want, touch := rightsOf(a.caller.Identity, f, ch.Attrs), false
+	beside := ch.Attrs // what goes with a new owner or group, which ask a non-owner their own right
+	if a.caller.Principal != f.Owner {
+		beside.Mask &^= entity.AttrOwner | entity.AttrGroup
+	}
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
-	} else if ch.OnlyServerTimes() {
+	} else if beside.OnlyServerTimes() {
 		// A writer sets the access and modify times to the server's on
 		// write data alone (RFC 7 §7.7), as the store judges it: a caller
 		// holding it is decided on it, one without on write attributes.
@@ -374,7 +378,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, storeErr(err)
 		}
 		if touch = got&entity.WriteData != 0; touch {
-			want = entity.WriteData
+			want = want&^entity.WriteAttributes | entity.WriteData
 		}
 	}
 	// A size change through a read delegation or a read open is refused
