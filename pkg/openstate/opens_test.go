@@ -930,19 +930,31 @@ func TestExpiryDuringUnlinkRaisesOneClosed(t *testing.T) {
 }
 
 // An open whose durable record the store refuses is not held: it is
-// refused, and nothing of it is left to list or to deny another open.
+// refused, and nothing of it is left to list, to deny another open, or to
+// delay one for a delegation its client was never told of.
 func TestRefusedDurableOpenLeavesNothing(t *testing.T) {
-	f := newFixture(t)
-	a, b := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
-	file := anyFile() // the store holds no such file, so its open's record is refused
-	if _, err := f.open(a, file, OpenRequest{Unlinked: true, Access: rd, Deny: wr}); err == nil {
-		t.Fatal("an open whose record the store refuses was granted")
-	}
-	if recs := f.durable(t, file); len(recs) != 0 {
-		t.Errorf("the refused open left %d opens of its file", len(recs))
-	}
-	if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
-		t.Errorf("a write open after the refused deny-write: %v", err)
+	for name, c := range map[string]struct {
+		client Client
+		r      OpenRequest
+	}{
+		"denying writes":      {smb("pc-a"), OpenRequest{Deny: wr}},
+		"asking a delegation": {nfs("host-a", 1, entity.NewUser()), OpenRequest{Want: GrantRead}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a, b := f.caller(t, c.client), f.caller(t, smb("pc-b"))
+			file := anyFile() // the store holds no such file, so its open's record is refused
+			c.r.Unlinked, c.r.Access = true, rd
+			if _, err := f.open(a, file, c.r); err == nil {
+				t.Fatal("an open whose record the store refuses was granted")
+			}
+			if recs := f.durable(t, file); len(recs) != 0 {
+				t.Errorf("the refused open left %d opens of its file", len(recs))
+			}
+			if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
+				t.Errorf("another client's write open after the refused open: %v", err)
+			}
+		})
 	}
 }
 
