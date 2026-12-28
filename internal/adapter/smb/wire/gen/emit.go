@@ -215,10 +215,14 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 			fmt.Fprintf(b, "x.%s = d.Uint16s(l%s, %d)\n", f.name, f.count, f.max)
 		case f.kind == kChain && f.link != "":
 			// The members are counted first, by the steps Link walks, so the
-			// slice is made once.
+			// slice is made once, and not at all past the chain's most.
+			links := fmt.Sprintf("wire.Links(region, %d, %d)", f.align, least(g.byName[f.typ]))
+			if f.most > 0 {
+				links = fmt.Sprintf("d.Most(%s, %d)", links, f.most)
+			}
 			fmt.Fprintf(b, `{
 	region := %s
-	if n := wire.Links(region, %d, %d); n > 0 {
+	if n := %s; n > 0 {
 		x.%s = make([]%s, 0, n)
 	}
 	for at := 0; at < len(region) && d.Err == nil; {
@@ -231,7 +235,7 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 		x.%s = append(x.%s, el)
 	}
 }
-`, region(f, strconv.Itoa(f.max)), f.align, least(g.byName[f.typ]), f.name, f.typ, f.align, f.typ, f.name, f.name)
+`, region(f, strconv.Itoa(f.max)), links, f.name, f.typ, f.align, f.typ, f.name, f.name)
 		case f.kind == kChain:
 			// With no offset the first member follows the fixed part.
 			off := "d.Base+d.N"

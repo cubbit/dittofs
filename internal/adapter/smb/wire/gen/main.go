@@ -33,7 +33,8 @@
 //     a blank uint32 named L (create contexts); chain=L alone, with max and align: the same, filling
 //     the rest of the structure, so its last field (MS-FSCC 2.4's lists). A
 //     linked chain's align, 4 or 8, is each member's, and with pad the last is
-//     padded to it too (notification entries);
+//     padded to it too (notification entries), and with most=N a chain of more
+//     than N members is refused as it is decoded, before any is;
 //   - union on a []byte or integer discriminant, case=V on each arm, a struct
 //     whose bytes the discriminant's value V chooses, and default on one
 //     []byte arm, the bytes of any other, kept up to its max and none past
