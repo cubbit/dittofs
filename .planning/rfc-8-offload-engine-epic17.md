@@ -209,7 +209,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R38 | A clone copies only the source runs the journal holds at `asOf` newer than any ref over them, or under no ref; carved refs are adopted by the metadata-only batches, and the clone never waits on the remote tier | MUST | RFC 8 §9.1, E34 | T17.8 |
+| R38 | When both its shares have a flow, a clone copies only the source runs the journal holds at `asOf` newer than any ref over them, or under no ref, and every held run otherwise; carved refs are adopted by the metadata-only batches, and the clone never waits on the remote tier | MUST | RFC 8 §9.1, E34 | T17.8 |
 | R39 | A source ref whose chunk record is gone, or names a deleted block, is carried into the destination as uncarved, reading **Lost**, counted and logged at `Error` | MUST | RFC 8 §9.1, E34; RFC 6 §6.6, §7.2 | T17.8 |
 | R40 | A fill of the destination extent, by a demand read or by speculation, whose fetch resolved before the clone's journal step never installs | MUST NOT | RFC 8 §9.1 | T17.8 |
 
@@ -414,6 +414,7 @@ pkg/metadata/kvstore/clone.go       T17.8  the backstop's log; Content.WithLogge
 pkg/metadata/clone.go               T17.9  dropCloneHold returns the Orphaned its drop leaves
 pkg/openstate/durable.go            T17.9  CloneClose takes the Orphaned and reports it; its decision:
 internal/node/content/holds.go      T17.9  the adapter passes the Orphaned to CloneClose
+internal/node/content/content.go    T17.8  Compose passes the engine's logger to Content
 pkg/engine/
   read.go                           T17.2  the carved row's reply in file order, the remote class (D13)
   allocation.go                     T17.2  carved pieces clipped; paint's ponytail deleted
@@ -893,7 +894,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   share, and a destination share, with no flow, every held run copied (catches narrowing on a node
   with offload off, or into a share that cannot read the adopted refs); a source the store answers
   stale for at the narrowing, `Clone` answering `ErrStale` (catches a store answer surfaced as a
-  journal failure); the remote
+  journal failure); a lost carry through the node's composed content view, logged at `Error` to the
+  engine's logger (catches the logger left unwired); the remote
   unavailable throughout the first case, asserting the clone completes (catches a clone that
   fetches, R38).
 
