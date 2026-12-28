@@ -289,8 +289,9 @@ type Tree struct {
 // rights resolved, its oplock, zero with none or under a lease, whether it was
 // made with FILE_WRITE_THROUGH, which makes every WRITE on it stable (RFC 22
 // §9.4), whether its LOCKs are told from their replays, as those of a durable v2
-// or persistent open are (RFC 22 §6.5), and the order of its LOCKs, which Add
-// sets. A named pipe has no service open: its Ref is zero.
+// or persistent open are (RFC 22 §6.5), and the order of its LOCKs and what a
+// directory's is told of its changes, which Add sets, the second nil on any other.
+// A named pipe has no service open: its Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
@@ -300,14 +301,36 @@ type Open struct {
 	WriteThrough bool
 	LockReplay   bool
 	Locks        *OpenLocks
+	Watch        *OpenWatch
 	// Path is the path the CREATE named, as its client spelled it: relative to
 	// the share, with no backslash before it, and empty for the share's root.
 	Path string
 	// NextEA is how many of the file's extended attributes the open's scan of
 	// them has answered (MS-SMB2 3.3.5.20.1's CurrentEaIndex, from 0).
 	NextEA int
+	// Directory is whether the open's file is a directory, which never changes.
+	Directory bool
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
+}
+
+// Close has o begin to close: what waits on it is answered, its LOCK and its
+// CHANGE_NOTIFYs, and its watch taken back from the service. One that comes later finds
+// it closed.
+func (o Open) Close(ctx context.Context) {
+	o.Locks.Close(ctx)
+	if o.Watch != nil {
+		o.Watch.Close(ctx)
+	}
+}
+
+// Ended is Close of an open that has ended at the service, with all it held: a LOCK
+// that waits is answered lock, and the service asked nothing.
+func (o Open) Ended(lock error) {
+	o.Locks.Ended(lock)
+	if o.Watch != nil {
+		o.Watch.Ended()
+	}
 }
 
 // LockOwner is the owner of the byte-range locks client takes through o: the
@@ -361,8 +384,8 @@ func (f *FileIDs) Reserve(path string) (Open, error) {
 	return Open{Path: path, cost: &cost}, nil
 }
 
-// Add enters open, with no LOCK yet, stores the FileId it issues in the entry's ID
-// and answers it. The persistent half is vfs.EncodeFileID's of the open's shard and
+// Add enters open, with no LOCK or watch yet, stores the FileId it issues in the
+// entry's ID and answers it. The persistent half is vfs.EncodeFileID's of the open's shard and
 // OpenID, whose refusal Add answers: a named pipe's zero Ref is refused so. An
 // open of a tree not in the set, one disconnected while the open was being
 // made, is core.ErrNoTree. A refusal enters nothing, and leaves the caller to
@@ -389,6 +412,9 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 	f.last++
 	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
 	open.Locks = new(OpenLocks)
+	if open.Directory {
+		open.Watch = new(OpenWatch)
+	}
 	if f.opens == nil {
 		f.opens = map[uint64]Open{}
 	}
@@ -488,14 +514,14 @@ func (f *FileIDs) end() {
 	}
 }
 
-// closeLocks has every open of the table begin to close, as OpenLocks.Close does,
-// once end lets no other enter.
-func (f *FileIDs) closeLocks(ctx context.Context) {
+// close has every open of the table begin to close, as Open.Close does, once end lets
+// no other enter.
+func (f *FileIDs) close(ctx context.Context) {
 	f.mu.Lock()
 	opens := slices.Collect(maps.Values(f.opens))
 	f.mu.Unlock()
 	for _, o := range opens {
-		o.Locks.Close(ctx)
+		o.Close(ctx)
 	}
 }
 

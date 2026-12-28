@@ -253,6 +253,13 @@ var vectors = []vector{
 	{"OPLOCK_BREAK", false, "samba-lease-leasebreak-request", 0x0311, &wire.BreakAck{Lease: &wire.LeaseBreakAck{LeaseKey: id16("0df0dde0fe0fdcbaf20f221f01f02345"), LeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching}}},
 	{"OPLOCK_BREAK", true, "samba-lease-oplockbreak-reply", 0x0311, &wire.BreakAck{Oplock: wire.OplockBreak{OplockLevel: wire.OplockLevelII, FileIDPersistent: 0x920ec683, FileIDVolatile: 0xecbbd485}}},
 	{"OPLOCK_BREAK", true, "samba-lease-leasebreak-reply", 0x0311, &wire.BreakAck{Lease: &wire.LeaseBreakAck{LeaseKey: id16("0df0dde0fe0fdcbaf20f221f01f02345"), LeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching}}},
+	{"CHANGE_NOTIFY", false, "samba-lock-notify-entries-request", 0x0311, &wire.ChangeNotifyRequest{
+		Flags: 1, OutputBufferLength: 1000, FileIDPersistent: 0xc40da49d, FileIDVolatile: 0xc314612b, CompletionFilter: 3,
+	}},
+	{"CHANGE_NOTIFY", true, "samba-lock-notify-entries-reply", 0x0311, &wire.ChangeNotifyResponse{Entries: []wire.FileNotifyInformation{
+		{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
+		{Action: 1, FileName: "subdir-name"}, {Action: 2, FileName: "subdir-name"},
+	}}},
 }
 
 // golden reads one of wire's golden messages.

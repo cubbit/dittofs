@@ -37,8 +37,8 @@ func (h *Handlers) treeDisconnect(ctx context.Context, r *core.Request, _ treeDi
 	return treeDisconnectResponse{}, nil
 }
 
-// closeAll ends the wait of each LOCK on opens, which left the session's table, and
-// closes them, one after another on one context the connection's close does not end,
+// closeAll ends what waits on each of opens, which left the session's table, and closes
+// them, one after another on one context the connection's close does not end,
 // then repeats on the backoff of a held request those whose error waiting may clear,
 // until that context ends (RFC 20 §4.3).
 func (h *Handlers) closeAll(ctx context.Context, r *core.Request, opens []protocol.Open) {
@@ -48,7 +48,7 @@ func (h *Handlers) closeAll(ctx context.Context, r *core.Request, opens []protoc
 	ctx, cancel := r.Outlast(ctx)
 	defer cancel()
 	for _, o := range opens {
-		o.Locks.Close(ctx)
+		o.Close(ctx)
 	}
 	repeat(ctx, func() bool {
 		opens = slices.DeleteFunc(opens, func(o protocol.Open) bool {

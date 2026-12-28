@@ -148,11 +148,15 @@ func (h *Handlers) LockWaitOver(ctx context.Context, w vfs.LockWaiter) {
 	}
 }
 
-// ClientEnded answers every LOCK of client that waits, whose state the service has
-// released, its locks and waits included (RFC 22 §7).
+// ClientEnded answers every request of client that waits, a LOCK or a CHANGE_NOTIFY,
+// whose state the service has released, its locks, waits and watches included (RFC 22
+// §7, §8).
 func (h *Handlers) ClientEnded(client vfs.ClientID) {
 	for _, l := range h.waits.client(client) {
 		l.Ended(vfs.ErrRangeNotLocked)
+	}
+	for _, w := range h.watches.client(client) {
+		w.open.Ended()
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -146,12 +147,12 @@ func TestTheErrorTableIsTotal(t *testing.T) {
 // are the pairs RFC 22 §16.5 lists that arise, each on its command alone.
 func TestTheAnswersThatAreNoFailures(t *testing.T) {
 	want := map[error]string{
-		errMoreProcessing:   "SESSION_SETUP STATUS_MORE_PROCESSING_REQUIRED",
-		errInfoCut:          "QUERY_INFO STATUS_BUFFER_OVERFLOW",
-		errNotifyEnumDir:    "CHANGE_NOTIFY STATUS_NOTIFY_ENUM_DIR",
-		ioctl.ErrPipeCut:    "IOCTL STATUS_BUFFER_OVERFLOW",
-		ioctl.ErrReparseCut: "IOCTL STATUS_BUFFER_OVERFLOW",
-		ioctl.ErrCopyLimits: "IOCTL STATUS_INVALID_PARAMETER",
+		errMoreProcessing:         "SESSION_SETUP STATUS_MORE_PROCESSING_REQUIRED",
+		errInfoCut:                "QUERY_INFO STATUS_BUFFER_OVERFLOW",
+		protocol.ErrNotifyEnumDir: "CHANGE_NOTIFY STATUS_NOTIFY_ENUM_DIR",
+		ioctl.ErrPipeCut:          "IOCTL STATUS_BUFFER_OVERFLOW",
+		ioctl.ErrReparseCut:       "IOCTL STATUS_BUFFER_OVERFLOW",
+		ioctl.ErrCopyLimits:       "IOCTL STATUS_INVALID_PARAMETER",
 	}
 	got := map[error]string{}
 	for _, r := range Table(&Handlers{}).Errors.NotFailures() {

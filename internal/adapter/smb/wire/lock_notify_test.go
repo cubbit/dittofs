@@ -2,7 +2,6 @@ package wire_test
 
 import (
 	"bytes"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -106,53 +105,33 @@ func TestNotifyEntryRefusals(t *testing.T) {
 	}
 }
 
-// A reply's entries, padding counted, are written when they take the limit
-// exactly and refused at one byte over it, with nothing written: frame 618's
-// four take 144 bytes. A name with no padding of its own, and entries past
-// what any request may ask for, are held to it too.
-func TestNotifyEncodeWithin(t *testing.T) {
-	whole := golden(t, "samba-lock-notify-entries-reply")
-	var four wire.ChangeNotifyResponse
-	if _, err := four.DecodeWire(whole, 0x311); err != nil {
-		t.Fatal(err)
+// The size of a reply's entries is that of the Buffer they are encoded in, each one's
+// padding counted: names in each length of UTF-16 and of padding, one that is not
+// Unicode, and none at all. Catches a list taken for one that fits the client's buffer
+// by a byte too many, or refused though it fits.
+func TestNotifySize(t *testing.T) {
+	entries := func(names ...string) (es []wire.FileNotifyInformation) {
+		for _, n := range names {
+			es = append(es, wire.FileNotifyInformation{Action: 1, FileName: n})
+		}
+		return es
 	}
-	one := func(name string) *wire.ChangeNotifyResponse {
-		return &wire.ChangeNotifyResponse{Entries: []wire.FileNotifyInformation{{Action: 1, FileName: name}}}
-	}
-	huge := &wire.ChangeNotifyResponse{Entries: make([]wire.FileNotifyInformation, 8<<20/12+1)}
-	for _, c := range []struct {
-		name  string
-		from  *wire.ChangeNotifyResponse
-		limit int
-		size  int // the reply written, 0 for none
-	}{
-		{"four entries at their size", &four, 144, len(whole)},
-		{"four entries one byte over", &four, 143, 0},
-		{"a padded name at its size", one("a"), 16, 8 + 16},
-		{"a padded name whose padding is over", one("a"), 15, 0},
-		{"a name with no padding at its size", one("ab"), 16, 8 + 16},
-		{"a name with no padding one byte over", one("ab"), 15, 0},
-		{"no entry and no room", &wire.ChangeNotifyResponse{}, 0, 8},
-		{"entries past MaxTransactSize", huge, 8 << 20, 0},
-		{"a name past its maximum", one(strings.Repeat("a", 32768)), 8 << 20, 0},
+	for name, es := range map[string][]wire.FileNotifyInformation{
+		"none":                        nil,
+		"a name with no padding":      entries("ab"),
+		"a padded name":               entries("a"),
+		"padded, the last one too":    entries("a", "abc", "a"),
+		"three bytes a character":     entries("\uf03a", "日本語"),
+		"a surrogate pair":            entries("\U0001F600", "a\U0001F600"),
+		"a path, and an empty name":   entries(`sub\dir\f`, ""),
+		"a name as long as it may be": entries(strings.Repeat("a", 32767)),
 	} {
-		out := resources.Buf{B: []byte("before")}
-		err := c.from.EncodeWithin(c.limit, 0x311, &out)
-		if c.size == 0 {
-			if !errors.Is(err, wire.ErrNotifyBuffer) || string(out.B) != "before" {
-				t.Errorf("%s: %v, %d bytes in the output; want ErrNotifyBuffer and the 6 before it", c.name, err, len(out.B))
-			}
-			continue
+		var out resources.Buf
+		if err := (&wire.ChangeNotifyResponse{Entries: es}).EncodeWire(0x311, &out); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		if err != nil || len(out.B) != len("before")+c.size {
-			t.Errorf("%s: %d bytes written (%v), want %d", c.name, len(out.B)-len("before"), err, c.size)
+		if got, want := wire.NotifySize(es), len(out.B)-wire.NotifyFixed; got != want {
+			t.Errorf("%s: %d bytes, want the %d they are written in", name, got, want)
 		}
-		if c.from == &four && !bytes.Equal(out.B[len("before"):], whole) {
-			t.Errorf("%s: written\n  %x\nwant\n  %x", c.name, out.B[len("before"):], whole)
-		}
-	}
-	// A name the encoder cannot write is not one too long for the reply.
-	if err := one("a\xff").EncodeWithin(1000, 0x311, &resources.Buf{}); err == nil || errors.Is(err, wire.ErrNotifyBuffer) {
-		t.Errorf("a name that is not WTF-8: %v, want a refusal other than ErrNotifyBuffer", err)
 	}
 }

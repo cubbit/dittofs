@@ -103,6 +103,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	}
 	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
 	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
+	open.Directory = res.File.IsDir()
 	if open.ID, err = s.Files.Add(open); err != nil {
 		open.Release()
 		if errors.Is(err, core.ErrNoTree) {

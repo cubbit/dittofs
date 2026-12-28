@@ -222,32 +222,10 @@ func (c *contest) element(r vfs.ByteRange, flags uint32) []byte {
 	return append(binary.LittleEndian.AppendUint32(b, flags), 0, 0, 0, 0)
 }
 
-// closing is the body of a CLOSE of the open (MS-SMB2 2.2.15).
-func (c *contest) closing() []byte {
-	b := binary.LittleEndian.AppendUint64([]byte{24, 0, 0, 0, 0, 0, 0, 0}, c.id.Persistent)
-	return binary.LittleEndian.AppendUint64(b, c.id.Volatile)
-}
-
-// on is a request on the client's tree.
-func (c *contest) on(cmd uint16, body ...byte) smbclient.Request {
-	r := c.Request(cmd, body...)
-	r.Tree = c.tree
-	return r
-}
-
-// cancel is the CANCEL of r, which takes no message ID of its own.
-func (c *contest) cancel(r smbclient.Request) []byte {
-	return c.Encode(smbclient.Request{Command: cmdCancel, ID: r.ID, Session: r.Session, Tree: r.Tree, Body: empty})
-}
-
-// sends sends rs, each in a record of its own.
-func (c *contest) sends(t *testing.T, rs ...smbclient.Request) {
-	t.Helper()
-	var msgs [][]byte
-	for _, r := range rs {
-		msgs = append(msgs, c.Encode(r))
-	}
-	send(t, c.Client, msgs...)
+// closeOf is the body of a CLOSE of the open id names (MS-SMB2 2.2.15).
+func closeOf(id wire.FileID) []byte {
+	b := binary.LittleEndian.AppendUint64([]byte{24, 0, 0, 0, 0, 0, 0, 0}, id.Persistent)
+	return binary.LittleEndian.AppendUint64(b, id.Volatile)
 }
 
 // waits sends a LOCK of r, and returns once the client is told that it waits.

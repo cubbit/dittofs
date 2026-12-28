@@ -5,6 +5,7 @@ package ops
 import (
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -22,6 +23,13 @@ type Handlers struct {
 	Now func() time.Time
 	// Reads is what READ draws its data's buffers from, protocol.NewReadPool's.
 	Reads *resources.BufPool
+	// Settings is the adapter's settings now, which bound how long a request is
+	// held.
+	Settings func() settings.SMB
+	// Changes is what the changes kept for the opens' next CHANGE_NOTIFYs are charged
+	// to.
+	Changes *resources.Budget
 
-	waits lockWaits
+	waits   lockWaits
+	watches watches
 }

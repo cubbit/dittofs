@@ -757,3 +757,31 @@ func TestARemovalClosesAConnectionHandedOverAsItsLoopEnds(t *testing.T) {
 		}
 	})
 }
+
+// Settings answers what the server was built with, then what the last Reconfigure
+// applied, and a refused one changes nothing. Catches a bound read from the settings of
+// the start.
+func TestSettingsAreTheLastApplied(t *testing.T) {
+	b := budgets()
+	adaptertest.CheckLeaks(t, b)
+	first := drainOn("127.0.0.1")
+	first.MaxVersion = 2
+	srv, _ := servingCapturing(t, b, first)
+	is := func(when string, v core.Version) {
+		t.Helper()
+		if got := srv.Settings().(testproto.Settings).MaxVersion; got != v {
+			t.Errorf("%s: the settings' version is %d, want %d", when, got, v)
+		}
+	}
+	is("as built", 2)
+	next, refused := first, first
+	next.MaxVersion, refused.MaxVersion = 1, 3
+	if err := srv.Reconfigure(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	is("reconfigured", 1)
+	if err := srv.Reconfigure(t.Context(), refused); err == nil {
+		t.Fatal("a version past the last was applied")
+	}
+	is("after a refusal", 1)
+}

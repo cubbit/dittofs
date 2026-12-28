@@ -37,7 +37,7 @@ const (
 	cmdTreeDisconnect      = 0x0004
 	cmdCancel              = 0x000C
 	cmdEcho                = 0x000D
-	cmdUnserved            = 0x000F // CHANGE_NOTIFY, a command the table has no row for yet
+	cmdUnserved            = 0x0011 // SET_INFO, a command the table has no row for yet
 	flagServerToRedir      = 0x00000001
 	flagAsyncCommand       = 0x00000002
 	flagRelated            = 0x00000004
@@ -397,7 +397,7 @@ func handled(d adapter.Deps) (*ops.Handlers, *protocol.Registry) {
 		Log:     slog.New(slog.DiscardHandler),
 	}
 	sessions := protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
-	h := &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now, Reads: protocol.NewReadPool()}
+	h := &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now, Reads: protocol.NewReadPool(), Settings: loopback, Changes: resources.NewBudget("notify", 1<<20)}
 	clients.Callbacks = smb.NewCallbacks(sessions, h)
 	return h, sessions
 }

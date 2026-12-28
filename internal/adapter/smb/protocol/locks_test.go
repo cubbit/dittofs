@@ -28,7 +28,7 @@ func TestASessionsOpensCloseToLocks(t *testing.T) {
 	if !takes(o) {
 		t.Fatal("an open takes no LOCK")
 	}
-	f.closeLocks(t.Context())
+	f.close(t.Context())
 	if withdrawn != 1 || len(answers) != 1 || !errors.Is(answers[0], vfs.ErrRangeNotLocked) {
 		t.Errorf("the LOCK that waited was taken back %d times and answered %v; want once, and %v", withdrawn, answers, vfs.ErrRangeNotLocked)
 	}

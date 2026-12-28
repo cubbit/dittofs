@@ -91,7 +91,7 @@ func endings() map[string]ending {
 		"a LOCK of the same range that is to fail at once": {end: another(contended, lockExclusive|lockFailNow, statusLockNotGranted), refused: statusLockNotGranted, holds: 1},
 		"a LOCK of another range":                          {end: another(vfs.ByteRange{Offset: 20, Length: 1}, lockShared, 0), refused: statusLockNotGranted, holds: 1},
 		"the CLOSE of its open": {end: func(t *testing.T, c *contest, _ smbclient.Request) map[uint64]uint32 {
-			q := c.on(cmdClose, c.closing()...)
+			q := c.on(cmdClose, closeOf(c.id)...)
 			c.sends(t, q)
 			return sent(0, q)
 		}, refused: statusRangeNotLocked},
