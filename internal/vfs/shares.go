@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -88,7 +89,9 @@ func shareInfo(sh entity.Share, p entity.ExportPolicy) vfs.ShareInfo {
 }
 
 // ListShares is every share not hidden that the caller would be admitted to,
-// each without its maximal access, which only Root computes.
+// each without its maximal access, which only Root computes; with a name, the
+// one of them it names under the share-name fold, looked up in the name index,
+// or none.
 //
 // decision: a quiesced share is listed. Its refusal is a retry, not a
 // refusal of the caller, and a listing that dropped every paused share would
@@ -101,30 +104,58 @@ func shareInfo(sh entity.Share, p entity.ExportPolicy) vfs.ShareInfo {
 // existence and name are shown; Root refuses the caller. Check the grant
 // on the root, as the pseudo-filesystem's listing does, if share names are
 // found to be secret.
-func (fs *Filesystem) ListShares(ctx context.Context, c vfs.Call) ([]vfs.ShareInfo, error) {
+func (fs *Filesystem) ListShares(ctx context.Context, c vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	_, shares, err := fs.meta.ShareIndex().List(ctx)
+	ids, err := fs.listed(ctx, name)
 	if err != nil {
 		return nil, storeErr(err)
 	}
 	var out []vfs.ShareInfo
-	for _, sh := range shares {
-		a, ok, err := fs.wouldAdmit(ctx, c, sh.ID, hostMount)
+	for _, id := range ids {
+		a, ok, err := fs.wouldAdmit(ctx, c, id, hostMount)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			continue
 		}
+		if name != "" && entity.FoldShareName(a.share.Name) != entity.FoldShareName(name) {
+			continue // renamed since the index was read
+		}
 		if info := shareInfo(a.share, a.policy); !info.Hidden {
 			out = append(out, info)
 		}
 	}
 	return out, nil
+}
+
+// listed is the share name names, none where no share has it, or every share
+// for an empty name. A name no share may have is not looked up: a client
+// chose it, and its length could pass a store key's limit.
+func (fs *Filesystem) listed(ctx context.Context, name string) ([]entity.ShareID, error) {
+	if name == "" {
+		_, shares, err := fs.meta.ShareIndex().List(ctx)
+		ids := make([]entity.ShareID, len(shares))
+		for i, sh := range shares {
+			ids[i] = sh.ID
+		}
+		return ids, err
+	}
+	if !entity.ValidShareName(name) {
+		return nil, nil
+	}
+	id, err := fs.meta.ShareIndex().ByName(ctx, name)
+	switch {
+	case merrs.IsNotFoundError(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return []entity.ShareID{id}, nil
 }
 
 // wouldAdmit reports whether the call c would be admitted to share, now

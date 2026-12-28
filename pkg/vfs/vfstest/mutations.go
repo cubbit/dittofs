@@ -400,9 +400,9 @@ func (rec *Mutations) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 	return rec.s.SecInfo(ctx, c, dir, name)
 }
 
-func (rec *Mutations) ListShares(ctx context.Context, c vfs.Call) (_ []vfs.ShareInfo, err error) {
+func (rec *Mutations) ListShares(ctx context.Context, c vfs.Call, name string) (_ []vfs.ShareInfo, err error) {
 	defer rec.start(Mutation{Op: vfs.OpListShares})(&err)
-	return rec.s.ListShares(ctx, c)
+	return rec.s.ListShares(ctx, c, name)
 }
 
 func (rec *Mutations) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (_ vfs.FilesystemInfo, err error) {

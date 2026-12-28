@@ -256,7 +256,7 @@ func (Null) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte
 	return nil, nil
 }
 
-func (Null) ListShares(ctx context.Context, c vfs.Call) ([]vfs.ShareInfo, error) {
+func (Null) ListShares(ctx context.Context, c vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	return nil, nil
 }
 

@@ -41,9 +41,9 @@ func (c *calls) StatFS(ctx context.Context, call vfs.Call, h vfs.Handle) (vfs.Fi
 	return c.Service.StatFS(ctx, call, h)
 }
 
-func (c *calls) ListShares(ctx context.Context, call vfs.Call) ([]vfs.ShareInfo, error) {
+func (c *calls) ListShares(ctx context.Context, call vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	c.made = append(c.made, vfs.OpListShares)
-	return c.Service.ListShares(ctx, call)
+	return c.Service.ListShares(ctx, call, name)
 }
 
 func (c *calls) GetAttr(ctx context.Context, call vfs.Call, h vfs.Handle) (vfs.File, error) {

@@ -105,7 +105,7 @@ func TestANewShareAdmitsNobodyUntilGranted(t *testing.T) {
 			}
 		}
 		_, _, rooted = s.Root(ctx, call, vfs.ShareRef{Path: "/fresh"})
-		list, err := s.ListShares(ctx, call)
+		list, err := s.ListShares(ctx, call, "")
 		s.must(t, err)
 		listed = vfs.ErrAccess
 		if slices.ContainsFunc(list, func(i vfs.ShareInfo) bool { return i.Name == "fresh" }) {

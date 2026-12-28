@@ -508,7 +508,9 @@ func TestSecInfoAnswersTheRemedy(t *testing.T) {
 
 // ListShares lists every share the caller would be admitted to, by its name
 // and path, a quiesced one included, and no hidden one; a quiesced share its client rules refuse
-// is not listed, by ListShares or by the pseudo-filesystem.
+// is not listed, by ListShares or by the pseudo-filesystem. Asked for one
+// share by name, in any case, it answers that share alone, or none for one it
+// would not list.
 func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -527,7 +529,7 @@ func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 		if paused {
 			s.must(t, s.cp.SetShareState(ctx, closed, entity.ShareEnabled, entity.ShareQuiesced))
 		}
-		list, err := s.ListShares(ctx, admin)
+		list, err := s.ListShares(ctx, admin, "")
 		s.must(t, err)
 		var got []string
 		for _, i := range list {
@@ -536,6 +538,24 @@ func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 		slices.Sort(got)
 		if !slices.Equal(got, []string{"data at /data", "quiet at /quiet"}) {
 			t.Errorf("ListShares, the refusing share paused %v: %v", paused, got)
+		}
+		for name, want := range map[string]string{"data": "data", "DaTa": "data", "quiet": "quiet",
+			"admin$": "", "hidden": "", "closed": "", "absent": "", "/data": ""} {
+			reads := 0
+			s.beforeShareRead = func() { reads++ }
+			list, err := s.ListShares(ctx, admin, name)
+			s.beforeShareRead = nil
+			s.must(t, err)
+			var got string
+			for _, i := range list {
+				got += i.Name
+			}
+			if got != want {
+				t.Errorf("ListShares of %q, the refusing share paused %v: %q, want %q", name, paused, got, want)
+			}
+			if reads > 1 {
+				t.Errorf("ListShares of %q admitted the call to %d shares, want the named one alone", name, reads)
+			}
 		}
 		root, _, err := s.Root(ctx, admin, vfs.ShareRef{})
 		s.must(t, err)
@@ -546,6 +566,28 @@ func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 				t.Errorf("the pseudo-root lists the refusing share, paused %v, with handle %x", paused, e.Handle)
 			}
 		}
+	}
+}
+
+// A share renamed between the name index's read and its own is not answered
+// for the name it no longer has.
+func TestListSharesOfAShareBeingRenamed(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	sh, _, err := s.cp.Share(ctx, s.share)
+	s.must(t, err)
+	sh.Name = "media"
+	s.beforeShareRead = func() {
+		s.beforeShareRead = nil
+		s.must(t, errOf(s.cp.PutShare(ctx, sh, sh.Generation)))
+	}
+	admin := proven(s.fs.Admin.Principal, inLab)
+	list, err := s.ListShares(ctx, admin, "data")
+	if err != nil || len(list) != 0 {
+		t.Errorf("ListShares of data, renamed media meanwhile: %+v, %v, want none", list, err)
+	}
+	if list, err = s.ListShares(ctx, admin, "media"); err != nil || len(list) != 1 {
+		t.Errorf("ListShares of media, once renamed: %+v, %v, want it", list, err)
 	}
 }
 
@@ -1391,10 +1433,24 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 		want   error
 	}{{errors.New("disk gone"), vfs.ErrUnavailable}, {metadata.ErrInconsistent, vfs.ErrInconsistent}} {
 		s.beforeShareRead = func() { db.arm(c.inject) }
-		_, err := s.ListShares(t.Context(), admin)
+		_, err := s.ListShares(t.Context(), admin, "")
 		if !errors.Is(err, c.want) {
 			t.Errorf("ListShares with a share's read failing %v: %v", c.inject, err)
 		}
+		if _, err = s.ListShares(t.Context(), admin, "data"); !errors.Is(err, c.want) {
+			t.Errorf("ListShares of one share with its read failing %v: %v, want %v", c.inject, err, c.want)
+		}
+		s.beforeShareRead = nil
+		db.arm(c.inject)
+		if _, err = s.ListShares(t.Context(), admin, "data"); !errors.Is(err, c.want) {
+			t.Errorf("ListShares of one share with the name index failing %v: %v, want %v", c.inject, err, c.want)
+		}
+		db.arm(c.inject)
+		if list, err := s.ListShares(t.Context(), admin, strings.Repeat("a", entity.MaxShareName+1)); err != nil || len(list) != 0 {
+			t.Errorf("ListShares of a name too long for a share: %v, %v, want none and the store not read", list, err)
+		}
+		db.arm(nil)
+		s.beforeShareRead = func() { db.arm(c.inject) }
 		_, err = s.ReadDir(t.Context(), admin, root, 0, 0, vfs.EntryHandle)
 		if !errors.Is(err, c.want) {
 			t.Errorf("ReadDir with a share's read failing %v: %v", c.inject, err)
