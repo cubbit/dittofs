@@ -273,8 +273,8 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 // authorizeThrough is authorize for a call that may come through an open: the
 // open's grant then stands for the file's mode or ACL, whatever either says
 // since (RFC 7 §7.2). It stands only for the file it was made on, and only for
-// the rights it holds, privileged or not. The share grant, the file's flags and
-// its read-only marker, which no open outlives, still refuse. A nil through is a
+// the rights it holds, privileged or not. The share grant, the file's flags and,
+// for a change made here, its read-only marker still refuse. A nil through is a
 // call through none.
 func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, through *entity.OpenGrant) error {
 	if through == nil {

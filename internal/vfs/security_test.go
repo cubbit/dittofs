@@ -375,8 +375,9 @@ func TestAGroupGivenThroughAnOpenMeetsItsQuota(t *testing.T) {
 // A change of owner or group through an open is judged by the open's privilege
 // before its quota is asked, as the store judges it: a full group is refused its
 // quota through an open taken with backup intent, and the change itself through
-// one taken without, whatever the caller's share grant says by then. Catches the
-// quota asked by one privilege and the change by another.
+// one taken without, whatever the caller's share grant says by then. The caller's
+// own privilege counts on every call here, so that it differs from the open's in
+// both rows. Catches the quota asked by one privilege and the change by another.
 func TestTheQuotaOfAGroupGivenFollowsTheOpensPrivilege(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -393,6 +394,7 @@ func TestTheQuotaOfAGroupGivenFollowsTheOpensPrivilege(t *testing.T) {
 			ctx := t.Context()
 			carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
 			pc := d.smbClient(t, "carol-pc", carol.Principal)
+			pc.Caps |= vfs.PrivilegeOnEveryCall
 			staff := d.group(t, "staff")
 			h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
 			d.allow(t, h, carol.Principal, entity.WriteOwner)
