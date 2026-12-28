@@ -49,8 +49,8 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrNotDir, Status: wire.StatusNotADirectory},
 		{Err: vfs.ErrNotDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrIsDir, Status: wire.StatusFileIsADirectory},
-		// Zeroing, allocated ranges, sparse, a copy and a clone (MS-FSA 2.1.5.10).
-		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter},
+		// Zeroing, allocated ranges, sparse, a copy, a clone and a lock (MS-FSA 2.1.5.8, 2.1.5.10).
+		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl, wire.CommandLock}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrNameTooLong, Status: wire.StatusObjectNameInvalid},
 		{Err: vfs.ErrInvalid, Status: wire.StatusInvalidParameter},
 		{Err: &vfs.InvalidError{Cause: vfs.BadName}, Status: wire.StatusObjectNameInvalid},
@@ -176,6 +176,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		{Err: errEndOfFile, Status: wire.StatusEndOfFile},
+		{Err: errLockRange, Status: wire.StatusInvalidLockRange},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
@@ -214,7 +215,7 @@ func errorTable() *core.ErrorTable {
 // each has a row on its one command alone, and Gaps asks one on every command.
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
-		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,

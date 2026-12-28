@@ -16,6 +16,9 @@ const (
 	statusInvalidParameter      core.Status = 0xC000000D
 	statusEndOfFile             core.Status = 0xC0000011
 	statusAccessDenied          core.Status = 0xC0000022
+	statusFileLockConflict      core.Status = 0xC0000054
+	statusLockNotGranted        core.Status = 0xC0000055
+	statusRangeNotLocked        core.Status = 0xC000007E
 	statusInsufficientResources core.Status = 0xC000009A
 	statusMediaWriteProtected   core.Status = 0xC00000A2
 	statusNotSupported          core.Status = 0xC00000BB
@@ -23,6 +26,7 @@ const (
 	statusBadNetworkName        core.Status = 0xC00000CC
 	statusInternalError         core.Status = 0xC00000E5
 	statusCancelled             core.Status = 0xC0000120
+	statusInvalidLockRange      core.Status = 0xC00001A1
 	statusUserSessionDeleted    core.Status = 0xC0000203
 )
 

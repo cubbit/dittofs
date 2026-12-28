@@ -390,8 +390,8 @@ var openErrors = []struct {
 	{vfs.StateBadState, true}, {vfs.StateStaleState, true}, {vfs.StateStaleClient, true}, {vfs.StateNotYours, false}, {vfs.StateOpenMode, false},
 }
 
-// A READ and a WRITE are on the open their FileId names, and a related one on its
-// chain's. One that names none is STATUS_FILE_CLOSED with no call made.
+// A READ, a WRITE and a LOCK are on the open their FileId names, and a related one
+// on its chain's. One that names none is STATUS_FILE_CLOSED with no call made.
 func TestTheOpenAFileIdNames(t *testing.T) {
 	f := newOpenFile(t, pattern(10))
 	first, _ := f.s.Files.Get(f.s.Tree.ID, f.id)
@@ -406,17 +406,22 @@ func TestTheOpenAFileIdNames(t *testing.T) {
 		{"its chain's", relatedID, true, first.Ref},
 		{"none", wire.FileID{Persistent: 1, Volatile: 99}, false, vfs.OpenRef{}},
 	} {
-		served := c.ref.Open != 0
-		var due []vfs.Op
-		want := statusFileClosed
+		served, want := c.ref.Open != 0, statusFileClosed
 		if served {
-			due, want = []vfs.Op{vfs.OpWrite}, statusOK
+			want = statusOK
 		}
 		for _, m := range []struct {
 			name string
 			msg  []byte
 			due  []vfs.Op
-		}{{"READ", readOf(c.id, 0, 5, 0), nil}, {"WRITE", writeOf(c.id, 0, 0, pattern(5)), due}} {
+		}{
+			{"READ", readOf(c.id, 0, 5, 0), nil},
+			{"WRITE", writeOf(c.id, 0, 0, pattern(5)), []vfs.Op{vfs.OpWrite}},
+			{"LOCK", lockOf(c.id, 0, element{100, 1, shared | failNow}), []vfs.Op{vfs.OpLock}},
+		} {
+			if !served {
+				m.due = nil
+			}
 			setCurrent(f.s, first)
 			f.svc.ref = vfs.OpenRef{}
 			if c.chain {
@@ -482,6 +487,8 @@ func TestAnOpenTheServiceDropped(t *testing.T) {
 		}{
 			{vfs.OpRead, func(id wire.FileID) []byte { return readOf(id, 0, 5, 0) }, nil},
 			{vfs.OpWrite, func(id wire.FileID) []byte { return writeOf(id, 0, 0, pattern(5)) }, []vfs.Op{vfs.OpWrite}},
+			{vfs.OpLock, func(id wire.FileID) []byte { return lockOf(id, 0, element{100, 1, shared}) }, []vfs.Op{vfs.OpLock}},
+			{vfs.OpUnlock, func(id wire.FileID) []byte { return lockOf(id, 0, element{100, 1, unlock}) }, []vfs.Op{vfs.OpUnlock}},
 		} {
 			id := f.opens(t, false)
 			f.Faults.Fail(m.op, &vfs.StateError{Kind: c.kind})
