@@ -154,6 +154,7 @@ const (
 	StatusCannotDelete           = 0xC0000121
 	StatusFileClosed             = 0xC0000128
 	StatusIODeviceError          = 0xC0000185
+	StatusFsDriverRequired       = 0xC000019C
 	StatusUserSessionDeleted     = 0xC0000203
 	StatusDuplicateObjectID      = 0xC000022A
 	StatusNetworkSessionExpired  = 0xC000035C

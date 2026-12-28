@@ -49,6 +49,7 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrNotDir, Status: wire.StatusNotADirectory},
 		{Err: vfs.ErrNotDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrIsDir, Status: wire.StatusFileIsADirectory},
+		// Zeroing, allocated ranges, sparse, a copy and a clone (MS-FSA 2.1.5.10).
 		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrNameTooLong, Status: wire.StatusObjectNameInvalid},
 		{Err: vfs.ErrInvalid, Status: wire.StatusInvalidParameter},
@@ -190,6 +191,8 @@ func errorTable() *core.ErrorTable {
 		{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
 		{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
 		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
+		// This server is not DFS capable (MS-SMB2 3.3.5.15.2).
+		{Err: ioctl.ErrNoReferral, Status: wire.StatusFsDriverRequired},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -209,7 +212,7 @@ func errorTable() *core.ErrorTable {
 // each has a row on its one command alone, and Gaps asks one on every command.
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
-		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, ioctl.ErrValidate, ioctl.ErrNoReferral,
 		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
