@@ -54,9 +54,14 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 		case cr.again:
 			// The flight's error was not this run's: what it was not
 			// handed is fetched again. After another flow's close it may
-			// join the fetch another caller of the closed one starts;
-			// after another chunk's corruption it fetches on its own, so
-			// it never joins one failing fetch after another.
+			// join the fetch another caller of the closed one starts.
+			//
+			// decision: after a verification failure it was not owed it
+			// fetches on its own, so it never joins one failing fetch
+			// after another; N such callers of one flight then make N
+			// gets of their rests, not one shared get. Let them join a
+			// fresh flight that brings none of the failed bytes if a
+			// corrupt block's many readers are seen multiplying gets.
 			if len(want) == 0 && cr.got > 0 {
 				// A whole-block run goes on by the block's index (see
 				// foreign), read once the flight ended.
@@ -112,17 +117,30 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 				return fl, n, nil
 			}
 		}
-		// Its own run stops at the first chunk a flight brings.
-		for k := 1; k < run; k++ {
-			if slices.ContainsFunc(h.flights[key], func(fl *flight) bool {
+		// Its own run stops at the first chunk a flight brings, looked up
+		// in one set of the chunks the joinable flights have still to bring.
+		if fs := h.flights[key]; run > 1 && len(fs) > 0 {
+			brought, whole := map[[32]byte]bool{}, false
+			for _, fl := range fs {
 				if !h.joinable(fl, cr.class) {
-					return false
+					continue
 				}
 				fl.mu.Lock()
-				defer fl.mu.Unlock()
-				return fl.brings(want[k:k+1]) > 0
-			}) {
-				run = k
+				switch {
+				case len(fl.callers) == 0:
+				case len(fl.want) == 0:
+					whole = whole || fl.handed == 0
+				default:
+					for _, w := range fl.want[fl.handed:] {
+						brought[w.Hash] = true
+					}
+				}
+				fl.mu.Unlock()
+			}
+			if whole {
+				run = 1
+			} else if k := slices.IndexFunc(want[1:], func(w remote.ChunkRange) bool { return brought[w.Hash] }); k >= 0 {
+				run = 1 + k
 			}
 		}
 	}
@@ -213,11 +231,17 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 //
 // decision: its flow stays the starter's for its refusals and its retries'
 // backoff, which read the same store, budget and health, so a close of the
-// starter's flow still ends it, not only one of f, and each caller of another
-// flow then fetches again (see foreign): one more get for the chunks they
-// share, and one for each run no other caller brings, against a fetch that
-// moves whole to f (RFC 3 §4.3). Move the flow with the entry if
-// starters closing under re-homed fetches show in the get count.
+// starter's flow still ends it once it is dispatched, not only one of f, and
+// each caller of another flow then fetches again (see foreign): one more get
+// for the chunks they share, and one for each run no other caller brings,
+// against a fetch that moves whole to f (RFC 3 §4.3). The close does not
+// reach it while it is queued on f or waits out a throttled backoff: the
+// scheduler closes only the entries on the starter's flow, and the backoff
+// waits on its clock, its wake-up and its ctx. Its callers then wait for f's
+// dispatch of it, or for the backoff's end, before the close's refusal sends
+// them on. Move the flow with the entry if starters closing under re-homed
+// fetches show in the get count, and have the starter's close refuse the
+// entries it started on other flows if their callers are seen waiting.
 //
 // decision: what its throttled tries owed before the move, cl.owed, moves
 // with it, so f pays at Done for the hold its starter's loop body took past
@@ -235,6 +259,38 @@ func (h *half) rehome(cl *call, f *flow) {
 	cl.sh.rehomed.Add(1)
 }
 
+// demote moves fl's entry, re-homed to a demand's flow and not dispatched,
+// back to its starter's flow and class once its last joiner has left: a
+// guess no demand waits on holds no place in a demand queue, which rehome
+// passes the queue length to give it, and speculation stays bounded by its
+// own queue (RFC 3 §4.3, RFC 8 §7.4). Its starter's queue may refuse it, as
+// it refuses a fresh call, and the starter is then yielded that refusal. The
+// caller holds the lock.
+//
+// decision: an entry its loop requeued after a dispatch stays where it is,
+// since its wait and backoff belong to that loop, not to the queue. Move it
+// back too if requeued guesses are seen holding demand queues past their
+// demands.
+func (h *half) demote(fl *flight) {
+	e, st := &fl.cl.e, fl.starter
+	if fl.cl.fl == nil || e.Class == st.class || !h.s.Remove(e) {
+		return
+	}
+	h.unqueue(fl.cl)
+	h.unlist(fl)
+	if e.Converted() {
+		// The starter waits on its own entry again, counted by its queue.
+		st.flow.halves[h.i].waiters[st.class].Add(-1)
+	}
+	e.Flow, e.Class = sched.FlowKey(st.flow.id), st.class
+	fl.cl.fh = &st.flow.halves[h.i]
+	fl.l.demand = false
+	if err := h.admitLocked(fl.cl); err != nil {
+		fl.cl.fl = nil
+		fl.endLocked(st.flow.refusal(err))
+	}
+}
+
 // brings returns how many of want's first chunks fl will still bring, in
 // order, matched by hash against the positions it has not handed yet. A
 // whole-block flight brings every chunk until it hands its first, and is the
@@ -244,9 +300,10 @@ func (h *half) rehome(cl *call, f *flow) {
 // ponytail: a whole-block flight is joined only before it hands a chunk,
 // since nothing says which chunks it passed before its index is known, and
 // a chunk is matched by a scan of the flight's positions, O(n) for the
-// format's cap of chunks. Join a whole-block flight past its start by its
-// index once a whole-block get reports it, and index positions by hash if a
-// profile of a read storm on one block shows the scan.
+// format's cap of chunks, each join under the half's lock. Join a whole-block
+// flight past its start by its index once a whole-block get reports it, and
+// index positions by hash if a profile of a read storm on one block shows
+// the scan.
 func (fl *flight) brings(want []remote.ChunkRange) int {
 	if len(fl.callers) == 0 {
 		return 0

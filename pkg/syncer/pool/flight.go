@@ -357,16 +357,19 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 
 // foreign reports whether the flight's error is not c's to yield, so c's
 // call fetches the rest of its run on its own flow (RFC 3 §4.3): another
-// flow's closed refusal while c's flow is open, since a close detaches
-// other flows' callers rather than failing them; or, for a caller joined for
-// some chunks, a verification failure of a chunk it was not owed, which a
-// get of its own never reads. Any other error is the shared fetch's, and
-// reaches every caller.
+// flow's closed refusal while c's flow is open, since a close detaches other
+// flows' callers rather than failing them; or, for a caller joined for some
+// chunks, a verification failure of a chunk it was not owed, or of a
+// whole-block get's bytes outside every chunk, which a get of its own never
+// reads. Any other error is the shared fetch's, and reaches every caller.
 //
 // decision: only a verification failure counts as one chunk's, even where
 // another error carries a chunk's hash, such as a block's material
-// destroyed, since that error fails the block for every caller. Widen it if
-// another error is ever shown to belong to its chunk alone.
+// destroyed: the codec reports that error per chunk, but every chunk of a
+// block is sealed under the one material its name's chain ID pins (RFC 5
+// §2.8), so it fails the block for every caller. Widen it if another error
+// is ever shown to belong to its chunk alone, or if a block's chunks can
+// ever be sealed under more than one material.
 func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal can end a fetch past chunks it handed, in a
@@ -386,7 +389,13 @@ func (fl *flight) foreign(c *caller) bool {
 		return false
 	}
 	hash := fl.errHash()
-	return hash != [32]byte{} && !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
+	if hash == [32]byte{} {
+		// A whole-block get's failure that names no chunk is of what lies
+		// outside the chunks, its header, name or layout, which c's ranged
+		// get never reads.
+		return len(fl.want) == 0
+	}
+	return !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash })
 }
 
 // errLeft is the end of a transfer whose callers all left: it says nothing
@@ -410,6 +419,7 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 		close(c.gone)
 	}
 	last := i >= 0 && len(fl.callers) == 0
+	alone := i >= 0 && c != fl.starter && len(fl.callers) == 1 && fl.callers[0] == fl.starter
 	fl.mu.Unlock()
 	// A joiner is a joined caller in the scheduler; it and a starter whose
 	// entry a join converted are callers waiting in the stats.
@@ -421,6 +431,9 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 		if joiner || fl.cl.e.Converted() {
 			c.flow.halves[h.i].waiters[c.class].Add(-1)
 		}
+	}
+	if alone {
+		h.demote(fl)
 	}
 	if last {
 		fl.cancel(errLeft)

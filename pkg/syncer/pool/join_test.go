@@ -307,6 +307,65 @@ func TestDemandJoinRehomesAQueuedPrefetch(t *testing.T) {
 	})
 }
 
+// A demand that joins A's queued Prefetch and is cancelled leaves it back in
+// A's speculation queue, a queue length of times over: B's demand queue holds
+// none of them, a fresh demand of B's is admitted, and every Prefetch is
+// yielded its block (a re-homed guess left in B's demand queue past its demand
+// grows that queue by one each round, until B's next demand is refused as
+// queue full).
+func TestCancelledDemandsLeaveNoGuessInTheirQueue(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const rounds = pool.QueueMultiple // a queue length, at a pool of 1
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		fresh, freshCs, _ := e.putBlock(t, 1)
+		a := openFlow(t, e.s, e.id)
+		b := openFlow(t, e.s, e.id)
+
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+		synctest.Wait()
+		var guesses []<-chan result
+		var blocks [][]remote.Chunk
+		for i := range rounds {
+			name, cs, _ := e.putBlock(t, 2+i)
+			guesses, blocks = append(guesses, fetchAsync(a.Prefetch(t.Context(), name, nil, nil))), append(blocks, cs)
+			synctest.Wait()
+			ctx, cancel := context.WithCancel(t.Context())
+			demand := fetchAsync(b.Fetch(ctx, name, nil, nil))
+			synctest.Wait()
+			cancel()
+			if res := <-demand; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+				t.Fatalf("round %d: the cancelled demand yielded %v, want context.Canceled once", i, res.errs)
+			}
+		}
+		if ss := e.storeStats(t); ss.Rehomed != rounds {
+			t.Errorf("Rehomed = %d, want %d: each demand re-homed the Prefetch it joined", ss.Rehomed, rounds)
+		}
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{}) {
+			t.Errorf("B's queue depth once its demands were cancelled = %+v, want none", d)
+		}
+		if fs := flowStats(t, e.s, a.ID()); fs.QueueDepth != (syncer.ByClass[int]{Speculation: rounds}) || fs.Waiters != fs.QueueDepth {
+			t.Errorf("A's queue depth %+v and waiters %+v, want %d of each in speculation", fs.QueueDepth, fs.Waiters, rounds)
+		}
+		demand := fetchAsync(b.Fetch(t.Context(), fresh, nil, nil))
+		synctest.Wait()
+
+		release()
+		<-holder
+		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, freshCs) {
+			t.Errorf("B's fresh demand yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		for i, g := range guesses {
+			if res := <-g; len(res.errs) != 0 || !sameChunks(res.cs, blocks[i]) {
+				t.Errorf("Prefetch %d yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
 // A demand joining A's running Prefetch, or A's running background fetch,
 // promotes it: throttled, it is requeued in A's demand queue, its callers
 // attached, and both are yielded the block from its retry (a joiner left at
@@ -1297,11 +1356,14 @@ func TestReturnedJoinersFreeTheirFlowsCap(t *testing.T) {
 // reaches every get, so the fetch's retries fail too (a joiner handed another
 // chunk's corruption fails a read its own get serves; one that refetches its
 // whole want yields a chunk twice; one that refetches on any error retries a
-// store that failed the shared fetch).
+// store that failed the shared fetch). A damaged header fails a whole-block
+// fetch with no chunk's hash, and a ranged joiner, whose own get never reads
+// the header, refetches its want too.
 func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing.T) {
+	const headerFault = -1
 	for _, tc := range []struct {
 		name    string
-		bad     int  // the chunk the fault reaches
+		bad     int  // the chunk the fault reaches, or headerFault for the block's header
 		cut     bool // cut a ranged get in chunk bad, else corrupt a whole-block one, on every get
 		joins   []int
 		starter int   // the chunks the starter is yielded before its error
@@ -1313,6 +1375,7 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 		{"chunk 1 corrupt, a joiner of chunks 0 and 2", 1, false, []int{0, 2}, 1, []int{0, 2}, []int{2}},
 		{"chunk 0 cut, a joiner of chunk 2", 0, true, []int{2}, 0, nil, nil},
 		{"chunk 1 corrupt, a joiner of chunk 0", 1, false, []int{0}, 1, []int{0}, nil},
+		{"header corrupt, a joiner of chunk 2", headerFault, false, []int{2}, 0, []int{2}, []int{2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prof.Watch(t, prof.Options{})
@@ -1334,14 +1397,21 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				defer release()
 				var first []remote.ChunkRange
 				wantErr := remote.ErrCorrupt
-				bad := ranges[tc.bad].Range
+				var bad remote.Range
+				if tc.bad != headerFault {
+					bad = ranges[tc.bad].Range
+				}
 				if tc.cut {
 					first, wantErr = ranges, remote.ErrTransient
 					// Every try's body starts at chunk 0, as none hands a chunk.
 					undo, _ := e.faults(t).Cut(remote.DirGet, bad.Len/2, 0) // inside chunk bad
 					defer undo()
 				} else {
-					undo, _ := e.faults(t).Flip(bad.Off+bad.Len-1, 0) // chunk bad's last byte
+					at := bad.Off + bad.Len - 1 // chunk bad's last byte
+					if tc.bad == headerFault {
+						at = 0 // the header's first byte, which no ranged get reads
+					}
+					undo, _ := e.faults(t).Flip(at, 0)
 					defer undo()
 				}
 				starter := fetchAsync(f.Fetch(t.Context(), name, first, nil))
@@ -1363,7 +1433,8 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				}
 				// The shared fetch's tries: a cut get's first and each retry it
 				// was allowed, every one from chunk 0, and a corrupt one's
-				// single re-get resumes at chunk bad.
+				// single re-get resumes at chunk bad, or at the block's start
+				// past a damaged header.
 				asked := rec.asked()
 				var want [][]remote.ChunkRange
 				if tc.cut {
@@ -1374,8 +1445,10 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 					for range 1 + st.Retries.Transient {
 						want = append(want, first)
 					}
-				} else {
+				} else if tc.bad != headerFault {
 					want = [][]remote.ChunkRange{first, ranges[tc.bad:]}
+				} else {
+					want = [][]remote.ChunkRange{first, first}
 				}
 				if tc.refetch != nil {
 					rs, _ := pick(tc.refetch)

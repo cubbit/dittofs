@@ -1591,10 +1591,10 @@ Each half runs its own scheduler over its own pool:
   place; that entry's caller gets a refusal, as a speculative caller can
   ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation that may be evicted is queued is a demand refused.
   *(Amended 2026-12-17, after the user's acceptance.)* Both rules pass over
-  three kinds of transfer: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
-  which was admitted once; one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
-  whose joined callers would be refused with it; and, for a call
-  that joins, the transfer it joins.
+  two kinds of transfer: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
+  which was admitted once; and one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
+  whose joined callers would be refused with it. A call that joins displaces
+  and evicts nothing, as the amendment below says.
   *(Amended 2026-12-26, the user's choice.)* A joined caller is not a waiter
   under the bound: each flow holds at most a queue length of joined callers
   per class, and a join past that is refused as `queue_full`. So one flow's
@@ -1985,11 +1985,15 @@ Joining requires each of the following:
   detached ([§1.3](#1.3%20Interface)), each at the chunk it has reached, and fetch again on their
   own flows. A share being removed is not a failure of another share's read.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
-  error; the next demand after it starts a fresh fetch. A remembered failure is a
+  error, unless it is a verification failure of bytes the caller was not owed and
+  its own get never reads: another chunk, or a whole-block get's header or layout.
+  That caller fetches the rest of its want again; the next demand after it starts a fresh fetch. A remembered failure is a
   latch ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 - **A demand joining a speculative fetch promotes it.** From then on it is a
   demand and [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) applies to it as one; a reader **MUST NOT** wait at
-  speculative priority because a guess got there first.
+  speculative priority because a guess got there first. A guess still queued
+  when every demand that joined it has left goes back to its own class, which
+  may refuse it as it refuses a new guess.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach

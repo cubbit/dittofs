@@ -301,8 +301,8 @@ T4.7), which this epic runs on the flight unchanged.
   yielded twice. A whole-block flight is joined, by a whole-block or a chunk call, only before it
   hands its first chunk: until its index is known, nothing says which chunks it passed. T6.7
   reports the index but adds no join; joining past the first chunk from it is a follow-up of
-  #8971, after T6.7. A flight that ends without a chunk a joiner wanted has that joiner fetch it on
-  its own.
+  #8971, after T6.7. A flight that ends without a chunk a joiner wanted has that joiner fetch it again:
+  on its own if it got none of its chunks, else joining another flight that brings it.
   This reads `want` for more than its lengths, against RFC 3 §1.3's "MUST NOT interpret them,
   except to sum the lengths of `want`" (E3's R14), because §2.4's resume and §4.3's joining need
   each chunk's hash and range; a `decision:` marker says so, and T6.2's pull request amends RFC 3
@@ -635,7 +635,8 @@ pkg/syncer/
   starts one for the longest run no flight brings. A whole-block flight is joined, by a whole-block
   or a chunk call, only before it hands its first chunk, since until its index is known nothing
   says which chunks it passed (a `ponytail:` names the index as the upgrade). A run whose flight
-  ends whole without every chunk it wanted goes on from the first missing one, fetched on its own.
+  ends whole without every chunk it wanted goes on from the first missing one: fetched on its own
+  if it got none of them, else looked up again, so it may join another flight.
   A flight's entry is joinable only while `sched.Entry.Busy`, so one done or refused but not yet
   ended is never joined. `Waiters` is the scheduler's count per flow and class, a converted entry's
   starter on its own flow, kept in atomics beside the queue depth. A caller that leaves at a chunk
@@ -645,17 +646,21 @@ pkg/syncer/
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
   try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
   caller it leaves goes on from its first missing chunk, and they join one fetch again;
-  or a verification failure of a chunk a joined caller was not owed, which its own get never
-  reads, fetched on its own. A caller's move past a chunk never waits on the flight, so its ctx
+  or a verification failure of bytes a joined caller was not owed, which its own get never
+  reads (another chunk, or a whole-block get's header or layout), fetched on its own, so N such
+  callers make N gets of their rests. A caller's move past a chunk never waits on the flight, so its ctx
   ends its wait while an earlier caller holds the chunk. Any other error reaches every caller, as R18 says, a destroyed block's material among
   them. A re-homed fetch keeps its
-  starter's flow for refusals and backoff, so its starter's close ends it and its other callers
-  fetch again (a `decision:` at `rehome`). `Joined` counts once per run
+  starter's flow for refusals and backoff, so its starter's close ends it once it is dispatched
+  and its other callers fetch again (a `decision:` at `rehome`); queued on the demanding flow or
+  in a throttled backoff, it waits for that dispatch or backoff first. `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
   and the listing of the one it starts are one critical section. Each flow's joined callers are
   capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
   throttled guess re-homed by a demand keeps its backoff, which holds the demanding flow's demand
-  queue, and its retries spend the demand reserve (RFC 3 §4.3, amended 2026-12-26).
+  queue, and its retries spend the demand reserve (RFC 3 §4.3, amended 2026-12-26). A queued guess
+  whose last joiner left goes back to its starter's flow and class, so a demand queue holds no
+  guess past its demands.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.
