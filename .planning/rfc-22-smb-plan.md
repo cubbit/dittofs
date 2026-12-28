@@ -1272,7 +1272,7 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
   `CancelLock`; `adaptertest`'s one-call check
   exempts the calls RFC 20 §4.3 names, T11.4's `Unwatch` before a close among them.
 - T11.4 `CHANGE_NOTIFY`: one watch per open, its filter and recursion; changes buffered per open up
-  to the request's buffer, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
+  to the request's buffer, or the first request's if smaller, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
   leaves the watch; `Change.Dir`, set by the service, and `ChangeDeletePending`, by which open state
   ends a marked or removed directory's watches (RFC 14 §2.5).
