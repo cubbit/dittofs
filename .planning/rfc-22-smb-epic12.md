@@ -589,8 +589,7 @@ A suggestion only: one pull request per subtask works as well.
   group, the fold in the store, no inherited entry recomputed at a set, and the answers of a small
   buffer, an unknown quota SID and a quota set.
 - **O8.** Settled: the SMB plan carries this document's figures.
-- **O9.** On `develop` a set with a deny naming root is `ErrInvalid`, by a `decision:` in
-  `pkg/metadata/entity/acl.go` whose reason is gone: a claimed uid 0 resolves to root now. RFC 19
-  §2.8 stores it. A file of
-  root's with a deny for `OWNER@` reads as such a deny, so writing back what was read is refused.
-  Owner: #9091, before T12.5 closes.
+- **O9.** On `develop` an entry naming root matches nobody, where RFC 18 §2.1 has it match root's
+  callers, so a set with a deny naming root is `ErrInvalid`, by a `decision:` in
+  `pkg/metadata/entity/acl.go`. RFC 19 §2.8 stores it. A file of root's with a deny for `OWNER@`
+  reads as such a deny, so writing back what was read is refused. Owner: #9091, before T12.5 closes.
