@@ -1,11 +1,12 @@
 // Package authz is the filesystem's one caller of the metadata store's
 // authorisation chokepoint: every Authorize and Granted the filesystem makes
-// is made here, through Decide, DecideLockFlags and Rights, and here the
-// filesystem builds the access event the share's audit policy selects, since the
-// chokepoint emits nothing.
+// is made here, through Decide, DecideMarking, DecideThrough, DecideLockFlags
+// and Rights, and here the filesystem builds the access event the share's audit
+// policy selects, since the chokepoint emits nothing.
 package authz
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -66,6 +67,40 @@ func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handl
 	return err
 }
 
+// Holds reports whether an open's grant g holds every right of want.
+func Holds(g entity.OpenGrant, want vfs.Access) bool { return g.Granted&want == want }
+
+// DecideMarking decides an open doing want to the file h, resolved as the
+// entry name of via, that asks delete on close: as Decide does, and then as
+// the unlink its close will run through its grant g, which the sticky rule can
+// still refuse. It is one decision, and one event.
+func (a Authz) DecideMarking(ctx context.Context, c Caller, g entity.OpenGrant, h, via vfs.Handle, name []byte, want vfs.Access) error {
+	err := a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	if err == nil {
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
+	}
+	a.audit(ctx, c, vfs.OpOpen, h, name, want, err)
+	return err
+}
+
+// DecideThrough decides the removal of the file h from the directory via, as
+// the entry name, through an open whose grant is g: g stands for the rights
+// Decide would walk, only on the file and the directory it names. What g does
+// not outlive, and the sticky rule, are still decided, as the store's unlink
+// decides them.
+func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h, via vfs.Handle, name []byte) error {
+	var err error
+	// The store refuses these two as well: asked here first, the refusal is
+	// audited without a store read.
+	if !Holds(g, entity.Delete) || !bytes.Equal(g.Via, via) {
+		err = merrs.NewAccessDeniedError("the open's grant does not hold the removal asked")
+	} else {
+		err = a.Files.AuthorizeUnlink(ctx, c.Identity, h, via, g)
+	}
+	a.audit(ctx, c, op, h, name, entity.Delete, err)
+	return err
+}
+
 // DecideLockFlags is Decide on a change that turns the immutable and
 // append-only flags of the file h names and nothing else, which a privileged
 // caller may make on a file holding either.
@@ -102,6 +137,12 @@ func (a Authz) audit(ctx context.Context, c Caller, op vfs.Op, h vfs.Handle, nam
 // was told it may do.
 func (a Authz) Rights(ctx context.Context, c Caller, h, via vfs.Handle, want vfs.Access) (vfs.Access, error) {
 	return a.Files.Granted(ctx, c.Identity, h, via, want)
+}
+
+// RightsCreated is Rights for the open that made h's file, which the read-only
+// marker its create stored does not narrow.
+func (a Authz) RightsCreated(ctx context.Context, c Caller, h, via vfs.Handle, want vfs.Access) (vfs.Access, error) {
+	return a.Files.GrantedUnmarked(ctx, c.Identity, h, via, want)
 }
 
 func (a Authz) selects(share vfs.ShareID, op vfs.Op, allowed bool) bool {

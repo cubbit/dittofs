@@ -170,8 +170,9 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 // decision: Named decides no access, so a caller that already looked the
 // name up through Lookup, holding the locks that keep the name, can confirm
 // what it names without deciding traverse on dir again. A caller holding no
-// such earlier answer looks up through Lookup. Overturned if a caller ever
-// reaches it with a name no Lookup answered.
+// such earlier answer looks up through Lookup. An open's recorded name is such
+// an answer, whatever rights its caller has left on dir. Overturned if a
+// caller ever reaches it with a name no Lookup answered.
 func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_ entity.File, found bool, err error) {
 	defer opError(&err, "named", dir, name)
 	share, dirID, err := dir.Parse()
@@ -213,7 +214,8 @@ type NewFile struct {
 	// and the file's permission bits are then that list's, only setuid,
 	// setgid and sticky coming from Mode. The audit list stays the
 	// inherited one unless the set names it, which asks the system-security
-	// right.
+	// right. A set naming the fold is folded against the new file's owner and
+	// group (entity.ACLSet.Folded).
 	ACL *entity.ACLSet
 	// Xattrs are the new file's xattrs, applied in order in the create's
 	// transaction as ChangeXattrs applies a list, with no right asked on the
@@ -221,7 +223,7 @@ type NewFile struct {
 	Xattrs   []entity.Xattr
 	Target   []byte
 	Device   entity.DeviceID
-	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
+	Attrs    entity.Attrs // owner, group, birth, access, modify and the markers, when the request names them
 	Verifier []byte
 }
 
@@ -358,7 +360,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 						return err
 					}
 				}
-				acl = nf.ACL.Over(acl)
+				set, err := folded(tx, *nf.ACL, f)
+				if err != nil {
+					return err
+				}
+				acl = set.Over(acl)
 			}
 			// The list built is within RFC 19 §2.8's limit or the create
 			// fails, never storing it truncated (§4.4).
@@ -490,18 +496,23 @@ func createGroup(r kv.Reader, id entity.Identity, d entity.File) (entity.Princip
 	return id.Principal, nil
 }
 
-// applyRequested applies the owner, group and times a create request names,
+// applyRequested applies the owner, group, times and markers a create request names,
 // as a change of them on the new file would be: a different owner only by a
 // privileged caller, a group only one the caller is in. A refused change
 // fails the create whole. A time set to the server's is the create's own,
-// which the new file already holds.
+// which the new file already holds. A create names every marker, so a flag mask
+// is ignored, and a flag that is no marker is invalid.
 func applyRequested(id entity.Identity, f entity.File, a entity.Attrs) (entity.File, error) {
 	for _, now := range []entity.AttrMask{entity.AttrAccess | entity.AttrAccessNow, entity.AttrModify | entity.AttrModifyNow} {
 		if a.Changes(now) {
 			a.Mask &^= now
 		}
 	}
-	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify
+	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrFlags
+	a.FlagMask = nil
+	if a.Changes(entity.AttrFlags) && a.Flags&^entity.Markers != 0 {
+		return f, merrs.NewInvalidArgumentError("a create names a flag that is no marker")
+	}
 	if err := JudgeNamedOwner(id, f.Owner, f.Group, a); err != nil {
 		return f, err
 	}

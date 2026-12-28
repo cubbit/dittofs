@@ -44,15 +44,16 @@ func TestDecodeAuthenticate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		msg  []byte
+		lm   []byte
 		want vfs.NTLMAuthenticate
 	}{
-		{"published", published, vfs.NTLMAuthenticate{User: "User", Domain: "Domain", Workstation: "COMPUTER", Flags: 0xe2888235,
+		{"published", published, published[0x6c:0x84], vfs.NTLMAuthenticate{User: "User", Domain: "Domain", Workstation: "COMPUTER", Flags: 0xe2888235,
 			NTResponse: published[0x84:0xd8], EncryptedSessionKey: published[0xd8:], Raw: published}},
-		{"captured", captured, vfs.NTLMAuthenticate{User: "alice", Domain: "DITTOFS", Workstation: "CLIENT", Flags: 0x62088215,
+		{"captured", captured, make([]byte, 24), vfs.NTLMAuthenticate{User: "alice", Domain: "DITTOFS", Workstation: "CLIENT", Flags: 0x62088215,
 			NTResponse: captured[112:336], EncryptedSessionKey: captured[372:], Raw: captured}},
 	} {
-		if got, err := decodeAuthenticate(tc.msg); err != nil || !reflect.DeepEqual(*got, tc.want) {
-			t.Errorf("%s = %+v, %v; want %+v", tc.name, got, err, tc.want)
+		if got, lm, err := decodeAuthenticate(tc.msg); err != nil || !reflect.DeepEqual(*got, tc.want) || !bytes.Equal(lm, tc.lm) {
+			t.Errorf("%s = %+v, LM response %x, %v; want %+v and %x", tc.name, got, lm, err, tc.want, tc.lm)
 		}
 	}
 }
@@ -135,10 +136,10 @@ type refAuthenticate struct {
 }
 
 // refParseAuthenticate is msg as the second decoder reads it, or false.
-func refParseAuthenticate(msg []byte) (*vfs.NTLMAuthenticate, bool) {
+func refParseAuthenticate(msg []byte) (_ *vfs.NTLMAuthenticate, lm []byte, _ bool) {
 	var h refAuthenticate
 	if err := binary.Read(bytes.NewReader(msg), binary.LittleEndian, &h); err != nil || string(h.Signature[:]) != "NTLMSSP\x00" || h.Type != 3 {
-		return nil, false
+		return nil, nil, false
 	}
 	ok := true
 	bytesOf := func(f refField) []byte {
@@ -159,10 +160,10 @@ func refParseAuthenticate(msg []byte) (*vfs.NTLMAuthenticate, bool) {
 		}
 		return string(utf16.Decode(units))
 	}
-	bytesOf(h.LM)
+	lm = bytesOf(h.LM)
 	a := &vfs.NTLMAuthenticate{User: nameOf(h.User), Domain: nameOf(h.Domain), Workstation: nameOf(h.Workstation),
 		NTResponse: bytesOf(h.NT), EncryptedSessionKey: bytesOf(h.EncryptedRandomSessionKey), Flags: h.Flags, Raw: msg}
-	return a, ok
+	return a, lm, ok
 }
 
 // FuzzNTLMMessage holds both decoders of a client's bytes to the message: no
@@ -185,13 +186,13 @@ func FuzzNTLMMessage(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, msg []byte) {
 		_, _ = decodeNegotiate(msg)
-		got, err := decodeAuthenticate(msg)
-		want, ok := refParseAuthenticate(msg)
+		got, lm, err := decodeAuthenticate(msg)
+		want, wantLM, ok := refParseAuthenticate(msg)
 		if (err == nil) != ok {
 			t.Fatalf("decodeAuthenticate(%x) = %v; the second decoder reads it: %v", msg, err, ok)
 		}
-		if ok && !reflect.DeepEqual(got, want) {
-			t.Fatalf("decodeAuthenticate(%x) = %+v; the second decoder reads %+v", msg, got, want)
+		if ok && (!reflect.DeepEqual(got, want) || !bytes.Equal(lm, wantLM)) {
+			t.Fatalf("decodeAuthenticate(%x) = %+v, LM response %x; the second decoder reads %+v, %x", msg, got, lm, want, wantLM)
 		}
 	})
 }

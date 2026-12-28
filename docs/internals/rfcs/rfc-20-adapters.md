@@ -2039,7 +2039,7 @@ type Mechanism interface {
 type Context struct {
 	Evidence vfs.Evidence // RFC 18 §3.1 through RFC 17 §3.0's alias: principal, SIDs, expiry
 	Proof   vfs.ProofKind   // how the exchange proved it: Ticket by Kerberos, Secret by NTLM, None for a null or guest session; Identity answers it, so an NTLM context is never reported as a ticket
-	Guest   bool            // a guest session's context, not a null one's, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1); never in an Identity
+	Guest   string          // a guest session's user name as presented, empty in every other context, a null one's too, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1), and reports it (RFC 18 §3.6); never in an Identity
 	Keys    vfs.Keys        // RFC 18 §3.1's Session, Subkey and APRep; Session is NTLM's exported session key, or RFC 4121 §2's context key (the authenticator's subkey when present, since the acceptor sends none); never in an Identity
 	MIC     func(msg []byte) ([]byte, error)            // RFC 4121: krb5i, the RPCSEC_GSS verifier
 	VerifyMIC func(msg, tok []byte) error               // RFC 4121: a peer's MIC token, the RPCSEC_GSS verifier and krb5i
@@ -2143,8 +2143,8 @@ handler builds an `Identity` or a `Call` of its own, NFSv4's included.
 > will. Withdraw it only if RFC 18 §3.8 widens.
 
 **The `Call` is built beside the `Identity`, never inside it.** Every service
-method but `SignIn`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`
-takes a `vfs.Call`
+method but `SignIn`, `Keyless`, `ServerNames`, `Spell`, `NoticeCallbacks` and
+`Lease` takes a `vfs.Call`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the same `Router`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and
@@ -2298,7 +2298,14 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   error whose row has a `Hold` gets it at once, as its hold starts, so nothing
   crosses into the service to announce a hold. A call still in the service
   gets its interim only in a buffer the reply pool has at once (`BufPool.TryGet`), tried
-  once; with none, it goes on unannounced and is answered as any other call;
+  once; with none, it goes on unannounced and is answered as any other call.
+  A row that is `Unannounced` (§4.7) gets none either way: its request runs, is
+  held and is re-driven as any other, and its final reply, in the form of one
+  answered at once, is the only one its client sees. The replies before it in
+  its chain go out as its hold starts, since a held call keeps no reply
+  reservation ([RFC 24 §4.3](rfc-24-resources.md#4.3%20Held%20requests%3A%20where%20their%20bytes%20go)).
+  Such a row's handler never parks (`Park` refuses it). A drain's refusal is an
+  interim whatever its row;
 - each attempt re-runs the held `Invocation`'s `Resolve` and `Call` (§4.7), with
   a fresh 30 s attempt deadline inside the hold's bound (§6.4) —
   the same decoded arguments, the wire IDs resolved again, so an open closed
@@ -2333,9 +2340,9 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   once with `ErrTooManyPending`. A call whose interim the timer sends while it
   is still in the service goes pending past it, and past the hold floor with
   the hold pool full; its interim then withholds its own credits but for what
-  keeps the client's balance at one, and its final reply grants the rest. The
-  credits of chain members answered before it ride on that interim and are
-  granted in full. Where its call then returns an error whose row holds, it is
+  keeps the client's balance at one, and its final reply grants the rest. A
+  chain member answered before it is granted its credits in full by its own
+  reply, which goes out with that interim. Where its call then returns an error whose row holds, it is
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
@@ -2713,6 +2720,7 @@ type Op struct {
 	// Invocation.Count past it with ErrTooLong before it decodes any member.
 	// NewOpTable refuses a row with Members and no MaxMembers.
 	MaxMembers int
+	Unannounced bool // gets no interim (§4.6): SMB's NEGOTIATE, SESSION_SETUP and TREE_CONNECT (RFC 22 §16.5)
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -2831,9 +2839,9 @@ func Bind[Req, Rep any](
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
 // ERROR body with the symlink data, or the generic one from a nil reply. A
 // security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
-// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The columns Row does not
-// take — Versions, Cacheable, Role, Expired — are set on the Op it returns
-// where a row needs other than their zero value.
+// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The
+// columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced —
+// are set on the Op it returns where a row needs other than their zero value.
 func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
 	code uint32, name string, needs Needs,
 	h func(ctx context.Context, r *Request, req Req) (Rep, error),
@@ -3460,7 +3468,9 @@ func (c *Conn) SetSession(s string)
 // MaxPending per connection, the oldest dropped first; the first request with
 // that key that holds or parks meanwhile ends as cancelled, its interim sent
 // first and its final under Final's header, and uses the cancel up. A cancel
-// whose target was already answered leaves nothing after 5 s.
+// whose target was already answered leaves nothing after 5 s. A request of an
+// Unannounced row is the exception: only a drain's refusal gives it an interim,
+// and its final reply keeps its own header.
 //
 // ponytail: a cancel that arrives more than 5 s before its target holds or
 // parks is lost, and the target runs to its answer. Keep the record until the
@@ -3471,8 +3481,8 @@ type HoldCodec interface {
 	// Interim encodes STATUS_PENDING. It grants the request's credits if grant;
 	// if not (a call in the service past MaxPending, or past the hold floor
 	// with the hold pool full, §4.6), only what keeps the client's balance at
-	// one. Either way it grants the credits of the chain members answered
-	// before it, which ride on its header. For a NoReply row (a drain's
+	// one. The chain members answered before it are granted theirs by their own
+	// replies, sent with it. For a NoReply row (a drain's
 	// refusal) it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and
@@ -3516,7 +3526,8 @@ var ErrParked = errors.New("core: parked")
 // error for its table to map, or success if CancelLock reports the lock
 // granted (§6.5). A request of a table that does not Hold cannot park, since
 // no HoldCodec could send its interim or key its cancel: Park refuses it with
-// an error no row maps, answered the fault status and logged at error. A
+// an error no row maps, answered the fault status and logged at error. So it
+// does one of an Unannounced row, whose client is never told that it waits. A
 // callback that fires before Park returns is kept by the
 // handler and passed to done once it has it. On a connection already closed,
 // Park calls cancel at once and done's reply is dropped, as a close would.
@@ -5155,7 +5166,7 @@ measures only what happens before and after the service call.
 | How often does a handler fault? | `adapter_handler_panics_total{protocol, op}` | counter |
 | How often does an error have no row? | `adapter_unmapped_errors_total{protocol}` | counter |
 | What is held pending, and how often is a request refused past its floor with the hold pool full (§4.6)? | `adapter_held_requests{protocol}`, `adapter_held_bytes{protocol}`, `adapter_hold_pool_bytes`, `adapter_hold_refusals_total{protocol}` | gauge, gauge, gauge, counter |
-| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. **For SMB:** exported once the SMB adapter holds requests ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none, so until then the pair would read an empty histogram and a limit of 0, and is not exported | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
+| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. **For SMB:** exported with the first SMB command that is held or parks ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none, so until then the pair would read an empty histogram and a limit of 0, and is not exported | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
 | Bytes in and out, `direction` `in` for bytes read from the client and `out` for bytes written to it | `adapter_bytes_total{protocol, direction}` | counter |
 | How often is a protocol input refused as unmappable? | `adapter_translation_refused_total{protocol, reason}` | counter |
 | Which neutral errors reach the wire? | `adapter_status_mapped_total{protocol, error}`, `error` from the service's closed error set | counter |

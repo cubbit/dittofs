@@ -642,3 +642,130 @@ func TestInherit(t *testing.T) {
 		t.Error("a file inherited a directory-only entry")
 	}
 }
+
+// RFC 22 §11's write rules, entry by entry: what a descriptor names by SID
+// comes back as the OWNER@ or GROUP@ entry it was, and nothing else changes.
+func TestFolded(t *testing.T) {
+	alice, staff := NewUser(), NewGroup()
+	const (
+		tree  = ACEFileInherit | ACEDirInherit
+		child = tree | ACEInheritOnly
+	)
+	flagged := func(e ACE, f ACEFlags) ACE { e.Flags = f; return e }
+	audit := func(who Principal, f ACEFlags) ACE {
+		return ACE{Type: ACEAudit, Mask: WriteData, Who: who, Flags: f | ACEFailedAccess}
+	}
+	rw, r := ReadData|WriteData, ReadData
+	for _, c := range []struct {
+		name         string
+		owner, group Principal
+		in, want     []ACE
+	}{
+		{"the owner's pair", alice, staff,
+			[]ACE{allowOf(rw, alice), flagged(allowOf(rw, CreatorOwner), child)},
+			[]ACE{flagged(allowOf(rw, Owner), tree)}},
+		{"the group's pair, inherited and copied one level", alice, staff,
+			[]ACE{flagged(allowOf(r, staff), ACEInherited), flagged(allowOf(r, CreatorGroup), child|ACENoPropagate|ACEInherited)},
+			[]ACE{flagged(allowOf(r, OwnerGroup), tree|ACENoPropagate|ACEInherited)}},
+		{"a pair of denies", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), child)},
+			[]ACE{flagged(denyOf(r, Owner), tree)}},
+		{"a pair of audits, and an audit alone", alice, staff,
+			[]ACE{audit(alice, 0), audit(CreatorOwner, child), audit(alice, 0)},
+			[]ACE{audit(Owner, tree), audit(alice, 0)}},
+		{"two masks", alice, staff,
+			[]ACE{allowOf(rw, alice), flagged(allowOf(r, CreatorOwner), child)},
+			[]ACE{allowOf(rw, Owner), flagged(allowOf(r, CreatorOwner), child)}},
+		{"two kinds", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(allowOf(r, CreatorOwner), child)},
+			[]ACE{denyOf(r, alice), flagged(allowOf(r, CreatorOwner), child)}},
+		{"one inherited, one not", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), child|ACEInherited)},
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), child|ACEInherited)}},
+		{"an entry between the two", alice, staff,
+			[]ACE{denyOf(r, alice), denyOf(r, staff), flagged(denyOf(r, CreatorOwner), child)},
+			[]ACE{denyOf(r, alice), denyOf(r, staff), flagged(denyOf(r, CreatorOwner), child)}},
+		{"the owner beside CREATOR GROUP, the group beside CREATOR OWNER", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorGroup), child), denyOf(r, staff), flagged(denyOf(r, CreatorOwner), child)},
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorGroup), child), denyOf(r, staff), flagged(denyOf(r, CreatorOwner), child)}},
+		{"a second entry no child inherits", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), ACEInheritOnly|ACENoPropagate)},
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), ACEInheritOnly|ACENoPropagate)}},
+		{"a second entry not inherit-only", alice, staff,
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), tree)},
+			[]ACE{denyOf(r, alice), flagged(denyOf(r, CreatorOwner), tree)}},
+		{"a first entry children inherit", alice, staff,
+			[]ACE{flagged(allowOf(r, alice), tree), flagged(allowOf(r, CreatorOwner), child)},
+			[]ACE{flagged(allowOf(r, alice), tree), flagged(allowOf(r, CreatorOwner), child)}},
+		{"allows, denies and other principals", alice, staff,
+			[]ACE{denyOf(r, alice), denyOf(r, staff), flagged(allowOf(rw, alice), ACEInherited), allowOf(r, staff), allowOf(r, Everyone), flagged(allowOf(r, alice), ACENoPropagate)},
+			[]ACE{denyOf(r, alice), denyOf(r, staff), flagged(allowOf(rw, Owner), ACEInherited), allowOf(r, OwnerGroup), allowOf(r, Everyone), flagged(allowOf(r, alice), ACENoPropagate)}},
+		{"one principal as owner and group", alice, alice,
+			[]ACE{allowOf(rw, alice), allowOf(r, alice), allowOf(r, alice)},
+			[]ACE{allowOf(rw, Owner), allowOf(r, OwnerGroup), allowOf(r, Owner)}},
+		{"one principal, its pair after its allow", alice, alice,
+			[]ACE{allowOf(r, alice), allowOf(rw, alice), flagged(allowOf(rw, CreatorOwner), child)},
+			[]ACE{allowOf(r, OwnerGroup), flagged(allowOf(rw, Owner), tree)}},
+		{"one principal, a deny OWNER@ held", alice, alice,
+			[]ACE{denyOf(rw, alice), flagged(denyOf(rw, CreatorOwner), child), allowOf(r, alice)},
+			[]ACE{flagged(denyOf(rw, Owner), tree), allowOf(r, Owner)}},
+		{"a group as owner and group", staff, staff,
+			[]ACE{allowOf(rw, staff), flagged(allowOf(rw, CreatorOwner), child), allowOf(r, staff), flagged(allowOf(r, CreatorGroup), child)},
+			[]ACE{allowOf(rw, OwnerGroup), flagged(allowOf(rw, CreatorOwner), child), flagged(allowOf(r, OwnerGroup), tree)}},
+		{"administrators as owner and group", Administrators, Administrators,
+			[]ACE{allowOf(rw, Administrators), allowOf(r, Administrators), flagged(allowOf(r, CreatorOwner), child), allowOf(r, Administrators), flagged(allowOf(r, CreatorGroup), child)},
+			[]ACE{allowOf(rw, Administrators), allowOf(r, Administrators), flagged(allowOf(r, CreatorOwner), child), allowOf(r, Administrators), flagged(allowOf(r, CreatorGroup), child)}},
+		{"bare numbers", NumericUser(1000), NumericGroup(1000),
+			[]ACE{allowOf(rw, NumericUser(1000)), allowOf(r, NumericGroup(1000))},
+			[]ACE{allowOf(rw, NumericUser(1000)), allowOf(r, NumericGroup(1000))}},
+		{"root and anonymous", RootPrincipal, AnonymousPrincipal,
+			[]ACE{allowOf(rw, RootPrincipal), allowOf(r, AnonymousPrincipal)},
+			[]ACE{allowOf(rw, Owner), allowOf(r, OwnerGroup)}},
+		{"anonymous and root", AnonymousPrincipal, RootPrincipal,
+			[]ACE{allowOf(rw, AnonymousPrincipal), allowOf(r, RootPrincipal)},
+			[]ACE{allowOf(rw, Owner), allowOf(r, OwnerGroup)}},
+	} {
+		set := ACLSet{ACL: ACL{Entries: slices.Clone(c.in), Audit: slices.Clone(c.in), Flags: ACLProtected}, Parts: ACLAccess | ACLAudit | ACLFoldOwner}
+		got := set.Folded(c.owner, c.group)
+		if !slices.Equal(got.ACL.Entries, c.want) || !slices.Equal(got.ACL.Audit, c.want) || got.ACL.Flags != ACLProtected || got.Parts != set.Parts {
+			t.Errorf("%s: folded\n  %+v\nwant each list\n  %+v\nand the set otherwise the same", c.name, got, c.want)
+		}
+		if !slices.Equal(set.ACL.Entries, c.in) || !slices.Equal(set.ACL.Audit, c.in) {
+			t.Errorf("%s: the fold changed the set it was given to %+v", c.name, set.ACL)
+		}
+		set.Parts &^= ACLFoldOwner
+		if got := set.Folded(c.owner, c.group); !slices.Equal(got.ACL.Entries, c.in) || !slices.Equal(got.ACL.Audit, c.in) {
+			t.Errorf("%s: a set not naming the fold is stored as %+v, want as sent", c.name, got.ACL)
+		}
+	}
+}
+
+// The entries each mode implies, OWNER@ and GROUP@ spelled with the owner's
+// and the group's own principals, fold back into themselves but for a deny,
+// which stays named. Catches a mode whose group bits a write back drops.
+func TestFoldedGivesBackAModesEntries(t *testing.T) {
+	alice := NewUser()
+	for _, group := range []Principal{NewGroup(), alice} {
+		for mode := range uint32(0o1000) {
+			want := ACLFromMode(mode, true)
+			set := ACLSet{ACL: ACL{Entries: slices.Clone(want.Entries)}, Parts: ACLAccess | ACLFoldOwner}
+			for i, e := range set.ACL.Entries {
+				if e.Type == ACEDeny {
+					want.Entries[i].Who = map[Principal]Principal{Owner: alice, OwnerGroup: group}[e.Who]
+				}
+				switch e.Who {
+				case Owner:
+					set.ACL.Entries[i].Who = alice
+				case OwnerGroup:
+					set.ACL.Entries[i].Who = group
+				}
+			}
+			if mode&0o700 == 0 && group == alice {
+				continue // its one allow for the group reads as the owner's, one SID naming both
+			}
+			if got := set.Folded(alice, group).ACL.Entries; !slices.Equal(got, want.Entries) {
+				t.Errorf("mode %04o, one principal as owner and group %v: folded %+v, want %+v", mode, group == alice, got, want.Entries)
+			}
+		}
+	}
+}

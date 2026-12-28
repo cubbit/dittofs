@@ -145,12 +145,16 @@ func Read(
 	return snap, refused, nil
 }
 
+// noScope is the scope kind of no scope: that of a row whose key does not
+// parse, and a section's narrow kind when it has none.
+const noScope entity.ScopeKind = 0
+
 // countRow is scopes with row s counted under its scope instance, the last
 // one when s is of it, since a walk yields one scope's rows together. A row
 // whose key does not parse names no scope and is not counted, nor does it end
 // the run of the scope it sits in.
 func countRow(scopes []scopeRows, s entity.Setting) []scopeRows {
-	if s.Scope.Kind == 0 {
+	if s.Scope.Kind == noScope {
 		return scopes
 	}
 
@@ -282,7 +286,7 @@ func build(sec *Section, byScope map[levelKey]*level, node entity.NodeID) *entry
 
 	narrow := sec.scope.narrow
 	if sec.scope.form != formOverride {
-		narrow = 0
+		narrow = noScope
 	}
 
 	if perInstance(sec.scope.wide) {
@@ -316,7 +320,7 @@ func build(sec *Section, byScope map[levelKey]*level, node entity.NodeID) *entry
 	}
 
 	switch {
-	case narrow == 0:
+	case narrow == noScope:
 		e.base = finish(sec, base, wideRows, wideScope)
 	case perInstance(narrow):
 		e.base = finish(sec, base, wideRows, wideScope)

@@ -44,7 +44,8 @@ type Deps struct {
 	Tracer  trace.Tracer      // the identity.authenticate, identity.resolve and directory query spans; nil: the no-op tracer
 	Logger  *slog.Logger
 	// Logons receives each sign-in attempt's logon event; New does not
-	// require it, and while it is nil every sign-in answers ErrUnavailable.
+	// require it, and while it is nil every sign-in answers ErrUnavailable and
+	// a keyless setup is counted alone.
 	Logons LogonSink
 	// Hostname is the host's name as its operating system reports it, which
 	// ServerNames reads at each call; nil: os.Hostname.
@@ -567,7 +568,8 @@ func (s *Server) Start(ctx context.Context) error {
 // and not yet told, ends every call to a domain
 // controller in flight, stops the rotation's schedule, closes the node's
 // secure channel, and closes its directory client once the questions running
-// on it return. It closes nothing it was handed.
+// on it return. It closes nothing it was handed. The adapters are drained before
+// it: a Keyless that ran beside it could emit its event once it has returned.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	// The schedule's loop never takes mu, so waiting for it here cannot

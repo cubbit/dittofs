@@ -23,7 +23,9 @@ import (
 // MaxPending per connection, the oldest dropped first; the first request with
 // that key that holds or parks meanwhile ends as cancelled, its interim sent
 // first and its final under Final's header, and uses the cancel up. A cancel
-// whose target was already answered leaves nothing after 5 s.
+// whose target was already answered leaves nothing after 5 s. A request of an
+// Unannounced row is the exception: only a drain's refusal gives it an interim,
+// and its final reply keeps its own header.
 //
 // ponytail: a cancel that arrives more than 5 s before its target holds or
 // parks is lost, and the target runs to its answer. Keep the record until the
@@ -32,9 +34,10 @@ import (
 type HoldCodec interface {
 	Key(h Header) uint64 // never 0, which Conn.Send's before reserves for none
 	// Interim encodes STATUS_PENDING: it grants the request's credits if
-	// grant, else only what keeps the client's balance at one, and always
-	// those of chain members answered before it. For a drain's refusal it is
-	// handed the headers of the members after, and grants theirs too.
+	// grant, else only what keeps the client's balance at one. Chain members
+	// answered before it are granted theirs by their own replies, sent with
+	// it. For a drain's refusal it is handed the headers of the members
+	// after, and grants theirs too.
 	//
 	// decision: the credits of the members after a refused one are granted
 	// from headers no Security stage verified, since those members are never
@@ -210,11 +213,12 @@ func (p *pipeline) watch(tr *track, rec *resources.Buf, h Header, r *Request, tb
 
 // found is the interim timer's: a call still in the service goes pending and
 // gets its interim, only in a buffer the reply pool has at once; with none,
-// it goes on unannounced and is answered as any other call (§4.6).
+// or on an Unannounced row, it goes on with no interim and is answered as any
+// other call (§4.6).
 func (p *pipeline) found(pd *pending) {
 	pd.mu.Lock()
 	defer pd.mu.Unlock()
-	if !pd.in {
+	if !pd.in || pd.op.Unannounced {
 		return
 	}
 	buf, ok := p.sh.reply.TryGet(p.l.remote, p.st.Header.ReplyLen(pd.h))
@@ -315,16 +319,17 @@ func (p *pipeline) interimIn(pd *pending, buf *resources.Buf, grant bool) {
 // after ends an attempt of pd whose call returned err, reply its reply
 // buffer, and stops the interim timer. Where err's row holds and its
 // deadline, from the hold's start, is past now, the request is held: on its
-// first such error its interim goes out in reply, unless it already has one,
-// and it is re-driven on the backoff; release, its admission, is released,
-// and after reports true; a cancel remembered for its key ends it there as
-// cancelled. Otherwise it returns err, or the refusal that replaces it, for
-// the request to be answered. A chain's member before the last with no
-// interim yet holds only where Pends says it goes pending; otherwise
+// first such error its interim goes out in reply, unless it already has one or
+// its row is Unannounced, whose chain sends the replies before it alone, and it
+// is re-driven on the backoff; release, its admission, is released, and after
+// reports true; a cancel remembered for its
+// key ends it there as cancelled. Otherwise it returns err, or the refusal that
+// replaces it, for the request to be answered. A chain's member before the last
+// with no interim yet holds only where Pends says it goes pending; otherwise
 // ErrNotLast replaces err before its table maps it, since the row's status
-// speaks for a hold that does not happen (§4.7), and its last keeps err for
-// its span's result (§10.2). A member whose interim the timer sent while it
-// was in the service is not asked Pends.
+// speaks for a hold that does not happen (§4.7), and its last keeps err for its
+// span's result (§10.2). A member whose interim the timer sent while it was in
+// the service is not asked Pends.
 func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release func()) (bool, error) {
 	pd.mu.Lock()
 	pd.in = false
@@ -352,7 +357,7 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 		return false, err
 	}
 	if !pd.held {
-		interim := !pd.pend
+		interim := !pd.pend && !pd.op.Unannounced
 		if _, rerr := p.count(pd, true); rerr != nil {
 			pd.mu.Unlock()
 			return false, rerr
@@ -361,6 +366,9 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 			p.interimIn(pd, reply, true)
 		} else {
 			reply.Release()
+			if pd.op.Unannounced {
+				pd.a.unannounced()
+			}
 		}
 		pd.rec.Retain()
 		pd.held, pd.backoff = true, RedriveFirst

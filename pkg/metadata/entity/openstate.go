@@ -260,6 +260,17 @@ type Lease struct {
 	V2             bool // a v2 lease, whose Epoch is counted
 }
 
+// OpenGrant is what an open carries into a call made through it: the file it
+// was granted on, the access granted at open, whether the open is privileged,
+// and the directory it was resolved through, nil for none.
+type OpenGrant struct {
+	File           FileID
+	Granted        AccessMask
+	Privileged     bool
+	Via            Handle
+	IgnoreReadOnly bool // Unlink only: the read-only marker does not refuse it
+}
+
 // SessionRef names the session that opened or last reconnected an open: a
 // session ID is unique only within one node's process, which a restart
 // gives a new node epoch.

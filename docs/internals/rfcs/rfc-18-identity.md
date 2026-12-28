@@ -594,7 +594,8 @@ only the store's value types (`entity`), the SID codec, `vfserr`, and
 `golang.org/x/crypto`'s `argon2` and `md4`, which `NewHashes` derives with. It
 holds the value
 types (`Identity`, `ProofKind`, `Protection`, `Claims`, `Evidence`, `Keys`,
-`SignInStep`, `Transport`, `SignInResult`, `KeylessSetup`, `ServerNames`, `Caller`,
+`SignInStep`, `Transport`, `SignInResult`, `KeylessSetup`, `KeylessOutcome`,
+`ServerNames`, `Caller`,
 `Spelling`, `Scheme`, `SID`,
 `NTLMAuthenticate`, `KeytabName`), the interfaces of §3.1, §4.1, §6.1 and §8.1,
 `NewHashes`, and the keytab import's checks the management API runs before it
@@ -1452,9 +1453,10 @@ no user, or a guest one, naming the guest account.
 - **None counts toward the throttle** (§3.1): no credential was checked, and
   none names an account to guess at.
 - **Their events are folded.** Per outcome and client address (an IPv4 address,
-  an IPv6 /64), the first after 60 s with none is emitted at once, and every
-  later one is counted into one summary event at the end of each 60 s window,
-  counted from that first, that saw any, naming an IPv6 client by its /64, as
+  an IPv6 /64), the first is emitted at once and opens a 60 s window. Each one
+  the window sees is counted into one summary event at its end, which names an
+  IPv6 client by its /64, and the next window starts there; a window that saw
+  none ends the run, and the setup after it is a first again, as
   [RFC 25 §4.4](rfc-25-observability.md#4.4%20Bounds%2C%20drops%20and%20gap%20records)
   folds quota refusals. At most 1,024 windows are open on a node; a setup that
   needs one more is folded per outcome alone, its events naming no client. The

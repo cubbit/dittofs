@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"strconv"
+
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
 
 const (
@@ -50,14 +52,23 @@ func belowEphemeral(contents string) int {
 	return low
 }
 
-// freePortIn is a port in [low, high) that no socket holds, the first from
-// one drawn at random, so fixtures that start together rarely ask for the same.
+// smbPort is the SMB adapter's port in a fixture, which leaves its default as
+// it is. The node refuses it to the NFS adapter even while SMB is disabled.
+var smbPort = int(settings.DefaultSMB().Port)
+
+// freePortIn is a port in [low, high) that no socket holds and that is not
+// smbPort, the first from one drawn at random, so fixtures that start together
+// rarely ask for the same.
 func freePortIn(low, high int) (int, error) {
 	n := high - low
 	first := rand.IntN(n)
 	var err error
 	for i := range n {
 		port := low + (first+i)%n
+		if port == smbPort {
+			err = fmt.Errorf("port %d is the SMB adapter's", port)
+			continue
+		}
 		if err = bindable(port); err == nil {
 			return port, nil
 		}

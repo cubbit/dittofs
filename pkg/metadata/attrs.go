@@ -39,10 +39,12 @@ func changed(tx kv.Txn, f *entity.File) {
 }
 
 // SetAttrs changes the attributes a names. Only a privileged caller changes
-// the owner or the immutable and append-only flags; the owner may change
-// the group to one it is in, the mode and the times, and a caller holding
-// write the ACL the mode's permission bits: never setuid or setgid on a
-// non-directory, and never the sticky bit, which it neither sets nor clears.
+// the immutable and append-only flags, or gives the file to another; a caller
+// holding change the owner may set the owner to itself and, like the owner,
+// the group to one the caller is in. The owner also changes the mode and the
+// times, and a caller holding write the ACL the mode's permission bits: never
+// setuid or setgid on a non-directory, and never the sticky bit, which it
+// neither sets nor clears.
 // A chmod on a file with a stored ACL merges into the ACL, and both are
 // written together.
 //
@@ -54,7 +56,8 @@ func changed(tx kv.Txn, f *entity.File) {
 // list as sent and the mode it implies for the owner the change leaves, and
 // takes only setuid, setgid and sticky from a's mode. A set naming the audit
 // list asks the system-security right, with write the ACL in the caller's
-// share grant (RFC 19 §3.5).
+// share grant (RFC 19 §3.5). A set naming the fold is folded against the owner
+// and group the change leaves (entity.ACLSet.Folded).
 //
 // decision: a non-owner holding write the ACL may chmod, though RFC 19 §4.1
 // refuses a non-owner's mode set ErrPerm: SetACL already lets it set the
@@ -176,7 +179,11 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				}
 			}
 			if acl != nil {
-				list = acl.Over(list)
+				set, err := folded(tx, *acl, next)
+				if err != nil {
+					return err
+				}
+				list = set.Over(list)
 			}
 			merged := has && a.Changes(entity.AttrMode) && !sent
 			if merged {
@@ -201,6 +208,82 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		return putFile(tx, stored, next)
 	})
 	return out, err
+}
+
+// OverwriteMarkers sets the markers of the file h names that mask names to what
+// flags holds of them, for an open replacing the file's content: by the
+// overwrite's right, write data and write attributes, not ownership (RFC 7
+// §7.7). A mask naming any other flag, and a file with no content to replace,
+// a directory or a symbolic link, are refused.
+//
+// decision: a method of its own, though RFC 7 §7.7 gives this right to SetAttrs
+// through the open's grant, which SetAttrs does not take. Fold it into SetAttrs
+// once that takes an OpenGrant.
+func (f Files) OverwriteMarkers(ctx context.Context, id entity.Identity, h entity.Handle, flags, mask entity.FileFlags) (entity.File, error) {
+	if mask&^entity.Markers != 0 {
+		return entity.File{}, merrs.NewInvalidArgumentError("an overwrite replaces the markers alone")
+	}
+	var out entity.File
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		switch {
+		case file.IsDir():
+			return merrs.NewIsDirectoryError(file.ID.String())
+		case !file.HasContent():
+			return merrs.NewInvalidArgumentError("an overwrite of a file with no content")
+		}
+		if err := authorize(tx, id, file, entity.WriteData|entity.WriteAttributes); err != nil {
+			return err
+		}
+		out = file.Apply(entity.Attrs{}.WithFlagsIn(flags, mask), tx.Now())
+		changed(tx, &out)
+		return putFile(tx, file.Version, out)
+	})
+	return out, err
+}
+
+// folded is set as f, with the owner and group a change or a create leaves it,
+// stores it (entity.ACLSet.Folded). No caller matches an owner or a group
+// whose record is deleted, so no entry is folded into it.
+func folded(r kv.Reader, set entity.ACLSet, f entity.File) (entity.ACLSet, error) {
+	if set.Parts&entity.ACLFoldOwner == 0 {
+		return set, nil
+	}
+	owner, err := living(r, f.Owner)
+	if err != nil {
+		return entity.ACLSet{}, err
+	}
+	group, err := living(r, f.Group)
+	if err != nil {
+		return entity.ACLSet{}, err
+	}
+	return set.Folded(owner, group), nil
+}
+
+// living is p, or the zero principal when p is a user, a group or a machine
+// no record holds.
+func living(r kv.Reader, p entity.Principal) (entity.Principal, error) {
+	var ok bool
+	var err error
+	switch p.Kind {
+	case entity.PrincipalSpecial:
+		return p, nil
+	case entity.PrincipalGroup:
+		_, ok, err = groupIn(r, p)
+	default:
+		_, ok, err = userIn(r, p)
+	}
+	if err != nil || !ok {
+		return entity.Principal{}, err
+	}
+	return p, nil
 }
 
 // invalidACL is the store's refusal of an ACL read or set entity refuses,
@@ -237,15 +320,15 @@ func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLPart
 
 // JudgeOwnerChange refuses the owner and group a change a of f names that
 // the caller may not set: a different owner other than the caller only by a
-// privileged caller, a different group only by a privileged caller or by f's
-// owner in it. It reads nothing, so a caller may judge a change before
-// charging the owner and group it names.
+// privileged caller, a different group only by a privileged caller or by one in
+// it. It reads nothing, so a caller may judge a change before charging the
+// owner and group it names.
 //
 // decision: an unprivileged caller may set the owner to itself, taking the
-// file, though this reads nothing and so does not ask the change-the-owner
-// right that RFC 7 §7.4 makes the condition of it: mayChange asks it of a
-// caller other than f's owner after this allows the change, and the owner
-// setting itself changes nothing. A caller of this alone, as the service's
+// file, or the group to one it is in, though this reads nothing and so does
+// not ask the change-the-owner right that RFC 7 §7.4 makes the condition of
+// both: mayChange asks it of a caller other than f's owner after this allows
+// the change. A caller of this alone, as the service's
 // quota rehoming is, relies on the right being asked elsewhere, as the
 // service asks it first (rightsOf). Ask it here, reading the ACL, once a path
 // judges an owner change with this alone and no rights check.
@@ -255,7 +338,7 @@ func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
 		return nil
 	case a.Changes(entity.AttrOwner) && a.Owner != f.Owner && a.Owner != id.Principal:
 		return merrs.NewPrivilegeRequiredError("change owner")
-	case a.Changes(entity.AttrGroup) && a.Group != f.Group && (id.Principal != f.Owner || !id.InGroup(a.Group)):
+	case a.Changes(entity.AttrGroup) && a.Group != f.Group && !id.InGroup(a.Group):
 		return merrs.NewPermissionDeniedError("change group")
 	}
 	return nil
@@ -313,7 +396,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 	case turned&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
 	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
-		if a.Mask&^times != 0 {
+		if a.Mask&^(times|entity.AttrOwner|entity.AttrGroup) != 0 {
 			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")
 		}
 		// A non-owner sets a time it gives only through write attributes
@@ -328,11 +411,11 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		}
 	}
 	want := entity.WriteAttributes
-	if a.Changes(entity.AttrOwner) && !owner {
-		// A non-owner's chown asks change the owner (RFC 19 §3.1), which a
-		// taker may hold without write attributes.
+	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 && !owner {
+		// A non-owner's chown or chgrp asks change the owner (RFC 19 §3.1),
+		// which one may hold without write attributes.
 		want = entity.WriteOwner
-		if a.Mask&^entity.AttrOwner != 0 {
+		if a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 {
 			want |= entity.WriteAttributes
 		}
 	}

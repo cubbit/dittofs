@@ -35,9 +35,9 @@ const readShardFiles = readStateFiles / readShards
 
 // readState is one file's reads as the speculator sees them: where the last
 // read ended, the bytes of the sequential scan it continued, the read-ahead
-// window in blocks, the file offset its hints reach, and the generation its
+// window in blocks, the file offset its hints reach, the generation its
 // hints are queued under, which a reset moves on, so a hint of an older one
-// is cancelled.
+// is cancelled, and the extents its hints filled that no read has read yet.
 type readState struct {
 	f        entity.FileID
 	share    entity.ShareID // the share the file was last read in, whose queue holds its hints
@@ -46,6 +46,7 @@ type readState struct {
 	window   int64
 	frontier int64
 	gen      uint64
+	filled   []entity.Extent // disjoint, the newest last
 }
 
 // seen is what the read table answers of one read: whether it continues
@@ -53,8 +54,9 @@ type readState struct {
 // its own included, zero when it continues none; the bytes it newly reads
 // ahead, empty for none, under the file's hint generation gen; cancel, that
 // it reset a window whose hints, of generation gen and older, may still be
-// queued; and the file the table dropped to make room, with its share and
-// its last generation, nil when none was dropped.
+// queued; the file the table dropped to make room, with its share and its
+// last generation, nil when none was dropped; and the bytes of the read that
+// speculative fills placed and no read had read yet, which it forgets.
 type seen struct {
 	continues bool
 	scan      int64
@@ -63,6 +65,7 @@ type seen struct {
 	cancel    bool
 	dropped   *readState
 	limit     int64 // where the scan crosses the cap: no byte at or past it is read ahead
+	used      int64
 }
 
 // readTable is the speculator's per-file read state, kept apart from the file
@@ -127,14 +130,15 @@ func (t *readTable) touch(f entity.FileID, off, n, capBytes int64, share entity.
 	sh.lru.MoveToFront(el)
 	st := el.Value.(*readState)
 	st.share = share
+	used := st.read(entity.Extent{Offset: off, Length: n})
 	if st.end != off {
-		s := seen{cancel: st.frontier > 0, gen: st.gen}
+		s := seen{cancel: st.frontier > 0, gen: st.gen, used: used}
 		st.end, st.scan = off+n, n
 		t.restart(st)
 		return s
 	}
 	st.end, st.scan = off+n, st.scan+n
-	s := seen{continues: true, scan: st.scan, gen: st.gen}
+	s := seen{continues: true, scan: st.scan, gen: st.gen, used: used}
 	// The window is measured from the read's end, and a frontier keeps each
 	// byte hinted once, so a read hints only the blocks its window newly
 	// reaches. A cap below one block opens no window: read-ahead is off while
@@ -181,10 +185,86 @@ func (t *readTable) reset(f entity.FileID, gen uint64) {
 }
 
 // restart shuts st's window and moves its generation on, so the hints queued
-// under the old one are not issued.
+// under the old one are not issued, and forgets what they filled.
 func (t *readTable) restart(st *readState) {
 	st.window, st.frontier = 0, 0
 	st.gen = t.gens.Add(1)
+	st.filled = st.filled[:0]
+}
+
+// read is the bytes of x that st's speculative fills placed, which it
+// forgets, so a read of them again counts nothing. An extent x overlaps keeps
+// only its part past x, or, when x reaches its end, its part before x: the
+// filter runs in place and allocates nothing, so an extent is never split in
+// two, and a read inside an extent forgets the bytes before it too, which a
+// reader moving forward has skipped.
+func (st *readState) read(x entity.Extent) int64 {
+	var used int64
+	kept := st.filled[:0]
+	for _, y := range st.filled {
+		lo, hi := max(x.Offset, y.Offset), min(x.End(), y.End())
+		switch {
+		case lo >= hi:
+			kept = append(kept, y)
+			continue
+		case hi < y.End():
+			kept = append(kept, entity.Extent{Offset: hi, Length: y.End() - hi})
+		case y.Offset < lo:
+			kept = append(kept, entity.Extent{Offset: y.Offset, Length: lo - y.Offset})
+		}
+		used += hi - lo
+	}
+	st.filled = kept
+	return used
+}
+
+// filled records x, which a hint of f queued under gen filled, when gen is
+// still f's generation, keeping at most capBytes of such extents, the least
+// recently filled dropped first.
+//
+// ponytail: the used figure is approximate. An extent dropped here or with
+// its file's state, or read by a read that then fails, counts neither as used
+// nor as wasted, at most capBytes per file of the table's files; one the
+// journal evicted or a write replaced before a read reaches it, or held
+// already when the fill came, still counts as used when the read answers;
+// and a read landing between a fill and this record counts nothing of it.
+// Count from the journal's eviction report and the read's own answer if the
+// figure must be exact.
+func (t *readTable) filled(f entity.FileID, gen uint64, x entity.Extent, capBytes int64) {
+	sh := t.shard(f)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[f]
+	if !ok || el.Value.(*readState).gen != gen {
+		return
+	}
+	// The extents stay disjoint, so a byte two fills placed counts once: x
+	// absorbs every extent it overlaps or touches, and goes last as the newest.
+	st := el.Value.(*readState)
+	lo, hi := x.Offset, x.End()
+	kept := st.filled[:0]
+	for _, y := range st.filled {
+		if y.Offset <= hi && y.End() >= lo {
+			lo, hi = min(lo, y.Offset), max(hi, y.End())
+			continue
+		}
+		kept = append(kept, y)
+	}
+	st.filled = append(kept, entity.Extent{Offset: lo, Length: hi - lo})
+	var held int64
+	for _, y := range st.filled {
+		held += y.Length
+	}
+	for held > capBytes && len(st.filled) > 0 {
+		drop := min(st.filled[0].Length, held-capBytes)
+		held -= drop
+		if st.filled[0].Length == drop {
+			st.filled = st.filled[1:]
+			continue
+		}
+		st.filled[0].Offset += drop
+		st.filled[0].Length -= drop
+	}
 }
 
 // atEnd stops f's window planning hints, when gen is still its generation:

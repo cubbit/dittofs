@@ -1664,7 +1664,7 @@ Every method first calls `Opens.Channel` when the call's `Channel` names an open
 | `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the target's open, which `GetACL` first checks with `Opens.Entry` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
-| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
+| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
 | `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -2014,7 +2014,8 @@ wt, err = open.CheckIO(ctx, keyOf(f), ref, r, want) // wt: the open is write-thr
   for it) and the directory it resolved through
   ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface),
   [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) — and are evaluated against
-  it, not re-checked against the directory or the file afresh, so a rename
+  it, not re-checked against the directory or the file afresh, the sticky rule
+  aside, so a rename
   through a handle opened with `DELETE` needs no new delete-child decision. A
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
@@ -2576,7 +2577,8 @@ exists is `ErrExist` first, whatever the type, but for a link `RefuseSymlink`
 refuses. `DirectoryOnly` beside either of
 the others, or with a disposition that may create and a `Create.Kind` other
 than a directory, is `ErrInvalid`, as is `NonDirectory` with one that would
-create a directory.
+create a directory, `RegularOnly` with one that would create anything but a
+regular file, and `RefuseSymlink` with one that would create a symbolic link.
 
 > decision: two more type fields, not one kind that replaces `RegularOnly`. The
 > three answer differently for a symbolic link and for a named stream, and
@@ -2588,8 +2590,8 @@ an open whose name reaches a symbolic link, a named stream of it asked or not,
 is refused `ErrInvalid` as a `TypeError` with `Symlink` set. A request its own
 fields refuse is refused before any lookup; of what the lookup decides, this
 comes first, under the steps held: after a reconnect and a replay, before `ErrExist`, the
-type fields, the rights, and anything recorded or made. No other refusal of such
-an open has `Symlink` set. The `OpenResult` beside it holds the link's `File` and
+type fields, the rights, and anything recorded or made. No other `ErrInvalid` of
+such an open has `Symlink` set. The `OpenResult` beside it holds the link's `File` and
 nothing else, so the caller has the target without a second lookup, which could
 meet another file. It shows no more than `Lookup` does, whose right on the
 directory the open has passed.
@@ -2663,7 +2665,8 @@ it fails against handles nobody is using.
 
 **Delete on close is a mark and a deferred unlink.** An open sets or clears the
 mark with `SetAttr`, `AttrChange.DeleteOnClose`, through the open, or at create
-(`OpenRequest.DeleteOnClose`); the shard records it with open state's
+(`OpenRequest.DeleteOnClose`), where the open is also decided as the unlink it
+defers ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)); the shard records it with open state's
 `Opens.Update` ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)).
 When the file's last open closes, `Close` runs the deferred unlink of the
 recorded entry once it has released the file's open-state step: as §5.4's
@@ -2692,7 +2695,7 @@ it.
   The service decides it when the mark is set, and open state is not told.
 - `DeleteNow`: the delete runs in this call and sets no mark. The service
   unlinks the entry the open was made through, as renames have moved it
-  (`Opens.Entry`), by §5.4's unlink with the open as its `Target.Open`: the
+  (`Opens.OpenGrant`), by §5.4's unlink with the open as its `Target.Open`: the
   same steps in the same order, the entry read again under them, the same
   refusals and the same release. So it is refused `ErrAccess` when the open
   holds no delete, `ErrAccess` with the cause `ReadOnly` on a read-only file

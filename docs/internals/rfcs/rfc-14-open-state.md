@@ -2129,7 +2129,7 @@ as this table says; the rows for locks, setuid and handle caching are §7's,
 
 | Grant | Broken by another client's |
 | --- | --- |
-| read | open whose access includes write or delete, or whose deny includes read; write; set-attribute; rename or unlink of the file |
+| read | open whose access includes write or delete, whose deny includes read, or that overwrites the file; write; set-attribute; rename or unlink of the file |
 | write | open, whatever its access, but a stat open; read; write; set-attribute; rename or unlink of the file |
 | handle | only what §6 says: a deny-mode conflict over an open it covers, before the conflict is refused |
 
@@ -2137,7 +2137,11 @@ The same client under the grant's key never breaks it ([§2.4](#2.4%20CachingGra
 **A stat open breaks nothing.** An open whose access holds only
 read-attributes, write-attributes and synchronize, plus read-control against
 a lease, breaks no grant, whatever its deny (MS-FSA 2.1.4.12), so a
-client listing a directory's attributes keeps another's lease. The set is
+client listing a directory's attributes keeps another's lease. An open that
+overwrites the file is no stat open: it is judged as one asking write data,
+whatever it asks. For one asking only attributes, MS-FSA 2.1.4.12 returns before
+it reads the disposition, but the content is gone all the same, and smbtorture's
+`smb2.oplock.exclusive5`, `batch13` and `batch16` expect the break. The set is
 narrower than [§6](#6.%20A%20deny%20mode%20is%20checked%20at%20open)'s: an
 open asking for extended attributes or the security descriptor is outside the
 sharing check but still breaks write caching. "Against a lease" reads the grant,
@@ -3096,7 +3100,7 @@ A delete with POSIX semantics (`FILE_DISPOSITION_POSIX_SEMANTICS`) is not
 delete pending: it unlinks the name at once, and the opens keep the file alive
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), exactly as an NFS
 `REMOVE` does; a directory's watches end ([§2.5](#2.5%20Watch)). The service runs it as an
-unlink of the entry `Opens.Entry` answers, through the asking open
+unlink of the entry `Opens.OpenGrant` answers, through the asking open
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)): open state is asked `CheckChange` and told
 `Renamed`, as for any unlink, and `Opens.Update` is not called, so no mark is
 set. `CheckChange` for a remove refuses a stream's open `ErrInvalid`, as
@@ -3560,6 +3564,7 @@ type Opens interface {
 	Releasing(ctx, f FileKey) (done func(released bool), err error)          // §9.1: under the file's admission lock, marks f releasing; ErrFileOpen if an open exists, ErrReleasing if already marked; done(false) clears the mark
 	Renamed(ctx, f FileKey, fromDir FileID, fromName []byte, toDir FileID, toName []byte, fold FoldRule, tx *RenameTx) error // §9.4: runs a rename's tx within f's step and moves the Via and Name of f's opens made through the old entry, names compared under fold, the share's rule; a nil tx, nil toName and zero toDir, after an unlink or a rename over f, clear them and, for a directory, end its watches (§2.5)
 	Entry(ctx, who Caller, f FileKey, o OpenRef) (dir FileID, name []byte, err error) // the Via and Name of the open o names, a lock state's open's for a Locked one, as renames have moved them; zero and nil for one made by handle, one whose entry was removed, or an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone, disconnected or of another file; changes nothing. RFC 17 §3.5 reports a change to f's attributes or data there, and RFC 17 §4.6 checks an open with it before a read of the ACL
+	OpenGrant(ctx, who Caller, o OpenRef) (g OpenGrant, name []byte, err error) // the grant of the open o names, as the store takes it (RFC 7 §11.1): its file, a named stream's id for a stream's open, its access, its privilege and the Via and name of its entry, as renames have moved them, both nil for one made by handle or whose entry was removed; answered only to a caller that may use the open; changes nothing. RFC 17 §5.3 decides a delete through the open by it
 	Suspended(ctx, who Caller, f FileKey, o OpenRef) (TimeMask, error)     // the times the open o names leaves alone, a lock state's open's for a Locked one; zero for an anonymous reference; `ErrBadState` for a delegated one, which names no open and so is never asked, or one whose open is gone or disconnected; changes nothing. RFC 17 §5.1 passes them with the write (§2.2)
 	Privileged(ctx, who Caller, f FileKey, o OpenRef) (bool, error)        // whether the open o names, a lock state's open's for a Locked one, was granted privileged, as a backup-intent open by a privileged caller is; false for an anonymous or delegated reference; changes nothing
 	Holder(ctx, who Caller, o OpenRef) (ClientID, error)                   // the client a call presenting o is judged as: o's holder for a call judged by the holder (Caller.ByHolder), who's own client otherwise; a reference resolve refuses answers its refusal; changes nothing. The service names it in such a call's access events (RFC 17 §3.0)
@@ -3618,6 +3623,7 @@ type OpenRequest struct {
 	Access, Deny  Access
 	Durability    Durability
 	Durable       *DurableKeys  // an SMB-durable or persistent open's keys
+	Overwrites    bool          // the open empties the file it finds, so it breaks other clients' grants as one asking write data (§5.2); its own access and deny check are unchanged
 	DeleteOnClose bool
 	Lease         LeaseKey      // the key of the grant to cover it; zero: none
 	Conn          []Principal   // SMB: the principals of the other sessions on the create's connection; one among an existing lease's openers lets the caller join it (§2.4)

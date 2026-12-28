@@ -87,6 +87,9 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	}
 	defer release()
 	if a == nil {
+		if !typesAgree(req) {
+			return vfs.OpenResult{}, vfs.ErrInvalid
+		}
 		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, req.Disposition)
 	}
 	req.Name = a.spelled(c, req.Name)
@@ -104,6 +107,8 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	case req.DeleteOnClose && req.Access&entity.Delete == 0:
 		// Refused before anything is created, as an open asking delete on
 		// close without delete opens nothing.
+		return vfs.OpenResult{}, vfs.ErrInvalid
+	case !typesAgree(req):
 		return vfs.OpenResult{}, vfs.ErrInvalid
 	case req.Access&^(entity.EntryRights|entity.SystemSecurity|vfs.MaximumAllowed) != 0:
 		// A right no entry names is granted to no one on an existing file,
@@ -142,7 +147,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // reads what the name names again under them: again is set when it moved. An
 // exclusive create, CreateNew with a verifier, of a name already taken is
 // ErrExist before any right is decided where the file's verifier is not the
-// request's, and otherwise still made as a create, so the store answers the
+// request's, but for a link RefuseSymlink refuses, and otherwise still made as a create, so the store answers the
 // file it made: the retry of a create whose answer was lost (RFC 7 section
 // 2.10).
 //
@@ -198,6 +203,8 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 		return vfs.OpenResult{}, err == nil, err
 	}
 	switch {
+	case f != nil && req.RefuseSymlink && f.IsSymlink():
+		return vfs.OpenResult{File: *f}, false, typeErr(vfs.ErrInvalid, *f)
 	case f != nil && req.Disposition == vfs.CreateNew && !exclusive,
 		f != nil && exclusive && !bytes.Equal(f.CreateVerifier, req.Create.Verifier[:]):
 		return vfs.OpenResult{}, false, vfs.ErrExist
@@ -207,6 +214,10 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 		return r, false, err
 	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
+	}
+	if req.DeleteOnClose && markers(req)&entity.FlagReadOnly != 0 {
+		// Refused before the file is made, so nothing is left behind.
+		return vfs.OpenResult{}, false, &vfs.AccessError{Cause: vfs.AccessReadOnly}
 	}
 	cr, err := fs.createLocked(ctx, a, c, vfs.OpOpen, req.Dir, req.Name, req.Create, id)
 	if err != nil {
@@ -243,6 +254,8 @@ func (fs *Filesystem) openHandle(ctx context.Context, a *admitted, c vfs.Call, r
 	switch {
 	case err != nil:
 		return vfs.OpenResult{}, storeErr(err)
+	case req.RefuseSymlink && f.IsSymlink():
+		return vfs.OpenResult{File: f}, typeErr(vfs.ErrInvalid, f)
 	case req.Disposition == vfs.CreateNew:
 		return vfs.OpenResult{}, vfs.ErrExist
 	}
@@ -321,7 +334,7 @@ func runAfter(f func()) {
 }
 
 // grant decides and records the open of f, which h names, holding f's
-// admission lock: for a request asking a regular file alone, f's type first,
+// admission lock: for a request stating the type it opens, f's type first,
 // any other refused before anything is decided or recorded; the rights it
 // asks, decided through the directory it was resolved through, an overwrite
 // deciding write data besides; for a maximal
@@ -352,12 +365,13 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	// f is the call's subject whether a handle names it or the name reaches
 	// it, so a refusal for its type is a TypeError either way (RFC 17 §4.3).
-	if req.RegularOnly && !f.IsRegular() {
-		sentinel := vfs.ErrInvalid
-		if f.IsDir() {
-			sentinel = vfs.ErrIsDir
-		}
-		return vfs.OpenResult{}, nil, typeErr(sentinel, f)
+	switch {
+	case req.DirectoryOnly && !f.IsDir():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrNotDir, f)
+	case (req.RegularOnly || req.NonDirectory) && f.IsDir():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrIsDir, f)
+	case req.RegularOnly && !f.IsRegular():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrInvalid, f)
 	}
 	if overwrite {
 		if err := content(f); err != nil {
@@ -366,13 +380,17 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	access := req.Access &^ vfs.MaximumAllowed
 	cp := a.caller
-	max, err := fs.authz.Rights(ctx, cp, h, via, entity.EntryRights)
+	rights := fs.authz.Rights
+	if created {
+		rights = fs.authz.RightsCreated
+	}
+	max, err := rights(ctx, cp, h, via, entity.EntryRights)
 	if err != nil {
 		return vfs.OpenResult{}, nil, storeErr(err)
 	}
 	maximal := max
 	if cp.Privileged && !privilegeOnEveryCall(c) {
-		if maximal, err = fs.authz.Rights(ctx, forOpen(cp, c, false), h, via, entity.EntryRights); err != nil {
+		if maximal, err = rights(ctx, forOpen(cp, c, false), h, via, entity.EntryRights); err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
@@ -386,10 +404,28 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		need := access
 		if overwrite {
 			need |= entity.WriteData
+			if req.OverwriteMarkers {
+				need |= entity.WriteAttributes
+			}
 		}
-		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need); err != nil {
+		// Asking delete on close is decided as the unlink it defers too, so a
+		// sticky directory refuses the open, not the close, which could tell no
+		// client. A directory that holds an entry is no exception: it may hold
+		// none by its close. The read-only marker has its own refusal below.
+		if req.DeleteOnClose && via != nil && !f.IsReadOnly() {
+			g := entity.OpenGrant{File: f.ID, Granted: access, Privileged: req.Backup && cp.Privileged, Via: via}
+			err = fs.authz.DecideMarking(ctx, cp, g, h, via, req.Name, need)
+		} else {
+			err = fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need)
+		}
+		if err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
+	}
+	if overwrite && req.OverwriteMarkers && f.Flags&^markers(req)&(entity.FlagHidden|entity.FlagSystem) != 0 {
+		// A hidden or system file is overwritten only by a caller that says it
+		// is one (RFC 17 §5.3).
+		return vfs.OpenResult{}, nil, vfs.ErrAccess
 	}
 	if req.DeleteOnClose && f.IsReadOnly() {
 		// The read-only marker refuses a delete-on-close mark where it is
@@ -398,7 +434,8 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	who := a.who()
 	if overwrite {
-		// No byte range: the deny modes of the opens held alone judge the truncate.
+		// No byte range: the deny modes of the opens held alone judge the
+		// truncate here, and Open recalls the grants it breaks.
 		anon := openstate.OpenRef{Kind: openstate.RefAnonymous, Handle: h}
 		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
 			return vfs.OpenResult{}, nil, openErr(err)
@@ -418,7 +455,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	// Fill Conn once OpenRequest carries those principals, from the SMB adapter.
 	o, err := fs.opens.Open(ctx, who, keyOf(f), openstate.OpenRequest{
 		Unlinked: f.Nlink == 0 && !f.IsDir(), Via: fileOf(via), Name: req.Name,
-		Privileged: req.Backup && a.caller.Privileged, Access: access, Deny: req.Deny, DeleteOnClose: req.DeleteOnClose,
+		Privileged: req.Backup && a.caller.Privileged, Access: access, Deny: req.Deny, Overwrites: overwrite, DeleteOnClose: req.DeleteOnClose,
 		Loss: fs.engine.LossSeq(f.Share, f.ID), Owner: req.Owner, Seqs: req.Seqs,
 		Lease: req.Lease, Parent: req.Parent, Epoch: req.Epoch, Want: req.Want,
 		SetID: f.Mode&(entity.ModeSetuid|entity.ModeSetgid) != 0, Reclaim: req.Reclaim,
@@ -429,7 +466,17 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		return vfs.OpenResult{}, nil, openErr(err)
 	}
 	ref := vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}
-	file, err := fs.openedFile(ctx, a, h, f, overwrite, createdSize(req, f, created))
+	var what openstate.ChangeMask
+	if overwrite {
+		what, err = fs.overwrite(ctx, a, req, h, f)
+	}
+	var file vfs.File
+	if err == nil {
+		file, err = fs.openedFile(ctx, a, h, f, overwrite, createdSize(req, f, created))
+	}
+	if what != 0 && via != nil {
+		fs.changedIn(ctx, via, openstate.Change{What: what, Name: req.Name})
+	}
 	if err != nil {
 		// No client holds the open's reference to undo it, so it is undone
 		// here, on a context the call's end does not cancel, though Drain's
@@ -450,23 +497,64 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		// them.
 		return vfs.OpenResult{}, func() { fs.closed(ctx, f.Share, f.ID, cr) }, err
 	}
-	if overwrite && via != nil {
-		fs.changedIn(ctx, via, openstate.Change{What: openstate.ChangeSize | openstate.ChangeTimes, Name: req.Name})
+	if file.IsReadOnly() && !file.IsDir() {
+		maximal &^= entity.WriteData | entity.AppendData
 	}
 	return vfs.OpenResult{Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant, Confirm: o.Confirm}, nil, nil
 }
 
-// openedFile is the file an open of f, which h names, answers: truncated first
-// for an overwrite, or extended to sized.Size for a file the open created
-// with one, then read again. The create's times stand: the open being made
+// markers is the markers req's Create.Attrs hold, a flag mask ignored, as a
+// create stores them.
+func markers(req vfs.OpenRequest) entity.FileFlags {
+	if !req.Create.Attrs.Changes(entity.AttrFlags) {
+		return 0
+	}
+	return req.Create.Attrs.Flags & entity.Markers
+}
+
+// overwrite truncates f, which h names, for an open recorded, and replaces its
+// markers where req asks: hidden, system and archive before the truncate, the
+// read-only one after it committed, as set before it would refuse the
+// truncate's clear of setuid and setgid, and the same open run again. what is
+// what committed, a failure's part included.
+//
+// decision: a truncate that fails leaves the markers set before it (RFC 17
+// §5.3): putting the old ones back is a change of its own that can fail as
+// well. Overturned if the store can commit the markers with the truncate.
+func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRequest, h vfs.Handle, f vfs.File) (what openstate.ChangeMask, _ error) {
+	const first = entity.Markers &^ entity.FlagReadOnly
+	was, set := f.Flags, f.Flags
+	if req.OverwriteMarkers {
+		set = markers(req)
+	}
+	mark := func(mask entity.FileFlags) error {
+		if (set^was)&mask == 0 {
+			return nil
+		}
+		_, err := fs.meta.Files().OverwriteMarkers(ctx, a.caller.Identity, h, set, mask)
+		if err == nil {
+			what |= openstate.ChangeAttrs
+		}
+		return storeErr(err)
+	}
+	if err := mark(first); err != nil {
+		return what, err
+	}
+	if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
+		return what, err
+	}
+	what |= openstate.ChangeSize | openstate.ChangeTimes
+	return what, mark(entity.FlagReadOnly)
+}
+
+// openedFile is the file an open of f, which h names, answers: read again after
+// an overwrite, which has truncated it, or extended first to sized.Size for a
+// file the open created with one. The create's times stand: the open being made
 // has suspended no time yet, and an extension leaves alone a modify or access
 // time the create set.
 func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, overwrite bool, sized *vfs.Attrs) (vfs.File, error) {
 	switch {
 	case overwrite:
-		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
-			return vfs.File{}, err
-		}
 	case sized != nil:
 		var kept entity.TimeMask
 		if sized.Changes(entity.AttrModify) {
@@ -602,6 +690,26 @@ func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Dispos
 // creates reports whether d creates a file the name does not name.
 func creates(d vfs.Disposition) bool {
 	return d == vfs.CreateNew || d == vfs.OpenOrCreate || d == vfs.OverwriteOrCreate || d == vfs.Supersede
+}
+
+// typesAgree reports whether the types req states can be met together, and by
+// the file req creates where it may create one: refused later, it would be
+// left made.
+func typesAgree(req vfs.OpenRequest) bool {
+	if req.DirectoryOnly && (req.RegularOnly || req.NonDirectory) {
+		return false
+	}
+	if !creates(req.Disposition) || len(req.Name) == 0 { // an open by handle creates nothing
+		return true
+	}
+	switch kind := req.Create.Kind; {
+	case req.DirectoryOnly && kind != vfs.CreateDir,
+		req.NonDirectory && kind == vfs.CreateDir,
+		req.RegularOnly && kind != vfs.CreateRegular,
+		req.RefuseSymlink && kind == vfs.CreateSymlink:
+		return false
+	}
+	return true
 }
 
 // overwrites reports whether d truncates a file the name names.
@@ -927,12 +1035,15 @@ func (fs *Filesystem) refused(f entity.FileID, err error) {
 // directory's and f's locks taken afresh. An entry that no longer names f
 // removes nothing, answering nil.
 //
-// decision: the unlink is decided as the marking principal resolved afresh,
-// privileged only when the marking open was, not through the marking open's
-// grant, which the store's unlink cannot be handed. A principal that lost
-// delete-child on the directory, or its grant on the share, since its open is
-// refused, and the file keeps its name. Overturned once the store's Unlink
-// takes an open's grant.
+// The marking open's grant decides it, as recorded with the mark, not the
+// rights the principal has left on the file or the directory (RFC 7 §8.2). The
+// read-only marker does not refuse it: it was judged when the mark was set.
+//
+// decision: the marking principal is still resolved afresh, for its access to
+// the share alone: one that lost its grant on the share since, or whose share
+// has turned read-only, is refused, and the file keeps its name, since the
+// share grant is applied on every call and no open outlives it. Overturned by
+// a client found to rely on a delete outliving its access to the share.
 func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, f entity.FileID, d entity.DeleteRecord) (*vfs.UnlinkResult, error) {
 	// A delete on close takes the name rules of an open that keeps its name.
 	c := vfs.Call{Caps: vfs.OpenFilesKeepNames}
@@ -941,17 +1052,17 @@ func (fs *Filesystem) deferredUnlink(ctx context.Context, share entity.ShareID, 
 		return nil, err
 	}
 	dir := vfs.Target{H: entity.NewHandle(share, d.Parent)}
+	grant := func() (*entity.OpenGrant, bool, error) {
+		return &entity.OpenGrant{File: f, Granted: d.Access, Privileged: d.Privileged, Via: dir.H, IgnoreReadOnly: true}, false, nil
+	}
 	for {
-		seen, err := fs.entry(ctx, a, dir.H, d.Name)
-		switch {
-		case errors.Is(err, vfs.ErrNotFound):
-			return nil, nil
-		case err != nil:
+		// The name is the mark's, so it is looked up whatever rights the
+		// principal has left on the directory.
+		seen, err := fs.named(ctx, dir.H, d.Name)
+		if err != nil || seen == nil || seen.ID != f {
 			return nil, err
-		case seen.ID != f:
-			return nil, nil
 		}
-		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, seen, vfs.OpUnlink)
+		r, again, err := fs.unlinkLocked(ctx, a, c, dir, d.Name, *seen, vfs.OpUnlink, grant)
 		if !again {
 			return &r, err
 		}
@@ -985,10 +1096,6 @@ func (fs *Filesystem) marker(ctx context.Context, c vfs.Call, share entity.Share
 		return nil, err
 	}
 	a.caller.Mapped = r.Mapped
-	// The unlink is privileged only when the marking open was: unless
-	// privilege counts on every call, an admin's open without backup intent
-	// was decided without privilege.
-	a.caller.Privileged = d.Privileged
 	return a, nil
 }
 

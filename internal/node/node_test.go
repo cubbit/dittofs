@@ -312,6 +312,16 @@ func TestEngineSeriesRegistered(t *testing.T) {
 			t.Errorf("series after New: %s missing from %v", want, got)
 		}
 	}
+	// the remote's series, none of which a node with no flow exports
+	for _, remote := range []string{
+		"dittofs_engine_fetches_total", "dittofs_engine_fetch_bytes_total", "dittofs_engine_fills_total",
+		"dittofs_engine_reresolves_total", "dittofs_engine_speculation_bytes_total", "dittofs_engine_speculation_used_bytes_total",
+		"dittofs_engine_speculation_inflight_bytes", "dittofs_engine_speculation_inflight_bytes_limit",
+	} {
+		if slices.Contains(got, remote) {
+			t.Errorf("series after New: %s present in %v, want absent on a node with no flow", remote, got)
+		}
+	}
 }
 
 // New refuses a bootstrap that names no journal device, and closes the KV it

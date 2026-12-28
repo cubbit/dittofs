@@ -1631,7 +1631,7 @@ func TestStartSettlesAReleaseTheCrashLeft(t *testing.T) {
 
 	ns := r.fs.Store.Namespace()
 
-	if _, err := ns.Unlink(t.Context(), r.fs.Admin, r.fs.Root, []byte("a")); err != nil {
+	if _, err := ns.Unlink(t.Context(), r.fs.Admin, r.fs.Root, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 

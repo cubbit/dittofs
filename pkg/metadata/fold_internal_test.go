@@ -86,11 +86,11 @@ func TestFoldDeltasEmptiesTheDeltas(t *testing.T) {
 		}
 	}
 	for i := 0; i < files; i += 2 {
-		if _, err := ns.Unlink(ctx, id, dh, fmt.Appendf(nil, "f%d", i)); err != nil {
+		if _, err := ns.Unlink(ctx, id, dh, fmt.Appendf(nil, "f%d", i), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := ns.Unlink(ctx, id, dh, []byte("s0")); err != nil {
+	if _, err := ns.Unlink(ctx, id, dh, []byte("s0"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ns.Rename(ctx, id, dh, []byte("f1"), root, []byte("moved")); err != nil {
@@ -283,7 +283,7 @@ func TestFoldRecountsWhileEntriesChange(t *testing.T) {
 	processID = [24]byte{0: 0xff}
 	mkdir(t, f, id, dh, "a")
 	processID = [24]byte{}
-	if _, err := ns.Unlink(ctx, id, dh, []byte("a")); err != nil {
+	if _, err := ns.Unlink(ctx, id, dh, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 	processID = was
@@ -393,7 +393,7 @@ func TestFoldFindsEveryWrittenDirectory(t *testing.T) {
 	}
 	f.foldAll()
 
-	if _, err := ns.Unlink(ctx, id, hs["unlinked"], []byte("x")); err != nil {
+	if _, err := ns.Unlink(ctx, id, hs["unlinked"], []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ns.Rename(ctx, id, hs["from"], []byte("x"), hs["to"], []byte("x")); err != nil {
@@ -456,10 +456,10 @@ func TestFoldForgetsAReleasedDirectory(t *testing.T) {
 	if _, _, err := ns.Create(ctx, id, gone, []byte("x"), Regular(0o644)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.Unlink(ctx, id, gone, []byte("x")); err != nil {
+	if _, err := ns.Unlink(ctx, id, gone, []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.Unlink(ctx, id, root, []byte("gone")); err != nil {
+	if _, err := ns.Unlink(ctx, id, root, []byte("gone"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.Existence().Remove(ctx, f.share, dir, 0, release(2), nil, nil); err != nil {

@@ -446,8 +446,9 @@ func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) 
 	return fs.auth.ServerNames(ctx)
 }
 
-// Keyless passes through to Deps.Auth. A filesystem that is not serving, or
-// has no Deps.Auth, answers no session setup, so it has none to record.
+// Keyless passes through to Deps.Auth. A report that reaches a filesystem not
+// serving is dropped: a stop drains the adapters first (RFC 17 §2.5), so none
+// does. So is one where there is no Deps.Auth, which answers no sign-in either.
 func (fs *Filesystem) Keyless(ctx context.Context, k vfs.KeylessSetup) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {

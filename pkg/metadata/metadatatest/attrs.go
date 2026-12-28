@@ -86,6 +86,91 @@ func testTakeOwnership(t *testing.T, kvo Opener) {
 	}
 }
 
+// An unprivileged caller other than the owner sets the group only to one it is
+// in, and only holding change the owner (RFC 7 §7.4), which it may hold without
+// write attributes and which write attributes does not stand for.
+func testGroupByChangeOwner(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	staff, finance := f.group("staff"), f.group("finance")
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{}, staff)
+	carol := f.member("carol", entity.Principal{}, staff)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, was := f.create(alice, pub, "f", regular(0o644))
+	acl := entity.ACLFromMode(0o644, false)
+	acl.Entries = append(acl.Entries,
+		entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteOwner, Who: bob.Principal},
+		entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteAttributes, Who: carol.Principal})
+	must(t, errOf(files.SetACL(ctx, alice, h, acl)))
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithGroup(staff), nil, nil); !isDenied(err) {
+		t.Errorf("a group set by a caller holding write attributes alone: %v, want ErrAccessDenied", err)
+	}
+	if _, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithGroup(finance), nil, nil); !isCode(err, merrs.ErrPermissionDenied) {
+		t.Errorf("a group the caller holding change the owner is not in: %v, want ErrPermissionDenied", err)
+	}
+	if now, err := files.Get(ctx, alice, h); err != nil || now.Group != was.Group {
+		t.Errorf("the refused changes left the group %v, %v, want %v", now.Group, err, was.Group)
+	}
+	if got, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithGroup(staff), nil, nil); err != nil || got.Group != staff || got.Owner != alice.Principal {
+		t.Errorf("a group set by a caller in it holding change the owner: group %v, owner %v, %v, want %v, %v", got.Group, got.Owner, err, staff, alice.Principal)
+	}
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithGroup(staff), nil, nil); !isDenied(err) {
+		t.Errorf("the group the file has named by a caller holding write attributes alone: %v, want ErrAccessDenied", err)
+	}
+}
+
+// A caller other than the owner, holding change the owner, names the owner and
+// the group in one change, or either beside a time it gives: all of it applies
+// when each part may be set, and none of it otherwise. Catches a time given
+// beside a new owner or group refused to one who may set both.
+func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	staff, finance := f.group("staff"), f.group("finance")
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{}, staff)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	at := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
+	both := entity.WriteOwner | entity.WriteAttributes
+	for _, row := range []struct {
+		name  string
+		right entity.AccessMask
+		set   entity.Attrs
+		ok    bool
+	}{
+		{"itself and a group it is in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(staff), true},
+		{"itself and a group it is not in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), false},
+		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), true},
+		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
+		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), true},
+	} {
+		h, was := f.create(alice, pub, row.name, regular(0o644))
+		acl := entity.ACLFromMode(0o644, false)
+		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
+		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
+		_, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
+		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) {
+			t.Errorf("%s: %v, want applied %v, or ErrPermissionDenied", row.name, err, row.ok)
+		}
+		owner, group, modify := was.Owner, was.Group, was.Modify
+		if row.ok {
+			if row.set.Changes(entity.AttrOwner) {
+				owner = bob.Principal
+			}
+			if row.set.Changes(entity.AttrGroup) {
+				group = staff
+			}
+			if row.set.Changes(entity.AttrModify) {
+				modify = at
+			}
+		}
+		if now, err := files.Get(ctx, alice, h); err != nil || now.Owner != owner || now.Group != group || !now.Modify.Equal(modify) {
+			t.Errorf("%s: owner %v, group %v, modify %v, %v, want %v, %v, %v", row.name, now.Owner, now.Group, now.Modify, err, owner, group, modify)
+		}
+	}
+}
+
 // A chmod asks write the ACL: a non-owner granted it changes the permission
 // bits but never sets setuid or setgid on the owner's file, keeps a
 // directory's setgid, neither sets nor clears the sticky bit, one granted write
@@ -540,7 +625,7 @@ func testXattrsOfAGoneFile(t *testing.T, kvo Opener) {
 	files := f.s.Files()
 	h, file := f.create(f.admin, f.root, "x", regular(0o644))
 	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}))
-	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"))))
+	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"), nil)))
 	must(t, f.release(file.ID, 1))
 	for name, err := range map[string]error{
 		"SetXattr":     files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),
@@ -1238,9 +1323,10 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 		t.Errorf("a read of the access list by a caller it does not grant read the ACL: %v, want access denied", err)
 	}
 
-	// A read names a list, the audit list where held alone naming none.
+	// A read names a list, the audit list where held alone naming none, and
+	// not the fold, which only a set asks.
 	for _, id := range []entity.Identity{bob, sec} {
-		for _, parts := range []entity.ACLParts{0, entity.ACLListFlags, entity.ACLAuditIfHeld} {
+		for _, parts := range []entity.ACLParts{0, entity.ACLListFlags, entity.ACLAuditIfHeld, entity.ACLFoldOwner, entity.ACLAccess | entity.ACLFoldOwner} {
 			if got, err := files.ACL(ctx, id, h, parts); !isCode(err, merrs.ErrInvalidArgument) {
 				t.Errorf("a read of parts %b: %+v, %v; want an invalid argument", parts, got, err)
 			}
@@ -1252,6 +1338,7 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	for name, s := range map[string]entity.ACLSet{
 		"naming the audit list where held":   {ACL: first, Parts: entity.ACLAccess | entity.ACLAuditIfHeld},
 		"naming neither list":                {ACL: first, Parts: entity.ACLListFlags},
+		"folding neither list":               {ACL: first, Parts: entity.ACLFoldOwner},
 		"holding an entry of the wrong list": {ACL: entity.ACL{Entries: first.Audit}, Parts: entity.ACLAccess},
 		"past the entry limit":               {ACL: entity.ACL{Audit: oversize(audit(entity.Everyone, 0))}, Parts: entity.ACLAudit},
 	} {
@@ -1281,6 +1368,78 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	}
 	if got := f.acl(h); !reflect.DeepEqual(got, want) {
 		t.Errorf("the refused sets left %+v, want %+v", got, want)
+	}
+}
+
+// RFC 7 §2.6: a set naming the fold has its entries folded into OWNER@ and
+// GROUP@ in its own transaction, against the owner and group the file has
+// after it, whatever they were before and whoever makes the set. Catches a
+// fold against the owner a chown in the same set replaces, or against the
+// caller's group where a create takes its directory's.
+func testACLFoldOwner(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files, sec := f.s.Files(), f.security()
+	eng, finance := f.group("eng"), f.group("finance")
+	alice, bob := f.member("alice", eng, eng), f.member("bob", eng, eng)
+	const rw = entity.ReadData | entity.WriteData
+	const parts = entity.ACLAccess | entity.ACLAudit | entity.ACLFoldOwner
+	child := entity.ACEFileInherit | entity.ACEDirInherit | entity.ACEInheritOnly
+	pair := []entity.ACE{audit(alice.Principal, 0), audit(entity.CreatorOwner, child)}
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "doc", directory(0o755))
+
+	named := []entity.ACE{allow(alice.Principal, rw), allow(eng, entity.ReadData), allow(bob.Principal, entity.ReadData)}
+	made, err := files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: named, Audit: pair}, Parts: parts})
+	must(t, err)
+	want := entity.ACL{
+		Entries: []entity.ACE{allow(entity.Owner, rw), allow(entity.OwnerGroup, entity.ReadData), allow(bob.Principal, entity.ReadData)},
+		Audit:   []entity.ACE{audit(entity.Owner, child&^entity.ACEInheritOnly)},
+		Flags:   entity.ACLDefaulted,
+	}
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, want.Entries) || !reflect.DeepEqual(got.Audit, want.Audit) {
+		t.Errorf("a set naming the fold stored %+v, want %+v and %+v", got, want.Entries, want.Audit)
+	}
+	if made.Mode != 0o640 {
+		t.Errorf("a set naming the fold left the mode %04o, want 0640, its owner's and its group's bits", made.Mode)
+	}
+
+	// The same entries, sent with a new owner and group: the new ones' are
+	// folded, and the old owner stays named.
+	_, err = files.SetAttrs(ctx, sec, h, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), nil,
+		&entity.ACLSet{ACL: entity.ACL{Entries: append(slices.Clone(named), allow(finance, entity.Execute))}, Parts: entity.ACLAccess | entity.ACLFoldOwner})
+	must(t, err)
+	moved := []entity.ACE{allow(alice.Principal, rw), allow(eng, entity.ReadData), allow(entity.Owner, entity.ReadData), allow(entity.OwnerGroup, entity.Execute)}
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, moved) {
+		t.Errorf("a set naming the fold and a new owner and group stored %+v, want %+v", got.Entries, moved)
+	}
+
+	// Without the fold a set is stored as sent.
+	sent := []entity.ACE{allow(bob.Principal, rw), allow(finance, entity.ReadData)}
+	must(t, errOf(files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: sent}, Parts: entity.ACLAccess})))
+	if got := f.acl(h); !reflect.DeepEqual(got.Entries, sent) {
+		t.Errorf("a set not naming the fold stored %+v, want it as sent, %+v", got.Entries, sent)
+	}
+
+	// A create folds against the file it makes: its group is the
+	// set-group-ID directory's, not its creator's.
+	setgid, _ := f.create(f.admin, f.root, "shared", metadata.NewFile{Type: entity.Directory, Mode: 0o777})
+	must(t, errOf(files.SetAttrs(ctx, f.admin, setgid, entity.Attrs{}.WithGroup(finance), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, setgid, entity.Attrs{}.WithMode(0o2777), nil, nil)))
+	entries := []entity.ACE{allow(alice.Principal, rw), allow(finance, rw), allow(eng, entity.ReadData)}
+	n, file := f.create(alice, setgid, "new", metadata.NewFile{Type: entity.Regular, Mode: 0o600, ACL: &entity.ACLSet{ACL: entity.ACL{Entries: entries}, Parts: entity.ACLAccess | entity.ACLFoldOwner}})
+	created := []entity.ACE{allow(entity.Owner, rw), allow(entity.OwnerGroup, rw), allow(eng, entity.ReadData)}
+	if got := f.acl(n); file.Group != finance || !reflect.DeepEqual(got.Entries, created) {
+		t.Errorf("a create naming the fold, its group %v, stored %+v; want group %v and %+v", file.Group, got.Entries, finance, created)
+	}
+
+	// No caller matches an owner or a group whose record is gone: an entry
+	// naming one stays named, for OWNER@ and GROUP@ would pass it to the next.
+	cp := f.s.ControlPlane()
+	must(t, cp.DeleteUser(ctx, alice.Principal, userGeneration(t, f.s, alice.Principal)))
+	must(t, cp.DeleteGroup(ctx, finance, groupGeneration(t, cp, finance)))
+	must(t, errOf(files.SetAttrs(ctx, sec, n, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Entries: entries}, Parts: entity.ACLAccess | entity.ACLFoldOwner})))
+	if got := f.acl(n); !reflect.DeepEqual(got.Entries, entries) {
+		t.Errorf("a set naming the fold on a file of a deleted owner and group stored %+v, want it as sent, %+v", got.Entries, entries)
 	}
 }
 
@@ -1440,7 +1599,8 @@ func testFlagMask(t *testing.T, kvo Opener) {
 
 // RFC 7 §11.1: an empty mask changes no flag and is still a change of the
 // flags: it moves Change and the version, clears the exclusive-create verifier
-// and asks what any change of flags asks. A create ignores flags and mask.
+// and asks what any change of flags asks. A create stores the markers it names
+// and ignores the mask, and one naming any other flag makes no file.
 func testEmptyFlagMask(t *testing.T, kvo Opener) {
 	const hidden = entity.FlagHidden
 	f := newFS(t, kvo, entity.FoldIdentity)
@@ -1448,19 +1608,72 @@ func testEmptyFlagMask(t *testing.T, kvo Opener) {
 	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	h, before := f.create(alice, pub, "x", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Verifier: []byte("v1"),
-		Attrs: entity.Attrs{}.WithFlagsIn(hidden, hidden)})
-	if before.Flags != 0 || len(before.CreateVerifier) == 0 {
-		t.Fatalf("an exclusive create naming hidden under a mask: flags %b, verifier %q; want no flag and a verifier", before.Flags, before.CreateVerifier)
+		Attrs: entity.Attrs{}.WithFlagsIn(entity.Markers, 0)})
+	if before.Flags != entity.Markers || len(before.CreateVerifier) == 0 {
+		t.Fatalf("an exclusive create naming the markers under an empty mask: flags %b, verifier %q; want %b and a verifier", before.Flags, before.CreateVerifier, entity.Markers)
 	}
-	empty := entity.Attrs{}.WithFlagsIn(hidden, 0)
+	for _, x := range []entity.FileFlags{entity.FlagSparse, entity.FlagImmutable, entity.FlagAppendOnly | hidden} {
+		_, _, err := f.s.Namespace().Create(ctx, f.admin, pub, []byte("no marker"), metadata.NewFile{Type: entity.Regular, Mode: 0o666, Attrs: entity.Attrs{}.WithFlags(x)})
+		if !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("a create naming flags %b: %v, want an invalid argument", x, err)
+		}
+	}
+	empty := entity.Attrs{}.WithFlagsIn(0, 0)
 	if _, err := files.SetAttrs(ctx, bob, h, empty, nil, nil); !isPerm(err) {
 		t.Errorf("an empty flag mask from a non-owner who may write: %v, want permission denied", err)
 	}
 	got, err := files.SetAttrs(ctx, alice, h, empty, nil, nil)
 	must(t, err)
-	if got.Flags != 0 || !got.Change.After(before.Change) || got.Version == before.Version || len(got.CreateVerifier) != 0 {
-		t.Errorf("an empty flag mask: flags %b, Change %v, version %v, verifier %q; want no flag, both past %v and %v, no verifier",
+	if got.Flags != entity.Markers || !got.Change.After(before.Change) || got.Version == before.Version || len(got.CreateVerifier) != 0 {
+		t.Errorf("an empty flag mask: flags %b, Change %v, version %v, verifier %q; want the markers kept, both past %v and %v, no verifier",
 			got.Flags, got.Change, got.Version, got.CreateVerifier, before.Change, before.Version)
+	}
+}
+
+// RFC 7 §7.7: an overwrite replaces the markers its mask names and no other
+// flag, by write data and write attributes together and not ownership, on a file
+// with content alone, moving Change and the version.
+func testOverwriteMarkers(t *testing.T, kvo Opener) {
+	const hidden, archive, sparse = entity.FlagHidden, entity.FlagArchive, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "f", regular(0o644))
+	link, _ := f.create(alice, pub, "link", metadata.Symlink("f"))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(archive|sparse), nil, nil)))
+	allow := func(m entity.AccessMask) {
+		t.Helper()
+		must(t, errOf(files.SetACL(ctx, f.admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | m, Who: entity.Everyone}}})))
+	}
+	refused := func(what string, who entity.Identity, h entity.Handle, x entity.FileFlags, code merrs.ErrorCode) {
+		t.Helper()
+		before, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if _, err := files.OverwriteMarkers(ctx, who, h, x, x); !isCode(err, code) {
+			t.Errorf("%s: %v, want code %v", what, err, code)
+		}
+		after, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if after.Flags != before.Flags || after.Version != before.Version {
+			t.Errorf("%s: flags %b, version %v after it; want %b and %v, unchanged", what, after.Flags, after.Version, before.Flags, before.Version)
+		}
+	}
+	refused("immutable set as a marker", f.admin, h, entity.FlagImmutable, merrs.ErrInvalidArgument)
+	refused("a directory's markers", f.admin, pub, hidden, merrs.ErrIsDirectory)
+	refused("a symbolic link's markers", f.admin, link, hidden, merrs.ErrInvalidArgument)
+	allow(entity.WriteData)
+	refused("a caller granted write data alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteAttributes)
+	refused("a caller granted write attributes alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteData | entity.WriteAttributes)
+	before, err := files.Get(ctx, f.admin, h)
+	must(t, err)
+	got, err := files.OverwriteMarkers(ctx, bob, h, hidden, hidden|archive)
+	must(t, err)
+	if got.Flags != hidden|sparse || !got.Change.After(before.Change) || got.Version == before.Version {
+		t.Errorf("hidden set and archive cleared: flags %b, Change %v, version %v; want %b, both past %v and %v",
+			got.Flags, got.Change, got.Version, hidden|sparse, before.Change, before.Version)
 	}
 }
 

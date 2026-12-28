@@ -98,7 +98,7 @@ func (f *trees) state(kind protocol.SessionKind, n *protocol.Negotiated) *protoc
 // dialect is what a connection on d settles with a client that asks every
 // capability and, on 3.1.1, offers ciphers.
 func dialect(d uint16, ciphers ...protocol.Cipher) *protocol.Negotiated {
-	return protocol.NewNegotiated(d, 0xFFFFFFFF, [16]byte{}, ciphers, nil)
+	return protocol.NewNegotiated(d, protocol.Client{Capabilities: 0xFFFFFFFF}, ciphers, nil)
 }
 
 // sealed is a 3.1.1 connection that can encrypt.
@@ -386,7 +386,7 @@ func TestAnEncryptingShareNeedsAClientThatCanEncrypt(t *testing.T) {
 		{"3.1.1 sharing no cipher", 0x0311, capEncryption, nil, statusAccessDenied},
 		{"3.1.1 sharing one", 0x0311, 0, gcm, 0},
 	} {
-		s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(c.dialect, c.asked, [16]byte{}, c.ciphers, nil))
+		s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(c.dialect, protocol.Client{Capabilities: c.asked}, c.ciphers, nil))
 		rep, _ := f.run(t, s, f.signedIn(), connect(t, f.share()))
 		if rep.Status != c.want {
 			t.Errorf("%s: status %#x, want %#x", c.name, uint32(rep.Status), uint32(c.want))
@@ -443,7 +443,7 @@ func TestATreeConnectReportsTheSharesFlags(t *testing.T) {
 
 	// A client that asks for no persistent handle is told of availability too.
 	f.Mem.SMBFlags(t, f.Mem.Store.Share.ID, vfs.SMBContinuouslyAvailable)
-	s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(0x0311, 0, [16]byte{}, nil, nil))
+	s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(0x0311, protocol.Client{}, nil, nil))
 	rep, _ := f.run(t, s, f.signedIn(), connect(t, f.share()))
 	if res := connected(t, rep, s); res.Capabilities != 0x10|0x40 {
 		t.Errorf("a 3.1.1 client that asks for no capability: capabilities %#x, want 0x50", res.Capabilities)

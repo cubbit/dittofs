@@ -26,7 +26,7 @@ func TestStreamOpenKeepsBaseAlive(t *testing.T) {
 
 	onStream := entity.OpenRecord{ID: 1, File: stream.ID, Client: 1, Principal: admin.Principal}
 	onBase := entity.OpenRecord{ID: 2, File: base.ID, Client: 1, Principal: admin.Principal}
-	if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), onStream, onBase); err != nil {
+	if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), nil, onStream, onBase); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.s.Opens().Of(ctx, f.share, stream.ID); err != nil || len(got) != 1 || got[0].ID != onStream.ID {
@@ -74,7 +74,7 @@ func TestStreamAndBaseLastClosesRace(t *testing.T) {
 	rows(t, f.s, fileKey(f.share, stream.ID), encodeFile(stream), append(streamsPrefix(f.share, base.ID), stream.ID[:]...), encodeEmpty())
 	onStream := entity.OpenRecord{ID: 1, File: stream.ID, Client: 1, Principal: admin.Principal, Durability: entity.DurabilityPersistent}
 	onBase := entity.OpenRecord{ID: 2, File: base.ID, Client: 1, Principal: admin.Principal, Durability: entity.DurabilityPersistent}
-	if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), onStream, onBase); err != nil {
+	if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), nil, onStream, onBase); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,7 +108,7 @@ func TestUnlinkRefusesAnUnrelatedOpen(t *testing.T) {
 	}
 	for name, file := range map[string]entity.FileID{"another file's": other.ID, "a missing file's": entity.NewFileID()} {
 		op := entity.OpenRecord{ID: 1, File: file, Client: 1, Principal: admin.Principal}
-		if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), op); !isInvalid(err) {
+		if _, err := f.s.Namespace().Unlink(ctx, id, root, []byte("a"), nil, op); !isInvalid(err) {
 			t.Errorf("an unlink carrying %s open: %v", name, err)
 		}
 	}
