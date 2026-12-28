@@ -3,11 +3,14 @@ package ioctl
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -40,6 +43,16 @@ var vectors = []struct {
 	{0x00140204, true, "samba-ioctl-validatenegotiate-reply", &validateResponse{
 		Capabilities: 0x4f, GUID: [16]byte{'r', 'e', 'f'}, SecurityMode: 1, Dialect: 0x0302,
 	}},
+}
+
+// A validation takes as many dialects as the NEGOTIATE it repeats: were its
+// max lower, a client whose NEGOTIATE was taken would be disconnected here.
+func TestTheDialectsMaximum(t *testing.T) {
+	f, ok := reflect.TypeFor[validateRequest]().FieldByName("Dialects")
+	want := fmt.Sprintf("max=%d", wire.MaxDialects)
+	if tag := f.Tag.Get("smb2"); !ok || !slices.Contains(strings.Split(tag, ","), want) {
+		t.Errorf("validateRequest.Dialects tag = %q, want %s", tag, want)
+	}
 }
 
 // golden is v's bytes: a captured message past the IOCTL it came in.

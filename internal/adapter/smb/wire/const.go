@@ -16,6 +16,11 @@ const (
 	ErrorLen = 9
 )
 
+// MaxDialects is the max of the tag on each list of the dialects a client
+// offers: a VALIDATE_NEGOTIATE_INFO repeats its NEGOTIATE's, so one the
+// NEGOTIATE's codec takes is never refused by the other's.
+const MaxDialects = 64
+
 // ProtocolSMB2 is the protocol ID that opens a server's own SMB2 message on
 // the Direct TCP stream, 0xFE 'S' 'M' 'B' read as the little-endian field it
 // is (MS-SMB2 2.2.1.2), the one header DecodeHeader decodes. A transform

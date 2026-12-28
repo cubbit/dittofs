@@ -62,7 +62,9 @@ type Conn struct {
 }
 
 // Preauth is the connection's preauthentication hash, which the hash of each
-// session set up on it goes on from; zero on a dialect before 3.1.1.
+// session set up on it goes on from. It is zero on a dialect before 3.1.1, and
+// on a 3.1.1 connection whose NEGOTIATE came later in a chain, which no session
+// may be set up on: its hash would not cover the NEGOTIATE.
 func (c *Conn) Preauth() Preauth {
 	if p := c.preauth.Load(); p != nil {
 		return *p

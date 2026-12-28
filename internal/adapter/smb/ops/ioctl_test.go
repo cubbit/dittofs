@@ -65,6 +65,8 @@ func TestAnIoctlIsCheckedBeforeItsControlCode(t *testing.T) {
 		{"flagged no FSCTL, taking no answer", 1, []field{{flags, 0}, {maxOutput, 0}}, statusNotSupported},
 		{"flagged FSCTL and more", 1, []field{{flags, 3}}, statusNotSupported},
 		{"of a control code not served", 1, []field{{ctlCode, 0x001401FC}}, statusNotSupported},
+		{"of a control code not served, asking 8 MiB and a byte of output", 1000, []field{{ctlCode, 0x001401FC}, {maxOutput, 8<<20 + 1}}, statusInvalidParameter},
+		{"of a control code not served, asking 64 KiB and a byte for one credit", 1, []field{{ctlCode, 0x001401FC}, {maxOutput, 65537}}, statusInvalidParameter},
 		{"naming a file", 1, []field{{fileID, 7}}, statusInvalidParameter},
 		{"asking 8 MiB and a byte of output", 1000, []field{{maxOutput, 8<<20 + 1}}, statusInvalidParameter},
 		{"asking 8 MiB and a byte of input", 1000, []field{{maxInput, 8<<20 + 1}}, statusInvalidParameter},

@@ -65,16 +65,16 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 	if a.Flags != flagFSCTL {
 		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
 	}
-	code, ok := t[a.CtlCode]
-	if !ok {
-		return ioctlResponse{}, fmt.Errorf("%w: control code %#x", core.ErrNotSupported, a.CtlCode)
-	}
 	if max(a.MaxInputResponse, a.MaxOutputResponse) > maxTransfer {
 		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL that asks more than MaxTransactSize", core.ErrDecode)
 	}
 	sent, asked := uint64(len(a.Input))+uint64(a.OutputCount), uint64(a.MaxInputResponse)+uint64(a.MaxOutputResponse)
 	if !r.State.(*protocol.State).Pays(max(sent, asked)) {
 		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL whose CreditCharge does not cover it", core.ErrDecode)
+	}
+	code, ok := t[a.CtlCode]
+	if !ok {
+		return ioctlResponse{}, fmt.Errorf("%w: control code %#x", core.ErrNotSupported, a.CtlCode)
 	}
 	out, err := code.Run(ctx, r, ioctl.Call{
 		File:  wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile},

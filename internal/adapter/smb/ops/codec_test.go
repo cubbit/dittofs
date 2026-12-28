@@ -3,8 +3,10 @@ package ops
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +124,27 @@ func golden(t testing.TB, name string) []byte {
 		t.Fatalf("%s: %v", name, err)
 	}
 	return b
+}
+
+// A tag's max that a named size bounds is that size: an IOCTL carries as much
+// as NEGOTIATE says it may, and a NEGOTIATE and the validation of it take the
+// same dialects.
+func TestTheTagsMaxima(t *testing.T) {
+	for _, c := range []struct {
+		of    reflect.Type
+		field string
+		want  int
+	}{
+		{reflect.TypeFor[ioctlRequest](), "Input", maxTransfer},
+		{reflect.TypeFor[ioctlResponse](), "Output", maxTransfer},
+		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
+	} {
+		f, ok := c.of.FieldByName(c.field)
+		want := fmt.Sprintf("max=%d", c.want)
+		if tag := f.Tag.Get("smb2"); !ok || !slices.Contains(strings.Split(tag, ","), want) {
+			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, tag, want)
+		}
+	}
 }
 
 // fresh is a zero value of c's struct.
