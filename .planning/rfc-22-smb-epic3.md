@@ -107,7 +107,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R25 | A connection has at most 511 pending requests; a drain's refusals do not count. | bound | RFC 22 §3.3 | T3.7 |
 | R26 | `Pends` is true only for a `CREATE` held on a lease or oplock break before the last member of a chain; any other held error there is `STATUS_INTERNAL_ERROR`. | MUST | RFC 22 §16.5 | T3.7 |
 | R27 | A synchronous `CANCEL`'s message ID and an asynchronous one's async ID name the same held request; a `CANCEL` that passes is never answered. | MUST | RFC 22 §4.1; RFC 20 §4.7 | T3.7, T3.9 |
-| R40 | A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` get no interim, however long the service takes: each is held as any other request and answered once, in the sync form. | MUST NOT | RFC 22 §16.5; RFC 20 §4.6 | T3.7 |
+| R40 | A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` get no interim, except as a drain's refusal, however long the service takes: each is held as any other request and answered once, in the sync form. | MUST NOT | RFC 22 §16.5; RFC 20 §4.6 | T3.7 |
 
 ### 3.4 Errors
 

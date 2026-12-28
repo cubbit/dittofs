@@ -23,7 +23,9 @@ import (
 // MaxPending per connection, the oldest dropped first; the first request with
 // that key that holds or parks meanwhile ends as cancelled, its interim sent
 // first and its final under Final's header, and uses the cancel up. A cancel
-// whose target was already answered leaves nothing after 5 s.
+// whose target was already answered leaves nothing after 5 s. A request of an
+// Unannounced row is the exception: only a drain's refusal gives it an interim,
+// and its final reply keeps its own header.
 //
 // ponytail: a cancel that arrives more than 5 s before its target holds or
 // parks is lost, and the target runs to its answer. Keep the record until the
@@ -317,8 +319,9 @@ func (p *pipeline) interimIn(pd *pending, buf *resources.Buf, grant bool) {
 // buffer, and stops the interim timer. Where err's row holds and its
 // deadline, from the hold's start, is past now, the request is held: on its
 // first such error its interim goes out in reply, unless it already has one or
-// its row is Unannounced, and it is re-driven on the backoff; release, its
-// admission, is released, and after reports true; a cancel remembered for its
+// its row is Unannounced, whose chain sends the replies before it alone, and it
+// is re-driven on the backoff; release, its admission, is released, and after
+// reports true; a cancel remembered for its
 // key ends it there as cancelled. Otherwise it returns err, or the refusal that
 // replaces it, for the request to be answered. A chain's member before the last
 // with no interim yet holds only where Pends says it goes pending; otherwise
@@ -362,6 +365,9 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 			p.interimIn(pd, reply, true)
 		} else {
 			reply.Release()
+			if pd.op.Unannounced {
+				pd.a.unannounced()
+			}
 		}
 		pd.rec.Retain()
 		pd.held, pd.backoff = true, redriveFirst

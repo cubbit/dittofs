@@ -140,6 +140,10 @@ func TestADrainPutsOffWhatItRefusesForGood(t *testing.T) {
 	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusPending || rs[0].id != 1 || rs[0].flags&flagAsyncCommand == 0 || rs[0].credits != 3+8 {
 		t.Errorf("a chain sent while the server drains was answered %+v, want one STATUS_PENDING under message ID 1 with 11 credits", rs)
 	}
+	send(t, c, withID(captured(t, "samba-session-negotiate311-request"), 3))
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusPending || rs[0].id != 3 {
+		t.Errorf("a NEGOTIATE sent while the server drains was answered %+v, want STATUS_PENDING", rs)
+	}
 	close(end)
 	if err := <-stopped; err != nil {
 		t.Error(err)

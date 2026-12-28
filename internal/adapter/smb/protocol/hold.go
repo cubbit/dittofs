@@ -12,8 +12,7 @@ import (
 var _ core.HoldCodec = hold{}
 
 // maxPending is the most requests of a connection put off at once, held and
-// parked together: one fewer than its credit target, so a client whose every
-// request waits still has a credit to end one with (RFC 22 §3.3).
+// parked together: one fewer than its credit target (RFC 22 §3.3).
 const maxPending = creditTarget - 1
 
 // asyncIDOfZero stands for message ID 0, since an AsyncId is never 0 (MS-SMB2
@@ -48,7 +47,8 @@ func (hold) Key(h core.Header) uint64 {
 // otherwise only what leaves the client one, the rest being its final reply's.
 // The members in after are not run, so nothing else takes their message IDs or
 // answers them: their IDs are taken here, and what they ask is granted too
-// (RFC 22 §3.3, §16.5).
+// (RFC 22 §3.3, §16.5). A CANCEL among them is skipped: the ID it carries is its
+// target's, and it spends no credit.
 func (hold) Interim(h core.Header, grant bool, after []core.Header, out *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
@@ -94,6 +94,10 @@ func (hold) Final(h core.Header, _ bool) core.Header {
 // Cancels is every CANCEL, whether or not a request waits under the ID it
 // names: its target's AsyncId in the async form, and its message ID in the sync
 // form (MS-SMB2 3.3.5.16).
+//
+// decision: a CANCEL ends the request it names whatever session either is of,
+// since MS-SMB2 3.3.5.16 looks for it among the connection's requests. Key would
+// carry the session if one user of a connection is seen to end another's requests.
 func (hold) Cancels(h core.Header) (key uint64, ok bool) {
 	v, ok := h.(*header)
 	if !ok || v.Op() != wire.CommandCancel {

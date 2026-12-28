@@ -511,7 +511,9 @@ flight.
   client keeps sending on its other trees while it waits. The one exception is
   a call still in the service past the pending ceiling, or past the floor with
   the hold pool full, whose interim withholds them but for what keeps the
-  client's balance at one, and whose final response grants the rest (below).
+  client's balance at one, and whose final response grants the rest (below). A
+  `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` put off get no interim, and
+  their one response grants their credits (§16.5).
 - **Held requests draw from the node, with a floor per connection.** Credits
   bound what is in flight, not what is held: a request held pending has
   already been granted its credits back, but for that exception, and holds
@@ -3547,8 +3549,9 @@ metadata store, a read-only journal (`DelayJournal`) or a store conflict (`Delay
 [RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)'s.
 
 A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` **MUST NOT** get an
-interim, however long the service takes: one held pending is re-run on the same
-backoff, to the same bound, and answered once, in the sync form.
+interim, except as a drain's refusal (below), however long the service takes:
+one held pending is re-run on the same backoff, to the same bound, and answered
+once, in the sync form.
 
 > decision: a request that sets up a connection, a session or a tree is put off
 > without a word. A `TREE_CONNECT`'s response names its tree in the header's
@@ -3986,7 +3989,7 @@ name, a SID, a principal or a client address
 | S24 | A copy or clone of overlapping ranges of one file, or a duplicate-extents over `clone_max_len`, is `STATUS_INVALID_PARAMETER` and changes nothing; one across namespaces is `STATUS_NOT_SUPPORTED`; duplicate-extents is atomic, copychunk runs in bounded chunks. |
 | S25 | No replay is matched by message ID; a replayed `WRITE`, `SET_INFO` or `IOCTL` never runs beside a call still in flight under an earlier channel sequence, and once it has run under a newer sequence the original never runs after it; a change notification names a file only as a listing would. |
 | S26 | A missed break fences the machine's caching for 90 s, not for the life of its record; at the grant budget no new grant is offered and none held is broken. |
-| S27 | A held request's credits are granted in its interim response and its final response grants none, except a call still in the service past the pending ceiling, or past its floor with the pool spent, whose interim grants only what keeps the client's balance at one and whose final response grants the rest; a connection may always hold 256 requests and 32 MiB of receive charge, each counted at its record's whole charge, more only from the node's hold pool, and a request whose hold starts on an error the service returned, past its floor with the pool spent, is `STATUS_INSUFFICIENT_RESOURCES`, while a call the interim timer finds still in the service there is not refused and keeps its receive reservation. |
+| S27 | A held request's credits are granted in its interim response and its final response grants none, except a call still in the service past the pending ceiling, or past its floor with the pool spent, whose interim grants only what keeps the client's balance at one and whose final response grants the rest, and a `NEGOTIATE`, a `SESSION_SETUP` or a `TREE_CONNECT`, which gets no interim and whose one response grants them (§16.5); a connection may always hold 256 requests and 32 MiB of receive charge, each counted at its record's whole charge, more only from the node's hold pool, and a request whose hold starts on an error the service returned, past its floor with the pool spent, is `STATUS_INSUFFICIENT_RESOURCES`, while a call the interim timer finds still in the service there is not refused and keeps its receive reservation. |
 | S28 | Privilege applies to a backup- or restore-intent `CREATE` and every request through its handle, never to another handle or to `MaximalAccess`; take-ownership is a right, not a privilege. |
 | S29 | A successful durable or persistent reconnect attaches the open to the reconnecting session; an open names its session by node, node epoch and session ID; a moved persistent open's timeout starts at its own client's first tree connect to its share at the new owner. |
 | S30 | Times set through an open whose grant holds `FILE_WRITE_ATTRIBUTES` store the client's values; an EA set and a delete-on-close's unlink are decided by the open's grant. |

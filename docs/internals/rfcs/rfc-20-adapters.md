@@ -2301,7 +2301,10 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   once; with none, it goes on unannounced and is answered as any other call.
   A row that is `Unannounced` (§4.7) gets none either way: its request runs, is
   held and is re-driven as any other, and its final reply, in the form of one
-  answered at once, is the only one its client sees. A drain's refusal is an
+  answered at once, is the only one its client sees. The replies before it in
+  its chain go out as its hold starts, since a held call keeps no reply
+  reservation ([RFC 24 §4.3](rfc-24-resources.md#4.3%20Held%20requests%3A%20where%20their%20bytes%20go)).
+  Such a row's handler never parks (`Park` refuses it). A drain's refusal is an
   interim whatever its row;
 - each attempt re-runs the held `Invocation`'s `Resolve` and `Call` (§4.7), with
   a fresh 30 s attempt deadline inside the hold's bound (§6.4) —
@@ -3465,7 +3468,9 @@ func (c *Conn) SetSession(s string)
 // MaxPending per connection, the oldest dropped first; the first request with
 // that key that holds or parks meanwhile ends as cancelled, its interim sent
 // first and its final under Final's header, and uses the cancel up. A cancel
-// whose target was already answered leaves nothing after 5 s.
+// whose target was already answered leaves nothing after 5 s. A request of an
+// Unannounced row is the exception: only a drain's refusal gives it an interim,
+// and its final reply keeps its own header.
 //
 // ponytail: a cancel that arrives more than 5 s before its target holds or
 // parks is lost, and the target runs to its answer. Keep the record until the
@@ -3521,7 +3526,8 @@ var ErrParked = errors.New("core: parked")
 // error for its table to map, or success if CancelLock reports the lock
 // granted (§6.5). A request of a table that does not Hold cannot park, since
 // no HoldCodec could send its interim or key its cancel: Park refuses it with
-// an error no row maps, answered the fault status and logged at error. A
+// an error no row maps, answered the fault status and logged at error. So it
+// does one of an Unannounced row, whose client is never told that it waits. A
 // callback that fires before Park returns is kept by the
 // handler and passed to done once it has it. On a connection already closed,
 // Park calls cancel at once and done's reply is dropped, as a close would.
@@ -5148,7 +5154,7 @@ measures only what happens before and after the service call.
 | How often does a handler fault? | `adapter_handler_panics_total{protocol, op}` | counter |
 | How often does an error have no row? | `adapter_unmapped_errors_total{protocol}` | counter |
 | What is held pending, and how often is a request refused past its floor with the hold pool full (§4.6)? | `adapter_held_requests{protocol}`, `adapter_held_bytes{protocol}`, `adapter_hold_pool_bytes`, `adapter_hold_refusals_total{protocol}` | gauge, gauge, gauge, counter |
-| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. **For SMB:** exported once the SMB adapter holds requests ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none, so until then the pair would read an empty histogram and a limit of 0, and is not exported | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
+| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. **For SMB:** exported with the first SMB command that is held or parks ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none, so until then the pair would read an empty histogram and a limit of 0, and is not exported | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
 | Bytes in and out, `direction` `in` for bytes read from the client and `out` for bytes written to it | `adapter_bytes_total{protocol, direction}` | counter |
 | How often is a protocol input refused as unmappable? | `adapter_translation_refused_total{protocol, reason}` | counter |
 | Which neutral errors reach the wire? | `adapter_status_mapped_total{protocol, error}`, `error` from the service's closed error set | counter |

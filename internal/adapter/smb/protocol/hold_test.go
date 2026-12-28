@@ -187,7 +187,7 @@ func TestAnInterimThatWithholdsLeavesTheRestToTheFinalReply(t *testing.T) {
 // what each member after it asks, whose message IDs it takes: a CANCEL has
 // none, and one outside the window is granted nothing. The sum stops at the
 // credit target (RFC 22 §3.3, §16.5). Catches a client that loses a credit for
-// each member not run, and a member's ID that can be used again.
+// each member not run, and an ID of a member that can be used again.
 func TestADrainsRefusalGrantsForTheMembersAfterIt(t *testing.T) {
 	later := func(conn *Conn, cmd uint16, id uint64, ask uint16) core.Header {
 		msg := request(cmd, related, 0, id, 0, 0)
@@ -221,6 +221,19 @@ func TestADrainsRefusalGrantsForTheMembersAfterIt(t *testing.T) {
 	}
 	if !conn.credits.take(4, 1) {
 		t.Error("the message ID a CANCEL names is taken by it, want it left for its request")
+	}
+
+	conn = granted20()
+	first := received(t, conn, 1, 4)
+	conn.Negotiated.Store(NewNegotiated(0x0311, Client{}, nil, nil))
+	large := request(cmdRead, related, 0, 2, 0, 0)
+	binary.LittleEndian.PutUint16(large[6:], 2) // CreditCharge: message IDs 2 and 3
+	interim(t, first, true, decoded(t, conn, large))
+	if conn.credits.take(3, 1) {
+		t.Error("the second message ID of a member that spends two is taken again after the refusal")
+	}
+	if !conn.credits.take(4, 1) {
+		t.Error("a member that spends two message IDs took a third")
 	}
 
 	conn = granted20()

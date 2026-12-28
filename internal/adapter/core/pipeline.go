@@ -853,6 +853,9 @@ type answerer interface {
 	// pended sends the interim of a message that went pending, keyed key,
 	// with the replies answered before it.
 	pended(h Header, interim *resources.Buf, key uint64)
+	// unannounced sends the replies answered before a message that is held
+	// with no interim, so none waits, in its buffer, for the hold to end.
+	unannounced()
 	// resume runs answer, the end of a message held between attempts, and
 	// what comes after it: for a chain's member, the members after it.
 	resume(answer func())
@@ -912,6 +915,8 @@ func (a alone) pended(
 ) {
 	a.p.send(nil, h, interim, key)
 }
+
+func (alone) unannounced() {}
 
 func (alone) resume(answer func()) { answer() }
 
