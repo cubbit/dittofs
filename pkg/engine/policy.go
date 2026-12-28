@@ -38,7 +38,9 @@ type journalStats struct {
 	// maximum.
 	MaxBytes, UsedBytes, UnreclaimedBytes int64
 	// SegmentCap is the journal's segment cap in bytes, journal.SegmentCapOf
-	// of its settings: the journal allocates whole segments of it.
+	// of the settings the journal was opened with: it allocates whole
+	// segments of it. Always set when MaxBytes is: a zero cap reads a full
+	// journal as short of capacity.
 	SegmentCap int64
 	// RepackThreshold is Settings.RepackThreshold.
 	RepackThreshold float64
@@ -52,8 +54,9 @@ type journalStats struct {
 	// for it. The caller leaves out a file it may not release now, one under
 	// two tags or of a namespace whose destroy notice it cannot read, so its
 	// bytes never count toward the need and no round picks them again. It
-	// is read once, a file at a time, so the caller holds no second copy of
-	// the index; nil yields nothing.
+	// is a snapshot of one inspection, read once, a file at a time, that
+	// yields without I/O or locks, so the caller holds no second copy of the
+	// index; nil yields nothing.
 	Entries iter.Seq2[journal.FileID, []journal.IndexEntry]
 	// Stranded is the journal's stranded tags, from the engine's own list, whose
 	// bytes are never released.
@@ -238,9 +241,9 @@ func evictable(seg journal.SegmentInfo) bool {
 // need of zero or less releases nothing. For an occupancy refusal the
 // caller computes need from UsedBytes less UnreclaimedBytes less the
 // target, so bytes already released and awaiting repack count as freed,
-// since Release frees nothing itself. It
-// does no I/O and keeps no state; now is unread, an extent's age being its
-// segment's place in the append order.
+// since Release frees nothing itself. It does no I/O of its own and keeps no
+// state; now is unread, an extent's age being its segment's place in the
+// append order.
 //
 // ponytail: eviction by age is first in, first out, with a miss as the second
 // chance: a read-only working set is evicted and filled again once per
@@ -251,9 +254,8 @@ func evictable(seg journal.SegmentInfo) bool {
 // ponytail: segment order is the age of a segment's oldest byte, and only
 // roughly: a segment's ID is drawn when its spare is made or recycled, not
 // when a stream takes it, and a slow stream's open segment holds new bytes
-// under a low ID; the per-segment
-// offloaded bytes come from walking the whole inspection, which copies the
-// index, once per round. Keep a per-segment last-append time in memory when
+// under a low ID; the per-segment offloaded bytes come from walking the
+// whole index once per round. Keep a per-segment last-append time in memory when
 // repack bytes per byte freed pass 5.7, and have the journal serve each
 // segment's offloaded bytes when the walk shows in a profile.
 //
@@ -292,6 +294,11 @@ func evict(_ time.Time, s journalStats, need int64) []evictUnit {
 			}
 			u := c.units[f]
 			if u == nil {
+				// decision: the unit takes the tag of the file's first
+				// entry, as the index keeps one owner tag per file; a file
+				// under two tags is the caller's to leave out, and Release
+				// refuses one that reaches it. Check every entry's tag if a
+				// caller ever passes such a file.
 				u = &evictUnit{segment: c.info.ID, file: f, tag: e.Tag}
 				c.units[f] = u
 			}
@@ -344,7 +351,9 @@ func evict(_ time.Time, s journalStats, need int64) []evictUnit {
 // bytes reach RepackThreshold of its maximum, or it is at capacity, whatever
 // is unreclaimed. At capacity is the journal's own refusal of a segment: one
 // more SegmentCap would pass the maximum, so a maximum that is no multiple of
-// the cap is reached short of it.
+// the cap is reached short of it. Spares the pool has made count in
+// UsedBytes, so a journal with spares ready may be due early, which only
+// repacks sooner.
 //
 // decision: a journal with no maximum is never due, since a threshold of no
 // capacity names no figure; it repacks only when a write is refused. Settle
@@ -354,8 +363,8 @@ func repackDue(s journalStats) bool {
 	if s.MaxBytes <= 0 {
 		return false
 	}
-	// The overflow-safe form of UsedBytes+SegmentCap > MaxBytes, as the
-	// journal's segment set writes it.
-	full := s.SegmentCap > s.MaxBytes || s.UsedBytes > s.MaxBytes-s.SegmentCap
+	// UsedBytes+SegmentCap > MaxBytes, the journal headroom's at-limit check,
+	// moved so it cannot overflow: MaxBytes is positive here.
+	full := s.UsedBytes > s.MaxBytes-s.SegmentCap
 	return full || float64(s.UnreclaimedBytes) >= s.RepackThreshold*float64(s.MaxBytes)
 }

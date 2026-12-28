@@ -93,7 +93,7 @@ func TestEvictLeavesOut(t *testing.T) {
 }
 
 // A failed segment that never sealed is evicted from, as its bytes are
-// reclaimable; a need of zero releases nothing.
+// reclaimable; a need of zero, or no entries, releases nothing.
 func TestEvictFailedSegmentAndZeroNeed(t *testing.T) {
 	s := journalStats{
 		Segments: []journal.SegmentInfo{{ID: 1, Failed: true, Allocated: evSeg, HeldBytes: evEntry}},
@@ -281,6 +281,7 @@ func TestRepackDue(t *testing.T) {
 		{name: "one byte below the threshold", max: maxBytes, used: 6 * segCap, unrecl: at - 1},
 		{name: "at the threshold", max: maxBytes, used: 6 * segCap, unrecl: at, want: true},
 		{name: "one more segment fits", max: maxBytes, used: 11 * segCap},
+		{name: "exactly one segment left", max: 12 * segCap, used: 11 * segCap},
 		{name: "twelve segments of twelve and a half, refused", max: maxBytes, used: 12 * segCap, want: true},
 		{name: "at a maximum of whole segments", max: 12 * segCap, used: 12 * segCap, want: true},
 		{name: "a maximum below one segment", max: segCap / 2, want: true},
