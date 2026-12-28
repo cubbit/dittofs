@@ -1383,9 +1383,9 @@ each direction on its own:
   since its own probe would fail too; the shared probe and its check keep
   running, so the pause ends at the next pass, at a failure no check confirms,
   or once throttled answers that hand the probe on span the failure window,
-  since a throttled answer says nothing of the key, and does not latch but
-  in one shape the implementation names, a called store whose probes pass
-  between failures while the store checking it keeps failing *(added 2026-12-23, after the user's acceptance)*;
+  since a throttled answer says nothing of the key. While the called store is
+  unhealthy the check rotates across the other stores, so one whose own probes
+  keep failing cannot confirm every failure, and the pause never latches;
 - a probe **MUST** be bounded in time like any call, and one that does not
   return within its bound is a failed probe. A hung probe that left the store
   healthy would keep sending traffic to a dead store;

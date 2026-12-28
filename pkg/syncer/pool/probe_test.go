@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -1727,43 +1728,139 @@ func TestThrottledCheckHandsTheProbeOn(t *testing.T) {
 	})
 }
 
-// Four stores after an outage, a refused and b and c throttled: the check
-// moves from b to c once, and c's throttled answer hands the shared probe on
-// to d, so d is re-admitted rather than held unhealthy behind them. a's first
-// probe after the outage passes, so the checks run as they do with own probes
-// not paused (RFC 3 §2.8).
+// Five stores after an outage, a refused and b, c and d throttled: a's
+// failure is checked on the member the rotation reaches, whose throttled
+// answer moves the check once, to the next sound member, and a second
+// throttled answer hands the shared probe on, so e is re-admitted rather
+// than held unhealthy behind them. a's first probe after the outage passes,
+// so the checks run as they do with own probes not paused (RFC 3 §2.8).
 func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		a, b, c, end := outage(t, r)
 		d := r.join(t, "d", "g", sharedKey, nil)
-		dOut := failHealth(d, remote.DirPut, remote.ErrTransient)
-		r.turnedAt(t, d, remote.DirPut, 4*interval)
-		failHealth(b, remote.DirPut, remote.ErrThrottled)
-		failHealth(c, remote.DirPut, remote.ErrThrottled)
+		e := r.join(t, "e", "g", sharedKey, nil)
+		var outs []func()
+		for _, m := range []member{d, e} {
+			outs = append(outs, failHealth(m, remote.DirPut, remote.ErrTransient))
+			r.turnedAt(t, m, remote.DirPut, 6*interval)
+		}
+		throttled := []string{b.name, c.name, d.name}
+		for _, m := range []member{b, c, d} {
+			failHealth(m, remote.DirPut, remote.ErrThrottled)
+		}
 		start := r.clock.Elapsed()
 		end()
-		dOut()
+		for _, out := range outs {
+			out()
+		}
 		refuseAfterAPass(a)
-		r.healedAt(t, d, remote.DirPut, 20*interval)
-		var checked bool
-		for _, e := range r.log.of("c", remote.DirPut) {
-			if e.in < start {
+		r.healedAt(t, e, remote.DirPut, start+20*interval)
+		// a's rounds are the instants a is probed at: count the throttled
+		// checks beside each, and e's probes.
+		moved := false
+		var last time.Duration = -1
+		for _, x := range r.log.of(a.name, remote.DirPut) {
+			if x.in < start || x.in == last {
 				continue
 			}
-			if !checked && r.log.countAt("a", remote.DirPut, e.in) == 0 {
-				t.Errorf("c's first put probe after the outage at %v has no probe of a beside it, want b's throttled check moved to c in a's round", e.in)
+			last = x.in
+			k := 0
+			for _, name := range throttled {
+				k += r.log.countAt(name, remote.DirPut, x.in)
 			}
-			checked = true
-			if n := r.log.countAt("d", remote.DirPut, e.in); n != 0 {
-				t.Errorf("d had %d put probes at %v, with c's throttled check, want none: the check moves once", n, e.in)
+			if k > 2 {
+				t.Errorf("%d throttled put checks at %v in a's round, want at most 2: the check moves once", k, x.in)
 			}
+			if n := r.log.countAt(e.name, remote.DirPut, x.in); k == 2 && n != 0 {
+				t.Errorf("e had %d put probes at %v beside two throttled checks, want none: the second hands the shared probe on", n, x.in)
+			}
+			moved = moved || k == 2
 		}
-		if !checked {
-			t.Errorf("c had no put probe after the outage ended, want b's throttled check moved to it")
+		if !moved {
+			t.Errorf("no round of a after the outage had two throttled put checks, want the first moved to a second throttled store")
 		}
 		r.log.noOverlap(t)
+	})
+}
+
+// After a key-wide outage pauses own probes, a, the called store, answers
+// pass and fail in turn while c keeps failing, and x, tripped by its window,
+// has recovered. Each pass of a lifts the pause, and its next failure, checked
+// on c, would set it again at once if the check went to the next sound store
+// every time. The rotation runs whenever a is unhealthy, so the check reaches
+// x, whose pass lifts the pause for good, and x's own probes re-admit it
+// (RFC 3 §2.8).
+func TestAnAlternatingStoreDoesNotHoldThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		failHealth(c, remote.DirPut, remote.ErrTransient)
+		undoX := failHealth(x, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval) // the pause
+		undoA()
+		undoX()
+		var n atomic.Int64
+		a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: func(memory.Match) bool { return n.Add(1)%2 == 0 }}, memory.Fail(remote.ErrTransient))
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+time.Hour)
+		r.log.noOverlap(t)
+	})
+}
+
+// timerClock is the bubble's clock, counting the waits armed on it, each
+// passed through to the clock.
+type timerClock struct {
+	pool.BubbleClock
+	armed atomic.Int64
+}
+
+func (c *timerClock) After(d time.Duration) <-chan struct{} {
+	c.armed.Add(1)
+	return c.BubbleClock.After(d)
+}
+
+// A transfer's request within an interval of the last honoured one waits in
+// its slot unread: the slot neither wakes for it nor arms another wait, so a
+// store failing every transfer costs its probe loop nothing between
+// intervals (RFC 3 §2.8).
+func TestARefusedRequestDoesNotWakeTheProbe(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newCodec(t, envMax, remote.ChecksumNone)
+		clock := &timerClock{BubbleClock: pool.NewBubbleClock()}
+		e.cfg.UploadWorkers, e.cfg.FetchWorkers = 1, 1
+		e.cfg.Clock, e.cfg.Logger = clock, slog.New(slog.DiscardHandler)
+		s, err := pool.New(e.cfg)
+		if err != nil {
+			t.Fatalf("New(%+v) = %v, want nil", e.cfg, err)
+		}
+		defer func() {
+			if err := s.Close(); err != nil {
+				t.Errorf("Close = %v, want nil", err)
+			}
+		}()
+		id := registerStore(t, s, "a", e.codec)
+		synctest.Wait()
+		pool.AskProbe(s, id, pool.UploadHalf) // honoured: the probe runs at once
+		synctest.Wait()
+		before, probes := clock.armed.Load(), callsOf(e.mem, "health")
+		const refused = 100
+		for range refused {
+			pool.AskProbe(s, id, pool.UploadHalf)
+			synctest.Wait()
+		}
+		if n := clock.armed.Load() - before; n != 0 {
+			t.Errorf("%d requests within the interval armed %d waits, want 0: a refused request waits unread", refused, n)
+		}
+		if n := callsOf(e.mem, "health") - probes; n != 0 {
+			t.Errorf("%d requests within the interval sent %d probes, want 0", refused, n)
+		}
 	})
 }
 

@@ -128,14 +128,16 @@ func (g *group) ask() {
 // then the key's, not one prefix's: own probes would fail as well. A pass of
 // the shared probe, the called store's own evidence included, since the
 // service answered, or a check pair passing, resumes them, the check rotating
-// while paused (round); with no sound store left to check, or none to suspect,
-// the next failure lifts the pause, so it cannot latch. While paused, a store
-// its window tripped, other than the called one, ignores the shared result and
-// gets no own probe until a pass of the shared probe or of a check pair lifts
-// the pause, after which its own probes re-admit it, so the gap lasts as long
-// as the confirmed outage, or until throttled rounds lift the pause. Revisit if confirmed outages are seen
-// to delay a re-admission past its backoff, by letting own probes through at
-// the cap. A failure no check confirms, while no member is sound to check it,
+// while the called store is unhealthy (round), so one store whose own probes
+// fail cannot confirm every failure; with no sound store left to check, or
+// none to suspect, the next failure lifts the pause, so it cannot latch.
+// While paused, a store its window tripped, other than the called one,
+// ignores the shared result and gets no own probe until a pass of the shared
+// probe or of a check pair lifts the pause, after which its own probes
+// re-admit it, so the gap lasts as long as the confirmed outage, or until
+// throttled rounds lift the pause. Revisit if confirmed outages are seen to
+// delay a re-admission past its backoff, by letting own probes through at the
+// cap. A failure no check confirms, while no member is sound to check it,
 // does not pause them: on a key whose every store is tripped by its window, an
 // outage costs failing own probes, each pushing the store's next one a backoff
 // later. Throttled hand-ons, of the shared probe or of a check, lift the
@@ -150,7 +152,8 @@ func (g *group) ask() {
 // probes then run, at the cost an unconfirmed failure has. A transfer's
 // request is honoured only if none was within the last interval, so a store
 // failing every transfer brings the shared probe forward at most once per
-// interval, not once per failure; a round so brought forward yields to an
+// interval, not once per failure; a request within it waits unread until the
+// interval ends, so it neither wakes the slot nor is lost; a round so brought forward yields to an
 // own probe already due, one per request and so at most one bound later, so
 // rounds an interval long with a request pending at each end do not starve
 // own probes.
@@ -171,24 +174,31 @@ func (g *group) run() {
 	asked := time.Duration(-1)                  // when a request was last honoured; -1 never
 	quick := 0                                  // rounds in a row started at once
 	early := false                              // the shared probe is due now only by a request
+	// asks is g.asks while a request may be honoured, and nil until an
+	// interval after the last honoured one, so a request then waits in the
+	// channel's one slot rather than waking the loop.
+	var asks chan struct{}
 	honour := func() {
-		if now := g.clock.Elapsed(); asked < 0 || now-asked >= probeInterval {
-			asked = now
-			if now < shared {
-				shared, early = now, true
-			}
+		now := g.clock.Elapsed()
+		asked, asks = now, nil
+		if now < shared {
+			shared, early = now, true
 		}
 	}
 	for {
+		now := g.clock.Elapsed()
+		if asks == nil && (asked < 0 || now-asked >= probeInterval) {
+			asks = g.asks
+		}
 		select {
 		case <-g.stop:
 			g.drain()
 			return
-		case <-g.asks:
+		case <-asks:
 			honour()
 		default:
 		}
-		now := g.clock.Elapsed()
+		now = g.clock.Elapsed()
 		st, due := g.ownNext(now)
 		ownDue := st != nil && due <= now
 		yield := early && ownDue // a requested round yields to an own probe already due, once
@@ -211,9 +221,12 @@ func (g *group) run() {
 		if st != nil {
 			wait = min(wait, due-now)
 		}
+		if asks == nil {
+			wait = min(wait, asked+probeInterval-now) // when a pending request may be honoured
+		}
 		select {
 		case <-g.clock.After(wait):
-		case <-g.asks:
+		case <-asks:
 			honour()
 		case <-g.stop:
 		}
@@ -287,10 +300,10 @@ func (g *group) drain() {
 // own probe's schedule; while it is one failure of the store's run, the store is
 // probed again at once. The check calls the first member after the called
 // store whose own namespace is not known to fail; with none, the failure
-// stands. While own probes are paused and the called store is unhealthy,
-// checkOf rotates the check across the members, own-evidence or not, so two
-// stores failing on their own prefixes cannot hold the pause while a third is
-// sound; a failed check of an own-evidence store is about its prefix, so it
+// stands. While the called store is unhealthy, paused or not, checkOf
+// rotates the check across the members, own-evidence or not, so two stores
+// failing on their own prefixes cannot hold the pause while a third is sound,
+// nor can a called store whose passes lift the pause between failures; a failed check of an own-evidence store is about its prefix, so it
 // drops the round and the pause stands while a sound store is left to check,
 // and with none it is unconfirmed, lifting the pause.
 //
@@ -667,36 +680,29 @@ func (g *group) offWindow() {
 }
 
 // checkOf is the store the check probe of rep's suspect failure calls: while
-// own probes are paused, the first healthy member after rep, whose state the
-// failure decides, unless the last round chose it and its check was throttled
-// or passed once; else the member after the rotation's place, wrapping,
-// other than rep, own-evidence or not; otherwise, or once that place has
-// left, sound(rep). The rotation and sound(rep) move the rotation's place, a
-// healthy pick does not, so a healthy member whose checks are throttled slows
-// the rotation to every other round but cannot hold it. While paused, a
+// rep is unhealthy, paused or not, the first healthy member after rep, whose
+// state the failure decides, unless the last round chose it and its check
+// was throttled or passed once; else the member after the rotation's place,
+// wrapping, other than rep, own-evidence or not; otherwise, or once that
+// place has left, sound(rep). The rotation and sound(rep) move the rotation's
+// place, a healthy pick does not, so a healthy member whose checks are
+// throttled slows the rotation to every other round but cannot hold it. The
+// rotation runs whether or not own probes are paused, so a called store whose
+// passes lift the pause between failures cannot have each failure checked on
+// one failing store, which would pause them again at once. While paused, a
 // healthy rep, whose own state the failure decides, is checked on sound(rep),
 // whose failure counts, and leaves the rotation's place where it was: so the
 // rotation drops no round a healthy store's refusal waits on. The caller
 // holds mu.
 //
-// ponytail: the rotation checks one member per paused round, an interval
-// each, so with K prefixes refused under one key a sound store turned with
-// them waits about one interval per refused store before a check reaches it,
-// 45 s at K = 10. Check more than one member per paused round when keys are
-// seen with several prefixes refused at once.
-//
-// ponytail: the rotation runs only while paused, so a called store whose
-// probes pass between failures, as when they alternate pass and fail beside
-// a store whose probes keep failing, or when two stores cycle pass, fail,
-// throttled, can hold the pause: each pass lifts it, and the next failure is
-// checked on sound(rep), a failing store, and pauses again, so a store
-// tripped by its window gets no own probe. Rotate whenever rep is
-// unhealthy, keeping the throttled-check move, if such keys are seen.
+// ponytail: the rotation checks one member per round, an interval each, so
+// with K prefixes refused under one key a sound store turned with them waits
+// about one interval per refused store before a check reaches it, 45 s at
+// K = 10. Check more than one member per round when keys are seen with
+// several prefixes refused at once.
 func (g *group) checkOf(rep *store) *store {
-	if !g.sharedOK {
-		if !rep.state(g.i).unhealthy {
-			return g.sound(rep)
-		}
+	switch {
+	case rep.state(g.i).unhealthy:
 		// A healthy member the last round chose had its check throttled, or
 		// passed once then failed.
 		if m := g.after(rep, func(m *store) bool { return !m.state(g.i).unhealthy }); m != nil && m != g.chk {
@@ -706,6 +712,8 @@ func (g *group) checkOf(rep *store) *store {
 			g.rot = m
 			return m
 		}
+	case !g.sharedOK:
+		return g.sound(rep)
 	}
 	g.rot = g.sound(rep)
 	return g.rot

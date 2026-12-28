@@ -312,3 +312,14 @@ func SetEndHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].endHo
 func VerifyBackoff(id syncer.StoreID, name remote.Name, attempt int) time.Duration {
 	return backoff(id, name, verifyRetry, attempt)
 }
+
+// AskProbe requests store id's probe in half i at once, as a transfer that
+// failed with an error counting toward health does. The store must still be
+// registered.
+func AskProbe(s syncer.Syncer, id syncer.StoreID, i int) {
+	p := s.(*pool)
+	p.mu.Lock()
+	g := p.stores[id].groups[i]
+	p.mu.Unlock()
+	g.ask()
+}
