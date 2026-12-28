@@ -10,8 +10,10 @@ import (
 
 const (
 	// lowestPort is the lowest port freePort names, above the ones services
-	// on a host commonly hold.
-	lowestPort = 10000
+	// on a host commonly hold and above SMB's default, 12445, the higher of
+	// the adapters' two: a node refuses NFS the port SMB is set to, though it
+	// serves no SMB.
+	lowestPort = 12446
 	// ianaEphemeral is where IANA's dynamic ports start, the ephemeral
 	// range's default where the system names none.
 	ianaEphemeral = 49152

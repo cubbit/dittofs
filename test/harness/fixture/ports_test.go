@@ -5,7 +5,19 @@ import (
 	"os"
 	"runtime"
 	"testing"
+
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
+
+// freePort names no adapter's default port, which the node would refuse the
+// other adapter. Catches a range that reaches one again.
+func TestFreePortIsNoAdaptersDefault(t *testing.T) {
+	for name, port := range map[string]uint16{"NFS": settings.DefaultNFS().Port, "SMB": settings.DefaultSMB().Port} {
+		if port >= lowestPort {
+			t.Errorf("freePort can name %s's default, %d: it draws from %d up", name, port, lowestPort)
+		}
+	}
+}
 
 // freePort draws from below the ephemeral range the system names, IANA's
 // where it names none, and from every port above lowestPort where nothing is
