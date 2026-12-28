@@ -1635,6 +1635,30 @@ func TestACancelBeforeItsTargetParksEndsIt(t *testing.T) {
 	})
 }
 
+// A park a drain refuses once its request has its interim, the timer's, is sent
+// nothing more and holds nothing (§4.6, §4.7). Catches a second interim, of which
+// a request gets one alone.
+func TestADrainRefusesAPendingParkWithNoSecondInterim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+		read := s.faults.Hold(vfs.OpGetAttr)
+		s.serve(s.parkChain(1, "f")...)
+		<-read.Reached()
+		clk.Advance(time.Second) // the interim's interval
+		s.interimOf(2)
+		s.p.Drain()
+		read.Release()
+		synctest.Wait()
+		if s.exists("f") || !s.sentNothing() {
+			t.Errorf("the refused park made its file (%v) or was sent more than its interim", s.exists("f"))
+		}
+		if n, reply := s.p.Runs(), s.budgets.Reply.Reserved(); n != 0 || reply != 0 {
+			t.Errorf("once refused %d run and the reply budget holds %d, want the park ended", n, reply)
+		}
+	})
+}
+
 // The start of a drain cancels a park during its wait, so it does not wait
 // for the drain's deadline: the drain's error, whose row answers nothing,
 // replaces the error done reports, nothing more is sent, no file is made and
