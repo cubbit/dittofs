@@ -878,15 +878,15 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   the uncovered part (catches a whole held run dropped when one span over it qualifies, R38); the
   two backstop legs, record gone and block deleted, asserting **Lost** and the captured log line,
   the carry a regression check of the first part's (catches a silent carry, R39), and the same batch
-  forced through two conflicts by the fault-injecting `kv.KV`, one line and a count of 1 (catches a
-  log inside the retried transaction, D8); the held fill, with
+  forced through two conflicts by the fault-injecting `kv.KV`, at `kvstore`'s `Resume`, one line and
+  a count of 1 (catches a log inside the retried transaction, D8); the held fill, with
   `Stats.Fills` counting it `refused` (catches a fill installed over the removal, R40), and the
   same with a speculative fill, a hint on the destination held between its covering lookup and its
   fill across the clone's journal step (catches the speculative leg left ungated, R40); an offload
   of the source committing between `size` and the first adoption batch, the destination reading
   the source's bytes (catches a narrowing that trusts refs the batch no longer sees, R38); a source
-  of several `copyBuf` windows, `kv`'s counting wrapper seeing one covering transaction per window
-  (catches one lookup over the whole source); the remote
+  of several `copyBuf` windows, a pass-through recorder of the engine's content view seeing one
+  covering lookup per window, over that window (catches one lookup over the whole source); the remote
   unavailable throughout the first case, asserting the clone completes (catches a clone that
   fetches, R38).
 
