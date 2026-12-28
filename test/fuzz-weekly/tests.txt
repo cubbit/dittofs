@@ -51,7 +51,9 @@ internal/adapter/translate/FuzzSMBNames owner=rif
 # The messages of a sign-in, which arrive before the client has proved who it is. Minimization is
 # off: it stalls the run, which then finds less.
 internal/adapter/gss/FuzzNTLMMessage owner=llucian-iws -- -fuzzminimizetime=0
-# A CREATE's or a rename's path, and a CREATE's masks, here only, as DCE/RPC is.
+# A CREATE's or a rename's path, a CREATE's masks, and a security descriptor as the ACL it sets,
+# here only, as DCE/RPC is.
+internal/adapter/smb/ops/FuzzACLFromDescriptor owner=llucian-iws
 internal/adapter/smb/ops/FuzzPath owner=rif
 internal/adapter/translate/FuzzCreateMasks owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,

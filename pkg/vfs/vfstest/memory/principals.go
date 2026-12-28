@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"bytes"
 	"strconv"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -11,6 +13,14 @@ import (
 // The principals an adapter's test of owners needs, written here for the
 // reason the share setup is: an adapter's tests may not import the store's
 // entity types.
+
+// storedSID is the SID of the account rid of a domain of the tests' own, in
+// the binary form a record holds.
+func storedSID(rid string) entity.ProtocolID {
+	var b bytes.Buffer
+	sid.EncodeSID(&b, sid.ParseSIDMust("S-1-5-21-1-2-3-"+rid))
+	return entity.ProtocolID{Scheme: entity.SchemeSID, Value: b.String()}
+}
 
 // AddGroup adds a local group called name holding gid and a SID of the
 // installation's domain, and answers its principal.
@@ -50,7 +60,7 @@ func (s *Service) DisableUser(t testing.TB, p vfs.Principal) {
 func (s *Service) MintUnnamedUser(t *testing.T, uid string) vfs.Principal {
 	t.Helper()
 	u := entity.User{Principal: entity.NewUser(), IDs: entity.ProtocolIDs{
-		{Scheme: entity.SchemeUID, Value: uid}, {Scheme: entity.SchemeSID, Value: "S-1-5-21-1-2-3-" + uid},
+		{Scheme: entity.SchemeUID, Value: uid}, storedSID(uid),
 	}}
 	must(t, s.Store.Store.Minter().Create(t.Context(), entity.MintBatch{Users: []entity.MintUser{{User: u, Unnamed: true}}}))
 	return u.Principal

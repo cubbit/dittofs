@@ -27,21 +27,28 @@ type NFSv4ACE struct {
 // Normalised is what a set cleared or left out to fit the model, for the
 // adapter to count (RFC 19 §8): the mask bits outside the entry rights, the
 // entry flags the model does not hold or the attribute may not carry, the
-// aclflag4 bits outside a list's three flags, and the entries naming a
-// deleted principal.
-type Normalised struct{ MaskBits, EntryFlags, ListFlags, DeletedPrincipals int }
+// aclflag4 bits outside a list's three flags, the entries naming the null SID,
+// as a deleted principal's does, and the null DACLs stored as EVERYONE@ with
+// every right.
+type Normalised struct{ MaskBits, EntryFlags, ListFlags, DeletedPrincipals, NullDACL int }
 
 // RefusedError is a refused set and its reason, one of RFC 19 §8's: kind,
-// principal, limit, deny_unmatched or generic. It unwraps to Err:
-// vfs.ErrInvalid, or for a who no principal holds the lookup's
-// vfs.ErrUnknownPrincipal (RFC 19 §2.8).
+// principal, limit, deny_unmatched, generic or absent. Part is owner or group
+// where that part of a security descriptor is what is refused, else empty. It
+// unwraps to Err: vfs.ErrInvalid, or for a spelling no principal holds the
+// lookup's vfs.ErrUnknownPrincipal (RFC 19 §2.8).
 type RefusedError struct {
 	Reason string
+	Part   string
 	Err    error
 }
 
 func (e *RefusedError) Error() string {
-	return "translate: an ACL set refused (" + e.Reason + "): " + e.Err.Error()
+	what := "an ACL"
+	if e.Part != "" {
+		what = "a descriptor's " + e.Part
+	}
+	return "translate: " + what + " set refused (" + e.Reason + "): " + e.Err.Error()
 }
 
 func (e *RefusedError) Unwrap() error { return e.Err }
@@ -53,6 +60,7 @@ const (
 	reasonLimit         = "limit"
 	reasonDenyUnmatched = "deny_unmatched"
 	reasonGeneric       = "generic"
+	reasonAbsent        = "absent"
 )
 
 // refused is a RefusedError for reason, unwrapping to vfs.ErrInvalid.
@@ -60,8 +68,14 @@ func refused(reason, format string, args ...any) error {
 	return &RefusedError{Reason: reason, Err: fmt.Errorf(format+": %w", append(args, vfs.ErrInvalid)...)}
 }
 
+// refusedPart is a RefusedError for reason of a descriptor's owner or group.
+func refusedPart(reason, part string, err error) error {
+	return &RefusedError{Reason: reason, Part: part, Err: err}
+}
+
 // aceTypes is each acetype4 RFC 8881 section 6.2.1.1 defines, by its number,
-// as the kind it is (RFC 21 §11.3).
+// as the kind it is (RFC 21 §11.3). A security descriptor's basic kinds have
+// the same numbers.
 var aceTypes = [...]vfs.ACEType{
 	0: vfs.ACEAllow, // ACE4_ACCESS_ALLOWED_ACE_TYPE
 	1: vfs.ACEDeny,  // ACE4_ACCESS_DENIED_ACE_TYPE
@@ -263,16 +277,15 @@ func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n 
 // OWNER@ or GROUP@ entry carrying the second's inherit flags without
 // inherit-only.
 func fold(es []vfs.ACE) []vfs.ACE {
-	const inherit = vfs.ACEFileInherit | vfs.ACEDirInherit | vfs.ACENoPropagate | vfs.ACEInheritOnly
 	out := es[:0]
 	for i := 0; i < len(es); i++ {
 		e := es[i]
 		if i+1 < len(es) {
 			c := es[i+1]
 			if (e.Who == vfs.Owner && c.Who == vfs.CreatorOwner || e.Who == vfs.OwnerGroup && c.Who == vfs.CreatorGroup) &&
-				e.Type == c.Type && e.Mask == c.Mask && e.Flags&inherit == 0 && e.Flags == c.Flags&^inherit &&
+				e.Type == c.Type && e.Mask == c.Mask && e.Flags&inheritFlags == 0 && e.Flags == c.Flags&^inheritFlags &&
 				c.Flags&vfs.ACEInheritOnly != 0 && c.Flags&(vfs.ACEFileInherit|vfs.ACEDirInherit) != 0 {
-				e.Flags |= c.Flags &^ vfs.ACEInheritOnly & inherit
+				e.Flags |= c.Flags &^ vfs.ACEInheritOnly & inheritFlags
 				i++
 			}
 		}

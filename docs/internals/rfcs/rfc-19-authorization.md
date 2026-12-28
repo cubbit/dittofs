@@ -1027,15 +1027,20 @@ of stateless functions over neutral types that both adapters import
 the two spellings cannot drift apart:
 
 ```go
-// Names resolves principals for the translation: RFC 18's mapping, reached
-// through vfs.Service's Spell and Find and bound to one call's caller, so a who
-// is spelled for that call's proof kind (RFC 18 §4.5). The translation does no
-// lookup of its own, and passes every error the name source returns through.
+// Names and SIDNames resolve principals for the translation, one interface per
+// spelling, so an adapter carries no lookup it never makes: RFC 18's mapping,
+// reached through vfs.Service's Spell and Find and bound to one call's caller,
+// so a who is spelled for that call's proof kind (RFC 18 §4.5). The translation
+// does no lookup of its own, and passes every error the name source returns
+// through.
 type Names interface {
-	SID(ctx context.Context, p metadata.Principal) (SID, error)            // every principal an entry can name has one
-	PrincipalBySID(ctx context.Context, s SID) (metadata.Principal, error) // ErrUnknownPrincipal for a SID no principal holds
 	Who(ctx context.Context, p metadata.Principal) (string, error)         // NFSv4 who: OWNER@…, the owner string for the proof kind, or SID@domain
 	PrincipalByWho(ctx context.Context, who string, group bool) (metadata.Principal, error) // ErrUnknownPrincipal for a who no principal holds
+}
+
+type SIDNames interface {
+	SID(ctx context.Context, p metadata.Principal) (SID, error)            // ErrUnknownPrincipal for one that has none, shown as the null SID
+	PrincipalBySID(ctx context.Context, s SID) (metadata.Principal, error) // ErrUnknownPrincipal for a SID no principal holds
 }
 
 type Attr uint8 // the NFSv4 attribute: acl, dacl or sacl (RFC 21 §11.3)
@@ -1081,8 +1086,8 @@ type DescriptorSet struct {
 // a holds only the lists the caller may read (§3.5).
 // p: the parts the request's security-information bits name; for a CREATE's descriptor, the parts it holds (RFC 22 §11).
 // flags: the list's aclflag4 for dacl and sacl; zero for acl, which carries none (RFC 21 §11.3).
-func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n Names) ([]byte, error)
-func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n Names) (DescriptorSet, Normalised, error)
+func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n SIDNames) ([]byte, error)
+func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDNames) (DescriptorSet, Normalised, error)
 func NFSv4FromACL(ctx context.Context, a metadata.ACL, attr Attr, n Names) (v []NFSv4ACE, flags uint32, sidWhos int, err error)
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (metadata.ACLSet, Normalised, error)
 ```

@@ -184,12 +184,12 @@ func (s *Service) RemoveShare(t *testing.T, share vfs.ShareID) {
 }
 
 // AddUser adds a user record called name holding the uid uid, as an AUTH_SYS
-// caller claims it, and a SID, which a uid needs beside it, and answers its
-// principal. It holds no share grant.
+// caller claims it, and the SID S-1-5-21-1-2-3-<uid>, since a uid needs one
+// beside it, and answers its principal. It holds no share grant.
 func (s *Service) AddUser(t testing.TB, name string, uid uint32) vfs.Principal {
 	t.Helper()
 	id := strconv.FormatUint(uint64(uid), 10)
-	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: id}, {Scheme: entity.SchemeSID, Value: "sid-" + id}}}
+	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: id}, storedSID(id)}}
 	_, err := s.Store.Store.ControlPlane().PutUser(t.Context(), u, 0, entity.Alloc{})
 	must(t, err)
 	return u.Principal
