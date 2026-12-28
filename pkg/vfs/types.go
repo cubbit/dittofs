@@ -582,9 +582,9 @@ const (
 // file, its size set to Attrs' where Attrs names one, and a name holding any
 // other type is still ErrExist; with any other kind, or with Verifier, it is
 // ErrInvalid. Umask is a umask the protocol carries apart from the mode,
-// applied to it only when the new file inherits no entry, an audit entry
-// counting; a file inheriting only audit entries takes the mode as sent,
-// with the access list it implies. ACL, when set, is the new file's ACL set,
+// applied to it only when the new file inherits no effective access entry,
+// so also to one inheriting only audit entries or a directory inheriting only
+// inherit-only ones, each given the access list the mode implies. ACL, when set, is the new file's ACL set,
 // applied in the create's transaction: an access list it names takes the
 // inherited one's place and gives the file its permission bits, umask or
 // not, and naming the audit list asks the system-security right, ErrAccess

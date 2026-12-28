@@ -1147,8 +1147,8 @@ needs the system-security right: without it the create is `ErrAccess` with
 cause `SystemSecurity`, as an `Open` asking that right is, and nothing is
 created. The code answers a plain `ErrAccess` today: the cause comes with
 RFC 22's security descriptors. `CreateArgs.Umask` is applied to the mode only
-when the new file inherits no entry and the set names no access list, and is
-ignored otherwise
+when the new file inherits no effective access entry and the set names no
+access list, and is ignored otherwise
 ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
 parts a protocol's attribute names is that protocol's RFC's
 ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
