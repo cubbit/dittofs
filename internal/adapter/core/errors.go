@@ -37,7 +37,7 @@ type ErrorRow struct {
 	Versions *Range   // nil: every version
 	// NoReply is no final reply (ErrDraining, and ErrMoved where no move
 	// signal fits); a table that Holds sends an interim granting the
-	// request's credits. Status is unused.
+	// request's credits, unless the request already had one. Status is unused.
 	NoReply bool
 	// CloseAfter closes the connection once Status is sent, after the records
 	// already handed to the writer have gone out. It is read for the refusal

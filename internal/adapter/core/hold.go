@@ -36,8 +36,8 @@ type HoldCodec interface {
 	// Interim encodes STATUS_PENDING: it grants the request's credits if
 	// grant, else only what keeps the client's balance at one. Chain members
 	// answered before it are granted theirs by their own replies, sent with
-	// it. For a drain's refusal it is handed the headers of the members
-	// after, and grants theirs too.
+	// it. For a drain's refusal, of a request that had no interim yet, it is
+	// handed the headers of the members after, and grants theirs too.
 	//
 	// decision: the credits of the members after a refused one are granted
 	// from headers no Security stage verified, since those members are never

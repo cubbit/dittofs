@@ -2346,7 +2346,8 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
-  floor.
+  floor. A `Park` the drain refuses once its request's interim went out, the
+  timer's or its hold's, is sent nothing more, as a park the drain ends is (§4.7).
 
 > decision: a held request's bound follows the adapter's live settings, not
 > its connection's snapshot. A hold outlives the settings change it straddles,
@@ -2950,7 +2951,7 @@ type ErrorRow struct {
 	Err      error    // matched with errors.Is: a sentinel matches its whole class, a typed value its own kind only (RFC 17 §4.3)
 	Ops      []uint32 // nil: every operation
 	Versions *Range   // nil: every version
-	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits; Status unused
+	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits, unless the request already had one; Status unused
 	// CloseAfter closes the connection once Status is sent, after the records
 	// already handed to the writer have gone out; Conn.Close, which drops
 	// them, is not used for it. Once such a refusal is mapped the connection
@@ -3058,7 +3059,7 @@ if err == nil && expired(r) && !op.Expired && role != RoleRelease { err = ErrExp
 if err == nil && draining && role == RoleNone { err = drainErr(ctx, r, inv) } // §3.1: ErrMoved if MoveTarget names a gateway for inv.Handle's share, else ErrDraining; never per operation in a single-reply compound (below)
 if err == nil { err = chain(inv.Call)(ctx, r) } // middleware; held and re-driven from Resolve until the Hold of the row err maps to passes (§4.6)
 st, send, _, notFailure := tbl.Errors.Map(err, op, h.Version())
-if !send { if tbl.Holds { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) an interim grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
+if !send { if tbl.Holds && !interimSent { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) and the request had no interim yet, one grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
 failed := st != 0 && !notFailure
 runner.after(h, failed) // the compound runner stops a compound, and fails a chain's related members, only after a failed member (§4.3)
 reply := encode(stages.Header, h, st, inv)
@@ -3483,7 +3484,7 @@ type HoldCodec interface {
 	// with the hold pool full, §4.6), only what keeps the client's balance at
 	// one. The chain members answered before it are granted theirs by their own
 	// replies, sent with it. For a NoReply row (a drain's
-	// refusal) it grants the request's credits and those of the chain
+	// refusal), of a request that had no interim yet, it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and
 	// sums them, saturating at the connection's credit target (RFC 22 §3.3)

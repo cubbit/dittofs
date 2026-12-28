@@ -855,7 +855,8 @@ type answerer interface {
 	// answered takes the message's encoded reply, its key, its status and
 	// whether that status is a failure (RFC 20 §4.3).
 	answered(tr *track, h Header, reply *resources.Buf, key uint64, s Status, failed bool, err error)
-	// unanswered ends a message a NoReply row answered.
+	// unanswered ends a message a NoReply row answered: with an interim where
+	// tb holds, and with nothing where tb is nil, its interim being out.
 	unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func())
 	// pended sends the interim of a message that went pending, keyed key,
 	// with the replies answered before it.
@@ -1154,7 +1155,8 @@ func storedReply(tr *track, op *Op, err error, errs *ErrorTable, s Status) bool 
 // finish answers a request whose call, or refusal, gave err: its status
 // mapped by errs, encoded into reply or, with none reserved, a status's
 // buffer, stored where it ran on a Cacheable row, else dropped from the
-// cache, and handed to a; or, for a NoReply row, a's unanswered.
+// cache, and handed to a; or, for a NoReply row, a's unanswered, with no table
+// where its interim went out already, so it is sent no second one.
 // A request pd says is pending is answered
 // under Final's header. A request whose context the connection's close
 // cancelled is sent nothing: its reservations are released and its span ended
@@ -1200,7 +1202,12 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		p.end(tr, false, 0, 0, err)
 		return
 	}
+	// Its interim is out, and a request gets one alone (MS-SMB2 3.3.4.2).
+	told := pd != nil && pd.pend && !op.Unannounced
 	if !send {
+		if told {
+			tb = nil
+		}
 		a.unanswered(tr, h, tb, reply, err, release)
 		return
 	}
@@ -1217,7 +1224,7 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		}
 	}
 	eh := h
-	if pd != nil && pd.pend && !op.Unannounced {
+	if told {
 		eh = p.st.Hold.Final(h, pd.grant)
 	}
 	// Empty from Get, and cut all the same: the encoder appends, so a path
@@ -1494,11 +1501,12 @@ func (p *pipeline) mapped(tr *track, errs *ErrorTable, err error, op *Op, v Vers
 	return r.Status, !r.NoReply, r.NotFailure
 }
 
-// unanswered ends a request refused with a NoReply row, err: no final
-// reply, and where tb holds, an interim in reply's place. Nothing is
-// stored, so its own mark, the one its miss made, is dropped: a request the
-// replay check refused while its call still runs made none, and clearing
-// that call's mark would free its next copy to rerun it (§4.7).
+// unanswered ends a request refused with a NoReply row, err: no final reply,
+// and where tb holds, an interim in reply's place. tb is nil for one that has
+// its interim. Nothing is stored, so its own mark, the one its miss made, is
+// dropped: a request the replay check refused while its call still runs made
+// none, and clearing that call's mark would free its next copy to rerun it
+// (§4.7).
 func (p *pipeline) unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func()) {
 	if tr.marked {
 		p.st.Replay.Drop(h)
