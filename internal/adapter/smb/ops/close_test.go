@@ -171,8 +171,11 @@ func TestCloseReadsTheAttributesBeforeItDeletes(t *testing.T) {
 // after no other member, reaches no service call.
 func TestAClosedFileIDNamesNothing(t *testing.T) {
 	for name, c := range map[string]struct {
-		gone, flush bool
-	}{"closed": {false, false}, "gone at a CLOSE": {true, false}, "gone at a FLUSH": {true, true}} {
+		gone, flush, related bool
+	}{
+		"closed": {false, false, false}, "closed by a related member": {false, false, true},
+		"gone at a CLOSE": {true, false, false}, "gone at a FLUSH": {true, true, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOpened(t, 0)
 			id := f.open(t, "file.txt", writeData, 0)
@@ -183,11 +186,15 @@ func TestAClosedFileIDNamesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			sent := id
+			if c.related {
+				sent = relatedID
+			}
 			var status core.Status
 			if c.flush {
-				status = f.flushOf(t, id, true)
+				status = f.flushOf(t, sent, true)
 			} else {
-				status, _ = f.closeOf(t, 0, id, true)
+				status, _ = f.closeOf(t, 0, sent, true)
 			}
 			if status != want {
 				t.Fatalf("the first request is answered %#x, want %#x", uint32(status), uint32(want))
