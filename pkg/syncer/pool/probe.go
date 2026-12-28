@@ -691,10 +691,10 @@ func (g *group) offWindow() {
 // throttled slows the rotation to every other round but cannot hold it. The
 // rotation runs paused or not, so a called store whose passes lift the pause
 // between failures cannot have each failure checked on one failing store,
-// which would pause own probes again at once. While paused, a healthy rep, whose own state the failure decides, is checked on sound(rep),
-// whose failure counts, and leaves the rotation's place where it was: so the
-// rotation drops no round a healthy store's refusal waits on. The caller
-// holds mu.
+// which would pause own probes again at once. While paused, a healthy rep,
+// whose own state the failure decides, is checked on sound(rep), whose failure
+// counts, and leaves the rotation's place where it was: so the rotation drops
+// no round a healthy store's refusal waits on. The caller holds mu.
 //
 // ponytail: the rotation checks one member per round, an interval each, so
 // with K prefixes refused under one key a sound store turned with them waits
