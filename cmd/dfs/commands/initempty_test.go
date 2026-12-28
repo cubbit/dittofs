@@ -66,13 +66,7 @@ func startWith(
 	}
 	go func() { _ = w.CloseWithError(cmd.Wait()) }()
 
-	backstop := time.AfterFunc(childBound, func() { _ = cmd.Process.Kill() })
-
-	t.Cleanup(func() {
-		backstop.Stop()
-
-		_ = cmd.Process.Kill()
-	})
+	boundChild(t, cmd)
 
 	return cmd, &stdout, r
 }
