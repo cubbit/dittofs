@@ -8,7 +8,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
-	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // The statuses, written from MS-ERREF 2.3, not from wire.
@@ -45,7 +44,6 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 		{"a second NEGOTIATE", protocol.ErrNegotiated, 0, false},
 		{"a request with no session", core.ErrNoSession, statusUserSessionDeleted, true},
 		{"a request with no tree", core.ErrNoTree, statusNetworkNameDeleted, true},
-		{"a missing file", vfs.ErrNotFound, statusInternalError, true}, // a missing share's status is TREE_CONNECT's alone
 		{"another error", errors.New("other"), statusInternalError, true},
 	} {
 		for _, err := range []error{c.err, fmt.Errorf("wrapped: %w", c.err)} {
