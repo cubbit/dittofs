@@ -7,12 +7,12 @@
 #
 #   event FILE    the issues workflow's step: one event JSON, its .issue read
 #                 as one object
-#   notify        the search results on stdin, one object per line; each
-#                 posted item's number printed to stdout, one per line
-#   sweep         the scheduled step: search the open pull requests of the
-#                 last days without the notification label, pipe them to
-#                 notify, and let notify mark each of them before it posts,
-#                 so one posts however often the sweep runs
+#   notify        item objects on stdin, one object per line; each posted
+#                 item's number printed to stdout, one per line
+#   sweep         the scheduled step: list the open pull requests of the last
+#                 days without the notification label, pipe them to notify,
+#                 and let notify mark each of them before it posts, so one
+#                 posts however often the sweep runs
 #
 # The sweep's mark comes first: an item is marked, then posted -- one
 # attempt of one message, never retried in the same run. Of the outcomes,
@@ -137,15 +137,25 @@ after_post() {
 	esac
 }
 
-# query REPO SINCE: the search that finds the sweep's pull requests, built
-# here so the test checks every filter without a stand-in for gh.
-query() {
-	printf 'repo:%s is:pr is:open created:>=%s -label:%s' "$1" "$2" "$LABEL"
+# select_pulls SINCE LABEL: the open pull requests listing on stdin, as the
+# pulls API answers it (one JSON array per page), prints one compact object
+# per pull request opened on or after SINCE that does not already wear LABEL,
+# in the shape notify_stdin reads and marked a pull request. The listing, not
+# a search: a search by a token that may not read pull requests leaves them
+# out and still succeeds, so every run is green and none is seen. Pure, so
+# the test covers the whole selection without a stand-in for gh.
+select_pulls() {
+	jq -cs --arg since "$1" --arg label "$2" '
+		add // []
+		| .[]
+		| select(.created_at >= $since)
+		| select(((.labels // []) | map(.name) | index($label)) | not)
+		| {number, title, html_url, user: {login: .user.login, type: .user.type}, pull_request: {}}'
 }
 
 # notify_stdin: issue- and pull-request-shaped objects on stdin, one per line;
 # each posted item's number to stdout. A pull request is told by its
-# pull_request key, which the search API adds and the issue event never does.
+# pull_request key, which the sweep's listing adds and the issue event never does.
 # An item that fails is skipped with the run left red: its number prints only
 # on its own delivery, so nothing claims what it did not deliver.
 notify_stdin() {
@@ -170,9 +180,8 @@ notify_stdin() {
 		fi
 		# The sweep marks before it posts, so a mark that keeps failing holds
 		# its item back with nothing sent, rather than posting it every run.
-		# A stale search index announcing an item its pull request already
-		# wears is checked here, where the answer is fresh and one call, not
-		# eventual.
+		# A listing from before another sweep's mark is checked here, where
+		# the answer is fresh and one call.
 		if [ "${LABEL_ON_POST:-}" = 1 ]; then
 			if ! already=$(gh api "repos/$REPO/issues/$number" --jq '.labels[].name' </dev/null); then
 				echo "reading #$number's labels failed: nothing was sent, so nothing needs retrying" >&2
@@ -269,27 +278,18 @@ event() {
 # takes the mark back only when the post was provably not delivered, so no
 # item is posted twice by sweeps. A run that dies between an item's mark
 # and its post leaves that one item already marked and never posted -- the
-# run's own timeout reddens it, but no red names the item, and the search's
+# run's own timeout reddens it, but no red names the item, and the listing's
 # label filter keeps it out of later sweeps: one missed notice per death.
 # An item that never succeeds ages out of the two-day lookback and is seen
 # no more, red runs along the way its only trace.
 sweep() {
 	[ -n "${REPO:-}" ] || { echo "sweep needs REPO" >&2; exit 1; }
-	local since complete q
+	local since
 	since=$(date -u -d "-$LOOKBACK_DAYS days" +%F)
-	q=$(query "$REPO" "$since")
-	# The search pages through more than one hundred open pull requests, so a
-	# louder window drops nobody, and a first, cheap search asks whether
-	# GitHub could finish thinking over the window at all -- its word for a
-	# timed-out search, which a two-day window does not meet but a busy day
-	# might, and posting some of an unfinished answer is worse than going
-	# red. The same window, since, fixes this look and the real one alike.
-	complete=$(gh api -X GET search/issues -f q="$q" \
-		-F per_page=1 --jq '.incomplete_results' </dev/null)
-	[ "$complete" = false ] || { echo "the search could not return its whole window" >&2; exit 1; }
 	LABEL_ON_POST=1
-	gh api -X GET search/issues -f q="$q" \
-		-F per_page=100 --paginate --jq '.items[]' | notify_stdin
+	gh api -X GET "repos/$REPO/pulls" \
+		-f state=open -f sort=created -f direction=desc -f per_page=100 --paginate \
+		| select_pulls "$since" "$LABEL" | notify_stdin
 }
 
 # Sourced by the test for its pure decisions; only a direct run has a mode.
