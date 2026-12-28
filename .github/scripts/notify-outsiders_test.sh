@@ -340,12 +340,31 @@ after_post_is "a partial write with a 2xx answer keeps its mark" "2xx error" 18 
 after_post_is "a refused connection unmarks" "connect refused" 7 0 000 unmark
 after_post_is "a protocol refusal unmarks" "wrong scheme" 1 0 000 unmark
 
-# The sweep's search keeps every filter that makes it the outside pull
-# requests and only those, exactly: the whole string, so a filter added or
-# lost is the difference.
-search=$(query cubbit/dittofs 2026-12-01)
-want='repo:cubbit/dittofs is:pr is:open created:>=2026-12-01 -label:outside-contribution'
-if test "$search" = "$want"; then ok "the search keeps every filter, exactly"; else fail "the search keeps every filter, exactly: $search"; fi
+# select_pulls IS NAME PAGES WANT: the sweep's whole selection on a pulls
+# listing, one argument per page as gh's pagination prints them, with WANT
+# the selected numbers on stdout (or "" for none). The listing is the shape
+# the pulls API answers with, not a search result.
+pull() {
+	jq -nc --argjson n "$1" --arg c "$2" --argjson l "${3:-[]}" \
+		'{number: $n, title: "t", html_url: "https://example.com/\($n)", created_at: $c,
+		  user: {login: "stranger", type: "User"}, labels: $l}'
+}
+select_pulls_is() {
+	local got
+	got=$(printf '%s\n' "$3" | select_pulls 2026-12-01 outside-contribution | jq -r .number | paste -sd' ' -)
+	if test "$got" = "$4"; then ok "$1: $2"; else fail "$1: $2: select_pulls = '$got', want '$4'"; fi
+}
+page1="[$(pull 70 2026-12-02T10:00:00Z),$(pull 71 2026-12-01T00:00:00Z)]"
+page2="[$(pull 72 2026-11-30T23:59:59Z),$(pull 73 2026-12-02T11:00:00Z '[{"name":"outside-contribution"}]'),$(pull 75 2026-12-02T12:00:00Z)]"
+select_pulls_is "a pull request inside the window is selected" "in window" "$page1" "70 71"
+select_pulls_is "one opened exactly at the window's start is selected" "at start" "[$(pull 71 2026-12-01T00:00:00Z)]" "71"
+select_pulls_is "one opened before the window is dropped" "before window" "[$(pull 72 2026-11-30T23:59:59Z)]" ""
+select_pulls_is "one already wearing the label is dropped" "labelled" "[$(pull 73 2026-12-02T11:00:00Z '[{"name":"outside-contribution"}]')]" ""
+select_pulls_is "an unrelated label does not drop it" "other label" "[$(pull 74 2026-12-02T11:00:00Z '[{"name":"bug"}]')]" "74"
+select_pulls_is "every page is read, so a later page drops nobody" "two pages" "$page1
+$page2" "70 71 75"
+selected=$(printf '%s\n' "$page1" | select_pulls 2026-12-01 outside-contribution)
+if jq -e 'has("pull_request") and (.user.type == "User")' >/dev/null <<<"$selected"; then ok "a selected pull request carries the shape notify reads"; else fail "a selected pull request carries the shape notify reads: $selected"; fi
 
 # The event mode on the quiet kinds: a teammate's issue and a bot's issue
 # post nothing, green.

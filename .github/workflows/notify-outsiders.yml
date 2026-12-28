@@ -3,7 +3,7 @@
 # seen instead of sitting unnoticed. The team is .github/known-collaborators.txt
 # (assign-reviewers.yml reads it too); bots are skipped. Nothing here checks
 # out, fetches or runs a pull request's code: titles and logins are read from
-# the event or the search API as data.
+# the event or the listing API as data.
 #
 # decision: pull requests are found by a scheduled sweep, not by an opened
 # event. pull_request_target, which the issue asked for, is blocked by GitHub
@@ -93,6 +93,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # The sweep lists the open pull requests through the pulls API; the
+      # search API's index can hold a new pull request out past the lookback.
+      pull-requests: read
       # The label goes through the issues API, the same permission ci-health.yml
       # holds for its PR comments and the least GitHub offers that carries it.
       issues: write
