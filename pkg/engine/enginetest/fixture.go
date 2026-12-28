@@ -160,6 +160,9 @@ type Fixture struct {
 	// refuseSecond hands every start the second share with a zero tag, so the
 	// engine refuses it: see WithRefusedSecond.
 	refuseSecond bool
+	// handSecond hands the next start the second share as well, set by the
+	// restarts that hand Start every share the stopped process had bound.
+	handSecond bool
 	// refuseFirst hands every later start the first share with invalid
 	// settings, which the engine refuses, and the second share valid: see
 	// RefuseFirstServeSecond.
@@ -1130,11 +1133,10 @@ func (f *Fixture) CrashAfter(change func()) {
 // CrashAll is Crash, except that the restart's Start is handed every share
 // the fixture had bound, the second included, so whatever start resumes on
 // either runs in Start rather than at a later Bind. opts are the seam's crash
-// variants. It refuses by name until the fixture's restart binds every
-// share.
+// variants.
 func (f *Fixture) CrashAll(opts ...kit.CrashOption) {
 	f.t.Helper()
-	f.t.Fatal(refuse("the restart of every bound share"))
+	f.handingBound(func() { f.Crash(opts...) })
 }
 
 // CrashOption is a variant of a crash.
@@ -1500,14 +1502,18 @@ func (f *Fixture) startOrErr() error {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
 	shares := []engine.Share{f.Share}
-	if len(f.others) > 0 {
-		shares = append(shares, f.Second) // placed on its own device, so every start serves it there
+	if len(f.others) > 0 || f.handSecond {
+		shares = append(shares, f.Second) // on its own device every start serves it; else a restart hands it as bound
 	}
 	if f.refuseFirst.Load() {
 		refused := f.Share
 		refused.Settings.MaxAge = 0
 		shares = []engine.Share{refused, f.Second}
 	}
+	// Every share Start is handed has its shard served, as a node serves the
+	// shard of every share it holds, refused or not; the zero-tag copy below
+	// names a shard already in the list.
+	served := slices.Clone(shares)
 	if f.refuseSecond {
 		refused := f.Second
 		refused.Tag = 0
@@ -1522,8 +1528,10 @@ func (f *Fixture) startOrErr() error {
 	f.E = e
 	if f.svc == nil {
 		f.starts++
-		if err := f.Opens.Recovery().ServeShard(ctx, f.Share.ID, f.Share.Shard, f.starts); err != nil {
-			t.Fatalf("fixture: serve shard: %v", err)
+		for _, s := range served {
+			if err := f.Opens.Recovery().ServeShard(ctx, s.ID, s.Shard, f.starts); err != nil {
+				t.Fatalf("fixture: serve shard: %v", err)
+			}
 		}
 	}
 

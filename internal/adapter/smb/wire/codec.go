@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // The runtime of SMB2's generated codec (RFC 20 §5.1): the reads and writes
@@ -363,6 +365,7 @@ type Encoder struct {
 	B      []byte // the reply so far
 	Origin int    // the place in B offsets count from: the header before a body, a structure's own first byte inside one
 	Err    error
+	Lent   *resources.Buf // the bytes that end the structure, after B, for its EncodeWire to attach; nil for none
 }
 
 func (e *Encoder) fail(err error) {
@@ -371,8 +374,23 @@ func (e *Encoder) fail(err error) {
 	}
 }
 
-// Pos is the place of the next byte appended.
-func (e *Encoder) Pos() int { return len(e.B) }
+// Pos is the place the bytes written so far end at, lent ones included.
+func (e *Encoder) Pos() int {
+	if e.Lent != nil {
+		return len(e.B) + len(e.Lent.B)
+	}
+	return len(e.B)
+}
+
+// Lend ends the structure with seg's bytes, counted in its lengths and
+// offsets and never copied. Its EncodeWire attaches seg to the reply, which
+// retains it until sent; nothing is appended after it. A nil or empty seg
+// lends nothing.
+func (e *Encoder) Lend(seg *resources.Buf) {
+	if seg != nil && len(seg.B) > 0 {
+		e.Lent = seg
+	}
+}
 
 func (e *Encoder) Uint8(v uint8)   { e.B = append(e.B, v) }
 func (e *Encoder) Uint16(v uint16) { e.B = binary.LittleEndian.AppendUint16(e.B, v) }
@@ -389,7 +407,7 @@ func (e *Encoder) Zero(n int) { e.B = append(e.B, make([]byte, n)...) }
 // start of the variable part a StructureSize n counts, when that part is
 // empty.
 func (e *Encoder) Fill(start, n int) {
-	if k := start + n - len(e.B); k > 0 {
+	if k := start + n - e.Pos(); k > 0 {
 		e.Zero(k)
 	}
 }
@@ -444,7 +462,7 @@ func (e *Encoder) Rest(at, limit int) {
 // server's capture shows a CREATE without contexts; withdraw it for a
 // field whose layout gives an empty one an offset.
 func (e *Encoder) Off(p, w, begin, at int) {
-	if len(e.B) == at {
+	if e.Pos() == at {
 		e.B = e.B[:begin]
 		return
 	}

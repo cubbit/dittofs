@@ -16,10 +16,10 @@ import (
 // which imports no core (RFC 20 section 7.1), meets section 4.7's Decoder and
 // Encoder.
 //
-// decision: a byte field is appended to out, never lent as a segment of its
-// own through (*Buf).Attach, which RFC 20 section 5.3 keeps for a reply field
-// holding a resources.Buf, a READ's data: resources.Buf has no Attach yet,
-// and no struct holds one. Overturned with the first READ reply.
+// A []byte field is appended to out; a *resources.Buf one, a READ's data, is
+// lent to it through (*Buf).Attach (RFC 20 section 5.3), once every other
+// field is written and nothing refused, so a refused encode leaves out as it
+// was and retains nothing.
 func (g *gen) emit(pkg string, files []string) ([]byte, error) {
 	var b bytes.Buffer
 	std := "" // the standard library's imports: slices for an if= gate
@@ -57,6 +57,10 @@ func (g *gen) emit(pkg string, files []string) ([]byte, error) {
 		// refused or a handler that failed with none (RFC 20 section 4.7, RFC 22
 		// section 16.5).
 		if !held[s.name] {
+			attach := ""
+			if lent(s) {
+				attach = "\tif e.Lent != nil {\n\t\tout.Attach(e.Lent)\n\t}\n"
+			}
 			fmt.Fprintf(&b, `
 func (x *%[1]s) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b, Base: wire.HeaderLen}
@@ -74,9 +78,9 @@ func (x *%[1]s) EncodeWire(v uint32, out *resources.Buf) error {
 		return e.Err
 	}
 	out.B = e.B
-	return nil
+%[3]s	return nil
 }
-`, s.name, n)
+`, s.name, n, attach)
 		}
 		g.decode(&b, s)
 		g.encode(&b, s)
@@ -203,6 +207,8 @@ func (g *gen) decode(b *bytes.Buffer, s *strct) {
 			if f.nul {
 				b.WriteString("d.Nul()\n")
 			}
+		case f.kind == kLent:
+			fmt.Fprintf(b, "x.%s = &resources.Buf{B: %s}\n", f.name, region(f, strconv.Itoa(f.max)))
 		case f.kind == kString:
 			fmt.Fprintf(b, "x.%s = d.UTF16(%s)\n", f.name, region(f, strconv.Itoa(f.max)))
 		case f.kind == kUint16s:
@@ -363,6 +369,8 @@ func (g *gen) encode(b *bytes.Buffer, s *strct) {
 		switch {
 		case f.kind == kBytes && !f.def:
 			fmt.Fprintf(b, "e.Bytes(x.%s)\n", f.name)
+		case f.kind == kLent:
+			fmt.Fprintf(b, "e.Lend(x.%s)\n", f.name)
 		case f.kind == kString:
 			fmt.Fprintf(b, "e.UTF16(x.%s)\n", f.name)
 		case f.kind == kUint16s:
@@ -463,6 +471,8 @@ func isZero(b *bytes.Buffer, s *strct) {
 			terms = append(terms, "x."+f.name+` == ""`)
 		case f.kind == kArm:
 			terms = append(terms, "x."+f.name+".IsZero()")
+		case f.kind == kLent:
+			terms = append(terms, "x."+f.name+" == nil")
 		default:
 			terms = append(terms, "len(x."+f.name+") == 0")
 		}

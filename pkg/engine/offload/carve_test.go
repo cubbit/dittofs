@@ -42,11 +42,12 @@ const (
 var allOfIt = journal.Version{Epoch: math.MaxUint64, Counter: math.MaxUint64}
 
 // carving is one pass over the fixture's share, as Run takes it, with every
-// chunk Carve handed on recorded.
+// chunk Carve handed on recorded, and the put ports its blocks go through.
 type carving struct {
 	f      *enginetest.Fixture
 	d      offload.Deps
 	p      offload.Pass
+	puts   *enginetest.Puts
 	chunks []carver.ChunkInfo
 }
 
@@ -55,6 +56,12 @@ type cutter struct{}
 
 func (cutter) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool, emit func(carver.Chunk, []byte) error) (int64, error) {
 	return carve.Cut(r, base, s, buf, realEnd, emit)
+}
+
+func (cutter) ChunkID(s carver.Settings, p []byte) entity.ChunkHash { return carve.ChunkID(s, p) }
+
+func (cutter) BlockName(scope entity.NamespaceID, nonce [16]byte, chain [32]byte, ids []entity.ChunkHash) entity.BlockName {
+	return carve.BlockName(scope, nonce, chain, ids)
 }
 
 func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
@@ -66,9 +73,10 @@ func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 }
 
 // newCarving is a pass over files at limit, each file's oldest dirty write
-// now on the fixture's clock, cut at enginetest.Target under a chunk-ID key of
-// its own. Its capture commits each file's existence and offers all of its
-// content; it registers nothing and nothing is removed.
+// now on the fixture's clock, cut at enginetest.Target under the chunk-ID key
+// of the namespace's configuration, its blocks put through enginetest's put
+// ports composed with o. Its capture commits each file's existence and offers
+// all of its content; it registers nothing and nothing is removed.
 //
 // ponytail: the capture takes no guard and offers every version, as the
 // engine's capture is reachable only from the engine's own tests. So no
@@ -78,11 +86,13 @@ func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 // source exposes it.
 func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entity.FileID) *carving {
 	t.Helper()
-	set, err := carve.NewSettings(enginetest.Target, false, [32]byte{}, [32]byte{1})
-	if err != nil {
-		t.Fatalf("carver settings: %v", err)
-	}
-	c := &carving{f: f}
+	return newCarvingWith(t, f, enginetest.PutsOptions{}, limit, files...)
+}
+
+// newCarvingWith is newCarving with its put ports composed with o.
+func newCarvingWith(t *testing.T, f *enginetest.Fixture, o enginetest.PutsOptions, limit int64, files ...entity.FileID) *carving {
+	t.Helper()
+	c := &carving{f: f, puts: enginetest.NewPuts(t, f.FS.Store, f.Share.Namespace, o)}
 	pf := make([]offload.File, len(files))
 	for i, id := range files {
 		pf[i] = offload.File{ID: id, Oldest: f.Clock.Now()}
@@ -90,7 +100,7 @@ func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entit
 	c.d = offload.Deps{Offers: f.Handle(), Store: f.FS.Store.Content(), Carver: cutter{}, Clock: f.Clock}
 	c.p = offload.Pass{
 		Share: f.Share.ID, Files: pf, Limit: limit,
-		Namespace: f.Share.Namespace, Settings: set, MaxAge: maxAge, BlockTarget: carver.MinBlockTarget,
+		Namespace: f.Share.Namespace, MaxAge: maxAge, BlockTarget: carver.MinBlockTarget,
 		Stats: offload.NewStats(),
 		Capture: func(ctx context.Context, ids []entity.FileID) ([]journal.Capture, func(), error) {
 			var out []journal.Capture
@@ -105,6 +115,7 @@ func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entit
 		Register: func([]journal.Offer) func() { return func() {} },
 		Removed:  func() bool { return false },
 	}
+	c.puts.Fill(&c.d, &c.p)
 	offload.OnCarved(&c.p, func(ci carver.ChunkInfo) error {
 		c.chunks = append(c.chunks, ci)
 		return nil
@@ -112,8 +123,8 @@ func newCarving(t *testing.T, f *enginetest.Fixture, limit int64, files ...entit
 	return c
 }
 
-// run runs the pass, failing the test unless every file ends Retry: nothing
-// is put yet, so nothing is reported.
+// run runs the pass, failing the test unless every file ends Retry with no
+// error: nothing commits yet, so nothing is reported.
 func (c *carving) run(t *testing.T) {
 	t.Helper()
 	rs := offload.Run(t.Context(), c.d, c.p)

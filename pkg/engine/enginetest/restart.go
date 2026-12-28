@@ -38,18 +38,39 @@ func (f *Fixture) RestartAnsweringStart(change func()) error {
 }
 
 // RestartAllAnsweringStart is RestartAnsweringStart with Start handed every
-// share the fixture had bound, as CrashAll's restart is. It refuses by name
-// until the fixture's restart binds every share.
+// share the fixture had bound, as CrashAll's restart is.
 func (f *Fixture) RestartAllAnsweringStart(change func()) error {
-	return errors.New(refuse("the restart of every bound share answering Start's error"))
+	f.t.Helper()
+	var err error
+	f.handingBound(func() { err = f.RestartAnsweringStart(change) })
+	return err
 }
 
 // CrashAllAfter is CrashAll with change run while no process runs, between
 // the old engine's stop and the new one's start, as CrashAfter is to Crash.
-// It refuses by name until the fixture's restart binds every share.
 func (f *Fixture) CrashAllAfter(change func()) {
 	f.t.Helper()
-	f.t.Fatal(refuse("the restart of every bound share after a change"))
+	f.handingBound(func() { f.CrashAfter(change) })
+}
+
+// handingBound runs restart with its start handed the second share as well
+// when the running engine has it bound, as the first always is; a fixture
+// with more than one device hands it to every start regardless. It is read
+// before restart stops the engine.
+//
+// decision: bound means attached to a journal the running engine has open, so
+// a second share held back at a refused device, a retried open or an owed
+// reconcile is not handed again. No row restarts over a held-back second
+// share yet; read the engine's refused shares too once one does.
+func (f *Fixture) handingBound(restart func()) {
+	f.t.Helper()
+	if f.E != nil {
+		for _, j := range f.E.Stats().Journals {
+			f.handSecond = f.handSecond || j.TagShares[f.Second.Tag] == f.Second.ID
+		}
+	}
+	defer func() { f.handSecond = false }()
+	restart()
 }
 
 // ReopenOwingReconcile stops the process and starts a new one over a journal

@@ -32,6 +32,12 @@ func (cutter) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEn
 	return carve.Cut(r, base, s, buf, realEnd, emit)
 }
 
+func (cutter) ChunkID(s carver.Settings, p []byte) entity.ChunkHash { return carve.ChunkID(s, p) }
+
+func (cutter) BlockName(scope entity.NamespaceID, nonce [16]byte, chain [32]byte, ids []entity.ChunkHash) entity.BlockName {
+	return carve.BlockName(scope, nonce, chain, ids)
+}
+
 func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 	f, err := assembler.New(c)
 	if err != nil {
@@ -41,7 +47,8 @@ func (cutter) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
 }
 
 // passOver is an offload pass over files of the unit's share, which registers
-// nothing and whose offered content is not removed unless the test says so.
+// nothing and whose offered content is not removed unless the test says so,
+// its blocks put through the fixture's put ports.
 func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offload.Pass) {
 	t.Helper()
 	d, p, err := u.e.OffloadPass(u.share.ID, files, offerLimit)
@@ -52,9 +59,10 @@ func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offl
 	p.Removed = func() bool { return false }
 	d.Carver = cutter{}
 	p.BlockTarget = carver.MinBlockTarget
-	if p.Settings, err = carve.NewSettings(enginetest.Target, false, [32]byte{}, [32]byte{1}); err != nil {
-		t.Fatalf("carver settings: %v", err)
+	if u.puts == nil {
+		u.puts = enginetest.NewPuts(t, u.fs.Store, p.Namespace, enginetest.PutsOptions{})
 	}
+	u.puts.Fill(&d, &p)
 	return d, p
 }
 
@@ -309,9 +317,8 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	a, b := u.create(t, "a"), u.create(t, "b")
 	u.write(t, a, 0, []byte("aaaa"))
 	u.write(t, b, 0, []byte("bbbb"))
+	d, p := passOver(t, u, a, b) // composes the put ports while the store still writes
 	db.left.Store(0)
-
-	d, p := passOver(t, u, a, b)
 	p.Register = func([]journal.Offer) func() {
 		t.Error("Register ran for a pass whose capture failed, want nothing offered")
 		return func() {}
@@ -405,6 +412,7 @@ func TestACaptureOnAFencedNodeRefusesBeforeItsGuards(t *testing.T) {
 	u := newFenceUnit(t)
 	f := u.create(t, "a")
 	u.write(t, f, 0, []byte("aaaa"))
+	d, p := passOver(t, u.unit, f) // composes the put ports before the fence stops writes
 	u.fence(t)
 	unlock, err := u.e.OfferGuard(t.Context(), f)
 	if err != nil {
@@ -412,7 +420,6 @@ func TestACaptureOnAFencedNodeRefusesBeforeItsGuards(t *testing.T) {
 	}
 	t.Cleanup(unlock)
 
-	d, p := passOver(t, u.unit, f)
 	p.Register = func([]journal.Offer) func() {
 		t.Error("Register ran for a pass on a fenced node, want nothing offered")
 		return func() {}

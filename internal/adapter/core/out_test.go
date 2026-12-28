@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -289,7 +290,8 @@ func (r *recorder) write() {
 		q := r.queue[0]
 		r.queue = r.queue[1:]
 		r.mu.Unlock()
-		bufs := net.Buffers{r.f.Frame(nil, len(q.msg.B)), q.msg.B}
+		body := bytes.Join(q.msg.AppendBuffers(nil), nil)
+		bufs := net.Buffers{r.f.Frame(nil, len(body)), body}
 		_, err := bufs.WriteTo(r.conn)
 		q.msg.Release()
 		if err != nil {

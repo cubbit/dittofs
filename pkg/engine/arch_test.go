@@ -9,8 +9,9 @@ import (
 
 // archTable is what the engine's production code may reach in this module,
 // transitively (RFC 0 §1.2): the contracts of the metadata store, health, the
-// syncer, the remote tier, the key provider and the filesystem's errors, and
-// the work scheduler and the directory sync, which are libraries. The journal still holds contract and
+// syncer, the remote tier, the transform chain, the key provider and the
+// filesystem's errors, and the work scheduler and the directory sync, which
+// are libraries. The journal still holds contract and
 // implementation together, so the engine reaches its implementation until its
 // contract is split out; nothing else.
 var archTable = []archtest.Row{
@@ -24,15 +25,15 @@ var archTable = []archtest.Row{
 			"pkg/metadata/errors",
 			"pkg/syncer",
 			"pkg/remote",
+			"pkg/transform",
 			"pkg/transform/keys",
 			"pkg/vfs/vfserr",
 			"pkg/workqueue",
 			"internal/statfs",
 			"pkg/internal/dirsync",
 			"pkg/engine/offload",
-			// Admitted ahead for the offload pipeline's carver port, which
-			// nothing imports yet; the direct-import rule keeps the engine's
-			// own files off the carver.
+			// Through the offload pipeline's carver port; the direct-import
+			// rule keeps the engine's own files off the carver.
 			"pkg/carver",
 			"pkg/carver/internal/params",
 		},
@@ -42,8 +43,10 @@ var archTable = []archtest.Row{
 	// The offload pipeline reaches the carver's root and its internal
 	// parameters, never the carver's cut or fold (RFC 8 §2.8); the journal's
 	// implementation only until its contract is split out, as the engine
-	// does. Each other component's contract joins with the port that first
-	// types over it.
+	// does; and the remote tier's, the syncer's, the transform chain's and
+	// the key provider's contracts, which its put ports type over. Each
+	// other component's contract joins with the port that first types over
+	// it.
 	{
 		Pkg: "pkg/engine/offload",
 		Reach: []string{
@@ -53,6 +56,10 @@ var archTable = []archtest.Row{
 			"pkg/workqueue",
 			"pkg/carver",
 			"pkg/carver/internal/params",
+			"pkg/remote",
+			"pkg/syncer",
+			"pkg/transform",
+			"pkg/transform/keys",
 			"internal/statfs", // through the journal, not offload's own
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},

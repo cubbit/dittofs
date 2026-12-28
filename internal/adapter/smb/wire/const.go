@@ -24,10 +24,15 @@ const (
 // answers (RFC 22 section 3.1) is IsMultiProtocolNegotiate's.
 const ProtocolSMB2 = 0x424D53FE
 
-// The commands the protocol's stages tell from every other (MS-SMB2 2.2.1.2).
+// The commands the table serves and those the protocol's stages tell from
+// every other (MS-SMB2 2.2.1.2).
 const (
 	// CommandNegotiate is NEGOTIATE, which a connection serves once.
 	CommandNegotiate = 0x0000
+	// CommandTreeConnect is TREE_CONNECT, whose reply's header names the tree
+	// it made (MS-SMB2 3.3.5.7).
+	CommandTreeConnect    = 0x0003
+	CommandTreeDisconnect = 0x0004
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
 	// the protocol's router refuses it, ErrCancel in hand.
 	CommandCancel = 0x000C
@@ -73,9 +78,14 @@ const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
-	StatusInvalidParameter = 0xC000000D
-	StatusNotSupported     = 0xC00000BB
-	StatusInternalError    = 0xC00000E5
+	StatusInvalidParameter      = 0xC000000D
+	StatusAccessDenied          = 0xC0000022
+	StatusInsufficientResources = 0xC000009A
+	StatusNotSupported          = 0xC00000BB
+	StatusNetworkNameDeleted    = 0xC00000C9
+	StatusBadNetworkName        = 0xC00000CC
+	StatusInternalError         = 0xC00000E5
+	StatusUserSessionDeleted    = 0xC0000203
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.
 	StatusNoPreauthOverlap = 0xC05D0000
 )

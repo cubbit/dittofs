@@ -10,8 +10,8 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > **Not available yet on this version.** This version does not serve SMB. You
 > cannot mount a share from it today: `dfsctl adapter set smb --enabled` turns
 > the SMB adapter on, but all it does is agree on a dialect with a client. It
-> answers every other command, signing in included, with
-> `STATUS_NOT_SUPPORTED` until its command handlers are built.
+> refuses every other command, signing in included, until its command handlers
+> are built.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is served.
@@ -43,7 +43,7 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving SMB at all | Yes | **No**: the adapter agrees on a dialect with a client, and answers every other command `STATUS_NOT_SUPPORTED` |
+| Serving SMB at all | Yes | **No**: the adapter agrees on a dialect with a client, and refuses every other command, signing in included |
 | Default port | 12445 | 12445 (`adapters.smb.port`) |
 | Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting); SMB 2.0.2 is not offered |
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |

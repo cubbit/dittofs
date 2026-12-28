@@ -19,6 +19,8 @@ type Listed struct {
 	Entry  entity.Entry
 	Cookie uint64
 	File   entity.File
+
+	hidden bool // the listing leaves it out, though it counts in its page
 }
 
 // entriesPage is how many entries one read transaction of a listing returns,
@@ -64,6 +66,17 @@ func (n Namespace) LookupEntry(ctx context.Context, id entity.Identity, dir enti
 		if err != nil {
 			return err
 		}
+		if n.hides(id) {
+			acl, _, err := get(r, aclKey(share, f.ID)) // nil when none is stored
+			if err != nil {
+				return err
+			}
+			if listed, err := listedTo(id, f, acl); err != nil {
+				return err
+			} else if !listed {
+				return merrs.NewNotFoundError(string(name), "entry")
+			}
+		}
 		l = Listed{Entry: e, Cookie: b.digest.Digest(b.fold.Fold(e.Name)), File: f}
 		return nil
 	})
@@ -78,7 +91,7 @@ func (n Namespace) list(ctx context.Context, id entity.Identity, dir entity.Hand
 		for {
 			var page []Listed
 			err := n.s.kv.View(ctx, func(r kv.Reader) (err error) {
-				page, err = listPage(r, id, dir, after, plus)
+				page, err = listPage(r, id, dir, after, plus, n.hides(id))
 				return err
 			})
 			if err != nil {
@@ -86,6 +99,9 @@ func (n Namespace) list(ctx context.Context, id entity.Identity, dir entity.Hand
 				return
 			}
 			for _, l := range page {
+				if l.hidden {
+					continue
+				}
 				if !yield(l, nil) {
 					return
 				}
@@ -101,8 +117,10 @@ func (n Namespace) list(ctx context.Context, id entity.Identity, dir entity.Hand
 // listPage reads one page: entriesPage entries, then the rest of the
 // collision chain the last one is in, so the page never ends inside a chain
 // and the last digest alone says where to resume. A chain longer than a page
-// comes back whole. EntriesPlus reads the page's children in one batch.
-func listPage(r kv.Reader, id entity.Identity, dir entity.Handle, after uint64, plus bool) ([]Listed, error) {
+// comes back whole. EntriesPlus reads the page's children in one batch. With
+// hide, the entries the caller cannot read are marked hidden and stay in the
+// page, whose length and last cookie say where the listing goes on.
+func listPage(r kv.Reader, id entity.Identity, dir entity.Handle, after uint64, plus, hide bool) ([]Listed, error) {
 	share, d, err := dirIn(r, dir)
 	if err != nil {
 		return nil, err
@@ -138,7 +156,7 @@ func listPage(r kv.Reader, id entity.Identity, dir entity.Handle, after uint64, 
 		}
 		page = append(page, Listed{Entry: e, Cookie: digest})
 	}
-	if plus && len(page) > 0 {
+	if (plus || hide) && len(page) > 0 {
 		ks := make([][]byte, len(page))
 		for i := range page {
 			ks[i] = fileKey(share, page[i].Entry.Child)
@@ -156,5 +174,36 @@ func listPage(r kv.Reader, id entity.Identity, dir entity.Handle, after uint64, 
 			}
 		}
 	}
+	if hide && len(page) > 0 {
+		if err := hideUnreadable(r, id, share, page); err != nil {
+			return nil, err
+		}
+		if !plus {
+			for i := range page {
+				page[i].File = entity.File{} // read for the decision alone
+			}
+		}
+	}
 	return page, nil
+}
+
+// hideUnreadable marks hidden each entry of page, its File read, that
+// listedTo refuses the caller, reading the page's ACLs in one batch.
+func hideUnreadable(r kv.Reader, id entity.Identity, share entity.ShareID, page []Listed) error {
+	ks := make([][]byte, len(page))
+	for i := range page {
+		ks[i] = aclKey(share, page[i].Entry.Child)
+	}
+	acls, err := r.GetMany(ks)
+	if err != nil {
+		return err
+	}
+	for i, acl := range acls {
+		listed, err := listedTo(id, page[i].File, acl)
+		if err != nil {
+			return err
+		}
+		page[i].hidden = !listed
+	}
+	return nil
 }
