@@ -978,7 +978,10 @@ and MS-DTYP 2.5.3.4 compute it:
   > calls ignoring the umask a relaxation, allowed for inherited permissions;
   > here no inherited permission reaches the new file. The cost: an NFSv4.2
   > client that counts on §5's wording gets a narrower mode there than §5
-  > would give it, and has to `chmod` the file.
+  > would give it, and has to `chmod` the file. A new directory still passes
+  > its inherit-only entries on to its files, but a umask that removes search,
+  > such as 027, can keep the people they name from opening those files by
+  > path until the directory's owner runs a `chmod`.
   > Overturned if a client is found to rely on the umask being ignored there.
 - **A create whose set names the access list** sets the new file's access list
   in place of the inherited one, and takes the `Mode` that list implies with only setuid,

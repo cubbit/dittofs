@@ -2011,6 +2011,20 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	if err := files.Authorize(ctx, bob, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("bob's read and write of a file the entry kept inherit-only reaches: %v", err)
 	}
+
+	// A deny counts as an effective access entry, and so does an allow the
+	// mode limits to nothing: a file inheriting either alone gets no entry
+	// from its mode, and grants nobody anything.
+	for name, e := range map[string]entity.ACE{
+		"denied":  {Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: entity.WriteData, Who: bob.Principal},
+		"limited": {Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.WriteData, Who: bob.Principal},
+	} {
+		must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: []entity.ACE{allow(entity.Everyone, entity.ModeRights(7, true)), e}})))
+		h, made := f.create(alice, top, name, metadata.NewFile{Type: entity.Regular, Mode: 0o644, Umask: 0o022})
+		if got := f.acl(h); made.Mode != 0 || len(got.Entries) != 1 {
+			t.Errorf("a file inheriting one %v entry that grants nothing: mode %o and entries %+v; want 0 and that entry alone", e.Type, made.Mode, got.Entries)
+		}
+	}
 }
 
 // RFC 19 §2.8 and §4.4: a create whose list, as inherited, filled and with
