@@ -30,6 +30,11 @@ type State struct {
 	Current *Open
 	Slot    Open
 
+	// Chained is whether the request the State is with is a related member
+	// after another, whose FileId is the chain's and not the one it sends. The
+	// router sets it for each member that shares the State.
+	Chained bool
+
 	// Charge is the CreditCharge of the request the State is with, which the
 	// router sets for each member of a chain that shares the State.
 	Charge uint16
