@@ -308,8 +308,7 @@ func compare(reference, dittofs transcript) []difference {
 
 		switch {
 		case a.is == unsent || b.is == unsent:
-			// The step before that did not get what this one needs has failed, and says so.
-			if a.is != b.is && len(ds) == 0 {
+			if a.is != b.is {
 				ds = append(ds, difference{p.path, a.is, b.is})
 			}
 
@@ -736,32 +735,88 @@ func TestListings(t *testing.T) {
 	}
 }
 
-// A step that was not sent, for want of what an earlier one did not get, is no difference of its
-// own. Catches one cause reported at every step after it, and a step that nothing explains
-// passed over in silence.
+// A step that was not sent, for want of what an earlier one did not get, is no failure of its own:
+// the earlier step's is. Catches one cause red at every step after it, and a script that ends
+// early unseen: after nothing at all, after another flag or credit count or a reply the reference
+// has not, which stop no script, or after a status the list excuses. What else differs after that
+// step is told all the same, and a step that neither side sent is no difference.
 func TestAStepNotSent(t *testing.T) {
-	const without = 4 // steps of the script
+	const (
+		without = 4 // steps of the script
+		success = "STATUS_SUCCESS (0x00000000)"
+		denied  = "STATUS_ACCESS_DENIED (0xc0000022)"
+	)
 
 	steps := slices.Clone(scripts["open"])
 	for i := without; i < len(steps); i++ {
 		steps[i].unsent = true
 	}
 
-	packets := piece(t, "open")
-	packets = packets[:2*without]
+	var (
+		asSent = func(ps []*node) []*node { return ps }
+		refuse = func(ps []*node) []*node {
+			status := field(t, ps[len(ps)-1], "smb2.nt_status")
+			status.Show, status.ShowName = "0xc0000022", "NT Status: "+denied
+
+			return ps
+		}
+		grant = func(ps []*node) []*node {
+			put(t, ps[1], "smb2.credits.granted", "9", "0900")
+			return ps
+		}
+
+		info    = difference{"info/request", sent, unsent}
+		read    = difference{"read/request", sent, unsent}
+		last    = difference{"close-b/request", sent, unsent}
+		refused = difference{"create-b/reply/smb2.nt_status", success, denied}
+		silent  = difference{"create-b/reply", success, absent}
+		credits = difference{"create-a/reply/smb2.credits.granted", "1", "9"}
+		flag    = difference{"create-a/reply/smb2.flags.signature", "True", "False"}
+	)
+
+	cut := transcribed(t, piece(t, "open")[:2*without], steps)
+	if ds := compare(cut, cut); len(ds) > 0 {
+		t.Errorf("not sent on either side: differs in %+v", ds)
+	}
 
 	reference := transcribed(t, piece(t, "open"), scripts["open"])
 
-	want := []difference{{"info/request", sent, unsent}}
-	if got := compare(reference, transcribed(t, packets, steps)); !slices.Equal(got, want) {
-		t.Errorf("with nothing to explain it: differs in %+v, want %+v", got, want)
+	for name, c := range map[string]struct {
+		change       func([]*node) []*node
+		excused, red []difference
+	}{
+		"nothing explains it":     {asSent, nil, []difference{info}},
+		"an open refused does":    {refuse, nil, []difference{refused}},
+		"an open not answered":    {func(ps []*node) []*node { return ps[:len(ps)-1] }, nil, []difference{silent}},
+		"other credits do not":    {grant, nil, []difference{credits, info}},
+		"nor do excused ones":     {grant, []difference{credits}, []difference{info}},
+		"nor an excused refusal":  {refuse, []difference{refused}, []difference{info}},
+		"one excused, not others": {refuse, []difference{refused, info}, []difference{read}},
+		"every one excused":       {refuse, []difference{refused, info, read, last}, nil},
+		"what else differs is red": {func(ps []*node) []*node {
+			put(t, ps[len(ps)-1], "smb2.credits.granted", "9", "0900")
+			return refuse(ps)
+		}, nil, []difference{refused, {"create-b/reply/smb2.credits.granted", "1", "9"}}},
+		"another flag does not": {func(ps []*node) []*node {
+			field(t, ps[1], "smb2.flags.signature").Show = "False"
+			return ps
+		}, nil, []difference{flag, info}},
+	} {
+		var es []entry
+		for _, d := range c.excused {
+			es = append(es, entry{Script: "open", Field: d.path, Reference: d.reference, DittoFS: d.dittofs})
+		}
+
+		packets := c.change(piece(t, "open")[:2*without])
+
+		red, stale := check("open", compare(reference, transcribed(t, packets, steps)), es)
+		if !slices.Equal(red, c.red) || len(stale) > 0 {
+			t.Errorf("%s: red %+v and out of date %+v, want %+v alone", name, red, stale, c.red)
+		}
 	}
 
-	create := field(t, packets[len(packets)-1], "smb2.nt_status")
-	create.Show, create.ShowName = "0xc0000022", "NT Status: STATUS_ACCESS_DENIED (0xc0000022)"
-
-	want = []difference{{"create-b/reply/smb2.nt_status", "STATUS_SUCCESS (0x00000000)", "STATUS_ACCESS_DENIED (0xc0000022)"}}
-	if got := compare(reference, transcribed(t, packets, steps)); !slices.Equal(got, want) {
-		t.Errorf("after an open refused: differs in %+v, want %+v", got, want)
+	ds := []difference{{"create-b/reply", absent, success}, info}
+	if red, _ := check("open", ds, nil); !slices.Equal(red, ds) {
+		t.Errorf("a reply where the reference has none: red %+v, want %+v", red, ds)
 	}
 }

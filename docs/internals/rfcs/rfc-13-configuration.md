@@ -106,7 +106,8 @@ Other settings of the same share change differently:
 - **bootstrap** — the few facts a host must hold to reach the control plane, and
   nothing else ([§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
 - **fixed** — a quantity that is not a setting, because no operator can name a
-  workload its value is wrong for; a wrong one is changed in a release
+  workload its value is wrong for and no protocol the server implements
+  requires it to be configurable; a wrong one is changed in a release
   ([§4.1](#4.1%20Fixed%20by%20default)).
 - **scope** — what a setting must be the same across: the
   [installation](rfc-0-data-lifecycle.md#Glossary), a node, a namespace, a remote
@@ -190,7 +191,8 @@ Outcome: a rollback is safe up to the moment the operator raises a version, and 
   to reach it: its identity, where the metadata store is, and its local
   devices.
 - Most quantities are **fixed**, not settings. A value becomes a setting only
-  when an operator can name a workload the fixed value is wrong for.
+  when an operator can name a workload the fixed value is wrong for, or when a
+  protocol the server implements requires it to be configurable.
 - Every setting has one **scope** — installation, node, namespace, remote store
   or share — and one **binding class**, which says what changing it does: apply
   now, apply at restart, govern the next write, or nothing, because it is bound
@@ -551,6 +553,11 @@ A quantity is **fixed** unless an operator can name a workload the fixed value
 is wrong for, generalising [RFC 3 §2.10](rfc-3-syncer.md#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed). A setting is a promise that every
 value in its range works, a range to test, and one more way to misconfigure a
 deployment. A fixed value that turns out wrong is changed in a release.
+
+A value that a protocol the server implements requires (**MUST**) to be
+configurable is a setting too, with no workload named, as the NFSv4.1
+implementation id is
+([RFC 21 §3.3](rfc-21-nfs.md#3.3%20Trunking%2C%20server%20owner%20and%20scope)).
 
 Between the two sit **derived** values, computed from settings or from the
 host (the carver's bounds from `Target`, the connection pool from its callers),
@@ -1326,6 +1333,7 @@ host's file, so a value valid in one place is valid in all:
 | `connection_limit`: most connections a node's adapters hold at once, a quarter of it per address | [RFC 20 §6.4](rfc-20-adapters.md#6.4%20Deadlines%20and%20limits), [RFC 24 §4.4](rfc-24-resources.md#4.4%20Connections) | node | live, for connections accepted afterwards | derived by RFC 24 §4.4: the least of half of what the connection-state pool can charge and half the process's open-file limit |
 | `adapters.nfs.tls`: `mode` (`off`, `opportunistic`, `require`), `cert_file`, `key_file`, `client_ca`; any mode but `off` requires the certificate and key, and a file set while `off` is refused; TLS 1.3, fixed | [RFC 20 §3.6](rfc-20-adapters.md#3.6%20Changing%20settings%20while%20serving), [RFC 20 §5.5](rfc-20-adapters.md#5.5%20Message%20transforms) | installation, per adapter | live: certificate files re-read on change, each field for handshakes or connections begun afterwards | `mode` off |
 | `adapters.nfs.versions`: `min` and `max`, the lowest and highest NFS version served, of `3`, `4.0`, `4.1`, `4.2`; `3` is NFSv3 with MOUNT, NLM and NSM | [RFC 20 §3.6](rfc-20-adapters.md#3.6%20Changing%20settings%20while%20serving), [RFC 21 §2.1](rfc-21-nfs.md#2.1%20Versions%20served) | installation, per adapter | live, for connections accepted afterwards | 3 to 4.2, RFC 21's whole range; an unknown value, or `min` above `max`, refused |
+| `adapters.nfs.impl_id`: `domain`, `name` and `date` (`seconds` since 1970, below zero before it, and `nseconds`), the implementation id every `EXCHANGE_ID` reply carries | [RFC 20 §3.6](rfc-20-adapters.md#3.6%20Changing%20settings%20while%20serving), [RFC 21 §3.3](rfc-21-nfs.md#3.3%20Trunking%2C%20server%20owner%20and%20scope) | installation, per adapter | live, for connections accepted afterwards | `domain` `dittofs.io`, `name` `DittoFS`, a zero `date`; a `domain` or `name` above 1024 bytes, not UTF-8 or holding a control character, or `nseconds` above 999,999,999, refused; an empty `domain` or `name` is sent empty |
 | `adapters.smb.dialects`: `min` and `max`, the lowest and highest SMB dialect served, the same range shape as `adapters.nfs.versions` | [RFC 20 §3.6](rfc-20-adapters.md#3.6%20Changing%20settings%20while%20serving), [RFC 22 §3.1](rfc-22-smb.md#3.1%20Dialects) | installation, per adapter | live, for connections negotiated afterwards | 2.1 to 3.1.1, RFC 22's whole range; a bound outside it refused |
 | `adapters.<protocol>.disabled_operations`: operations switched off, by name | [RFC 20 §4.2](rfc-20-adapters.md#4.2%20The%20operation%20table) | installation, per adapter | live | none |
 | sidecar enabled: `mdns`, `wsd`, `portmap`, `rpcbind` | [RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars) | installation default, node override | live | as the current release ships them |

@@ -144,6 +144,9 @@ func TestFaultsWrapsEveryMethodAsWritten(t *testing.T) {
 		if r, ok := body[len(body)-1].(*ast.ReturnStmt); ok && len(r.Results) == 1 {
 			pass = types.ExprString(r.Results[0])
 		}
+		if e, ok := body[len(body)-1].(*ast.ExprStmt); ok && fn.Type.Results == nil {
+			pass = types.ExprString(e.X)
+		}
 
 		if len(body) != size || consult != want {
 			t.Errorf(
@@ -152,14 +155,15 @@ func TestFaultsWrapsEveryMethodAsWritten(t *testing.T) {
 			)
 		}
 		if want := "f.inner." + name + "(" + strings.Join(params, ", ") + ")"; pass != want {
-			t.Errorf("%s returns %q, want %q", name, pass, want)
+			t.Errorf("%s ends in %q, want %q", name, pass, want)
 		}
 	}
 }
 
 // A fault armed on one method fires on that method's next call alone: every
 // other method's call passes through to inner, the faulted call answers the
-// fault without reaching inner, and the call after it passes through again.
+// fault, where its method answers an error, without reaching inner, and the
+// call after it passes through again.
 func TestFailFiresOnItsMethodAlone(t *testing.T) {
 	ctx := t.Context()
 	for _, op := range ops() {
@@ -173,7 +177,7 @@ func TestFailFiresOnItsMethodAlone(t *testing.T) {
 				t.Errorf("%v answered the fault armed on %v", other, op)
 			}
 		}
-		if !failed(call(ctx, s, op)) {
+		if errs := call(ctx, s, op); len(errs) > 0 && !failed(errs) {
 			t.Errorf("%v did not answer the fault armed on it", op)
 		}
 		if reached(reach) {

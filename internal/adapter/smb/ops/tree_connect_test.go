@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -97,7 +98,7 @@ func (f *trees) state(kind protocol.SessionKind, n *protocol.Negotiated) *protoc
 // dialect is what a connection on d settles with a client that asks every
 // capability and, on 3.1.1, offers ciphers.
 func dialect(d uint16, ciphers ...protocol.Cipher) *protocol.Negotiated {
-	return protocol.NewNegotiated(d, 0xFFFFFFFF, [16]byte{}, ciphers, nil)
+	return protocol.NewNegotiated(d, protocol.Client{Capabilities: 0xFFFFFFFF}, ciphers, nil)
 }
 
 // sealed is a 3.1.1 connection that can encrypt.
@@ -160,13 +161,15 @@ func connected(t *testing.T, rep smbharness.Reply, s *protocol.State) treeConnec
 	return res
 }
 
-// leftNothing fails t where a refused TREE_CONNECT on s left a tree, an ID or
-// a charge. The session's FileId table keeps nothing yet, so what a refusal
-// leaves there is not seen here.
+// leftNothing fails t where a refused TREE_CONNECT on s, its session's first,
+// left a tree, in the session's FileId table too, an ID or a charge.
 func (f *trees) leftNothing(t *testing.T, name string, s *protocol.State) {
 	t.Helper()
 	if s.Tree != nil || s.TreeMade || f.pool.Reserved() != 0 {
 		t.Errorf("%s: refused, it leaves its chain the tree %+v, made in it: %t, and %d bytes charged; want nothing", name, s.Tree, s.TreeMade, f.pool.Reserved())
+	}
+	if _, err := s.Files.Add(protocol.Open{Tree: 1}); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("%s: an open of tree 1 is answered %v, want core.ErrNoTree: the FileId table holds the refused tree", name, err)
 	}
 	if tree, err := s.Session.Trees.Add(protocol.Tree{}); err != nil || tree.ID != 1 {
 		t.Errorf("%s: the session's next tree is %+v, %v; want ID 1, the refused one having taken none", name, tree, err)
@@ -383,7 +386,7 @@ func TestAnEncryptingShareNeedsAClientThatCanEncrypt(t *testing.T) {
 		{"3.1.1 sharing no cipher", 0x0311, capEncryption, nil, statusAccessDenied},
 		{"3.1.1 sharing one", 0x0311, 0, gcm, 0},
 	} {
-		s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(c.dialect, c.asked, [16]byte{}, c.ciphers, nil))
+		s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(c.dialect, protocol.Client{Capabilities: c.asked}, c.ciphers, nil))
 		rep, _ := f.run(t, s, f.signedIn(), connect(t, f.share()))
 		if rep.Status != c.want {
 			t.Errorf("%s: status %#x, want %#x", c.name, uint32(rep.Status), uint32(c.want))
@@ -440,7 +443,7 @@ func TestATreeConnectReportsTheSharesFlags(t *testing.T) {
 
 	// A client that asks for no persistent handle is told of availability too.
 	f.Mem.SMBFlags(t, f.Mem.Store.Share.ID, vfs.SMBContinuouslyAvailable)
-	s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(0x0311, 0, [16]byte{}, nil, nil))
+	s := f.state(protocol.SessionAuthenticated, protocol.NewNegotiated(0x0311, protocol.Client{}, nil, nil))
 	rep, _ := f.run(t, s, f.signedIn(), connect(t, f.share()))
 	if res := connected(t, rep, s); res.Capabilities != 0x10|0x40 {
 		t.Errorf("a 3.1.1 client that asks for no capability: capabilities %#x, want 0x50", res.Capabilities)
@@ -536,5 +539,8 @@ func TestATreeIsDisconnectedOnce(t *testing.T) {
 	}
 	if got := f.pool.Reserved(); got != 0 {
 		t.Errorf("the pool holds %d bytes after the disconnect, want 0", got)
+	}
+	if _, err := s.Files.Add(protocol.Open{Tree: 1}); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of the disconnected tree: %v, want core.ErrNoTree: the FileId table keeps the tree", err)
 	}
 }

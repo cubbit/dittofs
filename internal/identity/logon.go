@@ -9,22 +9,25 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-// LogonSink receives one LogonEvent per sign-in attempt (RFC 18 §3.1), with
-// the method shape of RFC 25's logon stream. It must not block the sign-in.
+// LogonSink receives one LogonEvent per sign-in attempt (RFC 18 §3.1), and
+// the keyless setups' folded (§3.6), with the method shape of RFC 25's logon
+// stream. It must not block the sign-in.
 type LogonSink interface {
 	Logon(ctx context.Context, e *LogonEvent)
 }
 
-// LogonEvent is one sign-in attempt, as RFC 25 §4.2's logon fields name it.
-// It never carries the credential: no response, ticket, hash or key.
+// LogonEvent is one sign-in attempt, or a minute's keyless setups folded into
+// one, as RFC 25 §4.2's logon fields name it. It never carries the credential:
+// no response, ticket, hash or key.
 type LogonEvent struct {
 	Time      time.Time
-	Outcome   string // ok, or why the attempt failed: throttled when refused unchecked
+	Outcome   string // ok, or why the attempt failed: throttled when refused unchecked; anonymous or guest for a session set up with no credential
 	Mechanism string // ntlm or kerberos
 	Protocol  string // the file protocol the attempt arrived over
 	Name      string // the user name as presented
 	Principal entity.PrincipalID
-	Client    netip.Addr
+	Client    netip.Addr // the zero Addr in a setup's event folded over every client
+	Count     int        // the setups a folded summary stands for; 0 in an event of one attempt
 }
 
 // LogLines is a LogonSink writing each event as one Info line on l, without
@@ -44,7 +47,12 @@ func (s logLines) Logon(ctx context.Context, e *LogonEvent) {
 		slog.String("outcome", e.Outcome),
 		slog.String("mechanism", e.Mechanism),
 		slog.String("protocol", e.Protocol),
-		slog.String("client", e.Client.String()),
+	}
+	if e.Client.IsValid() {
+		attrs = append(attrs, slog.String("client", e.Client.String()))
+	}
+	if e.Count > 0 {
+		attrs = append(attrs, slog.Int("count", e.Count))
 	}
 	if e.Principal != (entity.PrincipalID{}) {
 		attrs = append(attrs, slog.String("principal", e.Principal.String()))

@@ -1,5 +1,7 @@
 package wire_test
 
+import "github.com/cubbit/dittofs/pkg/resources"
+
 //go:generate go run ./gen -o codec_gen_test.go codec_types_test.go
 
 // The structs the codec's suite runs on, each MS-SMB2 2.2's layout field by
@@ -158,4 +160,26 @@ type WriteRequest struct {
 type EchoRequest struct {
 	_ uint16 `smb2:"size=4"`
 	_ uint16
+}
+
+// ReadResponse is MS-SMB2 2.2.20's READ response, its data lent to the reply.
+type ReadResponse struct {
+	_             uint16 `smb2:"size=17"`
+	_             uint8  `smb2:"name=DataOffset"`
+	_             uint8
+	_             uint32 `smb2:"name=DataLength"`
+	DataRemaining uint32
+	Flags         uint32
+	Data          *resources.Buf `smb2:"offset=DataOffset,len=DataLength,max=8388608"`
+}
+
+// CopiedReadResponse is ReadResponse with its data copied into the reply.
+type CopiedReadResponse struct {
+	_             uint16 `smb2:"size=17"`
+	_             uint8  `smb2:"name=DataOffset"`
+	_             uint8
+	_             uint32 `smb2:"name=DataLength"`
+	DataRemaining uint32
+	Flags         uint32
+	Data          []byte `smb2:"offset=DataOffset,len=DataLength,max=8388608"`
 }

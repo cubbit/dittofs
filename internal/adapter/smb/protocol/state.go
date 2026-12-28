@@ -1,9 +1,11 @@
 package protocol
 
 import (
-	"errors"
+	"slices"
+	"sync"
 	"sync/atomic"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -28,11 +30,24 @@ type State struct {
 	Current *Open
 	Slot    Open
 
+	// Charge is the CreditCharge of the request the State is with, which the
+	// router sets for each member of a chain that shares the State.
+	Charge uint16
+
 	// TreeMade is set with a Tree that a TREE_CONNECT earlier in the chain
 	// made, which tells a related member naming that tree from one whose tree
 	// is not the one its signature and encryption were checked against.
 	TreeMade bool
 }
+
+// creditBytes is what one credit pays for, of a request or its answer (MS-SMB2
+// 3.3.5.2.5).
+const creditBytes = 64 << 10
+
+// Pays reports whether the request's CreditCharge covers n bytes, the larger of
+// what it carries and what it asks: a credit for each creditBytes or part of it,
+// a charge of 0 covering one.
+func (s *State) Pays(n uint64) bool { return n <= uint64(max(s.Charge, 1))*creditBytes }
 
 // Conn is what one connection negotiated, shared by every State of its
 // requests.
@@ -44,6 +59,21 @@ type Conn struct {
 
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
+
+	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
+	// about to be sent, and never changes after.
+	preauth atomic.Pointer[Preauth]
+}
+
+// Preauth is the connection's preauthentication hash, which the hash of each
+// session set up on it goes on from. It is zero on a dialect before 3.1.1, and
+// on a 3.1.1 connection whose NEGOTIATE came later in a chain, which no session
+// may be set up on: its hash would not cover the NEGOTIATE.
+func (c *Conn) Preauth() Preauth {
+	if p := c.preauth.Load(); p != nil {
+		return *p
+	}
+	return Preauth{}
 }
 
 // dialect is the dialect the connection negotiated, 0 until it has.
@@ -55,12 +85,27 @@ func (c *Conn) dialect() uint16 {
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a
-// handler asks, never a dialect number (RFC 20 §4.9), and the client's GUID.
+// handler asks, never a dialect number (RFC 20 §4.9), and what the client said
+// of itself.
 type Negotiated struct {
-	Caps       Caps
-	ClientGuid [16]byte
+	Caps   Caps
+	Client Client
 
 	dialect uint16 // the version the connection's messages are coded at
+}
+
+// Client is what a client's NEGOTIATE says of the client, which its
+// VALIDATE_NEGOTIATE_INFO says again (MS-SMB2 2.2.31.4).
+type Client struct {
+	GUID         [16]byte
+	SecurityMode uint16
+	Capabilities uint32
+	Dialects     []uint16 // in the order it offered them
+}
+
+// Equal reports whether c and o say the same, dialects in the same order.
+func (c Client) Equal(o Client) bool {
+	return c.GUID == o.GUID && c.SecurityMode == o.SecurityMode && c.Capabilities == o.Capabilities && slices.Equal(c.Dialects, o.Dialects)
 }
 
 // Caps is what a connection's dialect and negotiate contexts give it, which
@@ -138,39 +183,141 @@ type Open struct {
 	WriteThrough bool
 }
 
-// errNoOpens refuses every open: the table keeps none yet.
-var errNoOpens = errors.New("smb: the session's table keeps no open")
-
 // FileIDs is one session's table of opens, keyed by a FileId's volatile half
-// (RFC 20 §2.2), and the set of the session's connected trees. It is safe
-// for concurrent use (RFC 20 §4.7).
+// (RFC 20 §2.2), and the set of the session's connected trees. Its zero value
+// is an empty table. It is safe for concurrent use, and its lock is held for
+// the table's own work and Change's function, never across a service call (RFC
+// 20 §6.9). Trees.Add takes
+// it under the session's Trees lock, so nothing here may call into Trees.
 //
-// It keeps nothing yet: Add refuses every open, Get and GetAcrossTrees find
-// none, and Remove and AddTree do nothing. Each method's comment is what it
-// does once the table keeps opens.
-type FileIDs struct{}
+// decision: one table serves the whole session, and an entry carries its tree,
+// so another tree's FileId is told from its own by a comparison and a copy may
+// name a source on another tree. Overturned if a mutex profile shows a
+// session's requests waiting for it.
+type FileIDs struct {
+	mu    sync.Mutex
+	last  uint64 // the volatile half issued last; 0 before the first
+	opens map[uint64]Open
+	trees map[uint32]struct{}
+}
 
 // Add enters open, stores the FileId it issues in the entry's ID and answers
-// it. The persistent half is vfs.EncodeFileID's, whose refusal Add answers,
-// or 0 for a named pipe, which has no service open. The volatile half is
-// never 0, which with a pipe's persistent half would make an all-zero FileId,
-// nor all-ones, which a related member sends for the file of the member
-// before it (MS-SMB2 3.2.4.1.4). An open of a tree not in the set, one
-// disconnected while the open was being made, is core.ErrNoTree.
-func (*FileIDs) Add(open Open) (wire.FileID, error) { return wire.FileID{}, errNoOpens }
+// it. The persistent half is vfs.EncodeFileID's of the open's shard and
+// OpenID, whose refusal Add answers: a named pipe's zero Ref is refused so. An
+// open of a tree not in the set, one disconnected while the open was being
+// made, is core.ErrNoTree. A refusal enters nothing.
+//
+// decision: the volatile half counts up from 1 and none is issued twice in a
+// session, so a stale FileId, or one a held request still names, never reaches
+// another open. It is never 0, nor the all-ones a related member sends for the
+// file of the member before it (MS-SMB2 3.2.4.1.4): a session that made an
+// open each nanosecond would take five centuries to count that far.
+// Overturned if a client is found that needs small or reused IDs.
+func (f *FileIDs) Add(open Open) (wire.FileID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.trees[open.Tree]; !ok {
+		return wire.FileID{}, core.ErrNoTree
+	}
+	ref := open.Ref
+	ref.State = vfs.StateRef{Shard: ref.State.Shard} // all a FileId has room for
+	persistent, err := vfs.EncodeFileID(ref)
+	if err != nil {
+		return wire.FileID{}, err
+	}
+	f.last++
+	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
+	if f.opens == nil {
+		f.opens = map[uint64]Open{}
+	}
+	f.opens[f.last] = open
+	return open.ID, nil
+}
 
-// Get finds id's open on tree, comparing both halves of id: false for an
-// open of another tree.
-func (*FileIDs) Get(tree uint32, id wire.FileID) (Open, bool) { return Open{}, false }
+// find is id's open, comparing both halves of id. The caller holds the lock.
+func (f *FileIDs) find(id wire.FileID) (Open, bool) {
+	o, ok := f.opens[id.Volatile]
+	if !ok || o.ID != id {
+		return Open{}, false
+	}
+	return o, true
+}
+
+// findOn is find for an open of tree alone.
+func (f *FileIDs) findOn(tree uint32, id wire.FileID) (Open, bool) {
+	o, ok := f.find(id)
+	if !ok || o.Tree != tree {
+		return Open{}, false
+	}
+	return o, true
+}
+
+// Get answers a copy of id's open on tree, comparing both halves of id: false
+// for an open of another tree.
+func (f *FileIDs) Get(tree uint32, id wire.FileID) (Open, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.findOn(tree, id)
+}
 
 // GetAcrossTrees finds id's open on any tree of the session, comparing both
-// halves of id, for the source of a copy or clone alone: false for a named
-// pipe.
-func (*FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) { return Open{}, false }
+// halves of id, for the source of a copy or clone alone.
+func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.find(id)
+}
+
+// Change has change alter the entry Get finds, and reports whether there was
+// one. change runs under the table's lock: it sets fields and calls nothing
+// that waits or reaches the table, and it leaves ID, Tree and Ref alone.
+func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.findOn(tree, id)
+	if ok {
+		change(&o)
+		f.opens[id.Volatile] = o
+	}
+	return ok
+}
 
 // Remove drops id's open, comparing both halves of id. It takes no tree, so
 // a CLOSE finds the open on its own tree with Get first.
-func (*FileIDs) Remove(id wire.FileID) {}
+func (f *FileIDs) Remove(id wire.FileID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.find(id); ok {
+		delete(f.opens, id.Volatile)
+	}
+}
 
 // AddTree enters a connected tree in the set, whose opens Add then takes.
-func (*FileIDs) AddTree(tree uint32) {}
+func (f *FileIDs) AddTree(tree uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.trees == nil {
+		f.trees = map[uint32]struct{}{}
+	}
+	f.trees[tree] = struct{}{}
+}
+
+// RemoveTree drops tree from the set and its opens from the table, in one lock
+// hold, and answers those opens for the caller to close. No open of the tree
+// enters after it, and of two callers one alone is given each open.
+//
+// ponytail: it walks every open of the session. Index the opens by tree when a
+// profile shows a disconnect holding the lock.
+func (f *FileIDs) RemoveTree(tree uint32) []Open {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.trees, tree)
+	var opens []Open
+	for v, o := range f.opens {
+		if o.Tree == tree {
+			opens = append(opens, o)
+			delete(f.opens, v)
+		}
+	}
+	return opens
+}

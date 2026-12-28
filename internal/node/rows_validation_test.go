@@ -304,6 +304,11 @@ var validationRows = []rowValue{
 		out: is(`{"min":"2.0","max":"4.2"}`, "is not one of"), wrong: is(`7`, "must be an object"),
 	},
 	{
+		section: "adapters.nfs", key: "adapters.nfs.impl_id",
+		out:   is(`{"date":{"nseconds":1000000000}}`, "is above 999999999"),
+		wrong: is(`7`, "must be an object"),
+	},
+	{
 		section: "adapters.nfs", key: "adapters.nfs.enabled",
 		out:   rowFixture{none: "a bool admits every value"},
 		wrong: is(`7`, "must be true or false"),

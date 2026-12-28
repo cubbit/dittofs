@@ -3,9 +3,14 @@ package v4
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net/netip"
+	"syscall"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
@@ -631,4 +636,101 @@ func TestARequestPastTheSessionsSizeIsRefused(t *testing.T) {
 		seqOp(s.id, s.seq(), false), s4PutRoot(),
 		append(words(codeLookup), opaque(long)...)).
 		wantStatuses(t, s4ReqTooBig, s4ReqTooBig)
+}
+
+// createFrom is a node whose connection-state pool gives an address quarter
+// bytes, and what connects a client to it from an address, as owner. That
+// answers what asks for one session more of the client, with 64 slots.
+func createFrom(t *testing.T, quarter int64) func(from, owner string) func() (*budgetServer, s4Reply) {
+	t.Helper()
+
+	b := watchedBudgets(t)
+	b.Connection = resources.NewBudget("connection", 4*quarter)
+	mem := memory.New(t)
+	n := budgetNodeOver(t, b, mem, mem)
+
+	return func(from, owner string) func() (*budgetServer, s4Reply) {
+		c, err := nfsclient.DialFrom(loopWithin(t), netip.MustParseAddr(from), n.addr)
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			t.Skipf("%s cannot be a source here: %v", from, err)
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			_ = c.Close()
+		})
+
+		on := &budgetServer{loopNode: n.loopNode, c: c}
+		got := s4Send(t, on, 1, append(words(opExchangeID), args(owner, verifier2, 0, spNone())...))
+		eid := s4Ok[exchangeIDResOk](t, got, 0)
+		a := plainAsk(vfs.ClientID(eid.ClientID), eid.SequenceID)
+		a.fore = chanArgs(s4OneMiB, s4OneMiB, s4CachedCap, 8, 64)
+
+		return func() (*budgetServer, s4Reply) {
+			got := s4Send(t, on, 1, append(words(opCreateSession), a.bytes()...))
+			if got.head.Status == statusOK {
+				a.seq++
+			}
+
+			return on, got
+		}
+	}
+}
+
+// granted is the session create answers, which must have want slots, and the
+// connection it was asked for on.
+func granted(t *testing.T, create func() (*budgetServer, s4Reply), want uint32) (*budgetServer, [16]byte) {
+	t.Helper()
+
+	on, got := create()
+	got.wantStatuses(t, statusOK, statusOK)
+
+	ok := s4Ok[createSessionResOk](t, got, 0)
+	if ok.Fore.MaxReqs != want {
+		t.Errorf("the session is granted %d slots, want %d", ok.Fore.MaxReqs, want)
+	}
+
+	return on, ok.SessionID
+}
+
+// The sessions of one address stop at a quarter of the connection-state pool,
+// whichever client and connection they are of: CREATE_SESSION then answers
+// NFS4ERR_DELAY. Another address has a quarter of its own, and a session
+// destroyed gives its room back (RFC 24 section 4.5).
+func TestTheSessionsOfOneAddressStopAtAQuarterOfThePool(t *testing.T) {
+	const sessions = 12 // enough that the pool, four quarters, takes the connections too
+
+	client := createFrom(t, sessions*(sessionBytes+oneSlot))
+	one, two := client("127.0.0.1", "one"), client("127.0.0.1", "two")
+
+	on, first := granted(t, one, 1)
+	for range sessions/2 - 1 {
+		granted(t, one, 1)
+	}
+
+	for range sessions / 2 {
+		granted(t, two, 1)
+	}
+
+	_, got := one()
+	got.wantStatuses(t, statusDelay, statusDelay)
+
+	granted(t, client("127.0.0.2", "three"), 1)
+
+	s4Send(t, on, 1, append(words(opDestroySession), first[:]...)).wantStatuses(t, statusOK, statusOK)
+	granted(t, two, 1)
+}
+
+// A session is granted the slots that fit in a 64th of what its address has
+// left, so the second one of an address gets fewer than its first, and another
+// address's first gets as many (RFC 24 section 4.5).
+func TestTheSlotsOfASessionShrinkWithWhatItsAddressHasLeft(t *testing.T) {
+	client := createFrom(t, 64*(sessionBytes+10*oneSlot))
+
+	granted(t, client("127.0.0.1", "one"), 10)
+	granted(t, client("127.0.0.1", "two"), 9)
+	granted(t, client("127.0.0.2", "three"), 10)
 }

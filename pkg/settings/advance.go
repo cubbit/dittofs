@@ -86,7 +86,7 @@ func Advance(
 
 		// A row whose key does not parse names no scope: Read skips it, and
 		// it does not end the run of the scope it sits in.
-		if s.Scope.Kind == 0 {
+		if s.Scope.Kind == noScope {
 			continue
 		}
 
@@ -135,13 +135,17 @@ type row struct {
 	bad     bool
 }
 
+// notInPrev is the prev row count of a scope prev did not hold, never a run's
+// count, so the scope is always kept.
+const notInPrev = -1
+
 // open starts scope's run of rows: every prev scope before it, which the walk
-// did not see, is dropped, and scope's prev row count is taken, -1 for one
-// prev did not hold.
+// did not see, is dropped, and scope's prev row count is taken, notInPrev for
+// one prev did not hold.
 func (w *walk) open(scope entity.SettingScope) {
 	w.drop(&scope)
 
-	w.was = -1
+	w.was = notInPrev
 	if len(w.prev) > 0 && w.prev[0].scope == scope {
 		w.was = w.prev[0].rows
 		w.prev = w.prev[1:]
@@ -179,6 +183,14 @@ func (w *walk) close() {
 		w.touch(scope)
 	}
 
+	// decision: a row of a scope not kept, other than the installation's and
+	// this node's, goes into its level only when its section is already
+	// rebuilt whole. That holds because the walk reads the scopes in key
+	// order, kind first, and the installation and node kinds sort before
+	// every per-instance kind (entity.ScopeKind), so the wide scope that makes
+	// a section whole, kept or dropped, is met before any narrow row of it. A
+	// wider kind sorting after a narrower one breaks this: the narrow rows
+	// read before it would be missing from the whole rebuild.
 	held := kept || scope.Kind == entity.ScopeInstallation ||
 		scope.Kind == entity.ScopeNode && scope.ID == w.node
 
@@ -309,12 +321,15 @@ func (w *walk) finish(prev *Snapshot) (*Snapshot, *Pass, map[string]error, error
 }
 
 // rebuildPart is a copy of was with the instances or things of the kept scope
-// instances built again from their levels, as build builds them, and those
-// with no level left removed. It mirrors build's sequence, so a change to
-// build is made here too: TestAdvanceMatchesRead compares Advance to Read.
+// instances built again by build, and those with no level left removed. A
+// section rebuilt in part holds levels only of the scopes close kept and of
+// the installation and this node, and build reads no other node's level in a
+// shape RFC 13 allows (an Override's wide scope is wider than its narrow one),
+// so it decodes again only the kept instances and the wide value an Override
+// reads. Building through build keeps Advance's values Read's own.
 func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 	ids := w.ids[sec]
-	byScope := w.levels[sec]
+	got := build(sec, w.levels[sec], w.node)
 	e := *was
 
 	if sec.scope.form == formPerThing {
@@ -322,19 +337,7 @@ func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 		maps.DeleteFunc(e.things, func(k thingAt, _ outcome) bool {
 			return ids[k.id]
 		})
-
-		for key, at := range byScope {
-			if !ids[key.scope.ID] {
-				continue
-			}
-
-			got := finish(sec, overlay(sec, outcome{value: sec.def}, at), at.rows, key.scope)
-			nameThing(got.err, sec.prefix, key.thing)
-			e.things[thingAt{
-				id:    key.scope.ID,
-				thing: key.thing,
-			}] = got
-		}
+		maps.Copy(e.things, got.things)
 
 		return &e
 	}
@@ -344,51 +347,16 @@ func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 		return ids[id]
 	})
 
-	if perInstance(sec.scope.wide) {
-		for key, at := range byScope {
-			if ids[key.scope.ID] {
-				got := overlay(sec, outcome{value: sec.def}, at)
-				e.instances[key.scope.ID] = finish(sec, got, at.rows, key.scope)
-			}
+	for id, o := range got.instances {
+		// A wide value refused in its decode refuses every instance with the
+		// base's own refusal, which err counts once, by identity with the
+		// base's. The base kept is was's, so such an instance carries was's
+		// refusal.
+		if o.err != nil && o.err == got.base.err {
+			o = was.base
 		}
 
-		return &e
-	}
-
-	// An Override whose instances are per instance: each rebuilt instance is
-	// decoded over the wide value before its own required keys and Validate,
-	// as build does. A refused wide value is was's own, so every instance
-	// carries the base's refusal itself and err counts it once.
-	wideScope := entity.SettingScope{
-		Kind: sec.scope.wide,
-	}
-	if wideScope.Kind == entity.ScopeNode {
-		wideScope.ID = w.node
-	}
-
-	wide := byScope[levelKey{scope: wideScope}]
-
-	base := overlay(sec, outcome{value: sec.def}, wide)
-	if base.err != nil {
-		base = was.base
-	}
-
-	var wideRows []entity.Setting
-	if wide != nil {
-		wideRows = wide.rows
-	}
-
-	for key, at := range byScope {
-		if key.scope.Kind != sec.scope.narrow || !ids[key.scope.ID] {
-			continue
-		}
-
-		e.instances[key.scope.ID] = finish(
-			sec,
-			overlay(sec, base, at),
-			append(slices.Clone(wideRows), at.rows...),
-			key.scope,
-		)
+		e.instances[id] = o
 	}
 
 	return &e

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -23,9 +24,11 @@ const (
 )
 
 // Table's errors answer core's refusals as SMB does: a malformed message
-// STATUS_INVALID_PARAMETER, a command the table lacks STATUS_NOT_SUPPORTED,
-// a CANCEL and a second NEGOTIATE nothing, and any other error STATUS_INTERNAL_ERROR, each also
-// when wrapped.
+// STATUS_INVALID_PARAMETER, a command the table lacks, or sent before the
+// connection has a dialect, STATUS_NOT_SUPPORTED, one that needs a session and
+// has none STATUS_USER_SESSION_DELETED, a CANCEL, a second NEGOTIATE and a
+// VALIDATE_NEGOTIATE_INFO that closed its connection nothing, and any other
+// error STATUS_INTERNAL_ERROR, each also when wrapped.
 func TestTableAnswersCoreRefusals(t *testing.T) {
 	errs := Table(&Handlers{}).Errors
 	for _, c := range []struct {
@@ -38,6 +41,7 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 		{"a command the table lacks", core.ErrNotSupported, statusNotSupported, true},
 		{"a command before a dialect is chosen", core.ErrVersion, statusNotSupported, true},
 		{"a CANCEL", protocol.ErrCancel, 0, false},
+		{"a VALIDATE_NEGOTIATE_INFO refused", ioctl.ErrValidate, 0, false},
 		{"a second NEGOTIATE", protocol.ErrNegotiated, 0, false},
 		{"a request with no session", core.ErrNoSession, statusUserSessionDeleted, true},
 		{"a request with no tree", core.ErrNoTree, statusNetworkNameDeleted, true},

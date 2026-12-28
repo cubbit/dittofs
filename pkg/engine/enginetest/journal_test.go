@@ -565,22 +565,13 @@ func extentsOf(t *testing.T, j engine.Journal) {
 	if _, err := h.WriteAt(ctx, marked, 8, make([]byte, 4), 7); err != nil {
 		t.Fatal(err)
 	}
-	mark := func(x journal.Extent) {
-		t.Helper()
-		err := h.OffloadMany(ctx, []journal.Capture{{ID: marked, Through: v}}, 0, 0, func(_ context.Context, _ []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
-			return report(marked, []journal.Extent{x})
-		})
-		if err != nil {
-			t.Fatalf("offload %+v of the first write: %v", x, err)
-		}
-	}
 	split := []journal.Extent{{Off: 0, Len: 8}, {Off: 8, Len: 4}}
-	mark(journal.Extent{Off: 2, Len: 2})
+	markOffloaded(t, h, marked, v, journal.Extent{Off: 2, Len: 2})
 	if got, err := h.Extents(marked); err != nil || !slices.Equal(got, split) {
 		t.Errorf("Extents of a write marked offloaded in its middle, beside a later write = %v, %v; want %v", got, err, split)
 	}
-	mark(journal.Extent{Off: 0, Len: 2})
-	mark(journal.Extent{Off: 4, Len: 4})
+	markOffloaded(t, h, marked, v, journal.Extent{Off: 0, Len: 2})
+	markOffloaded(t, h, marked, v, journal.Extent{Off: 4, Len: 4})
 	if got, err := h.Extents(marked); err != nil || !slices.Equal(got, split) {
 		t.Errorf("Extents of a write marked offloaded piece by piece, beside a later write = %v, %v; want %v", got, err, split)
 	}
