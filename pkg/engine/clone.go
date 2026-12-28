@@ -780,7 +780,10 @@ func (e *Engine) runClone(c *cloneRun) {
 // at its backoff, the guard held and both files registered, and five
 // failures in a row raise removal_stalled. A copy refused because a loss
 // split a run past what was reserved is retried after sizing and reserving
-// again. A failure that never clears pins the destination's guard and both
+// again. Sizing again narrows again, so a source the store answers stale
+// or delayed for fails the copies here, before phase 1's check for an
+// ended destination; the source's registration keeps it from going, as at
+// phase 1. A failure that never clears pins the destination's guard and both
 // registrations until Close, which leaves the clone to the next start's
 // rebuild from the journal's marker. Withdraw it if a clone can ever be
 // undone after its journal step.
@@ -885,8 +888,8 @@ func (e *Engine) copyAll(ctx context.Context, c *cloneRun) error {
 // journal into pacing. A held piece size left to the adoption is read from
 // the source's refs again by each batch, after size: the source's writes
 // answer ErrDelay through the clone, so a ref an offload commits over the
-// piece meanwhile carries the same bytes at or above its version, and the
-// piece's chunk stays live while a ref names it.
+// piece meanwhile carries the same bytes at or above its version, and that
+// ref's chunk stays live while the ref names it.
 func (e *Engine) copyRuns(ctx context.Context, c *cloneRun) (journal.Version, error) {
 	var newest journal.Version
 	if len(c.runs) == 0 {

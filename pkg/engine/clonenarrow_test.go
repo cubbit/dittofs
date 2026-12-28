@@ -191,6 +191,11 @@ func TestAHeldRunOverAGoneChunkIsCopied(t *testing.T) {
 				t.Errorf("reserved %d bytes, want %d", reserved, w)
 			}
 			r.read(t, dst, 0, p)
+			// The adoption still meets the two refs with no chunk, the store's
+			// fault, and logs each, though the destination reads its copy there.
+			if got := strings.Count(r.logs.String(), "a clone met a source ref with no chunk"); got != 2 {
+				t.Errorf("logged %d lines of a ref with no chunk, want 2:\n%s", got, r.logs.String())
+			}
 		})
 	}
 }
@@ -329,16 +334,44 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 	}
 }
 
+// staleCovering is the engine's content view with each covering lookup of
+// file f failing with the store's ErrStale, as for a file gone.
+type staleCovering struct {
+	engine.Content
+	f entity.FileID
+}
+
+func (c *staleCovering) Covering(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
+	if f != c.f {
+		return c.Content.Covering(ctx, s, f, off, n)
+	}
+	return func(yield func(entity.Span, error) bool) { yield(entity.Span{}, entity.ErrStale) }
+}
+
+// A source the store answers stale for at the clone's narrowing is answered
+// ErrStale, the store's answer, never a journal failure.
+func TestACloneOfASourceTheStoreCallsStaleIsStale(t *testing.T) {
+	stale := &staleCovering{}
+	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { stale.Content = c; return stale }})
+	p := payload(narrowChunk, 17)
+	src, _ := r.heldFile(t, "src", p)
+	dst := r.create(t, "dst")
+	stale.f = src
+	if err := r.e.Clone(bounded(t), r.share.ID, src, r.share.ID, dst, vfserr.Extent{Len: int64(len(p))}); !errors.Is(err, vfserr.ErrStale) {
+		t.Fatalf("Clone of a source the store calls stale = %v, want ErrStale", err)
+	}
+}
+
 // shareInNamespace creates share name in the rig's share's namespace, and
 // binds it with no flow, as a share offload has not attached.
 func (r *remoteRig) shareInNamespace(t *testing.T, name string) entity.ShareID {
 	t.Helper()
-	sh := entity.Share{ID: entity.NewShareID(), Name: name, Path: "/" + name, Root: entity.NewFileID(),
-		Namespaces: []entity.NamespaceGen{{Generation: 1, Namespace: r.ns}}}
-	if err := r.fs.Store.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		_, err := tx.PutShare(sh, 0)
-		return err
-	}); err != nil {
+	one, _, err := r.fs.Store.ShareIndex().Share(t.Context(), r.share.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := entity.Share{ID: entity.NewShareID(), Name: name, Path: "/" + name, Root: entity.NewFileID(), Namespaces: one.Namespaces}
+	if _, err := r.fs.Store.ControlPlane().PutShare(t.Context(), sh, 0); err != nil {
 		t.Fatalf("create share %s: %v", name, err)
 	}
 	s := enginetest.ShareOf(t, r.fs.Store, sh.ID, 1<<30)
@@ -350,9 +383,9 @@ func (r *remoteRig) shareInNamespace(t *testing.T, name string) entity.ShareID {
 }
 
 // A clone into a share with no flow is not narrowed, though its source's
-// share has one: the destination could not read an adopted ref, so every
-// held run is copied and the destination reads the source's bytes.
-func TestACloneIntoAShareWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
+// share has one: the destination could not read an adopted ref, so the held
+// run is copied and the destination reads the source's bytes.
+func TestACloneIntoAShareWithoutAFlowIsNotNarrowed(t *testing.T) {
 	r := newRemote(t, rigOpts{clones: true})
 	other := r.shareInNamespace(t, "other")
 	p := payload(2*narrowChunk, 16)
@@ -373,11 +406,14 @@ var gone = []struct {
 	lose func(t *testing.T, r *remoteRig, h entity.ChunkHash, block entity.BlockName)
 }{
 	{"record gone", func(t *testing.T, r *remoteRig, h entity.ChunkHash, block entity.BlockName) { r.dropChunk(t, h, block) }},
-	{"block gone", func(t *testing.T, r *remoteRig, _ entity.ChunkHash, block entity.BlockName) { r.dropBlock(t, block) }},
+	{"block record gone", func(t *testing.T, r *remoteRig, _ entity.ChunkHash, block entity.BlockName) {
+		r.dropBlockRecord(t, block)
+	}},
 }
 
-// dropBlock deletes block name's record, its chunk records left naming it.
-func (r *remoteRig) dropBlock(t *testing.T, name entity.BlockName) {
+// dropBlockRecord deletes block name's record, its chunk records left naming
+// it.
+func (r *remoteRig) dropBlockRecord(t *testing.T, name entity.BlockName) {
 	t.Helper()
 	blk := keys.ID(keys.ID([]byte{keys.KindB}, r.ns[:]), name[:])
 	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(blk) }); err != nil {
@@ -405,7 +441,7 @@ func TestACloneCarriesARefWithNoChunkAsLost(t *testing.T) {
 			}
 			var lines []string
 			for l := range strings.Lines(r.logs.String()) {
-				if strings.Contains(l, "a clone carried a source ref with no chunk as lost") {
+				if strings.Contains(l, "a clone met a source ref with no chunk") {
 					lines = append(lines, l)
 				}
 			}

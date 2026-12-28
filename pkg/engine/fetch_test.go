@@ -462,12 +462,10 @@ func (r *remoteRig) chunkedFile(t *testing.T, name string, chunks ...[]byte) (en
 func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash, block entity.BlockName) {
 	t.Helper()
 	chunk := keys.ID(keys.ID([]byte{keys.KindC}, r.ns[:]), h[:])
-	blk := keys.ID(keys.ID([]byte{keys.KindB}, r.ns[:]), block[:])
-	if err := r.db.Update(t.Context(), func(tx kv.Txn) error {
-		return errors.Join(tx.Delete(chunk), tx.Delete(blk))
-	}); err != nil {
-		t.Fatalf("drop chunk %v's record and its block's: %v", h, err)
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(chunk) }); err != nil {
+		t.Fatalf("drop chunk %v's record: %v", h, err)
 	}
+	r.dropBlockRecord(t, block)
 }
 
 // fetches is engine_fetches_total, both shapes.

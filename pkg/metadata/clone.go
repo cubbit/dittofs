@@ -315,8 +315,7 @@ func sameNamespaces(r kv.Reader, src, dst entity.ShareID) error {
 // released destination, which takes no holes. Uncarved source runs write nothing: a copied run reads from the
 // destination's journal, and one not held reads Lost as the source's does.
 // A ref whose chunk record is gone or names a deleted block is carried as
-// Lost the same way, its destination extent appended to lost unless the
-// destination is released.
+// Lost the same way, its destination extent appended to lost.
 //
 // ponytail: a source's lost run reaches adopt as an uncarved span, so the
 // destination stays charged for it though it reads Lost and holds no
@@ -363,9 +362,7 @@ func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, 
 			if gone, err := chunkGone(tx, ns, c.Chunk); err != nil {
 				return err
 			} else if gone {
-				if f != nil { // a released destination reads nothing
-					*lost = append(*lost, c.Extent())
-				}
+				*lost = append(*lost, c.Extent())
 				continue
 			}
 			if c.NSGen, err = nss.generation(ns); err != nil {
