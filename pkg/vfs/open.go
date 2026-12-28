@@ -55,6 +55,12 @@ type OpenRequest struct {
 	NonDirectory  bool // open anything but a directory, a symbolic link too: a directory is ErrIsDir
 	RefuseSymlink bool // refuse a symbolic link: ErrInvalid, a TypeError with Symlink set, the only ErrInvalid of the open that has it, with the link's File in the result
 
+	// OverwriteMarkers has an open that overwrites a file replace its hidden,
+	// system, archive and read-only markers with Create.Attrs's, asking write
+	// attributes beside write data; a hidden or system file is ErrAccess
+	// unless Create.Attrs has the same marker.
+	OverwriteMarkers bool
+
 	Want   GrantKind // the caching grant asked for; GrantNone: none
 	Lease  LeaseKey  // the lease to cover the open; zero: none
 	Parent LeaseKey  // a v2 lease request's parent key
@@ -76,7 +82,8 @@ type OpenRequest struct {
 // OpenResult is what an open answers. Granted is the access stored with the
 // open, a maximal request's resolved to rights and never MaximumAllowed: a
 // reconnect and a replay answer it as stored, whatever the file's ACL became,
-// while MaximalAccess is what the caller could be granted now. Dir is the
+// while MaximalAccess is what the caller could be granted now, on the file as
+// the open leaves it: read-only, it holds no write data, though Granted may. Dir is the
 // parent's WCC when it created. A refused open answers none of it, but for the
 // File of the link RefuseSymlink refused.
 type OpenResult struct {

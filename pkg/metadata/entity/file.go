@@ -137,6 +137,10 @@ const (
 	FlagSparse
 )
 
+// Markers are the flags a create stores, and that an open replacing a file's
+// content may replace with it: SMB's DOS attributes.
+const Markers = FlagHidden | FlagSystem | FlagArchive | FlagReadOnly
+
 // Permission bits beyond rwx; ModeRWX is the nine rwx bits alone.
 const (
 	ModeSetuid uint32 = 0o4000
