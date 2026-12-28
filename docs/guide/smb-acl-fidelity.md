@@ -73,7 +73,7 @@ only matter in inheritable entries (see [Inheritance](#inheritance-flags)).
 | No propagate (NP) | `0x04` | `0x04` | Works | Inherited by direct children only. |
 | Inherit only (IO) | `0x08` | `0x08` | Works | Not applied to the folder itself; passed on to children. |
 | Inherited | `0x10` | `0x80` | Works | The bit differs between the two and is translated both ways. |
-| Inheritance when a file is created | | | Works | Follows Windows (and Samba). `CREATOR OWNER` and `CREATOR GROUP` are replaced by the creator's identity. |
+| Inheritance when a file is created | | | Works | Follows Windows (and Samba). `CREATOR OWNER` and `CREATOR GROUP` become the new file's own owner and group, and follow a later change of owner or group. |
 | Re-applying inheritance after a parent changes | | | Works | Inherited entries are recomputed. Explicit entries, and each child's own protection flag, are kept. |
 
 ## Security descriptor flags

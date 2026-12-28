@@ -649,17 +649,19 @@ func testDenyOnlyPrincipals(t *testing.T, kvo Opener) {
 	}
 }
 
-// RFC 7 §2.6's inheritance row: a subdirectory bob creates in alice's
-// directory gets an effective "bob: full" and keeps "CREATOR OWNER: full"
-// inherit-only, the file bob creates in it gets "bob: full" and nothing for
+// RFC 19 §4.4's inheritance row: a subdirectory bob creates in alice's
+// directory gets "CREATOR OWNER: full" as one OWNER@ entry, in effect and
+// passed on, the file bob creates in it gets OWNER@ full and nothing for
 // alice, and Finance keeps modify on both; the umask is ignored there and
-// applied in a parent with nothing inheritable.
+// applied in a parent with nothing inheritable. A chown of the file moves the
+// inherited rights to its new owner.
 func testInheritance(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
 	finance := f.group("finance")
 	alice := f.member("alice", entity.Principal{})
 	bob := f.member("bob", entity.Principal{}, finance)
+	carol := f.member("carol", entity.Principal{})
 	const full = entity.ReadData | entity.WriteData | entity.AppendData | entity.Execute | entity.Delete | entity.DeleteChild |
 		entity.ReadNamedAttrs | entity.WriteNamedAttrs | entity.WriteAttributes | entity.WriteACL | entity.WriteOwner
 	const modify = entity.ReadData | entity.WriteData | entity.AppendData | entity.Execute | entity.Delete
@@ -674,41 +676,41 @@ func testInheritance(t *testing.T, kvo Opener) {
 
 	sub, _ := f.create(bob, top, "bobs", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o022})
 	doc, _ := f.create(bob, sub, "doc", metadata.NewFile{Type: entity.Regular, Mode: 0o777, Umask: 0o022})
-	has := func(acl entity.ACL, who entity.Principal, mask entity.AccessMask, effective bool) bool {
-		return slices.ContainsFunc(acl.Entries, func(e entity.ACE) bool {
-			return e.Type == entity.ACEAllow && e.Who == who && e.Mask&mask == mask && e.Effective() == effective
+	holds := func(acl entity.ACL, flags entity.ACEFlags) bool {
+		return slices.Equal(acl.Entries, []entity.ACE{
+			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: full, Who: entity.Owner},
+			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: modify, Who: finance},
 		})
 	}
 	subACL, err := files.ACL(ctx, f.admin, sub, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
-	if !has(subACL, bob.Principal, full, true) || !has(subACL, entity.CreatorOwner, full, false) {
-		t.Errorf("the subdirectory should hold an effective bob: full and an inherit-only CREATOR OWNER: full: %+v", subACL.Entries)
+	if !holds(subACL, inherits) {
+		t.Errorf("the subdirectory should hold OWNER@ full and finance modify, each in effect and inheritable: %+v", subACL.Entries)
 	}
 	docACL, err := files.ACL(ctx, f.admin, doc, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
-	if !has(docACL, bob.Principal, full, true) {
-		t.Errorf("the file should hold bob: full: %+v", docACL.Entries)
-	}
-	for _, acl := range []entity.ACL{subACL, docACL} {
-		if slices.ContainsFunc(acl.Entries, func(e entity.ACE) bool { return e.Who == alice.Principal }) {
-			t.Errorf("alice, whose directory it was, got an entry: %+v", acl.Entries)
-		}
-		if !has(acl, finance, modify, true) {
-			t.Errorf("finance lost modify: %+v", acl.Entries)
-		}
+	if !holds(docACL, 0) {
+		t.Errorf("the file should hold OWNER@ full and finance modify: %+v", docACL.Entries)
 	}
 	if err := files.Authorize(ctx, bob, doc, nil, nil, entity.WriteData|entity.Delete); err != nil {
 		t.Errorf("bob cannot write or delete his own file: %v", err)
 	}
 
-	// alice's own subfolder keeps CREATOR OWNER for its children, so a file
-	// bob creates there is bob's, not "alice: full".
+	// alice's own subfolder passes OWNER@ on, so a file bob creates there is
+	// bob's, not alice's.
 	shared, _ := f.create(alice, top, "shared", directory(0o777))
 	bobs, _ := f.create(bob, shared, "notes", regular(0o777))
 	bobsACL, err := files.ACL(ctx, f.admin, bobs, entity.ACLAccess|entity.ACLListFlags)
 	must(t, err)
-	if !has(bobsACL, bob.Principal, full, true) || slices.ContainsFunc(bobsACL.Entries, func(e entity.ACE) bool { return e.Who == alice.Principal }) {
-		t.Errorf("bob's file in alice's subfolder should hold bob: full and nothing for alice: %+v", bobsACL.Entries)
+	if !holds(bobsACL, 0) {
+		t.Errorf("bob's file in alice's subfolder should hold OWNER@ full and finance modify: %+v", bobsACL.Entries)
+	}
+	must(t, errOf(files.SetAttrs(ctx, f.admin, bobs, entity.Attrs{}.WithOwner(carol.Principal), nil, nil)))
+	if err := files.Authorize(ctx, carol, bobs, nil, nil, entity.WriteData|entity.Delete); err != nil {
+		t.Errorf("the file's new owner cannot write or delete it: %v", err)
+	}
+	if err := files.Authorize(ctx, bob, bobs, nil, nil, entity.WriteACL); err == nil {
+		t.Error("the file's creator still writes its ACL after a chown")
 	}
 
 	_, plain := f.create(bob, pub, "plain", metadata.NewFile{Type: entity.Regular, Mode: 0o777, Umask: 0o022})

@@ -465,7 +465,7 @@ func inheritedACL(r kv.Reader, d, f entity.File) (acl entity.ACL, inherited bool
 	if err != nil {
 		return entity.ACL{}, false, err
 	}
-	acl, inherited = parent.Inherit(f.IsDir(), f.Owner, f.Group, f.Mode)
+	acl, inherited = parent.Inherit(f.IsDir(), f.Owner, f.Mode)
 	return acl, inherited, nil
 }
 
