@@ -408,7 +408,8 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	who := a.who()
 	if overwrite {
-		// No byte range: the deny modes of the opens held alone judge the truncate.
+		// No byte range: the deny modes of the opens held alone judge the
+		// truncate here, and Open recalls the grants it breaks.
 		anon := openstate.OpenRef{Kind: openstate.RefAnonymous, Handle: h}
 		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
 			return vfs.OpenResult{}, nil, openErr(err)
@@ -428,7 +429,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	// Fill Conn once OpenRequest carries those principals, from the SMB adapter.
 	o, err := fs.opens.Open(ctx, who, keyOf(f), openstate.OpenRequest{
 		Unlinked: f.Nlink == 0 && !f.IsDir(), Via: fileOf(via), Name: req.Name,
-		Privileged: req.Backup && a.caller.Privileged, Access: access, Deny: req.Deny, DeleteOnClose: req.DeleteOnClose,
+		Privileged: req.Backup && a.caller.Privileged, Access: access, Deny: req.Deny, Overwrites: overwrite, DeleteOnClose: req.DeleteOnClose,
 		Loss: fs.engine.LossSeq(f.Share, f.ID), Owner: req.Owner, Seqs: req.Seqs,
 		Lease: req.Lease, Parent: req.Parent, Epoch: req.Epoch, Want: req.Want,
 		SetID: f.Mode&(entity.ModeSetuid|entity.ModeSetgid) != 0, Reclaim: req.Reclaim,
