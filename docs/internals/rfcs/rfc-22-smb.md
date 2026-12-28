@@ -2424,9 +2424,12 @@ This section is that spelling.
   descriptor. A query returns only the parts its
   security-information bits ask for, and never a label, attribute or scope
   part. A set changes only the parts its security-information bits name,
-  whatever else the descriptor holds, and one naming no part asks no right,
-  changes nothing and succeeds. A bit that names no part of a descriptor here,
-  `BACKUP_SECURITY_INFORMATION` among them, is ignored. The parts a set names
+  whatever else the descriptor holds: its bytes must be a whole descriptor, but
+  what a set may carry (below) is asked of the named parts alone. A set naming no
+  part asks no right, changes nothing and succeeds. A bit that names no part of
+  any descriptor, `BACKUP_SECURITY_INFORMATION` among them, is ignored, so a set
+  of such bits alone succeeds and stores nothing; the label, attribute and scope
+  bits name parts, and a set of one is refused (below). The parts a set names
   change together, in one transaction, with `Mode`
   ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)): one
   `SetAttr` through the open carries the owner and group in its attributes and
@@ -2448,8 +2451,8 @@ This section is that spelling.
   > says nothing of the group. The cost: a client that sets the group bit and
   > sends no group is refused. Overturned if a client is seen to send one.
 - **The SACL is the ACL's audit list.** Reading or writing it needs
-  `ACCESS_SYSTEM_SECURITY` on the open, which is granted only to a caller whose
-  identity has `admin` set, never by the file's ACL, by ownership or by
+  `ACCESS_SYSTEM_SECURITY` on the open, which an open is granted only for a caller
+  whose identity has `admin` set as it is made, never by the file's ACL, by ownership or by
   privilege alone
   ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
   A `CREATE` by anyone else that asks for it, or that creates a file from a
@@ -2633,7 +2636,9 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
   anonymous matches an anonymous caller without gid 65534 and `GROUP@` does not,
   so an entry for one can come back as the other. Where the owner is that same
   principal, a `GROUP@` allow with no `OWNER@` beside it comes back as `OWNER@`,
-  which such a caller does not match;
+  which such a caller does not match, and a `GROUP@` allow stored before the
+  `OWNER@` one comes back as `OWNER@` and that one as `GROUP@`, so the two have
+  each other's rights;
 - an inheritable entry spelled with the null SID is left out, so a file later
   created below the directory that would inherit no other effective access entry
   takes the access its create's mode implies
@@ -3609,7 +3614,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
 | `ErrPastEnd` — not reached: `QUERY_ALLOCATED_RANGES` clamps its range to the file's size before calling `Seek` | `STATUS_SUCCESS` with no ranges, should it ever be reached |
 | `ErrLogonFailure`: a credential or account `SignIn` refuses at `SESSION_SETUP` (§4.1) | `STATUS_LOGON_FAILURE`, the protocol's logon failure ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) |
-| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows the deleted principal as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
+| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
 | `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2) |
 | `ErrState` (`ClientInUse`) | never met: it refuses a client name whose record names another owner, and an SMB record names none (§16.4); the fault, `STATUS_INTERNAL_ERROR`, should one arrive |
 | `ErrState` (`ClientBusy`) | never met: only `Destroy` answers it, and no SMB command calls `Destroy` (Appendix G); the fault, as for `ClientInUse` |
@@ -4051,7 +4056,7 @@ name, a SID, a principal or a client address
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |
 | §5.1 access-based enumeration | On a share with the flag, a directory holding alice's folder and bob's: as bob, `QUERY_DIRECTORY` lists only bob's, and `TREE_CONNECT` reports `SMB2_SHAREFLAG_ACCESS_BASED_DIRECTORY_ENUM`. |
-| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. Over NFSv4 store, each on an object of its own, `deny OWNER@ write` on a file, an inherit-only `OWNER@` passing to files on a directory, and `deny alice write` directly followed by the same deny for CREATOR OWNER, inherit-only, on a directory; write each DACL back unchanged: assert every caller granted the same, on each directory on a file created after the write too. Through a handle opened with `WRITE_DAC` alone, set a DACL allowing the owner's SID: assert the set succeeds and the entry read back over NFSv4 is `OWNER@`. On a mode-0750 file whose owner and group are both alice, write the DACL back: assert mode 0750. On a file Administrators owns, set a DACL allowing Administrators and bob, then open it as an administrator without backup intent: assert the access granted, and the entry read back. Delete a file's owner and write its DACL back: assert the `OWNER@` entry left out and counted; write it back with the owner too: assert `STATUS_INVALID_OWNER` and nothing changed. |
+| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. Over NFSv4 store, each on an object of its own, `deny OWNER@ write` on a file, an inherit-only `OWNER@` passing to files on a directory, and `deny alice write` directly followed by the same deny for CREATOR OWNER, inherit-only, on a directory; write each DACL back unchanged: assert every caller granted the same, on each directory on a file created after the write too. Through a handle opened with `WRITE_DAC` alone, set a DACL allowing the owner's SID: assert the set succeeds and the entry read back over NFSv4 is `OWNER@`. On a mode-0750 file whose owner and group are both alice, write the DACL back: assert mode 0750. On a file whose owner and group are both root, store over NFSv4 an allow for `GROUP@` to read, then one for `OWNER@` to write, and write the DACL back: assert the first read back as `OWNER@` and the second as `GROUP@`. On a root-group file with `deny GROUP@ write`, write the DACL back: assert the deny read back naming root's SID. On a file Administrators owns, set a DACL allowing Administrators and bob, then open it as an administrator without backup intent: assert the access granted, and the entry read back. Delete a file's owner and write its DACL back: assert the `OWNER@` entry left out and counted; write it back with the owner too: assert `STATUS_INVALID_OWNER` and nothing changed. |
 | §11 inheritance at set | On a file whose directory holds an inheritable entry, set a DACL naming neither the owner nor the group, its entries with and without the inherited flag, with the auto-inherit request alone, with the auto-inherited flag alone, and with both: assert each time the entries read back as sent, none added from the directory, the auto-inherited flag kept only with both, the request bit never returned, and the directory's and a sibling's descriptors unchanged. | a server adding the parent's entries at a set, or keeping the flag without the request |
 | §11 owner SID | Set an owner SID no principal holds together with a DACL: assert `STATUS_INVALID_OWNER` and the DACL unchanged. Name the owner in the security information of a descriptor carrying none: assert the same. Do so for the group: assert `STATUS_INVALID_PRIMARY_GROUP` and the DACL unchanged. |
 | §11 null DACL | Set a null DACL: assert everyone granted, and one allow-everyone entry read back. |
@@ -4308,6 +4313,12 @@ A context the table does not list is ignored
 > `identity_directory_lookups_total{question="sid"}` is seen to rise with quota
 > queries: the lookup then asks the store alone, or one request's queries of the
 > directory are capped.
+
+> decision: a quota query with no SID list is `STATUS_NO_MORE_ENTRIES`
+> ([E.3](#E.3%20Not%20supported)), where MS-SMB2 2.2.37.1 has the server
+> enumerate the volume's quotas. `Quota` answers one principal's, and nothing
+> lists them. The cost: Explorer's quota entries window is empty. Overturned if a
+> client is seen to need the list.
 
 | Set | Classes |
 | --- | --- |

@@ -1856,7 +1856,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
-| A `Find` in `SET_INFO`, in a `CREATE`'s `SecD` or in a quota query by SID minting a principal record before the call that needs it is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling. For the quota query, a bound on its queries of the directory too, up to 116,000 for one request (RFC 22 Appendix E.1): a `Find` that asks the store alone, or a cap on one request's | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SET_INFO` and `SecD` rows and T12.5's quota rows |
+| A `Find` in `SET_INFO`, in a `CREATE`'s `SecD` or in a quota query by SID minting a principal record before the call that needs it is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling. For the quota query, a bound on its queries of the directory too, up to 116,000 for one request (RFC 22 Appendix E.1): a `Find` that asks the store alone, or a cap on the directory queries of one request | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SET_INFO` and `SecD` rows and T12.5's quota rows |
 | Witness, RFC 22 §14 (amendment A1; §6.2, point 13) | **(cluster)**: one node has no other node to move a client to | the cluster stage | a share served by more than one node |
 | The trigger of the re-list at a new node epoch (RFC 14 §2.1): what tells the adapter that the epoch rose under live sessions, so that it calls `Connect` again for each client it holds a session of | **(cluster)**: on a single node the epoch rises only at `Start` (RFC 14 §11.2), when the node holds no session; a rise under live sessions comes with a new node lease, which only a cluster has (RFC 0's glossary, node epoch) | the cluster stage | a node takes a new lease at a higher node epoch while it holds sessions |
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
@@ -1995,6 +1995,7 @@ each check runs").
 | §11 owner SID | T12.5 |
 | §11 null DACL | T12.5 |
 | §11 absent list | T12.5 |
+| §11 malformed descriptor | T12.5 |
 | §11 descriptor size | T12.5 |
 | §11 query through the handle | T12.5 |
 | Appendix E quota by SID | T12.5 |
