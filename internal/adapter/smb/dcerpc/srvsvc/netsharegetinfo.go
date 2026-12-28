@@ -1,9 +1,9 @@
 package srvsvc
 
 import (
+	"bytes"
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc"
@@ -83,7 +83,10 @@ func (s service) shareGetInfo(ctx context.Context, r *core.Request, q shareGetIn
 		reply.status = dcerpc.StatusInternalError
 		return reply, nil
 	}
-	i := slices.IndexFunc(shares, func(sh vfs.ShareInfo) bool { return strings.EqualFold(sh.Name, q.name) })
+	name := vfs.FoldUpcase.Fold([]byte(q.name)) // the fold share names are unique under
+	i := slices.IndexFunc(shares, func(sh vfs.ShareInfo) bool {
+		return bytes.Equal(vfs.FoldUpcase.Fold([]byte(sh.Name)), name)
+	})
 	if i < 0 {
 		reply.status = statusNoSuchShare
 		return reply, nil

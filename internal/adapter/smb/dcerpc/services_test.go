@@ -411,7 +411,8 @@ func TestSharesAtEveryLevel(t *testing.T) {
 }
 
 // A share the caller is not listed is as unknown by its name as one that does
-// not exist, and a listed one is found in any case.
+// not exist, and a listed one is found in any case, as the shares are at each
+// call.
 func TestAShareNotListedIsUnknownByName(t *testing.T) {
 	s, ids := serving(t, "Open", "hidden$", "refused")
 	s.Admit(t, ids[2], memory.Policy{Clients: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}})
@@ -430,6 +431,29 @@ func TestAShareNotListedIsUnknownByName(t *testing.T) {
 		if sh, _ := got.Info.GetValue().(*srvs.ShareInfo1); want == success && (sh == nil || sh.NetworkName != "Open") || want != success && sh != nil {
 			t.Errorf("share %q answered %s with status %d", name, show(sh), got.Return)
 		}
+	}
+
+	// A share that starts refusing the caller is gone from both on the same pipe.
+	s.Admit(t, ids[0], memory.Policy{Clients: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}})
+	all = srvs.ShareEnumResponse{}
+	p.exchange(opEnum, enumAt(1), &all)
+	same(t, "an enumeration after the policy changed", listed(t, &all), []string(nil))
+	var got srvs.ShareGetInfoResponse
+	p.exchange(opShare, &srvs.ShareGetInfoRequest{NetName: "Open", Level: 1}, &got)
+	if got.Return != noSuchShare {
+		t.Errorf("a share that now refuses the caller: status %d, want %d", got.Return, noSuchShare)
+	}
+}
+
+// Each of two shares the index tells apart answers for itself.
+func TestSharesTheIndexTellsApart(t *testing.T) {
+	names := []string{"sales", "\u017fales"} // a long s, which the index's fold keeps apart from s
+	s, _ := serving(t, names...)
+	p := dial(t, srvsvc.New(s), signedIn(s))
+	for _, name := range names {
+		var got srvs.ShareGetInfoResponse
+		p.exchange(opShare, &srvs.ShareGetInfoRequest{NetName: name}, &got)
+		same(t, name, got.Info.GetValue(), &srvs.ShareInfo0{NetworkName: name})
 	}
 }
 
