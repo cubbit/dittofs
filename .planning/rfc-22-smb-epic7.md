@@ -33,13 +33,16 @@ T7.2a ([#9047](https://github.com/cubbit/dittofs/pull/9047)), T7.5a
 ([#9045](https://github.com/cubbit/dittofs/pull/9045)) and T7.6a
 ([#9052](https://github.com/cubbit/dittofs/pull/9052)) are merged, 6.5 man-days, so 23 are left.
 
-**Depends on:** synchronisation point S2 (E2 except T2.4 and T2.5); S2b and T2.5 for the stream
-and directory rows. E3's T3.8, the error table, for the subtasks whose tests assert its statuses:
-T7.2b, T7.5b, T7.6b and T7.7. For T7.5b, the four `OpenRequest` fields of RFC 17 §5.3 that
-`pkg/vfs` does not have yet: `DirectoryOnly`, `NonDirectory` and `RefuseSymlink`
-([#9071](https://github.com/cubbit/dittofs/pull/9071), open), and `OverwriteMarkers` with the markers
-a create stores ([#9072](https://github.com/cubbit/dittofs/pull/9072), open, stacked on it). They are
-no part of this estimate. E1's state types and open table are used where they have landed.
+**Depends on:** synchronisation point S2 (E2 except T2.4 and T2.5). S2b and E2's T2.5
+([#8852](https://github.com/cubbit/dittofs/pull/8852)), for the directory rows, are merged. The
+stream rows wait for the store's named streams, which no epic owns yet (the SMB plan's §6.5). E3's
+T3.8, the error table, for the subtasks whose tests assert its statuses: T7.2b, T7.5b, T7.6b and
+T7.7. The four `OpenRequest` fields of RFC 17 §5.3 that `pkg/vfs` does not have yet:
+`DirectoryOnly`, `NonDirectory` and `RefuseSymlink`
+([#9071](https://github.com/cubbit/dittofs/pull/9071), open) for T7.4 and T7.5b, and
+`OverwriteMarkers` with the markers a create stores
+([#9072](https://github.com/cubbit/dittofs/pull/9072), open, stacked on it) for T7.5b. They are no
+part of this estimate. E1's state types and open table are used where they have landed.
 
 **Blocks:** E8; partly E6, E9, E11, E12 and E13.
 
@@ -73,7 +76,7 @@ excepted, and a write the client asked to be stable is on stable storage when it
 - `QUERY_INFO`, `SET_INFO`, directory listing, rename, link, the name mapping, named stream
   listing and reparse points: E8. This epic answers a `CREATE` that meets a symlink with
   `STATUS_STOPPED_ON_SYMLINK`, and E8's T8.7 adds the body of that error response, with the target.
-- Pipe endpoints and the RPC interfaces: E6.
+- Pipe endpoints and the RPC interfaces, and closing the opens a `TREE_DISCONNECT` removes: E6.
 - Byte-range locks and change notification: E11.
 - The snapshot views behind `TWrp`: E13's T13.4, parked.
 - The status of each `vfs` error and the hold of a held request: E3's T3.7 and T3.8, and the held
@@ -94,7 +97,7 @@ excepted, and a write the client asked to be stable is on stable storage when it
 - **E16:** interoperability and performance.
 - **S2:** the SMB test foundations run in CI.
 - **S2b:** the RFC changes for the stream and directory rows, of the SMB plan's gaps 23 and 25, have
-  merged. They unblock E2's T2.5.
+  merged, and so has E2's T2.5, which they unblocked.
 
 ## 2. How the general rules apply
 
@@ -320,8 +323,9 @@ pkg/vfs, internal/vfs, pkg/metadata
 **Subtask T7.2a estimate: 3 man-days.**
 
 - **Status:** merged in [#9047](https://github.com/cubbit/dittofs/pull/9047). Closing the opens a
-  `TREE_DISCONNECT` removes waits for the first row that makes one, and is T7.5b's; a pipe's
-  `FileId` waits for E6's endpoint field.
+  `TREE_DISCONNECT` removes is [epic 6](rfc-22-smb-epic6.md)'s T6.1c
+  ([#8987](https://github.com/cubbit/dittofs/issues/8987)); a pipe's `FileId` waits for E6's endpoint
+  field.
 - **Track:** C. **Depends on:** S2; E1's `protocol.FileIDs`.
 - **Covers:** R17, R18, R19, R20, R21.
 - **Deliverables:**
@@ -440,7 +444,8 @@ pkg/vfs, internal/vfs, pkg/metadata
 **Subtask T7.4 estimate: 3.5 man-days.**
 
 - **Track:** C. **Depends on:** S2; T7.1, for the `CREATE` structs of its golden file
-  and the option constants its bits are compared with.
+  and the option constants its bits are compared with; the three `OpenRequest` fields of
+  [#9071](https://github.com/cubbit/dittofs/pull/9071), open.
 - **Covers:** R4, R5, R6, R7, R37, R38, R42, R43, R44, R45.
 - **Deliverables:**
   - In `internal/adapter/translate`, next to `AccessRights`: the file generic mapping,
@@ -520,8 +525,8 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 - **Track:** C. **Depends on:** T7.1, T7.2a, T7.2b, T7.4, T7.3, T7.5a, E3's T3.8; the four
   `OpenRequest` fields of [#9071](https://github.com/cubbit/dittofs/pull/9071) and
-  [#9072](https://github.com/cubbit/dittofs/pull/9072), both open; T2.5 for its stream and directory
-  rows.
+  [#9072](https://github.com/cubbit/dittofs/pull/9072), both open; the store's named streams (the
+  SMB plan's §6.5) for its stream rows.
 - **Covers:** R1, R2, R3, R5, R8, R9, R10, R11, R12, R14, R16, R29, R33, R34, R37, R38, R42, R43,
   R44, R45.
 - **Deliverables:**
@@ -550,8 +555,6 @@ pkg/vfs, internal/vfs, pkg/metadata
   - The refusals T7.4 decides from the request alone (R38, R42, R44, R45), answered before `Open` and
     after the check of a name that starts with `\` (D4).
   - `Create.Attrs` and `OverwriteMarkers` from the request's `FileAttributes` (R44).
-  - The opens a `TREE_DISCONNECT` removes from the table closed by its handler, which T7.2a left to the
-    first row that makes one.
   - After `Add`, the entry copied into `State.Slot` and `State.Current` pointed at it, the chain's
     current open that [epic 1](rfc-22-smb-epic1.md) gives this epic to set.
   - If this subtask merges after E8's T8.3d, `OpenResult.Granted` kept as the entry's `Access`.
@@ -592,9 +595,11 @@ pkg/vfs, internal/vfs, pkg/metadata
     `FILE_OPEN_IF` opens it and `FILE_CREATE` is `STATUS_OBJECT_NAME_COLLISION`. Catches a regular file
     made in place of a directory.
   - §18's §6.1 type options row: a file, a directory, a symlink with `FILE_OPEN_REPARSE_POINT` and
-    `dir:stream` with each type option, the stream once T2.5's rows are served. The refused ones again
-    with `FILE_DELETE_ON_CLOSE` and `DELETE`: the same status, and the object still there once the session
-    has ended. Catches an open, and so a delete, of an object of the other type.
+    `dir:stream` with each type option, the stream once the store has named streams (the SMB plan's
+    §6.5). The refused ones again with `FILE_DELETE_ON_CLOSE` and `DELETE`: the same status, but for
+    the stream with `FILE_DIRECTORY_FILE`, which is `STATUS_NOT_SUPPORTED` before `Open` (R14), and
+    the object still there once the session has ended. Catches an open, and so a delete, of an
+    object of the other type.
   - `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` on a directory, under `FILE_OPEN` and
     `FILE_OPEN_IF`: `STATUS_FILE_IS_A_DIRECTORY`. The same on a symlink: the link itself opens. Catches the
     reparse option turning the type check off.
@@ -608,9 +613,9 @@ pkg/vfs, internal/vfs, pkg/metadata
     sends: `STATUS_INVALID_PARAMETER`. Catches the option refused before the name.
   - §18's §16.3 row on attributes at a create, but its NFSv4 step: catches an attribute asked at create
     lost, and a hidden file overwritten by a client that does not know it is hidden.
-  - An overwrite that names a stream, once T2.5's rows are served, and a `FILE_OPEN` of an existing file,
-    each with `FILE_ATTRIBUTE_HIDDEN`: the file's markers are its own. Catches markers replaced by an open
-    that may not.
+  - An overwrite that names a stream, once the store has named streams, and a `FILE_OPEN` of an
+    existing file, each with `FILE_ATTRIBUTE_HIDDEN`: the file's markers are its own. Catches
+    markers replaced by an open that may not.
   - The unbuffered steps of §18's generic-rights row, with a wrapper recording `Open`: catches an append
     right granted on an unbuffered open, and an access of 0 that reaches the service.
   - A `CREATE` with `DHnC` and one with `DH2C`, with a wrapper recording `Open`: catches a reconnect
@@ -645,7 +650,6 @@ pkg/vfs, internal/vfs, pkg/metadata
     file's own, 0 for the empty one (R16): catches a truncation, or a hint reported as allocated.
   - The checks `smb2.create.blob` makes after its allocation size, which §18 lists as a known failure,
     as tests of our own: catches a create context broken behind a failure we expect.
-  - A `TREE_DISCONNECT` of a tree with two opens: catches an open left in the service with no `FileId`.
   - A `CREATE` whose tree is disconnected during the `Open`: catches an open left without a
     `FileId`. One whose `Add` is refused for another cause, with a wrapper that answers `Open` with an
     `OpenID` past 40 bits and records `Close`: catches a second mutating call.
@@ -866,9 +870,10 @@ flowchart LR
   T1 --> T6["T7.5b CREATE"]
   T3 --> T6
   T4 --> T6
-  T25(["E2's T2.5, stream and directory rows"]) -.-> T6
+  ST(["the store's named streams, stream rows"]) -.-> T6
   T5 --> T6
-  OR(["#9071 and #9072, OpenRequest fields"]) --> T6
+  OT(["#9071, the type and symlink fields"]) --> T4 & T6
+  OM(["#9072, OverwriteMarkers"]) --> T6
   T1 & T3 --> T7
   T3 --> T8
   T6 --> T7["T7.6b READ and WRITE"]
@@ -889,16 +894,17 @@ A suggestion only: one pull request per subtask works as well.
 |----|----------|----------|-------|--------------|
 | 1 | T7.1, T7.8 | 5 | S2 | the wire bytes with no service call |
 | 2 | T7.2a (merged, #9047), T7.2b | 4 | S2; E3's T3.8 for T7.2b | the table and every way a request reaches it |
-| 3 | T7.3, T7.4 | 6 | PR 1 | pure translation and parsing of a `CREATE` |
+| 3 | T7.3, T7.4 | 6 | PR 1; #9071 for T7.4 | pure translation and parsing of a `CREATE` |
 | 4 | T7.5a (merged, #9045) | 1.5 | S2 | the service and the store alone |
-| 5 | T7.5b | 5 | PR 1, 2, 3, 4, E3's T3.8, #9071 and #9072; T2.5 for the stream and directory rows | the first row that opens a file |
+| 5 | T7.5b | 5 | PR 1, 2, 3, 4, E3's T3.8, #9071 and #9072; the store's named streams for the stream rows | the first row that opens a file |
 | 6 | T7.6a (merged, #9052) | 2 | S2 | the generator and `core` alone |
 | 7 | T7.6b, T7.7 | 6 | PR 5, 6, E3's T3.8 | the data path end to end |
 
 ## 9. Open points
 
 - **Moved work.** The SMB plan's T7.2 closes the open of a disconnected tree's `CREATE`; the call is
-  the handler's, so it is T7.5b's (D3).
+  the handler's, so it is T7.5b's (D3). The opens a `TREE_DISCONNECT` removes are closed by epic 6's
+  T6.1c.
 - **O1 to O4, settled.** The way `ExtA` reaches the service, the answer for conflicting or
   repeated create contexts, the stream split, and the reuse of a volatile half (the SMB plan's gaps
   28, 30 and 35) are now the RFCs' text
@@ -915,7 +921,7 @@ A suggestion only: one pull request per subtask works as well.
   - **O8, the type options.** RFC 22 §6.1 maps both (R42) and adds the refusal of a symlink (R43). SMB
     sets `DirectoryOnly`, `NonDirectory` and `RefuseSymlink`, and not `RegularOnly` (RFC 17 §3.0), so
     `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` no longer opens a directory. E8's T8.4b waits
-    for the fields, as T7.5b does.
+    for the fields, as T7.4 and T7.5b do.
   - **O9, a `READ` with no byte to answer.** RFC 22 §16.5 has the end-of-file row (R26, R36).
   - **O10, `CREATE`'s `FileAttributes`.** RFC 22 §16.3 maps them (R44). `smb2.create.gentest` is a known
     failure of §18, since `TEMPORARY` and `OFFLINE` are not stored.
