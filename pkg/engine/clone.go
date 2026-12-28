@@ -712,6 +712,12 @@ func (e *Engine) size(ctx context.Context, c *cloneRun, client bool) (journal.Ve
 // ponytail: each window's lookup joins the location, two batch reads more
 // per window, though narrow reads only whether Loc is present. Look up
 // without the join here if clone time shows it in a profile.
+//
+// ponytail: each carved span rescans and rebuilds the window's held runs,
+// so a window costs runs times spans: microseconds for ordinary layouts,
+// milliseconds for a window of a few hundred small offloaded rewrites. Cut
+// in one pass over both, as both are sorted, if a fragmented clone's wait
+// shows in a profile.
 func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []journal.Held) ([]journal.Held, error) {
 	if c.sb.flow == nil || c.db.flow == nil || len(held) == 0 {
 		return held, nil

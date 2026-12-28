@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"iter"
@@ -333,6 +334,75 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 	if got := calls.of(src); len(got) != 0 {
 		t.Errorf("covering lookups of the source %v, want none", got)
 	}
+}
+
+// A clone at a source offset, onto another destination offset, over
+// several copy windows is narrowed by each window's own lookup, at the
+// window's source offsets: a qualifying ref that only the second window
+// reaches is left to the adoption, and every other held byte is copied to
+// its destination offset.
+func TestACloneAtOffsetsAcrossWindowsIsNarrowedPerWindow(t *testing.T) {
+	r := newRemote(t, rigOpts{clones: true})
+	const (
+		window = engine.CopyBuf
+		srcOff = 4 * narrowChunk
+		dstOff = 9 * narrowChunk
+		n      = 2 * window
+		refAt  = 2 * window // in the second window, past the first's reach
+		refLen = 2 * narrowChunk
+	)
+	p := payload(n+2*srcOff, 18)
+	src, v := r.heldFile(t, "src", p)
+	r.carveHeld(t, src, refAt, p[refAt:refAt+refLen], v)
+	dst := r.create(t, "dst")
+	r.cloneReserving(t, src, dst, vfserr.Extent{SrcOff: srcOff, DstOff: dstOff, Len: n}, nil)
+
+	shift := int64(dstOff - srcOff)
+	want := []journal.Extent{
+		{Off: srcOff + shift, Len: refAt - srcOff},
+		{Off: refAt + refLen + shift, Len: srcOff + n - refAt - refLen},
+	}
+	if got := merged(r.copiedTo(t, dst)); !slices.Equal(got, want) {
+		t.Errorf("copies %v, want every held byte but the ref's, at destination offsets, %v", got, want)
+	}
+	r.read(t, dst, dstOff, p[srcOff:srcOff+n])
+}
+
+// merged is xs, sorted, with touching extents joined.
+func merged(xs []journal.Extent) []journal.Extent {
+	slices.SortFunc(xs, func(a, b journal.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	var out []journal.Extent
+	for _, x := range xs {
+		if k := len(out) - 1; k >= 0 && out[k].Off+out[k].Len == x.Off {
+			out[k].Len += x.Len
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// A clone from a share with no flow into one with a flow is not narrowed:
+// with offload off at the source, every held run is copied, as before
+// offload, and the source is never looked up.
+func TestACloneFromAShareWithoutAFlowIsNotNarrowed(t *testing.T) {
+	var calls *coveringCalls
+	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
+	other := r.shareInNamespace(t, "other")
+	r.openFlow(t, other)
+	p := payload(2*narrowChunk, 19)
+	src, v := r.heldFile(t, "src", p)
+	r.carveHeld(t, src, 0, p, v)
+	r.e.SetFlowForTest(r.share.ID, nil)
+	dst := r.createIn(t, other, "dst")
+	before := len(calls.of(src))
+	if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
+		t.Fatalf("Clone from the share with no flow: %v", err)
+	}
+	if got := calls.of(src)[before:]; len(got) != 0 {
+		t.Errorf("covering lookups of the source %v, want none", got)
+	}
+	r.readIn(t, other, dst, 0, p)
 }
 
 // staleCovering is the engine's content view with each covering lookup of
