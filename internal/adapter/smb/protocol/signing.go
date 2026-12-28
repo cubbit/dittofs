@@ -111,8 +111,9 @@ type Signer struct {
 // An AES-GMAC nonce is the message ID, then four bytes whose first holds the bits
 // below (MS-SMB2 3.1.4.1).
 const (
-	gmacNonceID = 8
-	gmacNonce   = gmacNonceID + 4
+	gmacNonceID   = 8
+	gmacNonceBits = 4
+	gmacNonce     = gmacNonceID + gmacNonceBits
 )
 
 // work is what one signature is computed in, kept for the next, so signing
@@ -176,7 +177,10 @@ func newSigner(alg SigningAlg, key []byte) *Signer {
 // its parallel rounds. AES-CMAC chains its blocks, so no library does much
 // better. It signs for a client that offers no AES-GMAC.
 func cmac(block cipher.Block) func(*work, []byte, byte) {
-	const padBit = 0x80                // the one bit that pads a short last block, zeros after it
+	const (
+		padBit = 0x80 // the one bit that pads a short last block, zeros after it
+		half   = aes.BlockSize / 2
+	)
 	var whole, cut [aes.BlockSize]byte // the subkeys K1 and K2
 	block.Encrypt(whole[:], whole[:])
 	double(&whole)
@@ -186,7 +190,10 @@ func cmac(block cipher.Block) func(*work, []byte, byte) {
 		x := w.out[:aes.BlockSize]
 		clear(x)
 		for len(msg) > aes.BlockSize {
-			subtle.XORBytes(x, x, msg[:aes.BlockSize])
+			// Two words, since a call of subtle.XORBytes costs more than so few bytes.
+			le := binary.LittleEndian
+			le.PutUint64(x, le.Uint64(x)^le.Uint64(msg))
+			le.PutUint64(x[half:], le.Uint64(x[half:])^le.Uint64(msg[half:]))
 			block.Encrypt(x, x)
 			msg = msg[aes.BlockSize:]
 		}

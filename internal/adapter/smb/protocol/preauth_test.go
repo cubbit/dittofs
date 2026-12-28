@@ -81,8 +81,7 @@ func through(t *testing.T, s core.Stages, off int, record, reply []byte, settle 
 
 // The published exchange's NEGOTIATE leaves its connection with the published
 // hash, and its session's messages go on from there to each hash the page
-// states. Another session's message, another command's, or a second NEGOTIATE's
-// moves neither.
+// states. Another session's message or another command's moves neither.
 func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 	legs := published(t)
 	conn := greeted(t)
@@ -104,10 +103,7 @@ func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 			t.Errorf("after the %s the session's hash is %x, want %x", l.name, session.sum, l.hash)
 		}
 	}
-	const messageID, unused = 24, 4 // MS-SMB2 2.2.1.2; the exchange spends 1 to 3
-	again := bytes.Clone(legs[0].msg)
-	again[messageID] = unused
-	for _, request := range [][]byte{legs[2].msg, legs[4].msg, again} {
+	for _, request := range [][]byte{legs[2].msg, legs[4].msg} {
 		through(t, stages, 0, request, legs[3].msg, func() {})
 	}
 	if got := conn.Preauth(); !bytes.Equal(got.sum[:], legs[1].hash) {

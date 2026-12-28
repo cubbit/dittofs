@@ -12,15 +12,25 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
+// Where a header holds its flags, its session and its signature, and the flag that
+// says it is signed (MS-SMB2 2.2.1.2).
+const (
+	flagsAt      = 16
+	sessionAt    = 40
+	signatureAt  = 48
+	signatureEnd = signatureAt + wire.SignatureLen
+	flagSigned   = 0x08
+)
+
 // asked is a request on session, signed by its client with s, or unsigned where
 // s is nil.
 func asked(cmd uint16, flags, next uint32, id, session uint64, s *Signer) []byte {
 	msg := request(cmd, flags, next, id, 8, 0xa5)
-	binary.LittleEndian.PutUint64(msg[40:], session)
+	binary.LittleEndian.PutUint64(msg[sessionAt:], session)
 	if s != nil {
-		msg[16] |= 0x08 // SMB2_FLAGS_SIGNED
+		msg[flagsAt] |= flagSigned
 		sig := s.signature(msg, senderClient)
-		copy(msg[48:], sig[:])
+		copy(msg[signatureAt:], sig[:])
 	}
 	return msg
 }
@@ -34,7 +44,7 @@ func spoiled(msg []byte) []byte {
 // signs reports whether reply is signed as s signs it.
 func signs(s *Signer, reply []byte) bool {
 	sig := s.signature(reply, senderServer)
-	return reply[16]&0x08 != 0 && bytes.Equal(reply[48:64], sig[:])
+	return reply[flagsAt]&flagSigned != 0 && bytes.Equal(reply[signatureAt:signatureEnd], sig[:])
 }
 
 // replied is what h's request is answered with status once the security stage
@@ -80,6 +90,7 @@ func TestARequestsSignatureIsChecked(t *testing.T) {
 			{name: "an async CANCEL under message ID 0", msg: asked(cmdCancel, wire.FlagAsyncCommand, 0, 0, keyed, s), signed: true},
 			{name: "a CANCEL, altered", msg: spoiled(asked(cmdCancel, 0, 0, 7, keyed, s)), err: vfs.ErrAccess, closes: true},
 			{name: "a CANCEL, unsigned", msg: asked(cmdCancel, 0, 0, 7, keyed, nil), err: vfs.ErrAccess},
+			{name: "a CANCEL, unsigned, on no session", msg: asked(cmdCancel, 0, 0, 7, 0, nil)},
 			{name: "malformed", msg: asked(cmdRead, 0, 68, 0, keyed, s), err: core.ErrDecode}, // a NextCommand that is no step
 			{name: "a CANCEL, malformed", msg: asked(cmdCancel, 0, 68, 7, keyed, s), err: wire.ErrNextCommand, closes: true},
 		} {
@@ -107,14 +118,14 @@ func TestARequestsSignatureIsChecked(t *testing.T) {
 				continue
 			}
 			reply := replied(t, conn, h, 0xC0000022)
-			if got := reply[16]&0x08 != 0; got != c.signed {
+			if got := reply[flagsAt]&flagSigned != 0; got != c.signed {
 				t.Errorf("%s: %s: its reply is signed: %v, want %v", name, c.name, got, c.signed)
 			}
 			if c.signed && !signs(s, reply) {
 				t.Errorf("%s: %s: its reply's signature does not verify", name, c.name)
 			}
-			if !c.signed && !bytes.Equal(reply[48:64], make([]byte, 16)) {
-				t.Errorf("%s: %s: its unsigned reply carries the signature %x", name, c.name, reply[48:64])
+			if !c.signed && !bytes.Equal(reply[signatureAt:signatureEnd], make([]byte, wire.SignatureLen)) {
+				t.Errorf("%s: %s: its unsigned reply carries the signature %x", name, c.name, reply[signatureAt:signatureEnd])
 			}
 		}
 	}
@@ -138,7 +149,7 @@ func TestBeforeADialectOnlyNegotiateIsServed(t *testing.T) {
 	if h == nil || !errors.Is(err, core.ErrDecode) {
 		t.Fatalf("a signed NEGOTIATE: header %v, error %v; want a header and core.ErrDecode", h, err)
 	}
-	if reply := replied(t, conn, h, 0xC000000D); reply[16]&0x08 != 0 {
+	if reply := replied(t, conn, h, 0xC000000D); reply[flagsAt]&flagSigned != 0 {
 		t.Error("the refusal of a signed NEGOTIATE is signed")
 	}
 }
@@ -211,7 +222,7 @@ func TestAChainIsSignedMemberByMember(t *testing.T) {
 				end = at[i+1]
 			}
 			reply := out.B[at[i]:end]
-			if by == nil && reply[16]&0x08 != 0 {
+			if by == nil && reply[flagsAt]&flagSigned != 0 {
 				t.Errorf("%s: reply %d is signed, whose request was not", name, i)
 			}
 			if by != nil && !signs(by, reply) {
@@ -220,6 +231,73 @@ func TestAChainIsSignedMemberByMember(t *testing.T) {
 		}
 		if n := len(conn.chained.keys); n != 0 {
 			t.Errorf("%s: %d signers are kept once the chain is answered, want none", name, n)
+		}
+	}
+}
+
+// A chain's first member is refused, and the reply to the second is signed all the
+// same: one related to a malformed member is of the session that names, and the
+// target of an unsigned CANCEL is still answered under its own key, though the
+// refusal carries its message ID. Catches either sent unsigned, which its client
+// drops.
+func TestARefusedMemberLeavesTheNextItsKey(t *testing.T) {
+	const keyed, target = 1, 2
+	for name, s := range signers() {
+		malformed := asked(cmdRead, 0, 72, 1, keyed, s)
+		malformed[4]++ // its StructureSize
+		for _, c := range []struct {
+			name        string
+			first, next []byte
+			err         error
+		}{
+			{"a malformed member", malformed, asked(cmdRead, related, 0, target, ^uint64(0), s), core.ErrDecode},
+			{"an unsigned CANCEL", asked(cmdCancel, 0, 72, target, keyed, nil), asked(cmdRead, 0, 0, target, keyed, s), vfs.ErrAccess},
+		} {
+			conn := talking(0x0311)
+			ss := newMemRegistry()
+			conn.Sessions = ss.connect()
+			if ss.setUp(conn.Sessions, Held{Signer: s}) != keyed {
+				t.Fatal("the session has another ID")
+			}
+			interim(t, received(t, conn, 0, 8), true) // which grants the IDs the chain takes
+			rec := &resources.Buf{B: append(bytes.Clone(c.first), c.next...)}
+			first, err := (security{conn}).Unwrap(decoded(t, conn, rec.B), rec, nil)
+			if first == nil || !errors.Is(err, c.err) {
+				t.Fatalf("%s: %s: header %v, error %v; want a header and %v", name, c.name, first, err, c.err)
+			}
+			second, err := (headerStage{conn}).Decode(rec, first.Next())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var prev core.Header
+			if second.Related() {
+				prev = first
+			}
+			if second, err = (security{conn}).Unwrap(second, rec, prev); err != nil {
+				t.Fatalf("%s: the member after %s: %v", name, c.name, err)
+			}
+			var out resources.Buf
+			var at int
+			for i, h := range []core.Header{first, second} {
+				if i > 0 {
+					if err := (headerStage{conn}).Chain(&out, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				at = len(out.B)
+				if err := (headerStage{conn}).Encode(h, 0xC0000022, &out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := (security{conn}).Wrap(first, &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.B[flagsAt]&flagSigned != 0 {
+				t.Errorf("%s: the refusal of %s is signed", name, c.name)
+			}
+			if !signs(s, out.B[at:]) {
+				t.Errorf("%s: the reply after the refusal of %s does not verify", name, c.name)
+			}
 		}
 	}
 }
@@ -240,7 +318,7 @@ func TestAnInterimIsNotSigned(t *testing.T) {
 		if err := (security{conn}).Wrap(h, out); err != nil {
 			t.Fatal(err)
 		}
-		if out.B[16]&0x08 != 0 || !bytes.Equal(out.B[48:64], make([]byte, 16)) {
+		if out.B[flagsAt]&flagSigned != 0 || !bytes.Equal(out.B[signatureAt:signatureEnd], make([]byte, wire.SignatureLen)) {
 			t.Errorf("%s: the interim is signed", name)
 		}
 		if final := replied(t, conn, hold{}.Final(h, true), 0); !signs(s, final) {

@@ -3139,8 +3139,8 @@ ran is handed to `Store` whatever its later members answered, a
 8881 §2.10.6.1.3). A compound whose `SEQUENCE` did not run changed no slot,
 and `Drop` is its end. A chain encodes each member's reply, joins them with
 `HeaderCodec.Chain`, which `core` calls between members only, and calls `Wrap`
-once on the joined record: SMB's `Wrap` pads the chain's last reply to 8
-(MS-SMB2 3.3.4.1.3, a SHOULD), signs each member over its own bytes,
+once on the joined record: SMB's `Wrap` pads the chain's last reply to 8, but for
+one that is alone in its record (MS-SMB2 3.3.4.1.3, a SHOULD), signs each member over its own bytes,
 `NextCommand` and padding included, and encrypts the record once. The joined record is one buffer, RFC 24 §2.5's
 `Join` of the members' reply buffers, which takes over their reservations: the
 runner appends each reply to it, `Chain` pointing the one before at it, and the
@@ -4233,10 +4233,11 @@ encrypted SMB message, the inner one. A connection with no transform has no
   run every message kind through each transform and back.
 
 > ponytail: unwrap on the reader. One connection's receive rate is capped by
-> one core's decryption, about 2 GB/s for AES-GCM; multichannel and NFS
-> `nconnect` spread a client over several readers. Move decryption to the
-> worker, with admission re-checked after it, when a single-connection
-> encrypted write benchmark (§6.10) shows the reader CPU-bound.
+> what one core decrypts or checks the signatures of, about 2 GB/s for AES-GCM
+> and less for AES-CMAC; multichannel and NFS `nconnect` spread a client over
+> several readers. Move both to the worker, with admission re-checked after
+> them, when a single-connection write benchmark (§6.10), encrypted or signed,
+> shows the reader CPU-bound.
 
 **What is not here.** Compression and encryption of stored content are
 [RFC 5](rfc-5-transforms.md)'s transforms, below the service: an adapter

@@ -266,6 +266,14 @@ func BenchmarkSign(b *testing.B) {
 					s.Sign(msg)
 				}
 			})
+			b.Run(fmt.Sprintf("%s/check/%d", name, size), func(b *testing.B) {
+				msg := request(cmdRead, 0, 0, 1, size-wire.HeaderLen, 0)
+				b.SetBytes(int64(size))
+				b.ReportAllocs()
+				for b.Loop() {
+					s.Check(msg)
+				}
+			})
 		}
 	}
 }

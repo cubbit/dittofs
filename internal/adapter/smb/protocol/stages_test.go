@@ -277,7 +277,7 @@ func newRouter() *router {
 // level NeedsNothing, on the router's connection, with a State on the
 // router's Conn that holds no session, tree, table or open. A related member
 // comes after one whose request is at level NeedsTree, a level it does not
-// take. Each is a connection's first, since a second NEGOTIATE is refused.
+// take.
 func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 	for cmd := uint16(0); cmd <= 0x0012; cmd++ {
 		for _, flags := range []uint32{0, related} {

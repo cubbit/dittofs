@@ -68,7 +68,22 @@ type Conn struct {
 
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
-	chained  chained
+
+	// negotiating is set by the connection's first SMB2 NEGOTIATE, whatever
+	// becomes of it. It is atomic since records are read at once, each chain on
+	// a goroutine of its own. An SMB1 NEGOTIATE needs no mark: its message ID is
+	// 0, which the window grants once, so it is the connection's first message
+	// or closes it.
+	//
+	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
+	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
+	// RFC 22 §4.1 closes on any second one, and which of two runs first would
+	// otherwise be a race. A client refused a dialect connects again. The close
+	// also drops the replies a chain still holds, so a chain of two is answered
+	// nothing, its first included. Overturned if a client is seen to send its
+	// second offer on the connection, or in the chain, of the first.
+	negotiating atomic.Bool
+	chained     chained
 
 	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
 	// about to be sent, and never changes after.

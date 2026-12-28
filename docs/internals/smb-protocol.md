@@ -259,8 +259,8 @@ are [RFC 22 §16.5](rfcs/rfc-22-smb.md)'s: an unserved command is
 `STATUS_NOT_SUPPORTED`, a request that does not decode
 `STATUS_INVALID_PARAMETER`, and a 3.1.1 client
 without SHA-512 `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no
-reply. A second `NEGOTIATE` or any other SMB1 message closes the connection, and
-so does a `VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE`, comes
+reply. A command before `NEGOTIATE`, a second `NEGOTIATE` or any other SMB1
+message closes the connection, and so does a `VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE`, comes
 on 3.1.1, or leaves less room than its 24-byte answer. An answer that turns on
 more than the error and the command, such as an earlier component of a path, is
 the handler's own error.

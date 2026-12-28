@@ -114,8 +114,8 @@ func (h *Header) SetSigned() {
 // msg: it stays valid while msg does, and only SetSigned, a reply's, writes
 // into it. A related member runs under the session and tree the caller
 // carried from the member before it, whatever its own header holds
-// (MS-SMB2 3.3.5.2.7.2); the caller writes them into the reply, never into
-// msg, whose bytes the client signed.
+// (MS-SMB2 3.3.5.2.7.2), and its reply echoes what that header holds, as
+// Samba's does.
 // Its body ends where its NextCommand steps to, or at the record's end for a
 // last member, so a body decoder stops at the next header rather than reading
 // past the member.

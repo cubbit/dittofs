@@ -25,13 +25,12 @@ const (
 )
 
 // Table's errors answer core's refusals as SMB does: a malformed message
-// STATUS_INVALID_PARAMETER, a command the table lacks, or sent before the
-// connection has a dialect, STATUS_NOT_SUPPORTED, one that needs a session and
-// has none STATUS_USER_SESSION_DELETED, a request cancelled STATUS_CANCELLED,
-// one the node or its connection has no room to hold
-// STATUS_INSUFFICIENT_RESOURCES, a second NEGOTIATE, a VALIDATE_NEGOTIATE_INFO
-// that closed its connection and a drain's refusal nothing, and any other error
-// STATUS_INTERNAL_ERROR, each also when wrapped.
+// STATUS_INVALID_PARAMETER, a command the table or the dialect lacks
+// STATUS_NOT_SUPPORTED, one that needs a session and has none
+// STATUS_USER_SESSION_DELETED, a request cancelled STATUS_CANCELLED, one the
+// node or its connection has no room to hold STATUS_INSUFFICIENT_RESOURCES, a
+// VALIDATE_NEGOTIATE_INFO that closed its connection and a drain's refusal
+// nothing, and any other error STATUS_INTERNAL_ERROR, each also when wrapped.
 func TestTableAnswersCoreRefusals(t *testing.T) {
 	errs := Table(&Handlers{}).Errors
 	for _, c := range []struct {
@@ -42,14 +41,13 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 	}{
 		{"a malformed message", core.ErrDecode, statusInvalidParameter, true},
 		{"a command the table lacks", core.ErrNotSupported, statusNotSupported, true},
-		{"a command before a dialect is chosen", core.ErrVersion, statusNotSupported, true},
+		{"a command the dialect lacks", core.ErrVersion, statusNotSupported, true},
 		{"a request its client cancelled", core.ErrCancelled, statusCancelled, true},
 		{"one more to wait than may", core.ErrTooManyPending, statusInsufficientResources, true},
 		{"a node pool that is spent", &vfs.Delay{Cause: vfs.DelayResources}, statusInsufficientResources, true},
 		{"a request a drain refuses", core.ErrDraining, 0, false},
 		{"one whose share moved", core.ErrMoved, 0, false},
 		{"a VALIDATE_NEGOTIATE_INFO refused", ioctl.ErrValidate, 0, false},
-		{"a second NEGOTIATE", protocol.ErrNegotiated, 0, false},
 		{"a request with no session", core.ErrNoSession, statusUserSessionDeleted, true},
 		{"a request with no tree", core.ErrNoTree, statusNetworkNameDeleted, true},
 		{"another error", errors.New("other"), statusInternalError, true},

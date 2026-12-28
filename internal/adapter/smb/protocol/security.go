@@ -60,11 +60,17 @@ type security struct{ conn *Conn }
 //
 // A malformed header is refused once its ID is taken, and under no key, since
 // nothing has proved the session it names. A malformed CANCEL closes the
-// connection: its answer would go out under its target's message ID.
+// connection: its answer would go out under its target's message ID. A second
+// NEGOTIATE closes it too, whatever became of the first (RFC 22 §4.1).
 func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (core.Header, error) {
 	v, ok := h.(*header)
 	if !ok {
 		return nil, errForeign
+	}
+	// Set whatever becomes of v, since a related member after it takes it on.
+	v.session = v.h.SessionID()
+	if p, ok := prev.(*header); ok { // the one before a related member
+		v.session = p.session
 	}
 	op := v.Op()
 	cancel, hello := op == wire.CommandCancel, op == wire.CommandNegotiate || op == OpMultiProtocol
@@ -75,31 +81,31 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 		return nil, v.flaw
 	case !cancel && !s.conn.credits.take(v.h.MessageID(), v.charge()):
 		return nil, errMessageID
+	case op == wire.CommandNegotiate && s.conn.negotiating.Swap(true):
+		return nil, errNegotiated
 	case v.flaw != nil:
 		return v, fmt.Errorf("%w: %v", core.ErrDecode, v.flaw)
 	case hello:
 		return v, s.negotiate(v, rec)
 	}
-	return s.verify(v, rec, prev)
+	return s.verify(v, rec)
 }
 
-// negotiate hashes a record that a NEGOTIATE opens while the connection has no
-// dialect, and keeps the hash with the request, whose reply Wrap adds. A second
-// NEGOTIATE closes the connection, and the record of one after an accepted
-// NEGOTIATE is not hashed. No session is there to sign a NEGOTIATE, so a signed
-// one is refused (MS-SMB2 3.3.5.2.4), unless the connection has a dialect: the
-// router closes it then.
+// negotiate hashes a record that the connection's NEGOTIATE opens, and keeps the
+// hash with the request, whose reply Wrap adds. No session is there to sign a
+// NEGOTIATE, so a signed one is refused (MS-SMB2 3.3.5.2.4).
 //
 // decision: what follows the NEGOTIATE in its record is hashed with it, and the
 // replies that follow its own: MS-SMB2 3.3.5.4 hashes to the last byte received.
 // A NEGOTIATE later in a chain is not hashed, which bounds the work to the
 // record's bytes, and its 3.1.1 connection, with no hash, sets up no session.
-// Hash that one too if a client is seen to send it.
+// Nor is a reply hashed that core sends in a record after the first. Hash either
+// if a client is seen to send such a chain.
 func (s security) negotiate(v *header, rec *resources.Buf) error {
-	if v.signed() && s.conn.dialect() == 0 {
+	if v.signed() {
 		return fmt.Errorf("%w: a signed NEGOTIATE", core.ErrDecode)
 	}
-	if v.off == 0 && v.Op() == wire.CommandNegotiate && s.conn.dialect() == 0 {
+	if v.off == 0 && v.Op() == wire.CommandNegotiate {
 		v.preauth = Preauth{}.Add(rec.B)
 	}
 	return nil
@@ -109,18 +115,21 @@ func (s security) negotiate(v *header, rec *resources.Buf) error {
 // one that a session with a key was sent unsigned (RFC 22 §4.1, MS-SMB2
 // 3.3.5.2.4). The refusal is signed only where the client signed and the server
 // has the key, a wrong signature's included, without which the client would
-// drop it and wait. A CANCEL that fails is never answered: its message ID is its
-// target's, whose own reply would then share an AES-GMAC nonce with the refusal.
+// drop it and wait. A CANCEL whose signature does not verify is never answered:
+// its message ID is its target's, whose own reply would then share an AES-GMAC
+// nonce with the refusal.
 //
 // decision: a SESSION_SETUP that names a session this connection does not hold
 // goes on to its handler unchecked: it is a bind, whose session, dialect and
 // signature are checked in an order of their own (RFC 22 §4.2), or it names a
 // session that is gone. Overturned if a bind is ever told apart here.
-func (s security) verify(v *header, rec *resources.Buf, prev core.Header) (core.Header, error) {
-	v.session = v.h.SessionID()
-	if p, ok := prev.(*header); ok { // the one before a related member
-		v.session = p.session
-	}
+//
+// decision: an unsigned CANCEL that names no session the connection holds goes on
+// too, and ends the request it names, that of a session with a key included. MS-SMB2
+// 3.3.5.16 finds the request on the connection alone, so a client with no key yet
+// can cancel its SESSION_SETUP. Whoever can put one on the connection can cut the
+// connection as well. Overturned if a CANCEL comes to do more than end a wait.
+func (s security) verify(v *header, rec *resources.Buf) (core.Header, error) {
 	held := s.conn.held(v.session)
 	switch {
 	case !v.signed() && held != nil && held.Signer != nil:
@@ -129,7 +138,7 @@ func (s security) verify(v *header, rec *resources.Buf, prev core.Header) (core.
 		return v, nil
 	case held == nil:
 		return v, core.ErrNoSession
-	case held.Signer == nil: // a session with no key, or none yet
+	case held.Signer == nil: // no key, or none yet, as MS-SMB2 3.3.5.2.4 answers it
 		return v, core.ErrNotSupported
 	}
 	ok, cancel := held.Signer.Check(v.message(rec)), v.Op() == wire.CommandCancel
@@ -192,9 +201,10 @@ func (s security) sign(v *header, reply *resources.Buf) error {
 		r := (*wire.Header)(reply.B[at:])
 		next := int(r.NextCommand())
 		signer := v.signer
-		// An interim is not signed (MS-SMB2 3.3.4.1.1). It shares its message
-		// ID, and so its AES-GMAC nonce, with the final reply, which is.
-		if r.Status() == wire.StatusPending {
+		// An interim is not signed (MS-SMB2 3.3.4.1.1), nor is the refusal of an
+		// unsigned CANCEL. Each shares its message ID, and so its AES-GMAC nonce,
+		// with a reply still to come, whose signer stays.
+		if r.Status() == wire.StatusPending || r.Command() == wire.CommandCancel {
 			signer = nil
 		} else if v.inChain() {
 			if s := s.conn.chained.take(r.MessageID()); at != 0 {

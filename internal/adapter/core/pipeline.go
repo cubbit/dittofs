@@ -507,10 +507,11 @@ func newPipeline(sh *shared, st Stages, l link) *pipeline {
 // protocol must answer a refusal before Route by a table it routes to.
 //
 // ponytail: unwrap on the reader. One connection's receive rate is capped by
-// one core's decryption, about 2 GB/s for AES-GCM; multichannel and NFS
-// nconnect spread a client over several readers. Move decryption to the
-// worker, with admission re-checked after it, when a single-connection
-// encrypted write benchmark shows the reader CPU-bound.
+// what one core decrypts or checks the signatures of, about 2 GB/s for AES-GCM
+// and less for AES-CMAC; multichannel and NFS nconnect spread a client over
+// several readers. Move both to the worker, with admission re-checked after
+// them, when a single-connection write benchmark, encrypted or signed, shows the
+// reader CPU-bound.
 func (p *pipeline) serve(rec *resources.Buf) *upgrade {
 	tr := p.begin(rec)
 	h, up, err := p.decode(rec)

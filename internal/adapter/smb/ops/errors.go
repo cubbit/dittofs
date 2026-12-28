@@ -151,9 +151,7 @@ func errorTable() *core.ErrorTable {
 		{Err: core.ErrNotLast, Status: fault},
 		// Never met: a chain sends its replies early rather than refuse one.
 		{Err: core.ErrReplyTooBig, Status: fault},
-		// decision: a command before NEGOTIATE meets ErrVersion first, since
-		// no row but NEGOTIATE's serves version 0, so ErrNotNegotiated is
-		// never the answer. Overturned by a row that serves it.
+		// Never met: a command before NEGOTIATE closes the connection unanswered.
 		{Err: core.ErrNotNegotiated, Status: fault},
 		// decision: STATUS_INVALID_HANDLE is what MS-SMB2 3.3.5.2.7.2 answers
 		// a related member with no file ID, which openOf refuses. No row needs
@@ -184,8 +182,6 @@ func errorTable() *core.ErrorTable {
 		{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
 		{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
 		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
-		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
-		{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -205,7 +201,7 @@ func errorTable() *core.ErrorTable {
 // each has a row on its one command alone, and Gaps asks one on every command.
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
-		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, ioctl.ErrValidate,
+		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
