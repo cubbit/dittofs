@@ -228,8 +228,10 @@ func whoOwner(scheme identity.Scheme) identity.Scheme {
 // anonymous, who_group a group, and either any other well-known principal,
 // which is neither.
 func whoKind(p entity.Principal, scheme identity.Scheme) bool {
-	if _, reserved := reservedID(p); p.Kind == entity.PrincipalSpecial && !reserved {
-		return true
+	if p.Kind == entity.PrincipalSpecial {
+		if _, reserved := reservedID(p); !reserved {
+			return true
+		}
 	}
 	return (scheme == identity.SchemeWhoGroup) == p.IsGroup()
 }

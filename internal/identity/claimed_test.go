@@ -20,8 +20,8 @@ func claim(uid, gid uint32, gids ...uint32) pid.Identity {
 // A claimed uid 0 maps to root and a claimed gid 0 to root's group: on a
 // share squashing nobody it is root, privileged, unauthenticated and no
 // admin; on a root-squashed share it acts as the Anonymous with no flag; on
-// no share it is mapped alone. A non-root uid claiming gid 0 holds root as
-// its group, a root squash leaving it, as RFC 18 §6.2 squashes only a caller
+// no share it is mapped alone. A non-root uid claiming gid 0 holds root's
+// group, a root squash leaving it, as RFC 18 §6.2 squashes only a caller
 // mapped to root.
 func TestClaimedRootByUIDAndGIDZero(t *testing.T) {
 	ctx := context.Background()
@@ -107,6 +107,45 @@ func TestClaimedUID65534IsSquashedOnlyByASquash(t *testing.T) {
 	}
 	if c.Principal != nobody.Principal || !c.Group.IsZero() || len(c.Groups) != 0 {
 		t.Errorf("uid 65534 squashing everyone: Principal %v, Group %v, Groups %v; want nobody, none, none", c.Principal, c.Group, c.Groups)
+	}
+}
+
+// A caller acting as the well-known anonymous without claiming gids is in the
+// group of gid 65534: one a share squashes, whatever it proved or claimed, one
+// proving nothing, and one whose uid no principal holds. A claimed uid 65534 no
+// share squashes is in the groups it claims alone, and a caller squashed to a
+// user in that user's. Catches an entry naming gid 65534 that misses the callers
+// a share squashed, whom a deny is there to hold.
+func TestWhoIsInAnonymoussGroup(t *testing.T) {
+	r := newResolving(t)
+	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: fileIDs("60000")}
+	r.user(t, nobody, 0)
+	alice := entity.User{Principal: entity.NewUser(), Name: "alice", IDs: fileIDs("1000")}
+	r.user(t, alice, 0)
+	eng := r.group(t, "eng", "")
+	engGID := gidOf(t, r, eng)
+	in, others := []entity.Principal{entity.AnonymousGroupPrincipal}, []entity.Principal(nil)
+	for _, c := range []struct {
+		name   string
+		id     pid.Identity
+		squash entity.Squash
+		anon   entity.Principal
+		want   []entity.Principal
+	}{
+		{"root, squashed", claim(0, 0, engGID), entity.SquashRoot, entity.AnonymousPrincipal, in},
+		{"alice, squashed", claim(1000, engGID), entity.SquashAll, entity.AnonymousPrincipal, in},
+		{"alice, signed in and squashed", ticket(alice.Principal, alice.Name), entity.SquashAll, entity.AnonymousPrincipal, in},
+		{"uid 65534, squashed", claim(65534, engGID), entity.SquashAll, entity.AnonymousPrincipal, in},
+		{"a caller proving nothing", pid.Identity{Proof: pid.ProofNone}, entity.SquashNone, entity.AnonymousPrincipal, in},
+		{"a uid no principal holds", claim(7777, engGID), entity.SquashNone, entity.AnonymousPrincipal, in},
+		{"uid 65534, claiming eng's gid", claim(65534, engGID), entity.SquashNone, entity.AnonymousPrincipal, []entity.Principal{eng}},
+		{"root, squashed to nobody", claim(0, 0), entity.SquashRoot, nobody.Principal, others},
+	} {
+		share := entity.SharePolicy{Share: r.sharing(t, grantTo(entity.Everyone, entity.AccessReadWrite)), Squash: c.squash, Anonymous: c.anon}
+		got, err := r.srv.Resolve(t.Context(), c.id, share, pid.ReadOnlyNotNarrowed)
+		if err != nil || !slices.Equal(got.Groups, c.want) {
+			t.Errorf("%s: %+v, %v; want the groups %v", c.name, got, err, c.want)
+		}
 	}
 }
 

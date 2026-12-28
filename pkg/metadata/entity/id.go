@@ -154,8 +154,9 @@ var (
 	RootPrincipal = Principal{PrincipalSpecial, PrincipalID{15: 0x0D}}
 	// RootGroupPrincipal and AnonymousGroupPrincipal are the groups gid 0 and
 	// 65534 map to, matched by a caller who holds the gid, whoever it is, and
-	// not by root or anonymous without it. Neither has a record or a member of
-	// its own, and no caller acts as one.
+	// not by root or anonymous without it. Resolution gives each its own group
+	// where it claims no gids. Neither has a record or a member of its own, and
+	// no caller acts as one.
 	//
 	// decision: a gid 0 or 65534 is a principal apart from the uid of the same
 	// number, as every other group is from every user. As one principal, an ACL

@@ -303,7 +303,7 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 	// 18 §6.2 has it, so a claimed non-root uid claiming gid 0 keeps root's
 	// group on a root-squashed share, where Linux's root_squash also squashes
 	// gid 0. root's group grants only what an ACL or a group grant gives it.
-	// Overturned if gid 0 is to be squashed with uid 0: drop root from an
+	// Overturned if gid 0 is to be squashed with uid 0: drop root's group from an
 	// unsquashed claimed caller's groups on a root share then.
 	// decision: a claimed identity is squashed before its grant is read, a
 	// proven one after. A grant on a claimed uid has no security value, since
@@ -472,11 +472,21 @@ func storeErr(err error) error {
 }
 
 // closure is every group p is in, directly or through nested groups, each
-// once, none in stop nor reached only through one. A failed read fails it
-// whole: a partial list can grant access by leaving out the group a deny
-// entry names.
+// once, none in stop nor reached only through one. Root and anonymous, which
+// have no record to be members by, are in the group of their own number. A
+// failed read fails it whole: a partial list can grant access by leaving out
+// the group a deny entry names.
+//
+// decision: a squashed caller, and one proving nothing, is in gid 65534's group,
+// as the Linux kernel's NFS server gives it that gid and Samba a guest nobody's.
+// An unsquashed claimed uid 0 or 65534 is in the groups it claims, as any claimed
+// uid is. Overturned if an operator needs squashed callers told apart from the
+// callers who claim the gid.
 func closure(ctx context.Context, pr metadata.Principals, p entity.Principal, stop ...entity.Principal) ([]entity.Principal, error) {
 	var out []entity.Principal
+	if g := p.OwnGroup(); g != p && !slices.Contains(stop, g) {
+		out = append(out, g)
+	}
 	for g, err := range pr.Groups(ctx, p, stop...) {
 		if err != nil {
 			return nil, unavailable(err)

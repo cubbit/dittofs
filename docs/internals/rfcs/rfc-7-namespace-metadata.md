@@ -567,7 +567,8 @@ credential group that resolves to no principal counts as no group on the
 credential, so the primary group applies. A
 principal with neither — no group on the credential and no primary group — gets
 its own principal as `Group`, a group of one, so the file is shared with nobody
-the owner did not choose; the create is not refused. A
+the owner did not choose; the create is not refused. Root and anonymous get the
+group of their own number instead ([RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)). A
 directory created under a setgid parent is itself setgid, so the rule carries
 down the tree. The rule is the same for every protocol, applied to what each
 protocol's credential carries. A fixed default group **MUST NOT** be used: it
@@ -2636,7 +2637,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N19 | An exclusive create stores its verifier in `CreateVerifier`, never in a time; a retry with the same verifier succeeds until the first `SetAttrs` clears it. |
 | N20 | A file has only the names its entries hold: no short name is generated. |
 | N21 | A directory's change info is reported with `atomic` false. |
-| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged; no fixed default group is ever assigned. |
+| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, for root and anonymous the group of their own number, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged; no fixed default group is ever assigned. |
 | N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included and only a read's move of `Access` apart ([§9.2](#9.2%20Timestamps)) — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
 | N24 | An explicit `Modify` or `Access` is applied in an existence commit after every write staged before it. |
 | N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of the owner or group of a file that is not a directory, clears setuid, and setgid with group execute, before the change is staged. |

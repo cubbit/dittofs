@@ -197,7 +197,7 @@ func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 		t.Fatalf("Find 65534: %v", err)
 	}
 	anonymous65534 := newFile(t, rn, "anon", vfs.CreateArgs{Kind: vfs.CreateRegular})
-	setFile(t, rn, anonymous65534, vfs.Attrs{}.WithOwner(anon).WithGroup(anon))
+	setFile(t, rn, anonymous65534, vfs.Attrs{}.WithOwner(anon).WithGroup(vfs.AnonymousGroupPrincipal))
 	args := append(anonymous, fattrVals(append(opaque([]byte("65534")), opaque([]byte("65534"))...), bitOwner, bitOwnerGroup)...)
 	for name, h := range map[string]vfs.Handle{"owned by anonymous": anonymous65534, "owned by no spelling": unspelled} {
 		before := file(t, rn, h)
@@ -225,8 +225,8 @@ func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 	if want := append(opHead(codeSetAttr, statusOK), append(words(uint32(len(m))), words(m...)...)...); !bytes.Equal(got, want) {
 		t.Errorf("the anonymous owner's SETATTR of 65534 on its own file answered %x, want %x", got, want)
 	}
-	if f := file(t, rn, anonymous65534); f.Owner != anon || f.Group != anon {
-		t.Errorf("the owner's SETATTR of 65534 left owner %v, group %v; want both %v", f.Owner, f.Group, anon)
+	if f := file(t, rn, anonymous65534); f.Owner != anon || f.Group != vfs.AnonymousGroupPrincipal {
+		t.Errorf("the owner's SETATTR of 65534 left owner %v, group %v; want %v, %v", f.Owner, f.Group, anon, vfs.AnonymousGroupPrincipal)
 	}
 }
 

@@ -84,6 +84,9 @@ var reservedIDs = map[uint32]struct{ user, group entity.Principal }{
 // reservedID is the number p holds by rule, a gid when p is a group; false for
 // any other principal.
 func reservedID(p entity.Principal) (uint32, bool) {
+	if p.Kind != entity.PrincipalSpecial {
+		return 0, false
+	}
 	for n, holder := range reservedIDs {
 		if p == holder.user || p == holder.group {
 			return n, true

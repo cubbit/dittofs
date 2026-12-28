@@ -230,8 +230,8 @@ so a principal matched by privilege would grant nothing anyone walks.
 | `0x0B` | built-in users | as authenticated users |
 | `0x0C` | **anonymous** | a caller whose `Principal` is it: a `None` caller, an anonymous or guest session, a caller squashed under a policy whose `Anonymous` is it (§6.2) |
 | `0x0D` | **root** | a caller whose `Principal` is it: a claimed uid 0, or a name an operator linked to it (§4.2) |
-| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0 |
-| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534 |
+| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0, or root whose groups are its closure (§6.3) |
+| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534, or anonymous whose groups are its closure, as a squashed caller's are (§6.3) |
 
 - **Anonymous** holds uid 65534, reserved to it, and its group gid 65534. It is
   never `authenticated`, never `admin` and never privileged.
@@ -239,8 +239,10 @@ so a principal matched by privilege would grant nothing anyone walks.
   where a share leaves it unsquashed (§6.5), and owns what it creates there, as
   the superuser does on a POSIX server.
 - **Neither group has a record**, so no user is made a member of one and no grant
-  names one. Root and anonymous are in their groups only by holding the gid, as
-  any caller is; a file one of them creates holding no group is given its group.
+  names one. The closure of root and of anonymous (§6.3) is its own group, so a
+  squashed caller is in anonymous's; a claimed uid 0 or 65534 no share squashes is
+  in the groups it claims, as any caller is. A file one of them creates holding no
+  group is given its group.
 - A caller whose `Authenticated` is unset matches neither authenticated users
   nor built-in users, though an entry naming its own principal does; what that
   means for a tree's ACL is
@@ -2767,9 +2769,12 @@ the principal before or after the squash depends on what the proof proved:
 | --- | --- |
 | `Claimed` | the claimed gid and supplementary gids, each mapped (§4.3); with `ManageGIDs` (deferred, §3.2), the mapped principal's closure instead, which for a directory principal includes the directory's groups |
 | `Secret` or `Ticket` | the closure of the principal's store memberships (§2.5), unioned with the groups of the evidence's verified SIDs and, for a directory principal, the directory's groups |
-| squashed, `None`, a principal with no file spelling | the `Anonymous` principal's closure |
+| squashed, `None`, a principal with no file spelling | the `Anonymous` principal's closure; for the well-known anonymous, its own group (§2.1) |
 
 - The closure is computed whole or the call fails (§2.5).
+- **A squashed caller holds gid 65534**, as the Linux kernel NFS server gives it
+  `anongid`: an entry naming that group, a deny above all, reaches the callers a
+  share squashed to the well-known anonymous.
 - **The groups of the evidence's verified SIDs** are, for each SID, the
   principal it maps to and that principal's store closure, so a deny entry
   naming a parent group of a PAC's group still matches. Each group is listed

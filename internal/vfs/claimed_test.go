@@ -267,3 +267,30 @@ func TestAnEntryForGIDZeroAppliesToACallClaimingIt(t *testing.T) {
 		}
 	}
 }
+
+// A deny naming anonymous's group holds back a caller the share squashes to the
+// well-known anonymous, though it claims another gid, and not one squashed to a
+// user. Catches a squashed caller left in no group, whom the deny then misses.
+func TestAnEntryForGID65534AppliesToASquashedCaller(t *testing.T) {
+	c := newClaimedShare(t)
+	ctx := t.Context()
+	h := c.file(t, "f", c.alice.Principal, 0o644)
+	_, err := c.SetACL(ctx, proven(c.fs.Admin.Principal, inLab), vfs.Target{H: h}, entity.ACL{Entries: []entity.ACE{
+		{Type: entity.ACEDeny, Mask: entity.ReadData, Who: entity.AnonymousGroupPrincipal},
+		{Type: entity.ACEAllow, Mask: entity.ReadData, Who: entity.Everyone},
+	}})
+	c.must(t, err)
+	for _, row := range []struct {
+		name string
+		anon entity.Principal
+		want entity.AccessMask
+	}{
+		{"squashed to anonymous", entity.AnonymousPrincipal, 0},
+		{"squashed to nobody", c.nobody.Principal, entity.ReadData},
+	} {
+		c.must(t, errOf(c.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: c.share, Squash: entity.SquashAll, Anonymous: row.anon}, policyVersion(t, c.cp, c.share))))
+		if got, err := c.Access(ctx, claimed(inLab, uid(t, c.bob), 100), h, nil, entity.ReadData); err != nil || got != row.want {
+			t.Errorf("bob %s: access %#x, %v; want %#x", row.name, got, err, row.want)
+		}
+	}
+}
