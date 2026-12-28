@@ -174,11 +174,18 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Without this the content's size and usage deltas reach the store with a
+		// later group commit, which may land between the two reads of the rows
+		// around a refused write.
+		if err := w.h.Node().Engine().CommitExistence(t.Context(), sh.ID, file.ID); err != nil {
+			t.Fatal(err)
+		}
+
 		caughtUp(t, w.h)
 		// The commit left usage deltas. A fold turn finding any rewrites the
 		// share's usage rows, and every advance of the clock releases a turn,
-		// which may come late, between the two reads of the rows around a
-		// refused write. One finding none rewrites nothing.
+		// which may come late, between those two reads. One finding none
+		// rewrites nothing.
 		deltas := append(keys.ID([]byte{keys.KindS}, sh.ID[:]), keys.SUd)
 		for len(rawRows(t, w.fault, deltas)) != 0 {
 			w.h.Clock().Advance(node.FoldInterval)
