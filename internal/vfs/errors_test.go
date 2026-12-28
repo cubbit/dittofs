@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -41,16 +42,29 @@ func TestTheStoresRetryAndLockCodesAreTheirOwn(t *testing.T) {
 }
 
 // A transaction still in conflict at its call's deadline committed nothing, so
-// the call is one to run again; one whose commit has an unknown outcome is not,
-// though what ended it was a conflict.
+// the call is one to run again.
 func TestAConflictPastItsDeadlineIsADelay(t *testing.T) {
 	conflict := fmt.Errorf("%w: %w", kv.ErrConflict, context.DeadlineExceeded)
 	if got := storeErr(conflict); !errors.Is(got, &vfs.Delay{Cause: vfs.DelayConflict}) {
 		t.Errorf("storeErr(%v): %v, want ErrDelay with the cause conflict", conflict, got)
 	}
-	unknown := fmt.Errorf("%w: %w", kv.ErrInDoubt, conflict)
-	if got := storeErr(unknown); !errors.Is(got, vfs.ErrUnavailable) || errors.Is(got, vfs.ErrDelay) {
-		t.Errorf("storeErr(%v): %v, want ErrUnavailable", unknown, got)
+}
+
+// A commit whose outcome is unknown may have changed the store, so it is
+// ErrUnavailable whatever the store met beside it: neither a delay, which has the
+// call run again, nor a refusal, which says that nothing changed.
+func TestACommitInDoubtIsNoOtherAnswer(t *testing.T) {
+	for _, beside := range []error{
+		fmt.Errorf("%w: %w", kv.ErrConflict, context.DeadlineExceeded),
+		entity.ErrDelay,
+		entity.ErrStale,
+		syscall.ENOSPC,
+		&merrs.StoreError{Code: merrs.ErrConflict, Message: "m"},
+		merrs.NewNotFoundError("doc", "entry"),
+	} {
+		if got := storeErr(fmt.Errorf("%w: %w", kv.ErrInDoubt, beside)); !errors.Is(got, vfs.ErrUnavailable) {
+			t.Errorf("in doubt beside %v: %v, want ErrUnavailable", beside, got)
+		}
 	}
 }
 

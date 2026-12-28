@@ -1,7 +1,10 @@
 package metadatatest
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -215,6 +218,47 @@ func testRenameLandedStopsALateCommit(t *testing.T, kvo Opener) {
 	}
 	if got, err := f.s.Opens().Of(ctx, f.share.ID, file.ID); err != nil || len(got) != 1 || string(got[0].Name) != "a" {
 		t.Errorf("the record after it: %+v, %v; want a", got, err)
+	}
+}
+
+// fullStore is a store that, once full, refuses every write not marked as freeing
+// space, as one below its free-space floor does.
+type fullStore struct {
+	kv.KV
+	full atomic.Bool
+}
+
+func (s *fullStore) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	return s.KV.Update(ctx, func(tx kv.Txn) error {
+		m := &markedTxn{Txn: tx}
+		if err := fn(m); err != nil || m.freeing || !s.full.Load() {
+			return err
+		}
+		return syscall.ENOSPC
+	})
+}
+
+// markedTxn is a transaction that knows whether it is marked.
+type markedTxn struct {
+	kv.Txn
+	freeing bool
+}
+
+func (t *markedTxn) Freeing() { t.freeing = true; t.Txn.Freeing() }
+
+// A full store still says that a rename has not landed, since the file can't be
+// removed, and so free its space, before it does.
+func testRenameLandedOnAFullStore(t *testing.T, kvo Opener) {
+	var store *fullStore
+	f := newFS(t, func(tb testing.TB) kv.KV { store = &fullStore{KV: kvo(tb)}; return store }, entity.FoldIdentity)
+	ns := f.s.Namespace()
+	_, file := f.create(f.admin, f.root, "a", regular(0o644))
+	store.full.Store(true)
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b")); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("a rename on a full store: %v, want it refused", err)
+	}
+	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
+		t.Errorf("what became of it: landed %v, %v; want that it has not, and no error", landed, err)
 	}
 }
 

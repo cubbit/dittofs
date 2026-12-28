@@ -260,7 +260,8 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 // their open state does: nothing is told and nothing closed, since the state
 // is gone rather than ended, and its references then miss. It returns the
 // clients that held any. A file's state is all of its shard, so no waiter is
-// left to serve.
+// left to serve. A file held by nothing but a rename not settled yet is in no
+// reference: it is left to the timer, which settles it.
 //
 // decision: a call admitted under the old instance, on a file holding no
 // state of s, that mints after the old state is dropped keeps its state,

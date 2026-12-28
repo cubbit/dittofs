@@ -9,22 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
-// storeRename is a rename of file's entry from in the share's root to to, made
-// as the service makes it: through Renamed, its transaction the store's rename.
+// storeRename is a rename of file's entry from in the share's root to to, in
+// directory into or the root too, made as the service makes it: through Renamed,
+// its transaction the store's rename.
 // around, when set, runs in the transaction's place and is given it. While
-// blind is set, each look for what became of it fails, as a store that has
-// stopped answering fails it.
+// blind is set, each look for what became of it, counted in looks, fails, as a
+// store that has stopped answering fails it.
 type storeRename struct {
 	f        *fixture
 	file     FileKey
 	from, to string
+	into     entity.Handle
 	around   func(commit func())
 	blind    atomic.Bool
+	looks    atomic.Int64
 }
 
 var errBlind = errors.New("the store does not answer")
@@ -35,11 +39,18 @@ func (r *storeRename) run(c context.Context) error {
 	if err != nil {
 		return err
 	}
+	into, toDir := root, dir
+	if r.into != nil {
+		into = r.into
+		if _, toDir, err = into.Parse(); err != nil {
+			return err
+		}
+	}
 	from, to := []byte(r.from), []byte(r.to)
 	var stored error
-	return r.f.Opens().Renamed(c, r.file, dir, from, dir, to, r.f.fs.Share.Fold, &RenameTx{
+	return r.f.Opens().Renamed(c, r.file, dir, from, toDir, to, r.f.fs.Share.Fold, &RenameTx{
 		Write: func(c context.Context, recs []entity.OpenRecord) error {
-			commit := func() { _, stored = ns.Rename(c, r.f.fs.Admin, root, from, root, to, recs...) }
+			commit := func() { _, stored = ns.Rename(c, r.f.fs.Admin, root, from, into, to, recs...) }
 			if r.around != nil {
 				r.around(commit)
 			} else {
@@ -48,6 +59,7 @@ func (r *storeRename) run(c context.Context) error {
 			return stored
 		},
 		Moved: func(c context.Context) (bool, error) {
+			r.looks.Add(1)
 			switch {
 			case !errors.Is(stored, kv.ErrInDoubt):
 				return false, nil
@@ -56,7 +68,7 @@ func (r *storeRename) run(c context.Context) error {
 			case c.Err() != nil:
 				return false, c.Err() // a store that waits for its answer ends with its context
 			}
-			return ns.RenameLanded(c, r.file.ID, root, from, root, to)
+			return ns.RenameLanded(c, r.file.ID, root, from, into, to)
 		},
 	})
 }
@@ -293,6 +305,7 @@ func TestAnUnknownRenameHoldsTheFilesRecords(t *testing.T) {
 				t.Error("the persistent open is gone")
 			}
 			rename.blind.Store(false)
+			h.clock.skip(settleAgain)
 			if err := c.call(h); err != nil {
 				t.Errorf("once it is known: %v", err)
 			}
@@ -322,7 +335,7 @@ func TestAnUnknownRenameHoldsATimeout(t *testing.T) {
 		t.Errorf("stored past the Timeout, the rename unknown: %+v, want %+v", got, was)
 	}
 	rename.blind.Store(false)
-	f.idle(0)
+	f.idle(settleAgain)
 	if got := f.stored(t, file); len(got) != 0 || f.entryOf(file.ID) != nil {
 		t.Errorf("stored once it is known: %+v, want the open closed", got)
 	}
@@ -345,8 +358,102 @@ func TestAnUnknownRenameHoldsADurableOpensReconnect(t *testing.T) {
 		t.Errorf("while it is unknown: %v, want the error the look answered", err)
 	}
 	rename.blind.Store(false)
+	f.clock.skip(settleAgain)
 	if back, err := f.reconnect(a, o, m, s2); err != nil || string(back.Open.Name) != "moved" {
 		t.Errorf("once it is known: %+v, %v; want the open under moved", back.Open, err)
+	}
+}
+
+// A store that did not say what became of a rename is asked nothing more for
+// settleAgain, by the calls on that file, on another or by the timer, which are
+// answered what it said last; then one of them asks. Catches each call waiting
+// for the store in turn, which holds the last of many up for all their waits.
+func TestAnUnknownRenameIsNotLookedForByEachCall(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a := f.caller(t, smbMachine("pc-a"))
+	var files [2]FileKey
+	var renames [2]*storeRename
+	for i, name := range []string{"doc", "other"} {
+		var r OpenRequest
+		files[i], r = f.fileIn(t, name)
+		r.Access = rd
+		f.mustOpen(t, a, files[i], keep(r, entity.DurabilityPersistent, s1, time.Hour, byte(i+1)))
+		renames[i] = &storeRename{f: f, file: files[i], from: name, to: name + " moved"}
+		renames[i].blind.Store(true)
+		st.loseAt.Store(st.updates.Load() + 1)
+		if err := renames[i].run(ctx); !errors.Is(err, errWrite) {
+			t.Fatalf("a rename whose reply was lost: %v, want the store's error", err)
+		}
+	}
+	looks := func() int64 { return renames[0].looks.Load() + renames[1].looks.Load() }
+	calls := func(want error) {
+		t.Helper()
+		for range 3 {
+			for _, file := range files {
+				if err := f.Checks().CheckChange(ctx, a, file, nil, ChangeRemove); !errors.Is(err, want) {
+					t.Errorf("a removal: %v, want %v", err, want)
+				}
+			}
+		}
+	}
+	if n := looks(); n != 2 {
+		t.Fatalf("%d looks by the two renames, want one each", n)
+	}
+	calls(errBlind)
+	f.idle(settleAgain - 1)
+	if n := looks(); n != 2 {
+		t.Errorf("%d looks within %v of the last, want no more than the renames' own 2", n, settleAgain)
+	}
+	f.clock.skip(1)
+	calls(errBlind)
+	if n := looks(); n != 3 {
+		t.Errorf("%d looks once %v passed, want one more", n, settleAgain)
+	}
+	renames[0].blind.Store(false)
+	renames[1].blind.Store(false)
+	f.clock.skip(settleAgain)
+	calls(nil)
+}
+
+// A file another client's close marks for deletion as a rename of it begins is
+// deleted under its new name, after a crash too: the mark's record follows the
+// rename, whether it was committed, was found out later, or the record's write
+// failed at first. Catches the old name kept there, under which the last close
+// after a crash removes nothing.
+func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
+	for _, when := range []string{"committed", "found out later", "the record refused"} {
+		t.Run(when, func(t *testing.T) {
+			fs, st := failingFS(t)
+			f := reopen(t, fs, &fakeClock{})
+			a, b := f.caller(t, smbMachine("pc-a")), f.caller(t, smb("pc-b"))
+			file, r := f.fileIn(t, "doc")
+			r.Access = rd
+			f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+			r.Access, r.DeleteOnClose = rd|del, true
+			f.close(t, b, f.mustOpen(t, b, file, r))
+			sub, dir := fs.Create(t, fs.Admin, fs.Root, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o755})
+			rename := &storeRename{f: f, file: file, from: "doc", to: "moved", into: sub}
+			var want error
+			switch when {
+			case "found out later":
+				want = errWrite
+				rename.blind.Store(true)
+				st.loseAt.Store(st.updates.Load() + 1)
+			case "the record refused":
+				st.updateAt.Store(st.updates.Load() + 2)
+			}
+			if err := rename.run(ctx); !errors.Is(err, want) {
+				t.Fatalf("the rename: %v, want %v", err, want)
+			}
+			if when != "committed" {
+				rename.blind.Store(false)
+				f.idle(settleAgain)
+			}
+			if d, ok, err := fs.Store.Opens().DeletePending(ctx, file.Share, file.ID); err != nil || !ok || string(d.Name) != "moved" || d.Parent != dir.ID {
+				t.Errorf("the mark's record: %+v, %v, %v; want moved in %v", d, ok, err, dir.ID)
+			}
+		})
 	}
 }
 
@@ -385,13 +492,13 @@ func TestALastCloseWaitsForAnUnknownRename(t *testing.T) {
 			if res := f.close(t, a, o); res.Unlink != nil {
 				t.Errorf("the last close: %+v, want no unlink of a name not known", res.Unlink)
 			}
-			f.idle(0)
+			f.idle(settleAgain)
 			f.later.Wait()
 			if len(f.sink.closed) != 0 {
 				t.Errorf("handed over while it is unknown: %+v", f.sink.closed)
 			}
 			rename.blind.Store(false)
-			f.idle(0)
+			f.idle(settleAgain)
 			f.later.Wait()
 			got := f.sink.closed
 			if len(got) != 1 || got[0].f != file.ID || got[0].r.Unlink == nil || string(got[0].r.Unlink.Name) != want || got[0].r.Unlink.Parent != r.Via {

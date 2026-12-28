@@ -63,7 +63,8 @@ var components = []struct {
 	// A commit whose outcome was never learnt answers before what the
 	// transaction met after it, which may be that commit's own change. The
 	// request may be sent again: if it was carried out, its key's record or its
-	// precondition tells.
+	// precondition tells. A POST with neither tells nothing, so it may be
+	// carried out twice.
 	{kv.ErrInDoubt, answerOf{http.StatusServiceUnavailable, "in_doubt", true}},
 	{merrs.ErrInDoubt, answerOf{http.StatusServiceUnavailable, "in_doubt", true}},
 	{entity.ErrGenerationMismatch, answerOf{http.StatusPreconditionFailed, "generation_mismatch", false}},

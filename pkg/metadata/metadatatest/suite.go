@@ -181,6 +181,7 @@ func Run(t *testing.T, open Opener) {
 		{"RenameWritesTheMovedOpens", testRenameWritesTheMovedOpens},
 		{"RenameLanded", testRenameLanded},
 		{"RenameLandedStopsALateCommit", testRenameLandedStopsALateCommit},
+		{"RenameLandedOnAFullStore", testRenameLandedOnAFullStore},
 		{"RenameUnderItself", testRenameUnderItself},
 		{"RenameLoopRace", testRenameLoopRace},
 		{"RenameOverRacesCreate", testRenameOverRacesCreate},

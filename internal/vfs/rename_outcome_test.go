@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync/atomic"
@@ -110,6 +111,86 @@ func TestALastCloseDuringAnUnknownRenameStillDeletes(t *testing.T) {
 		d.clock.Advance(openstate.SweepEvery)
 		return !d.named(t, "moved")
 	})
+}
+
+// The names a rename gave are its own once it has answered, though what became of
+// it is asked later: its caller may use their bytes for another request by then.
+// Catches the entry looked for under those other bytes, taken for moved, and a
+// delete on close that then removes nothing.
+func TestAnUnknownRenameKeepsItsOwnNames(t *testing.T) {
+	d, db := lossyDeleter(t)
+	ctx := t.Context()
+	d.fs.Create(t, d.fs.Admin, d.dir, "doc", metadata.Regular(0o644))
+	ref := d.marked(t, "doc", entity.DurabilityNone)
+	fromDir, from, toDir, to := bytes.Clone(d.dir), []byte("doc"), bytes.Clone(d.dir), []byte("moved")
+	silence(t, db)
+	if _, err := d.Rename(ctx, d.pc, vfs.Target{H: fromDir, Open: &ref}, from, toDir, to, false); !errors.Is(err, vfs.ErrUnavailable) {
+		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
+	}
+	for _, b := range [][]byte{fromDir, from, toDir, to} {
+		clear(b)
+	}
+	db.SetFault(nil)
+	d.clock.Advance(openstate.SweepEvery)
+	if _, err := d.Close(ctx, d.pc, ref, vfs.Seqs{}); err != nil || d.named(t, "moved") {
+		t.Errorf("the last close: %v, moved there %v; want it removed", err, d.named(t, "moved"))
+	}
+}
+
+// A rename whose transaction failed before its commit moved nothing, so the store
+// isn't asked what became of it and the file's next change is served at once.
+// Catches that failure taken for an unknown outcome: with the store failing, the
+// file's renames and closes are then held back for a rename that never was.
+func TestARenameThatNeverCommittedHoldsNothingBack(t *testing.T) {
+	d, db := lossyDeleter(t)
+	ctx := t.Context()
+	d.fs.Create(t, d.fs.Admin, d.dir, "doc", metadata.Regular(0o644))
+	ref := d.marked(t, "doc", entity.DurabilityNone)
+	failing, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: errNoReply}})
+	d.must(t, err)
+	db.SetFault(failing)
+	if err := d.renamed(ctx, ref, "doc", "moved"); err == nil {
+		t.Error("a rename on a failing store was answered as done")
+	}
+	db.SetFault(nil)
+	if err := d.renamed(ctx, ref, "doc", "moved"); err != nil || !d.named(t, "moved") {
+		t.Errorf("the next rename: %v, moved there %v; want it done", err, d.named(t, "moved"))
+	}
+}
+
+// busy is a store whose every write transaction after its first conflicts.
+type busy struct{ updates atomic.Int64 }
+
+func (b *busy) At(op string, _ []byte) (time.Duration, int, error) {
+	switch op {
+	case kvtest.OpUpdate:
+		b.updates.Add(1)
+	case kvtest.OpGet:
+		if b.updates.Load() > 1 {
+			return 0, 0, kv.ErrConflict
+		}
+	}
+	return 0, 0, nil
+}
+
+// Where the look for what became of a rename conflicts for as long as it lasts,
+// the next call on the file is answered ErrUnavailable, as the rename was: its
+// outcome is still unknown. Catches the conflict answered as a delay, which has the
+// client run the call again.
+func TestAnUnknownRenameIsNoDelay(t *testing.T) {
+	d, db := lossyDeleter(t)
+	d.fs.Create(t, d.fs.Admin, d.dir, "doc", metadata.Regular(0o644))
+	ref := d.marked(t, "doc", entity.DurabilityPersistent)
+	db.SetFault(&busy{})
+	db.LoseReply(errNoReply)
+	err := d.renamed(t.Context(), ref, "doc", "moved")
+	db.SetFault(nil)
+	if !errors.Is(err, vfs.ErrUnavailable) {
+		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
+	}
+	if _, err := d.Close(t.Context(), d.pc, ref, vfs.Seqs{}); !errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrDelay) {
+		t.Errorf("the open's close while it is unknown: %v, want ErrUnavailable and no delay", err)
+	}
 }
 
 // overdue is a call's context whose deadline passes when a transaction of the

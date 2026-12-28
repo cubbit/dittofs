@@ -29,6 +29,10 @@ type Table struct {
 	// then.
 	perSource atomic.Int64
 
+	// settleFrom is when, by the Clock, the store may be asked again what
+	// became of a rename, after an ask that failed.
+	settleFrom atomic.Int64
+
 	// files is split 256 ways by a FileID's first byte, which is random, so
 	// steps on different files rarely share a stripe's mutex. A stripe's mutex
 	// is held only to find, add or free an entry, never while a step runs.

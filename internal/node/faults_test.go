@@ -110,9 +110,9 @@ func (a *afterEntry) At(op string, key []byte) (time.Duration, int, error) {
 
 // A rename writes the new name in the record of each persistent open of the
 // file with the entry itself: a node that crashes when nothing after that
-// transaction was stored finds the open under the name the entry has. A record
-// written on its own would keep the old name, and a reconnected client's delete
-// on close would remove nothing.
+// transaction was stored finds the open under the directory and the name the
+// entry has. A record written on its own would keep the old ones, and a
+// reconnected client's delete on close would remove nothing.
 func TestCrashAfterARenameKeepsTheOpensNewName(t *testing.T) {
 	n := newFaultNode(t)
 	ctx := t.Context()
@@ -134,17 +134,26 @@ func TestCrashAfterARenameKeepsTheOpensNewName(t *testing.T) {
 		t.Fatalf("alice's persistent open: %v", err)
 	}
 
-	n.h.KV().SetFault(&afterEntry{})
-	if _, err := fs.Rename(ctx, rootCall(), vfs.Target{H: n.root}, []byte("doc"), n.root, []byte("moved"), false); err != nil {
+	sub, err := fs.Create(ctx, rootCall(), n.root, []byte("sub"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o755)})
+	if err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+
+	after := &afterEntry{}
+	n.h.KV().SetFault(after)
+	if _, err := fs.Rename(ctx, rootCall(), vfs.Target{H: n.root}, []byte("doc"), sub.Handle, []byte("moved"), false); err != nil {
 		t.Fatalf("the rename: %v", err)
+	}
+	if !after.written.Load() {
+		t.Fatal("the rename wrote no entry the fault knows, so nothing after it was refused")
 	}
 	n.h.Crash(t)
 	if err := n.h.Node().Start(ctx); err != nil {
 		t.Fatalf("Start after the crash: %v", err)
 	}
 	got, err := n.h.Store().Opens().Of(ctx, n.sh.ID, doc.File.ID)
-	if err != nil || len(got) != 1 || string(got[0].Name) != "moved" {
-		t.Errorf("the open's record after the crash: %+v, %v; want the entry's new name, moved", got, err)
+	if err != nil || len(got) != 1 || string(got[0].Name) != "moved" || got[0].Via != sub.File.ID {
+		t.Errorf("the open's record after the crash: %+v, %v; want the entry's new name, moved, in %v", got, err, sub.File.ID)
 	}
 }
 

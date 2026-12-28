@@ -275,6 +275,7 @@ func (n Namespace) RenameLanded(ctx context.Context, file entity.FileID, from en
 			landed = true
 			return nil
 		}
+		tx.Freeing() // one bounded write, until which the file can't be removed
 		return tx.Set(key, v)
 	})
 	return landed, err

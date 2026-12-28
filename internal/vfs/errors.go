@@ -58,6 +58,8 @@ func storeErr(err error) error {
 	switch {
 	case err == nil || neutral(err):
 		return err
+	case errors.Is(err, merrs.ErrInDoubt): // it may have committed, whatever it met after: not a call to run again, nor one refused
+		return fmt.Errorf("%w: %v", vfs.ErrUnavailable, err)
 	// decision: a handle the store places in another share than the call's is
 	// answered stale, not kept apart as the store keeps it, so a client drops
 	// the handle and looks the name up again. The service refuses a rename or
@@ -79,9 +81,7 @@ func storeErr(err error) error {
 		return &vfs.CrossError{Kind: vfs.CrossProject}
 	case errors.Is(err, entity.ErrDelay):
 		return &vfs.Delay{Cause: vfs.DelayFrozen}
-	case errors.Is(err, merrs.ErrTxnConflict) && !errors.Is(err, merrs.ErrInDoubt):
-		// Still in conflict at the call's deadline, with nothing committed. A
-		// call that may have committed is not one to run again.
+	case errors.Is(err, merrs.ErrTxnConflict): // still in conflict at the call's deadline, with nothing committed
 		return fmt.Errorf("%w: %v", &vfs.Delay{Cause: vfs.DelayConflict}, err)
 	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, metadata.ErrInconsistent):
 		return fmt.Errorf("%w: %v", vfs.ErrInconsistent, err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"sync/atomic"
 	"time"
@@ -742,6 +743,12 @@ func (fs *Filesystem) settling(ctx context.Context) (context.Context, context.Ca
 // the next start's grace, and no watch of the two directories reports the
 // rename. Have open state report the late answer if a store is seen to leave
 // outcomes unknown for longer than renameWait.
+//
+// ponytail: the rename's one transaction holds a record for each persistent open
+// made through the entry, and for each open of a file it replaces. A file with
+// more of them than the store takes in one transaction can't be renamed until
+// some close. Write them in several, under a mark that a start finishes from, if
+// a file is seen with that many.
 func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.File, from vfs.Handle, fromName []byte, to vfs.Handle, toName []byte, dst *vfs.File, replaces bool) (orphan metadata.Orphaned, landed bool, _ error) {
 	var open []entity.OpenRecord
 	if replaces {
@@ -752,8 +759,11 @@ func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.Fi
 		open = recs
 		defer func() { commit(landed && !orphan.File.IsZero()) }()
 	}
+	// The timer may ask Moved too, once the call has answered, and its caller may
+	// reuse the bytes of the names and the handles by then.
+	from, fromName, to, toName = bytes.Clone(from), bytes.Clone(fromName), bytes.Clone(to), bytes.Clone(toName)
 	var stored error
-	var moved atomic.Bool // the timer may ask Moved too, once Renamed has returned
+	var moved atomic.Bool
 	err := fs.opens.Renamed(ctx, keyOf(src), fileOf(from), fromName, fileOf(to), toName, a.share.Fold, &openstate.RenameTx{
 		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
 			orphan, stored = fs.meta.Namespace().Rename(ctx, a.caller.Identity, from, fromName, to, toName, append(recs, open...)...)
@@ -767,8 +777,11 @@ func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.Fi
 			ctx, cancel := fs.settling(ctx)
 			defer cancel()
 			yes, err := fs.meta.Namespace().RenameLanded(ctx, src.ID, from, fromName, to, toName)
+			if err != nil { // whatever ended the look, the rename may still have landed
+				return false, fmt.Errorf("%w: %w", merrs.ErrInDoubt, err)
+			}
 			moved.Store(yes)
-			return yes, err
+			return yes, nil
 		},
 	})
 	if stored != nil {

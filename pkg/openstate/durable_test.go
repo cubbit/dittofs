@@ -55,9 +55,7 @@ func (f *fixture) reconnect(who Caller, o Open, m ReconnectMatch, s entity.Sessi
 // idle moves the clock d, firing no sweep, then runs what the timer runs on
 // each file holding a disconnected open.
 func (f *fixture) idle(d time.Duration) {
-	f.clock.mu.Lock()
-	f.clock.now += d
-	f.clock.mu.Unlock()
+	f.clock.skip(d)
 	f.idx.Lock()
 	files := slices.Collect(maps.Keys(f.parked))
 	f.idx.Unlock()

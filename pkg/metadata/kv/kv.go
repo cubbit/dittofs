@@ -108,7 +108,9 @@ type Txn interface {
 	// Freeing marks the transaction as one that frees space: it removes a
 	// name or a file's content, and writes no more than the bounded records
 	// that removal touches. A transaction marks itself once it knows it frees
-	// space, so a rename marks itself only when it removes a target. A backend
+	// space, so a rename marks itself only when it removes a target. One that
+	// settles whether an earlier commit landed, until which a file can't be
+	// removed, marks itself too. A backend
 	// that refuses writes below a free-space floor may let a marked commit
 	// past that floor; any other backend ignores the mark.
 	Freeing()

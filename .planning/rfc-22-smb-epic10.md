@@ -216,8 +216,11 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 - After a rename commits, a crash at any later point leaves the entry and the record of each persistent open made through it under the new name.
 - After a rename that answers an error, the entry, the record and the open agree on one name, the old one or the new one, once `Moved` has answered.
 - While the outcome is unknown, no record of the file's opens is written or deleted, by a call or by the timer, no deferred unlink runs, and a reconnect, an unlink, a rename and the close of a persistent open are each answered `Moved`'s error and change nothing.
-- A store conflict still met at the call's deadline is `DelayConflict` on every call, and an error that wraps `kv.ErrInDoubt` never is.
-- A rename refused for want of free space leaves the file removable.
+- A store conflict still met at the call's deadline is `DelayConflict` on every call, and an error that wraps `kv.ErrInDoubt` never is: it is `ErrUnavailable`, whatever else it wraps.
+- A rename refused for want of free space leaves the file removable, and so does one whose outcome is asked for on a store that is full.
+- What a rename keeps past its call, its names and handles, is its own copy.
+- A pending delete follows a rename in its record as in memory.
+- A store that does not answer `Moved` is asked again once a second at most, however many calls and files wait.
 
 **Tests:** the steps of RFC 14 L75, read from the record after a restart. T10.2a repeats the crash with a reconnect.
 
@@ -230,6 +233,9 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 - A rename refused for want of free space, then an unlink of the file, which succeeds (catches: a refusal before the commit taken as an unknown outcome, so a full store cannot be emptied).
 - The last close of a file marked delete on close, its open volatile, while `Moved` fails, with no other call on the file after it: once `Moved` answers the timer, the file is gone under its current name (catches: the unlink run on the old name and dropped, a file no timer asks for).
 - On a share that folds case, `Report.txt` opened delete on close, renamed as `REPORT.TXT` to `new.txt` and closed: `new.txt` is gone (catches: `Renamed` comparing byte for byte).
+- A rename whose reply is lost, then the caller's bytes overwritten before `Moved` is asked again: the delete on close removes the file under its new name (catches: the names kept as slices of a request's buffer).
+- A file marked for deletion by another client's close as its rename begins: the mark's record has the new name, when `Moved` answered late and when the record's write failed at first too (catches: the mark moved in memory alone).
+- Several calls on two files whose renames are unknown: `Moved` is asked once a second in all (catches: each call waiting for the store in turn).
 - A rename whose conflict outlasts the deadline answers `DelayConflict`, and one whose commit has an unknown outcome does not (catches: a rename that may have committed held and run again).
 - A listing of the shares whose read of one share meets a conflict until the deadline answers `DelayConflict` and lists nothing (catches: the conflict taken for a paused share, so a share never read is listed or the call panics).
 - The `kvtest` suite: an error after a commit of unknown outcome wraps `kv.ErrInDoubt`, one raised by `fn` before any commit does not (catches: a retry's own error returned without the mark).

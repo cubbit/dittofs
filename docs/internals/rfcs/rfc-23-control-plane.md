@@ -1822,7 +1822,7 @@ status, and a test proves it total (§12):
 | `412`, `428` | §4.4 and §4.5 |
 | `422` | an idempotency key reused with another request |
 | `429` | sign-in throttled (§5.3), code `throttled`, so `api_sign_ins_total` counts it as that result |
-| `503` | the metadata store unreachable, the node still starting, or its API calls at their bound; with `Retry-After` |
+| `503` | the metadata store unreachable, a commit whose outcome it never answered (`in_doubt`), the node still starting, or its API calls at their bound; with `Retry-After` |
 
 An error the table does not name is answered `500` and counted; any increase is
 a bug, as RFC 20 treats an unmapped wire error.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -21,6 +22,10 @@ type RenameTx struct {
 	// itself.
 	Moved func(ctx context.Context) (bool, error)
 }
+
+// settleAgain is how long the store is left alone after it did not say what became
+// of a rename.
+const settleAgain = time.Second
 
 // renaming is a rename of a file's entry, or its removal.
 type renaming struct {
@@ -75,37 +80,44 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 			rec.Via, rec.Name = toDir, toName
 			kept, recs = append(kept, o), append(recs, rec)
 		}
-		if tx == nil {
+		var err error
+		if tx != nil {
+			err = tx.Write(ctx, recs)
+		}
+		switch {
+		case err != nil:
+			late := context.WithoutCancel(ctx)
+			r.moved = func() (bool, error) { return tx.Moved(late) }
+			e.renaming = r
+			e.states++ // it keeps the entry until the answer
+			t.settle(e)
+			if e.renaming != nil {
+				t.d.Logger.Warn("openstate: not known whether a rename was committed; its file's opens wait for the store to say", "file", e.file, "err", r.err)
+				t.idx.Lock()
+				t.parked[e.file] = struct{}{}
+				t.idx.Unlock()
+			}
+		case tx == nil:
 			t.move(e, r)
 			for _, o := range kept {
 				t.save(ctx, e, o)
 			}
-			return nil
-		}
-		err := tx.Write(ctx, recs)
-		if err == nil {
+		default:
 			t.move(e, r)
 			for _, o := range kept {
 				o.unsaved = false
 			}
-			return nil
 		}
-		ctx := context.WithoutCancel(ctx)
-		r.moved = func() (bool, error) { return tx.Moved(ctx) }
-		e.renaming = r
-		e.states++ // it keeps the entry until the answer
-		t.settle(e)
-		if e.renaming != nil {
-			t.idx.Lock()
-			t.parked[e.file] = struct{}{}
-			t.idx.Unlock()
+		if e.pendingUnsaved {
+			t.savePending(ctx, e)
 		}
 		return err
 	})
 }
 
 // move gives the opens of e made through r's old entry its new one, and the
-// delete pending that would remove it.
+// delete pending that would remove it, which a close may have left after the
+// service found none. Its record then has the old name, so it is marked unsaved.
 func (t *Table) move(e *entry, r *renaming) {
 	for _, o := range e.opens {
 		if !r.of(o.Via, o.Name) {
@@ -128,19 +140,22 @@ func (t *Table) move(e *entry, r *renaming) {
 	if p := e.pending; p != nil && r.toName != nil && r.of(p.Parent, p.Name) {
 		moved := *p
 		moved.Parent, moved.Name = r.to, slices.Clone(r.toName)
-		e.pending = &moved
+		e.pending, e.pendingUnsaved = &moved, true
 	}
 }
 
 // settle asks what became of the rename e waits on, if any, and moves the names
-// if it was committed.
+// if it was committed. An ask may wait for a store that does not answer, with the
+// file's other calls and the timer behind it, so for settleAgain after one that
+// failed the last answer stands, for the rename of any file asked about before.
 func (t *Table) settle(e *entry) {
 	r := e.renaming
-	if r == nil {
+	if r == nil || (r.err != nil && t.d.Clock.Elapsed() < time.Duration(t.settleFrom.Load())) {
 		return
 	}
 	moved, err := r.moved()
 	if r.err = err; err != nil {
+		t.settleFrom.Store(int64(t.d.Clock.Elapsed() + settleAgain))
 		return
 	}
 	e.dropRenaming()
@@ -190,7 +205,10 @@ func (e *entry) unlinkDue() *entity.DeleteRecord {
 func (t *Table) closedLater(f entity.FileID, unlink *entity.DeleteRecord) {
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	if sink := t.sink; sink != nil {
-		t.later.Go(func() { sink.Closed(f, CloseResult{Unlink: unlink}) })
+	sink := t.sink
+	if sink == nil {
+		t.d.Logger.Warn("openstate: delete on close dropped: the table stopped before a rename of the file was settled", "file", f)
+		return
 	}
+	t.later.Go(func() { sink.Closed(f, CloseResult{Unlink: unlink}) })
 }
