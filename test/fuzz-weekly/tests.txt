@@ -42,6 +42,7 @@ internal/adapter/smb/ops/FuzzCodec owner=llucian-iws
 # DCE/RPC over the named pipes, here only, as the nightly's cell has no minutes left.
 internal/adapter/smb/dcerpc/FuzzPDU owner=rif
 internal/adapter/smb/dcerpc/FuzzNDR owner=rif
+internal/adapter/smb/dcerpc/FuzzServices owner=rif
 # The mapping between stored names and the names SMB shows.
 internal/adapter/translate/FuzzSMBNames owner=rif
 # The messages of a sign-in, which arrive before the client has proved who it is. Minimization is

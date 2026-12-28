@@ -29,11 +29,15 @@ var outside = []string{
 
 // outsideTests is what an adapter's test files may import besides.
 var outsideTests = []string{
-	"github.com/pmezard/go-difflib/difflib",        // the frozen surface's test prints a diff against its golden files
-	"go.opentelemetry.io/otel/sdk/trace",           // the tracing SDK, whose provider records the spans a test reads
-	"go.opentelemetry.io/otel/sdk/trace/tracetest", // the SDK's span recorder, the sink those spans end in
-	"go.opentelemetry.io/otel/trace/noop",          // a tracer drawing no trace ID, as tracing off does
-	"gopkg.in/yaml.v3",                             // the NFS divergence list the wire scripts' tests read
+	"github.com/oiweiwei/go-msrpc/ndr",                  // the NDR decoder the RPC services' replies are checked with, no code of theirs
+	"github.com/oiweiwei/go-msrpc/msrpc/dtyp",           // the types those messages share with other interfaces
+	"github.com/oiweiwei/go-msrpc/msrpc/srvs/srvsvc/v3", // the server service's messages, as that decoder reads them
+	"github.com/oiweiwei/go-msrpc/msrpc/wkst/wkssvc/v1", // the workstation service's
+	"github.com/pmezard/go-difflib/difflib",             // the frozen surface's test prints a diff against its golden files
+	"go.opentelemetry.io/otel/sdk/trace",                // the tracing SDK, whose provider records the spans a test reads
+	"go.opentelemetry.io/otel/sdk/trace/tracetest",      // the SDK's span recorder, the sink those spans end in
+	"go.opentelemetry.io/otel/trace/noop",               // a tracer drawing no trace ID, as tracing off does
+	"gopkg.in/yaml.v3",                                  // the NFS divergence list the wire scripts' tests read
 }
 
 // fileIO is the standard library a wire package may not import, each with the
