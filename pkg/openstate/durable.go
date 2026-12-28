@@ -66,7 +66,8 @@ func (e *entry) unsaved() bool {
 // persistLease writes the record of each persistent open on e that g
 // covers, so each carries the lease's kind and epoch as they now stand.
 // The record of last, if it has one and g covers it, is written after every
-// other one.
+// other one. An open that only keeps an unlinked file has a record too,
+// written once: a start installs no such open, so the lease in it is not read.
 //
 // ponytail: one write per record, so a failure part way leaves the records
 // written before it ahead of the table. A refused open saves them again;
@@ -156,9 +157,9 @@ func (t *Table) endedLocked(c entity.ClientID, s entity.SessionRef) bool {
 
 // persistOpen writes o, just granted on e, where it is persistent or keeps an
 // unlinked file, and the persistent opens the lease covering it covers, whose
-// kind the open may have widened. o's record is written last, so a failed write of another
-// leaves none of o's. A failed write takes o back out, as if it was refused;
-// the caller puts a widened lease back.
+// kind the open may have widened. o's record is written last, so a failed write
+// of another leaves none of o's. A failed write takes o back out, as if it was
+// refused; the caller takes back what it was offered.
 //
 // decision: after a failed write a persistent o's record, which the store may
 // still have committed, is deleted once, best effort, finding none when the
@@ -518,7 +519,7 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		t.cmu.Lock()
 		delete(t.adopted, o.Client) // it came back: its installed state is its own again
 		t.cmu.Unlock()
-		res.Open, res.Grant = o.Open, e.grantOf(o)
+		res.Open, res.Grant = e.held(o), e.grantOf(o)
 		return nil
 	})
 	return res, err

@@ -636,8 +636,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		}
 		confirmed := t.ownerConfirmed(r)
 		res.Confirm = !confirmed && !r.Reclaim // a reclaimed owner confirmed itself before the loss
-		// The lease the offer may widen, put back when o's write fails, and
-		// its other opens' records saved again.
+		// The lease the offer may widen, put back when o's write fails.
 		var mine *grant
 		var was grantfsm.Grant
 		if !grace && confirmed {
@@ -655,19 +654,11 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 			// locks and deny mode for its whole Timeout after a disconnect.
 			o.Open = e.held(o)
 			if err := t.persistOpen(ctx, e, o); err != nil {
-				if mine != nil && e.grants[mine.id.Token] == mine {
-					mine.fsm = was
-					t.recount(mine)
-					for _, h := range e.opens {
-						if h.persistent() && h.Grant == mine.id {
-							t.save(ctx, e, h) // the failed write may have widened its record
-						}
-					}
-				}
+				t.takeBack(ctx, e, res.Grant, mine, was)
 				return err
 			}
 		}
-		res.Open = granted.Open
+		res.Open = e.held(granted)
 		return nil
 	})
 	if grace && errors.Is(err, ErrShareViolation) {
@@ -702,7 +693,7 @@ func (t *Table) reclaimHeld(ctx context.Context, e *entry, who Caller, r OpenReq
 			return err
 		}
 	}
-	res.Open = o.Open
+	res.Open = e.held(o)
 	res.Prior = &OpenPrior{Access: o.Mode.Access, Deny: o.Mode.Deny, Seq: o.Ref.Seq, Delete: o.Delete}
 	for _, g := range e.grants {
 		if own(g) {
@@ -748,8 +739,14 @@ func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r Ope
 // another session, another share or another file than e's, is ErrCreateInUse.
 // done is false when no open is named, and the create is made as any other.
 //
-// A replay naming no key is answered whatever covers the open, and so is one
-// naming a key where nothing does: the create may have been refused that key.
+// A replay naming no key is answered whatever covers the open.
+//
+// decision: a replay naming a key is answered too where the open is under no
+// key and no grant covers it, though the two keys differ (RFC 14 §8.1): the
+// create may have named that key and been refused it, and the open keeps no
+// note of that. The replay is still the opener's own, and is told of no grant.
+// Keep the key the create named on the open if a client is seen reusing a
+// create ID under another key.
 //
 // decision: replay eligibility is not kept. MS-SMB2 ends it on an open's
 // first LOCK and the other requests that clear IsReplayEligible, after which
@@ -944,8 +941,8 @@ func (v opens) Privileged(ctx context.Context, who Caller, f FileKey, o OpenRef)
 }
 
 // addOpen adds o, a new open of f, to e under its step, its shard already
-// listed in its client's record: its reference minted, and its record
-// written durable where the file has no entry.
+// listed in its client's record: its reference minted, and, where the file has
+// no entry, its ID taken and the open marked durable, for persistOpen to write.
 func (t *Table) addOpen(ctx context.Context, e *entry, f FileKey, o *open, r OpenRequest) error {
 	if err := t.mintOpen(e, o, f.Shard); err != nil {
 		return err

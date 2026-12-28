@@ -522,6 +522,38 @@ func (t *Table) uncover(e *entry, o *open) bool {
 	return true
 }
 
+// takeBack undoes offer's answer p to an open whose write then failed, as its
+// client is not told of it. mine, the lease the offer widened, goes back to was;
+// where mine is nil the offer made the grant, which is dropped, whatever other
+// opens it covers. The persistent opens under it are saved again, as the write
+// may have reached their records before it failed.
+func (t *Table) takeBack(ctx context.Context, e *entry, p *CachingGrant, mine *grant, was grantfsm.Grant) {
+	if p == nil {
+		return
+	}
+	g := e.grants[p.ID.Token]
+	if g == nil {
+		return // it covered the refused open alone, and went with it
+	}
+	if mine != nil {
+		g.fsm = was
+		t.recount(g)
+	} else {
+		t.dropGrant(e, g)
+	}
+	for _, h := range e.opens {
+		if h.Grant != p.ID {
+			continue
+		}
+		if mine == nil {
+			h.Grant = GrantID{}
+		}
+		if h.persistent() {
+			t.save(ctx, e, h)
+		}
+	}
+}
+
 // dropGrant drops g from e, under its step, with its reference and its count.
 // A recall in flight ends with it, so the request it delayed is not
 // overtaken by a grant to a holder that closed and opened again.

@@ -832,6 +832,41 @@ func TestRefusedOpenLeavesItsLeaseUnwidened(t *testing.T) {
 	}
 }
 
+// An open whose write fails takes the lease made for it back, though the lease
+// came to cover an earlier open under its key: that open is under no grant
+// again, held and stored, and nobody waits for a lease its client was never
+// told of.
+func TestRefusedOpenTakesBackTheLeaseMadeForIt(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a, b := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
+	file, r := f.fileIn(t, "disk")
+	r.Access, r.Lease = rd, LeaseKey{1}
+	r = keep(r, entity.DurabilityPersistent, s1, time.Minute, 1)
+	first, g := f.grantOpen(t, a, file, r)
+	if g != nil {
+		t.Fatalf("an open asking no caching was granted %+v", g)
+	}
+	late := r
+	late.Want, late.Durable.Create = rh, [16]byte{2}
+	st.updateAt.Store(st.updates.Load() + 2) // the earlier open's record is written first, its own fails
+	_, err := f.open(a, file, late)
+	st.updateAt.Store(0)
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("an open whose own write is refused: %v, want its error", err)
+	}
+	if err := f.check(); err != nil {
+		t.Errorf("after the refused open: %v", err)
+	}
+	r.Replay = true
+	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || res.Open.ID != first.ID || res.Open.Grant != (GrantID{}) || res.Grant != nil {
+		t.Errorf("the earlier open's replay: open %v under %v, grant %+v, %v; want open %v under none", res.Open.ID, res.Open.Grant, res.Grant, err, first.ID)
+	}
+	if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
+		t.Errorf("another client's write open after the refused open: %v", err)
+	}
+}
+
 // An open that widens a lease cut to none and whose write is refused leaves
 // the lease out of its client's grant budget, as it was.
 func TestRefusedOpenLeavesALeaseAtNoneUncounted(t *testing.T) {
@@ -869,7 +904,8 @@ func TestRefusedWideningOpenPutsTheLeaseRecordsBack(t *testing.T) {
 		a := f.caller(t, smbMachine("pc-a"))
 		file, r := f.fileIn(t, "disk")
 		r.Access, r.Lease, r.Epoch, r.Want = rd, LeaseKey{1}, ptr[uint16](1), GrantRead
-		f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+		first := keep(r, entity.DurabilityPersistent, s1, time.Hour, 1)
+		f.mustOpen(t, a, file, first)
 		r.Want = rwh
 		st.updateAt.Store(st.updates.Load() + 2)
 		_, err := f.Opens().Open(ctx, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 2))
@@ -879,6 +915,10 @@ func TestRefusedWideningOpenPutsTheLeaseRecordsBack(t *testing.T) {
 		}
 		if err := f.check(); err != nil {
 			t.Fatal(err)
+		}
+		first.Replay = true
+		if res, err := f.Opens().Open(ctx, a, file, first); err != nil || res.Grant == nil || res.Grant.Kind != GrantRead {
+			t.Fatalf("the earlier open's replay: grant %+v, %v; want its read lease", res.Grant, err)
 		}
 	}
 }
