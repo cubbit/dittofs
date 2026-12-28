@@ -117,7 +117,7 @@ type Faults struct {
 	Fail func(d remote.Direction, err error, times int) (undo func(), ok bool)
 	Lose func(times int) (undo func(), ok bool) // a put committed, its reply lost
 	Cut  func(d remote.Direction, after int64, times int) (undo func(), ok bool)
-	Flip func(off int64, times int) (undo func(), ok bool)                       // one byte of a get
+	Flip func(off int64, times int) (undo func(), ok bool)                       // the byte at block offset off of each get that covers it, as remote/memory's Flip; a get that does not cover off is neither changed nor counted
 	Hold func(d remote.Direction, at int64, times int) (release func(), ok bool) // at as remote/memory's Hold; End after a put's last byte
 	Link func(perCall, perByte time.Duration) (undo func(), ok bool)
 	Drop func(times int) (undo func(), ok bool) // a put's whole body received, the connection closed before any reply

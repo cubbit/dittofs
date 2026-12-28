@@ -241,12 +241,16 @@ func pastTheEnd(t *testing.T, e Env) {
 // released and run as far as it can, until the caller's next iteration
 // (RFC 3 §4.2, §7.1). A fetch that reads chunk 1 before yielding chunk 0
 // never yields it under the hold; one that decodes chunk 1 into chunk 0's
-// buffer changes the bytes the caller holds.
+// buffer changes the bytes the caller holds. A fetch of the whole block is
+// one get from the block's offset 0, so chunk 1's block offset is that get's
+// body byte.
 //
 // decision: the bytes are checked once the syncer has settled, which moves
 // no time, so under an opener whose get takes time chunk 1 may not have
 // been read when they are; the check is as strong as the opener's untimed
-// get, the in-memory opener's.
+// get, the in-memory opener's. A Faults field the row could wait on for the
+// get's reach past chunk 1 would overturn it: wait on that in place of the
+// settling.
 func yieldAtOnce(t *testing.T, e Env) {
 	id, f := openFlow(t, e)
 	cs := chunks(e, "yield at once", fetchChunks)
@@ -256,20 +260,23 @@ func yieldAtOnce(t *testing.T, e Env) {
 	given(t, ok, "a get held at a body byte")
 
 	var (
-		held      remote.Chunk // chunk 0 as yielded, borrowed until the next iteration
-		yielded   bool         // set before first closes once chunk 0 is held
-		first     = make(chan struct{})
-		firstOnce sync.Once
-		next      = make(chan struct{})
-		done      = make(chan struct{})
-		got       []remote.Chunk
-		errs      []error
+		held    remote.Chunk // chunk 0 as yielded, borrowed until the next iteration
+		yielded bool         // set before first closes once chunk 0 is held
+		first   = make(chan struct{})
+		next    = make(chan struct{})
+		done    = make(chan struct{})
+		got     []remote.Chunk
+		errs    []error
 	)
 
 	go func() {
 		defer close(done)
 		// A stream that ends before chunk 0 ends the row's wait too.
-		defer firstOnce.Do(func() { close(first) })
+		defer func() {
+			if !yielded {
+				close(first)
+			}
+		}()
 
 		for c, err := range f.Fetch(t.Context(), p.Name, nil, p.Census()) {
 			if err != nil {
@@ -279,7 +286,7 @@ func yieldAtOnce(t *testing.T, e Env) {
 
 			if len(got) == 0 {
 				held, yielded = c, true
-				firstOnce.Do(func() { close(first) })
+				close(first)
 
 				// The row's context ends before its cleanups close the
 				// syncer, so a row that stops early lets this call end.
@@ -315,7 +322,7 @@ func yieldAtOnce(t *testing.T, e Env) {
 	if held.Hash != cs[0].Hash {
 		t.Errorf("the first chunk yielded has hash %x, want chunk 0's %x", held.Hash, cs[0].Hash)
 	} else if i := firstDiff(held.Bytes, cs[0].Bytes); i >= 0 {
-		t.Errorf("chunk 0's bytes changed while its caller held it: %d bytes, first differing at byte %d, want its %d bytes unchanged", len(held.Bytes), i, len(cs[0].Bytes))
+		t.Errorf("chunk 0's %d bytes, after the hold, differ from the %d put at byte %d, want them unchanged until the caller's next iteration", len(held.Bytes), len(cs[0].Bytes), i)
 	}
 
 	close(next)
