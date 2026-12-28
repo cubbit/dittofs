@@ -121,9 +121,10 @@ func testGroupByChangeOwner(t *testing.T, kvo Opener) {
 }
 
 // A caller other than the owner, holding change the owner, names the owner and
-// the group in one change, or either beside a time it gives: all of it applies
-// when each part may be set, and none of it otherwise. Catches a time given
-// beside a new owner or group refused to one who may set both.
+// the group in one change, or either beside a time: all of it applies when each
+// part may be set, the server's time on write data alone and one the caller gives
+// on write attributes, and none of it otherwise. Catches a time beside a new owner
+// or group refused to one who may set both.
 func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -132,7 +133,7 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 	bob := f.member("bob", entity.Principal{}, staff)
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	at := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
-	both := entity.WriteOwner | entity.WriteAttributes
+	both, writer := entity.WriteOwner|entity.WriteAttributes, entity.WriteOwner|entity.WriteData
 	for _, row := range []struct {
 		name  string
 		right entity.AccessMask
@@ -144,12 +145,17 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), true},
 		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
 		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), true},
+		{"a group and a time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
+		{"a group and the server's time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
+		{"itself and the server's time, with write data", writer, entity.Attrs{}.WithOwner(bob.Principal).WithModifyNow(), true},
+		{"a group and the server's time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
+		{"a group and the server's time, with neither", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
 	} {
 		h, was := f.create(alice, pub, row.name, regular(0o644))
 		acl := entity.ACLFromMode(0o644, false)
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
 		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
-		_, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
+		got, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
 		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) {
 			t.Errorf("%s: %v, want applied %v, or ErrPermissionDenied", row.name, err, row.ok)
 		}
@@ -161,7 +167,12 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 			if row.set.Changes(entity.AttrGroup) {
 				group = staff
 			}
-			if row.set.Changes(entity.AttrModify) {
+			switch {
+			case row.set.Changes(entity.AttrModifyNow):
+				if modify = got.Modify; !modify.After(was.Modify) {
+					t.Errorf("%s: the modify time went from %v to %v", row.name, was.Modify, modify)
+				}
+			case row.set.Changes(entity.AttrModify):
 				modify = at
 			}
 		}
