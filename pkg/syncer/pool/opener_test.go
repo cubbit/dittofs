@@ -1,6 +1,7 @@
 package pool_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -28,6 +29,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
+	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -405,15 +407,19 @@ const openerWorkers = 2
 // inMemory is the Group A suite's opener over the in-memory store: a fresh
 // env, nothing registered, run inside the bubble synctest.Test gives the row.
 //
-// A mode's checksum is the store's, None unless the row picks one.
-//
-// ponytail: no encrypting mode, since no row yet asks one. Build the
-// encrypting chain in newCodec when a row does.
+// A mode's checksum is the store's, None unless the row picks one; an
+// encrypting mode's chain is aes-gcm, its data key from the in-memory
+// provider.
 func inMemory(t *testing.T, m syncertest.Mode) (syncertest.Env, bool) {
+	var cfg []transform.Config
+	k := keystest.NewMemory()
 	if m.Encrypt {
-		return syncertest.Env{}, false
+		cfg = []transform.Config{{Name: "aes-gcm"}}
+		k.Give(codecNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
 	}
-	return newEnvOver(t, openerWorkers, openerWorkers, envMax, m.Sum(remote.ChecksumNone)).suite(t), true
+	e := newCodecChain(t, envMax, m.Sum(remote.ChecksumNone), cfg, k)
+	startEnv(t, e, openerWorkers, openerWorkers, slog.New(slog.DiscardHandler))
+	return e.suite(t), true
 }
 
 func TestGroupASuiteOverTheInMemoryStore(t *testing.T) {
