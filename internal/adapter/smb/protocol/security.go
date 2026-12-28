@@ -26,10 +26,16 @@ type security struct{ conn *Conn }
 // A malformed header is refused here, once its ID is taken. A malformed CANCEL
 // closes the connection: its answer would go out under its target's message ID.
 //
-// It hashes a record that a NEGOTIATE opens, before the connection has a
-// dialect, and keeps the hash with the request, whose reply Wrap adds. A
-// NEGOTIATE later in a chain is not hashed, which bounds the work to the
-// record's bytes, and its connection, with no hash, sets up no 3.1.1 session.
+// It hashes a record that a NEGOTIATE opens while the connection has no
+// dialect, and keeps the hash with the request, whose reply Wrap adds. A second
+// NEGOTIATE closes the connection, so its record is not hashed.
+//
+// decision: what follows the NEGOTIATE in its record is hashed with it, and the
+// replies that follow its own: MS-SMB2 3.3.5.4 hashes to the last byte received.
+// A NEGOTIATE later in a chain is not hashed, which bounds the work to the
+// record's bytes, and leaves its 3.1.1 connection with no hash, so the keys of a
+// session there never match its client's. Hash that one too if a client is seen
+// to send it.
 func (s security) Unwrap(h core.Header, rec *resources.Buf, _ core.Header) (core.Header, error) {
 	v, ok := h.(*header)
 	if !ok {
@@ -43,7 +49,7 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, _ core.Header) (core
 	case v.flaw != nil:
 		return v, fmt.Errorf("%w: %v", core.ErrDecode, v.flaw)
 	}
-	if v.off == 0 && v.Op() == wire.CommandNegotiate {
+	if v.off == 0 && v.Op() == wire.CommandNegotiate && s.conn.dialect() == 0 {
 		v.preauth = Preauth{}.Add(rec.B)
 	}
 	return v, nil

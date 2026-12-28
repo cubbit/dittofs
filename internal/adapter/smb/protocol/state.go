@@ -40,10 +40,14 @@ type State struct {
 	TreeMade bool
 }
 
+// creditBytes is what one credit pays for, of a request or its answer (MS-SMB2
+// 3.3.5.2.5).
+const creditBytes = 64 << 10
+
 // Pays reports whether the request's CreditCharge covers n bytes, the larger of
-// what it carries and what it asks: a credit for each 64 KiB or part of it, a
-// charge of 0 covering one (MS-SMB2 3.3.5.2.5).
-func (s *State) Pays(n uint64) bool { return n <= uint64(max(s.Charge, 1))<<16 }
+// what it carries and what it asks: a credit for each creditBytes or part of it,
+// a charge of 0 covering one.
+func (s *State) Pays(n uint64) bool { return n <= uint64(max(s.Charge, 1))*creditBytes }
 
 // Conn is what one connection negotiated, shared by every State of its
 // requests.

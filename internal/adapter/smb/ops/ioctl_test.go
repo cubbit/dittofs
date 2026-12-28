@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 )
 
 // validating is a connection that negotiated what the captured
@@ -29,7 +30,7 @@ func TestACapturedValidateIsAnswered(t *testing.T) {
 	h := node()
 	h.Installation = id16("72656600000000000000000000000000") // the reference server's name, its GUID
 	got := smbharness.Row(t, adaptertest.NewRunner(t), Table(h), smbharness.Request{Msg: msg, Version: 0x0302, State: state})
-	const output = 64 + 48
+	const output = wire.HeaderLen + ioctlLen
 	if diff := smbharness.Diff(got.Msg, golden(t, "samba-ioctl-validatenegotiate-reply"), smbharness.Signature(),
 		smbharness.At("Capabilities", output, 4), smbharness.At("SecurityMode", output+20, 2)); diff != "" {
 		t.Error(diff)
@@ -44,12 +45,12 @@ func TestAnIoctlIsCheckedBeforeItsControlCode(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	const ( // the fields' offsets, from MS-SMB2 2.2.1.2 and 2.2.31
 		creditCharge = 6
-		ctlCode      = 64 + 4
-		fileID       = 64 + 8
-		maxInput     = 64 + 32
-		outputCount  = 64 + 40
-		maxOutput    = 64 + 44
-		flags        = 64 + 48
+		ctlCode      = wire.HeaderLen + 4
+		fileID       = wire.HeaderLen + 8
+		maxInput     = wire.HeaderLen + 32
+		outputCount  = wire.HeaderLen + 40
+		maxOutput    = wire.HeaderLen + 44
+		flags        = wire.HeaderLen + 48
 	)
 	type field struct {
 		at int
@@ -90,7 +91,7 @@ func TestAnIoctlIsCheckedBeforeItsControlCode(t *testing.T) {
 // An IOCTL with no input decodes with the byte its StructureSize counts and
 // without it, whatever its InputOffset says, as clients send both.
 func TestAnIoctlWithNoInputDecodes(t *testing.T) {
-	msg := golden(t, "samba-ioctl-networkinterfaces-request")[64:]
+	msg := golden(t, "samba-ioctl-networkinterfaces-request")[wire.HeaderLen:]
 	if len(msg) != 57 {
 		t.Fatalf("the captured request is %d bytes, want 57", len(msg))
 	}

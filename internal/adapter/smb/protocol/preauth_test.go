@@ -57,7 +57,7 @@ func greeted(t *testing.T) *Conn {
 	if !conn.credits.take(0, 1) {
 		t.Fatal("a new connection refuses message ID 0")
 	}
-	conn.credits.grant(3)
+	conn.credits.grant(4)
 	return conn
 }
 
@@ -81,7 +81,8 @@ func through(t *testing.T, s core.Stages, off int, record, reply []byte, settle 
 
 // The published exchange's NEGOTIATE leaves its connection with the published
 // hash, and its session's messages go on from there to each hash the page
-// states. Another session's message, or another command's, moves neither.
+// states. Another session's message, another command's, or a second NEGOTIATE's
+// moves neither.
 func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 	legs := published(t)
 	conn := greeted(t)
@@ -103,11 +104,14 @@ func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 			t.Errorf("after the %s the session's hash is %x, want %x", l.name, session.sum, l.hash)
 		}
 	}
-	for _, request := range []leg{legs[2], legs[4]} {
-		through(t, stages, 0, request.msg, legs[3].msg, func() {})
+	const messageID, unused = 24, 4 // MS-SMB2 2.2.1.2; the exchange spends 1 to 3
+	again := bytes.Clone(legs[0].msg)
+	again[messageID] = unused
+	for _, request := range [][]byte{legs[2].msg, legs[4].msg, again} {
+		through(t, stages, 0, request, legs[3].msg, func() {})
 	}
 	if got := conn.Preauth(); !bytes.Equal(got.sum[:], legs[1].hash) {
-		t.Errorf("its sessions moved the connection's hash to %x, want %x", got.sum, legs[1].hash)
+		t.Errorf("later messages moved the connection's hash to %x, want %x", got.sum, legs[1].hash)
 	}
 }
 
@@ -128,6 +132,7 @@ func TestAConnectionWithNoPreauthHash(t *testing.T) {
 		{"on 3.0.2", 0, legs[0].msg, func(c *Conn) func() { return settled(c, 0x0302) }},
 		{"refused", 0, legs[0].msg, func(*Conn) func() { return func() {} }},
 		{"behind another message", 64, chained, func(c *Conn) func() { return settled(c, 0x0311) }},
+		{"behind another message, with that one's reply", 0, chained, func(c *Conn) func() { return settled(c, 0x0311) }},
 	} {
 		conn := greeted(t)
 		through(t, core.Stages{Header: headerStage{conn}, Security: security{conn}}, c.off, c.record, legs[1].msg, c.settle(conn))

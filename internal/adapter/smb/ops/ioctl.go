@@ -31,8 +31,12 @@ type ioctlRequest struct {
 }
 
 // ioctlResponse is MS-SMB2 2.2.32's IOCTL response. No control code sends its
-// input back, so InputCount is a Reserved field here, and InputOffset is where
-// the input would be.
+// input back, so InputCount is always 0, and InputOffset is where the input
+// would be.
+//
+// ponytail: it has no field for an input returned, as a pass-through control
+// code's answer carries. Give it one, laid out before Output, with the first
+// code that returns it.
 type ioctlResponse struct {
 	_           uint16 `smb2:"size=49,empty"`
 	_           uint16

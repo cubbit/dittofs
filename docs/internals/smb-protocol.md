@@ -257,9 +257,9 @@ so the last three are answered `STATUS_USER_SESSION_DELETED` on every
 negotiated connection. An unserved command is
 `STATUS_NOT_SUPPORTED`, a request that does not decode `STATUS_INVALID_PARAMETER`, and a 3.1.1 client
 without SHA-512 `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no
-reply, and a second `NEGOTIATE`, any other SMB1 message or a
-`VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE` closes the
-connection. The rows mapping the service's errors land with the
+reply. A second `NEGOTIATE` or any other SMB1 message closes the connection, and
+so does a `VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE`, comes
+on 3.1.1, or leaves less room than its 24-byte answer. The rows mapping the service's errors land with the
 commands ([RFC 20 §4.5](rfcs/rfc-20-adapters.md)).
 
 ---

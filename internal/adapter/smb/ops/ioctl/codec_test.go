@@ -23,8 +23,8 @@ type codec interface {
 // The offsets of an IOCTL's input and output from its header, as the reference
 // server and its client lay them out (MS-SMB2 2.2.31, 2.2.32).
 const (
-	input  = 64 + 56
-	output = 64 + 48
+	input  = wire.HeaderLen + 56
+	output = wire.HeaderLen + 48
 )
 
 // vectors is the codec's golden suite, one of each kind for every row Table

@@ -43,8 +43,12 @@ const validateLen = 24
 var ErrValidate = errors.New("smb: a VALIDATE_NEGOTIATE_INFO refused")
 
 // validate answers a client of 2.1, 3.0 or 3.0.2 what its NEGOTIATE was
-// answered, on a session that signs both, and closes the connection where
-// MS-SMB2 3.3.5.15.12 has it closed.
+// answered, and closes the connection where MS-SMB2 3.3.5.15.12 has it closed.
+//
+// decision: it does not ask whether the request was signed, though an answer
+// that goes out unsigned proves its client nothing. Signing is the session's
+// rule, judged before any handler runs, and no session can be set up until
+// it is served. Ask it here if a session is ever set up that signs neither.
 func (h *Handlers) validate(_ context.Context, r *core.Request, c Call) ([]byte, error) {
 	if !c.File.AllOnes() {
 		return nil, fmt.Errorf("%w: a VALIDATE_NEGOTIATE_INFO that names a file", core.ErrDecode) // MS-SMB2 3.3.5.15
@@ -77,8 +81,9 @@ func refuses(dialect core.Version, n *protocol.Negotiated, c Call) error {
 	if _, err := a.DecodeWire(c.Input, dialect); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidate, err)
 	}
-	if !n.Client.Equal(protocol.Client{GUID: a.GUID, SecurityMode: a.SecurityMode, Capabilities: a.Capabilities, Dialects: a.Dialects}) {
-		return fmt.Errorf("%w: it does not repeat the connection's NEGOTIATE", ErrValidate)
+	said := protocol.Client{GUID: a.GUID, SecurityMode: a.SecurityMode, Capabilities: a.Capabilities, Dialects: a.Dialects}
+	if !n.Client.Equal(said) {
+		return fmt.Errorf("%w: it says %+v where the connection's NEGOTIATE said %+v", ErrValidate, said, n.Client)
 	}
 	return nil
 }

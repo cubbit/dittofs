@@ -20,7 +20,7 @@ type Handlers struct {
 type Call struct {
 	File  wire.FileID // the open it names, all ones from a code that names none
 	Input []byte      // the code's own request, a slice of the record
-	Room  uint32      // the most bytes of answer the client takes, its MaxOutputResponse
+	Room  uint32      // the most bytes of answer the client takes, its MaxOutputResponse: what a longer one is answered is the code's own rule
 }
 
 // Row is one control code: its handler, which reads and answers bytes its own

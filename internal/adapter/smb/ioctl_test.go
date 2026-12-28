@@ -18,6 +18,9 @@ import (
 const (
 	cmdIoctl          = 0x000B
 	validateNegotiate = 0x00140204
+
+	headerLen = 64 // a message's body follows it (MS-SMB2 2.2.1.2)
+	ioctlLen  = 56 // an IOCTL's fields, which its input follows (2.2.31)
 )
 
 // connected is SMB over the server's own stages, with every request's level
@@ -55,11 +58,11 @@ func serveConnected(t *testing.T, d adapter.Deps) netip.AddrPort {
 // ioctl is an IOCTL's body, written from MS-SMB2 2.2.31, whose FileId is
 // sixteen bytes of file.
 func ioctl(code uint32, file byte, room, flags uint32, input []byte) []byte {
-	b := make([]byte, 56)
+	b := make([]byte, ioctlLen)
 	binary.LittleEndian.PutUint16(b, 57)
 	binary.LittleEndian.PutUint32(b[4:], code)
 	copy(b[8:], bytes.Repeat([]byte{file}, 16))
-	binary.LittleEndian.PutUint32(b[24:], 64+56) // InputOffset
+	binary.LittleEndian.PutUint32(b[24:], headerLen+ioctlLen) // InputOffset
 	binary.LittleEndian.PutUint32(b[28:], uint32(len(input)))
 	binary.LittleEndian.PutUint32(b[44:], room) // MaxOutputResponse
 	binary.LittleEndian.PutUint32(b[48:], flags)
@@ -69,7 +72,7 @@ func ioctl(code uint32, file byte, room, flags uint32, input []byte) []byte {
 // repeats is the VALIDATE_NEGOTIATE_INFO request (MS-SMB2 2.2.31.4) that says
 // what neg, a NEGOTIATE (2.2.3), said.
 func repeats(neg []byte) []byte {
-	body := neg[64:]
+	body := neg[headerLen:]
 	b := bytes.Clone(body[8:28]) // Capabilities, ClientGuid
 	b = append(b, body[4:6]...)  // SecurityMode
 	b = append(b, body[2:4]...)  // DialectCount
