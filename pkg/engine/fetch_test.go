@@ -126,9 +126,11 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	r := &remoteRig{logs: &lockedBuffer{}, spans: &spanSink{}}
 	deps := []func(*engine.Deps){func(d *engine.Deps) {
 		d.Logger = slog.New(slog.NewTextHandler(r.logs, nil))
-		if c, ok := d.Content.(metadata.Content); ok {
-			d.Content = c.WithLogger(d.Logger) // as the fixture passes its own
+		c, ok := d.Content.(metadata.Content)
+		if !ok {
+			t.Fatalf("the unit's content view is %T, want the store's to give the rig's logger", d.Content)
 		}
+		d.Content = c.WithLogger(d.Logger) // the rig's logger in place of the unit's
 		d.Tracer = r.spans.tracer
 		if o.content != nil {
 			d.Content = o.content(d.Content)
@@ -412,6 +414,13 @@ func (r *remoteRig) shareFile(t *testing.T, s entity.ShareID, c []byte) entity.F
 	_, made := r.fs.Create(t, r.fs.Admin, r.rootOf(t, s), "carved", metadata.Regular(0o644))
 	r.exist(t, s, made.ID, 0, int64(len(c)))
 	r.carve(t, s, made.ID, [][]byte{c}, cref{n: int64(len(c))})
+	return made.ID
+}
+
+// createIn creates an empty file name in share s.
+func (r *remoteRig) createIn(t *testing.T, s entity.ShareID, name string) entity.FileID {
+	t.Helper()
+	_, made := r.fs.Create(t, r.fs.Admin, r.rootOf(t, s), name, metadata.Regular(0o644))
 	return made.ID
 }
 

@@ -8,20 +8,19 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // narrowChunk is the chunk the narrowing rows carve a file's bytes into.
 const narrowChunk = 4 * kib
-
-// cloneBound is how long a narrowing row's clone may run before it fails.
-const cloneBound = 30 * time.Second
 
 // heldFile creates file name holding p at 0 through the engine's writes, its
 // existence committed, and answers it with the version the journal holds
@@ -61,27 +60,21 @@ func (r *remoteRig) carveHeld(t *testing.T, f entity.FileID, off int64, p []byte
 	return name
 }
 
-// cloneReserving clones x of src onto dst and answers the bytes the clone's
-// reservation held at its journal step.
-func (r *remoteRig) cloneReserving(t *testing.T, src, dst entity.FileID, x vfserr.Extent) int64 {
-	t.Helper()
-	return r.cloneAcross(t, src, dst, x, func() {})
-}
-
-// cloneAcross clones x of src onto dst, runs between once the clone's
-// journal step is staged and before the clone goes on, and answers the bytes
-// the clone's reservation held there.
-func (r *remoteRig) cloneAcross(t *testing.T, src, dst entity.FileID, x vfserr.Extent, between func()) int64 {
+// cloneReserving clones x of src onto dst, runs between, unless nil, once
+// the clone's journal step is staged and before the clone goes on, and
+// answers the bytes the clone's reservation held there.
+func (r *remoteRig) cloneReserving(t *testing.T, src, dst entity.FileID, x vfserr.Extent, between func()) int64 {
 	t.Helper()
 	staged, release := r.j.PauseClone()
 	t.Cleanup(release)
-	ctx, cancel := context.WithTimeout(t.Context(), cloneBound)
-	defer cancel()
+	ctx := bounded(t)
 	errc := make(chan error, 1)
 	go func() { errc <- r.e.Clone(ctx, r.share.ID, src, r.share.ID, dst, x) }()
 	within(t, "the clone never reached its journal step", staged)
 	reserved := r.j.Stats().ReservedBytes
-	between()
+	if between != nil {
+		between()
+	}
 	release()
 	if err := within(t, "the clone never answered", errc); err != nil {
 		t.Fatalf("Clone: %v", err)
@@ -162,7 +155,7 @@ func TestACloneCopiesOnlyWhatNoQualifyingRefCovers(t *testing.T) {
 			r := newRemote(t, rigOpts{clones: true})
 			src, dst := r.create(t, "src"), r.create(t, "dst")
 			want := c.lay(t, r, src)
-			reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: n})
+			reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: n}, nil)
 
 			if got := r.copiedTo(t, dst); !slices.Equal(got, c.want) {
 				t.Errorf("copies %v, want %v", got, c.want)
@@ -175,27 +168,31 @@ func TestACloneCopiesOnlyWhatNoQualifyingRefCovers(t *testing.T) {
 	}
 }
 
-// A ref over a held run whose chunk record is gone leaves the run to the
-// journal's copy: the destination reads its bytes, never Lost.
+// A ref over a held run whose chunk is gone leaves the run to the journal's
+// copy: the destination reads its bytes, never Lost.
 func TestAHeldRunOverAGoneChunkIsCopied(t *testing.T) {
-	r := newRemote(t, rigOpts{clones: true})
-	p := payload(2*narrowChunk, 7)
-	src, v := r.heldFile(t, "src", p)
-	block := r.carveHeld(t, src, 0, p, v)
-	for _, c := range [][]byte{p[:narrowChunk], p[narrowChunk:]} {
-		r.dropChunk(t, entity.ChunkHash(chunkID(c)), block)
-	}
-	dst := r.create(t, "dst")
-	reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))})
+	for _, g := range gone {
+		t.Run(g.name, func(t *testing.T) {
+			r := newRemote(t, rigOpts{clones: true})
+			p := payload(2*narrowChunk, 7)
+			src, v := r.heldFile(t, "src", p)
+			block := r.carveHeld(t, src, 0, p, v)
+			for at := 0; at < len(p); at += narrowChunk {
+				g.lose(t, r, entity.ChunkHash(chunkID(p[at:at+narrowChunk])), block)
+			}
+			dst := r.create(t, "dst")
+			reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}, nil)
 
-	whole := journal.Extent{Len: int64(len(p))}
-	if got := r.copiedTo(t, dst); !slices.Equal(got, []journal.Extent{whole}) {
-		t.Errorf("copies %v, want the whole held run %v", got, whole)
+			whole := journal.Extent{Len: int64(len(p))}
+			if got := r.copiedTo(t, dst); !slices.Equal(got, []journal.Extent{whole}) {
+				t.Errorf("copies %v, want the whole held run %v", got, whole)
+			}
+			if w := r.charges(whole); reserved != w {
+				t.Errorf("reserved %d bytes, want %d", reserved, w)
+			}
+			r.read(t, dst, 0, p)
+		})
 	}
-	if w := r.charges(whole); reserved != w {
-		t.Errorf("reserved %d bytes, want %d", reserved, w)
-	}
-	r.read(t, dst, 0, p)
 }
 
 // A clone never waits on the remote tier: with every get held, a source held
@@ -210,7 +207,7 @@ func TestACloneOfAnOffloadedSourceNeverFetches(t *testing.T) {
 	held, release := r.holdGet(remote.Name{})
 	fetched := r.fetches()
 
-	if reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}); reserved != 0 {
+	if reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}, nil); reserved != 0 {
 		t.Errorf("reserved %d bytes, want none: nothing is copied", reserved)
 	}
 	select {
@@ -229,20 +226,39 @@ func TestACloneOfAnOffloadedSourceNeverFetches(t *testing.T) {
 }
 
 // An offload committing over the source between the clone's sizing and its
-// first adoption batch is safe: the batch reads the ref the commit wrote,
-// which carries the same bytes, and the destination reads them.
+// first adoption batch is safe: sizing left the half a ref covered to the
+// adoption and copied the other half; the offload's ref over the whole run,
+// at the run's version, leaves the first ref in place and adds one over the
+// copied half; the batch carves the destination from the refs it reads then,
+// and the destination reads the source's bytes.
 func TestAnOffloadBetweenSizingAndAdoptionReadsTheSourcesBytes(t *testing.T) {
 	r := newRemote(t, rigOpts{clones: true})
 	p := payload(2*narrowChunk, 9)
 	src, v := r.heldFile(t, "src", p)
-	r.carveHeld(t, src, 0, p, v)
+	r.carveHeld(t, src, 0, p[:narrowChunk], v)
 	dst := r.create(t, "dst")
 
-	reserved := r.cloneAcross(t, src, dst, vfserr.Extent{Len: int64(len(p))}, func() {
-		r.carveHeld(t, src, 0, p, v) // a second offload of the same bytes, in a block of its own
+	reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}, func() {
+		r.carve(t, r.share.ID, src, [][]byte{p}, cref{n: int64(len(p)), v: v}) // one chunk of a block of its own
 	})
-	if reserved != 0 {
-		t.Errorf("reserved %d bytes, want none: the refs at sizing covered the run", reserved)
+	half := journal.Extent{Off: narrowChunk, Len: narrowChunk}
+	if got := r.copiedTo(t, dst); !slices.Equal(got, []journal.Extent{half}) {
+		t.Errorf("copies %v, want the half no ref covered at sizing, %v", got, half)
+	}
+	if w := r.charges(half); reserved != w {
+		t.Errorf("reserved %d bytes, want %d", reserved, w)
+	}
+	var carved int64
+	for sp, err := range r.fs.Store.Content().Covering(t.Context(), r.share.ID, dst, 0, int64(len(p))) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sp.Class == entity.Carved && sp.Loc.Block != (entity.BlockName{}) {
+			carved += sp.Length
+		}
+	}
+	if carved != int64(len(p)) {
+		t.Errorf("destination carved %d bytes from located refs, want all %d", carved, len(p))
 	}
 	r.read(t, dst, 0, p)
 }
@@ -283,10 +299,11 @@ func TestACloneLooksUpItsSourceOncePerCopyWindow(t *testing.T) {
 	n := int64(2*window + narrowChunk)
 	src, _ := r.heldFile(t, "src", payload(int(n), 10))
 	dst := r.create(t, "dst")
-	r.cloneReserving(t, src, dst, vfserr.Extent{Len: n})
+	before := len(calls.of(src))
+	r.cloneReserving(t, src, dst, vfserr.Extent{Len: n}, nil)
 
 	want := []coveringCall{{src, 0, window}, {src, window, window}, {src, 2 * window, narrowChunk}}
-	if got := calls.of(src); !slices.Equal(got, want) {
+	if got := calls.of(src)[before:]; !slices.Equal(got, want) {
 		t.Errorf("covering lookups of the source %v, want one per window %v", got, want)
 	}
 }
@@ -301,7 +318,7 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 	src, v := r.heldFile(t, "src", p)
 	r.carveHeld(t, src, 0, p, v)
 	dst := r.create(t, "dst")
-	r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))})
+	r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}, nil)
 
 	whole := journal.Extent{Len: int64(len(p))}
 	if got := r.copiedTo(t, dst); !slices.Equal(got, []journal.Extent{whole}) {
@@ -312,30 +329,90 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 	}
 }
 
-// The missing-chunk backstop: a source ref the journal does not hold, whose
-// chunk record is gone, is carried into the destination as Lost, never
-// zeros, and logged once at Error with the running count.
-func TestACloneCarriesARefWithNoChunkAsLost(t *testing.T) {
-	r := newRemote(t, rigOpts{clones: true})
-	src, want, block, at := r.carvedFile(t, "src", payload(narrowChunk, 12))
-	r.dropChunk(t, at[0].Hash, block)
-	dst := r.create(t, "dst")
-	if reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(want))}); reserved != 0 {
-		t.Errorf("reserved %d bytes, want none: the journal holds nothing of the source", reserved)
+// shareInNamespace creates share name in the rig's share's namespace, and
+// binds it with no flow, as a share offload has not attached.
+func (r *remoteRig) shareInNamespace(t *testing.T, name string) entity.ShareID {
+	t.Helper()
+	sh := entity.Share{ID: entity.NewShareID(), Name: name, Path: "/" + name, Root: entity.NewFileID(),
+		Namespaces: []entity.NamespaceGen{{Generation: 1, Namespace: r.ns}}}
+	if err := r.fs.Store.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		_, err := tx.PutShare(sh, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("create share %s: %v", name, err)
 	}
+	s := enginetest.ShareOf(t, r.fs.Store, sh.ID, 1<<30)
+	s.Namespace = r.share.Namespace
+	if err := r.e.Bind(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	return sh.ID
+}
 
-	got := within(t, "the read of the destination did not return", r.readAsync(t, dst, 0, make([]byte, len(want))))
-	if got.n != 0 || !errors.Is(got.err, vfserr.ErrLost) {
-		t.Fatalf("Read = %d, %v; want 0 and ErrLost", got.n, got.err)
+// A clone into a share with no flow is not narrowed, though its source's
+// share has one: the destination could not read an adopted ref, so every
+// held run is copied and the destination reads the source's bytes.
+func TestACloneIntoAShareWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
+	r := newRemote(t, rigOpts{clones: true})
+	other := r.shareInNamespace(t, "other")
+	p := payload(2*narrowChunk, 16)
+	src, v := r.heldFile(t, "src", p)
+	r.carveHeld(t, src, 0, p, v)
+	dst := r.createIn(t, other, "dst")
+	if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
+		t.Fatalf("Clone into the other share: %v", err)
 	}
-	var lines []string
-	for l := range strings.Lines(r.logs.String()) {
-		if strings.Contains(l, "a clone carried a source ref with no chunk as lost") {
-			lines = append(lines, l)
-		}
+	r.readIn(t, other, dst, 0, p)
+}
+
+// gone is how a carved row loses its chunk: the record gone with its block's,
+// as a block pruned under a wrong count leaves them, or only the block's
+// record gone, its chunk record still naming it.
+var gone = []struct {
+	name string
+	lose func(t *testing.T, r *remoteRig, h entity.ChunkHash, block entity.BlockName)
+}{
+	{"record gone", func(t *testing.T, r *remoteRig, h entity.ChunkHash, block entity.BlockName) { r.dropChunk(t, h, block) }},
+	{"block gone", func(t *testing.T, r *remoteRig, _ entity.ChunkHash, block entity.BlockName) { r.dropBlock(t, block) }},
+}
+
+// dropBlock deletes block name's record, its chunk records left naming it.
+func (r *remoteRig) dropBlock(t *testing.T, name entity.BlockName) {
+	t.Helper()
+	blk := keys.ID(keys.ID([]byte{keys.KindB}, r.ns[:]), name[:])
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(blk) }); err != nil {
+		t.Fatalf("drop block %v's record: %v", name, err)
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "lost=1") || !strings.Contains(lines[0], "file="+dst.String()) {
-		t.Errorf("backstop log lines %q, want one at ERROR naming %v with lost=1", lines, dst)
+}
+
+// The missing-chunk backstop: a source ref the journal does not hold, whose
+// chunk is gone, is carried into the destination as Lost, never zeros, and
+// logged once at Error with the running count.
+func TestACloneCarriesARefWithNoChunkAsLost(t *testing.T) {
+	for _, g := range gone {
+		t.Run(g.name, func(t *testing.T) {
+			r := newRemote(t, rigOpts{clones: true})
+			src, want, block, at := r.carvedFile(t, "src", payload(narrowChunk, 12))
+			g.lose(t, r, at[0].Hash, block)
+			dst := r.create(t, "dst")
+			if reserved := r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(want))}, nil); reserved != 0 {
+				t.Errorf("reserved %d bytes, want none: the journal holds nothing of the source", reserved)
+			}
+
+			got := within(t, "the read of the destination did not return", r.readAsync(t, dst, 0, make([]byte, len(want))))
+			if got.n != 0 || !errors.Is(got.err, vfserr.ErrLost) {
+				t.Fatalf("Read = %d, %v; want 0 and ErrLost", got.n, got.err)
+			}
+			var lines []string
+			for l := range strings.Lines(r.logs.String()) {
+				if strings.Contains(l, "a clone carried a source ref with no chunk as lost") {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.HasSuffix(lines[0], " lost=1\n") || !strings.Contains(lines[0], "file="+dst.String()) {
+				t.Errorf("backstop log lines %q, want one at ERROR naming %v with lost=1", lines, dst)
+			}
+		})
 	}
 }
 
@@ -352,7 +429,7 @@ func TestADemandFillAcrossACloneInstallsNothing(t *testing.T) {
 	r.read(t, dst, 0, old)
 	within(t, "the fill never reached the journal's hold", arrived)
 
-	r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))})
+	r.cloneReserving(t, src, dst, vfserr.Extent{Len: int64(len(p))}, nil)
 	release()
 	r.waitFills(t, 0, 1)
 	r.read(t, dst, 0, p)
@@ -369,7 +446,7 @@ func TestASpeculativeFillAcrossACloneInstallsNothing(t *testing.T) {
 	p := payload(int(x.Len), 15)
 	src, _ := r.heldFile(t, "src", p)
 
-	r.cloneReserving(t, src, f, x)
+	r.cloneReserving(t, src, f, x, nil)
 	release()
 	r.settle(t)
 	if got, _ := r.fills(); got["done"] != 0 || got["refused"] != engine.HintConsumers {

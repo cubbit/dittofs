@@ -616,7 +616,7 @@ func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) erro
 
 	asOf, err := e.size(ctx, c, true)
 	if err != nil {
-		if answeredRefusal(err) {
+		if answeredRefusal(err) || errors.Is(err, vfserr.ErrStale) { // a stale source is the store's answer, as narrow maps it
 			return err
 		}
 
@@ -628,10 +628,9 @@ func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) erro
 
 // size resolves the source extent in windows of copyBuf, keeping its held
 // runs but where the adoption takes their bytes (narrow) or the destination
-// already holds their copies (kept), and
-// reserves on the destination's handle every record byte and write the
-// copies need, so no copy is refused part-way. It answers the newest version the
-// source was read at.
+// already holds their copies (kept), and reserves on the destination's
+// handle every record byte and write the copies need, so no copy is refused
+// part-way. It answers the newest version the source was read at.
 //
 // The reservation is answered by the refusal table. With client set, a clone
 // of a caller waits for a version raise, and counts and logs each refusal;
@@ -700,20 +699,21 @@ func (e *Engine) size(ctx context.Context, c *cloneRun, client bool) (journal.Ve
 // above the piece's version: the adoption takes such a piece's bytes from
 // the ref, so it is not copied (RFC 8 §9.1, per span, never per whole run).
 // A piece over a ref whose chunk is gone, or under no ref, stays, so the
-// journal's copy serves it rather than the missing-chunk backstop. It never
-// fetches: Loc's presence is read, not its body.
+// journal's copy serves it rather than the missing-chunk backstop; so does
+// one under a zero ref, which has no Loc, at the cost of its copy.
 //
-// decision: a source whose share has no flow is not narrowed and is looked
-// up for nothing, so a node with offload off copies every held run, as
-// before offload; refs carved while offload was on are then copied over as
-// well, which costs journal capacity, never content. Narrow every source
-// once offload is on by default.
+// decision: a clone is narrowed only when both its shares have a flow, so a
+// node with offload off looks nothing up and copies every held run, as
+// before offload, and a destination never depends for a held piece on a ref
+// it cannot read. Refs carved while offload was on are then copied over as
+// well, which costs journal capacity, never content. Narrow every clone once
+// offload is on by default.
 //
 // ponytail: each window's lookup joins the location, two batch reads more
 // per window, though narrow reads only whether Loc is present. Look up
 // without the join here if clone time shows it in a profile.
 func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []journal.Held) ([]journal.Held, error) {
-	if c.sb.flow == nil || len(held) == 0 {
+	if c.sb.flow == nil || c.db.flow == nil || len(held) == 0 {
 		return held, nil
 	}
 	for sp, err := range e.d.Content.Covering(ctx, c.sb.share.ID, c.src, off, n) {
