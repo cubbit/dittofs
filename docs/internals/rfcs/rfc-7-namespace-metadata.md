@@ -2066,8 +2066,9 @@ keeps its rule.
 > the file, since the overwrite makes the content theirs. MS-FSA 2.1.5.1.2 asks
 > no ownership either: it asks write attributes and write extended attributes
 > beside write data, or beside delete for a supersede. This asks write
-> attributes and write data for both, since an overwrite changes no extended
-> attribute and removes no name. The cost: such a writer can leave another user's
+> attributes and write data for both, since an overwrite removes no name, and
+> asks to write extended attributes only when it carries some
+> ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). The cost: such a writer can leave another user's
 > file hidden or read-only, which the owner can undo. Ask ownership instead if
 > that is reported as harm; a group member's save by overwrite would then be
 > refused, or keep the old markers.

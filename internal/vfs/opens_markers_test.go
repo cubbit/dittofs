@@ -266,11 +266,14 @@ func TestAnOverwriteWhoseMarkersFailIsUndone(t *testing.T) {
 // failed after them, else the size and times too.
 func TestAnOverwriteReportsItsMarkers(t *testing.T) {
 	for name, c := range map[string]struct {
+		marks entity.FileFlags
+		sent  []vfs.Xattr
 		fails error
 		want  openstate.ChangeMask
 	}{
-		"a truncate that fails": {vfs.ErrIO, openstate.ChangeAttrs},
-		"a truncate that works": {nil, openstate.ChangeAttrs | openstate.ChangeSize | openstate.ChangeTimes},
+		"a truncate that fails": {marks: markArchive, fails: vfs.ErrIO, want: openstate.ChangeAttrs},
+		"a truncate that works": {marks: markArchive, want: openstate.ChangeAttrs | openstate.ChangeSize | openstate.ChangeTimes},
+		"xattrs alone":          {sent: []vfs.Xattr{{Name: []byte("tag"), Value: []byte("v")}}, fails: vfs.ErrIO, want: openstate.ChangeAttrs},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newAttrs(t)
@@ -279,11 +282,67 @@ func TestAnOverwriteReportsItsMarkers(t *testing.T) {
 			alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
 			s.must(t, errOf(s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: c.want})))
 			s.fail(contenttest.OpTruncate, c.fails)
-			if _, err := s.Open(ctx, alice, overwriting(s.fs.Root, "f", markArchive, entity.ReadData)); !errors.Is(err, c.fails) {
+			req := overwriting(s.fs.Root, "f", c.marks, entity.ReadData)
+			req.Create.Xattrs = c.sent
+			if _, err := s.Open(ctx, alice, req); !errors.Is(err, c.fails) {
 				t.Fatalf("the overwrite: %v, want %v", err, c.fails)
 			}
 			if what := heard(t, s, cb, "f")["f"]; what != c.want {
 				t.Errorf("the overwrite was reported as %b, want %b", what, c.want)
+			}
+		})
+	}
+}
+
+// An overwrite carrying xattrs asks the right to write them, and a list the
+// store refuses is refused with the overwrite: either way the file keeps its
+// content and its xattrs. The right is judged with the open's others, before
+// the deny modes held. One carrying none asks no such right.
+func TestAnOverwritesXattrsAreJudgedBeforeItsContent(t *testing.T) {
+	tag := func(name, value string) vfs.Xattr { return vfs.Xattr{Name: []byte(name), Value: []byte(value)} }
+	for _, c := range []struct {
+		name string
+		sent []vfs.Xattr
+		noNA bool // bob's ACL entry grants no write of named attributes
+		held bool // another open denies writing
+		want error
+		tag  string // the value "tag" has after
+	}{
+		{name: "granted", sent: []vfs.Xattr{tag("TAG", "sent")}, tag: "sent"},
+		{name: "without the right", sent: []vfs.Xattr{tag("TAG", "sent")}, noNA: true, held: true, want: vfs.ErrAccess, tag: "kept"},
+		{name: "without the right, none sent", noNA: true, tag: "kept"},
+		{name: "a name refused", sent: []vfs.Xattr{tag("TAG", "sent"), tag("", "v")}, want: vfs.ErrInvalid, tag: "kept"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newAttrs(t)
+			ctx := t.Context()
+			h := s.marked(t, 0o666, 0)
+			s.must(t, s.fs.Store.Files().SetXattr(ctx, s.fs.Admin, h, tag("tag", "kept")))
+			if c.noNA {
+				acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | writes | entity.ReadAttributes | entity.WriteAttributes, Who: entity.Everyone}}}
+				s.must(t, errOf(s.fs.Store.Files().SetACL(ctx, s.fs.Admin, h, acl)))
+			}
+			if c.held {
+				holding := byName(s.fs.Root, "f", vfs.OpenExisting, entity.ReadData)
+				holding.Deny = entity.WriteData
+				s.must(t, errOf(s.Open(ctx, s.smb(t, "alice-pc", s.alice.Principal), holding)))
+			}
+			req := overwriting(s.fs.Root, "f", markArchive, entity.ReadData)
+			req.Create.Xattrs = c.sent
+			r, err := s.Open(ctx, s.smb(t, "bob-pc", s.bob.Principal), req)
+			if !errors.Is(err, c.want) || r.Granted&entity.WriteNamedAttrs != 0 {
+				t.Errorf("the overwrite: %v, granted %#x; want %v, and no right it did not ask", err, r.Granted, c.want)
+			}
+			admin := proven(s.fs.Admin.Principal, inLab)
+			f, err := s.GetAttr(ctx, admin, h)
+			s.must(t, err)
+			if done := c.want == nil; (f.Size == 0) != done || (f.Flags == markArchive) != done {
+				t.Errorf("the file after: size %d, flags %b; want it overwritten %t", f.Size, f.Flags, done)
+			}
+			xs, err := s.Xattrs(ctx, admin, h)
+			s.must(t, err)
+			if len(xs) != 1 || string(xs[0].Name) != "tag" || string(xs[0].Value) != c.tag {
+				t.Errorf("the file's xattrs after: %q, want tag=%s alone", xs, c.tag)
 			}
 		})
 	}

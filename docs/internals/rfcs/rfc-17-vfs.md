@@ -948,7 +948,7 @@ type GrantKind uint8  // None, Read, ReadWrite, ReadHandle, ReadWriteHandle, an 
 type CreateKind uint8 // Dir, Symlink, Fifo, Socket, Char, Block, Regular
 
 type Owners struct { Owner, Group *Spelling } // a new owner or group by a protocol's spelling, a uid, gid or owner string, found as Find finds it once the call is admitted; one set takes the place of the owner or group Attrs names
-type CreateArgs struct { Kind CreateKind; Attrs Attrs; Owners Owners; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool; Umask uint32; ACL *ACLSet; Xattrs []Xattr } // Owners: as AttrChange's; Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10); Umask: a umask the protocol carries apart from the mode; ACL: the new file's ACL set; Xattrs: the new file's extended attributes; all three applied in the create's transaction (§3.1)
+type CreateArgs struct { Kind CreateKind; Attrs Attrs; Owners Owners; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool; Umask uint32; ACL *ACLSet; Xattrs []Xattr } // Owners: as AttrChange's; Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10); Umask: a umask the protocol carries apart from the mode; ACL: the new file's ACL set; Xattrs: the new file's extended attributes; all three applied in the create's transaction (§3.1), Xattrs also over a file an Open overwrites (§5.3)
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
@@ -1159,8 +1159,9 @@ with no right asked on the new file; a list `ChangeXattrs` refuses (§4.3)
 refuses the create with the same error and nothing is created. A
 list whose values together pass the share's value bound, a repeated name counted
 each time, is refused `ErrInvalid` with `TooBig`, since one transaction must hold
-it whole. An `Open` that finds the file, overwriting it or not, leaves its
-extended attributes as they are.
+it whole. An `Open` that overwrites the file it finds applies them over that
+file's own by the same rule (§5.3). Any other `Open`, and a `Create`, that finds
+the file leaves its extended attributes as they are.
 
 > decision: the total reuses the bound of one value rather than a setting of its
 > own, which keeps the create well inside a store transaction. A client seen to
@@ -1664,7 +1665,7 @@ Every method first calls `Opens.Channel` when the call's `Channel` names an open
 | `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the target's open, which `GetACL` first checks with `Opens.Entry` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
-| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
+| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, `Files.ChangeXattrs` for the extended attributes it carries, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
 | `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -2625,6 +2626,24 @@ Hidden, system and archive are set before the truncate is staged, as a
 truncate has committed: set before it, it would refuse the truncate's clear of
 setuid and setgid (§5.1 step 5) and every later run of the same open. The
 rights the open is granted are those decided before either change.
+
+**An overwrite's extended attributes are applied before its content goes.** An
+open that overwrites a file and carries `Create.Xattrs` is decided with write
+named attributes beside the overwrite's write data, held by the open only if it
+asked them. It applies the list over the file's own as `ChangeXattrs` does, in a
+transaction of its own before the markers and the truncate, so a list refused
+leaves the file as it was: a name already stored takes the new value and the
+others stay. With no list, no right is asked and nothing changes. Only SMB
+sends one ([RFC 22 §9.5](rfc-22-smb.md#9.5%20Extended%20attributes)).
+
+> decision: the old attributes stay on the new content, a supersede included, as
+> Samba 4.25 has it. MS-FSA 2.1.5.1.2 does not say what becomes of them, and asks
+> the right to write them on every overwrite, where this asks it only when there
+> is something to write, again as Samba does. If the markers or the truncate then
+> fail, the attributes stay changed. MS-SMB2 3.3.5.9.1 has the server ignore the
+> list on a request "to open an existing file", read here as one that keeps the
+> file's content. Overturned by a Windows server shown to drop the old ones, or
+> to ignore the list on an overwrite.
 
 `MaximalAccess` answers for the file as the open leaves it: without write data
 and append data when a create or an overwrite left a file read-only, though the

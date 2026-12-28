@@ -594,9 +594,11 @@ const (
 // not, and naming the audit list asks the system-security right, ErrAccess
 // without it. Xattrs are the new file's xattrs, applied in order in the
 // create's transaction as ChangeXattrs applies a list, with no right asked on
-// the new file: a list it refuses creates nothing, with the same error, and a
-// create or an open that finds the file, overwriting it or not, leaves that
-// file's xattrs as they are.
+// the new file: a list it refuses creates nothing, with the same error. An open
+// that overwrites the file it finds applies them over that file's own, asking
+// write named attributes beside write data when there are any, and a list
+// refused leaves the file as it was. Any other create or open that finds the
+// file leaves its xattrs as they are.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
