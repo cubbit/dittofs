@@ -315,7 +315,7 @@ func sameNamespaces(r kv.Reader, src, dst entity.ShareID) error {
 // released destination, which takes no holes. Uncarved source runs write nothing: a copied run reads from the
 // destination's journal, and one not held reads Lost as the source's does.
 // A ref whose chunk record is gone or names a deleted block is carried as
-// Lost the same way.
+// Lost the same way, its destination extent appended to lost.
 //
 // ponytail: a source's lost run reaches adopt as an uncarved span, so the
 // destination stays charged for it though it reads Lost and holds no
@@ -324,7 +324,7 @@ func sameNamespaces(r kv.Reader, src, dst entity.ShareID) error {
 // report lost runs to adopt, which writes each as a destination lost run
 // and gathers its bytes as it does a hole's, when a clone of lost content is
 // seen in practice.
-func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, m *entity.Removal, batch entity.Extent, ms masks, nss shareNamespaces, deltas map[uint32]counts) error {
+func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, m *entity.Removal, batch entity.Extent, ms masks, nss shareNamespaces, deltas map[uint32]counts, lost *[]entity.Extent) error {
 	sp := m.Clone
 	srcBatch := entity.Extent{Offset: batch.Offset - sp.DstOff + sp.SrcOff, Length: batch.Length}
 	spans, err := covering(tx, sp.SrcShare, sp.Src, srcBatch, false)
@@ -362,6 +362,7 @@ func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, 
 			if gone, err := chunkGone(tx, ns, c.Chunk); err != nil {
 				return err
 			} else if gone {
+				*lost = append(*lost, c.Extent())
 				continue
 			}
 			if c.NSGen, err = nss.generation(ns); err != nil {

@@ -1,14 +1,20 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 func (f *cfix) cloneOp(src, dst entity.FileID, srcOff, dstOff, n int64, v uint64) CloneOp {
@@ -133,7 +139,7 @@ func TestCloneHolesInPhase2(t *testing.T) {
 	budget := 5*batchItemKeys + 4 // one record of each kind per batch
 	f.s.SetKeyBudget(budget)
 	before := f.get(dst)
-	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { _, err := f.s.resumeBatch(tx, f.share, dst); return err }); err != nil {
+	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { _, err := f.s.resumeBatch(tx, f.share, dst, new([]entity.Extent)); return err }); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.get(dst); got.Version != before.Version || got.Charged != before.Charged {
@@ -382,5 +388,84 @@ func TestAnOperationAtTheClonesVersionIsRefused(t *testing.T) {
 	}
 	if got := f.get(dst); got.Applied != before.Applied || got.Size != before.Size {
 		t.Errorf("a refused clone changed the destination: %+v, was %+v", got, before)
+	}
+}
+
+// RFC 8 §9.1's backstop: a source ref whose chunk record is gone, or names
+// a deleted block, is carried into the destination as Lost and logged at
+// Error, with the store's running count, once its batch commits; a batch the
+// store retries on two conflicts logs and counts the ref once, not once per
+// attempt.
+func TestACloneLogsALostCarryOnceItsBatchCommits(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		gone func(f *cfix, tx kv.Txn, a entity.ChunkHash, block entity.BlockName) error
+	}{
+		{"record gone", func(f *cfix, tx kv.Txn, a entity.ChunkHash, _ entity.BlockName) error {
+			return tx.Delete(chunkKey(f.ns, a))
+		}},
+		{"block deleted", func(f *cfix, tx kv.Txn, _ entity.ChunkHash, block entity.BlockName) error {
+			v, err := tx.Get(blockKey(f.ns, block))
+			if err != nil {
+				return err
+			}
+			blk, err := decodeBlock(block, v)
+			if err != nil {
+				return err
+			}
+			blk.State = entity.BlockDeleted
+			return tx.Set(blockKey(f.ns, block), encodeBlock(blk))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var fault *kvtest.FaultKV
+			f := newContentFix(t, func(db kv.KV) kv.KV { fault = kvtest.NewFaultKV(db); return fault })
+			ctx := context.Background()
+			src, dst := f.file(0), f.file(0)
+			a, b := chunk(1), chunk(2)
+			f.exist(src, write(1, 0, 2*mib))
+			blockA, _ := f.commit(src, carry(a), ref(0, mib, a, 1, 1))
+			f.commit(src, carry(b), ref(mib, mib, b, 1, 1))
+			if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { return c.gone(f, tx, a, blockA) }); err != nil {
+				t.Fatalf("lose chunk a: %v", err)
+			}
+			f.clone(f.cloneOp(src, dst, 0, 0, 2*mib, 5))
+
+			// The batch writes its removal record last, once per attempt, after
+			// it carried the ref: two conflicts there make the store run it
+			// three times.
+			const conflicts = 2
+			sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpSet, Key: keys.Describe(removalKey(f.share, dst, entity.VersionOf(5))),
+				Count: conflicts, Action: sim.FaultAction{Err: kv.ErrConflict}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fault.SetFault(sched)
+			var logs bytes.Buffer
+			if _, err := f.s.Content().WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))).Resume(ctx, f.share, dst); err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			fault.SetFault(nil)
+			if !sched.Fired() {
+				t.Fatal("no conflict was injected into the clone's batch")
+			}
+			f.want(dst, "after the clone", "uncarved[0,1) carved[1,2)")
+
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 1 {
+				t.Fatalf("logged %d lines, want 1 for the one carried ref:\n%s", len(lines), logs.String())
+			}
+			var got struct {
+				Level, File string
+				Off, Len    int64
+				Lost        int64
+			}
+			if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+				t.Fatalf("decode the log line %q: %v", lines[0], err)
+			}
+			if got.Level != slog.LevelError.String() || got.File != dst.String() || got.Off != 0 || got.Len != mib || got.Lost != 1 {
+				t.Errorf("log line %+v, want level ERROR, file %v, off 0, len %d, lost 1", got, dst, mib)
+			}
+		})
 	}
 }

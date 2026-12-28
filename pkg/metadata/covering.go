@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"iter"
+	"log/slog"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -13,9 +14,20 @@ import (
 
 // Content is the engine's view of a file's content map: what each offset
 // holds, and the offload commit that records it.
-type Content struct{ s *Store }
+type Content struct {
+	s   *Store
+	log *slog.Logger // where Resume logs a source ref a clone carries as Lost; nil logs nothing
+}
 
-func (s *Store) Content() Content { return Content{s} }
+func (s *Store) Content() Content { return Content{s: s} }
+
+// WithLogger is c logging to log each source ref a clone's batch carries as
+// Lost, its chunk record gone or naming a deleted block. A Content with no
+// logger logs nothing.
+func (c Content) WithLogger(log *slog.Logger) Content {
+	c.log = log
+	return c
+}
 
 // startedRecord is one record of a per-file kind keyed by its start offset.
 type startedRecord[T any] struct {
