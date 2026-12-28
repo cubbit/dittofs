@@ -122,7 +122,7 @@ Sources are RFC 22 sections unless they name another document.
 | R8 | The control bits carry protected, auto-inherited and defaulted for each list, both ways. | invariant | §11 | T12.2 |
 | R9 | A null DACL is stored as one allow entry giving `EVERYONE@` every right, and counted. An empty DACL is stored empty, and a SACL present with no SACL is the empty audit list. A query answers every list it was asked for with its present bit set. | invariant | §11 | T12.2 |
 | R10 | In a part the set names, an object or callback entry, a label, resource attribute or scoped policy entry, an unknown kind, an audit entry in the DACL, or an allow or deny entry in the SACL refuses the whole descriptor. So does a list the security information names whose present bit is clear. | MUST | §11, RFC 19 §2.8 | T12.2 |
-| R11 | A list the set names that is over 128 entries, counted as the descriptor spells them and without those naming the null SID, or an ACL over 64 KiB is refused whole, before any SID of it is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R11 | A list the set names that is over 128 entries, counted as the descriptor spells them and without those naming the null SID, or over 64 KiB, is refused whole, before any SID of it is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R12 | In a list the set names, an entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R13 | In a list the set names, an entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. No SID of a part the set does not name is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R14 | No entry is left out of a set, except one naming the null SID, which is left out and counted. | MUST NOT | RFC 19 §2.8, §5.2 | T12.2, T12.3 |
@@ -591,8 +591,7 @@ A suggestion only: one pull request per subtask works as well.
   group, the fold in the store, no inherited entry recomputed at a set, and the answers of a small
   buffer, an unknown quota SID and a quota set.
 - **O8.** Settled: the SMB plan carries this document's figures.
-- **O9.** On `develop` a set with a deny naming root is `ErrInvalid` until a claimed uid 0 resolves
-  to root, by a `decision:` in `pkg/metadata/entity/acl.go`, while RFC 19 §2.8 stores it. A file of
-  root's with a deny for `OWNER@` reads as such a deny, so writing back what was read is refused.
-  Owner: the RFC 18 plan's E3 (T3.10), which makes the check match root and can then lift the
-  refusal.
+- **O9.** On `develop` an entry naming root matches nobody, where RFC 18 §2.1 has it match root's
+  callers, so a set with a deny naming root is `ErrInvalid`, by a `decision:` in
+  `pkg/metadata/entity/acl.go`. RFC 19 §2.8 stores it. A file of root's with a deny for `OWNER@`
+  reads as such a deny, so writing back what was read is refused. Owner: #9091, before T12.5 closes.

@@ -2440,7 +2440,8 @@ This section is that spelling.
   > SHOULD refuse a set naming it through an open without `WRITE_DAC`,
   > `WRITE_OWNER` and `ACCESS_SYSTEM_SECURITY`. Each part a set names asks its own
   > right all the same, so nothing is changed without it. The cost: a backup tool
-  > whose open lacks one of the three learns it part by part, not at once.
+  > whose open lacks one of the three learns it part by part, not at once, and a
+  > set naming that bit alone succeeds and stores nothing.
   > Overturned if one is seen to rely on the refusal.
 
 - **A descriptor larger than the query's `OutputBufferLength`**, zero included,
@@ -2648,7 +2649,9 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
   principal, the allows for `OWNER@` and `GROUP@` with no inherit flag come back
   in the places the rule for one principal as both gives them, whichever each
   was, so a caller who only holds gid 0 or 65534 can gain what an `OWNER@` entry
-  gave and lose what a `GROUP@` one did;
+  gave and lose what a `GROUP@` one did, and a `deny OWNER@` directly followed by
+  an inherit-only `deny GROUP@` of the same mask comes back as one effective
+  `deny GROUP@`, which denies such a caller what it did not before;
 - an inheritable entry spelled with the null SID is left out, so a file later
   created below the directory that would inherit no other effective access entry
   takes the access its create's mode implies
@@ -2687,7 +2690,8 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
 > trust.
 
 **What a set may carry.** A set the model cannot hold is refused whole and
-nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)):
+nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)).
+But for the first row, each asks about the parts the set names alone:
 
 | Descriptor content | Answer |
 | --- | --- |
