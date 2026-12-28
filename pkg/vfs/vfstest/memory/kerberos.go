@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"sync"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/iana/etypeID"
 	"github.com/jcmturner/gokrb5/v8/types"
 
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -61,7 +63,23 @@ func (r *Realm) APReq(tk Ticket) (apReq []byte, session types.EncryptionKey) {
 // krb, such as "carol@TEST.REALM", and answers its principal.
 func (s *Service) AddKerberosUser(t *testing.T, name, krb string) vfs.Principal {
 	t.Helper()
-	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: krb}}}
+	return s.addKerberos(t, name, entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: krb})
+}
+
+// AddDomainUser is AddKerberosUser for a user whose tickets carry a PAC, as a
+// domain controller's do, which must name it by userSID, "S-1-5-21-1-2-3-1105".
+func (s *Service) AddDomainUser(t *testing.T, name, krb, userSID string) vfs.Principal {
+	t.Helper()
+	parsed, err := sid.ParseSIDString(userSID)
+	must(t, err)
+	var linked bytes.Buffer
+	sid.EncodeSID(&linked, parsed)
+	return s.addKerberos(t, name, entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: krb, Linked: linked.String()})
+}
+
+func (s *Service) addKerberos(t *testing.T, name string, krb entity.ProtocolID) vfs.Principal {
+	t.Helper()
+	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{krb}}
 	_, err := s.Store.Store.ControlPlane().PutUser(t.Context(), u, 0, entity.Alloc{})
 	must(t, err)
 	return u.Principal

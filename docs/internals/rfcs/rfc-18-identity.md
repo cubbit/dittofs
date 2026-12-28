@@ -2468,7 +2468,7 @@ dave, never looked up, is refused at 08:51.
 | store or directory error during resolution | the call fails `ErrUnavailable`, answered as the protocol's retryable error |
 | directory down, entry within grace | served stale, counted (§5.3) |
 | directory down, no fresh-enough entry | refused, counted (§5.3) |
-| keytab missing or unreadable | Kerberos sign-ins fail `ErrUnavailable`; NTLM and `AUTH_SYS` unaffected |
+| keytab missing or unreadable | Kerberos sign-ins fail `ErrUnavailable`; NTLM and `AUTH_SYS` unaffected, and an SMB client that offers both gets NTLM ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)) |
 | PAC that does not verify, or names another SID than the record | `ErrLogonFailure` (§3.4) |
 | context past `Expires` | the expired-credential answer, release calls aside (§3.8) |
 | group closure incomplete or over the cap | the resolution fails; never truncated (§2.5) |

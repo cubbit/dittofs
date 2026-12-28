@@ -100,8 +100,8 @@ func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (
 		return nil, err
 	}
 	// decision: MsvAvFlags is read once SignIn has accepted the response, so
-	// the bytes are the client's own and no one on the path can clear the mark.
-	// Overturned if SignIn ever answers the flags it read.
+	// it is read from the bytes the client's proof covers. Overturned if SignIn
+	// ever answers the flags it read.
 	n.marksMIC = marksMIC(a.NTResponse)
 	c := &Context{Evidence: res.Identity.Evidence, Proof: vfs.ProofSecret, Keys: res.Keys}
 	c.MIC, c.VerifyMIC = ntlmMICs(res.Keys.Session, a.Flags)

@@ -89,6 +89,13 @@ func WithPassword(t *testing.T, password string) *Service {
 	return serve(t, creds{password: password}, entity.FoldIdentity)
 }
 
+// WithLogons is New whose SignIn accepts keytab's tickets as WithKeytab's does,
+// and password as WithPassword's.
+func WithLogons(t *testing.T, keytab []byte, password string) *Service {
+	t.Helper()
+	return serve(t, creds{keytab: keytab, password: password}, entity.FoldIdentity)
+}
+
 // NewTB is New for any testing.TB, such as a fuzz target's, which builds
 // one Service before its inputs run and shares it among all of them.
 func NewTB(tb testing.TB) *Service {

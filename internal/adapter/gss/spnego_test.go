@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/asn1"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/gss/gsstest"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -159,12 +161,21 @@ func TestSPNEGOProtectsTheListOverNTLM(t *testing.T) {
 	}
 }
 
+// newSMBFixture is newFixture for an SMB server: its keytab is for a cifs/ name,
+// and its SignIn takes password for "admin" by NTLM too.
+func newSMBFixture(t *testing.T) *fixture {
+	t.Helper()
+	const service = "cifs/nas.test"
+	realm := identitytest.NewRealm(realmName, service)
+	return &fixture{svc: memory.WithLogons(t, realm.Keytab(), password), realm: realm, service: service}
+}
+
 // Kerberos offered first signs in on its one token, answered under the OID the
 // client put first, with no mechListMIC. Offered with no token, the server asks
 // for it. Catches Microsoft's OID read as another mechanism, or answered with
 // Kerberos's own, which Windows refuses, and an AP-REP left out.
 func TestSPNEGOSignsInByKerberos(t *testing.T) {
-	f := newFixture(t)
+	f := newSMBFixture(t)
 	for _, tc := range []struct {
 		name  string
 		mechs []asn1.ObjectIdentifier
@@ -181,7 +192,7 @@ func TestSPNEGOSignsInByKerberos(t *testing.T) {
 			for _, oid := range tc.mechs {
 				offers = append(offers, gsstest.Offer{OID: oid, Mechanism: k})
 			}
-			m := gss.SPNEGO(f.svc, nfsStep, rand.Reader)
+			m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
 			var replies []gsstest.NegToken
 			if tc.late {
 				replies = kerberosLate(t, m, k, tc.mechs)
@@ -243,7 +254,7 @@ func encoded(t testing.TB, tok gsstest.NegToken) []byte {
 // verifies. Catches a session set up before that leg, and a MIC accepted
 // unverified.
 func TestSPNEGOProtectsTheListOverKerberos(t *testing.T) {
-	f := newFixture(t)
+	f := newSMBFixture(t)
 	request, wait, completed := gsstest.StateRequestMIC, gsstest.StateIncomplete, gsstest.StateCompleted
 	for _, tc := range []struct {
 		name    string
@@ -258,7 +269,7 @@ func TestSPNEGOProtectsTheListOverKerberos(t *testing.T) {
 			k, _ := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour)})
 			init := gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDNegoEx}, gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k})
 			init.Edit = tc.edit
-			m := gss.SPNEGO(f.svc, nfsStep, rand.Reader)
+			m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
 			replies, err := negotiate(t, m, init)
 			want, wantMICs := []int{request, wait, completed}, []bool{false, true, false}
 			if tc.refused {
@@ -275,11 +286,53 @@ func TestSPNEGOProtectsTheListOverKerberos(t *testing.T) {
 	}
 }
 
+// An exchange that waits for the client's MIC has its ticket's context already, and
+// is charged it: here the SIDs of a user in 300 groups, which grant or only deny.
+// Catches a context, or one kind of its SIDs, kept uncharged.
+func TestSPNEGOIsChargedTheContextItKeeps(t *testing.T) {
+	const (
+		domain  = "S-1-5-21-1-2-3"
+		userRID = 1105
+		groups  = 300
+		sidLen  = 28 // a domain's SID with a RID (MS-DTYP 2.4.2), the least one takes
+	)
+	for name, attributes := range map[string]uint32{"mandatory, default and enabled": 0x07, "for deny only": 0x10} {
+		t.Run(name, func(t *testing.T) {
+			f := newSMBFixture(t)
+			f.svc.AddDomainUser(t, "carol", "carol@"+realmName, fmt.Sprintf("%s-%d", domain, userRID))
+			logon := identitytest.LogonInfo{Name: "carol", Domain: "TEST", DomainSID: domain, UserRID: userRID}
+			for i := range uint32(groups) {
+				logon.Groups = append(logon.Groups, identitytest.GroupRID{RID: 2000 + i, Attributes: attributes})
+			}
+			pac := f.realm.PAC(identitytest.PACOpts{Service: f.service, Client: "carol", AuthTime: now, Logon: []identitytest.LogonInfo{logon}})
+			k, _ := f.initiator(t, identitytest.TicketOpts{Client: "carol", End: now.Add(8 * time.Hour), PAC: pac})
+			init := gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDNegoEx}, gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k})
+			m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
+			var in []byte
+			var before int64
+			for leg := range 2 {
+				before = m.Size()
+				tok, _, err := init.Step(t.Context(), in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var done bool
+				if in, done, err = m.Step(t.Context(), tok); err != nil || done {
+					t.Fatalf("leg %d = done %v, %v; want one before the client's MIC", leg, done, err)
+				}
+			}
+			if grew := m.Size() - before; grew < (groups+1)*sidLen {
+				t.Errorf("the accepted ticket adds %d bytes to what the exchange is charged, want its %d SIDs' at least, %d", grew, groups+1, (groups+1)*sidLen)
+			}
+		})
+	}
+}
+
 // A client's genuine MIC is over the list it sent. When that is not the list the
 // server got, each refuses the other's. Catches the MIC made or checked over a
 // list the server wrote itself.
 func TestSPNEGORefusesAGenuineMICOverAnotherList(t *testing.T) {
-	f := newFixture(t)
+	f := newSMBFixture(t)
 	k, _ := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour)})
 	init := gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDNegoEx}, gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k})
 	init.Edit = func(t *gsstest.NegToken) {
@@ -287,7 +340,7 @@ func TestSPNEGORefusesAGenuineMICOverAnotherList(t *testing.T) {
 			t.Mechs = append(slices.Clone(t.Mechs), gsstest.OIDNTLM)
 		}
 	}
-	m := gss.SPNEGO(f.svc, nfsStep, rand.Reader)
+	m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
 	tok, _, err := init.Step(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +370,7 @@ func TestSPNEGORefusesAGenuineMICOverAnotherList(t *testing.T) {
 // A MIC the client sends with a Kerberos token that is also its last is checked
 // though nothing asked for it, and answered. Catches one skipped.
 func TestSPNEGOChecksAMICNothingAskedFor(t *testing.T) {
-	f := newFixture(t)
+	f := newSMBFixture(t)
 	for _, altered := range []bool{false, true} {
 		k, session := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour), NoMutual: true})
 		client, err := gss.KerberosContext(vfs.Evidence{}, vfs.Keys{Session: session.KeyValue}, true)
@@ -335,7 +388,7 @@ func TestSPNEGOChecksAMICNothingAskedFor(t *testing.T) {
 		if altered {
 			alterMIC(&tok)
 		}
-		m := gss.SPNEGO(f.svc, nfsStep, rand.Reader)
+		m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
 		out, done, err := m.Step(t.Context(), encoded(t, tok))
 		if altered {
 			if !errors.Is(err, vfs.ErrLogonFailure) || done || m.Context() != nil {
@@ -356,39 +409,63 @@ func TestSPNEGOChecksAMICNothingAskedFor(t *testing.T) {
 	}
 }
 
-// A Kerberos token the server cannot judge, having no keytab, gives way to NTLM
-// when the client offered it, and the client must then prove its list. Nothing
-// else does: not a ticket SignIn refuses, and not a client that offered Kerberos
-// alone. Catches a fallback any bad ticket forces, one with no MIC asked, and an
-// outage that signs nobody in though NTLM would.
+// A server with no key for a cifs/ name does not have Kerberos: it answers a client
+// that offers it first with NTLM, wherever the client sends its ticket, and the
+// client must then prove its list. A server with one judges the ticket, and
+// nothing SignIn answers is followed by NTLM. Catches a client whose ticket comes
+// second refused with no keytab, one with no MIC asked, NTLM chosen over a ticket
+// whatever SignIn answered, and a key for nfs/ taken for one.
 func TestSPNEGOFallsBackToNTLM(t *testing.T) {
 	noKeytab := memory.WithPassword(t, password)
-	f := newFixture(t)
+	f := newSMBFixture(t)
+	unavailable := vfstest.Faults(f.svc)
 	otherKey := make([]byte, 32)
 	_, _ = rand.Read(otherKey)
+	noToken := func(t *gsstest.NegToken) {
+		if t.Mechs != nil {
+			t.Token = nil
+		}
+	}
+	negoexToken := func(t *gsstest.NegToken) {
+		if t.Mechs != nil {
+			t.Token = []byte("NEGOEX's own")
+		}
+	}
 	fellBack := []int{gsstest.StateRequestMIC, gsstest.StateIncomplete, gsstest.StateCompleted}
 	for _, tc := range []struct {
 		name   string
 		svc    vfs.Service
 		key    []byte // the ticket's, when not the realm's
 		offers int    // of krb5First
+		negoex bool   // NEGOEX in the place of its first
 		edit   func(*gsstest.NegToken)
+		fault  error // of the first SignIn
 		want   []int
 		cause  error // beside the logon failure, nil for a sign-in
 	}{
 		{name: "no keytab", svc: noKeytab, offers: 3, want: fellBack},
+		{name: "no keytab, the ticket not sent yet", svc: noKeytab, offers: 3, edit: noToken, want: fellBack},
+		{name: "no keytab, NEGOEX first", svc: noKeytab, offers: 3, negoex: true, edit: negoexToken, want: fellBack},
+		{name: "a keytab for nfs alone", svc: memory.WithLogons(t, identitytest.NewRealm(realmName, service).Keytab(), password), offers: 3, want: fellBack},
 		{name: "no keytab, no MIC", svc: noKeytab, offers: 3, edit: dropMIC, want: fellBack[:2], cause: vfs.ErrLogonFailure},
 		{name: "no keytab, Kerberos alone", svc: noKeytab, offers: 2, cause: vfs.ErrUnavailable},
 		{name: "a ticket under another key", svc: f.svc, key: otherKey, offers: 3, cause: vfs.ErrLogonFailure},
+		{name: "a ticket that cannot be judged now", svc: unavailable, offers: 3, fault: vfs.ErrUnavailable, cause: vfs.ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k, _ := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour), Key: tc.key})
 			user := gsstest.NTLM("admin", password, "")
 			user.NoMIC = true
 			offers := []gsstest.Offer{{OID: krb5First[0], Mechanism: k}, {OID: krb5First[1], Mechanism: k}, {OID: krb5First[2], Mechanism: user}}
+			if tc.negoex {
+				offers[0] = gsstest.Offer{OID: gsstest.OIDNegoEx}
+			}
 			init := gsstest.SPNEGO(offers[:tc.offers]...)
 			init.Edit = tc.edit
-			m := gss.SPNEGO(tc.svc, nfsStep, rand.Reader)
+			if tc.fault != nil {
+				unavailable.Fail(vfs.OpSignIn, tc.fault)
+			}
+			m := gss.SPNEGO(tc.svc, smbStep, rand.Reader)
 			replies, err := negotiate(t, m, init)
 			if got, _ := states(replies); !slices.Equal(got, tc.want) || !errors.Is(err, tc.cause) {
 				t.Fatalf("the replies say %v, then %v; want %v, then %v", got, err, tc.want, tc.cause)
@@ -400,6 +477,20 @@ func TestSPNEGOFallsBackToNTLM(t *testing.T) {
 				t.Errorf("the context = %+v, want admin's by a secret", m.Context())
 			}
 		})
+	}
+}
+
+// A client that offers Kerberos is not answered while the service cannot say
+// whether it holds a key. Catches a server that takes the failure for no key, and
+// asks for NTLM of a client whose ticket it could check.
+func TestSPNEGOEndsWhenTheKeysCannotBeRead(t *testing.T) {
+	f := newSMBFixture(t)
+	faults := vfstest.Faults(f.svc)
+	faults.Fail(vfs.OpServerNames, vfs.ErrUnavailable)
+	k, _ := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour)})
+	init := gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k}, gsstest.Offer{OID: gsstest.OIDNTLM, Mechanism: gsstest.NTLM("admin", password, "")})
+	if replies, err := negotiate(t, gss.SPNEGO(faults, smbStep, rand.Reader), init); len(replies) != 0 || !errors.Is(err, vfs.ErrUnavailable) {
+		t.Errorf("the replies %+v, then %v; want none and ErrUnavailable", replies, err)
 	}
 }
 
@@ -464,8 +555,9 @@ func TestSPNEGOAsksNoMICOfAKeylessSession(t *testing.T) {
 
 // A token is read up to the 65,535 bytes a SESSION_SETUP can carry, whatever a
 // field it does not know holds, and refused past them before it is decoded. The
-// exchange is charged the list it keeps, beside what NTLM does. Catches a bound
-// never checked, one a byte off, and a list kept uncharged.
+// exchange is charged the list it keeps, beside what NTLM does, and one refused at
+// its first token nothing. Catches a bound never checked, one a byte off, a list
+// kept uncharged, and a size asked of a mechanism never chosen.
 func TestSPNEGOBoundsAToken(t *testing.T) {
 	negotiate, _, err := gsstest.NTLM("admin", password, "").Step(t.Context(), nil)
 	if err != nil {
@@ -477,6 +569,8 @@ func TestSPNEGOBoundsAToken(t *testing.T) {
 		_, _, err := m.Step(t.Context(), tok)
 		if refused := errors.Is(err, vfs.ErrInvalid); refused != (size == 65536) || err != nil && !refused {
 			t.Errorf("a token of %d bytes = %v", size, err)
+		} else if refused && m.Size() != 0 {
+			t.Errorf("the refused exchange keeps %d bytes, want none", m.Size())
 		}
 		if size == 65535 {
 			alone := gss.NTLM(memory.New(t), smbStep, rand.Reader)

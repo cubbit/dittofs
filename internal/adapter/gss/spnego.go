@@ -68,16 +68,21 @@ func Mechanisms(kerberos bool) []byte {
 // that it has. A client that sends NTLM's messages with no SPNEGO around them is
 // answered the same way.
 //
-// decision: Kerberos with a token SignIn cannot judge, ErrUnavailable, is a
-// mechanism the server does not have, as with no keytab: NTLM is chosen in its
-// place if the client offered it, and must then prove the list. No other
-// refusal is followed by another mechanism. Overturned if a server with a keytab
-// must refuse NTLM while its directory is down.
+// decision: Kerberos is a mechanism the server has while it holds a key for a
+// cifs service name, which is read before the first answer, the only one that
+// names a mechanism (RFC 4178 §4.2.2). With none, NTLM is chosen in its place if
+// the client offered it, and must then prove the list. Nothing SignIn answers is
+// followed by another mechanism. Overturned if a server with no key must refuse
+// NTLM to a client that offered Kerberos.
 //
 // The mechanism list is protected as RFC 22 §4.1 has it, by a MIC under the
 // session's key. It is required when the mechanism chosen is not the first
 // offered, and when an NTLM client marks that it sends MICs. One the client
 // sends must verify, required or not, and gets the server's own back.
+//
+// decision: NTLM with no SPNEGO around it has no list to prove, and is taken
+// whether or not the server has Kerberos, since the Linux client sends NTLM so.
+// RFC 22 §4.1 has the reasons and what overturns it.
 func SPNEGO(svc vfs.Service, step vfs.SignInStep, challenge io.Reader) Mechanism {
 	return &spnego{svc: svc, step: step, rand: challenge}
 }
@@ -133,7 +138,7 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	var chosen, out []byte // chosen is the mechanism's OID, which the first answer alone names
 	if first {
 		s.list = bytes.Clone(t.mechs)
-		if chosen, err = s.choose(true); err != nil {
+		if chosen, err = s.choose(ctx); err != nil {
 			return nil, false, err
 		}
 	}
@@ -141,13 +146,7 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	// client whose second is chosen sends another.
 	done := s.ours
 	if !done && (!first || !s.need && len(t.token) > 0) {
-		out, done, err = s.mech.Step(ctx, t.token)
-		if _, isKerberos := s.mech.(*kerberos); first && isKerberos && errors.Is(err, vfs.ErrUnavailable) {
-			if other, none := s.choose(false); none == nil {
-				chosen, err = other, nil
-			}
-		}
-		if err != nil {
+		if out, done, err = s.mech.Step(ctx, t.token); err != nil {
 			return nil, false, err
 		}
 	}
@@ -191,12 +190,17 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	return encodeNegTokenResp(negCompleted, chosen, out, mic), true, nil
 }
 
-// choose takes the first mechanism of the client's list that the server has,
-// Kerberos among them or not, and answers its OID as the client wrote it: a
-// Windows client refuses the other of Kerberos's two (MS-SPNG 3.2.5). One that is
-// not the first offered needs the client's MIC; Kerberos under either OID comes
-// before it is asked again, so the two count as one.
-func (s *spnego) choose(withKerberos bool) ([]byte, error) {
+// choose takes the first mechanism of the client's list that the server has, and
+// answers its OID as the client wrote it: a Windows client refuses the other of
+// Kerberos's two (MS-SPNG 3.2.5). One that is not the first offered needs the
+// client's MIC. With none, the error is ErrUnavailable for a client that offered
+// Kerberos, which a key would let in.
+func (s *spnego) choose(ctx context.Context) ([]byte, error) {
+	names, err := s.svc.ServerNames(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("whether a key is held for Kerberos: %w", err)
+	}
+	none := errors.New("no mechanism the server has")
 	list, err := derWhole(s.list, derSequence)
 	for i := 0; err == nil && len(list) > 0; i++ {
 		var rest []byte
@@ -205,9 +209,13 @@ func (s *spnego) choose(withKerberos bool) ([]byte, error) {
 		}
 		oid := list[:len(list)-len(rest)]
 		list = rest
+		isKerberos := bytes.Equal(oid, krb5OID) || bytes.Equal(oid, krb5LegacyID)
 		switch {
-		case withKerberos && (bytes.Equal(oid, krb5OID) || bytes.Equal(oid, krb5LegacyID)):
+		case isKerberos && names.Kerberos:
 			s.mech = Kerberos(s.svc, s.step)
+		case isKerberos:
+			none = fmt.Errorf("%w: kerberos: no key for a cifs service name", vfs.ErrUnavailable)
+			continue
 		case bytes.Equal(oid, ntlmOID):
 			s.mech = NTLM(s.svc, s.step, s.rand)
 		default:
@@ -219,13 +227,20 @@ func (s *spnego) choose(withKerberos bool) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: the mechanism list: %w", vfs.ErrInvalid, err)
 	}
-	return nil, errors.New("no mechanism the server has")
+	return nil, none
 }
 
 func (s *spnego) Context() *Context { return s.ctx }
 
-// Size is the list, and what the mechanism keeps.
-func (s *spnego) Size() int64 { return int64(len(s.list)) + s.mech.Size() }
+// Size is the list, what the mechanism keeps, and its context, which it has while
+// only the client's MIC is due.
+func (s *spnego) Size() int64 {
+	n := int64(len(s.list))
+	if s.mech != nil {
+		n += s.mech.Size() + s.mech.Context().size()
+	}
+	return n
+}
 
 // spnegoFailure is err as the one failure an exchange answers; a mechanism's own
 // already is.
@@ -297,7 +312,7 @@ func decodeNegToken(msg []byte, first bool) (t negToken, err error) {
 // encodeNegTokenResp is the server's token: its state, and the mechanism's OID,
 // its token and the mechListMIC, each left out when nil.
 func encodeNegTokenResp(state byte, mech, token, mic []byte) []byte {
-	b := appendDER(nil, derContext, []byte{derEnumerated, 1, state})
+	b := appendDER(nil, derContext, appendDER(nil, derEnumerated, []byte{state}))
 	if mech != nil {
 		b = appendDER(b, derContext+1, mech)
 	}

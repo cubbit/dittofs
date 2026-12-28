@@ -366,6 +366,19 @@ func TestNegotiateReadsItsMechanismsEachTime(t *testing.T) {
 	}
 }
 
+// A server whose one key is for nfs/ names NTLM alone. Catches any key taken for
+// one that checks an SMB client's ticket.
+func TestNegotiateNamesNoKerberosForAnNFSKey(t *testing.T) {
+	rn := adaptertest.NewRunnerOver(t, func(t *testing.T) *memory.Service {
+		svc, _ := memory.WithRealm(t, "TEST.REALM", "nfs/nas.test")
+		return svc
+	})
+	_, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0302}})
+	if want := gss.Mechanisms(false); !bytes.Equal(got.SecurityBuffer, want) {
+		t.Errorf("NEGOTIATE names %x, want NTLM alone, %x", got.SecurityBuffer, want)
+	}
+}
+
 // Each response carries a salt of its own (MS-SMB2 3.3.5.4).
 func TestEachResponsesSaltIsItsOwn(t *testing.T) {
 	rn := adaptertest.NewRunner(t)

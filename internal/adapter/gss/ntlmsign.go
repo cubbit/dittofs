@@ -22,6 +22,10 @@ const (
 	ntlmSequenceLen = 4
 )
 
+// ntlmSignatureVersion opens every signature: 1, in the four bytes it has on the
+// wire (MS-NLMP 2.2.2.9.1, 2.2.2.9.2).
+var ntlmSignatureVersion = []byte{1, 0, 0, 0}
+
 // ntlmMICs are the per-message operations of an NTLM context, the server's side,
 // whose exported session key is session and whose AUTHENTICATE carries flags.
 // There are none without extended session security and 128-bit keys, which every
@@ -64,5 +68,5 @@ func ntlmMIC(session []byte, flags uint32, way string, msg ...[]byte) ([]byte, e
 		}
 		c.XORKeyStream(sum, sum)
 	}
-	return slices.Concat([]byte{1, 0, 0, 0}, sum, seq[:]), nil
+	return slices.Concat(ntlmSignatureVersion, sum, seq[:]), nil
 }

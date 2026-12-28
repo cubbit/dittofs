@@ -172,9 +172,10 @@ test files, and the rest is a review rule.
   name off the identity server. A `decision:` marker goes on `ServerNames`: the names are read
   for each `CHALLENGE` and never kept. Prior art in the repository: `Server.ComputerName`, the
   read-only answer it replaces.
-- **D4, when NTLM follows Kerberos.** A Kerberos token `SignIn` answers `ErrUnavailable`, as with
-  no keytab, is followed by NTLM if the client offered it, with the list's MIC required; no other
-  refusal is. RFC 22 §4.1 states it, and a `decision:` marker goes on `SPNEGO`. Prior art: Samba's
+- **D4, when NTLM takes Kerberos's place.** A server with no key for a `cifs` name does not have
+  Kerberos, which `ServerNames` tells before the first answer: it chooses NTLM if the client offered
+  it, with the list's MIC required. No answer of `SignIn` is followed by another mechanism. RFC 22
+  §4.1 states it, and a `decision:` marker goes on `SPNEGO`. Prior art: Samba's
   acceptor goes on to the client's next mechanism when one has no domain information to work with
   ([`auth/gensec/spnego.c`](https://github.com/samba-team/samba/blob/master/auth/gensec/spnego.c),
   `gensec_spnego_server_negTokenInit_step`).
@@ -354,8 +355,10 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   `NegTokenInit2` SMB's `NEGOTIATE` answers in its security buffer, and `ServerNames.Kerberos`,
   which says whether it names Kerberos.
 - **Acceptance criteria:**
-  - A token longer than 65,535 bytes is refused before it is decoded (MS-SMB2 2.2.5), and the
-    fuzz target asserts that no allocation passes that bound.
+  - A token longer than 65,535 bytes is refused before it is decoded (MS-SMB2 2.2.5). The decoder
+    copies nothing: every field is a slice of the token, which the fuzz target holds together to
+    the token's length.
+  - An exchange that waits for the client's MIC is charged its context too.
   - A Kerberos exchange that needs one more leg for the MIC is not done until it verifies.
   - The NTLM signature's key state is left as MS-SPNG 3.2.5.1 says.
 - **Tests:** a token of 65,536 bytes is refused (catches a bound never checked);
@@ -368,7 +371,9 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   keyless sign-in refused); Kerberos under Microsoft's OID offered first asks for none
   (catches it read as not first); a Kerberos sign-in with a MIC is not done before the leg that
   verifies it (catches success sent early); Kerberos with no KDC
-  and fallback to NTLM, end to end (catches two halves that drifted apart); the token fuzz
+  and fallback to NTLM, end to end (catches two halves that drifted apart), the ticket in the
+  client's first token and in none yet; a ticket `SignIn` answers `ErrUnavailable` ends the sign-in
+  (catches a second mechanism after a ticket); the token fuzz
   target (catches a panic or an over-allocation). Over Kerberos, an altered
   `mechListMIC` and a list rewritten under a genuine one are both refused (catches a MIC accepted
   unverified). The server's own list equals Samba's captured one, with a keytab and with none

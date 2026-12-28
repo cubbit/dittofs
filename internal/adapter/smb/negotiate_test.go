@@ -42,7 +42,10 @@ func revision(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[4:]
 func contexts(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[6:]) }
 func guid(r reply) string         { return string(r.body[8:24]) }
 func capabilities(r reply) uint32 { return binary.LittleEndian.Uint32(r.body[24:]) }
-func mechanisms(r reply) []byte   { return r.body[64:][:binary.LittleEndian.Uint16(r.body[58:])] }
+func mechanisms(r reply) []byte {
+	const lengthAt, bufferAt = 58, 64 // SecurityBufferLength's place, and the buffer's, after the fixed part
+	return r.body[bufferAt:][:binary.LittleEndian.Uint16(r.body[lengthAt:])]
+}
 
 // withID is a captured message under message ID id.
 func withID(msg []byte, id uint64) []byte {

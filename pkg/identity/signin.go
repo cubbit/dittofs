@@ -23,8 +23,9 @@ type Authenticator interface {
 	// settings are applied.
 	//
 	// decision: a caller reads them for each message and keeps none. A
-	// settings change, a join and a leave change them while the server runs,
-	// and a client's response names the computer it was told, which a domain
+	// settings change, a join, a leave and a change of its keytab change them
+	// while the server runs, and a client's response names the computer it was
+	// told, which a domain
 	// controller may refuse once it is not the machine account's. Overturned if
 	// loading the State and reading the host's name shows in a profile.
 	ServerNames(ctx context.Context) (ServerNames, error)
