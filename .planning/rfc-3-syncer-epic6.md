@@ -322,7 +322,7 @@ T4.7), which this epic runs on the flight unchanged.
   §2.9 states: it takes only queued speculation no caller has joined, and a demand that finds only
   joined speculation queued is refused. An entry stays joined after its joiners leave, since
   `Leave(f, c)` names no entry, until the pool removes and adds it again (a guess sent back to
-  its starter's class once its last joiner left). The rules on joined entries in this
+  its starter's class once its starter is its one caller left). The rules on joined entries in this
   item were decided on 2026-12-17. On an entry's first admitted join, an entry queued and not
   dispatched since its last `Add` is **converted**: its starter's waiter leaves the bound, the
   starter counted nowhere from then on, and the entry holds no waiter of its own, now or on any
@@ -660,8 +660,9 @@ pkg/syncer/
   capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
   throttled guess re-homed by a demand keeps its backoff, which holds the demanding flow's demand
   queue, and its retries spend the demand reserve (RFC 3 §4.3, amended 2026-12-26). A queued guess
-  whose last joiner left goes back to its starter's flow and class, so a demand queue holds no
-  guess past its demands.
+  whose starter is its one caller left goes back to its starter's flow and class, at its queue's
+  tail, so a demand queue holds no guess past its demands; one another caller still waits on
+  stays.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.

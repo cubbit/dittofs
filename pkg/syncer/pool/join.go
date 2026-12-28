@@ -256,20 +256,19 @@ func (h *half) rehome(cl *call, f *flow) {
 }
 
 // demote moves fl's entry, re-homed to a demand's flow and not dispatched,
-// back to its starter's flow and class once its last joiner has left, so a
-// guess no demand waits on holds no place in a demand queue and speculation
-// stays bounded by its own queue (RFC 3 §4.3, RFC 8 §7.4). Its starter's
+// back to its starter's flow and class once its starter is its one caller
+// left, so a guess no demand waits on holds no place in a demand queue and
+// speculation stays bounded by its own queue (RFC 3 §4.3, RFC 8 §7.4). It
+// goes to that queue's tail, its wait counted from there. Its starter's
 // queue may refuse it, as it refuses a fresh call, and the starter is then
 // yielded that refusal. The caller holds the lock.
 //
-// decision: it moves only when its starter is its one caller left, the
-// queue at its tail, its wait counted from there. An entry its loop
-// requeued after a dispatch stays where it is, since its wait and backoff
-// belong to that loop, not to the queue; and one another guess or its
-// starter's peers still wait on stays too, since the re-add clears its join
-// marks and would leave those callers' entry displaceable. Move these too,
-// with a count of callers per entry, if guesses are seen holding demand
-// queues past their demands.
+// decision: an entry its loop requeued after a dispatch stays where it is,
+// since its wait and backoff belong to that loop, not to the queue; and one
+// any other caller still waits on stays too, since the re-add clears its
+// join marks and would leave those callers' entry displaceable. Move these
+// too, with a count of callers per entry, if guesses are seen holding
+// demand queues past their demands.
 func (h *half) demote(fl *flight) {
 	e, st := &fl.cl.e, fl.starter
 	if fl.cl.fl == nil || e.Class == st.class || !h.s.Remove(e) {

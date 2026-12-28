@@ -1992,8 +1992,9 @@ Joining requires each of the following:
 - **A demand joining a speculative fetch promotes it.** From then on it is a
   demand and [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) applies to it as one; a reader **MUST NOT** wait at
   speculative priority because a guess got there first. A guess still queued
-  when every demand that joined it has left goes back to its own class, which
-  may refuse it as it refuses a new guess.
+  when its own caller is the only one left, every demand that joined it gone,
+  goes back to its own class, which may refuse it as it refuses a new guess.
+  One that another caller still waits on stays a demand.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach

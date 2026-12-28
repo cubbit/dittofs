@@ -399,10 +399,16 @@ func TestAGuessGoesBackOnlyWhenItsLastDemandLeaves(t *testing.T) {
 			cancels = append(cancels, cancel)
 			synctest.Wait()
 		}
-		cancels[0]()
-		<-demands[0]
+		cancelled := func(i int) {
+			t.Helper()
+			cancels[i]()
+			if res := <-demands[i]; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+				t.Fatalf("the cancelled demand %d yielded %v, want context.Canceled once", i, res.errs)
+			}
+		}
+		cancelled(0)
 		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{Demand: 1}) {
-			t.Errorf("B's queue depth with one demand still waiting = %+v, want the re-homed Prefetch", d)
+			t.Fatalf("B's queue depth with one demand still waiting = %+v, want the re-homed Prefetch", d)
 		}
 		var others []<-chan result
 		for i := range queueLen {
@@ -410,13 +416,15 @@ func TestAGuessGoesBackOnlyWhenItsLastDemandLeaves(t *testing.T) {
 			others = append(others, fetchAsync(a.Prefetch(t.Context(), other, nil, nil)))
 			synctest.Wait()
 		}
-		cancels[1]()
-		<-demands[1]
+		cancelled(1)
 		if res := <-guess; len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrThrottled) || !strings.Contains(res.errs[0].Error(), "queue_full") {
 			t.Errorf("the Prefetch sent back to a full queue yielded %v, want one error wrapping remote.ErrThrottled that says queue_full", res.errs)
 		}
 		if fs := flowStats(t, e.s, a.ID()); fs.QueueDepth != (syncer.ByClass[int]{Speculation: queueLen}) || fs.Waiters != fs.QueueDepth {
 			t.Errorf("A's queue depth %+v and waiters %+v once its Prefetch was refused, want %d of each in speculation", fs.QueueDepth, fs.Waiters, queueLen)
+		}
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{}) {
+			t.Errorf("B's queue depth once the Prefetch was refused = %+v, want none", d)
 		}
 
 		release()
@@ -1442,6 +1450,7 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 		{"chunk 0 cut, a joiner of chunk 2", 0, true, []int{2}, 0, nil, nil},
 		{"chunk 1 corrupt, a joiner of chunk 0", 1, false, []int{0}, 1, []int{0}, nil},
 		{"header corrupt, a joiner of chunk 2", headerFault, false, []int{2}, 0, []int{2}, []int{2}},
+		{"header corrupt, a whole-block joiner", headerFault, false, nil, 0, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prof.Watch(t, prof.Options{})
@@ -1466,6 +1475,8 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 				var bad remote.Range
 				if tc.bad != headerFault {
 					bad = ranges[tc.bad].Range
+				} else if tc.cut {
+					t.Fatal("a header row cuts nothing: no chunk is named to cut in")
 				}
 				if tc.cut {
 					first, wantErr = ranges, remote.ErrTransient
@@ -1473,9 +1484,9 @@ func TestJoinerGetsTheFetchsErrorUnlessAnotherChunkFailedVerification(t *testing
 					undo, _ := e.faults(t).Cut(remote.DirGet, bad.Len/2, 0) // inside chunk bad
 					defer undo()
 				} else {
-					at := bad.Off + bad.Len - 1 // chunk bad's last byte
-					if tc.bad == headerFault {
-						at = 0 // the header's first byte, which no ranged get reads
+					at := int64(0) // the header's first byte, which no ranged get reads
+					if tc.bad != headerFault {
+						at = bad.Off + bad.Len - 1 // chunk bad's last byte
 					}
 					undo, _ := e.faults(t).Flip(at, 0)
 					defer undo()
