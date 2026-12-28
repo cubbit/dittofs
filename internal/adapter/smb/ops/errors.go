@@ -8,6 +8,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -166,6 +167,18 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
+		{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
+		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
+		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
+		{Err: errStreamTarget, Status: wire.StatusNotSupported},
+		{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
+		{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
+		{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
+		{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
+		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		// The router closed the connection (MS-SMB2 3.3.5.3, 3.3.5.4).
 		{Err: protocol.ErrNegotiated, NoReply: true},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
@@ -188,5 +201,8 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, ioctl.ErrValidate,
+		errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrNoAccess,
+		translate.ErrOptionUnserved, translate.ErrImpersonation,
 	})
 }

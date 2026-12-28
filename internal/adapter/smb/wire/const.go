@@ -90,9 +90,9 @@ const (
 // it.
 const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
 
-// The bits of a CREATE's CreateOptions the server acts on or refuses (MS-SMB2
-// 2.2.13, RFC 22 Appendix D). Any other bit below FileOptionsInvalid's is a
-// hint, accepted and ignored.
+// The bits of a CREATE's CreateOptions with a field, a handler's step or a
+// refusal of their own (MS-SMB2 2.2.13, RFC 22 Appendix D).
+// translate.CreateOptions says what each other bit does.
 const (
 	FileDirectoryFile    = 0x00000001
 	FileWriteThrough     = 0x00000002
@@ -116,6 +116,7 @@ const (
 	StatusPending                = 0x00000103
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
+	StatusStoppedOnSymlink       = 0x8000002D
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
 	StatusMoreProcessingRequired = 0xC0000016
@@ -123,6 +124,8 @@ const (
 	StatusObjectNameInvalid      = 0xC0000033
 	StatusObjectNameNotFound     = 0xC0000034
 	StatusObjectNameCollision    = 0xC0000035
+	StatusObjectPathNotFound     = 0xC000003A
+	StatusObjectPathSyntaxBad    = 0xC000003B
 	StatusSharingViolation       = 0xC0000043
 	StatusEaTooLarge             = 0xC0000050
 	StatusFileLockConflict       = 0xC0000054
@@ -133,6 +136,7 @@ const (
 	StatusDiskFull               = 0xC000007F
 	StatusInsufficientResources  = 0xC000009A
 	StatusMediaWriteProtected    = 0xC00000A2
+	StatusBadImpersonation       = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
 	StatusFileIsADirectory       = 0xC00000BA
 	StatusNotSupported           = 0xC00000BB
 	StatusNetworkNameDeleted     = 0xC00000C9

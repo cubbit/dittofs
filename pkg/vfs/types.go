@@ -112,6 +112,9 @@ const (
 	WriteNamedAttrs = entity.WriteNamedAttrs
 	ReadAttributes  = entity.ReadAttributes
 	WriteAttributes = entity.WriteAttributes
+	Delete          = entity.Delete
+	ReadACL         = entity.ReadACL
+	Synchronize     = entity.Synchronize
 )
 
 // The parts of an ACL a GetACL reads or an ACLSet changes, each the store's.
