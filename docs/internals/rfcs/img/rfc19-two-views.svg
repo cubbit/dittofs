@@ -58,7 +58,7 @@
   <path d="M120,234 L120,300" class="ln"/>
   <path d="M780,234 L780,300" class="ln"/>
   <rect x="40" y="302" width="820" height="34" rx="6" class="sv"/>
-  <text x="54" y="324" class="m">vfs.Service</text><text x="150" y="324" class="s">SetACL and every file call, with the caller's Identity; the store never sees a SID or a who</text>
+  <text x="54" y="324" class="m">vfs.Service</text><text x="150" y="324" class="s">GetACL and every file call, with the caller's Identity; the store never sees a SID or a who</text>
 
   <path d="M640,338 L640,358" class="ln"/>
   <rect x="440" y="360" width="420" height="112" rx="6" class="st"/>

@@ -667,13 +667,11 @@ func (f *aclFixture) dirWith(t *testing.T, name string, s vfs.ACLSet) vfs.Handle
 }
 
 // inheritedByDir is e, inheritable by files and directories, as a new
-// directory inherits it: the entry in effect, then an inherit-only copy its
-// children inherit, both marked inherited (RFC 8881 section 6.4.3).
+// directory inherits it: one entry, in effect and passed on, marked inherited
+// (RFC 19 section 4.4).
 func inheritedByDir(e vfs.ACE) []vfs.ACE {
-	effective, copied := e, e
-	effective.Flags = e.Flags&^(vfs.ACEFileInherit|vfs.ACEDirInherit) | vfs.ACEInherited
-	copied.Flags |= vfs.ACEInheritOnly | vfs.ACEInherited
-	return []vfs.ACE{effective, copied}
+	e.Flags |= vfs.ACEInherited
+	return []vfs.ACE{e}
 }
 
 // RFC 21 section 13's "App. B mode_umask" on CREATE, over NFSv4.2: a

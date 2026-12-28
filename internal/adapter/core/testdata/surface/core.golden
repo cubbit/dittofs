@@ -211,6 +211,8 @@ type Op struct {
 	Members *OpTable
 
 	MaxMembers int
+
+	Unannounced bool
 }
 
 type OpTable struct {
