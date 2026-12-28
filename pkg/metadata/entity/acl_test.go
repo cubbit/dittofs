@@ -612,6 +612,12 @@ func TestInherit(t *testing.T) {
 			[]ACE{entry(f|d|io, full, OwnerGroup), entry(0, full&^(ModeRights(7, true)&^minorRights), OwnerGroup)}},
 		{"a deny, which no mode limits", ACE{Type: ACEDeny, Flags: f | d, Mask: full, Who: staff}, 0,
 			[]ACE{{Type: ACEDeny, Mask: full, Who: staff}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: staff}}},
+		{"a deny of the creating owner", ACE{Type: ACEDeny, Flags: f | d | io, Mask: full, Who: CreatorOwner}, 0,
+			[]ACE{{Type: ACEDeny, Mask: full, Who: Owner}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: Owner}}},
+		{"a deny of the creating group", ACE{Type: ACEDeny, Flags: f | d | io, Mask: full, Who: CreatorGroup}, 0,
+			[]ACE{{Type: ACEDeny, Mask: full, Who: OwnerGroup}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: OwnerGroup}}},
+		{"the new file's owner by name, whom the owner bits limit", entry(f|d, full, alice), 0o707,
+			[]ACE{entry(0, full, alice)}, []ACE{entry(f|d, full, alice)}},
 	} {
 		for _, dir := range []bool{false, true} {
 			want := slices.Clone(c.file)
