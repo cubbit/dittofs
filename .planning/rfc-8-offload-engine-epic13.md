@@ -94,7 +94,7 @@ cited by number and title and not copied.
 
 Every obligation RFC 8, RFC 25, RFC 24 and RFC 0 place on the scheduler, numbered so subtasks and
 tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amended)" means as
-#5877 and this pull request (D8, D14) amend it.
+#5877 and this pull request (D2, D3, D4, D8, D13, D14, D15) amend it.
 
 **The library**
 
@@ -139,7 +139,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R19 | Every `Run`'s ctx carries `RunTimeout` | MUST | §6.1.1 | T13.4 |
-| R20 | A `Run` still running at twice `RunTimeout` is overdue: counted once in `OverdueRuns` (`engine_work_runs_overdue_total`), held in `Overdue` while it runs, its tenant `Stalled`, naming the source and the tenant; it keeps its slot | MUST | §6.1.1 (as amended), §14 | T13.4 |
+| R20 | A `Run` still running at twice `RunTimeout` is overdue: counted once in `OverdueRuns` (`engine_work_runs_overdue_total`), held in `Overdue` while it runs, its tenant `Stalled`, naming the source and the tenant; it keeps its slot; a run whose tenant was cancelled is overdue the same way, from its start (D15) | MUST | §6.1.1 (as amended), §14 | T13.4, T13.5 |
 | R21 | A source whose entries have been due with none of them dispatched for 5 minutes is stalled too: `Stalled` is set on the tenant holding its oldest due entry | MUST | §6.1.1 (as amended) | T13.4 |
 
 **The watchdog loop**
@@ -154,7 +154,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R25 | At most `Concurrency` runs per source, and per tenant at most max(1, ⌈`Concurrency` × its weight ÷ the weights of the source's tenants with work⌉), checked when a run starts, so a slow or throttled tenant holds only its own slots | MUST | §6.1.1 | T13.2 |
+| R25 | At most `Concurrency` runs per source, and per tenant at most max(1, ⌈`Concurrency` × its weight ÷ the weights of the source's tenants with work⌉), checked when a run starts, so a slow or throttled tenant holds only its own slots; a run from before a cancel counts for the tenant added back (D15) | MUST | §6.1.1 | T13.2, T13.5 |
 | R26 | Under contention, sources receive dispatch in proportion to their `Weight`, and a source's tenants in proportion to theirs; a source's weight orders launches among sources with a free slot, it does not cap throughput, and no source with a free slot waits for another | MUST | §6.1.1 | T13.2 |
 
 **Reservations**
@@ -163,7 +163,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 | --- | --- | --- | --- | --- |
 | R27 | An instance holds a fixed total of entries, all of it reserved: each source its `Total`, and within it each tenant max(1, ⌊`Total` × its weight ÷ the source's weights⌋); after a cancel or a failed `Rebuild` whose recomputed reservations do not fit, D13 keeps the old ones | MUST | §6.1.1; RFC 24 §5.1 | T13.5 |
 | R28 | A post for an absent key whose tenant holds its reservation is dropped and counted in `Dropped`; it never takes another tenant's entry, and no tenant borrows another's reservation | MUST NOT | §6.1.1 | T13.5 |
-| R29 | The total also bounds the tenants a source serves: a `SetTenant` that would take its source's reservations past `Total` is refused with a named cause; a `SetTenant` that shrinks a tenant's reservation below the entries it holds drops the excess not in a run (D13), so the source's entries stay within `Total` plus its entries in runs | MUST | RFC 24 §5.1; §6.1.1 | T13.5 |
+| R29 | The total also bounds the tenants a source serves: an addition or a reweighting that would take its source's reservations past `Total` is refused with a named cause, and a change that keeps a tenant's weight is never refused for it; a `SetTenant` that shrinks a tenant's reservation below the entries it holds drops the excess not in a run (D13), so the source's entries stay within `Total` plus its entries in runs | MUST | RFC 24 §5.1; §6.1.1 | T13.5 |
 | R30 | A `Paused` tenant has none of its entries dispatched, loses none of them to the pause, and grows no backoff: a failure reported while it is paused backs the key off without doubling, and a pause moves no retry time; its entries past a shrunk reservation are evicted as any tenant's (D13) | MUST | §6.1.1, §6.3 | T13.3, T13.5 |
 
 **Sources and tenants**
@@ -177,7 +177,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 | R35 | `WaitTenant` returns once every run of the tenant in flight at the call has returned | MUST | §6.1.1, §2.3 | T13.5 |
 | R36 | `Stop` refuses dispatch, cancels every run and joins them | MUST | §6.1.1, §2.5 | T13.1 |
 | R37 | `Stop` is bounded by its ctx: a run that ignores its cancel leaves `Stop` returning the ctx's error at its end, with nothing dispatched after the call | MUST | §6.1.1, §2.5 | T13.1 |
-| R38 | `Stats` reports, per source and tenant, the entries pending, in backoff and running, the runs in flight, the overdue runs, the age of the oldest entry due and not dispatched, the items dropped and expired, and the time the last run returned: the `engine_queue_*` and `engine_work_*` series the library owns | MUST | §6.1.1 (as amended), §14 | T13.1, T13.3, T13.4, T13.5 |
+| R38 | `Stats` reports, per source and tenant, the entries pending, in backoff and running, the runs in flight, the overdue runs, the age of the oldest entry due and not dispatched, the items dropped and expired, and the time the last run returned, a cancelled tenant's row kept while a run of it is in flight (D15): the `engine_queue_*` and `engine_work_*` series the library owns | MUST | §6.1.1 (as amended), §14 | T13.1, T13.3, T13.4, T13.5 |
 
 ## 4. Decisions this epic takes
 
@@ -311,7 +311,8 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
   controls reaches one. Kept under D3's `decision:` at `Register`. Prior art: `sync.WaitGroup`'s
   negative counter panic (from memory).
 - **D13, the reservations never exceed the total.** A tenant "with work" (R25) has an entry due or a
-  run in flight; a reservation (R27) divides by the weights of all the source's tenants, since it
+  run in flight, one from before a cancel included (D15); a reservation (R27) divides by the
+  weights of all the source's tenants, since it
   must not move with load. R27's floor of one entry per tenant can take the sum of a source's
   reservations past its `Total` when weights are uneven, which RFC 24 §5.1's "all of it reserved"
   forbids, so `SetTenant` refuses an addition or a reweighting that would, naming the source and its
@@ -320,7 +321,8 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
   drops the excess at once, counted in `Dropped` as a post past the reservation is: pending entries
   first, then entries in backoff, latest due first, never an entry in a run; an entry in a run whose
   tenant is still above its reservation leaves when its item reports, whatever it reports, counted
-  in `Dropped` if its redo mark was set, or if it failed and was not `Expired`. Pausing itself drops no
+  in `Dropped` if its redo mark was set, or if it failed (`Retry` or `Throttled`) and was not
+  `Expired`. Pausing itself drops no
   entry; a paused tenant's entries past a shrunk reservation are evicted as any tenant's. A cancel,
   or an addition undone by a failed `Rebuild`, is never refused: where the reservations recomputed
   for the tenants left would pass `Total`, which uneven weights allow, those tenants keep the
@@ -353,6 +355,21 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
   earlier wording, "every slot of the entry's source", withheld `Idle` for a tenant at its own bound
   while its source had a slot free. `decision:` at the idle rule. Prior
   art: none found.
+- **D15, a run counts for its tenant until it returns.** A cancel cannot end a run that ignores its
+  ctx, and the tenant can be added back while the run is in flight, as RFC 8 §2.5's abandoned drain
+  does. Until it returns, the run counts for its `TenantID`, the tenant cancelled or added back
+  meanwhile. Once the tenant is added back the run takes one of its slots (R25). While the tenant is
+  absent the run takes a slot of its source only, and the tenant's weight is not among the weights
+  R25 divides by. The run is overdue as any other, at twice `RunTimeout` from its start (R20), and
+  `Stats` keeps the tenant's row, its counters included, so an operator sees a stuck run whose
+  tenant is gone. The row leaves with the last such run, or stays with the tenant if it was added
+  back, its counters going on. A key the run holds needs no field of its own: the entry posted for
+  it since is in `Pending` and `OldestPending`, and withholds no `Idle` (R23). The run holds no part
+  of the reservation, since the cancel dropped its entries. Rejected: counting the run for its
+  source alone, under which repeated cancels and additions over runs that hang let one tenant take
+  every slot of the source. Accepted cost: at a bound of 1, a run that never returns keeps its
+  tenant from dispatching after the addition, visible as `Stalled`, as the same run does with no
+  cancel. No marker.
 
 ## 5. Target tree
 
@@ -376,7 +393,10 @@ pkg/workqueue/
   liveness_test.go    T13.4  run deadlines, overdue, stall, the watchdog rules and §15.2's stuck run
   tenant_test.go      T13.5  totals, drops, the tenant bound, cancel, StopTenant, wait
 docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains Runs, OverdueRuns and Stalled (D8);
-                                      its idle sentence states R23's rule (D14)
+                                      its idle sentence states R23's rule (D14); a run
+                                      counts for its tenant until it returns (D15); its
+                                      shares, backoff, deadline and reservation rules say
+                                      what D2, D3, D4 and D13 decide
 ```
 
 ## 6. Subtasks
@@ -450,6 +470,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     the first 400 items launched split within one batch of 1 : 3; tenants of one source, all with
     work queued and competing for its slots, split by their weights within one batch.
   - A tenant that was idle does not take more than its share when it gains work.
+  - If T13.5 merged first, this subtask adds what T13.5's criteria leave to the second to merge: a
+    run from before a cancel counted in R25's bound, with its test.
 - **Tests:** at the batches the workload receives, the order between sources read at D9's launch
   hook, since batches reach the workload from their own goroutines: a table of weights and tenant
   counts, each asserting the in-flight maximum per source and per tenant (catches a missing or
@@ -490,8 +512,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     when the pause lifts, a failure reported during the pause waits the delay of the last failure
     counted, or of the first if none was, and dispatch resumes with every entry when the pause lifts.
   - If T13.5 merged first, this subtask adds what T13.5's criteria leave to the second to
-    merge: the backoff leg of D13's eviction and the count of a `Retry` above the reservation, each
-    with its test.
+    merge: the backoff leg of D13's eviction and the count of a `Retry` or a `Throttled` above the
+    reservation, each with its test.
 - **Tests:** at the batches and `Stats`, on `sim.TestClock`, advancing it to each expected retry
   and to one tick before it: `TestBackoffDoublesToItsCap`, the delays of ten consecutive failures
   against D3's formula (catches a delay that does not double, is not capped, or ignores the key,
@@ -543,6 +565,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     the oldest; a paused tenant's entries raise nothing; `Stalled` clears at the next dispatch.
   - An idle instance, and a busy one whose slots hold runs that are not overdue, keep the watchdog
     live; §15.2's "§6.1.1 a stuck run" passes over one instance, each assertion of R24.
+  - If T13.5 merged first, this subtask adds what T13.5's criteria leave to the second to merge: the
+    overdue run of an absent tenant and the key a cancelled run holds, each with its test.
 - **Tests:** at `Stats`, the workload's runs and RFC 25's real `*health.Watchdog` on the same
   `sim.TestClock`, each advance waited out with the dispatch-pass hook, and no test duration equal
   to the 30-second heartbeat:
@@ -574,9 +598,15 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     (D13) and the first's bound stays 2; one slot free and no entry dispatchable: `Live` true past
     60 s (catches D14's reading
     reversed, which withholds `Idle` for the stuck tenant's due entries);
-  - `RunTimeout` 10 min, a tenant cancelled while its run ignores its ctx, then added back and the
-    run's key posted again, a slot free: `Live` true past 60 s (catches `Idle` withheld for a key
-    still in a run, R23, D12). The one of T13.4 and T13.5 that merges second adds it.
+  - `RunTimeout` 10 min and `Concurrency` 2, the source's one tenant cancelled while its run ignores
+    its ctx, then added back and the run's key posted again: its bound is 2 and the run takes one
+    slot (D15), so only the key holds the entry back: `Live` true past 60 s (catches `Idle` withheld
+    for a key still in a run, R23, D12). The one of T13.4 and T13.5 that merges second adds it.
+  - a tenant cancelled while its run ignores its ctx and not added back, the clock advanced to twice
+    `RunTimeout` from the run's start less a nanosecond and then past it: its row in `Stats` with
+    `Runs` 1 throughout, then `Overdue` 1, `OverdueRuns` 1 and `Stalled`, and the row gone once the
+    run returns (catches a stuck run nobody sees, or one timed from the cancel, R20, R38, D15). The
+    one of T13.4 and T13.5 that merges second adds it.
 
   The wrapper is kind 3, around the real test clock.
 - **Rules:** rule 9: D6's and D14's `decision:` markers; rule 11: `OverdueRuns` and `Stalled` are
@@ -588,34 +618,48 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
 **Subtask T13.5 estimate: 4.5 man-days.**
 
 - **Track:** A. **Depends on:** T13.1.
-- **Covers:** R4's eviction, R7, R27, R28, R29, R30's eviction, R33, R34, R35, R38.
+- **Covers:** R4's eviction, R7, R20's and R25's cancelled run, R27, R28, R29, R30's eviction,
+  R33, R34, R35, R38.
 - **Deliverables:** in `tenant.go`, each tenant's reservation by R27, recomputed when a tenant is
-  added, changed or cancelled; a post for an absent key past it dropped and counted in `Dropped`;
-  `SetTenant` refusing what D13 refuses and evicting what it shrinks; the posts a tenant's
-  `Rebuild` stages held to the reservation, the excess dropped and counted (D10); §6.1.1's
-  no-borrowing `decision:` and D13's beside it.
+  added, reweighted or cancelled; a post for an absent key past it dropped and counted in `Dropped`;
+  `SetTenant` refusing what D13 refuses and evicting what it shrinks; `workqueue.go`'s comments on
+  `Paused` and `Done`, which say §6.1.1's rules; the posts a tenant's `Rebuild` stages held to the
+  reservation, the excess dropped and counted (D10); §6.1.1's no-borrowing `decision:` and D13's
+  beside it.
   `CancelTenant` dropping the tenant's entries, cancelling its runs' contexts and refusing its posts
   until `SetTenant`, winning over a `Rebuild` in progress (D10); the `StopTenant` outcome taking the
   same path; `WaitTenant` joining the runs in flight at the call; a tenant generation, so a `done`
-  from a run of a cancelled tenant changes nothing of the tenant added back. `Stats` fills
-  `Dropped`. Consumed by epic 14, whose age tick and rescan stop posting at a refused post, and epic
-  16's `Unbind` and `Drop`.
+  from a run of a cancelled tenant changes nothing of the tenant added back; the runs in
+  flight counted per `TenantID`, a cancelled tenant's row kept in `Stats` until its last run returns
+  (D15). `Stats` fills `Dropped`. Consumed by epic 14, whose age tick and rescan stop posting at a
+  refused post, and epic 16's `Unbind` and `Drop`.
 - **Acceptance criteria:**
   - A tenant at its reservation drops a post for a new key, answers false and counts it, and still
     merges posts for keys it holds; a full tenant never takes an entry of another, even while the
     other's reservation is empty.
-  - The sum of a source's reservations never exceeds its `Total`; a `SetTenant` that would is
-    refused naming the source; a tenant whose reservation shrinks below its entries drops the excess
-    not in a run, latest due first, and with no run in flight the source never holds more than
-    `Total`; an entry in a run whose tenant is still above its reservation leaves when its item
-    reports, a `Retry` included, and is counted if it was posted again meanwhile, or if it failed
-    and was not `Expired`.
+  - The sum of a source's reservations never exceeds its `Total`; an addition or a reweighting
+    that would is refused naming the source, and a change that keeps a tenant's weight is never
+    refused for it; a tenant whose reservation shrinks below its entries drops the excess not in a
+    run, latest due first, and with no run in flight the source never holds more than `Total`; an
+    entry in a run whose tenant is still above its reservation leaves when its item reports, a
+    `Retry` or a `Throttled` included, and is counted if it was posted again meanwhile, or if it
+    failed and was not `Expired`.
   - A paused tenant's excess is evicted as any other's, and the pause itself drops nothing.
-  - The one of T13.4 and T13.5 that merges second adds T13.4's test of a key a cancelled run holds.
+  - A cancelled tenant with a run in flight keeps its row in `Stats`, `Runs` counting the run and
+    `Pending`, `Backoff`, `Running` and `OldestPending` 0; the row leaves when its last run returns,
+    unless the tenant was added back (D15).
+  - The one of T13.2 and T13.5 that merges second counts a run from before a cancel in R25's bound,
+    and adds its test: `Concurrency` 2 and two tenants of equal weight with work, one cancelled
+    while its run ignores its ctx. While it is absent the other never has a second run, the source's
+    slots being full; once it is added back and posted a new key, nothing of it starts before that
+    run returns, and the other's work still runs (catches a run that frees its slot at the cancel,
+    or that counts for its source only, D15).
+  - The one of T13.4 and T13.5 that merges second adds T13.4's tests of a key a cancelled run holds
+    and of the overdue run of an absent tenant.
   - The one of T13.3 and T13.5 that merges second adds the backoff leg of D13's eviction and its
     test: pending entries first, then those in backoff, latest due first. It also counts a `Retry`
-    reported while its tenant is above its reservation, and tests it: the key gone and counted once
-    (catches a failure dropped silently, D13).
+    or a `Throttled` reported while its tenant is above its reservation, and tests each: the key gone
+    and counted once (catches a failure dropped silently, D13).
   - After `CancelTenant` returns, no item of the tenant is dispatched, its posts answer false, and
     each of its runs sees its ctx cancelled; `SetTenant` adds it back, rebuilt, with a fresh
     reservation; a cancel during its `Rebuild` leaves it absent. A key held by a cancelled run is not
@@ -643,11 +687,13 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   the cancel, R33); a `CancelTenant` while the tenant's `Rebuild` blocks, then the `Rebuild`
   released, the tenant absent (catches a cancel lost to a rebuild, R33); a late `done` from a
   cancelled run after `SetTenant` added the tenant back, its new entry unchanged (catches a
-  generation mix-up); a key held by a cancelled run posted for the tenant added back (catches one key
-  in two runs); a cancel among uneven weights, the recomputed sum past `Total` (catches
-  reservations past the total after a cancel, D13); a `StopTenant` in a batch
-  (R34); `WaitTenant` with two runs blocked, released
-  one at a time, returning only after the second (catches a join that returns early, R35). No test
+  generation mix-up); a key held by a cancelled run posted for the tenant added back, its bound at
+  least 2 (catches one key in two runs, which a bound of 1 would hide, D15); a tenant cancelled with
+  a run in flight, its row read before and after the run returns (catches a row dropped at the
+  cancel, or never, R38, D15); a cancel among uneven weights, the recomputed sum past `Total`
+  (catches reservations past the total after a cancel, D13); a `StopTenant` in a batch (R34);
+  `WaitTenant` with two runs blocked, released one at a time, returning only after the second
+  (catches a join that returns early, R35). No test
   double.
 - **Rules:** rule 9: the two `decision:` markers; rule 4: `prof.Watch` catches a cancelled run
   whose goroutine `Stop` does not join.
@@ -682,10 +728,11 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-- **A cancelled tenant's counters leave `Stats` with it**, so a reader summing a source's tenants
-  sees `Dropped`, `Expired` and `OverdueRuns` fall when a share is dropped. The integration epic,
-  which adapts `Stats` into `engine_work_items_dropped_total` and its siblings labelled by source,
-  keeps each source's departed tenants' last counts so the series stay monotonic.
+- **A cancelled tenant's counters leave `Stats` with its row**, once no run of it is in flight
+  (D15), so a reader summing a source's tenants sees `Dropped`, `Expired` and `OverdueRuns` fall
+  when a share is dropped. The integration epic, which adapts `Stats` into
+  `engine_work_items_dropped_total` and its siblings labelled by source, keeps each source's
+  departed tenants' last counts so the series stay monotonic.
 - **For epic 14:** each source's `Total` must hold a reservation for every shard the journal
   serves, or `SetTenant` refuses a shard (D13), and the two sources' `Total`s sum to RFC 13's fixed
   262,144 entries per instance. `engine_lock_wait_seconds{area="work_queue"}` has no scheduler

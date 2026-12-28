@@ -2312,7 +2312,7 @@ type Outcome uint8
 
 const (
 	Done       Outcome = iota // the key leaves, or is pending again at once if a post marked it and its tenant is within its reservation
-	Retry                     // the key backs off
+	Retry                     // the key backs off, or leaves if its tenant is above its reservation
 	Throttled                 // as Retry; once Rate pacing lands, its tenant's pace also drops until the tenant's next Done
 	StopTenant                // as CancelTenant for the item's tenant
 )
@@ -2408,8 +2408,8 @@ A post never shortens a backoff, so a file that fails and keeps being written is
 not retried once per write. Lowering a tenant's `BackoffMax` is the one way to,
 and it pulls each of the tenant's keys in backoff in to at most now plus the new
 cap. An entry dropped because its tenant's reservation shrank (below), while in
-backoff or when its run fails, loses its backoff, so its re-derived post is due
-at once.
+backoff or when its run fails, loses its backoff, its failure count and its
+`Deadline` clock, so its re-derived post is new work, due at once.
 
 The scheduler **MUST**:
 
@@ -2452,6 +2452,13 @@ The scheduler **MUST**:
   most max(1, ⌈`Concurrency` × its weight ÷ the weights of the source's tenants
   with work⌉), checked when a run starts, so a slow or throttled tenant holds only its
   own slots;
+- **count a run for its tenant until it returns**, the tenant cancelled or added
+  back meanwhile. Such a run takes one of the tenant's slots once it is added back;
+  while the tenant is absent it takes a slot of its source only, and the tenant's
+  weight is not in the bound above. It is overdue as any other, from its start, and
+  `Stats` keeps the tenant's row, its counters included, while it is in flight. It
+  holds no part of the tenant's reservation, and a key it holds is not dispatched
+  until it returns;
 - **reserve the total**: an instance holds a fixed total of entries
   ([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)), all of it reserved: each source its `Total`, and within a
   source each tenant max(1, ⌊`Total` × its weight ÷ the source's weights⌋). A
@@ -2464,10 +2471,11 @@ The scheduler **MUST**:
   reservation below the entries its tenant holds, the excess not in a run is
   dropped and counted, and while the tenant is still above it an entry in a run
   leaves when its item reports, whatever it reports, counted as
-  dropped if its redo mark was set, or if it failed and was not `Expired`. Pausing itself
-  drops no entry; a paused tenant's excess is dropped as any other's. The source
-  **MUST** re-derive dropped work from its durable records within its own bound: offload by the age
-  tick, removals by the rescan ([§6.1](#6.1%20The%20work%20queue)), GC by its cursors. The instances
+  dropped if its redo mark was set, or if it failed (`Retry` or `Throttled`) and was not
+  `Expired`. Pausing itself drops no entry; a paused tenant's excess is dropped as any
+  other's. The source **MUST** re-derive dropped work from its durable records within its
+  own bound: offload by the age tick, removals by the rescan
+  ([§6.1](#6.1%20The%20work%20queue)), GC by its cursors. The instances
   are bounded by count too: one per journal for the engine's two sources, and
   one per process for GC, whose sources serve every GC partition the node leases
   ([RFC 9 §7.1](rfc-9-gc.md#7.1%20GC%20bounds%20its%20own%20work)), so a node holds at most its journals plus one times the
@@ -2626,7 +2634,7 @@ fault wrapper around its in-memory implementation, and again as production compo
 | all-zero stretch | Offer a stretch whose chunks are all zeros. Assert no intent is recorded and nothing is put, one zero-ref commit writes the zero refs within `K`, the extents are reported offloaded, and the journal releases them. |
 | namespace captured | Start a re-home switch after a pass's capture and before its intent. Assert the plan is refused at intent, nothing is put under the new namespace with chunk IDs keyed by the old one, and the content is re-offered and reads back. Repeat under sustained writes to the share: assert the `Bind` returns once the passes captured before it are joined, and no pass captured after it carries the old namespace. |
 | O4 own intents | Abandon an attempt past its put bound with the primary still live. Assert its intent is abandoned and its object deleted without an epoch change. |
-| O6 poison file | One file's offered reader fails every read, among 10³ other dirty files, and it is written at 100 writes a second for 10 simulated minutes with the age tick running. Assert the others become offloaded at the unloaded rate, the failing file is backed off alone and reported by name, and its passes number at most 2 × 10 minutes ÷ `offload.retry_max` + 4, since a delay at the cap can be as short as half the cap. Register a source with `Deadline` 10 s whose `Run` fails every item: assert each item is dispatched once more with `Expired` set and counted. |
+| O6 poison file | One file's offered reader fails every read, among 10³ other dirty files, and it is written at 100 writes a second for 10 simulated minutes with the age tick running. Assert the others become offloaded at the unloaded rate, the failing file is backed off alone and reported by name, and its passes number at most 24 with `offload.retry_min` 1 s and `offload.retry_max` 60 s, the count when every delay is the shortest [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler) allows. Register a source with `Deadline` 10 s whose `Run` fails every item: assert each item is dispatched once more with `Expired` set and counted. |
 | O7 stale epoch | Move the shard mid-pass. Assert the pass stops, reports nothing more, and the new primary offloads the content. |
 | O2 long outage | Make the remote unavailable for 24 simulated hours with 10⁴ dirty files. Assert the share's passes are paused while the store is put-unhealthy, no `file_offload_failing` is raised and exactly one `store_put_unhealthy` is, the share reports its offload condition, and offload resumes within one age tick of the store reporting healthy, with no intervention. |
 | soak | Run for hours with random faults at every step, and partitions to the store and to metadata. Assert every stabilised byte reads back throughout; once the faults stop, the oldest unoffloaded age falls below the maximum age; and no abandoned attempt's intent outlives its bound. |
