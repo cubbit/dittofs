@@ -53,7 +53,7 @@ type OpenRequest struct {
 	RegularOnly   bool // open a regular file alone: a directory is ErrIsDir, any other ErrInvalid
 	DirectoryOnly bool // open a directory alone: any other is ErrNotDir
 	NonDirectory  bool // open anything but a directory, a symbolic link too: a directory is ErrIsDir
-	RefuseSymlink bool // refuse a symbolic link ErrInvalid, a TypeError whose Symlink no other refusal of the open sets, with the link's File in the result
+	RefuseSymlink bool // refuse a symbolic link: ErrInvalid, a TypeError with Symlink set, the only ErrInvalid of the open that has it, with the link's File in the result
 
 	Want   GrantKind // the caching grant asked for; GrantNone: none
 	Lease  LeaseKey  // the lease to cover the open; zero: none

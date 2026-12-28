@@ -145,6 +145,11 @@ func TestRefuseSymlinkAnswersTheLink(t *testing.T) {
 			}
 		}
 	}
+	exclusive := byName(n.fs.Root, "link", vfs.CreateNew, entity.ReadData)
+	exclusive.RefuseSymlink, exclusive.Create.Verifier = true, &[8]byte{1}
+	if r, err := n.Open(ctx, pc, exclusive); !refusedAs(err, want) || r.File.ID != link.ID {
+		t.Errorf("an exclusive create over a link: file %v, %v; want the link's and %v", r.File.ID, refusal(err), want)
+	}
 	if _, f, err := n.Lookup(ctx, n.admin, n.fs.Root, []byte("link")); err != nil || f.ID != link.ID {
 		t.Errorf("the link after the refused opens: %v, %v; want it unchanged", f.ID, err)
 	}
@@ -162,7 +167,7 @@ func TestTypesThatDisagreeAreInvalid(t *testing.T) {
 	n := newNames(t)
 	n.writableRoot(t)
 	ctx := t.Context()
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "link", metadata.Symlink("a"))
+	link, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "link", metadata.Symlink("a"))
 	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	for what, req := range map[string]vfs.OpenRequest{
 		"a directory alone, and none":              {DirectoryOnly: true, NonDirectory: true, Disposition: vfs.OpenExisting},
@@ -188,7 +193,19 @@ func TestTypesThatDisagreeAreInvalid(t *testing.T) {
 	if _, err := n.Open(ctx, pc, vfs.OpenRequest{H: root, DirectoryOnly: true, NonDirectory: true, Disposition: vfs.OpenExisting}); !refusedAs(err, vfs.ErrInvalid) {
 		t.Errorf("an open of the pseudo-root stating a directory alone, and none: %v, want ErrInvalid", err)
 	}
+	// A lookup in the link would be ErrNotDir.
+	early := byName(link, "x", vfs.OpenExisting, entity.ReadData)
+	early.DirectoryOnly, early.NonDirectory = true, true
+	if _, err := n.Open(ctx, pc, early); !refusedAs(err, vfs.ErrInvalid) {
+		t.Errorf("types that disagree, in a directory that is a link: %v, want the bare ErrInvalid", refusal(err))
+	}
 	// A disposition that creates nothing says nothing by its Create.Kind.
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
+	over := byName(n.fs.Root, "f", vfs.Overwrite, entity.ReadData)
+	over.DirectoryOnly = true
+	if _, err := n.Open(ctx, pc, over); !refusedAs(err, &vfs.TypeError{Err: vfs.ErrNotDir}) {
+		t.Errorf("an overwrite of a directory alone over a file: %v, want ErrNotDir", refusal(err))
+	}
 	n.fs.Create(t, n.fs.Admin, n.fs.Root, "dir", metadata.Dir(0o777))
 	dir := byName(n.fs.Root, "dir", vfs.OpenExisting, entity.ListDirectory)
 	dir.DirectoryOnly = true
