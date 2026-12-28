@@ -860,7 +860,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   each source ref it carries as **Lost** with a running count, after the batch's transaction
   commits (D8's `decision:`); the carrying itself
   is the first part's. The fixture passes its logger. Consumed by the first part's clone path and
-  T17.9's clone rows; `WithLogger` by the integration epic.
+  T17.9's clone rows; the node's composition (`content.Compose`) passes the engine's logger, as it
+  does `Lifecycle`'s.
 - **Acceptance criteria:**
   - Cloning a source held whole and offloaded whole copies nothing and reads the source's bytes
     from the adopted refs; one held newer than its ref copies exactly that run.
