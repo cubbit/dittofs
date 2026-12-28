@@ -274,9 +274,17 @@ func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
 		p := blockOf(a.suite(t), 0, 1, trafficBlock)
 		errc := make(chan error, 1)
 		go func() { errc <- a.f.Upload(t.Context(), p.Name, 1, p.Attempt) }()
-		synctest.Wait() // the denied put's turn is waiting on, or wrote, its line
-		close(h.release)
-		if err := <-errc; !errors.Is(err, remote.ErrDenied) {
+		synctest.Wait() // the denied put's turn waits for the line slot
+		var err error
+		select {
+		case err = <-errc:
+			t.Errorf("Upload returned %v while the re-admission's line was held, want it held behind that line by its turn", err)
+			close(h.release)
+		default:
+			close(h.release)
+			err = <-errc
+		}
+		if !errors.Is(err, remote.ErrDenied) {
 			t.Fatalf("Upload after the re-admission = %v, want its denial", err)
 		}
 		synctest.Wait()

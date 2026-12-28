@@ -55,7 +55,7 @@ type group struct {
 	// nowhere included; -1 for none.
 	thrFrom time.Duration
 	chk     *store // the store the last suspect round chose to check
-	rot     *store // the rotation's place among the members, used while paused
+	rot     *store // the rotation's place among the members, used while the called store is unhealthy
 
 	asks  chan struct{} // a transfer's request for the shared probe at once, of one
 	stop  chan struct{} // closed, under the registry's lock, to end the loop
@@ -128,9 +128,9 @@ func (g *group) ask() {
 // then the key's, not one prefix's: own probes would fail as well. A pass of
 // the shared probe, the called store's own evidence included, since the
 // service answered, or a check pair passing, resumes them, the check rotating
-// while the called store is unhealthy (round), so one store whose own probes
-// fail cannot confirm every failure; with no sound store left to check, or
-// none to suspect, the next failure lifts the pause, so it cannot latch.
+// while the called store is unhealthy (checkOf); with no sound store left to
+// check, or none to suspect, the next failure lifts the pause, so it cannot
+// latch.
 // While paused, a store its window tripped, other than the called one,
 // ignores the shared result and gets no own probe until a pass of the shared
 // probe or of a check pair lifts the pause, after which its own probes
@@ -153,10 +153,11 @@ func (g *group) ask() {
 // request is honoured only if none was within the last interval, so a store
 // failing every transfer brings the shared probe forward at most once per
 // interval, not once per failure; a request within it waits unread until the
-// interval ends, so it neither wakes the slot nor is lost; a round so brought forward yields to an
-// own probe already due, one per request and so at most one bound later, so
-// rounds an interval long with a request pending at each end do not starve
-// own probes.
+// interval ends, so it neither wakes the slot nor is lost, at the cost of one
+// wake per honoured request, and is honoured then even if the store was
+// re-admitted meanwhile. A round so brought forward yields to an own probe
+// already due, one per request and so at most one bound later, so rounds an
+// interval long with a request pending at each end do not starve own probes.
 //
 // ponytail: own re-admission probes share the group's one slot; K
 // window-tripped stores on one key take about 2·K round trips to re-admit, so
@@ -300,12 +301,12 @@ func (g *group) drain() {
 // own probe's schedule; while it is one failure of the store's run, the store is
 // probed again at once. The check calls the first member after the called
 // store whose own namespace is not known to fail; with none, the failure
-// stands. While the called store is unhealthy, paused or not, checkOf
-// rotates the check across the members, own-evidence or not, so two stores
-// failing on their own prefixes cannot hold the pause while a third is sound,
-// nor can a called store whose passes lift the pause between failures; a failed check of an own-evidence store is about its prefix, so it
-// drops the round and the pause stands while a sound store is left to check,
-// and with none it is unconfirmed, lifting the pause.
+// stands. While the called store is unhealthy, checkOf rotates the check
+// across the members, own-evidence or not, so two stores failing on their own
+// prefixes cannot hold the pause while a third is sound; a failed check of an
+// own-evidence store is about its prefix, so it drops the round, a pause, when
+// set, standing while a sound store is left to check, and with none it is
+// unconfirmed, lifting the pause.
 //
 // A check that fails, or is not sent behind a hung call, after the called
 // store's first failure of its own, gives that failure to the called store
@@ -421,9 +422,10 @@ func (g *group) round() time.Duration {
 		}
 		if cerr != nil && chk.state(g.i).byWindow {
 			// A store known to fail on its own prefix, its window tripped
-			// before the check or during it, failed it: inconclusive.
-			// The pause stands while a sound store is left to check, so it
-			// cannot latch on stores refused on their own prefixes.
+			// before the check or during it, failed it: inconclusive,
+			// the round dropped. A pause, when set, stands while a sound
+			// store is left to check, so it cannot latch on stores refused
+			// on their own prefixes.
 			g.mu.Lock()
 			in, none := slices.Contains(g.members, rep), g.sound(rep) == nil
 			g.mu.Unlock()
@@ -687,10 +689,9 @@ func (g *group) offWindow() {
 // place has left, sound(rep). The rotation and sound(rep) move the rotation's
 // place, a healthy pick does not, so a healthy member whose checks are
 // throttled slows the rotation to every other round but cannot hold it. The
-// rotation runs whether or not own probes are paused, so a called store whose
-// passes lift the pause between failures cannot have each failure checked on
-// one failing store, which would pause them again at once. While paused, a
-// healthy rep, whose own state the failure decides, is checked on sound(rep),
+// rotation runs paused or not, so a called store whose passes lift the pause
+// between failures cannot have each failure checked on one failing store,
+// which would pause own probes again at once. While paused, a healthy rep, whose own state the failure decides, is checked on sound(rep),
 // whose failure counts, and leaves the rotation's place where it was: so the
 // rotation drops no round a healthy store's refusal waits on. The caller
 // holds mu.
@@ -698,8 +699,11 @@ func (g *group) offWindow() {
 // ponytail: the rotation checks one member per round, an interval each, so
 // with K prefixes refused under one key a sound store turned with them waits
 // about one interval per refused store before a check reaches it, 45 s at
-// K = 10. Check more than one member per round when keys are seen with
-// several prefixes refused at once.
+// K = 10, and a key-wide outage that comes while the called store is
+// unhealthy is confirmed up to as many intervals late, each round landing on
+// a refused store dropped, its own probes failing meanwhile. Check more than
+// one member per round when keys are seen with several prefixes refused at
+// once.
 func (g *group) checkOf(rep *store) *store {
 	switch {
 	case rep.state(g.i).unhealthy:

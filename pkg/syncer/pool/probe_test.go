@@ -1682,8 +1682,8 @@ func outage(t *testing.T, r *probeRig) (a, b, c member, end func()) {
 
 // refuseAfterAPass refuses every put probe of m's store for access but the
 // first: that pass lifts the pause of own probes an outage confirmed by a
-// check sets, so the rounds after it check the next sound store, not a
-// rotation's.
+// check sets, so the rounds after it run as they do with own probes not
+// paused.
 func refuseAfterAPass(m member) {
 	var n atomic.Int64
 	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: func(memory.Match) bool { return n.Add(1) > 1 }}, memory.Fail(accessErr))
@@ -1766,12 +1766,14 @@ func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 				continue
 			}
 			last = x.in
-			k := 0
+			k := 0 // the throttled stores probed in the round
 			for _, name := range throttled {
-				k += r.log.countAt(name, remote.DirPut, x.in)
+				if r.log.countAt(name, remote.DirPut, x.in) > 0 {
+					k++
+				}
 			}
 			if k > 2 {
-				t.Errorf("%d throttled put checks at %v in a's round, want at most 2: the check moves once", k, x.in)
+				t.Errorf("%d throttled stores put-checked at %v in a's round, want at most 2: the check moves once", k, x.in)
 			}
 			if n := r.log.countAt(e.name, remote.DirPut, x.in); k == 2 && n != 0 {
 				t.Errorf("e had %d put probes at %v beside two throttled checks, want none: the second hands the shared probe on", n, x.in)
@@ -1814,7 +1816,8 @@ func TestAnAlternatingStoreDoesNotHoldThePause(t *testing.T) {
 }
 
 // timerClock is the bubble's clock, counting the waits armed on it, each
-// passed through to the clock.
+// passed through to the clock: the waits a loop arms are what a row about its
+// wake-ups checks.
 type timerClock struct {
 	pool.BubbleClock
 	armed atomic.Int64
@@ -1860,6 +1863,31 @@ func TestARefusedRequestDoesNotWakeTheProbe(t *testing.T) {
 		}
 		if n := callsOf(e.mem, "health") - probes; n != 0 {
 			t.Errorf("%d requests within the interval sent %d probes, want 0", refused, n)
+		}
+	})
+}
+
+// A transfer's request made while a request honoured within the interval
+// has its round still running is honoured once the interval ends: the probe
+// runs then, not an interval after the slow round returned (RFC 3 §2.8).
+func TestARequestWithinTheIntervalIsHonouredAtItsEnd(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		const rtt = interval / 2 // the round's length, which pushes the next scheduled probe past the interval
+		a := r.joinWith(t, "a", &probed{log: r.log, group: "a", name: "a", rtt: rtt}, syncer.ProbeKey{})
+		synctest.Wait()
+		asked := r.clock.Elapsed()
+		pool.AskProbe(r.s, a.id, pool.UploadHalf) // honoured: its round runs at once
+		r.sleepTo(asked + rtt/2)
+		pool.AskProbe(r.s, a.id, pool.UploadHalf) // within the interval: held
+		r.sleepTo(asked + interval + rtt/2)
+		var ins []time.Duration
+		for _, e := range r.log.of(a.name, remote.DirPut) {
+			ins = append(ins, e.in-asked)
+		}
+		if want := []time.Duration{0, interval}; !slices.Equal(ins, want) {
+			t.Errorf("a's put probes at %v after the first request, want %v: the held request is honoured once the interval ends", ins, want)
 		}
 	})
 }

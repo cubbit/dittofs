@@ -296,9 +296,15 @@ func halfName(i int) string {
 // line is written, so the next turn waits for that line, holding the lock,
 // and the lines come in the order of the turns: a denied put just after a
 // re-admission, which turns the direction again at once, never logs before
-// the re-admission does. A slow sink then holds the direction's lock too.
-// Write a summary line if operators miss an outage lasting hours between the
-// two; log after the group's lock if a sink is seen to stall it.
+// the re-admission does. Only a turn waits on the slot, so a slow sink holds
+// no step that turns nothing, as writing the line under the lock would. A
+// turn that overlaps another's line does hold the lock while it waits, and so
+// the group's probe loop, which reads the lock in ownNext and checkOf under
+// the group's, with its Register and Unregister; turns of one direction that
+// close are rare, the backoff lying between a turn and the next re-admission,
+// which a denial just after it can turn again at once. Write a
+// summary line if operators miss an outage lasting hours between the two; log
+// after the group's lock if a sink is seen to stall it.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]
 	sh.hmu.Lock()
@@ -328,7 +334,7 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 		})
 	}
 	if ef.turnedUnhealthy || ef.turnedHealthy {
-		sh.lines <- struct{}{} // a channel, not a mutex, so a synctest bubble sees the wait as durable
+		sh.lines <- struct{}{} // freed once the line is written, below
 		defer func() { <-sh.lines }()
 	}
 	sh.hmu.Unlock()
