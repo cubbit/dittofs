@@ -149,7 +149,7 @@ func TestCreateDispositions(t *testing.T) {
 				}
 				id := wire.FileID{Persistent: res.FileIDPersistent, Volatile: res.FileIDVolatile}
 				open, ok := f.state.Files.Get(f.state.Tree.ID, id)
-				if !ok || !open.WriteThrough || f.state.Current == nil || !reflect.DeepEqual(*f.state.Current, open) {
+				if !ok || !open.WriteThrough || f.state.Current == nil || f.state.Current.ID != id || f.state.Current.Ref.Open != open.Ref.Open {
 					t.Errorf("disposition %d of a file %s: its FileId names %+v, %t, and the current open is %+v", d, name, open, ok, f.state.Current)
 				}
 			}

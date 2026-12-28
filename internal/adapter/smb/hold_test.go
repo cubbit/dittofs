@@ -170,7 +170,7 @@ func TestASlowSetupIsAnsweredOnce(t *testing.T) {
 	slow := vfstest.Faults(svc)
 	d.VFS = slow
 	echo := make(chan struct{})
-	srv, _ := echoServer(t, d, func(context.Context, *core.Request, echoRequest) (echoResponse, error) {
+	srv, _, _ := echoServer(t, d, func(context.Context, *core.Request, echoRequest) (echoResponse, error) {
 		<-echo
 		return echoResponse{}, nil
 	})

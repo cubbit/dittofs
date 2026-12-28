@@ -2068,7 +2068,10 @@ that against every protocol; this section maps the SMB request.
   too**, when `Revoked` reports `RevokedLeaseExpired` or `RevokedByAdmin`: its
   open ended with it
   ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
-  It is never success, since a lock granted first was released as well.
+  It is never success, since a lock granted first was released as well. Until that
+  `Revoked` comes, a `CancelLock` for the request finds no waiter and no lock: a
+  `LockWaitOver` then answers it `STATUS_LOCK_NOT_GRANTED`, and a `CANCEL`
+  `STATUS_CANCELLED`.
 - A read or write across a range another open has locked is
   `STATUS_FILE_LOCK_CONFLICT`.
 - A lock request from another client on a file under a grant with read or
@@ -4024,7 +4027,8 @@ which the break waits on. Every other command is refused with the drain's
 error.
 
 > decision: a drain's refusal is an interim `STATUS_PENDING` that grants the
-> request's credits and is never followed by a final response, not silence.
+> request's credits, unless the request already had one, and is never followed
+> by a final response, not silence.
 > A request left with no response at all spends its `CreditCharge` and gets
 > none back, so a client that kept sending through a drain would reach zero
 > and could not send the break acknowledgement or the flushing `WRITE` the

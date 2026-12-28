@@ -22,4 +22,6 @@ type Handlers struct {
 	Now func() time.Time
 	// Reads is what READ draws its data's buffers from, protocol.NewReadPool's.
 	Reads *resources.BufPool
+
+	waits lockWaits
 }

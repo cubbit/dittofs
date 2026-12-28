@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -38,17 +37,20 @@ func (h *Handlers) treeDisconnect(ctx context.Context, r *core.Request, _ treeDi
 	return treeDisconnectResponse{}, nil
 }
 
-// closeAll closes opens, which left the session's table, one after another on
-// one context the connection's close does not end, then repeats on the backoff
-// of a held request those whose error waiting may clear, until that context
-// ends (RFC 20 §4.3).
+// closeAll ends the wait of each LOCK on opens, which left the session's table, and
+// closes them, one after another on one context the connection's close does not end,
+// then repeats on the backoff of a held request those whose error waiting may clear,
+// until that context ends (RFC 20 §4.3).
 func (h *Handlers) closeAll(ctx context.Context, r *core.Request, opens []protocol.Open) {
 	if len(opens) == 0 {
 		return
 	}
 	ctx, cancel := r.Outlast(ctx)
 	defer cancel()
-	for wait := core.RedriveFirst; ; wait = min(2*wait, core.RedriveMax) {
+	for _, o := range opens {
+		o.Locks.Close(ctx)
+	}
+	repeat(ctx, func() bool {
 		opens = slices.DeleteFunc(opens, func(o protocol.Open) bool {
 			if ctx.Err() != nil {
 				return false
@@ -56,15 +58,8 @@ func (h *Handlers) closeAll(ctx context.Context, r *core.Request, opens []protoc
 			_, err := h.VFS.Close(ctx, r.Call, o.Ref, vfs.Seqs{})
 			return !held(err)
 		})
-		if len(opens) == 0 {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
+		return len(opens) == 0
+	})
 }
 
 // held reports an error RFC 22 §16.5 holds a request on: grace, an

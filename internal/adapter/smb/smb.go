@@ -53,9 +53,9 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	}
 	clients := &ops.Clients{VFS: d.VFS, Node: d.Server.Node, Epoch: epoch, Retry: d.Retry, Room: d.Budgets.Connection, Log: log}
 	sessions := protocol.NewRegistry(&sessionIDs, epoch, d.Budgets.Connection, clients.End)
-	clients.Callbacks = callbacks{sessions}
-	t := ops.Table(&ops.Handlers{VFS: d.VFS, Clients: clients, Installation: d.Server.Installation, Now: now, Reads: protocol.NewReadPool()})
-	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t, sessions)})
+	h := &ops.Handlers{VFS: d.VFS, Clients: clients, Installation: d.Server.Installation, Now: now, Reads: protocol.NewReadPool()}
+	clients.Callbacks = callbacks{sessions, h}
+	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(ops.Table(h), sessions)})
 	if err != nil {
 		return nil, err
 	}

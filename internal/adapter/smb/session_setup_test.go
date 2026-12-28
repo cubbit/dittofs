@@ -160,7 +160,7 @@ func calling(t *testing.T, d adapter.Deps) (netip.AddrPort, <-chan vfs.Call) {
 func callingOn(t *testing.T, d adapter.Deps) (netip.AddrPort, <-chan vfs.Call, *protocol.Registry) {
 	t.Helper()
 	calls := make(chan vfs.Call, 64)
-	srv, sessions := echoServer(t, d, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
+	srv, _, sessions := echoServer(t, d, func(_ context.Context, r *core.Request, _ echoRequest) (echoResponse, error) {
 		if p := r.State.(*protocol.State).Session.Proof; !reflect.DeepEqual(p.Keys, vfs.Keys{}) || p.MIC != nil {
 			t.Error("a session holds its sign-in's keys once it is set up")
 		}

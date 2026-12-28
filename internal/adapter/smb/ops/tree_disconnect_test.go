@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -23,6 +24,8 @@ type opened struct {
 	call  vfs.Call
 	state *protocol.State
 	refs  []vfs.OpenRef
+	ids   []wire.FileID // of each of refs
+	waits []vfs.OpenRef // those a LOCK waits on
 }
 
 // newOpened connects a client and a tree and makes n opens of one file on it.
@@ -45,9 +48,11 @@ func newOpened(t *testing.T, n int) *opened {
 			t.Fatalf("Open: %v", err)
 		}
 		f.refs = append(f.refs, res.Ref)
-		if _, err := f.state.Files.Add(protocol.Open{Tree: f.state.Tree.ID, Ref: res.Ref}); err != nil {
+		id, err := f.state.Files.Add(protocol.Open{Tree: f.state.Tree.ID, Ref: res.Ref})
+		if err != nil {
 			t.Fatalf("the FileId table refused the open: %v", err)
 		}
+		f.ids = append(f.ids, id)
 	}
 	return f
 }
@@ -72,7 +77,7 @@ func (f *opened) disconnect(t *testing.T, name string) (took time.Duration, clos
 	t.Helper()
 	start := time.Now()
 	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{
-		Msg: disconnect, Version: 0x0311, Call: f.call, State: f.state, Expect: adaptertest.Expect{TreeOpens: f.refs},
+		Msg: disconnect, Version: 0x0311, Call: f.call, State: f.state, Expect: adaptertest.Expect{TreeOpens: f.refs, Waits: f.waits},
 	})
 	if rep.Status != 0 {
 		t.Errorf("%s: the disconnect is answered %#x, want success", name, uint32(rep.Status))
@@ -128,6 +133,43 @@ func TestADisconnectClosesTheTreesOpens(t *testing.T) {
 		}
 		if _, ok := f.state.Files.Get(9, id); !ok {
 			t.Error("the disconnect took another tree's open out of the table")
+		}
+	})
+}
+
+// A disconnect ends the wait of each open's LOCK, answered as one whose open closed,
+// before it closes that open, all on the one context that its answer waits for at most.
+// Catches a lock granted after the disconnect to a client that is told of none, a wait
+// of one open only ended, and 30 s for each open.
+func TestADisconnectEndsTheWaitsOfItsOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOpened(t, 2)
+		var answers []error
+		until := time.Now().Add(30 * time.Second)
+		for _, id := range f.ids {
+			o, _ := f.state.Files.Get(f.state.Tree.ID, id)
+			owner, rng := o.LockOwner(f.call.Client), vfs.ByteRange{Length: 1}
+			if !o.Locks.Take(t.Context(), &core.Request{}, func() *protocol.LockWait {
+				return &protocol.LockWait{
+					Range: rng,
+					Cancel: func(ctx context.Context) (bool, error) {
+						if end, ok := ctx.Deadline(); !ok || !end.Equal(until) {
+							t.Errorf("a wait is taken back until %v, want %v, 30 s after the disconnect came", end, until)
+						}
+						return f.Rec.CancelLock(ctx, f.call, o.Ref, owner, rng)
+					},
+					Done: func(err error) { answers = append(answers, err) },
+				}
+			}) {
+				t.Fatal("an open takes no LOCK")
+			}
+		}
+		f.waits = f.refs
+		if _, closes := f.disconnect(t, "a LOCK waiting on each open"); len(closes) != 2 {
+			t.Errorf("the disconnect closed %d opens, want 2", len(closes))
+		}
+		if len(answers) != 2 || !errors.Is(answers[0], vfs.ErrRangeNotLocked) || !errors.Is(answers[1], vfs.ErrRangeNotLocked) {
+			t.Errorf("the LOCKs that waited are answered %v, want %v each", answers, vfs.ErrRangeNotLocked)
 		}
 	})
 }

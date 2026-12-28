@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -270,12 +271,17 @@ func (c *ConnSessions) notify(session uint64, note notification) error {
 }
 
 // EndShare ends the trees of share in every session of client, whose state on that
-// share has ended. Where the share moved, a session with a continuously available
-// tree of it has its connections closed instead, so that the client connects again,
-// to where the share is now (RFC 22 §6.3).
+// share has ended, and answers a LOCK that waits on one core.ErrNoTree. Where the
+// share moved, a session with a continuously available tree of it has its
+// connections closed instead, so that the client connects again, to where the share
+// is now (RFC 22 §6.3).
 func (r *Registry) EndShare(client vfs.ClientID, share vfs.ShareID, moved bool) {
 	for _, s := range r.sessionsOf(client) {
-		if !s.session.Trees.endShare(share, moved) {
+		ended, reconnect := s.session.Trees.endShare(share, moved)
+		for _, o := range ended {
+			o.Locks.Ended(core.ErrNoTree)
+		}
+		if !reconnect {
 			continue
 		}
 		for _, c := range s.on {

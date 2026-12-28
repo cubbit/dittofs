@@ -84,7 +84,6 @@ func TestALockKeepsOtherOpensOut(t *testing.T) {
 		t,
 		lockStep{"an exclusive lock", a, one(0, 10, exclusive|failNow), 0},
 		lockStep{"a shared lock in it, by another open", b, one(5, 1, shared|failNow), statusLockNotGranted},
-		lockStep{"one that may wait", b, one(5, 1, shared), statusLockNotGranted},
 		lockStep{"the byte after it, by another open", b, one(10, 1, exclusive|failNow), 0},
 		lockStep{"its unlock by another open", b, one(0, 10, unlock), statusRangeNotLocked},
 	)

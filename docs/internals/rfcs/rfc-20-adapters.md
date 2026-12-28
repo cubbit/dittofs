@@ -670,8 +670,8 @@ Every adapter runs through the same four states, driven by the node
   client replays the request once it reconnects, elsewhere or to the node
   restarted, and on a continuously available share the application sees no
   failed handle. SMB, whose client spends a credit on every request, sends an
-  interim `STATUS_PENDING` that grants the request's credits back and no final
-  response, so the client can still send the releases and flushes the drain
+  interim `STATUS_PENDING` that grants the request's credits back, unless the
+  request already had one, and no final response, so the client can still send the releases and flushes the drain
   serves ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)). An NFSv4 `COMPOUND`
   with any operation the drain refuses with no reply runs none of them; one
   whose refusal has a reply (`NFS4ERR_MOVED`) runs to it and is answered there
@@ -703,7 +703,8 @@ Every adapter runs through the same four states, driven by the node
 > such a compound to do new work.
 
 > decision: a drain's refusal with no move signal, or no target, is no reply
-> (over SMB, an interim with no final response), not an error. An error is final to the application; an unanswered request is
+> (over SMB, an interim, unless the request already had one, with no final
+> response), not an error. An error is final to the application; an unanswered request is
 > replayed after the reconnect, which a continuously available handle
 > survives. A parked request ended by the drain is answered the same way, so
 > one parked just before the drain and one that reaches `Park` after it end
@@ -2325,7 +2326,7 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   its chain go out as its hold starts, since a held call keeps no reply
   reservation ([RFC 24 §4.3](rfc-24-resources.md#4.3%20Held%20requests%3A%20where%20their%20bytes%20go)).
   Such a row's handler never parks (`Park` refuses it). A drain's refusal is an
-  interim whatever its row;
+  interim whatever its row, unless the request already had one;
 - each attempt re-runs the held `Invocation`'s `Resolve` and `Call` (§4.7), with
   a fresh 30 s attempt deadline inside the hold's bound (§6.4) —
   the same decoded arguments, the wire IDs resolved again, so an open closed
@@ -3297,7 +3298,7 @@ anything is sent, and its table maps that error. A member whose row is
 run, and the client replays them once it reconnects. In an SMB chain, where
 each member has its own reply, the members before it stay applied and are
 answered: their replies go out chained with the refused member's interim,
-which grants its credits and those of the members after it, and no final
+unless it already had one, which grants its credits and those of the members after it, and no final
 reply follows. The members after it are not otherwise decoded, so the runner
 decodes only their headers, with `HeaderCodec.Decode`, and hands them to
 `HoldCodec.Interim` as `after`. That costs one header decode per later member,
@@ -3532,7 +3533,8 @@ type HoldCodec interface {
 
 // ErrParked is what a handler returns, with its reply value, after Park:
 // it waits for a callback — a waiting lock, a change notification — and
-// fills the reply value before calling done.
+// fills the reply value before calling done, through a pointer it holds where
+// its row is Row's, which takes the reply by value and drops an empty one.
 var ErrParked = errors.New("core: parked")
 
 // Park holds the request until done. A handler calls it once its call

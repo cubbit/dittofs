@@ -67,7 +67,8 @@ type HoldCodec interface {
 
 // ErrParked is what a handler returns, with its reply value, after Park: it
 // waits for a callback (a waiting lock, a change notification) and fills the
-// reply value before calling done.
+// reply value before calling done, through a pointer it holds where its row is
+// Row's, which takes the reply by value and drops an empty one.
 var ErrParked = errors.New("core: parked")
 
 // interimAfter is how long a call in a table that holds may run before the
