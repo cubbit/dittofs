@@ -161,6 +161,7 @@ type reply struct {
 	credits uint16
 	flags   uint32
 	id      uint64
+	async   uint64 // the async form's AsyncId, or the sync form's Reserved and TreeId
 	body    []byte
 }
 
@@ -198,6 +199,7 @@ func recv(t *testing.T, c net.Conn) []reply {
 			credits: binary.LittleEndian.Uint16(m[14:]),
 			flags:   binary.LittleEndian.Uint32(m[16:]),
 			id:      binary.LittleEndian.Uint64(m[24:]),
+			async:   binary.LittleEndian.Uint64(m[32:]),
 			body:    m[64:end],
 		})
 		if next == 0 {

@@ -215,6 +215,10 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
 	}
+	if req.DeleteOnClose && markers(req)&entity.FlagReadOnly != 0 {
+		// Refused before the file is made, so nothing is left behind.
+		return vfs.OpenResult{}, false, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	}
 	cr, err := fs.createLocked(ctx, a, c, vfs.OpOpen, req.Dir, req.Name, req.Create, id)
 	if err != nil {
 		return vfs.OpenResult{}, false, err
@@ -376,13 +380,17 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	access := req.Access &^ vfs.MaximumAllowed
 	cp := a.caller
-	max, err := fs.authz.Rights(ctx, cp, h, via, entity.EntryRights)
+	rights := fs.authz.Rights
+	if created {
+		rights = fs.authz.RightsCreated
+	}
+	max, err := rights(ctx, cp, h, via, entity.EntryRights)
 	if err != nil {
 		return vfs.OpenResult{}, nil, storeErr(err)
 	}
 	maximal := max
 	if cp.Privileged && !privilegeOnEveryCall(c) {
-		if maximal, err = fs.authz.Rights(ctx, forOpen(cp, c, false), h, via, entity.EntryRights); err != nil {
+		if maximal, err = rights(ctx, forOpen(cp, c, false), h, via, entity.EntryRights); err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
@@ -396,6 +404,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		need := access
 		if overwrite {
 			need |= entity.WriteData
+			if req.OverwriteMarkers {
+				need |= entity.WriteAttributes
+			}
 		}
 		// Asking delete on close is decided as the unlink it defers too, so a
 		// sticky directory refuses the open, not the close, which could tell no
@@ -410,6 +421,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		if err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
+	}
+	if overwrite && req.OverwriteMarkers && f.Flags&^markers(req)&(entity.FlagHidden|entity.FlagSystem) != 0 {
+		// A hidden or system file is overwritten only by a caller that says it
+		// is one (RFC 17 §5.3).
+		return vfs.OpenResult{}, nil, vfs.ErrAccess
 	}
 	if req.DeleteOnClose && f.IsReadOnly() {
 		// The read-only marker refuses a delete-on-close mark where it is
@@ -450,7 +466,17 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		return vfs.OpenResult{}, nil, openErr(err)
 	}
 	ref := vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}
-	file, err := fs.openedFile(ctx, a, h, f, overwrite, createdSize(req, f, created))
+	var what openstate.ChangeMask
+	if overwrite {
+		what, err = fs.overwrite(ctx, a, req, h, f)
+	}
+	var file vfs.File
+	if err == nil {
+		file, err = fs.openedFile(ctx, a, h, f, overwrite, createdSize(req, f, created))
+	}
+	if what != 0 && via != nil {
+		fs.changedIn(ctx, via, openstate.Change{What: what, Name: req.Name})
+	}
 	if err != nil {
 		// No client holds the open's reference to undo it, so it is undone
 		// here, on a context the call's end does not cancel, though Drain's
@@ -471,23 +497,64 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		// them.
 		return vfs.OpenResult{}, func() { fs.closed(ctx, f.Share, f.ID, cr) }, err
 	}
-	if overwrite && via != nil {
-		fs.changedIn(ctx, via, openstate.Change{What: openstate.ChangeSize | openstate.ChangeTimes, Name: req.Name})
+	if file.IsReadOnly() && !file.IsDir() {
+		maximal &^= entity.WriteData | entity.AppendData
 	}
 	return vfs.OpenResult{Ref: ref, File: file, Granted: o.Open.Mode.Access, MaximalAccess: maximal, Grant: o.Grant, Confirm: o.Confirm}, nil, nil
 }
 
-// openedFile is the file an open of f, which h names, answers: truncated first
-// for an overwrite, or extended to sized.Size for a file the open created
-// with one, then read again. The create's times stand: the open being made
+// markers is the markers req's Create.Attrs hold, a flag mask ignored, as a
+// create stores them.
+func markers(req vfs.OpenRequest) entity.FileFlags {
+	if !req.Create.Attrs.Changes(entity.AttrFlags) {
+		return 0
+	}
+	return req.Create.Attrs.Flags & entity.Markers
+}
+
+// overwrite truncates f, which h names, for an open recorded, and replaces its
+// markers where req asks: hidden, system and archive before the truncate, the
+// read-only one after it committed, as set before it would refuse the
+// truncate's clear of setuid and setgid, and the same open run again. what is
+// what committed, a failure's part included.
+//
+// decision: a truncate that fails leaves the markers set before it (RFC 17
+// §5.3): putting the old ones back is a change of its own that can fail as
+// well. Overturned if the store can commit the markers with the truncate.
+func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRequest, h vfs.Handle, f vfs.File) (what openstate.ChangeMask, _ error) {
+	const first = entity.Markers &^ entity.FlagReadOnly
+	was, set := f.Flags, f.Flags
+	if req.OverwriteMarkers {
+		set = markers(req)
+	}
+	mark := func(mask entity.FileFlags) error {
+		if (set^was)&mask == 0 {
+			return nil
+		}
+		_, err := fs.meta.Files().OverwriteMarkers(ctx, a.caller.Identity, h, set, mask)
+		if err == nil {
+			what |= openstate.ChangeAttrs
+		}
+		return storeErr(err)
+	}
+	if err := mark(first); err != nil {
+		return what, err
+	}
+	if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
+		return what, err
+	}
+	what |= openstate.ChangeSize | openstate.ChangeTimes
+	return what, mark(entity.FlagReadOnly)
+}
+
+// openedFile is the file an open of f, which h names, answers: read again after
+// an overwrite, which has truncated it, or extended first to sized.Size for a
+// file the open created with one. The create's times stand: the open being made
 // has suspended no time yet, and an extension leaves alone a modify or access
 // time the create set.
 func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, overwrite bool, sized *vfs.Attrs) (vfs.File, error) {
 	switch {
 	case overwrite:
-		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
-			return vfs.File{}, err
-		}
 	case sized != nil:
 		var kept entity.TimeMask
 		if sized.Changes(entity.AttrModify) {

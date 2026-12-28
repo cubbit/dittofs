@@ -239,11 +239,6 @@ func (hold) Key(h core.Header) uint64 {
 // Interim appends the interim reply to h: it grants h's credits if grant,
 // else one, and the credits of every header in after, the sum stopping at the
 // credit target.
-//
-// decision: the credits of chain members answered before h are not added
-// here, though HoldCodec's contract names them: each of those members' own
-// replies grants them, so adding them here would grant them twice. Withdraw
-// it if core answers such a member with no reply of its own.
 func (s hold) Interim(h core.Header, grant bool, after []core.Header, out *resources.Buf) error {
 	hd, ok := plain(h)
 	if !ok {

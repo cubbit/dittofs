@@ -511,7 +511,9 @@ flight.
   client keeps sending on its other trees while it waits. The one exception is
   a call still in the service past the pending ceiling, or past the floor with
   the hold pool full, whose interim withholds them but for what keeps the
-  client's balance at one, and whose final response grants the rest (below).
+  client's balance at one, and whose final response grants the rest (below). A
+  `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` put off get no interim, and
+  their one response grants their credits (§16.5).
 - **Held requests draw from the node, with a floor per connection.** Credits
   bound what is in flight, not what is held: a request held pending has
   already been granted its credits back, but for that exception, and holds
@@ -564,8 +566,9 @@ flight.
   and what bounds them is bytes — the floor, the hold pool and their receive
   reservations. The balance never reaches zero (MS-SMB2 3.3.1.2), a drain's
   refusals included (§16.5), so the client can still acknowledge a lease
-  break the call may be waiting on. Credits of chain members answered before
-  it ride on its interim and are granted in full.
+  break the call may be waiting on. A chain member answered before it is
+  granted its credits in full by its own reply, which goes out with that
+  interim.
 
 > ponytail: one credit target and one hold floor per connection, neither a
 > setting, over RFC 24's one hold pool per node. 512 credits keep a client's
@@ -2435,13 +2438,26 @@ This section is that spelling.
   descriptor. A query returns only the parts its
   security-information bits ask for, and never a label, attribute or scope
   part. A set changes only the parts its security-information bits name,
-  whatever else the descriptor holds, and one naming no part asks no right,
-  changes nothing and succeeds. A bit that names no part of a descriptor here,
-  `BACKUP_SECURITY_INFORMATION` among them, is ignored. The parts a set names
+  whatever else the descriptor holds: its bytes must be a whole descriptor,
+  which is checked first and refused even in a set naming no part, but what a set
+  may carry (below) is asked of the named parts alone. A set naming no
+  part asks no right, changes nothing and succeeds. A bit that names no part of
+  any descriptor, `BACKUP_SECURITY_INFORMATION` among them, is ignored, so a set
+  of such bits alone succeeds and stores nothing; the label, attribute and scope
+  bits name parts, and a set of one is refused (below). The parts a set names
   change together, in one transaction, with `Mode`
   ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)): one
   `SetAttr` through the open carries the owner and group in its attributes and
   the lists in its ACL set.
+
+  > decision: the backup bit is ignored, where MS-SMB2 3.3.5.21.3 says a server
+  > SHOULD refuse a set naming it through an open without `WRITE_DAC`,
+  > `WRITE_OWNER` and `ACCESS_SYSTEM_SECURITY`. Each part a set names asks its own
+  > right all the same, so nothing is changed without it. The cost: a backup tool
+  > whose open lacks one of the three learns it part by part, not at once, and a
+  > set naming that bit alone succeeds and stores nothing.
+  > Overturned if one is seen to rely on the refusal.
+
 - **A descriptor larger than the query's `OutputBufferLength`**, zero included,
   is `STATUS_BUFFER_TOO_SMALL` with the size needed, 4 bytes, as its error data
   (MS-SMB2 3.3.5.20.3; on 3.1.1 inside one error context whose `ErrorId` is 0),
@@ -2449,18 +2465,19 @@ This section is that spelling.
   small buffer to learn the size, and half a DACL would read as another DACL.
 - **Owner and group SIDs** are RFC 18's principals
   ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), spelled as §16.3 says; a
-  deleted one or a bare number is shown as the null SID `S-1-0-0`. On a set, one
-  no principal holds, or one the security information names and the descriptor does not
+  deleted one or a bare number is shown as the null SID `S-1-0-0`. On a set naming
+  the owner or the group, one no principal holds, or one the descriptor does not
   carry, is `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP`; neither is
-  ever ignored with the rest of the set applied.
+  ever ignored with the rest of the set applied. One the set does not name is not
+  looked up.
 
   > decision: a set naming the group with no group in the descriptor is refused
   > as one naming the owner is. MS-FSA 2.1.5.17 refuses the absent owner and
   > says nothing of the group. The cost: a client that sets the group bit and
   > sends no group is refused. Overturned if a client is seen to send one.
 - **The SACL is the ACL's audit list.** Reading or writing it needs
-  `ACCESS_SYSTEM_SECURITY` on the open, which is granted only to a caller whose
-  identity has `admin` set, never by the file's ACL, by ownership or by
+  `ACCESS_SYSTEM_SECURITY` on the open, which an open is granted only for a caller
+  whose identity has `admin` set as it is made, never by the file's ACL, by ownership or by
   privilege alone
   ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
   A `CREATE` by anyone else that asks for it, or that creates a file from a
@@ -2643,8 +2660,12 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
   holding gid 0 or 65534 and a named entry does not, and an entry naming
   anonymous matches an anonymous caller without gid 65534 and `GROUP@` does not,
   so an entry for one can come back as the other. Where the owner is that same
-  principal, a `GROUP@` allow with no `OWNER@` beside it comes back as `OWNER@`,
-  which such a caller does not match;
+  principal, the allows for `OWNER@` and `GROUP@` with no inherit flag come back
+  in the places the rule for one principal as both gives them, whichever each
+  was, so a caller who only holds gid 0 or 65534 can gain what an `OWNER@` entry
+  gave and lose what a `GROUP@` one did, and a `deny OWNER@` directly followed by
+  an inherit-only `deny GROUP@` of the same mask comes back as one effective
+  `deny GROUP@`, which denies such a caller what it did not before;
 - an inheritable entry spelled with the null SID is left out, so a file later
   created below the directory that would inherit no other effective access entry
   takes the access its create's mode implies
@@ -2683,7 +2704,8 @@ without a list's request bit also clears its auto-inherited flag. Five limits:
 > trust.
 
 **What a set may carry.** A set the model cannot hold is refused whole and
-nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)):
+nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)).
+But for the first row, each asks about the parts the set names alone:
 
 | Descriptor content | Answer |
 | --- | --- |
@@ -2694,7 +2716,7 @@ nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20store
 | an entry kind or revision the model does not hold; an audit entry in the DACL or an allow in the SACL | `STATUS_INVALID_SECURITY_DESCR` |
 | a list the security information names, its present bit clear in the descriptor (above) | `STATUS_INVALID_SECURITY_DESCR` |
 | everything else RFC 19 §2.8 refuses: a list over its limit, a generic bit left in a mask, an entry naming a SID no principal holds, an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table | `STATUS_INVALID_SECURITY_DESCR` |
-| an owner or group SID no principal holds, or one the security information names and the descriptor does not carry (above) | `STATUS_INVALID_OWNER`, `STATUS_INVALID_PRIMARY_GROUP` |
+| in a set naming the owner or the group, a SID no principal holds or one the descriptor does not carry (above) | `STATUS_INVALID_OWNER`, `STATUS_INVALID_PRIMARY_GROUP` |
 
 > decision: an unsupported entry fails the whole set rather than being skipped.
 > Skipping a callback deny grants what it denied; skipping an allow quietly
@@ -3547,6 +3569,18 @@ metadata store, a read-only journal (`DelayJournal`) or a store conflict (`Delay
 [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks) states, and the two settings
 [RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)'s.
 
+A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` **MUST NOT** get an
+interim, except as a drain's refusal (below), however long the service takes:
+one held pending is re-run on the same backoff, to the same bound, and answered
+once, in the sync form.
+
+> decision: a request that sets up a connection, a session or a tree is put off
+> without a word. A `TREE_CONNECT`'s response names its tree in the header's
+> `TreeId`, which the async form has no room for (MS-SMB2 2.2.1.1), and Samba
+> sends neither it nor a `SESSION_SETUP` an interim, on the grounds that clients
+> do not expect one there. Overturned if a client is found that gives up on such
+> a request sooner without an interim than with one.
+
 **The hold follows the delay's cause.** `ErrDelay` arrives as a `Delay`
 carrying its `DelayCause` and, for a freeze, its bound in `Until` —
 `DelayRecall`, `DelayClone`, `DelayConflict`, `DelayFrozen` (with `Moved` once
@@ -3623,7 +3657,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
 | `ErrPastEnd` — not reached: `QUERY_ALLOCATED_RANGES` clamps its range to the file's size before calling `Seek` | `STATUS_SUCCESS` with no ranges, should it ever be reached |
 | `ErrLogonFailure`: a credential or account `SignIn` refuses at `SESSION_SETUP` (§4.1) | `STATUS_LOGON_FAILURE`, the protocol's logon failure ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) |
-| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows the deleted principal as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
+| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
 | `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2) |
 | `ErrState` (`ClientInUse`) | never met: it refuses a client name whose record names another owner, and an SMB record names none (§16.4); the fault, `STATUS_INTERNAL_ERROR`, should one arrive |
 | `ErrState` (`ClientBusy`) | never met: only `Destroy` answers it, and no SMB command calls `Destroy` (Appendix G); the fault, as for `ClientInUse` |
@@ -3976,7 +4010,7 @@ name, a SID, a principal or a client address
 | S24 | A copy or clone of overlapping ranges of one file, or a duplicate-extents over `clone_max_len`, is `STATUS_INVALID_PARAMETER` and changes nothing; one across namespaces is `STATUS_NOT_SUPPORTED`; duplicate-extents is atomic, copychunk runs in bounded chunks. |
 | S25 | No replay is matched by message ID; a replayed `WRITE`, `SET_INFO` or `IOCTL` never runs beside a call still in flight under an earlier channel sequence, and once it has run under a newer sequence the original never runs after it; a change notification names a file only as a listing would. |
 | S26 | A missed break fences the machine's caching for 90 s, not for the life of its record; at the grant budget no new grant is offered and none held is broken. |
-| S27 | A held request's credits are granted in its interim response and its final response grants none, except a call still in the service past the pending ceiling, or past its floor with the pool spent, whose interim grants only what keeps the client's balance at one and whose final response grants the rest; a connection may always hold 256 requests and 32 MiB of receive charge, each counted at its record's whole charge, more only from the node's hold pool, and a request whose hold starts on an error the service returned, past its floor with the pool spent, is `STATUS_INSUFFICIENT_RESOURCES`, while a call the interim timer finds still in the service there is not refused and keeps its receive reservation. |
+| S27 | A held request's credits are granted in its interim response and its final response grants none, except a call still in the service past the pending ceiling, or past its floor with the pool spent, whose interim grants only what keeps the client's balance at one and whose final response grants the rest, and a `NEGOTIATE`, a `SESSION_SETUP` or a `TREE_CONNECT`, which gets no interim and whose one response grants them (§16.5); a connection may always hold 256 requests and 32 MiB of receive charge, each counted at its record's whole charge, more only from the node's hold pool, and a request whose hold starts on an error the service returned, past its floor with the pool spent, is `STATUS_INSUFFICIENT_RESOURCES`, while a call the interim timer finds still in the service there is not refused and keeps its receive reservation. |
 | S28 | Privilege applies to a backup- or restore-intent `CREATE` and every request through its handle, never to another handle or to `MaximalAccess`; take-ownership is a right, not a privilege. |
 | S29 | A successful durable or persistent reconnect attaches the open to the reconnecting session; an open names its session by node, node epoch and session ID; a moved persistent open's timeout starts at its own client's first tree connect to its share at the new owner. |
 | S30 | Times set through an open whose grant holds `FILE_WRITE_ATTRIBUTES` store the client's values; an EA set and a delete-on-close's unlink are decided by the open's grant. |
@@ -4061,11 +4095,12 @@ name, a SID, a principal or a client address
 | §5.2 IPC$ | smbtorture `rpc.srvsvc`, `rpc.wkssvc`; a hidden share is absent from `NetShareEnumAll`. | |
 | §2 profile containers | The reference workload's sign-in storm and an hour of random 64 KiB overwrites, with a gateway node and then a primary failed mid-run: every container mounts again without a repair prompt, and every write acknowledged before the failure reads back. Then truncate a container by 20% through the session's own handle, as sign-out compaction does, and read it back cold (no cache on the reading node): byte-for-byte equal to the expected prefix. | a truncate through a held handle that leaves stale data past the new end, or loses data before it |
 | §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob, and in a second run as anonymous: `STATUS_ACCESS_DENIED`, and the session, its tree and open gone, the anonymous one counted once as `invalid` in `identity_authentications_total`. Re-authenticate an anonymous session as alice: `STATUS_ACCESS_DENIED`, and the session gone. smbtorture `smb2.session.reauth1` and `reauth6` pass, and `reauth2` to `reauth5` as an smbtorture carrying Samba's fix for CVE-2026-120972 expects the refusal. |
+| §16.5 setting up without an interim | Connect to a share whose root the service takes 2 s to return: assert one response, in the sync form, whose `TreeId` serves the next request, and no `STATUS_PENDING`. The same for a `SESSION_SETUP` whose sign-in takes 2 s. | an interim where a client expects none, or a tree whose ID its client never learns |
 | §16.5 chains | smbtorture `smb2.compound.interim1`: a `CHANGE_NOTIFY` that is a chain's last member goes pending after the `CREATE` before it succeeds, and a `CANCEL` ends it `STATUS_CANCELLED`. smbtorture `smb2.compound.interim2`: a `CHANGE_NOTIFY` before the last member is answered `STATUS_INTERNAL_ERROR` and the `GETINFO` after it succeeds. | a member before the last held pending, or a pending last member answered at once |
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |
 | §5.1 access-based enumeration | On a share with the flag, a directory holding alice's folder and bob's: as bob, `QUERY_DIRECTORY` lists only bob's, and `TREE_CONNECT` reports `SMB2_SHAREFLAG_ACCESS_BASED_DIRECTORY_ENUM`. |
-| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. Over NFSv4 store, each on an object of its own, `deny OWNER@ write` on a file, an inherit-only `OWNER@` passing to files on a directory, and `deny alice write` directly followed by the same deny for CREATOR OWNER, inherit-only, on a directory; write each DACL back unchanged: assert every caller granted the same, on each directory on a file created after the write too. Through a handle opened with `WRITE_DAC` alone, set a DACL allowing the owner's SID: assert the set succeeds and the entry read back over NFSv4 is `OWNER@`. On a mode-0750 file whose owner and group are both alice, write the DACL back: assert mode 0750. On a file Administrators owns, set a DACL allowing Administrators and bob, then open it as an administrator without backup intent: assert the access granted, and the entry read back. Delete a file's owner and write its DACL back: assert the `OWNER@` entry left out and counted; write it back with the owner too: assert `STATUS_INVALID_OWNER` and nothing changed. |
+| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. Over NFSv4 store, each on an object of its own, `deny OWNER@ write` on a file, an inherit-only `OWNER@` passing to files on a directory, and `deny alice write` directly followed by the same deny for CREATOR OWNER, inherit-only, on a directory; write each DACL back unchanged: assert every caller granted the same, on each directory on a file created after the write too. Through a handle opened with `WRITE_DAC` alone, set a DACL allowing the owner's SID: assert the set succeeds and the entry read back over NFSv4 is `OWNER@`. On a mode-0750 file whose owner and group are both alice, write the DACL back: assert mode 0750. On a file whose owner and group are both root, store over NFSv4 an allow for `GROUP@` to read, then one for `OWNER@` to write, and write the DACL back: assert, over NFSv4, the first read back as `OWNER@` and the second as `GROUP@`. On a root-group file with `deny GROUP@ write`, write the DACL back: assert, over NFSv4, the deny read back naming `0`, not `GROUP@`. On a file Administrators owns, set a DACL allowing Administrators and bob, then open it as an administrator without backup intent: assert the access granted, and the entry read back. Delete a file's owner and write its DACL back: assert the `OWNER@` entry left out and counted; write it back with the owner too: assert `STATUS_INVALID_OWNER` and nothing changed. |
 | §11 inheritance at set | On a file whose directory holds an inheritable entry, set a DACL naming neither the owner nor the group, its entries with and without the inherited flag, with the auto-inherit request alone, with the auto-inherited flag alone, and with both: assert each time the entries read back as sent, none added from the directory, the auto-inherited flag kept only with both, the request bit never returned, and the directory's and a sibling's descriptors unchanged. | a server adding the parent's entries at a set, or keeping the flag without the request |
 | §11 owner SID | Set an owner SID no principal holds together with a DACL: assert `STATUS_INVALID_OWNER` and the DACL unchanged. Name the owner in the security information of a descriptor carrying none: assert the same. Do so for the group: assert `STATUS_INVALID_PRIMARY_GROUP` and the DACL unchanged. |
 | §11 null DACL | Set a null DACL: assert everyone granted, and one allow-everyone entry read back. |
@@ -4073,7 +4108,7 @@ name, a SID, a principal or a client address
 | §11 malformed descriptor | Set a DACL from a descriptor whose DACL offset is past the buffer, then from one whose owner SID is cut short: assert each `STATUS_INVALID_SECURITY_DESCR` and the descriptor unchanged. | a read past the end of the request, or a part of it applied |
 | §11 descriptor size | Query a file's owner, group and DACL with an output buffer of 0 bytes, then of one byte less than the descriptor: assert each `STATUS_BUFFER_TOO_SMALL` with the needed size as its error data, on 3.0.2 and on 3.1.1, and no descriptor bytes; with that size, assert the descriptor whole. | a truncated DACL answered as a warning, or no size for Explorer to retry with |
 | §11 query through the handle | As an `admin` a file's DACL excludes, query its descriptor through a handle opened with the intent: assert it returned. Through a handle opened without `READ_CONTROL`, as the file's owner, query the owner alone: assert `STATUS_ACCESS_DENIED`. Deny alice every right in the DACL of a file she does not own, after she opened it with `READ_CONTROL`: assert her handle still reads the descriptor. Through a handle opened with `FILE_READ_ATTRIBUTES` alone, query with no security-information bit: assert a descriptor holding no part. | a query decided on the caller's rights now, not the open's grant |
-| Appendix E quota by SID | As an `admin`, on a share with a quota for alice and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage and limit, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, or "no limit" sent as a limit of 0 bytes |
+| Appendix E quota by SID | As an `admin`, on a share with a quota for alice, its soft and hard limits apart, and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage, the soft limit as `QuotaThreshold` and the hard one as `QuotaLimit`, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, "no limit" sent as a limit of 0 bytes, or the two limits swapped |
 
 **Release goal.** These suites are the end-to-end layer over §16.6's rows and
 this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
@@ -4305,7 +4340,7 @@ A context the table does not list is ignored
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (4096) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
-| quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4); a SID list is answered in its order until the next entry does not fit the output buffer, or with `ReturnSingle` for its first SID only (MS-SMB2 2.2.37.1), and no SID past the answered ones is looked up; a query with no SID list is E.3's |
+| quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); `QuotaThreshold` is the soft limit and `QuotaLimit` the hard one; a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4); a SID list is answered in its order until the next entry does not fit the output buffer, or with `ReturnSingle` for its first SID only (MS-SMB2 2.2.37.1), and no SID past the answered ones is looked up; a query with no SID list is E.3's |
 
 > decision: a quota query's SID list has no fixed count. MS-SMB2 3.3.5.20.4
 > has the server enumerate every SID in it and names no maximum. What bounds it
@@ -4318,10 +4353,24 @@ A context the table does not list is ignored
 > directory's domain that identity has not cached also asks the directory
 > ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), and RFC 18 §7.3's cap on those
 > holds a `Claimed` caller alone, so one signed-in user's request can send the
-> directory as many queries. Overturned if a client is seen to need the rest, or
+> directory as many queries, mint a record for each account found, and evict from
+> the directory cache the entries sign-ins use; a lookup the directory does not
+> answer fails the whole query. Overturned if a client is seen to need the rest, or
 > `identity_directory_lookups_total{question="sid"}` is seen to rise with quota
 > queries: the lookup then asks the store alone, or one request's queries of the
 > directory are capped.
+
+> decision: a quota query with no SID list is `STATUS_NO_MORE_ENTRIES`
+> ([E.3](#E.3%20Not%20supported)), where MS-SMB2 has the server
+> enumerate the volume's quotas, by the rule of 3.3.5.20.4. `Quota` answers one
+> principal's, and nothing lists them. The cost: Explorer's quota entries window
+> is empty. Overturned if an operator is seen to need the list there, the management
+> API's not being enough.
+
+> decision: `QuotaThreshold`, which MS-FSCC 2.4.41 calls a warning, is the soft
+> limit, since it is the first one whose crossing can end in a refused write;
+> Samba fills it so too. The cost: the advisory limit, which never refuses, is not
+> shown over SMB. Overturned if a client is seen to need it.
 
 | Set | Classes |
 | --- | --- |
@@ -4347,7 +4396,7 @@ maximum component length 255; and the file system name `NTFS`
 | `FileFsLabelInformation` (set) | `STATUS_ACCESS_DENIED` | the label is the share name, set by the management API |
 | `FileObjectIdInformation` (set) | `STATUS_NOT_SUPPORTED` | object ids are derived ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) |
 | mandatory label, resource attribute and scoped policy (`LABEL_SECURITY_INFORMATION`, `ATTRIBUTE_SECURITY_INFORMATION`, `SCOPE_SECURITY_INFORMATION`) | left out of a query's answer; a set is `STATUS_INVALID_SECURITY_DESCR` ([§11](#11.%20Security%20descriptors)) | no record holds them |
-| `SMB2_0_INFO_QUOTA` (query) with no SID list, a start SID given or not | `STATUS_NO_MORE_ENTRIES` | it enumerates the volume's quotas (MS-SMB2 2.2.37.1), and `Quota` answers one principal's ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) |
+| `SMB2_0_INFO_QUOTA` (query) with no SID list, a start SID given or not | `STATUS_NO_MORE_ENTRIES` | it enumerates the volume's quotas (MS-SMB2 3.3.5.20.4), and `Quota` answers one principal's ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) |
 | `SMB2_0_INFO_QUOTA` and `FileFsControlInformation` (set) | `STATUS_ACCESS_DENIED` | quotas are set by the management API |
 
 ## Appendix F — control codes

@@ -298,7 +298,7 @@ internal/adapter/smb/            T9.5, T9.6 tests over memory.New and loopback
 
 - **Track:** A. **Depends on:** E3, T9.3.
 - **Covers:** R28 to R39.
-- **Deliverables:** the `Hold` of every held row of §16.5 in the error table, as closures over the live `settings.SMB`, the clone-wait row passed as `WithHold`, the flush role of a `WRITE` under a break, and the rows of each delay cause.
+- **Deliverables:** the `Hold` of every held row of §16.5 in the error table, as closures over the live `settings.SMB`, the clone-wait row passed as `WithHold`, the flush role of a `WRITE` under a break, the rows of each delay cause, and `core`'s `adapter_pending_requests` with its limit, which RFC 20 §10.1 has due with the first SMB command that is held or parks, unless an earlier one brought them.
 - **Acceptance criteria:**
   - Each cause is held to its bound and then answered the status of the table, on an injected clock.
   - Changing `pending_timeout` or `recall_timeout` while serving changes the next hold.

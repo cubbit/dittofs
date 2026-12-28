@@ -1117,8 +1117,8 @@ right when they name the audit list, which alone suffices to read it;
 audit list out instead
 ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
 The owner and group ask no right of their own here, so a caller that shows them
-under read the ACL names the access list. A read naming neither list is
-`ErrInvalid`. Through an open, named by its `Target`, those rights are the
+under read the ACL names the access list. A read naming neither list, or naming
+`ACLFoldOwner`, which only a set takes, is `ErrInvalid`. Through an open, named by its `Target`, those rights are the
 open's grant's (§4.6).
 A `SetAttr` whose `AttrChange.ACL` is set **MUST** apply the ACL set and every
 attribute the change names in one store transaction, or neither: the parts the

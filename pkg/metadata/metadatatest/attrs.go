@@ -1599,7 +1599,8 @@ func testFlagMask(t *testing.T, kvo Opener) {
 
 // RFC 7 §11.1: an empty mask changes no flag and is still a change of the
 // flags: it moves Change and the version, clears the exclusive-create verifier
-// and asks what any change of flags asks. A create ignores flags and mask.
+// and asks what any change of flags asks. A create stores the markers it names
+// and ignores the mask, and one naming any other flag makes no file.
 func testEmptyFlagMask(t *testing.T, kvo Opener) {
 	const hidden = entity.FlagHidden
 	f := newFS(t, kvo, entity.FoldIdentity)
@@ -1607,19 +1608,72 @@ func testEmptyFlagMask(t *testing.T, kvo Opener) {
 	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	h, before := f.create(alice, pub, "x", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Verifier: []byte("v1"),
-		Attrs: entity.Attrs{}.WithFlagsIn(hidden, hidden)})
-	if before.Flags != 0 || len(before.CreateVerifier) == 0 {
-		t.Fatalf("an exclusive create naming hidden under a mask: flags %b, verifier %q; want no flag and a verifier", before.Flags, before.CreateVerifier)
+		Attrs: entity.Attrs{}.WithFlagsIn(entity.Markers, 0)})
+	if before.Flags != entity.Markers || len(before.CreateVerifier) == 0 {
+		t.Fatalf("an exclusive create naming the markers under an empty mask: flags %b, verifier %q; want %b and a verifier", before.Flags, before.CreateVerifier, entity.Markers)
 	}
-	empty := entity.Attrs{}.WithFlagsIn(hidden, 0)
+	for _, x := range []entity.FileFlags{entity.FlagSparse, entity.FlagImmutable, entity.FlagAppendOnly | hidden} {
+		_, _, err := f.s.Namespace().Create(ctx, f.admin, pub, []byte("no marker"), metadata.NewFile{Type: entity.Regular, Mode: 0o666, Attrs: entity.Attrs{}.WithFlags(x)})
+		if !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("a create naming flags %b: %v, want an invalid argument", x, err)
+		}
+	}
+	empty := entity.Attrs{}.WithFlagsIn(0, 0)
 	if _, err := files.SetAttrs(ctx, bob, h, empty, nil, nil); !isPerm(err) {
 		t.Errorf("an empty flag mask from a non-owner who may write: %v, want permission denied", err)
 	}
 	got, err := files.SetAttrs(ctx, alice, h, empty, nil, nil)
 	must(t, err)
-	if got.Flags != 0 || !got.Change.After(before.Change) || got.Version == before.Version || len(got.CreateVerifier) != 0 {
-		t.Errorf("an empty flag mask: flags %b, Change %v, version %v, verifier %q; want no flag, both past %v and %v, no verifier",
+	if got.Flags != entity.Markers || !got.Change.After(before.Change) || got.Version == before.Version || len(got.CreateVerifier) != 0 {
+		t.Errorf("an empty flag mask: flags %b, Change %v, version %v, verifier %q; want the markers kept, both past %v and %v, no verifier",
 			got.Flags, got.Change, got.Version, got.CreateVerifier, before.Change, before.Version)
+	}
+}
+
+// RFC 7 §7.7: an overwrite replaces the markers its mask names and no other
+// flag, by write data and write attributes together and not ownership, on a file
+// with content alone, moving Change and the version.
+func testOverwriteMarkers(t *testing.T, kvo Opener) {
+	const hidden, archive, sparse = entity.FlagHidden, entity.FlagArchive, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "f", regular(0o644))
+	link, _ := f.create(alice, pub, "link", metadata.Symlink("f"))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(archive|sparse), nil, nil)))
+	allow := func(m entity.AccessMask) {
+		t.Helper()
+		must(t, errOf(files.SetACL(ctx, f.admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | m, Who: entity.Everyone}}})))
+	}
+	refused := func(what string, who entity.Identity, h entity.Handle, x entity.FileFlags, code merrs.ErrorCode) {
+		t.Helper()
+		before, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if _, err := files.OverwriteMarkers(ctx, who, h, x, x); !isCode(err, code) {
+			t.Errorf("%s: %v, want code %v", what, err, code)
+		}
+		after, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if after.Flags != before.Flags || after.Version != before.Version {
+			t.Errorf("%s: flags %b, version %v after it; want %b and %v, unchanged", what, after.Flags, after.Version, before.Flags, before.Version)
+		}
+	}
+	refused("immutable set as a marker", f.admin, h, entity.FlagImmutable, merrs.ErrInvalidArgument)
+	refused("a directory's markers", f.admin, pub, hidden, merrs.ErrIsDirectory)
+	refused("a symbolic link's markers", f.admin, link, hidden, merrs.ErrInvalidArgument)
+	allow(entity.WriteData)
+	refused("a caller granted write data alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteAttributes)
+	refused("a caller granted write attributes alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteData | entity.WriteAttributes)
+	before, err := files.Get(ctx, f.admin, h)
+	must(t, err)
+	got, err := files.OverwriteMarkers(ctx, bob, h, hidden, hidden|archive)
+	must(t, err)
+	if got.Flags != hidden|sparse || !got.Change.After(before.Change) || got.Version == before.Version {
+		t.Errorf("hidden set and archive cleared: flags %b, Change %v, version %v; want %b, both past %v and %v",
+			got.Flags, got.Change, got.Version, hidden|sparse, before.Change, before.Version)
 	}
 }
 
@@ -1989,6 +2043,22 @@ func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
 	sent := &entity.ACLSet{ACL: entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ModeRights(7, true))}}, Parts: entity.ACLAccess}
 	if _, _, err := ns.Create(ctx, alice, top, []byte("listed"), metadata.NewFile{Type: entity.Directory, Mode: 0o770, ACL: sent}); err != nil {
 		t.Errorf("a create whose access list takes the place of one past the limit: %v", err)
+	}
+	// A directory's copy of a CREATOR OWNER entry is one OWNER@ entry that a
+	// descriptor spells as two, so half the limit fits and one more does not;
+	// a file's copy counts one.
+	pass.Flags, pass.Who = entity.ACEFileInherit|entity.ACEDirInherit, entity.CreatorOwner
+	for _, c := range []struct {
+		entries int
+		typ     entity.FileType
+		full    bool
+	}{{entity.MaxACEs / 2, entity.Directory, false}, {entity.MaxACEs/2 + 1, entity.Directory, true}, {entity.MaxACEs/2 + 1, entity.Regular, false}} {
+		must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: append(slices.Repeat([]entity.ACE{pass}, c.entries),
+			allow(entity.Everyone, entity.ModeRights(7, true)))})))
+		name := fmt.Appendf(nil, "owner-%d-%v", c.entries, c.typ)
+		if _, _, err := ns.Create(ctx, alice, top, name, metadata.NewFile{Type: c.typ, Mode: 0o770}); isCode(err, merrs.ErrNoSpace) != c.full || (err != nil) != c.full {
+			t.Errorf("a create of type %v under %d inheritable CREATOR OWNER entries: %v, want it refused for space %v", c.typ, c.entries, err, c.full)
+		}
 	}
 }
 

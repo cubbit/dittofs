@@ -202,6 +202,19 @@ func AppendReply(out []byte, req *Header, status uint32, credits uint16) []byte 
 	return out
 }
 
+// AppendAsyncReply is AppendReply for a request put off under asyncID, its
+// interim reply and its final one: in the async form, whose AsyncId lies where
+// the sync form has its Reserved and TreeId (MS-SMB2 2.2.1.1, 3.3.4.2).
+func AppendAsyncReply(out []byte, req *Header, status uint32, credits uint16, asyncID uint64) []byte {
+	at := len(out)
+	out = AppendReply(out, req, status, credits)
+	r := (*Header)(out[at : at+HeaderLen])
+	binary.LittleEndian.PutUint32(r[offFlags:], r.Flags()|FlagAsyncCommand)
+	binary.LittleEndian.PutUint64(r[offAsyncID:], asyncID)
+
+	return out
+}
+
 // AppendError appends to out the SMB2 ERROR response's body with no error
 // data, and returns it: its StructureSize of 9, which counts one byte of
 // ErrorData whatever ErrorData's length, an ErrorContextCount and a ByteCount

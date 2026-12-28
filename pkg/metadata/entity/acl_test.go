@@ -581,65 +581,70 @@ func TestACLValid(t *testing.T) {
 
 // RFC 8881 §6.4.3 and RFC 7 §2.6's inheritance at create.
 func TestInherit(t *testing.T) {
-	alice, staff, finance := NewUser(), NewGroup(), NewGroup()
-	parent := ACL{Entries: []ACE{
-		{Type: ACEAllow, Flags: ACEFileInherit | ACEDirInherit | ACEInheritOnly, Mask: ModeRights(7, true) | Delete, Who: CreatorOwner},
-		{Type: ACEAllow, Flags: ACEFileInherit | ACEDirInherit, Mask: ModeRights(6, true), Who: finance},
-		{Type: ACEAllow, Flags: ACEDirInherit | ACENoPropagate, Mask: ModeRights(4, true), Who: staff},
-		allowOf(ModeRights(7, true), Everyone), // not inheritable
-	}}
-
-	file, ok := parent.Inherit(false, alice, staff, 0o777)
-	if !ok {
-		t.Fatal("a file inherited nothing")
+	const f, d, io, np = ACEFileInherit, ACEDirInherit, ACEInheritOnly, ACENoPropagate
+	alice, staff := NewUser(), NewGroup()
+	full := ModeRights(7, true) | Delete
+	entry := func(flags ACEFlags, m AccessMask, who Principal) ACE {
+		return ACE{Type: ACEAllow, Flags: flags, Mask: m, Who: who}
 	}
-	want := []ACE{
-		{Type: ACEAllow, Flags: ACEInherited, Mask: ModeRights(7, true) | Delete, Who: alice},
-		{Type: ACEAllow, Flags: ACEInherited, Mask: ModeRights(6, true), Who: finance},
-	}
-	if !slices.Equal(file.Entries, want) {
-		t.Errorf("a file inherits\n %+v\nwant\n %+v", file.Entries, want)
-	}
-
-	dir, _ := parent.Inherit(true, alice, staff, 0o777)
-	creatorKept := false
-	for _, e := range dir.Entries {
-		if e.Who == CreatorOwner {
-			creatorKept = !e.Effective() && e.Inheritable()
+	for _, c := range []struct {
+		name      string
+		parent    ACE
+		mode      uint32
+		file, dir []ACE // each with the inherited flag beside
+	}{
+		{"neither flag", entry(0, full, staff), 0o777, nil, nil},
+		{"file inherit", entry(f, full, staff), 0o777, []ACE{entry(0, full, staff)}, []ACE{entry(f|io, full, staff)}},
+		{"directory inherit", entry(d, full, staff), 0o777, nil, []ACE{entry(d, full, staff)}},
+		{"both", entry(f|d, full, staff), 0o777, []ACE{entry(0, full, staff)}, []ACE{entry(f|d, full, staff)}},
+		{"both, inherit-only", entry(f|d|io, full, staff), 0o777, []ACE{entry(0, full, staff)}, []ACE{entry(f|d, full, staff)}},
+		{"file inherit, no propagate", entry(f|np, full, staff), 0o777, []ACE{entry(0, full, staff)}, nil},
+		{"directory inherit, no propagate", entry(d|np, full, staff), 0o777, nil, []ACE{entry(0, full, staff)}},
+		{"both, no propagate", entry(f|d|np, full, staff), 0o777, []ACE{entry(0, full, staff)}, []ACE{entry(0, full, staff)}},
+		{"the creating owner", entry(f|d|io, full, CreatorOwner), 0o777, []ACE{entry(0, full, Owner)}, []ACE{entry(f|d, full, Owner)}},
+		{"the creating owner, for files", entry(f|io, full, CreatorOwner), 0o777, []ACE{entry(0, full, Owner)}, []ACE{entry(f|io, full, Owner)}},
+		{"the creating group", entry(f|d|io, full, CreatorGroup), 0o777, []ACE{entry(0, full, OwnerGroup)}, []ACE{entry(f|d, full, OwnerGroup)}},
+		{"a mode that narrows the owner", entry(f|d|io, full, CreatorOwner), 0o077,
+			[]ACE{entry(0, full&^(ModeRights(7, false)&^minorRights), Owner)},
+			[]ACE{entry(f|d|io, full, Owner), entry(0, full&^(ModeRights(7, true)&^minorRights), Owner)}},
+		{"a mode that narrows the group", entry(f|d|io, full, CreatorGroup), 0o707,
+			[]ACE{entry(0, full&^(ModeRights(7, false)&^minorRights), OwnerGroup)},
+			[]ACE{entry(f|d|io, full, OwnerGroup), entry(0, full&^(ModeRights(7, true)&^minorRights), OwnerGroup)}},
+		{"a deny, which no mode limits", ACE{Type: ACEDeny, Flags: f | d, Mask: full, Who: staff}, 0,
+			[]ACE{{Type: ACEDeny, Mask: full, Who: staff}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: staff}}},
+		{"a deny of the creating owner", ACE{Type: ACEDeny, Flags: f | d | io, Mask: full, Who: CreatorOwner}, 0,
+			[]ACE{{Type: ACEDeny, Mask: full, Who: Owner}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: Owner}}},
+		{"a deny of the creating group", ACE{Type: ACEDeny, Flags: f | d | io, Mask: full, Who: CreatorGroup}, 0,
+			[]ACE{{Type: ACEDeny, Mask: full, Who: OwnerGroup}}, []ACE{{Type: ACEDeny, Flags: f | d, Mask: full, Who: OwnerGroup}}},
+		{"the new file's owner by name, whom the owner bits limit", entry(f|d, full, alice), 0o707,
+			[]ACE{entry(0, full, alice)}, []ACE{entry(f|d, full, alice)}},
+	} {
+		for _, dir := range []bool{false, true} {
+			want := slices.Clone(c.file)
+			if dir {
+				want = slices.Clone(c.dir)
+			}
+			for i := range want {
+				want[i].Flags |= ACEInherited
+			}
+			got, ok := ACL{Entries: []ACE{c.parent}}.Inherit(dir, alice, c.mode)
+			if ok != (len(want) > 0) || !slices.Equal(got.Entries, want) {
+				t.Errorf("%s, a directory %v: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got.Entries, want)
+			}
+			// An audit entry is inherited the same, but no mode limits it.
+			if c.mode != 0o777 {
+				continue
+			}
+			audit := c.parent
+			audit.Type = ACEAudit
+			for i := range want {
+				want[i].Type = ACEAudit
+			}
+			got, ok = ACL{Audit: []ACE{audit}}.Inherit(dir, alice, 0)
+			if ok != (len(want) > 0) || len(got.Entries) != 0 || !slices.Equal(got.Audit, want) {
+				t.Errorf("%s, a directory %v, audited: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got, want)
+			}
 		}
-		if e.Who == staff && e.Inheritable() {
-			t.Error("a no-propagate entry propagated past the new directory")
-		}
-	}
-	if !creatorKept {
-		t.Errorf("the propagating copy lost CREATOR OWNER or was effective: %+v", dir.Entries)
-	}
-	if !slices.ContainsFunc(dir.Entries, func(e ACE) bool { return e.Who == staff && e.Effective() }) {
-		t.Errorf("a directory-inherit entry gave the new directory nothing: %+v", dir.Entries)
-	}
-
-	// A requested 0640 limits as a chmod's merge would and never adds:
-	// alice, the new file's owner, keeps the owner bits' read and write,
-	// finance the group bits' read; nothing new appears.
-	limited, _ := parent.Inherit(false, alice, staff, 0o640)
-	for _, e := range limited.Entries {
-		want := ReadData
-		if e.Who == alice {
-			want |= writeSet
-		}
-		if e.Mask&(ReadData|writeSet|Execute) != want {
-			t.Errorf("mode 0640 left %v with %#x, want %#x", e.Who, e.Mask&(ReadData|writeSet|Execute), want)
-		}
-		if e.Mask&Delete == 0 && e.Who == alice {
-			t.Error("the mode took away a right outside read, write and execute")
-		}
-	}
-	if len(limited.Entries) != len(file.Entries) {
-		t.Errorf("the mode added or removed entries: %+v", limited.Entries)
-	}
-
-	if _, ok := (ACL{Entries: []ACE{{Type: ACEAllow, Flags: ACEDirInherit, Mask: ModeRights(4, true), Who: staff}}}).Inherit(false, alice, staff, 0o644); ok {
-		t.Error("a file inherited a directory-only entry")
 	}
 }
 
