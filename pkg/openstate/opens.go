@@ -760,9 +760,10 @@ func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r Ope
 // A replay naming no key is answered whatever covers the open.
 //
 // decision: a replay naming a key is answered too where the open is under no
-// key and no grant covers it, though the two keys differ (RFC 14 §8.1): the
-// create may have named that key and been refused it, and the open keeps no
-// note of that. The replay is still the opener's own, and is told of no grant.
+// key and no grant that caches covers it, though the two keys differ (RFC 14
+// §8.1): the create may have named that key and been refused it, and the open
+// keeps no note of that. The replay is still the opener's own, and is told of no
+// caching.
 // Keep the key the create named on the open if a client is seen reusing a
 // create ID under another key.
 //
