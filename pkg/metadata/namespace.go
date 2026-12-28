@@ -213,7 +213,8 @@ type NewFile struct {
 	// and the file's permission bits are then that list's, only setuid,
 	// setgid and sticky coming from Mode. The audit list stays the
 	// inherited one unless the set names it, which asks the system-security
-	// right.
+	// right. A set naming the fold is folded against the new file's owner and
+	// group (entity.ACLSet.Folded).
 	ACL *entity.ACLSet
 	// Xattrs are the new file's xattrs, applied in order in the create's
 	// transaction as ChangeXattrs applies a list, with no right asked on the
@@ -358,7 +359,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 						return err
 					}
 				}
-				acl = nf.ACL.Over(acl)
+				set, err := folded(tx, *nf.ACL, f)
+				if err != nil {
+					return err
+				}
+				acl = set.Over(acl)
 			}
 			// The list built is within RFC 19 §2.8's limit or the create
 			// fails, never storing it truncated (§4.4).

@@ -41,6 +41,7 @@ func Run(t *testing.T, open Opener) {
 		{"ChmodPastTheEntryLimit", testChmodPastTheEntryLimit},
 		{"ACLListFlags", testACLListFlags},
 		{"ACLSetByParts", testACLSetByParts},
+		{"ACLFoldOwner", testACLFoldOwner},
 		{"ModeWithACL", testModeWithACL},
 		{"ModeMask", testModeMask},
 		{"FlagMask", testFlagMask},

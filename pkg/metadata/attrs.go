@@ -56,7 +56,8 @@ func changed(tx kv.Txn, f *entity.File) {
 // list as sent and the mode it implies for the owner the change leaves, and
 // takes only setuid, setgid and sticky from a's mode. A set naming the audit
 // list asks the system-security right, with write the ACL in the caller's
-// share grant (RFC 19 §3.5).
+// share grant (RFC 19 §3.5). A set naming the fold is folded against the owner
+// and group the change leaves (entity.ACLSet.Folded).
 //
 // decision: a non-owner holding write the ACL may chmod, though RFC 19 §4.1
 // refuses a non-owner's mode set ErrPerm: SetACL already lets it set the
@@ -178,7 +179,11 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				}
 			}
 			if acl != nil {
-				list = acl.Over(list)
+				set, err := folded(tx, *acl, next)
+				if err != nil {
+					return err
+				}
+				list = set.Over(list)
 			}
 			merged := has && a.Changes(entity.AttrMode) && !sent
 			if merged {
@@ -203,6 +208,43 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		return putFile(tx, stored, next)
 	})
 	return out, err
+}
+
+// folded is set as f, with the owner and group a change or a create leaves it,
+// stores it (entity.ACLSet.Folded). No caller matches an owner or a group
+// whose record is deleted, so no entry is folded into it.
+func folded(r kv.Reader, set entity.ACLSet, f entity.File) (entity.ACLSet, error) {
+	if set.Parts&entity.ACLFoldOwner == 0 {
+		return set, nil
+	}
+	owner, err := living(r, f.Owner)
+	if err != nil {
+		return entity.ACLSet{}, err
+	}
+	group, err := living(r, f.Group)
+	if err != nil {
+		return entity.ACLSet{}, err
+	}
+	return set.Folded(owner, group), nil
+}
+
+// living is p, or the zero principal when p is a user, a group or a machine
+// no record holds.
+func living(r kv.Reader, p entity.Principal) (entity.Principal, error) {
+	var ok bool
+	var err error
+	switch p.Kind {
+	case entity.PrincipalSpecial:
+		return p, nil
+	case entity.PrincipalGroup:
+		_, ok, err = groupIn(r, p)
+	default:
+		_, ok, err = userIn(r, p)
+	}
+	if err != nil || !ok {
+		return entity.Principal{}, err
+	}
+	return p, nil
 }
 
 // invalidACL is the store's refusal of an ACL read or set entity refuses,
