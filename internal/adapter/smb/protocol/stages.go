@@ -255,12 +255,14 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		q.req.Level = core.NeedsNegotiated
 	}
 	s := stateOf(prev)
-	if s == nil {
+	shared := s != nil
+	if !shared {
 		s = &q.state
 		s.Conn = r.smb
 	}
 	if v, ok := h.(*header); ok {
 		s.Charge = v.h.CreditCharge()
+		s.Chained = shared && v.Related()
 		v.state = s
 	}
 	q.req.State = s

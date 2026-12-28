@@ -156,8 +156,9 @@ func errorTable() *core.ErrorTable {
 		// never the answer. Overturned by a row that serves it.
 		{Err: core.ErrNotNegotiated, Status: fault},
 		// decision: STATUS_INVALID_HANDLE is what MS-SMB2 3.3.5.2.7.2 answers
-		// a related member with no file ID. No row needs a current filehandle,
-		// so core never refuses for one; overturned if a row does.
+		// a related member with no file ID, which openOf refuses. No row needs
+		// a current filehandle, so core never refuses for one; overturned if a
+		// row does.
 		{Err: core.ErrNoFH, Status: wire.StatusInvalidHandle},
 		// decision: only a compound row caps its members, and SMB has none, so
 		// this is the fault, as ErrReplyTooBig is. Overturned by such a row.
@@ -167,6 +168,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
+		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
 		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
 		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
@@ -201,7 +203,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, ioctl.ErrValidate,
-		errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		errFileClosed, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 	})

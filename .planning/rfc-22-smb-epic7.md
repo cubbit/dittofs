@@ -37,11 +37,10 @@ T7.2a ([#9047](https://github.com/cubbit/dittofs/pull/9047)), T7.5a
 ([#8852](https://github.com/cubbit/dittofs/pull/8852)), for the directory rows, are merged. The
 stream rows wait for the store's named streams, which no epic owns yet (the SMB plan's §6.5). E3's
 T3.8, the error table, for the subtasks whose tests assert its statuses: T7.2b, T7.5b, T7.6b and
-T7.7. The four `OpenRequest` fields of RFC 17 §5.3 that `pkg/vfs` does not have yet:
-`DirectoryOnly`, `NonDirectory` and `RefuseSymlink`
-([#9071](https://github.com/cubbit/dittofs/pull/9071), open) for T7.4 and T7.5b, and
+T7.7. The four `OpenRequest` fields of RFC 17 §5.3, merged: `DirectoryOnly`, `NonDirectory` and
+`RefuseSymlink` ([#9071](https://github.com/cubbit/dittofs/pull/9071)) for T7.4 and T7.5b, and
 `OverwriteMarkers` with the markers a create stores
-([#9072](https://github.com/cubbit/dittofs/pull/9072), open, stacked on it) for T7.5b. They are no
+([#9072](https://github.com/cubbit/dittofs/pull/9072)) for T7.5b. They are no
 part of this estimate. E1's state types and open table are used where they have landed.
 
 **Blocks:** E8; partly E6, E9, E11, E12 and E13.
@@ -212,7 +211,7 @@ cited by number and title and not copied.
 
   | Form | `CREATE` | Rename target |
   |------|----------|---------------|
-  | starts with `\`, as in `\dir` | `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9), before any other refusal | `STATUS_OBJECT_NAME_INVALID` |
+  | starts with `\`, as in `\dir` | `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9), before any other refusal | `STATUS_INVALID_PARAMETER` (MS-FSA 2.1.5.15.12) |
   | starts with `:`, as in `:s` | `STATUS_OBJECT_NAME_INVALID` | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
   | names a stream, as in `b:s` | the stream | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
   | `b::$DATA` | the file `b` | the name `b` |
@@ -225,7 +224,7 @@ cited by number and title and not copied.
   for each caller.
 
   A name that starts with `:` takes that row whatever follows. An empty `CREATE` name is the root,
-  and an empty rename target is `STATUS_OBJECT_NAME_INVALID`. `.` and `..` are refused by the parser
+  and an empty rename target is `STATUS_INVALID_PARAMETER`. `.` and `..` are refused by the parser
   because `Lookup` would resolve them. An empty component, `.` and `..` are names
   [RFC 7 §3.2](../docs/internals/rfcs/rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)
   refuses (RFC 22 §16.5). Refusing `dir\` is stricter than MS-FSA 2.1.5.1, which strips a trailing
@@ -366,32 +365,32 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Track:** C. **Depends on:** T7.2a, E3's T3.8.
 - **Covers:** R21, R22.
 - **Deliverables:**
-  - One function that turns a request's `FileId` into an open: the all-ones `FileId` of a related
-    member takes the chain's current open, which is checked against the member's tree and
-    refused `STATUS_FILE_CLOSED` when it is of another.
-  - A removal by a member of the chain clears the chain's current open when that open is the one
-    removed, and leaves it otherwise.
-  - A related member whose current open is a pipe looks it up again with `Get`, since another
-    request can close it in the middle of the chain ([epic 1](rfc-22-smb-epic1.md)). It lands with
-    E6's endpoint field (D5).
+  - One function that turns a request's `FileId` into an open. A related member is on the chain's
+    current open whatever `FileId` it sends (MS-SMB2 3.3.5.2.7.2), and is refused
+    `STATUS_INVALID_HANDLE` when the members before it used and made none. The all-ones `FileId` in
+    any other request names no open, `STATUS_FILE_CLOSED`.
+  - `State.Chained`, which the router sets for a related member that follows another.
+  - The current open looked up in the table again for each related member, on the member's tree. One
+    that a member of the chain, another request or its tree's disconnect closed is
+    `STATUS_FILE_CLOSED`, a pipe's included ([epic 1](rfc-22-smb-epic1.md)), with nothing to clear.
   - For a service call on an open answered `ErrState` (`BadState`, `StaleState` or `StaleClient`):
-    the reply `STATUS_FILE_CLOSED`, the entry removed and, when that open is the chain's current
-    one, the current open cleared.
-  - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry and the current open left
-    (R22).
+    the reply `STATUS_FILE_CLOSED` and the entry removed.
+  - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry left (R22).
 - **Acceptance criteria:**
   - A related member after a failed `CREATE`, or after its own chain's `CLOSE`, is refused.
   - An open the service answers gone is `STATUS_FILE_CLOSED` and leaves the table; a later request
     with the same `FileId` finds no entry and calls nothing.
 - **Tests:**
-  - A table over the resolution function, with the chain's current open set, cleared by a removal
-    and of another tree: catches a current open that outlives its close.
+  - A table over the resolution function, with the chain's current open set, removed and of another
+    tree: catches a current open that outlives its close.
+  - A related member that sends another open's `FileId`, and one that sends a `FileId` that names
+    nothing: each is served on the current open. Catches a member that acts on the file it names.
   - A `vfstest.Faults` wrapper answering a service call on an open with `ErrState` `BadState`,
     `StaleState` and `StaleClient`, each in turn, then the same `FileId` sent again: catches an
     error answered with another status and an entry left behind. The same with `NotYours`, whose
     entry is still in the table: catches a live open dropped.
-  - A member whose own `FileId` names a gone open that is not the chain's current one, then a related
-    member: it is served on the current open. Catches a current open cleared by another's removal.
+  - An open that is not the chain's current one removed, then a related member: it is served on the
+    current open. Catches a current open lost to another's removal.
   - A pipe removed between two members of a related chain, once E6's field exists: catches a
     member served from a closed pipe.
 - **Rules:** rule 1; rule 10.
@@ -445,7 +444,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 - **Track:** C. **Depends on:** S2; T7.1, for the `CREATE` structs of its golden file
   and the option constants its bits are compared with; the three `OpenRequest` fields of
-  [#9071](https://github.com/cubbit/dittofs/pull/9071), open.
+  [#9071](https://github.com/cubbit/dittofs/pull/9071).
 - **Covers:** R4, R5, R6, R7, R37, R38, R42, R43, R44, R45.
 - **Deliverables:**
   - In `internal/adapter/translate`, next to `AccessRights`: the file generic mapping,
@@ -525,7 +524,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 - **Track:** C. **Depends on:** T7.1, T7.2a, T7.2b, T7.4, T7.3, T7.5a, E3's T3.8; the four
   `OpenRequest` fields of [#9071](https://github.com/cubbit/dittofs/pull/9071) and
-  [#9072](https://github.com/cubbit/dittofs/pull/9072), both open; the store's named streams (the
+  [#9072](https://github.com/cubbit/dittofs/pull/9072); the store's named streams (the
   SMB plan's §6.5) for its stream rows.
 - **Covers:** R1, R2, R3, R5, R8, R9, R10, R11, R12, R14, R16, R29, R33, R34, R37, R38, R42, R43,
   R44, R45.
@@ -920,8 +919,7 @@ A suggestion only: one pull request per subtask works as well.
     volume serial `FsVolume` reports as `VolumeId` (R12). E8 takes T7.5b's function for the serial.
   - **O8, the type options.** RFC 22 §6.1 maps both (R42) and adds the refusal of a symlink (R43). SMB
     sets `DirectoryOnly`, `NonDirectory` and `RefuseSymlink`, and not `RegularOnly` (RFC 17 §3.0), so
-    `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` no longer opens a directory. E8's T8.4b waits
-    for the fields, as T7.4 and T7.5b do.
+    `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` no longer opens a directory.
   - **O9, a `READ` with no byte to answer.** RFC 22 §16.5 has the end-of-file row (R26, R36).
   - **O10, `CREATE`'s `FileAttributes`.** RFC 22 §16.3 maps them (R44). `smb2.create.gentest` is a known
     failure of §18, since `TEMPORARY` and `OFFLINE` are not stored.
