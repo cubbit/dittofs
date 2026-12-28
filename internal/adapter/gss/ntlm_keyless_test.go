@@ -38,7 +38,9 @@ func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 		{name: "an LM response of one zero byte", edit: func(a *gsstest.NTLMAuthenticate) { noResponses(a); a.LM = []byte{0} }},
 		{name: "guest with the empty password", user: "guest", want: "guest"},
 		{name: "guest with the empty password, under a domain", user: "Guest", domain: "CORP", want: "Guest"},
+		{name: "guest with the empty password, under a domain in mixed case", user: "guest", domain: "Corp", want: "guest"},
 		{name: "guest with no response, under a domain", user: "GUEST", domain: "CORP", edit: noResponses, want: "GUEST"},
+		{name: "guest with an LM response alone", user: "guest", edit: func(a *gsstest.NTLMAuthenticate) { noResponses(a); a.LM = make([]byte, 24) }, want: "guest"},
 
 		{name: "an LM response of one byte that is not zero", edit: func(a *gsstest.NTLMAuthenticate) { noResponses(a); a.LM = []byte{1} }, want: refused},
 		{name: "an LM response of 24 zero bytes", edit: func(a *gsstest.NTLMAuthenticate) { noResponses(a); a.LM = make([]byte, 24) }, want: refused},
