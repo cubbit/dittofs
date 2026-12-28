@@ -83,8 +83,11 @@ func stored(t *testing.T, e Env, cs []remote.Chunk) Put {
 }
 
 // drain ranges over seq to its end and returns the chunks it yielded, their
-// bytes copied, and the errors.
-func drain(seq iter.Seq2[remote.Chunk, error]) ([]remote.Chunk, []error) {
+// bytes copied, and the errors. An error yielded with bytes fails t: no byte
+// of a chunk the codec refused reaches a caller (RFC 3 §4.1).
+func drain(t *testing.T, seq iter.Seq2[remote.Chunk, error]) ([]remote.Chunk, []error) {
+	t.Helper()
+
 	var (
 		cs   []remote.Chunk
 		errs []error
@@ -92,7 +95,12 @@ func drain(seq iter.Seq2[remote.Chunk, error]) ([]remote.Chunk, []error) {
 
 	for c, err := range seq {
 		if err != nil {
+			if len(c.Bytes) != 0 {
+				t.Errorf("Fetch yielded error %v with %d bytes of chunk %x, want none", err, len(c.Bytes), c.Hash)
+			}
+
 			errs = append(errs, err)
+
 			continue
 		}
 
@@ -109,6 +117,23 @@ func sameChunks(got, want []remote.Chunk) bool {
 	})
 }
 
+// hashes is each of cs's hashes, in order, for a failure's message.
+func hashes(cs []remote.Chunk) [][32]byte {
+	hs := make([][32]byte, len(cs))
+	for i, c := range cs {
+		hs[i] = c.Hash
+	}
+
+	return hs
+}
+
+// verifyFailed reports whether errs is one error, the codec's refusal of a
+// chunk that failed verification: remote.ErrCorrupt, and not the
+// remote.ErrMalformed that wraps it.
+func verifyFailed(errs []error) bool {
+	return len(errs) == 1 && errors.Is(errs[0], remote.ErrCorrupt) && !errors.Is(errs[0], remote.ErrMalformed)
+}
+
 // lastByte is the block offset of r's last byte, where a flip corrupts the
 // chunk's encoded bytes, its authentication tag when the chain encrypts.
 func lastByte(r remote.ChunkRange) int64 { return r.Range.Off + r.Range.Len - 1 }
@@ -116,7 +141,8 @@ func lastByte(r remote.ChunkRange) int64 { return r.Range.Off + r.Range.Len - 1 
 // A chunk whose bytes are corrupted on every get is never yielded: the
 // fetch yields the chunks before it and then one error wrapping
 // remote.ErrCorrupt (RFC 3 §4.1, §7.1). A fetch that yielded a chunk before
-// the codec's check fails it.
+// the codec's check fails it. The re-get row flipped on every get checks the
+// same and more; this row keeps §7.1's rows one to one with the suite's.
 func verification(t *testing.T, e Env) {
 	_, f := openFlow(t, e)
 	cs := chunks(e, "verification", fetchChunks)
@@ -126,13 +152,13 @@ func verification(t *testing.T, e Env) {
 	given(t, ok, "a flip on every get")
 	defer undo()
 
-	got, errs := drain(f.Fetch(t.Context(), p.Name, nil, p.Census()))
+	got, errs := drain(t, f.Fetch(t.Context(), p.Name, nil, p.Census()))
 	if !sameChunks(got, cs[:bad]) {
-		t.Errorf("Fetch of a block whose chunk %d is corrupt yielded %d chunks, want the %d before it alone", bad, len(got), bad)
+		t.Errorf("Fetch of a block whose chunk %d is corrupt yielded chunks %x, want the %d before it alone, %x", bad, hashes(got), bad, hashes(cs[:bad]))
 	}
 
-	if len(errs) != 1 || !errors.Is(errs[0], remote.ErrCorrupt) {
-		t.Errorf("Fetch of a block whose chunk %d is corrupt yielded errors %v, want one wrapping remote.ErrCorrupt", bad, errs)
+	if !verifyFailed(errs) {
+		t.Errorf("Fetch of a block whose chunk %d is corrupt yielded errors %v, want one wrapping remote.ErrCorrupt and not remote.ErrMalformed", bad, errs)
 	}
 }
 
@@ -158,22 +184,21 @@ func reGet(t *testing.T, e Env, times int) {
 	given(t, ok, "a flip of a get")
 	defer undo()
 
-	got, errs := drain(f.Fetch(t.Context(), p.Name, nil, p.Census()))
+	got, errs := drain(t, f.Fetch(t.Context(), p.Name, nil, p.Census()))
 
-	want, wantErr := cs, error(nil)
+	want := cs
 	if times == 0 {
-		want, wantErr = cs[:bad], remote.ErrCorrupt
+		want = cs[:bad]
+
+		if !verifyFailed(errs) {
+			t.Errorf("Fetch yielded errors %v, want one wrapping remote.ErrCorrupt and not remote.ErrMalformed", errs)
+		}
+	} else if len(errs) != 0 {
+		t.Errorf("Fetch yielded errors %v, want none", errs)
 	}
 
 	if !sameChunks(got, want) {
-		t.Errorf("Fetch yielded %d chunks, want %d, each verified and once", len(got), len(want))
-	}
-
-	switch {
-	case wantErr == nil && len(errs) != 0:
-		t.Errorf("Fetch yielded errors %v, want none", errs)
-	case wantErr != nil && (len(errs) != 1 || !errors.Is(errs[0], wantErr)):
-		t.Errorf("Fetch yielded errors %v, want one wrapping %v", errs, wantErr)
+		t.Errorf("Fetch yielded chunks %x, want %x, each verified and once", hashes(got), hashes(want))
 	}
 
 	if asked, want := g.asked(), [][]remote.ChunkRange{nil, ranges[bad:]}; !slices.EqualFunc(asked, want, slices.Equal) {
@@ -185,10 +210,10 @@ func reGet(t *testing.T, e Env, times int) {
 	}
 }
 
-// A recorded range the store refuses as past the block's end, which the
-// codec reports as remote.ErrMalformed, is reported at once with one get:
-// the refusal is given once, so a re-get would succeed and hide it (RFC 3
-// §2.4, §7.1).
+// A get of a recorded range refused once with remote.ErrInvalid, as a store
+// refuses a range past the block's end, which the codec reports as
+// remote.ErrMalformed, is reported at once with one get: the refusal is given
+// once, so a re-get would succeed and hide it (RFC 3 §2.4, §7.1).
 func pastTheEnd(t *testing.T, e Env) {
 	g := &gets{Store: e.Store}
 	e.Store = g
@@ -200,7 +225,7 @@ func pastTheEnd(t *testing.T, e Env) {
 	given(t, ok, "a get refused with remote.ErrInvalid")
 	defer undo()
 
-	got, errs := drain(f.Fetch(t.Context(), p.Name, want, p.Census()))
+	got, errs := drain(t, f.Fetch(t.Context(), p.Name, want, p.Census()))
 	if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrMalformed) {
 		t.Errorf("Fetch of a range refused as past the end yielded %d chunks and errors %v, want no chunk and one error wrapping remote.ErrMalformed", len(got), errs)
 	}
@@ -217,6 +242,11 @@ func pastTheEnd(t *testing.T, e Env) {
 // (RFC 3 §4.2, §7.1). A fetch that reads chunk 1 before yielding chunk 0
 // never yields it under the hold; one that decodes chunk 1 into chunk 0's
 // buffer changes the bytes the caller holds.
+//
+// decision: the bytes are checked once the syncer has settled, which moves
+// no time, so under an opener whose get takes time chunk 1 may not have
+// been read when they are; the check is as strong as the opener's untimed
+// get, the in-memory opener's.
 func yieldAtOnce(t *testing.T, e Env) {
 	id, f := openFlow(t, e)
 	cs := chunks(e, "yield at once", fetchChunks)
@@ -226,16 +256,20 @@ func yieldAtOnce(t *testing.T, e Env) {
 	given(t, ok, "a get held at a body byte")
 
 	var (
-		held  remote.Chunk // chunk 0 as yielded, borrowed until the next iteration
-		first = make(chan struct{})
-		next  = make(chan struct{})
-		done  = make(chan struct{})
-		got   []remote.Chunk
-		errs  []error
+		held      remote.Chunk // chunk 0 as yielded, borrowed until the next iteration
+		yielded   bool         // set before first closes once chunk 0 is held
+		first     = make(chan struct{})
+		firstOnce sync.Once
+		next      = make(chan struct{})
+		done      = make(chan struct{})
+		got       []remote.Chunk
+		errs      []error
 	)
 
 	go func() {
 		defer close(done)
+		// A stream that ends before chunk 0 ends the row's wait too.
+		defer firstOnce.Do(func() { close(first) })
 
 		for c, err := range f.Fetch(t.Context(), p.Name, nil, p.Census()) {
 			if err != nil {
@@ -244,9 +278,15 @@ func yieldAtOnce(t *testing.T, e Env) {
 			}
 
 			if len(got) == 0 {
-				held = c
-				close(first)
-				<-next
+				held, yielded = c, true
+				firstOnce.Do(func() { close(first) })
+
+				// The row's context ends before its cleanups close the
+				// syncer, so a row that stops early lets this call end.
+				select {
+				case <-next:
+				case <-t.Context().Done():
+				}
 			}
 
 			got = append(got, remote.Chunk{Hash: c.Hash, Bytes: slices.Clone(c.Bytes)})
@@ -259,23 +299,45 @@ func yieldAtOnce(t *testing.T, e Env) {
 	// chunk 0 only from a retry.
 	e.Wait(first)
 
+	if !yielded {
+		release()
+		e.Wait(done)
+		t.Fatalf("Fetch ended with errors %v before yielding chunk 0, want chunk 0 yielded while the get was held", errs)
+	}
+
 	if st := storeStats(t, e.Syncer.Stats().Fetch, id); st.Retries != (syncer.Retries{}) {
 		t.Errorf("chunk 0 was yielded after fetch retries %+v, want it yielded by the first get, held at chunk 1's first body byte", st.Retries)
 	}
 
-	before := slices.Clone(held.Bytes)
-
 	release()
 	e.Settle()
 
-	if held.Hash != cs[0].Hash || !bytes.Equal(held.Bytes, before) || !bytes.Equal(before, cs[0].Bytes) {
-		t.Errorf("chunk 0's bytes changed while its caller held it, or were never chunk 0's")
+	if held.Hash != cs[0].Hash {
+		t.Errorf("the first chunk yielded has hash %x, want chunk 0's %x", held.Hash, cs[0].Hash)
+	} else if i := firstDiff(held.Bytes, cs[0].Bytes); i >= 0 {
+		t.Errorf("chunk 0's bytes changed while its caller held it: %d bytes, first differing at byte %d, want its %d bytes unchanged", len(held.Bytes), i, len(cs[0].Bytes))
 	}
 
 	close(next)
 	e.Wait(done)
 
 	if !sameChunks(got, cs) || len(errs) != 0 {
-		t.Errorf("Fetch yielded %d chunks and errors %v, want each of the %d once and no error", len(got), errs, len(cs))
+		t.Errorf("Fetch yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
 	}
+}
+
+// firstDiff is the first index at which a and b differ, the shorter's length
+// when one is a prefix of the other, or -1 when they are equal.
+func firstDiff(a, b []byte) int {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+
+	if len(a) != len(b) {
+		return min(len(a), len(b))
+	}
+
+	return -1
 }

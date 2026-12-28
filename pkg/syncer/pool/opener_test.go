@@ -29,7 +29,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
-	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
