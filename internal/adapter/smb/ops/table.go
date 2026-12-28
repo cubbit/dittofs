@@ -18,6 +18,7 @@ func Table(h *Handlers) *core.OpTable {
 	rows := []*core.Op{
 		core.Row(wire.CommandTreeConnect, "TREE_CONNECT", core.NeedsSession, h.treeConnect),
 		core.Row(wire.CommandTreeDisconnect, "TREE_DISCONNECT", core.NeedsTree, h.treeDisconnect),
+		core.Row(wire.CommandCreate, "CREATE", core.NeedsTree, h.create),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 	}
 	for _, r := range rows {

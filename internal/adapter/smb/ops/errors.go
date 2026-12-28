@@ -169,6 +169,8 @@ func errorTable() *core.ErrorTable {
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
+		{Err: errUnserved, Status: wire.StatusNotSupported},
+		{Err: errDurablePair, Status: wire.StatusInvalidParameter},
 		{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
 		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
 		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
@@ -178,6 +180,7 @@ func errorTable() *core.ErrorTable {
 		{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
 		{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
 		{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
+		{Err: translate.ErrFileAttributes, Status: wire.StatusInvalidParameter},
 		{Err: translate.ErrNoAccess, Status: wire.StatusAccessDenied},
 		{Err: translate.ErrOptionUnserved, Status: wire.StatusNotSupported},
 		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
@@ -203,8 +206,8 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, ioctl.ErrValidate,
-		errFileClosed, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
-		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrNoAccess,
+		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 	})
 }

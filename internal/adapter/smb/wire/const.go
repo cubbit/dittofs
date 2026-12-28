@@ -139,6 +139,7 @@ const (
 	StatusBadImpersonation       = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
 	StatusFileIsADirectory       = 0xC00000BA
 	StatusNotSupported           = 0xC00000BB
+	StatusNoneMapped             = 0xC0000073
 	StatusNetworkNameDeleted     = 0xC00000C9
 	StatusBadNetworkName         = 0xC00000CC
 	StatusNotSameDevice          = 0xC00000D4

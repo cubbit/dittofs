@@ -22,6 +22,12 @@ func (s *Service) AddGroup(t testing.TB, name string, gid uint32) vfs.Principal 
 	return g.Principal
 }
 
+// AddMember makes the user or group member a direct member of group.
+func (s *Service) AddMember(t testing.TB, group, member vfs.Principal) {
+	t.Helper()
+	must(t, s.Store.Store.ControlPlane().AddMember(t.Context(), entity.Membership{Group: group, Member: member}))
+}
+
 // RemoveUser deletes the user p, so p names a deleted principal, and
 // applies the identity server a new State, as a node does after the change.
 func (s *Service) RemoveUser(t testing.TB, p vfs.Principal) {

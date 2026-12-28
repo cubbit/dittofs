@@ -143,14 +143,27 @@ func (s *Service) RenameServer(t testing.TB, name string) {
 // of it.
 func (s *Service) SquashRoot(t *testing.T, share vfs.ShareID, squash bool) {
 	t.Helper()
+	to := entity.SquashNone
+	if squash {
+		to = entity.SquashRoot
+	}
+	s.squash(t, share, to)
+}
+
+// SquashAll makes share's export policy squash every caller to the share's
+// anonymous principal, and keeps the rest of it.
+func (s *Service) SquashAll(t *testing.T, share vfs.ShareID) {
+	t.Helper()
+	s.squash(t, share, entity.SquashAll)
+}
+
+func (s *Service) squash(t *testing.T, share vfs.ShareID, to entity.Squash) {
+	t.Helper()
 	cp := s.Store.Store.ControlPlane()
 	ep, err := cp.ExportPolicy(t.Context(), share)
 	must(t, err)
 	expect := ep.Version
-	ep.Squash = entity.SquashNone
-	if squash {
-		ep.Squash = entity.SquashRoot
-	}
+	ep.Squash = to
 	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
 	must(t, err)
 }

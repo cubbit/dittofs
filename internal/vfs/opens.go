@@ -26,10 +26,10 @@ import (
 
 // errSnapshotOpen answers an open naming a snapshot.
 //
-// decision: an open of a snapshot is ErrInvalid, as no snapshot can be named
+// decision: an open of a snapshot is ErrNotFound, as no snapshot can be named
 // before RFC 12's store view exists, so every token is one the service never
 // issued. Open it read-only through that view once it lands.
-var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvalid)
+var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrNotFound)
 
 // errStreamOpen answers an open naming a stream, which is never answered
 // with the file itself.
@@ -212,6 +212,10 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 		r, after, err := fs.grant(ctx, a, c, req, entity.NewHandle(a.share.ID, f.ID), *f, false)
 		undone = after
 		return r, false, err
+	case overwrites(req.Disposition) && !creates(req.Disposition) && a.caller.ReadOnly != entity.NotNarrowed:
+		// As on a file that is there: a read-only volume refuses an
+		// overwrite before it looks for the file (MS-FSA 2.1.5.1).
+		return vfs.OpenResult{}, false, vfs.ErrReadOnly
 	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
 	}

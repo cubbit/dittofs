@@ -37,16 +37,24 @@ func FromTime32(sec, nsec uint32) (time.Time, bool) {
 	return time.Unix(int64(sec), int64(nsec)), true
 }
 
+const (
+	unixEpoch      = 11_644_473_600 // seconds from 1601 to 1970
+	tick           = 100 * time.Nanosecond
+	ticksPerSecond = int64(time.Second / tick)
+)
+
+// SnapshotToken is the token that names the snapshot a time warp's FILETIME
+// asks for, its time to the second, UTC (RFC 12 §2.5).
+func SnapshotToken(filetime uint64) []byte {
+	seconds := int64(filetime/uint64(ticksPerSecond)) - unixEpoch //nolint:gosec // a tenth of a millionth of a uint64
+	return time.Unix(seconds, 0).UTC().AppendFormat(nil, "@GMT-2006.01.02-15.04.05")
+}
+
 // Filetime is t as SMB's FILETIME: the 100-nanosecond intervals since 1601
 // began, UTC (MS-DTYP 2.3.3). A time before 1601 is 0, and one past the year
 // 30828 the most a client reads, which takes the number as signed.
 func Filetime(t time.Time) uint64 {
-	const (
-		unixEpoch      = 11_644_473_600 // seconds from 1601 to 1970
-		tick           = 100 * time.Nanosecond
-		ticksPerSecond = int64(time.Second / tick)
-		last           = math.MaxInt64/ticksPerSecond - unixEpoch // the second whose ticks may pass an int64
-	)
+	const last = math.MaxInt64/ticksPerSecond - unixEpoch // the second whose ticks may pass an int64
 	switch s := t.Unix(); {
 	case s < -unixEpoch:
 		return 0

@@ -1,0 +1,8 @@
+# DesiredAccess ShareAccess CreateOptions -> the Open's Access, Deny, Backup, DeleteOnClose, directory/name, the call's Caps -> the status, and the entry's Access.
+00000001 7 000000 -> 00000001 00000 false false root/f keep-names|open-id|oplock|machine -> 00000000 00000001
+80000000 1 000000 -> 00120089 10002 false false root/f keep-names|open-id|oplock|machine -> 00000000 00120089
+00000002 3 000000 -> 00000002 10000 false false root/f keep-names|open-id|oplock|machine -> 00000000 00000002
+00010000 7 001000 -> 00010000 00000 false true root/f keep-names|open-id|oplock|machine -> 00000000 00010000
+02000000 0 004000 -> 02000000 10003 true false root/f keep-names|open-id|oplock|machine -> 00000000 001f01ff
+00000080 5 000002 -> 00000080 00002 false false root/f keep-names|open-id|oplock|machine -> 00000000 00000080
+00000080 7 001000 -> 00000080 00000 false true root/f keep-names|open-id|oplock|machine -> c000000d

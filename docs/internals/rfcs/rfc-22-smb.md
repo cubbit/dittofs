@@ -3392,6 +3392,16 @@ onto them and onto the file's type:
   > The sparse marker stays at an overwrite and a new named stream leaves its
   > file's archive marker, where MS-FSA 2.1.5.1.2 drops the first and sets the
   > second. Follow it when a client is shown to read either.
+- **The mode of a new file.** SMB carries none, so the adapter creates with mode
+  0777 and a umask apart from it, 0133 for a file and 0022 for a directory. One
+  that inherits an effective access entry ignores the umask and keeps the
+  inherited list whole ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)),
+  as on Windows. A file that inherits none is 0644 and a directory 0755: its
+  owner's to write and everyone's to read.
+
+  > decision: a mode of 0644 alone would cut an inherited "Finance: modify" to
+  > read, and 0777 alone would let everyone write a file that inherits nothing.
+  > Overturned by a share setting that states the mode of its new files.
 - **Times.** In `FileBasicInformation`, 0 leaves a time unchanged and −1 and −2
   suspend and resume it (§9.3); a value below −2 is `STATUS_INVALID_PARAMETER`
   and changes nothing (MS-FSA 2.1.5.15.2); any other value is a client-given

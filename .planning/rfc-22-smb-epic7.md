@@ -186,8 +186,9 @@ cited by number and title and not copied.
 - **D1, one table per session, keyed by the volatile half.** The entry holds the persistent half,
   the tree, the `OpenRef` and write-through. Lookup compares both halves and the tree.
   `Get` answers a copy of the entry, so T7.2a has a method that changes an entry under the table's
-  lock, for E8's `Position` and `Mode` rows (T8.4b). E8 also adds to the entry an `Access` field
-  (T8.3d) and `Position` and `Mode` fields (T8.4b), which this document allows. RFC 22 §9.4 keeps
+  lock, for E8's `Position` and `Mode` rows (T8.4b). `CREATE` keeps the granted access in the entry's
+  `Access` (T7.5b), which `FLUSH` reads (T7.7) and E8's queries and sets do. E8 also adds to the entry
+  `Position` and `Mode` fields (T8.4b), which this document allows. RFC 22 §9.4 keeps
   write-through with the service's open, set by `OpenRequest.WriteThrough`, which E10's T10.2a builds.
   Until then this field holds the mark; after it the field stays, and only answers queries of the
   mode ([epic 10](rfc-22-smb-epic10.md) §9). Marker: `decision:` at the table.
@@ -556,7 +557,7 @@ pkg/vfs, internal/vfs, pkg/metadata
   - `Create.Attrs` and `OverwriteMarkers` from the request's `FileAttributes` (R44).
   - After `Add`, the entry copied into `State.Slot` and `State.Current` pointed at it, the chain's
     current open that [epic 1](rfc-22-smb-epic1.md) gives this epic to set.
-  - If this subtask merges after E8's T8.3d, `OpenResult.Granted` kept as the entry's `Access`.
+  - `OpenResult.Granted` kept as the entry's `Access`.
   - A refused `Add` answered with its status: a disconnected tree's as
     `STATUS_NETWORK_NAME_DELETED`, its open closed as D3 says; any other with no second call.
 - **Acceptance criteria:**
