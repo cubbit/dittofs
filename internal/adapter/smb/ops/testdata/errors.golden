@@ -10,8 +10,13 @@ STATUS_DIRECTORY_NOT_EMPTY * vfs: directory not empty
 STATUS_NOT_A_DIRECTORY * vfs: not a directory
 STATUS_NOT_A_DIRECTORY * vfs: not a directory: the symbolic link the call acts on
 STATUS_NOT_A_DIRECTORY * vfs: not a directory: the file the call acts on
+STATUS_INVALID_PARAMETER CHANGE_NOTIFY vfs: not a directory
+STATUS_INVALID_PARAMETER CHANGE_NOTIFY vfs: not a directory: the symbolic link the call acts on
+STATUS_INVALID_PARAMETER CHANGE_NOTIFY vfs: not a directory: the file the call acts on
 STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory
 STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory: the file the call acts on
+STATUS_INVALID_PARAMETER IOCTL vfs: is a directory
+STATUS_INVALID_PARAMETER IOCTL vfs: is a directory: the file the call acts on
 STATUS_ACCESS_DENIED * vfs: access denied
 STATUS_CANNOT_DELETE * vfs: access denied: read-only
 STATUS_ACCESS_DENIED * vfs: not permitted whatever the caller's access
@@ -60,7 +65,6 @@ STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: bad seqid
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: no recall
 STATUS_DUPLICATE_OBJECTID * vfs: state cannot be used as given: create in use
 STATUS_FILE_CLOSED * vfs: state cannot be used as given: not yours
-STATUS_ACCESS_DENIED CREATE vfs: state cannot be used as given: not yours
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: not yours, created on a session, presented without one
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: revoked
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: revoked by an administrator

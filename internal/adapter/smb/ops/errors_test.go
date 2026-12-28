@@ -126,12 +126,12 @@ func TestEachErrorIsAnsweredItsStatus(t *testing.T) {
 	}
 }
 
-// Every service error and every refusal of core's has a row, with no command
-// and on each command served, at every dialect and before there is one: an
-// error that reached the fault by no row would hide that nobody chose it.
+// Every error the table is handed has a row, with no command and on each
+// command served, at every dialect and before there is one: an error that
+// reached the fault by no row would hide that nobody chose it.
 func TestTheErrorTableIsTotal(t *testing.T) {
 	tb := Table(&Handlers{})
-	for _, g := range tb.Errors.Gaps(slices.Concat(vfs.Errors(), core.Errors()), tb.Ops, core.Range{First: 0, Last: 0x0311}) {
+	for _, g := range tb.Errors.Gaps(receives(), tb.Ops, core.Range{First: 0, Last: 0x0311}) {
 		name := "no command"
 		if g.Op != nil {
 			name = g.Op.Name

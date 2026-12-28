@@ -2,6 +2,7 @@ package ops
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
@@ -24,11 +25,12 @@ var (
 //
 // A row sees the error, the command and the dialect. Where the answer turns on
 // more, the handler that knows answers with an error of its own, whose row
-// lands with it: an earlier component of a CREATE's path, a directory query
-// that finds nothing, a durable reconnect to a file that is gone, a rename or
-// a delete of a directory with an open child or through a stream's open, and
-// what a break acknowledgement or a security descriptor is refused for, a SID
-// no principal holds included.
+// lands with it: an earlier component of a CREATE's path, a parent directory
+// removed under it, a symbolic link one refuses to follow, a directory query
+// that finds nothing, a durable reconnect to a file that is gone, a rename or a
+// delete of a directory with an open child or through a stream's open, and what
+// a break acknowledgement or a security descriptor is refused for, a SID no
+// principal holds included.
 //
 // ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
 // answered at once the status its hold would end with. The rows that will are
@@ -44,12 +46,16 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrExist, Status: wire.StatusObjectNameCollision},
 		{Err: vfs.ErrNotEmpty, Status: wire.StatusDirectoryNotEmpty},
 		{Err: vfs.ErrNotDir, Status: wire.StatusNotADirectory},
+		{Err: vfs.ErrNotDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrIsDir, Status: wire.StatusFileIsADirectory},
+		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrNameTooLong, Status: wire.StatusObjectNameInvalid},
 		{Err: vfs.ErrInvalid, Status: wire.StatusInvalidParameter},
 		{Err: &vfs.InvalidError{Cause: vfs.BadName}, Status: wire.StatusObjectNameInvalid},
 		{Err: &vfs.InvalidError{Cause: vfs.TooBig}, Status: wire.StatusEaTooLarge},
-		// An open holds its file, so a stale handle is a share being removed.
+		// An open holds its file, so through one a stale handle is a share being
+		// removed. A path's parent directory, removed as the path is walked, is
+		// stale too: the handler that walks it answers that one itself.
 		{Err: vfs.ErrStale, Status: wire.StatusNetworkNameDeleted},
 		{Err: vfs.ErrStale, Ops: []uint32{wire.CommandTreeConnect}, Status: wire.StatusBadNetworkName},
 		{Err: &vfs.CrossError{Kind: vfs.CrossShare}, Status: wire.StatusNotSameDevice},
@@ -81,8 +87,6 @@ func errorTable() *core.ErrorTable {
 		{Err: &vfs.StateError{Kind: vfs.StateBadState}, Status: wire.StatusFileClosed},
 		{Err: &vfs.StateError{Kind: vfs.StateStaleClient}, Status: wire.StatusFileClosed},
 		{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: wire.StatusFileClosed},
-		// A replayed CREATE whose user or lease key is not its open's.
-		{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Ops: []uint32{wire.CommandCreate}, Status: wire.StatusAccessDenied},
 		{Err: &vfs.StateError{Kind: vfs.StateOpenMode}, Status: wire.StatusAccessDenied},
 		{Err: &vfs.StateError{Kind: vfs.StateCreateInUse}, Status: wire.StatusDuplicateObjectID},
 		{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: wire.StatusObjectNameNotFound},
@@ -117,9 +121,10 @@ func errorTable() *core.ErrorTable {
 		// answer ErrUnknownPrincipal by where the principal stands; a waiting
 		// lock is parked, never answered ErrBlocked;
 		// the range query answers ErrPastEnd a success with no ranges, which
-		// an error's row cannot carry; and only the commands named above meet
-		// ErrCorrupt or ErrLost. Revisit a row if SMB is shown to meet its
-		// error.
+		// an error's row cannot carry; ErrLost is met by the commands named
+		// above alone, and past them ErrCorrupt is a change to a file its
+		// journal holds under another share, a fault of the server's. Revisit
+		// a row if SMB is shown to meet its error.
 		{Err: vfs.ErrState, Status: fault},
 		{Err: vfs.ErrUnknownPrincipal, Status: fault},
 		{Err: vfs.ErrCross, Status: fault},
@@ -176,4 +181,14 @@ func errorTable() *core.ErrorTable {
 		{Err: ioctl.ErrReparseCut, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusBufferOverflow, NotFailure: true},
 		{Err: ioctl.ErrCopyLimits, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter, NotFailure: true},
 	}...)
+}
+
+// receives is what SMB's table is handed (RFC 20 §7.3): every service error,
+// since its commands reach the whole service, every refusal of core's, and the
+// stages' and the handlers' own but for the answers that are no failures, each
+// returned by one command alone.
+func receives() []error {
+	return slices.Concat(vfs.Errors(), core.Errors(), []error{
+		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, protocol.ErrNegotiated, protocol.ErrCancel, ioctl.ErrValidate,
+	})
 }

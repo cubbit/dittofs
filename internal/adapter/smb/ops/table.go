@@ -39,7 +39,8 @@ var roles = map[uint32]core.Role{
 	wire.CommandFlush:       core.RoleFlush,
 }
 
-// table is SMB's table over rows, each at its command's role.
+// table is SMB's table over rows, each at its command's role in place of any
+// its row set.
 func table(rows ...*core.Op) *core.OpTable {
 	for _, op := range rows {
 		op.Role = roles[op.Code]
