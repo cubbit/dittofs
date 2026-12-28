@@ -2576,7 +2576,8 @@ exists is `ErrExist` first, whatever the type, but for a link `RefuseSymlink`
 refuses. `DirectoryOnly` beside either of
 the others, or with a disposition that may create and a `Create.Kind` other
 than a directory, is `ErrInvalid`, as is `NonDirectory` with one that would
-create a directory.
+create a directory, `RegularOnly` with one that would create anything but a
+regular file, and `RefuseSymlink` with one that would create a symbolic link.
 
 > decision: two more type fields, not one kind that replaces `RegularOnly`. The
 > three answer differently for a symbolic link and for a named stream, and
@@ -2588,8 +2589,8 @@ an open whose name reaches a symbolic link, a named stream of it asked or not,
 is refused `ErrInvalid` as a `TypeError` with `Symlink` set. A request its own
 fields refuse is refused before any lookup; of what the lookup decides, this
 comes first, under the steps held: after a reconnect and a replay, before `ErrExist`, the
-type fields, the rights, and anything recorded or made. No other refusal of such
-an open has `Symlink` set. The `OpenResult` beside it holds the link's `File` and
+type fields, the rights, and anything recorded or made. No other `ErrInvalid` of
+such an open has `Symlink` set. The `OpenResult` beside it holds the link's `File` and
 nothing else, so the caller has the target without a second lookup, which could
 meet another file. It shows no more than `Lookup` does, whose right on the
 directory the open has passed.
