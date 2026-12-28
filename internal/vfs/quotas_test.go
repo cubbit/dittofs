@@ -431,6 +431,25 @@ func TestAChgrpIntoAFullGroupIsRefused(t *testing.T) {
 	}
 }
 
+// V37: so is one by a caller other than the file's owner, whom its ACL grants
+// change the owner. Catches a group change by such a caller that moves no
+// charge, which a group's quota then never sees.
+func TestAGrantedChgrpIntoAFullGroupIsRefused(t *testing.T) {
+	s, _, staff, h := fullGroup(t)
+	ctx := t.Context()
+	group := s.record(t, h).Group
+	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff, Member: s.bob.Principal}))
+	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | entity.WriteOwner, Who: s.bob.Principal}}}
+	s.must(t, errOf(s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, acl)))
+	chgrp := vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(staff)}
+	if _, err := s.SetAttr(ctx, proven(s.bob.Principal, inLab), vfs.Target{H: h}, chgrp); quotaScope(err) != vfs.QuotaGroup {
+		t.Errorf("a granted chgrp into a group at its hard limit: %v, want ErrQuota (QuotaGroup)", err)
+	}
+	if got := s.record(t, h).Group; got != group {
+		t.Errorf("the refused chgrp left the group %v, want %v", got, group)
+	}
+}
+
 // V37: a chown and chgrp together, the new owner with room and the new
 // group at its hard limit, is refused, and changes neither.
 func TestAChownAndChgrpWithOneOverIsRefused(t *testing.T) {

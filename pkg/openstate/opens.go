@@ -100,6 +100,7 @@ type OpenRequest struct {
 	Name          []byte        // its name in Via, which a deferred delete unlinks
 	Privileged    bool
 	Access, Deny  entity.AccessMask
+	Overwrites    bool // the open empties the file it finds: other clients' grants are judged as if it asked write data
 	DeleteOnClose bool
 	Loss          uint64    // the file's loss sequence as the service read it before the call: the open has seen every loss up to it
 	Owner         LockOwner // the owner of opens, of the caller's client, which numbers its requests in Seqs; zero: the protocol has none
@@ -118,6 +119,15 @@ type OpenRequest struct {
 	Replay     bool              // a create marked as a replay: one naming the caller's client's open by Durable.Create answers that open
 	MaxRead    bool              // the caller's maximal access to the file includes read, so it may replace another client's open of its app instance
 	Channel    uint16            // the create's channel sequence, the open's first
+}
+
+// keeps is what r, asking access and denying deny, leaves each grant of
+// another holder: an open that overwrites is judged as one asking write data.
+func (r OpenRequest) keeps(access, deny entity.AccessMask) func(*grant) GrantKind {
+	if r.Overwrites {
+		access |= entity.WriteData
+	}
+	return func(g *grant) GrantKind { return conflict.GrantKeeps(access, deny, g.key != (LeaseKey{})) }
 }
 
 // OpenResult is what an open answers.
@@ -514,7 +524,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 			return err
 		}
 		if r.Reclaim && !grace {
-			return t.reclaimHeld(e, who, r, &res)
+			return t.reclaimHeld(ctx, e, who, r, &res, out)
 		}
 		if e.releasing {
 			return ErrReleasing
@@ -601,7 +611,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		// ponytail: a stream's open recalls the base's and other streams'
 		// grants as if it were theirs, which recalls more than it must. Judge
 		// a grant against an open of its own stream once grants are per stream.
-		if err := t.recallOthers(ctx, e, own, func(g *grant) GrantKind { return conflict.GrantKeeps(access, deny, g.key != (LeaseKey{})) }, out); err != nil {
+		if err := t.recallOthers(ctx, e, own, r.keeps(access, deny), out); err != nil {
 			return err
 		}
 		if granted != o {
@@ -658,13 +668,14 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 
 // reclaimHeld answers a reclaim in a shard that lost nothing, under e's
 // step, with the open the owner still holds of e's file and the grant it
-// holds over it, granting nothing new.
+// holds over it, granting nothing new. One that overwrites recalls other
+// clients' grants first, as a new open does.
 //
 // decision: a reclaim with no such open, or asking access or deny the open
 // does not hold, is ErrNoReclaim, the answer to a reclaim of state the
 // client did not hold. Answer the wider one ErrInvalid if a client is seen
 // reclaiming less than it holds and treating ErrNoReclaim as its state lost.
-func (t *Table) reclaimHeld(e *entry, who Caller, r OpenRequest, res *OpenResult) error {
+func (t *Table) reclaimHeld(ctx context.Context, e *entry, who Caller, r OpenRequest, res *OpenResult, out *outbox) error {
 	o := e.openOf(r.Owner, r.Stream)
 	switch {
 	case o == nil, r.Access&^o.Mode.Access != 0, r.Deny&^o.Mode.Deny != 0:
@@ -672,10 +683,16 @@ func (t *Table) reclaimHeld(e *entry, who Caller, r OpenRequest, res *OpenResult
 	case !t.mayUse(o, who):
 		return ErrNotYours
 	}
+	own := func(g *grant) bool { return g.heldBy(who.Client, o.lease, o) }
+	if r.Overwrites {
+		if err := t.recallOthers(ctx, e, own, r.keeps(o.Mode.Access, o.Mode.Deny), out); err != nil {
+			return err
+		}
+	}
 	res.Open = o.Open
 	res.Prior = &OpenPrior{Access: o.Mode.Access, Deny: o.Mode.Deny, Seq: o.Ref.Seq, Delete: o.Delete}
 	for _, g := range e.grants {
-		if g.heldBy(who.Client, o.lease, o) {
+		if own(g) {
 			p := g.public(e.file)
 			res.Grant = &p
 		}

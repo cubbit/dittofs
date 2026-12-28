@@ -350,6 +350,12 @@ type ShareStats struct {
 	OldestUnoffloaded   time.Duration
 	RemovalsPending     int64
 	OldestRemoval       time.Duration
+	// SpeculationInflightBytes is engine_speculation_inflight_bytes, the
+	// share's speculative bytes in flight, and SpeculationInflightLimit
+	// engine_speculation_inflight_bytes_limit, its speculation budget; both
+	// zero for a share no flow is open on, which never speculates.
+	SpeculationInflightBytes int64
+	SpeculationInflightLimit int64
 }
 
 // WaitOffloaded returns once every byte written to the node before the call

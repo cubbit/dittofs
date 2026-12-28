@@ -754,12 +754,21 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	}
 	s.Reresolves = e.reresolves.Load()
 	s.SpeculationBytes = e.spec.bytes.Load()
+	s.SpeculationUsedBytes = e.spec.used.Load()
 	fs := &e.fillSeries
 	if done, refused, lw, sc, bd := fs.done.Load(), fs.refused.Load(), fs.lowWater.Load(), fs.scan.Load(), fs.bound.Load(); done+refused+lw+sc+bd > 0 {
 		s.Fills = map[string]int64{"done": done, "refused": refused, "declined": lw + sc + bd}
 		s.FillDeclines = map[string]int64{declinedLowWater: lw, declinedScan: sc, declinedBound: bd}
 	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
+	for id, b := range table {
+		if b.holdsNoJournal() || b.flow == nil {
+			continue
+		}
+		sh := s.Shares[id]
+		sh.SpeculationInflightBytes, sh.SpeculationInflightLimit = b.spec.held.Load(), b.settings.Load().SpeculationBudget
+		s.Shares[id] = sh
+	}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}
 	for _, b := range table {

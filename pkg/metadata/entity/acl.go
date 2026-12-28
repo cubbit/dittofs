@@ -26,6 +26,7 @@ const (
 	ACLAudit                            // the audit list's entries, which need the system-security right
 	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
 	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+	ACLFoldOwner                        // a set only: the store folds the entries carried into OWNER@ and GROUP@ (Folded)
 )
 
 // ACLSet is a set by parts: the parts named are taken from ACL, and every
@@ -38,7 +39,8 @@ type ACLSet struct {
 // ErrInvalidACL is an ACL read or set CheckRead or Check refuses.
 var ErrInvalidACL = errors.New("entity: invalid ACL read or set")
 
-// CheckRead refuses, wrapping ErrInvalidACL, a read naming neither list.
+// CheckRead refuses, wrapping ErrInvalidACL, a read naming neither list, and
+// one naming ACLFoldOwner, a part of a set alone.
 //
 // decision: ACLAuditIfHeld alone names no list, for an administrator too,
 // though it would read the audit list for one: it qualifies a read of the
@@ -48,6 +50,9 @@ var ErrInvalidACL = errors.New("entity: invalid ACL read or set")
 func (p ACLParts) CheckRead() error {
 	if p&(ACLAccess|ACLAudit) == 0 {
 		return fmt.Errorf("%w: names neither list", ErrInvalidACL)
+	}
+	if p&ACLFoldOwner != 0 {
+		return fmt.Errorf("%w: a read folds no entry", ErrInvalidACL)
 	}
 	return nil
 }
@@ -116,6 +121,78 @@ func (s ACLSet) Over(a ACL) ACL {
 		}
 	}
 	return a
+}
+
+// Folded is s as a file of owner and group stores it: s itself, or, where s
+// names ACLFoldOwner, s with each list's entries folded into OWNER@ and
+// GROUP@, which a security descriptor has no name for and spells with the
+// owner's and the group's own SIDs (RFC 22 §11):
+//   - First, a pair is one entry: one naming owner with no inherit flags,
+//     directly followed by an inherit-only CREATOR OWNER one of the same
+//     kind, mask and other flags, is one OWNER@ entry carrying the second's
+//     inherit flags. group and CREATOR GROUP make a GROUP@ one alike.
+//   - Then an allow with no inherit flags naming owner is OWNER@'s, and one
+//     naming group GROUP@'s. Where owner and group are one principal each is
+//     OWNER@'s if the list holds no effective OWNER@ allow yet, else GROUP@'s
+//     if it holds none of those, else OWNER@'s, so the entries of a mode
+//     0750 come back as they were.
+//
+// An entry naming an owner or a group no caller matches stays named, as every
+// other does, a deny naming owner among them.
+func (s ACLSet) Folded(owner, group Principal) ACLSet {
+	if s.Parts&ACLFoldOwner != 0 {
+		s.ACL.Entries, s.ACL.Audit = foldOwner(s.ACL.Entries, owner, group), foldOwner(s.ACL.Audit, owner, group)
+	}
+	return s
+}
+
+// inheritFlags are the flags that say what children inherit of an entry.
+const inheritFlags = ACEFileInherit | ACEDirInherit | ACENoPropagate | ACEInheritOnly
+
+// foldOwner is Folded for one list, in a slice of its own.
+func foldOwner(es []ACE, owner, group Principal) []ACE {
+	byOwner, byGroup := owner.MatchesAsOwner(), group.MatchesAsGroup()
+	out := make([]ACE, 0, len(es))
+	for i := 0; i < len(es); i++ {
+		e := es[i]
+		if i+1 < len(es) && e.pairs(es[i+1]) {
+			switch next := es[i+1]; {
+			case byOwner && e.Who == owner && next.Who == CreatorOwner:
+				e.Who, e.Flags = Owner, next.Flags&^ACEInheritOnly
+				i++
+			case byGroup && e.Who == group && next.Who == CreatorGroup:
+				e.Who, e.Flags = OwnerGroup, next.Flags&^ACEInheritOnly
+				i++
+			}
+		}
+		out = append(out, e)
+	}
+	held := func(who Principal) bool {
+		return slices.ContainsFunc(out, func(e ACE) bool { return e.Type == ACEAllow && e.Effective() && e.Who == who })
+	}
+	for i := range out {
+		e := &out[i]
+		if e.Type != ACEAllow || e.Flags&inheritFlags != 0 {
+			continue
+		}
+		isOwner, isGroup := byOwner && e.Who == owner, byGroup && e.Who == group
+		switch {
+		case isOwner && isGroup && held(Owner) && !held(OwnerGroup):
+			e.Who = OwnerGroup
+		case isOwner:
+			e.Who = Owner
+		case isGroup:
+			e.Who = OwnerGroup
+		}
+	}
+	return out
+}
+
+// pairs reports that e governs the file alone and next, inherit-only, is the
+// same entry for its children.
+func (e ACE) pairs(next ACE) bool {
+	return e.Type == next.Type && e.Mask == next.Mask && e.Flags == next.Flags&^inheritFlags &&
+		next.Inheritable() && !next.Effective()
 }
 
 type ACE struct {

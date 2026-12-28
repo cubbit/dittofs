@@ -556,6 +556,7 @@ var frozenStatsFields = map[reflect.Type][]string{
 	reflect.TypeFor[engine.ShareStats](): {
 		"DirtyBytes int64", "DrainBytesPerSecond float64", "DrainTime time.Duration",
 		"OldestUnoffloaded time.Duration", "RemovalsPending int64", "OldestRemoval time.Duration",
+		"SpeculationInflightBytes int64", "SpeculationInflightLimit int64",
 	},
 	reflect.TypeFor[engine.Stats](): {
 		"DirtyBytes int64", "DrainBytesPerSecond float64", "DrainTime time.Duration",

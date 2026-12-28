@@ -2488,3 +2488,50 @@ func TestAnOpenAnswersTheAccessItHolds(t *testing.T) {
 	r, err = n.Open(ctx, pc, vfs.OpenRequest{H: h, Reconnect: &first.Ref, CreateID: req.CreateID})
 	held("a reconnect once write is withdrawn", r, err)
 }
+
+// An open that overwrites a file recalls another client's read lease before it
+// empties the file, by name or by handle and whatever it asks, and empties it
+// once the lease has ended.
+func TestAnOverwriteRecallsAReadLease(t *testing.T) {
+	for _, d := range []vfs.Disposition{vfs.Overwrite, vfs.OverwriteOrCreate, vfs.Supersede} {
+		for _, by := range []string{"name", "handle"} {
+			for what, access := range map[string]vfs.Access{"data": entity.ReadData, "attributes": entity.ReadAttributes} {
+				t.Run(fmt.Sprintf("disposition %v by %s, reading %s", d, by, what), func(t *testing.T) {
+					s := newAttrs(t)
+					ctx := t.Context()
+					h := s.file(t, "f", s.alice.Principal, 0o666)
+					s.fixture.stored(t, fileOf(h))
+					holder, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("holder", 1))
+					g := leased(t, s.shares, holder.Client, s.alice.Principal, 1, fileOf(h), 1)
+					bob := s.smb(t, "bob-pc", s.bob.Principal)
+					req := vfs.OpenRequest{H: h, Disposition: d, Access: access}
+					if by == "name" {
+						req = byName(s.fs.Root, "f", d, access)
+					}
+					size := func() int64 {
+						t.Helper()
+						f, err := s.GetAttr(ctx, proven(s.fs.Admin.Principal, inLab), h)
+						s.must(t, err)
+						return f.Size
+					}
+					was := size()
+					if _, err := s.Open(ctx, bob, req); !errors.Is(err, vfs.ErrDelay) {
+						t.Fatalf("an overwrite under another client's read lease: %v, want ErrDelay", err)
+					}
+					if now := size(); now != was || was == 0 {
+						t.Errorf("the size while the lease is recalled is %d, want %d, unchanged and not 0", now, was)
+					}
+					settled(t, s.Filesystem)
+					if gs := breaks(cb); len(gs) != 1 || gs[0] != g.ID {
+						t.Errorf("the holder heard recalls of %v, want its lease %v", gs, g.ID)
+					}
+					s.must(t, s.AckRecall(ctx, holder, g.ID, openstate.GrantNone))
+					r, err := s.Open(ctx, bob, req)
+					if err != nil || r.Granted != access || size() != 0 {
+						t.Errorf("the overwrite once the lease ended: granted %#x, %v, size %d; want %#x and an empty file", r.Granted, err, size(), access)
+					}
+				})
+			}
+		}
+	}
+}
