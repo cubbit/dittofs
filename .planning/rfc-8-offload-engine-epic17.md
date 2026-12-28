@@ -62,8 +62,8 @@ already holds.
 - a fill never delays or fails a read, and loses to any write that landed meanwhile;
 - read-ahead never delays a demand read, never refuses a write, never fetches what the journal
   holds, and stays within the share's speculation budget;
-- a clone copies only the source runs no live chunk covers at or above their version, and adopts
-  the rest.
+- when both its shares have a flow, a clone copies only the source runs no live chunk covers at or
+  above their version, and adopts the rest; otherwise it copies every held run.
 
 ### 1.1 In scope
 
@@ -890,7 +890,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   of the source committing between `size` and the first adoption batch, the destination reading
   the source's bytes (catches a narrowing that trusts refs the batch no longer sees, R38); a source
   of several `copyBuf` windows, a pass-through recorder of the engine's content view seeing one
-  covering lookup per window, over that window (catches one lookup over the whole source); a source
+  covering lookup per window, over that window (catches one lookup over the whole source); a clone
+  at a source offset onto a lower destination offset, over several windows, with a qualifying ref
+  only in the second window's tail, copying all but that ref (catches a window looked up at
+  window-relative or destination offsets, or cut at window-relative ones, R38); a source
   share, and a destination share, with no flow, every held run copied (catches narrowing on a node
   with offload off, or into a share that cannot read the adopted refs); a source the store answers
   stale for at the narrowing, `Clone` answering `ErrStale` (catches a store answer surfaced as a

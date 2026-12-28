@@ -960,7 +960,8 @@ hold.
 - `fill` and the journal's `Fill` beside the reply, never failing or delaying it.
 - The speculator's read-ahead: windows, RFC 8 §7.4's read-ahead checks (S1, S3, S4's read-ahead half, S5's read leg), the speculation budget,
   cancellation on pressure; its pre-warm deferred (D12).
-- Clone: copies only of runs held newer than any ref, carved runs adopted, the destination's fill
+- Clone: when both shares have a flow, copies only of runs held newer than any ref (every held run
+  otherwise), carved runs adopted, the destination's fill
   refused, checked with a demand read's fill stalled where the RFC row pre-warms, the missing-chunk
   backstop.
 
