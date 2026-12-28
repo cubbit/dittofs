@@ -85,6 +85,9 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 		Input: a.Input,
 		Room:  a.MaxOutputResponse,
 	})
+	// decision: an error drops the output, since no control code answers one
+	// beside its output yet. Overturned by the first to return
+	// ioctl.ErrPipeCut, ErrReparseCut or ErrCopyLimits, whose answer carries it.
 	if err != nil {
 		return ioctlResponse{}, err
 	}
