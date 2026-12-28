@@ -47,6 +47,7 @@ const (
 	vInFlight vec = iota
 	vRefusals
 	vReplayHits
+	vRecordReplays
 	vPanics
 	vUnmapped
 	vStatusMapped
@@ -70,6 +71,7 @@ var specs = [vecs]struct {
 	vInFlight:      {metrics.Spec{Name: "adapter_requests_in_flight", Help: "Requests admitted and not yet answered.", Labels: []string{"protocol"}}, true},
 	vRefusals:      {metrics.Spec{Name: "adapter_refusals_total", Help: "Requests core refused, by the stage that refused them.", Labels: []string{"protocol", "stage"}}, false},
 	vReplayHits:    {metrics.Spec{Name: "adapter_replay_hits_total", Help: "Requests answered from the replay cache.", Labels: []string{"protocol"}}, false},
+	vRecordReplays: {metrics.Spec{Name: "adapter_record_replays_total", Help: "Replayed requests the service answered from its record of the first run.", Labels: []string{"protocol"}}, false},
 	vPanics:        {metrics.Spec{Name: "adapter_handler_panics_total", Help: "Handlers that panicked, by operation.", Labels: []string{"protocol", "op"}}, false},
 	vUnmapped:      {metrics.Spec{Name: "adapter_unmapped_errors_total", Help: "Errors no row of the table maps, answered the fault status.", Labels: []string{"protocol"}}, false},
 	vStatusMapped:  {metrics.Spec{Name: "adapter_status_mapped_total", Help: "Service errors answered by a row of the table, by error.", Labels: []string{"protocol", "error"}}, false},
@@ -324,6 +326,7 @@ type tableSeries struct {
 	result                                int             // a member's result head, as its EncodeResult writes it; 0 off a Members
 	chains                                map[uint32]Call // by operation code
 	heldRequests, heldBytes, holdRefusals adder
+	recordReplays                         adder
 	shortened                             adder                  // a compound's members whose bound their room, or the session's reply size, lowered
 	panics                                map[uint32]adder       // by operation code
 	panicLines                            map[uint32]*frameLines // by operation code
@@ -518,6 +521,7 @@ func (sh *shared) newTable(p string, t *OpTable, member bool) *tableSeries {
 		heldRequests:   sh.fam[vHeldRequests](p),
 		heldBytes:      sh.fam[vHeldBytes](p),
 		holdRefusals:   sh.fam[vHoldRefusals](p),
+		recordReplays:  sh.fam[vRecordReplays](p),
 		shortened:      sh.fam[vShortReads](p),
 		panics:         make(map[uint32]adder, len(t.Ops)),
 		panicLines:     make(map[uint32]*frameLines, len(t.Ops)),

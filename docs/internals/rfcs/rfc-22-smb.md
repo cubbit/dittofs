@@ -1886,7 +1886,16 @@ The server must answer it without doing it twice.
   under one, is answered with the open and the lease it holds, not the oplock
   asked. A replay naming a lease key is not refused for it when the open has
   neither a lease nor an oplock, as when the create's key was refused or its file
-  is a directory.
+  is a directory. The answer has the `FileId` and the `CreateAction` of the first
+  run, and the file as it now is.
+
+  > decision: the `CreateAction` is the first run's. MS-SMB2 3.3.5.9 builds the
+  > reply from the open and does not name this field; Samba keeps the action with
+  > the open and repeats it, and a client that asked `FILE_CREATE` and is told
+  > `FILE_OPENED` would take the file it made for another's. It is kept with the
+  > session's `FileId`, so a replay that reaches the node ahead of its first run's
+  > reply is told `FILE_OPENED`. Overturned if a Windows server is shown to answer
+  > the replay's own.
 
   > decision: a replay that names a lease key, for an open that holds an oplock, is
   > refused. MS-SMB2 3.3.5.9 compares the key only where the open has a lease, but

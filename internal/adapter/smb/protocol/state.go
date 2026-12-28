@@ -314,11 +314,11 @@ type Tree struct {
 // answered, the ID of the tree it was made or reconnected on, the service's
 // open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
 // rights resolved, its oplock, zero with none, the key of the lease it was asked
-// under, granted or not, zero for none, whether it was made with
-// FILE_WRITE_THROUGH, which makes every WRITE on it stable (RFC 22 §9.4), and
-// whether its LOCKs are told from their replays, as those of a durable v2 or
-// persistent open are (RFC 22 §6.5). A named pipe has no service open: its Ref is
-// zero.
+// under, granted or not, zero for none, the CreateAction its CREATE was answered,
+// whether it was made with FILE_WRITE_THROUGH, which makes every WRITE on it stable
+// (RFC 22 §9.4), and whether its LOCKs are told from their replays, as those of a
+// durable v2 or persistent open are (RFC 22 §6.5). A named pipe has no service open:
+// its Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
@@ -326,6 +326,7 @@ type Open struct {
 	Oplock       vfs.GrantID
 	Lease        vfs.LeaseKey
 	Access       vfs.Access
+	Action       uint32
 	WriteThrough bool
 	LockReplay   bool
 	// Path is the path the CREATE named, as its client spelled it: relative to
@@ -462,6 +463,21 @@ func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.find(id)
+}
+
+// Opened is the entry on tree of the service's open id, for a replay of the CREATE
+// that made it.
+//
+// ponytail: it walks as oplocked does, which a replay alone asks.
+func (f *FileIDs) Opened(tree uint32, id vfs.OpenID) (Open, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.opens {
+		if o.Tree == tree && o.Ref.Open == id {
+			return o, true
+		}
+	}
+	return Open{}, false
 }
 
 // oplocked is the FileId of the open whose oplock g is: false for one not in the

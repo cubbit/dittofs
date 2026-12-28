@@ -3406,6 +3406,10 @@ type Request struct {
 	// Router sets it, from prev for a related member; core carries it and
 	// never reads it.
 	State any
+	// Replayed says that the service answered the request from its record of
+	// the request's first run (RFC 22 §6.5). The handler sets it, for core to
+	// count (§10.1).
+	Replayed bool
 	// unexported: the compound state core checks, the hold, the deadline
 }
 

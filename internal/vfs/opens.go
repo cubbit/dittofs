@@ -307,6 +307,7 @@ func (fs *Filesystem) replayed(ctx context.Context, a *admitted, c vfs.Call, req
 		return vfs.OpenResult{}, err != nil, err
 	}
 	r, err := fs.heldOpen(ctx, a, c, o)
+	r.Replayed = err == nil
 	return r, true, err
 }
 

@@ -32,7 +32,7 @@ type Middleware func(next Call) Call
 // the metrics hinge, and the deadline, which the handler's context derives
 // from.
 func (sh *shared) chain(op *Op, ts *tableSeries) Call {
-	order := []Middleware{sh.recovery(op, ts), sh.trace(op, ts), sh.metrics, sh.deadline}
+	order := []Middleware{sh.recovery(op, ts), sh.trace(op, ts), sh.metrics(ts), sh.deadline}
 	call := Call(invoke)
 	for i := len(order) - 1; i >= 0; i-- {
 		call = order[i](call)
@@ -89,14 +89,20 @@ func (sh *shared) trace(op *Op, ts *tableSeries) Middleware {
 
 // metrics is the stage clock's hinge (§10.1): it marks the call's start,
 // which ends resolve_ids, and, as the call returns or panics, the call's
-// end, from which map_error is timed. It observes nothing: the pipeline
+// end, from which map_error is timed. It observes no time: the pipeline
 // times and observes every stage, and the call itself is the service's to
-// time.
-func (sh *shared) metrics(next Call) Call {
-	return func(ctx context.Context, r *Request) error {
-		r.callStart = sh.clock.Now()
-		defer func() { r.callEnd = sh.clock.Now() }()
-		return next(ctx, r)
+// time. It counts under ts a call that a record answered.
+func (sh *shared) metrics(ts *tableSeries) Middleware {
+	return func(next Call) Call {
+		return func(ctx context.Context, r *Request) error {
+			r.callStart, r.Replayed = sh.clock.Now(), false
+			defer func() { r.callEnd = sh.clock.Now() }()
+			err := next(ctx, r)
+			if err == nil && r.Replayed {
+				ts.recordReplays.Add(1)
+			}
+			return err
+		}
 	}
 }
 

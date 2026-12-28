@@ -109,6 +109,7 @@ type OpenResult struct {
 	WriteThrough  bool
 	Confirm       bool // the owner must ConfirmOpen before any other request
 	Created       bool
+	Replayed      bool // a create marked as a replay, answered with the open its first run made
 	Dir           *WCC
 }
 

@@ -83,6 +83,7 @@ func errorTable(h holds) *core.ErrorTable {
 
 		// Opens, locks and the client's record.
 		{Err: vfs.ErrShareViolation, Status: wire.StatusSharingViolation},
+		{Err: vfs.ErrInstanceVersion, Ops: []uint32{wire.CommandCreate}, Status: wire.StatusFileForcedClosed},
 		{Err: vfs.ErrDeletePending, Status: wire.StatusDeletePending},
 		{Err: vfs.ErrLocked, Status: wire.StatusFileLockConflict},
 		{Err: vfs.ErrLocked, Ops: []uint32{wire.CommandLock}, Status: wire.StatusLockNotGranted},
@@ -248,7 +249,7 @@ func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
 		errEAList, errEAsOfLink, errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
-		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		vfs.ErrInstanceVersion, errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,

@@ -62,3 +62,23 @@ func TestAnOplockIsFoundByItsOwn(t *testing.T) {
 		t.Errorf("an oplock of no open here has %v", id)
 	}
 }
+
+// A replay of a CREATE is answered the entry its first run made on its own tree, and
+// none of another tree's. Catches a FileId handed out on a tree it isn't of, which
+// every later request through it is refused.
+func TestAnOpenIsFoundOnItsOwnTree(t *testing.T) {
+	f := newFileIDs(1, 2)
+	want := mustOpen(t, f, openOf(1, 7))
+	mustOpen(t, f, openOf(2, 8))
+	if o, ok := f.Opened(1, 7); !ok || o.ID != want {
+		t.Errorf("the open is found as %v, %t; want %v", o.ID, ok, want)
+	}
+	for _, c := range []struct {
+		tree uint32
+		id   vfs.OpenID
+	}{{2, 7}, {1, 8}, {1, 9}} {
+		if o, ok := f.Opened(c.tree, c.id); ok {
+			t.Errorf("open %d is found on tree %d as %v, want none", c.id, c.tree, o.ID)
+		}
+	}
+}

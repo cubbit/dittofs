@@ -504,6 +504,9 @@ type Request struct {
 	// filehandle and stateid, and the session's reply budget. The Router sets it, from prev for a related member; core
 	// carries it and never reads it.
 	State any
+	// Replayed says that the service answered the request from its record of the
+	// request's first run. The handler sets it, for core to count.
+	Replayed bool
 
 	// What the pipeline keeps with the request for its row's chain: the
 	// handler the chain ends in, and the call's start, which ends

@@ -103,6 +103,10 @@ func (h *Header) SetSessionID(id uint64) { binary.LittleEndian.PutUint64(h[offSe
 // Status is a reply's Status; in a request its offset is ChannelSequence's.
 func (h *Header) Status() uint32 { return binary.LittleEndian.Uint32(h[offStatus:]) }
 
+// ChannelSequence is a 3.x request's; an earlier dialect's request holds a reserved
+// field there.
+func (h *Header) ChannelSequence() uint16 { return binary.LittleEndian.Uint16(h[offStatus:]) }
+
 // Signature is the header's Signature, in place.
 func (h *Header) Signature() *[SignatureLen]byte { return (*[SignatureLen]byte)(h[offSignature:]) }
 

@@ -73,7 +73,10 @@ func (c *caching) ask(s *protocol.State, req *vfs.OpenRequest) {
 }
 
 // answer puts in out what the Open that asked c was granted: g, nil for nothing.
-// The context of a lease has the lease's version, whatever this CREATE sent.
+// The context of a lease has the lease's version, whatever this CREATE sent. Under an
+// oplock a replay may ask less than its open holds, and is answered the lower level,
+// and one that asks an oplock for an open under a lease is answered the lease (RFC 22
+// §6.4, §6.5).
 //
 // decision: a lease that is granted nothing on a file is answered as a lease of no
 // caching, under its key, as MS-SMB2 3.3.5.9.8 has it and smbtorture's smb2.lease
@@ -83,13 +86,11 @@ func (c *caching) ask(s *protocol.State, req *vfs.OpenRequest) {
 // (3.2.5.7.5). A directory has no lease to answer for (RFC 22 §6.2). Overturned if a
 // client is found that takes a lease of no caching for a failure.
 func (c *caching) answer(g *vfs.CachingGrant, directory bool, out *createResponse) {
-	if !c.isLease() {
-		if g != nil {
-			out.OplockLevel = uint8(oplockLevel(g.Kind))
-		}
+	if g != nil && g.Key == (vfs.LeaseKey{}) {
+		out.OplockLevel = uint8(oplockLevel(g.Kind & c.want))
 		return
 	}
-	if directory {
+	if directory || (g == nil && !c.isLease()) {
 		return
 	}
 	if g == nil {

@@ -89,6 +89,14 @@ const (
 	FlagSparse   = entity.FlagSparse
 )
 
+// What an open survives (Durability), each the store's, so an adapter names it from
+// here: nothing, its session's end, or its primary's loss too.
+const (
+	DurabilityNone       = entity.DurabilityNone
+	DurabilityDurable    = entity.DurabilityDurable
+	DurabilityPersistent = entity.DurabilityPersistent
+)
+
 // The times a TimeMask names.
 const (
 	TimeModify = entity.TimeModify

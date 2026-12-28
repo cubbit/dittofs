@@ -278,6 +278,7 @@ func TestSeriesCarryOnlyTheirLabels(t *testing.T) {
 		"adapter_requests_in_flight":      {"protocol"},
 		"adapter_refusals_total":          {"protocol", "stage"},
 		"adapter_replay_hits_total":       {"protocol"},
+		"adapter_record_replays_total":    {"protocol"},
 		"adapter_wire_seconds":            {"protocol", "stage"},
 		"adapter_handler_panics_total":    {"op", "protocol"},
 		"adapter_unmapped_errors_total":   {"protocol"},

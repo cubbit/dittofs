@@ -411,6 +411,30 @@ func TestAnIdentityIsBuiltForEachRequest(t *testing.T) {
 	}
 }
 
+// On 3.x a request's Call has the channel sequence and the replay flag of its header,
+// and before it neither, where the field is a status (RFC 22 §16.4). Catches a sequence
+// read from another field, and a 2.1 client whose request is taken for a replay.
+func TestACallHasItsHeadersChannelSequence(t *testing.T) {
+	const replay = 0x20000000
+	for dialect, seq := range map[uint16]uint16{0x0210: 0, 0x0300: 0xBEEF, 0x0311: 0xBEEF} {
+		for _, marked := range []bool{false, true} {
+			e := newEnds()
+			e.grants(8)
+			e.Negotiated.Store(talking(dialect).Negotiated.Load())
+			flags := uint32(0)
+			if marked {
+				flags = replay
+			}
+			msg := asked(wire.CommandEcho, flags, 0, 0, 2, nil) // on a session with no key
+			binary.LittleEndian.PutUint16(msg[8:], 0xBEEF)
+			got, _ := e.calls(t, msg, false)
+			if is := marked && dialect != 0x0210; got.Channel.Seq != seq || got.Channel.Replay != is {
+				t.Errorf("dialect %#x, marked %t: the Call's channel is %+v, want the sequence %#x and a replay %t", dialect, marked, got.Channel, seq, is)
+			}
+		}
+	}
+}
+
 // Which commands a session in setup takes, and whether an ECHO's session is one the
 // connection holds (MS-SMB2 3.3.5.2.9, 3.3.5.16, 3.3.5.17). Catches a request
 // served to a client that has proved nothing, a client that cannot end or cancel

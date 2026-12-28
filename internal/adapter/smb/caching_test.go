@@ -12,9 +12,15 @@ import (
 // The access a CREATE asks (MS-SMB2 2.2.13.1.1).
 const readData, writeData = 0x1, 0x2
 
-// creates is the body of a CREATE that opens name for access, denying nobody
-// anything, and asks a lease with the context data (MS-SMB2 2.2.13).
+// creates is the body of a CREATE that opens name for access and asks a lease with the
+// context data.
 func creates(name string, access uint32, data []byte) []byte {
+	return createsAt(name, access, oplockLease, "RqLs", data)
+}
+
+// createsAt is the body of a CREATE that opens name for access, denying nobody
+// anything, and asks the oplock level and the one context tag with data (MS-SMB2 2.2.13).
+func createsAt(name string, access uint32, level byte, tag string, data []byte) []byte {
 	const (
 		header, fixed      = 64, 56
 		nameAt             = header + fixed
@@ -23,7 +29,7 @@ func creates(name string, access uint32, data []byte) []byte {
 	b := make([]byte, fixed)
 	le := binary.LittleEndian
 	le.PutUint16(b, fixed+1)
-	b[3] = oplockLease
+	b[3] = level
 	le.PutUint32(b[4:], 2) // impersonation
 	le.PutUint32(b[24:], access)
 	le.PutUint32(b[32:], 7) // shared for reading, writing and deleting
@@ -44,7 +50,7 @@ func creates(name string, access uint32, data []byte) []byte {
 		b = le.AppendUint16(b, v)
 	}
 	b = le.AppendUint32(b, uint32(len(data)))
-	b = append(b, "RqLs\x00\x00\x00\x00"...)
+	b = append(append(b, tag...), 0, 0, 0, 0)
 	return append(b, data...)
 }
 

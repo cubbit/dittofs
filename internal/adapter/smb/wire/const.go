@@ -87,6 +87,7 @@ const (
 	FlagAsyncCommand      = 0x00000002 // the header is in its async form
 	FlagRelatedOperations = 0x00000004 // the request is a related member of a chain
 	FlagSigned            = 0x00000008 // the message carries a signature
+	FlagReplayOperation   = 0x20000000 // the request, of 3.x, is sent again
 )
 
 // replyFlags is the request's flag bits a reply carries: RELATED_OPERATIONS,
@@ -102,7 +103,7 @@ const (
 // is in no capture, and is carried on the reading that a reply states nothing
 // the request did not carry. It stays while no capture shows a reply dropping
 // it.
-const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
+const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | FlagReplayOperation
 
 // The bits of a CREATE's CreateOptions with a field, a handler's step or a
 // refusal of their own (MS-SMB2 2.2.13, RFC 22 Appendix D).
@@ -233,6 +234,7 @@ const (
 	StatusInsufficientResources  = 0xC000009A
 	StatusMediaWriteProtected    = 0xC00000A2
 	StatusBadImpersonation       = 0xC00000A5 // STATUS_BAD_IMPERSONATION_LEVEL
+	StatusFileForcedClosed       = 0xC00000B6
 	StatusFileIsADirectory       = 0xC00000BA
 	StatusNotSupported           = 0xC00000BB
 	StatusNoneMapped             = 0xC0000073

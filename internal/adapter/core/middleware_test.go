@@ -756,6 +756,33 @@ func TestChainOrderHingeBeforeDeadline(t *testing.T) {
 	}
 }
 
+// A call the service answered from its record is counted under its protocol, one that
+// fails is not, and neither is the request's next call for what the one before it
+// said. Catches a request held between two attempts counted for the first.
+func TestAnAnswerFromTheRecordIsCounted(t *testing.T) {
+	const series = "adapter_record_replays_total{protocol=" + testproto.Name + "}"
+	tr := newTraced(t, false)
+	var says bool
+	var answer error
+	r := request(func(_ context.Context, r *core.Request) error {
+		r.Replayed = r.Replayed || says
+		return answer
+	})
+	for i, c := range []struct {
+		says   bool
+		answer error
+		want   float64
+	}{{true, vfs.ErrGrace, 0}, {false, nil, 0}, {true, nil, 1}, {false, nil, 1}} {
+		says, answer = c.says, c.answer
+		if err := tr.top.Chain(tr.topEcho)(context.Background(), r); err != c.answer {
+			t.Errorf("call %d answered %v, want %v", i, err, c.answer)
+		}
+		if got, _ := scrape(t, tr.m); got[series] != c.want {
+			t.Errorf("after call %d %s = %v, want %v", i, series, got[series], c.want)
+		}
+	}
+}
+
 // With no tracer a member's call runs under the request's context, and the
 // rest of the chain still runs.
 func TestChainWithoutATracer(t *testing.T) {

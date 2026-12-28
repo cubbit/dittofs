@@ -53,9 +53,13 @@ const (
 // it. Any other refusal makes no second call: the open ends with its session.
 // Overturned if a table comes to refuse opens in ordinary use.
 //
-// ponytail: no durable open is granted, so the contexts that ask for one are
-// read and not answered, and a reconnect finds no open. Pass them to the Open
-// once durable opens are served.
+// A replay is answered with the entry of the open its first run made, the FileId and
+// the CreateAction that run was answered (RFC 22 §6.5).
+//
+// ponytail: a replay that overtakes its first run, granted its open and not yet in
+// the table, enters the open itself. The two answers then name it by two FileIds,
+// both good until one is closed, and the replay's action is that of a file it found.
+// Have the replay wait for the first run's entry if a client is seen using both.
 func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest) (createAnswer, error) {
 	s := r.State.(*protocol.State)
 	t := s.Tree
@@ -74,6 +78,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	asked := askedCaching(s, &a)
 	asked.ask(s, &req)
 	d := req.Disposition
+	askDurable(s, r.Call.Channel.Replay, &a, &req)
 	// decision: the SIDs of a descriptor are looked up before the Open authorises
 	// the CREATE, so one that is then refused can leave a record of each principal
 	// it names. The ceiling is the directory's size, one record for each account it
@@ -103,22 +108,38 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		}
 		return stopped(s, a.Name, err)
 	}
-	open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, req.Lease
-	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
-	if g := res.Grant; g != nil && g.Key == (vfs.LeaseKey{}) {
-		open.Oplock = g.ID
+	r.Replayed = res.Replayed
+	first, entered := protocol.Open{}, false
+	if res.Replayed {
+		first, entered = s.Files.Opened(t.ID, res.Ref.Open)
 	}
-	open.SequentialOnly = a.CreateOptions&wire.FileSequentialOnly != 0
-	open.Directory, open.Symlink = res.File.IsDir(), res.File.Type == vfs.TypeSymlink
-	if open.ID, err = s.Files.Add(open); err != nil {
+	if entered {
 		open.Release()
-		if errors.Is(err, core.ErrNoTree) {
-			h.closeAll(ctx, r, []protocol.Open{open})
+		open = first
+	} else {
+		open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, req.Lease
+		open.Action = translate.CreateAction(res.Created, d)
+		open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
+		open.LockReplay = a.Asked.DurableV2 != nil && res.Durability != vfs.DurabilityNone
+		if g := res.Grant; g != nil && g.Key == (vfs.LeaseKey{}) {
+			open.Oplock = g.ID
+		} else if g != nil {
+			open.Lease = g.Key
 		}
-		return createAnswer{}, err
+		open.SequentialOnly = a.CreateOptions&wire.FileSequentialOnly != 0
+		open.Directory, open.Symlink = res.File.IsDir(), res.File.Type == vfs.TypeSymlink
+		if open.ID, err = s.Files.Add(open); err != nil {
+			open.Release()
+			// A replay's open is its first run's to close.
+			if errors.Is(err, core.ErrNoTree) && !res.Replayed {
+				h.closeAll(ctx, r, []protocol.Open{open})
+			}
+			return createAnswer{}, err
+		}
 	}
 	setCurrent(s, open)
-	out := createAnswer{createResponse: createReply(t, &a, open.ID, d, res)}
+	out := createAnswer{createResponse: createReply(t, &a, open, res)}
+	answerDurable(&a, asked.want, &res, &out.createResponse)
 	asked.answer(res.Grant, res.File.IsDir(), &out.createResponse)
 	return out, nil
 }
@@ -281,7 +302,7 @@ func xattrs(eas []createEA) []vfs.Xattr {
 
 // unservedContexts refuses the contexts of a CREATE that may not stand
 // together (RFC 22 Appendix D) and, after them, those that ask what is not
-// served: a reconnect, as no open is kept for one, and a shared virtual disk.
+// served: a reconnect, answered as one whose open is gone, and a shared virtual disk.
 func unservedContexts(c *createContexts) error {
 	v1 := c.Durable || c.Reconnect != nil
 	switch {
@@ -295,15 +316,14 @@ func unservedContexts(c *createContexts) error {
 	return nil
 }
 
-// createReply answers a, whose Open under d was answered res and has the
-// FileId id.
-func createReply(t *protocol.Tree, a *createRequest, id wire.FileID, d vfs.Disposition, res vfs.OpenResult) createResponse {
+// createReply answers a, whose Open was answered res and is entered as open.
+func createReply(t *protocol.Tree, a *createRequest, open protocol.Open, res vfs.OpenResult) createResponse {
 	f := translate.SMBFileInfo(res.File)
 	out := createResponse{
-		CreateAction: translate.CreateAction(res.Created, d),
+		CreateAction: open.Action,
 		CreationTime: f.CreationTime, LastAccessTime: f.LastAccessTime, LastWriteTime: f.LastWriteTime, ChangeTime: f.ChangeTime,
 		AllocationSize: f.AllocationSize, EndOfFile: f.EndOfFile, FileAttributes: f.Attributes,
-		FileIDPersistent: id.Persistent, FileIDVolatile: id.Volatile,
+		FileIDPersistent: open.ID.Persistent, FileIDVolatile: open.ID.Volatile,
 	}
 	if m := a.Asked.MaximalAccess; m != nil {
 		c := createReplyContext{Name: []byte(contextMaximalAccess)}

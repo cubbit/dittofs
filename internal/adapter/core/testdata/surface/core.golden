@@ -269,6 +269,8 @@ type Request struct {
 	Protocol vfs.Protocol
 
 	State any
+
+	Replayed bool
 }
 
 type Role uint8

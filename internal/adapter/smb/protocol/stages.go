@@ -353,8 +353,8 @@ func (s *State) settle(v *header) error {
 
 // call is what the request v heads calls the service as: with SMB's rules, and
 // under a session as the client at from and what its sign-in proved, protected as v
-// came (RFC 22 §16.1). It is built anew for each request, from the session the
-// request runs under.
+// came (RFC 22 §16.1), and on 3.x with v's channel sequence and replay flag. It is
+// built anew for each request, from the session the request runs under.
 func (s *State) call(v *header, from netip.Addr) (vfs.Call, error) {
 	if s.Session == nil {
 		return vfs.Call{Caps: vfs.SMBCaps}, nil
@@ -366,7 +366,11 @@ func (s *State) call(v *header, from netip.Addr) (vfs.Call, error) {
 	case v.signer != nil:
 		p = vfs.ProtectionIntegrity
 	}
-	return s.Session.call(from, p)
+	c, err := s.Session.call(from, p)
+	if v.conn.dialect() >= wire.Dialect300 {
+		c.Channel.Seq, c.Channel.Replay = v.h.ChannelSequence(), v.h.Flags()&wire.FlagReplayOperation != 0
+	}
+	return c, err
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB
