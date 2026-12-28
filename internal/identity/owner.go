@@ -297,10 +297,8 @@ func (s *Server) findWho(ctx context.Context, sp identity.Spelling) (entity.Prin
 		// decision: a who naming a number no record holds is
 		// ErrUnknownPrincipal, so an entry a client sets names only a record
 		// (RFC 19 §2.8): a deny naming the number would match nobody, since
-		// no caller acts as it. The ceiling: a create by a bare number under
-		// an inheritable CREATOR OWNER or CREATOR GROUP entry stores an entry
-		// naming the number, which reads back as its decimal and cannot be
-		// set back. Accept a number here once a caller can act as one.
+		// no caller acts as it. Accept a number here once a caller can act
+		// as one.
 		if _, numeric := p.Numeric(); numeric && err == nil {
 			return entity.Principal{}, vfserr.ErrUnknownPrincipal
 		}
