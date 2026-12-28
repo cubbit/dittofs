@@ -369,7 +369,7 @@ func (h *Handlers) build(
 	b base,
 ) (createSessionRes, bool, error) {
 	cl := vfs.ClientID(a.ClientID)
-	spec := h.spec(r.Version, a, b)
+	spec := h.spec(r, a, b)
 
 	sess, err := h.Sessions.Create(cl, spec)
 	if err != nil {
@@ -462,23 +462,27 @@ func (h *Handlers) confirm(
 }
 
 // spec is what the registry grants a session of the arguments' channels, the
-// back channel's callback chosen, the minor version minor of the call's
-// COMPOUND for its callbacks, and the record's protection kept with it.
+// back channel's callback chosen, the minor version of r's COMPOUND for its
+// callbacks, the address r came from, and the record's protection kept with it.
 //
 // decision: a session's callbacks carry the minor version of its
 // CREATE_SESSION's COMPOUND. RFC 8881 section 19.2.3 names the COMPOUND that
 // created the client ID and the session, but the record keeps no minor version
 // above 1 (RFC 21 section 2.1), and a client sends the two under one minor
 // version. Overturned if a client is seen to send them under two.
-func (h *Handlers) spec(minor uint32, a createSessionArgs, b base) protocol.Spec {
+func (h *Handlers) spec(r *core.Request, a createSessionArgs, b base) protocol.Spec {
 	sp := protocol.Spec{
-		Minor:       minor,
+		Minor:       r.Version,
 		Fore:        channelOf(a.Fore),
 		Back:        channelOf(a.Back),
 		Protect:     b.info.Protect,
 		MustEnforce: b.rec.NFS4.MustEnforce,
 		MustAllow:   b.rec.NFS4.MustAllow,
 		Confirmed:   b.proposal == nil,
+	}
+
+	if r.Conn != nil {
+		sp.Addr = r.Conn.Remote()
 	}
 
 	if a.Flags&flagBackChan != 0 {

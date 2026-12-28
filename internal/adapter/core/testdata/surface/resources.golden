@@ -1,4 +1,8 @@
+func (b *Budget) Left(addr netip.Addr) int64
+
 func (b *Budget) Reserve(n int64) (Reservation, error)
+
+func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error)
 
 func (b *Budget) Reserved() int64
 
@@ -80,6 +84,8 @@ var (
 	ErrConnLimit = errors.New("resources: at the connection limit")
 
 	ErrConnQuarter = errors.New("resources: address at its quarter of the connection limit")
+
+	ErrAddrQuarter = errors.New("resources: address's sessions at their quarter of the pool")
 )
 
 var ErrTooLarge = errors.New("resources: charge past the ceiling")
