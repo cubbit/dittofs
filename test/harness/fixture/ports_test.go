@@ -39,6 +39,14 @@ func TestFreePortIsBelowTheEphemeralRange(t *testing.T) {
 	}
 }
 
+// Catches freePort naming the SMB adapter's port, which no socket holds in a
+// fixture and the node refuses to the NFS adapter.
+func TestFreePortInSkipsTheSMBAdaptersPort(t *testing.T) {
+	if got, err := freePortIn(smbPort, smbPort+1); err == nil {
+		t.Errorf("freePortIn names %d, the SMB adapter's port", got)
+	}
+}
+
 // A port that a TCP listener, an outgoing TCP connection or a UDP socket holds
 // is not free, whichever address holds it, since the KDC binds every address
 // for both. Catches a check of TCP alone, or of 127.0.0.1 alone.
