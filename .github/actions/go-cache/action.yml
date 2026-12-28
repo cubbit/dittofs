@@ -65,11 +65,8 @@ runs:
         {
           if [ -n "$FLAVOR" ]; then
             echo "key=${prefix}-${SOURCE}"
-            echo 'restore<<EOF'
-            echo "${prefix}-"
-            echo "${base}-${FLAVOR}"
-            echo "$base"
-            echo 'EOF'
+            echo "restore=${prefix}-"
+            echo "fallback=${base}"
           else
             echo "key=${base}"
           fi
@@ -79,9 +76,14 @@ runs:
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
-    # A flavored miss falls back through the restore keys; the plain key is
+    # A flavored miss falls back to the flavor's newest entry; the plain key is
     # exact only. cache-hit stays false on a fallback, so a flavor's push saves
     # a new entry.
+    #
+    # decision: the plain entry is asked for in a step of its own. The cache
+    # service takes a key that an entry has exactly before one that is only a
+    # prefix, whatever their order, so as the last restore key the plain entry
+    # was restored every time and a flavor's own never.
     - name: Restore the Go caches
       id: restore
       uses: actions/cache/restore@v6
@@ -89,3 +91,10 @@ runs:
         path: ${{ steps.paths.outputs.path }}
         key: ${{ steps.paths.outputs.key }}
         restore-keys: ${{ steps.paths.outputs.restore }}
+
+    - name: Restore the plain Go caches for a flavor with none
+      if: steps.paths.outputs.fallback != '' && steps.restore.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.paths.outputs.path }}
+        key: ${{ steps.paths.outputs.fallback }}
