@@ -221,7 +221,7 @@ func (r *offloadRig) put(t *testing.T, c *offloadConf) (plains [][]byte, ranges 
 	if err := p.Attempt(ctx, remote.Meter{}); err != nil {
 		t.Fatalf("Attempt of %s's block: %v", c.ns, err)
 	}
-	ranges, census = p.Stored()
+	ranges, census = p.(*codec.Put).Stored()
 	return plains, ranges, census
 }
 

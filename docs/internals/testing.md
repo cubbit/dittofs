@@ -1708,6 +1708,7 @@ Flags:
       --corpus[=true|false]                       run the suite's corpus option
       --coverage[=true|false]                     write one set-mode profile over ./pkg/... and ./internal/... for a go-json cell's first pass (a base root cell profiles its covered dfs), merging to <out>/coverage.txt; drops -race and runs on the host
       --cross-protocol[=true|false]               run the suite's cross-protocol option
+      --engine-allocs[=true|false]                run the suite's engine-allocs option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
       --journal-conformance-norace[=true|false]   run the suite's journal-conformance-norace option
       --journal-index[=true|false]                run the suite's journal-index option

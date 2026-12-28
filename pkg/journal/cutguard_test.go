@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1279,12 +1280,27 @@ func TestADropWaitingOnAnAbandonedUnitReportsOnlyItsPart(t *testing.T) {
 		t.Fatalf("WaitSpares: %v", err)
 	}
 	waiting := make(chan struct{}, 1)
+	// The failed drop of [16,48) gates the file and the done drop of [0,8)
+	// lifts the gate, each as it returns, so the order the check below reads
+	// is made, not raced: the drop of [0,8), once the unit has abandoned, cuts
+	// only after the drop of [16,48) has returned.
+	var abandoned atomic.Bool
+	firstDone := make(chan struct{})
 	j.core.SetCutHooks(func() {
 		select {
 		case waiting <- struct{}{}:
 		default:
 		}
-	}, nil, nil)
+	}, func() {
+		if !abandoned.Load() {
+			return
+		}
+		select {
+		case <-firstDone:
+		case <-time.After(time.Minute): // backstop only
+			t.Error("the drop of [16,48) never returned")
+		}
+	}, nil)
 	injected := errors.New("the unit abandons past its carry")
 	first := make(chan struct{}, 1) // the hook abandons segment 2's first unit alone
 	first <- struct{}{}
@@ -1310,9 +1326,12 @@ func TestADropWaitingOnAnAbandonedUnitReportsOnlyItsPart(t *testing.T) {
 		case <-time.After(time.Minute): // backstop only
 			t.Error("the drop of [0,8) never waited on the abandoning unit")
 		}
+		abandoned.Store(true)
 		return injected
 	})
-	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+	_, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5})
+	close(firstDone)
+	if !errors.Is(err, injected) {
 		t.Fatalf("DropSuperseded of [16,48) with its unit abandoned past the carry = %v, want the injected abandon", err)
 	}
 	if err := <-second; err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -233,13 +234,20 @@ func (m Material) Current(ctx context.Context, ns entity.NamespaceID, kind strin
 // stores.
 type Puts struct{ r *resolver }
 
+// The wiring's values are the ports an offload pass runs over.
+var (
+	_ offload.Chain    = Chain{}
+	_ offload.Material = Material{}
+	_ offload.Puts     = Puts{}
+)
+
 // NewPut builds the put of block name into store for ns, under pin. It does
 // no I/O: ns must have been resolved, as the Pin that made pin resolves it,
 // and a store the configuration does not answer for ns is refused naming
 // both, so no namespace's blocks reach another
 // configuration's store or another namespace's codec.
 func (p Puts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Name, nonce [16]byte,
-	pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) (*codec.Put, error) {
+	pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) (offload.Put, error) {
 	v, ok := p.r.cached(ns)
 	if !ok {
 		return nil, fmt.Errorf("content: namespace %s is not resolved: pin its chain before a put", ns)

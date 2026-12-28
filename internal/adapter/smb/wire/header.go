@@ -86,6 +86,10 @@ func (h *Header) AsyncID() uint64 { return binary.LittleEndian.Uint64(h[offAsync
 // TreeID is the sync form's TreeId.
 func (h *Header) TreeID() uint32 { return binary.LittleEndian.Uint32(h[offTreeID:]) }
 
+// SetTreeID writes the sync form's TreeId, into a reply's header alone: a
+// request's bytes are the client's.
+func (h *Header) SetTreeID(id uint32) { binary.LittleEndian.PutUint32(h[offTreeID:], id) }
+
 // SessionID is the header's SessionId, which names the session a client looks
 // a signed reply up by (MS-SMB2 3.2.5.1.3).
 func (h *Header) SessionID() uint64 { return binary.LittleEndian.Uint64(h[offSessionID:]) }

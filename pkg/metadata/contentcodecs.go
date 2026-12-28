@@ -362,23 +362,16 @@ func readEncodings(r *codec.Reader) []entity.Encoding {
 	return es
 }
 
-// IntentDomain is what a put intent's epoch is the epoch of.
-type IntentDomain uint8
+// IntentDomain is entity.IntentDomain, the metadata contract's.
+type IntentDomain = entity.IntentDomain
 
 const (
-	DomainShard IntentDomain = iota + 1
-	DomainGC
+	DomainShard = entity.DomainShard
+	DomainGC    = entity.DomainGC
 )
 
-// Intent is a put intent: the name may still be put and committed, under
-// the epoch of its domain; for a shard, by the primary named.
-type Intent struct {
-	Domain    IntentDomain
-	ID        uint64
-	Epoch     uint64
-	Node      [16]byte
-	NodeEpoch uint64
-}
+// Intent is entity.Intent, the metadata contract's.
+type Intent = entity.Intent
 
 func encodeIntent(i Intent) []byte {
 	return codec.NewWriter(v1).Uint8(uint8(i.Domain)).Uint64(i.ID).Uint64(i.Epoch).Fixed(i.Node[:]).Uint64(i.NodeEpoch).Encode()

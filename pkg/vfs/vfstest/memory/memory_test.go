@@ -24,11 +24,21 @@ func TestRunPassesFaultsOverMemory(t *testing.T) {
 	suite.Run(t, func(t *testing.T) vfs.Service { return vfstest.Faults(memory.New(t)) })
 }
 
+func TestRunOnListingPassesMemory(t *testing.T) {
+	suite.RunOnListing(t, func(t *testing.T) suite.Listing {
+		s := memory.New(t)
+		bob, shown, hidden := s.Store.Unreadable(t)
+		c := s.Admin()
+		c.Identity.Evidence.Principal, c.Caps = bob, vfs.SMBCaps
+		return suite.Listing{Service: s, Call: c, Dir: s.Store.Root, Shown: shown, Hidden: hidden}
+	})
+}
+
 func TestRunOnFilePassesMemory(t *testing.T) {
 	suite.RunOnFile(t, func(t *testing.T) suite.File {
 		s := memory.New(t)
 		h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
-		return suite.File{Service: s, Call: s.Admin(), H: h}
+		return suite.File{Service: s, Call: s.Admin(), H: h, Dir: s.Store.Root}
 	})
 }
 

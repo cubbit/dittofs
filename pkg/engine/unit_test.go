@@ -39,6 +39,7 @@ type unit struct {
 	tb    *openstate.Table // the open-state table, the engine's CloneHold, if openState asked for it
 	sink  *enginetest.Sink // tb's sink
 	x     *enginetest.Unit // the composition the fields above are read from
+	puts  *enginetest.Puts // the put ports passOver fills, composed at its first call
 }
 
 // unitLimit is a version above every one the fake journal issues in a unit
