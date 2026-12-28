@@ -1914,17 +1914,23 @@ that against every protocol; this section maps the SMB request.
 - **A `LOCK` is one service call, however many elements it carries.** Its
   elements are all locks or all unlocks, as the first element's flags say
   (MS-SMB2 3.3.5.14); the handler checks every element's flags before its
-  call, not the codec, which decodes only the elements' layout, and a request
-  mixing the two, or with a flag combination MS-SMB2 2.2.26.1 does not list,
-  is `STATUS_INVALID_PARAMETER` before any range is touched. The handler then makes one `Lock` or one `Unlock` call with every
-  element's range in order
+  call, not the codec, which decodes only the elements' layout. A list with no
+  element is `STATUS_INVALID_PARAMETER`. An element is **bad** when its flags are
+  a combination MS-SMB2 2.2.26.1 does not list or not of the list's kind,
+  `STATUS_INVALID_PARAMETER`, or when it has a length and passes offset 2^64 − 1,
+  `STATUS_INVALID_LOCK_RANGE` (MS-FSA 2.1.5.8, 2.1.5.9). A lock list with a bad
+  element is answered its status before any range is touched. The handler then
+  makes one `Lock` or one `Unlock` call with every element's range in order
   ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)):
   - a lock list is all or nothing: if any range cannot be granted, the service
     releases the ranges it took for this request before answering, and the
     request is answered as that range's conflict (MS-SMB2 3.3.5.14.2);
   - an unlock list is applied in order and stops at the first range not held,
     answered `STATUS_RANGE_NOT_LOCKED`; the ranges unlocked before it stay
-    unlocked (MS-SMB2 3.3.5.14.1);
+    unlocked (MS-SMB2 3.3.5.14.1). One with a bad element carries
+    the ranges before it alone, in a call that names no lock sequence, since the
+    request does not succeed, and is answered the bad element's status if they
+    are all unlocked; with none before it, there is no call;
   - a lock list of more than one element in which any element lacks
     `FAIL_IMMEDIATELY` is `STATUS_INVALID_PARAMETER`, as MS-SMB2 3.3.5.14.2
     recommends, so only a single-element `LOCK` ever waits.
@@ -1998,8 +2004,8 @@ that against every protocol; this section maps the SMB request.
   and one at 0 conflicts with nothing
   ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)).
 
-> decision: a mixed lock-and-unlock array is refused before any range is taken,
-> where MS-SMB2 lets a lock array take its earlier ranges and keep them when an
+> decision: a lock list with an unlock element is refused before any range is
+> taken, where MS-SMB2 lets a lock array take its earlier ranges and keep them when an
 > unlock element fails it. Checking every element before the call keeps it all
 > or nothing, which the one-call rule needs; the client sees the same
 > `STATUS_INVALID_PARAMETER` either way and only the earlier ranges' state
@@ -2028,7 +2034,9 @@ request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
 
 - **Checked before any call.** A `CHANGE_NOTIFY` on an open that is not of a
   directory is `STATUS_INVALID_PARAMETER`, and one whose open was not granted
-  `FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED` (MS-SMB2 3.3.5.19).
+  `FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`. One whose
+  `OutputBufferLength` is over the connection's `MaxTransactSize` is
+  `STATUS_INVALID_PARAMETER`, before both (MS-SMB2 3.3.5.19).
 - The first request on an open registers an RFC 14 watch; later requests reuse
   it. The first request's completion filter is the watch's mask, by the table
   below, and its `WATCH_TREE` the recursion; both are ignored in later requests
@@ -2041,10 +2049,11 @@ request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
 - A request goes async and completes with the changes `Notify` delivered
   ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)).
 - Changes arriving with no request outstanding are buffered per open. They are
-  measured against the `OutputBufferLength` of the oldest request outstanding,
-  the one that completes with them, or, for a parked request, against the
-  small-class reply it keeps ([§3.3](#3.3%20Sizes%20and%20credits)) if that is
-  smaller: if they do not all fit, it completes `STATUS_NOTIFY_ENUM_DIR`
+  measured against the smallest of the `OutputBufferLength` of the oldest request
+  outstanding, the one that completes with them; that of the first
+  request, the one that registered the watch, for as long as the watch lasts; and, for a
+  parked request, the small-class reply it keeps
+  ([§3.3](#3.3%20Sizes%20and%20credits)): if they do not all fit, it completes `STATUS_NOTIFY_ENUM_DIR`
   (MS-FSA 2.1.5.11.1), the adapter empties the buffer, and the client re-lists
   the directory.
 - **The buffered changes of a node share one cap**, 5% of the process memory
@@ -2060,8 +2069,8 @@ request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
   ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) empties the open's buffer
   and completes every request outstanding on the open, or else its next one,
   `STATUS_DELETE_PENDING`, whatever the filter. The request after that is a
-  first request again: it registers a new watch, by its own filter and
-  `WATCH_TREE`, which is refused `STATUS_DELETE_PENDING` while the mark stands,
+  first request again: it registers a new watch, by its own filter,
+  `WATCH_TREE` and `OutputBufferLength`, which is refused `STATUS_DELETE_PENDING` while the mark stands,
   and always once the directory is removed.
   The adapter calls no `Unwatch` for a watch that ended so, and one that raced
   the mark or the removal and finds no watch counts as done.
@@ -2101,6 +2110,14 @@ request is backed by an RFC 14 watch, fed by the service's `Notify` callback.
   reported to no watch, as
   [RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision
   says, until the store keeps a file's names.
+
+> decision: the first request bounds every later one, so an open whose first
+> request had no room for a change re-lists every time. MS-FSA 2.1.5.11.1
+> measures each request alone, but Windows sizes the buffer once, at the first
+> call on a directory handle, and keeps that size until it is closed
+> (`ReadDirectoryChangesW`), Samba does the same, and smbtorture's
+> `smb2.notify.valid-req` expects it. Revisit if a client is shown to start with
+> a small buffer and need the changes of a larger one.
 
 The completion filter's bits (MS-SMB2 2.2.35) select these changes:
 
@@ -3634,6 +3651,8 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file its cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a copychunk or duplicate-extents from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `STATUS_UNEXPECTED_IO_ERROR` at once |
 | no service error — a `READ` of a file that met no error and has fewer bytes than its `MinimumCount`, or, asking at least one byte, has none because its offset is at or past the end of file | `STATUS_END_OF_FILE` (MS-SMB2 3.3.5.12, MS-FSA 2.1.5.3). A `Length` below `MinimumCount` is one; a `Length` and a `MinimumCount` of 0 succeed at any offset. Bytes an error cut short are answered by that error's row, never by this one, and so is a count the reply pool's room lowered below `MinimumCount`, by the `DelayResources` row, when the request's `Length` and the file's size could have met `MinimumCount`; where they could not, this row answers |
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
+| no service error — a `LOCK` element, lock or unlock, that has a length and passes offset 2^64 − 1 (§7) | `STATUS_INVALID_LOCK_RANGE`, before the call for a lock; for an unlock, once the elements before it are unlocked |
+| no service error — a `LOCK` with no element, and a `CHANGE_NOTIFY` whose `OutputBufferLength` is over `MaxTransactSize` (§7, §8) | `STATUS_INVALID_PARAMETER`, before the call |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
 | `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7); the table's own row, which a waiting lock never reaches, is the fault, `STATUS_INTERNAL_ERROR` |
@@ -4073,10 +4092,10 @@ name, a SID, a principal or a client address
 | §16.5 share cap on a profile share *(1 node)* | The same 40-session host, its share the only one with calls in flight, the process memory limit set so its writes take the receive pool past three quarters. Assert no `WRITE` is answered `STATUS_INSUFFICIENT_RESOURCES` and `memory_pool_refusals_total{reason="share_cap"}` is unchanged. | a share cap ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) that fails a lone share's guests with I/O errors while no other share waits for the memory |
 | §6.5 replay | smbtorture `smb2.replay`; replay a `CREATE` with the same `CreateGuid` through another node. Replay one made under a lease key under another key, on its session and on another: assert `STATUS_ACCESS_DENIED` each time. Replay it with no lease context, then as it was sent: assert the open and its lease both times. Replay the `CREATE` of a directory naming its lease key again: assert the open, with no lease. Replay a `CREATE` made with a batch oplock, naming a lease key: assert `STATUS_ACCESS_DENIED`. On a persistent open, send a `LOCK` with a lock sequence, fail the primary over before the reply, and replay it; assert success and one lock held. On two channels of one session, send two different `WRITE`s with the same message ID; assert both applied. Hold a `WRITE` under channel sequence 1 at a clone; on a second channel replay it under sequence 2: assert the replay `STATUS_FILE_NOT_AVAILABLE` while the original is held, a `READ` under 2 served meanwhile, and the replay applied once when sent again after the original ends. Send a `WRITE` and a `READ` under sequence 0 after `Channel.Seq` is 2: assert the `WRITE` refused and the `READ` served; a `SET_INFO` of the position under 0: refused. Hold a `WRITE` under 2 for a full journal, replay it under 3 once there is room, then let the first run again: assert it `STATUS_FILE_NOT_AVAILABLE` and the bytes of a later `WRITE` under 3 kept. | a lock sequence held only in memory, replays matched by message ID, a replay run beside its original, or a stale `READ` refused |
 | §4.3 session after a restart *(1 node)* | Hold a persistent open made on the node's first session after a start; restart the node and, before the client reconnects, set up a session, which takes the same session ID; drop that session's connection: assert the persistent open's timeout does not start, and the client's reconnect then succeeds. | an open named by a session ID a new process reuses |
-| §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
+| §7 locks | smbtorture `smb2.lock`; an SMB lock refuses an NFSv3 write across it. Client A holds an RW lease and a local lock; client B sends `LOCK` over the range: assert A's lease is broken and its lock reaches the server before B is answered. Repeat with A holding an R lease; assert it is broken to none before B is granted. A `LOCK` of three `FAIL_IMMEDIATELY` elements whose third conflicts: assert `STATUS_LOCK_NOT_GRANTED` and none of the three held. An unlock of three ranges whose second is not held: assert `STATUS_RANGE_NOT_LOCKED`, the first unlocked and the third still held. A `LOCK` of two elements without `FAIL_IMMEDIATELY`: assert `STATUS_INVALID_PARAMETER`. An unlock of a held range and then an element past the last byte: assert `STATUS_INVALID_LOCK_RANGE` and the first unlocked; the same with a lock as the second: `STATUS_INVALID_PARAMETER`, the first unlocked. | locks held in the adapter, a lock request that does not break read or write caching, or a failed multi-element `LOCK` leaving earlier ranges held |
 | §7 waiting locks | Client B waits on client A's lock; A holds it 5 minutes, then releases: assert B's lock granted and its request completed. B waits again; send `CANCEL` racing A's unlock, 10^3 times: assert each request is either `STATUS_CANCELLED` with no lock held by B afterwards, or success with the lock held. B sends the same waiting `LOCK` twice: assert the first is `STATUS_LOCK_NOT_GRANTED` and the second waits; B then sends an unlock: assert `STATUS_RANGE_NOT_LOCKED` and the second still waits; repeat racing A's unlock, 10^3 times, B unlocking once per success: assert no lock of B's is left. A late `LockWaitOver` of an earlier request, `granted` true, comes while a later `LOCK` waits on the range another client now holds: assert it is not answered success. B closes its open with a `LOCK` waiting: assert `STATUS_RANGE_NOT_LOCKED`. An administrator revokes B's client with a `LOCK` waiting: assert the same. | a waiting lock answered on a timer, or a cancel answered before `CancelLock` |
 | §6.3 handle before sharing, NFS | Client A opens with deny-write under an RWH lease and closes its handle locally; an NFSv4 client opens for write and an NFSv3 client writes. Assert each is told to retry while A's handle caching is broken, then succeeds. | an NFS request refused by a deny mode only a handle cache held |
-| §8 notify | smbtorture `smb2.notify`, `smb2.notify.rmdir1` to `rmdir4` included; a directory marked for deletion completes a pending request `STATUS_DELETE_PENDING` while the watcher's open stays, its user allowed to list the directory and not to traverse it included, and with none pending, the open's next one; the directory removed by a delete with POSIX semantics, by an NFS `RMDIR` or by an NFS rename over it does the same; overflow returns `STATUS_NOTIFY_ENUM_DIR`; with a small memory limit and changes buffered for one open up to the node's cap, a change for a second open empties the second's buffer alone: its next request is `STATUS_NOTIFY_ENUM_DIR`, the first's returns its changes; with a filter of `ATTRIBUTES`, a mode change that sets setuid completes the request; a request after a `CANCEL` is answered the change made between them; with a filter of `DIR_NAME` alone, a file's create leaves the request pending and a directory's completes it; a change made over NFS is reported, except a regular file's through no open made by name ([RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision). **(cluster)** With a subtree below the watched directory placed in its own shard, a create in that subtree completes a recursive watch `STATUS_NOTIFY_ENUM_DIR`; create a new shard below the directory after registration and assert a create in it does the same. On a `posix` share, over NFS, create `a:b` and a non-UTF-8 name in the watched directory: assert the first reported as `a` U+F022 `b` and the second not reported. An administrator revokes the watcher's client with a request outstanding: assert `STATUS_NOTIFY_CLEANUP`. | a recursive watch that sees only its own primary's changes, a request left pending on a removed directory, or a notification naming a file as no listing does |
+| §8 notify | smbtorture `smb2.notify`, `smb2.notify.rmdir1` to `rmdir4` included; a directory marked for deletion completes a pending request `STATUS_DELETE_PENDING` while the watcher's open stays, its user allowed to list the directory and not to traverse it included, and with none pending, the open's next one; the directory removed by a delete with POSIX semantics, by an NFS `RMDIR` or by an NFS rename over it does the same; overflow returns `STATUS_NOTIFY_ENUM_DIR`; after a first request of 1 byte, so does every later one on the open, whatever its size; with a small memory limit and changes buffered for one open up to the node's cap, a change for a second open empties the second's buffer alone: its next request is `STATUS_NOTIFY_ENUM_DIR`, the first's returns its changes; with a filter of `ATTRIBUTES`, a mode change that sets setuid completes the request; a request after a `CANCEL` is answered the change made between them; with a filter of `DIR_NAME` alone, a file's create leaves the request pending and a directory's completes it; a change made over NFS is reported, except a regular file's through no open made by name ([RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)'s decision). **(cluster)** With a subtree below the watched directory placed in its own shard, a create in that subtree completes a recursive watch `STATUS_NOTIFY_ENUM_DIR`; create a new shard below the directory after registration and assert a create in it does the same. On a `posix` share, over NFS, create `a:b` and a non-UTF-8 name in the watched directory: assert the first reported as `a` U+F022 `b` and the second not reported. An administrator revokes the watcher's client with a request outstanding: assert `STATUS_NOTIFY_CLEANUP`. | a recursive watch that sees only its own primary's changes, a request left pending on a removed directory, or a notification naming a file as no listing does |
 | §9 info classes | smbtorture `smb2.getinfo`, `smb2.setinfo`, `smb2.dir`, `smb2.streams`, with `smb2.streams.io` a known failure because a named stream is not deleted on its own ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)), and `smb2.streams.names`, `smb2.streams.rename`, `smb2.streams.rename2` and `smb2.streams.basefile-rename-with-open-stream` known failures until a named stream can be renamed and a rename of a base file with an open stream is refused as Windows does; MS-FSA test cases for the classes of Appendix E.1. | |
 | §12.1 stream delete and rename | `CREATE` a named stream asking `DELETE` with `FILE_DELETE_ON_CLOSE`: assert `STATUS_NOT_SUPPORTED`. Through an open of an existing stream holding `DELETE`, set the disposition with `FileDispositionInformation`, then with `FileDispositionInformationEx`, then clear it: assert each `STATUS_NOT_SUPPORTED`; close the open and assert the stream and its base file are still there. Through a stream's open holding `DELETE`, rename it to a name with no stream, and to `:other:$DATA`, and through the base file's open holding `DELETE`, rename it to `:other`: assert each `STATUS_NOT_SUPPORTED` and nothing renamed; through a stream's open without `DELETE`, rename it to a name with no stream: assert `STATUS_ACCESS_DENIED`; through the base file's open without `DELETE`, rename it to an existing stream's name: assert `STATUS_NOT_SUPPORTED` and nothing renamed. Through a stream's open, rename it onto an existing file's name with `ReplaceIfExists` clear: assert `STATUS_ACCESS_DENIED` without `DELETE` and `STATUS_NOT_SUPPORTED` with it, never `STATUS_OBJECT_NAME_COLLISION`. Hold a stream's open with `DELETE` that shares delete, unlink its base file's name over NFS and create another file under it, then rename through the open: assert `STATUS_NOT_SUPPORTED` and the other file still named so. Rename a file to `b::$DATA`, to `b:s:$data` and to `b:s:$X`: assert it named `b`, then `STATUS_NOT_SUPPORTED`, then `STATUS_OBJECT_NAME_INVALID`, and no entry named `b::$DATA` or `b:s:$data`. | a stream delete answered `STATUS_INVALID_PARAMETER`, or taken as the base file's delete; a rename through a stream's open applied to its base file, or answered `STATUS_INVALID_PARAMETER`; a stream target sent to `Rename` as a `base:stream` entry, or answered `STATUS_OBJECT_NAME_COLLISION`; a stream's rename refused only after the target or the base name is looked up; a rename target parsed apart from `CREATE`'s path |
 | §9.3 timestamps | smbtorture `smb2.timestamps`; −1 on one open, write through it and through a second open on another node: only the second moves `LastWriteTime`. −1 on `ChangeTime` too, write through the first open, and assert an NFSv3 `GETATTR` shows `ctime` moved. | suspension in adapter memory, or a frozen NFS ctime |
