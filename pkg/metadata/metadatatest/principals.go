@@ -53,9 +53,9 @@ func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	}
 }
 
-// uid and gid 0 and 65534 are root's and anonymous's by rule, and
-// 4294967295, (uid_t)-1, is no principal's: no write gives them to a user or
-// group, so no index row maps them to one.
+// uid 0 and 65534 are root's and anonymous's by rule, the same gids their
+// groups', and 4294967295, (uid_t)-1, is no principal's: no write gives them to
+// a user or group, so no index row maps them to one.
 func testReservedIDsRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp, p := s.ControlPlane(), s.Principals()

@@ -70,7 +70,8 @@ var wellKnownSIDs = []struct {
 	{entity.AnonymousGroupPrincipal, sid.WellKnownUnixAnonymousGroup},
 }
 
-// anonymousID is the uid and gid the well-known anonymous holds by rule.
+// anonymousID is the uid the well-known anonymous holds by rule, and the gid its
+// group does.
 const anonymousID = 65534
 
 // reservedIDs are the uids and gids the well-known principals hold by rule:

@@ -24,8 +24,9 @@ import (
 // remappedSpec counts the directory principals minted with an allocated uid
 // or gid in place of the one their ID source gives: an entry's uidNumber or
 // gidNumber, or a formula ID, that is 0 or 65534, which root and anonymous
-// hold, or one another principal already holds; or a formula ID its slice
-// key could not give, in collision or past the helper slices.
+// hold as uids and their groups as gids, or one another principal already
+// holds; or a formula ID its slice key could not give, in collision or past the
+// helper slices.
 var remappedSpec = metrics.Spec{
 	Name:   "identity_mints_remapped_total",
 	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's or the formula ID, reserved, held, in collision or past the helper slices, by kind.",
@@ -543,11 +544,11 @@ type pastRID struct{ k, rid uint32 }
 // allocated. Under attributes the number is the entry's uidNumber or
 // gidNumber; under sssd it is the formula's ID of the entry's SID, when it is
 // of the directory's domain and its slice key is in no collision. A number
-// that is 0 or 65534, which root and anonymous hold (RFC 18 §2.3, §4.3),
-// 4294967295, or one held reports another principal holds, is allocated
-// too. why is the reason an allocated number replaced one the source gave or
-// could not give (RFC 18 §4.7), with from the replaced number; past is the
-// entry's RID when it lies past the helper slices.
+// that is 0 or 65534, which root and anonymous hold as uids and their groups as
+// gids (RFC 18 §2.3, §4.3), 4294967295, or one held reports another principal
+// holds, is allocated too. why is the reason an allocated number replaced one
+// the source gave or could not give (RFC 18 §4.7), with from the replaced
+// number; past is the entry's RID when it lies past the helper slices.
 //
 // decision: a uidNumber, gidNumber or formula ID another principal already
 // holds is replaced by an allocated one, as 0 and 65534 are, rather than

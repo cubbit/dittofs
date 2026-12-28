@@ -196,7 +196,7 @@ subtasks and tests can cite them. A section cited with no RFC named is RFC 18's.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | An `AUTH_SYS` caller's uid and gids are taken as sent and mapped through the `uid` and `gid` indexes; nothing about them is verified, and a `Claimed` caller never signs in | MUST | §3.2, §4.3 | T7.1 |
-| R2 | uid 0 maps to root and 65534 to anonymous, and those gids to root's and anonymous's group; a claimed uid 0 maps to RFC 18's root principal | MUST | §4.3; RFC 21 §11.1 ("Root") | T7.1 |
+| R2 | uid and gid 0 map to root, and 65534 to anonymous; a claimed uid 0 maps to RFC 18's root principal | MUST | §4.3; RFC 21 §11.1 ("Root") | T7.1 |
 | R3 | An `AUTH_SYS` uid with no principal behind it, after the directory lookup where one is configured, maps to anonymous at mapping time, before any squash: `Mapped` is the anonymous principal, the caller acts as the share's `Anonymous` as a `None` caller does, and the call is counted `identity_unmapped_total{scheme="uid"}` | MUST | §4.3, §6.1 | T7.1, T7.4 |
 | R4 | A claimed uid held by a disabled principal is refused `ErrAccess`, and never acted on as anonymous | MUST NOT | §6.1, §3.7 | T7.1 |
 | R5 | A call that names no share is mapped under the installation's defaults, never under a share's mapping, and runs the map step alone | MUST | §4.3, §6.1 | T7.1 |
@@ -573,7 +573,7 @@ docs/internals/rfcs/
       claim of alice's uid reads and is refused a write; with `Anonymous`'s grant removed and
       everyone granted read-write, the same claim writes (catches `Anonymous`'s own grant skipped for
       everyone's, or alice's grant read after the squash, R10);
-    - root by uid 0, and its group by gid 0 (R2);
+    - root by uid 0 and by gid 0 (R2);
     - an unmapped uid and gid, with the counter read (catches a uid defaulted to a user, R3, R6);
     - a disabled user (R4);
     - a call naming no share (R5);

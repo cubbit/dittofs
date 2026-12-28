@@ -2659,9 +2659,10 @@ owner entry apart this way:
 - **An owner or a group no caller matches.** No caller is an owner that is a
   group, root's and anonymous's included, any other well-known principal but root
   and anonymous, a deleted principal or a bare number, and none is in a group
-  that is one of the last three. On a read, the effective `OWNER@` or `GROUP@` entry of such a file is
-  spelled with the null SID, since the SID of Administrators there would show a
-  grant its members do not have. On a write, that owner's or group's SID is
+  that is one of the last three, root's and anonymous's groups aside. On a read,
+  the effective `OWNER@` or `GROUP@` entry of such a file is spelled with the
+  null SID, since the SID of Administrators there would show a grant its members
+  do not have. On a write, that owner's or group's SID is
   never taken for `OWNER@` or `GROUP@`, in a pair or alone: the entry stays
   named. Stored as `OWNER@`, an allow for Administrators on a file
   Administrators owns would match nobody, and the grant would be lost with a

@@ -431,10 +431,10 @@ func existing(r kv.Reader, share entity.ShareID, dir entity.FileID, v, name, ver
 
 // newFile is the File a create makes in d. Its owner is the caller. Its
 // group is d's when d has setgid; otherwise the credential's group, the
-// owner's primary group when the credential names none, and the owner's own
-// principal when it has neither, a group of one. A setgid bit the caller
-// could not have set on a file of that group is cleared; a directory under
-// a setgid directory is setgid itself.
+// owner's primary group when the credential names none, and the owner's
+// OwnGroup when it has neither. A setgid bit the caller could not have set on
+// a file of that group is cleared; a directory under a setgid directory is
+// setgid itself.
 func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID, number uint64, nf NewFile) (entity.File, error) {
 	now := tx.Now()
 	f := entity.File{
