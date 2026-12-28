@@ -954,8 +954,10 @@ and MS-DTYP 2.5.3.4 compute it:
   would give it. RFC 22 spells the one entry as two on the wire ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 - **The inherited flag.** A copy carries the inherited flag when the parent's
   list carries the auto-inherited flag, and the new list carries the
-  auto-inherited flag when the parent's does. A parent's protected flag does not
-  pass to children; a list with the protected flag set inherits nothing.
+  auto-inherited flag when the parent's does. A list with no copy in it, or one
+  the create's set names, does not take the flag from the parent. A parent's
+  protected flag does not pass to children; a list with the protected flag set
+  inherits nothing.
 - **The create's mode is an *and*.** It limits the inherited effective entries
   as a `chmod` merge would limit them, and never adds an entry or a right the
   inherited ACL did not hold, but to a list inheriting no effective access

@@ -542,14 +542,17 @@ func (a ACL) Fits() bool {
 //     with file inherit alone passes through it inherit-only.
 //   - A copy naming CREATOR OWNER or CREATOR GROUP names OWNER@ or GROUP@, so
 //     it follows a later chown.
+//   - A list a copy goes into is auto-inherited when a's is, and only then
+//     is the copy marked inherited. No other list flag passes on.
 //   - mode then applies as an and, limiting each effective allow to the
 //     bits mode gives its class as chmod's merge would (limited), never
 //     adding a right.
 //
 // Audit and alarm entries are inherited by the same rules, unlimited.
 func (a ACL) Inherit(dir bool, owner Principal, mode uint32) (ACL, bool) {
-	entries := inherit(a.Entries, dir)
-	out := ACL{Audit: inherit(a.Audit, dir)}
+	entries, flags := inherit(a.Entries, a.Flags, dir)
+	out := ACL{Flags: flags}
+	out.Audit, out.AuditFlags = inherit(a.Audit, a.AuditFlags, dir)
 	if len(entries) == 0 && len(out.Audit) == 0 {
 		return ACL{}, false
 	}
@@ -564,8 +567,9 @@ func (a ACL) Inherit(dir bool, owner Principal, mode uint32) (ACL, bool) {
 }
 
 // inherit is the copies of es a new file, or a new directory when dir, gets,
-// at most one of each (RFC 19 §4.4's table).
-func inherit(es []ACE, dir bool) []ACE {
+// at most one of each (RFC 19 §4.4's table), and the flags of the list they
+// make: auto-inherited when flags, es's own, say so, and none with no copy.
+func inherit(es []ACE, flags ACLFlags, dir bool) ([]ACE, ACLFlags) {
 	const flow = ACEFileInherit | ACEDirInherit | ACENoPropagate | ACEInheritOnly
 	var out []ACE
 	for _, e := range es {
@@ -580,7 +584,10 @@ func inherit(es []ACE, dir bool) []ACE {
 		default:
 			e.Flags |= ACEInheritOnly
 		}
-		e.Flags |= ACEInherited
+		e.Flags &^= ACEInherited
+		if flags&ACLAutoInherited != 0 {
+			e.Flags |= ACEInherited
+		}
 		switch e.Who {
 		case CreatorOwner:
 			e.Who = Owner
@@ -589,7 +596,10 @@ func inherit(es []ACE, dir bool) []ACE {
 		}
 		out = append(out, e)
 	}
-	return out
+	if len(out) == 0 {
+		return nil, 0
+	}
+	return out, flags & ACLAutoInherited
 }
 
 // Stored is the ACL as the store keeps it: an inheritable entry naming

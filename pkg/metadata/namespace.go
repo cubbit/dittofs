@@ -364,6 +364,14 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				if err != nil {
 					return err
 				}
+				// A list sent takes the inherited one's place whole, so what
+				// the parent's flags said of that one goes with it.
+				if set.Parts&entity.ACLAccess != 0 {
+					acl.Flags = 0
+				}
+				if set.Parts&entity.ACLAudit != 0 {
+					acl.AuditFlags = 0
+				}
 				acl = set.Over(acl)
 			}
 			// The list built is within RFC 19 §2.8's limit or the create

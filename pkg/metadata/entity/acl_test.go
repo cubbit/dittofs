@@ -591,7 +591,7 @@ func TestInherit(t *testing.T) {
 		name      string
 		parent    ACE
 		mode      uint32
-		file, dir []ACE // each with the inherited flag beside
+		file, dir []ACE // each with the inherited flag beside, under an auto-inherited list
 	}{
 		{"neither flag", entry(0, full, staff), 0o777, nil, nil},
 		{"file inherit", entry(f, full, staff), 0o777, []ACE{entry(0, full, staff)}, []ACE{entry(f|io, full, staff)}},
@@ -619,30 +619,41 @@ func TestInherit(t *testing.T) {
 		{"the new file's owner by name, whom the owner bits limit", entry(f|d, full, alice), 0o707,
 			[]ACE{entry(0, full, alice)}, []ACE{entry(f|d, full, alice)}},
 	} {
-		for _, dir := range []bool{false, true} {
+		for i := range 4 {
+			dir, auto := i&1 != 0, i&2 != 0
 			want := slices.Clone(c.file)
 			if dir {
 				want = slices.Clone(c.dir)
 			}
-			for i := range want {
-				want[i].Flags |= ACEInherited
+			// The parent's entry is itself inherited, and its list protected
+			// and defaulted, none of which passes on.
+			parent, flags, wantFlags := c.parent, ACLProtected|ACLDefaulted, ACLFlags(0)
+			parent.Flags |= ACEInherited
+			if auto {
+				flags |= ACLAutoInherited
+				for i := range want {
+					want[i].Flags |= ACEInherited
+				}
+				if len(want) > 0 {
+					wantFlags = ACLAutoInherited
+				}
 			}
-			got, ok := ACL{Entries: []ACE{c.parent}}.Inherit(dir, alice, c.mode)
-			if ok != (len(want) > 0) || !slices.Equal(got.Entries, want) {
-				t.Errorf("%s, a directory %v: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got.Entries, want)
+			got, ok := ACL{Entries: []ACE{parent}, Flags: flags}.Inherit(dir, alice, c.mode)
+			if ok != (len(want) > 0) || !slices.Equal(got.Entries, want) || got.Flags != wantFlags || got.AuditFlags != 0 {
+				t.Errorf("%s, a directory %v, auto-inherited %v: inherits %v\n %+v\nwant\n %+v with flags %b", c.name, dir, auto, ok, got, want, wantFlags)
 			}
 			// An audit entry is inherited the same, but no mode limits it.
 			if c.mode != 0o777 {
 				continue
 			}
-			audit := c.parent
+			audit := parent
 			audit.Type = ACEAudit
 			for i := range want {
 				want[i].Type = ACEAudit
 			}
-			got, ok = ACL{Audit: []ACE{audit}}.Inherit(dir, alice, 0)
-			if ok != (len(want) > 0) || len(got.Entries) != 0 || !slices.Equal(got.Audit, want) {
-				t.Errorf("%s, a directory %v, audited: inherits %v\n %+v\nwant\n %+v", c.name, dir, ok, got, want)
+			got, ok = ACL{Audit: []ACE{audit}, AuditFlags: flags}.Inherit(dir, alice, 0)
+			if ok != (len(want) > 0) || len(got.Entries) != 0 || !slices.Equal(got.Audit, want) || got.Flags != 0 || got.AuditFlags != wantFlags {
+				t.Errorf("%s, a directory %v, auto-inherited %v, audited: inherits %v\n %+v\nwant\n %+v with flags %b", c.name, dir, auto, ok, got, want, wantFlags)
 			}
 		}
 	}

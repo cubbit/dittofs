@@ -1185,7 +1185,6 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	r, err := s.Create(ctx, admin, d, []byte("listed"), args(0o644, vfs.ACLAccess, vfs.ACL{Entries: sent}))
 	s.must(t, err)
 	kept := everyoneAudit
-	kept.Flags |= entity.ACEInherited
 	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: sent, Audit: []entity.ACE{kept}}); r.File.Mode != 0o660 || !reflect.DeepEqual(got, want) {
 		t.Errorf("the administrator's create with an access list: mode %o and ACL %+v; want 660, the list's own bits, and %+v", r.File.Mode, got, want)
 	}
