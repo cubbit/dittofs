@@ -221,7 +221,7 @@ type NewFile struct {
 	Xattrs   []entity.Xattr
 	Target   []byte
 	Device   entity.DeviceID
-	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
+	Attrs    entity.Attrs // owner, group, birth, access, modify and the markers, when the request names them
 	Verifier []byte
 }
 

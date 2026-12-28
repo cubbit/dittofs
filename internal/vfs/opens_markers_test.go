@@ -1,13 +1,13 @@
 package vfs
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
-	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -195,53 +195,96 @@ func TestAnOverwriteSetsReadOnlyLast(t *testing.T) {
 	}
 }
 
-// A watch hears the markers an overwrite set, one whose truncate then failed
-// included.
-func TestAnOverwriteReportsItsMarkers(t *testing.T) {
+// Every disposition that overwrites replaces the markers, by name or by handle.
+func TestEveryOverwriteReplacesTheMarkers(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
-	s.marked(t, 0o644, 0)
-	alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
-	s.must(t, errOf(s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: openstate.ChangeAttrs})))
-	s.fail(contenttest.OpTruncate, vfs.ErrIO)
-	if _, err := s.Open(ctx, alice, overwriting(s.fs.Root, "f", markArchive, entity.ReadData)); !errors.Is(err, vfs.ErrIO) {
-		t.Fatalf("an overwrite whose truncate fails: %v, want ErrIO", err)
-	}
-	if what := heard(t, s, cb, "f")["f"]; what&openstate.ChangeAttrs == 0 || what&openstate.ChangeSize != 0 {
-		t.Errorf("the failed overwrite was reported as %b, want ChangeAttrs and no size", what)
+	h := s.marked(t, 0o644, 0)
+	alice := s.smb(t, "alice-pc", s.alice.Principal)
+	for _, d := range []vfs.Disposition{vfs.Overwrite, vfs.OverwriteOrCreate, vfs.Supersede} {
+		for _, by := range []string{"name", "handle"} {
+			s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(0), nil, nil)))
+			req := overwriting(s.fs.Root, "f", markArchive, entity.ReadData)
+			req.Disposition = d
+			if by == "handle" {
+				req.Dir, req.Name, req.H = nil, nil, h
+			}
+			if r, err := s.Open(ctx, alice, req); err != nil || r.File.Flags != markArchive {
+				t.Errorf("an open of disposition %v by %s: flags %b, %v; want %b", d, by, r.File.Flags, err, markArchive)
+			}
+		}
 	}
 }
 
-// The store replaces markers for an overwrite alone: no other flag, no
-// directory or link, and not for a caller without both write data and write
-// attributes.
-func TestTheStoreReplacesMarkersAlone(t *testing.T) {
-	s := newAttrs(t)
-	ctx := t.Context()
-	files := s.fs.Store.Files()
-	h := s.marked(t, 0o644, 0)
-	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o777))
-	set := func(ctx context.Context, id entity.Identity, h vfs.Handle, x entity.FileFlags) error {
-		return storeErr(errOf(files.OverwriteMarkers(ctx, id, h, x, x)))
+// An overwrite whose markers the store fails to set is refused and undone: at
+// the first ones the content stands, at the read-only one the file is empty and
+// may still be written.
+func TestAnOverwriteWhoseMarkersFailIsUndone(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fails int // which OverwriteMarkers fails, from 1
+		flags entity.FileFlags
+		empty bool
+	}{
+		{name: "the first markers", fails: 1},
+		{name: "the read-only marker", fails: 2, flags: markArchive, empty: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := &failKV{}
+			sh := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+			sh.must(t, sh.tab.Recovery().ServeShard(t.Context(), sh.share, 0, 1))
+			s := &attrs{shares: sh, alice: sh.user(t, "alice", "", sh.share, entity.AccessReadWrite)}
+			ctx := t.Context()
+			h := s.marked(t, 0o644, 0)
+			alice := s.smb(t, "alice-pc", s.alice.Principal)
+			sets := 0
+			db.failing(func(update bool) error {
+				if update && onStack("metadata.Files.OverwriteMarkers") {
+					if sets++; sets == c.fails {
+						return errors.New("disk gone")
+					}
+				}
+				return nil
+			})
+			if _, err := s.Open(ctx, alice, overwriting(s.fs.Root, "f", markArchive|markReadOnly, entity.ReadData)); !errors.Is(err, vfs.ErrUnavailable) {
+				t.Errorf("the overwrite: %v, want ErrUnavailable", err)
+			}
+			db.failing(nil)
+			if f, err := s.GetAttr(ctx, proven(s.fs.Admin.Principal, inLab), h); err != nil || f.Flags != c.flags || (f.Size == 0) != c.empty {
+				t.Errorf("the file after: flags %b, size %d, %v; want %b, empty %v", f.Flags, f.Size, err, c.flags, c.empty)
+			}
+			alone := byName(s.fs.Root, "f", vfs.OpenExisting, entity.ReadData)
+			alone.Deny = entity.ReadData
+			if _, err := s.Open(ctx, alice, alone); err != nil {
+				t.Errorf("an open denying read after the refused one: %v, want none held beside it", err)
+			}
+		})
 	}
-	if err := set(ctx, s.fs.Admin, h, entity.FlagImmutable); !errors.Is(err, vfs.ErrInvalid) {
-		t.Errorf("immutable set as a marker: %v, want ErrInvalid", err)
-	}
-	if err := set(ctx, s.fs.Admin, d, markHidden); !errors.Is(err, vfs.ErrIsDir) {
-		t.Errorf("a directory's markers replaced: %v, want ErrIsDir", err)
-	}
-	link, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "link", metadata.Symlink("f"))
-	if err := set(ctx, s.fs.Admin, link, markHidden); !errors.Is(err, vfs.ErrInvalid) {
-		t.Errorf("a symbolic link's markers replaced: %v, want ErrInvalid", err)
-	}
-	for what, granted := range map[string]entity.AccessMask{"write data": entity.WriteData, "write attributes": entity.WriteAttributes} {
-		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | granted, Who: entity.Everyone}}}
-		s.must(t, errOf(files.SetACL(ctx, s.fs.Admin, h, acl)))
-		if err := set(ctx, entity.Identity{Principal: s.bob.Principal}, h, markHidden); !errors.Is(err, vfs.ErrAccess) {
-			t.Errorf("markers replaced by a caller granted %s alone: %v, want ErrAccess", what, err)
-		}
-	}
-	if f := s.record(t, h); f.Flags != 0 {
-		t.Errorf("the flags after the refusals are %b, want none", f.Flags)
+}
+
+// A watch hears what an overwrite changed: the markers alone where its truncate
+// failed after them, else the size and times too.
+func TestAnOverwriteReportsItsMarkers(t *testing.T) {
+	for name, c := range map[string]struct {
+		fails error
+		want  openstate.ChangeMask
+	}{
+		"a truncate that fails": {vfs.ErrIO, openstate.ChangeAttrs},
+		"a truncate that works": {nil, openstate.ChangeAttrs | openstate.ChangeSize | openstate.ChangeTimes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newAttrs(t)
+			ctx := t.Context()
+			s.marked(t, 0o644, 0)
+			alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
+			s.must(t, errOf(s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: c.want})))
+			s.fail(contenttest.OpTruncate, c.fails)
+			if _, err := s.Open(ctx, alice, overwriting(s.fs.Root, "f", markArchive, entity.ReadData)); !errors.Is(err, c.fails) {
+				t.Fatalf("the overwrite: %v, want %v", err, c.fails)
+			}
+			if what := heard(t, s, cb, "f")["f"]; what != c.want {
+				t.Errorf("the overwrite was reported as %b, want %b", what, c.want)
+			}
+		})
 	}
 }

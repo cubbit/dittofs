@@ -44,6 +44,7 @@ func Run(t *testing.T, open Opener) {
 		{"FlagMask", testFlagMask},
 		{"EmptyFlagMask", testEmptyFlagMask},
 		{"FlagMaskJudged", testFlagMaskJudged},
+		{"OverwriteMarkers", testOverwriteMarkers},
 		{"SparseOnADirectory", testSparseOnADirectory},
 		{"FlagMaskRace", testFlagMaskRace},
 		{"FlagMaskTwoCallers", testFlagMaskTwoCallers},

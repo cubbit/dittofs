@@ -208,6 +208,10 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 // overwrite's right, write data and write attributes, not ownership (RFC 7
 // §7.7). A mask naming any other flag, and a file with no content to replace,
 // a directory or a symbolic link, are refused.
+//
+// decision: a method of its own, though RFC 7 §7.7 gives this right to SetAttrs
+// through the open's grant, which SetAttrs does not take. Fold it into SetAttrs
+// once that takes an OpenGrant.
 func (f Files) OverwriteMarkers(ctx context.Context, id entity.Identity, h entity.Handle, flags, mask entity.FileFlags) (entity.File, error) {
 	if mask&^entity.Markers != 0 {
 		return entity.File{}, merrs.NewInvalidArgumentError("an overwrite replaces the markers alone")

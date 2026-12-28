@@ -1471,6 +1471,53 @@ func testEmptyFlagMask(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §7.7: an overwrite replaces the markers its mask names and no other
+// flag, by write data and write attributes together and not ownership, on a file
+// with content alone, moving Change and the version.
+func testOverwriteMarkers(t *testing.T, kvo Opener) {
+	const hidden, archive, sparse = entity.FlagHidden, entity.FlagArchive, entity.FlagSparse
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "f", regular(0o644))
+	link, _ := f.create(alice, pub, "link", metadata.Symlink("f"))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(archive|sparse), nil, nil)))
+	allow := func(m entity.AccessMask) {
+		t.Helper()
+		must(t, errOf(files.SetACL(ctx, f.admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | m, Who: entity.Everyone}}})))
+	}
+	refused := func(what string, who entity.Identity, h entity.Handle, x entity.FileFlags, code merrs.ErrorCode) {
+		t.Helper()
+		before, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if _, err := files.OverwriteMarkers(ctx, who, h, x, x); !isCode(err, code) {
+			t.Errorf("%s: %v, want code %v", what, err, code)
+		}
+		after, err := files.Get(ctx, f.admin, h)
+		must(t, err)
+		if after.Flags != before.Flags || after.Version != before.Version {
+			t.Errorf("%s: flags %b, version %v after it; want %b and %v, unchanged", what, after.Flags, after.Version, before.Flags, before.Version)
+		}
+	}
+	refused("immutable set as a marker", f.admin, h, entity.FlagImmutable, merrs.ErrInvalidArgument)
+	refused("a directory's markers", f.admin, pub, hidden, merrs.ErrIsDirectory)
+	refused("a symbolic link's markers", f.admin, link, hidden, merrs.ErrInvalidArgument)
+	allow(entity.WriteData)
+	refused("a caller granted write data alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteAttributes)
+	refused("a caller granted write attributes alone", bob, h, hidden, merrs.ErrAccessDenied)
+	allow(entity.WriteData | entity.WriteAttributes)
+	before, err := files.Get(ctx, f.admin, h)
+	must(t, err)
+	got, err := files.OverwriteMarkers(ctx, bob, h, hidden, hidden|archive)
+	must(t, err)
+	if got.Flags != hidden|sparse || !got.Change.After(before.Change) || got.Version == before.Version {
+		t.Errorf("hidden set and archive cleared: flags %b, Change %v, version %v; want %b, both past %v and %v",
+			got.Flags, got.Change, got.Version, hidden|sparse, before.Change, before.Version)
+	}
+}
+
 // RFC 7 §2.1, §7.8: a masked change is judged on the flags it leaves, as an
 // unmasked one is. Only a privileged caller turns immutable or append-only,
 // and a file holding either accepts no other change.
