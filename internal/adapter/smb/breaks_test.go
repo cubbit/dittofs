@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
@@ -140,6 +141,28 @@ func (l *lending) holds(t *testing.T, c *client) *holder {
 	h := <-l.echoed
 	h.client, h.tree = c, c.connects(t, l.svc.Store.Share.Name)
 	return &h
+}
+
+// on is a request on the client's tree.
+func (h *holder) on(cmd uint16, body ...byte) smbclient.Request {
+	r := h.Request(cmd, body...)
+	r.Tree = h.tree
+	return r
+}
+
+// cancel is the CANCEL of r, which takes no message ID of its own.
+func (h *holder) cancel(r smbclient.Request) []byte {
+	return h.Encode(smbclient.Request{Command: cmdCancel, ID: r.ID, Session: r.Session, Tree: r.Tree, Body: empty})
+}
+
+// sends sends rs, each in a record of its own.
+func (h *holder) sends(t *testing.T, rs ...smbclient.Request) {
+	t.Helper()
+	var msgs [][]byte
+	for _, r := range rs {
+		msgs = append(msgs, h.Encode(r))
+	}
+	send(t, h.Client, msgs...)
 }
 
 // file makes a file in the share and returns its handle.

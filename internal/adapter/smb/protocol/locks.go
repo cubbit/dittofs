@@ -10,8 +10,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// closeWait bounds the calls that take back the LOCKs waiting on a session's opens
-// as it ends, as RFC 20 §4.3 bounds the closes of a tree's.
+// closeWait bounds the calls that take back the waiting LOCKs and the watches of a
+// session's opens as it ends, as RFC 20 §4.3 bounds the closes of a tree's.
 const closeWait = 30 * time.Second
 
 // OpenLocks is what happens to one open's LOCKs, one step at a time, and the one

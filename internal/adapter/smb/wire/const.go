@@ -197,6 +197,7 @@ const ReparseTagSymlink = 0xA000000C
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
 	StatusPending                = 0x00000103
+	StatusNotifyCleanup          = 0x0000010B
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
 	StatusNoMoreEAs              = 0x80000012

@@ -15,11 +15,10 @@ import (
 
 // The answers a command's handler returns beside its reply that MS-SMB2
 // 3.3.4.4 does not count as failures, each returned by that command alone; an
-// IOCTL's are its control codes'.
+// IOCTL's are its control codes', and a CHANGE_NOTIFY's is protocol.ErrNotifyEnumDir.
 var (
 	errMoreProcessing = errors.New("smb: the sign-in takes another leg")
 	errInfoCut        = errors.New("smb: the information is cut to the client's buffer")
-	errNotifyEnumDir  = errors.New("smb: more changes than the client's buffer lists")
 )
 
 // errorTable is SMB's error table (RFC 22 §16.5): every service error, core's
@@ -224,6 +223,7 @@ func errorTable(h holds) *core.ErrorTable {
 		{Err: errNoRecord, Status: wire.StatusInsufficientResources},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
+		{Err: protocol.ErrNotifyCleanup, Status: wire.StatusNotifyCleanup},
 
 		// An acknowledgement of a break, a lease's and an oplock's.
 		{Err: errNoLeaseBreak, Status: wire.StatusUnsuccessful},
@@ -234,7 +234,7 @@ func errorTable(h holds) *core.ErrorTable {
 		// No failures (RFC 22 §16.5).
 		{Err: errMoreProcessing, Ops: []uint32{wire.CommandSessionSetup}, Status: wire.StatusMoreProcessingRequired, NotFailure: true},
 		{Err: errInfoCut, Ops: []uint32{wire.CommandQueryInfo}, Status: wire.StatusBufferOverflow, NotFailure: true},
-		{Err: errNotifyEnumDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusNotifyEnumDir, NotFailure: true},
+		{Err: protocol.ErrNotifyEnumDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusNotifyEnumDir, NotFailure: true},
 		{Err: ioctl.ErrPipeCut, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusBufferOverflow, NotFailure: true},
 		{Err: ioctl.ErrReparseCut, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusBufferOverflow, NotFailure: true},
 		{Err: ioctl.ErrCopyLimits, Ops: []uint32{wire.CommandIoctl}, Status: wire.StatusInvalidParameter, NotFailure: true},
@@ -253,7 +253,7 @@ func receives() []error {
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,
-		protocol.ErrTooManySessions, gss.ErrTooManyExchanges, errNoRecord,
+		protocol.ErrTooManySessions, gss.ErrTooManyExchanges, errNoRecord, protocol.ErrNotifyCleanup,
 		errNoLeaseBreak, errLeaseState, errNoOplockBreak, errOplockLevel,
 	})
 }

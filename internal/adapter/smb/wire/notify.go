@@ -1,14 +1,6 @@
 package wire
 
-import (
-	"errors"
-
-	"github.com/cubbit/dittofs/pkg/resources"
-)
-
-// ErrNotifyBuffer is a CHANGE_NOTIFY reply whose entries pass the bytes it may
-// take.
-var ErrNotifyBuffer = errors.New("smb: notification entries past the reply's buffer")
+import "unicode/utf16"
 
 // ChangeNotifyRequest is MS-SMB2 2.2.35's CHANGE_NOTIFY request.
 type ChangeNotifyRequest struct {
@@ -23,7 +15,7 @@ type ChangeNotifyRequest struct {
 
 // ChangeNotifyResponse is MS-SMB2 2.2.36's CHANGE_NOTIFY response. Its
 // entries' maximum is MaxTransactSize (RFC 22 section 3.3), past which no
-// request may ask; EncodeWithin holds them to what one did ask.
+// request may ask; NotifySize tells what is past what one did ask.
 type ChangeNotifyResponse struct {
 	_       uint16                  `smb2:"size=9,empty"`
 	_       uint16                  `smb2:"name=OutputBufferOffset"`
@@ -31,9 +23,15 @@ type ChangeNotifyResponse struct {
 	Entries []FileNotifyInformation `smb2:"offset=OutputBufferOffset,len=OutputBufferLength,max=8388608,align=4,chain=NextEntryOffset,pad"`
 }
 
-// notifyFixed is the length of a CHANGE_NOTIFY response's fixed part:
+// NotifyFixed is the length of a CHANGE_NOTIFY response's fixed part:
 // StructureSize, OutputBufferOffset and OutputBufferLength.
-const notifyFixed = 2 + 2 + 4
+const NotifyFixed = 2 + 2 + 4
+
+const (
+	notifyNameAt = 4 + 4 + 4 // where an entry's name begins, after its three fields
+	notifyAlign  = 4         // what each entry begins at a multiple of
+	utf16Unit    = 2
+)
 
 // FileNotifyInformation is MS-FSCC 2.7.1's FILE_NOTIFY_INFORMATION: one
 // change, by the name of what changed relative to the directory watched. Each
@@ -47,17 +45,21 @@ type FileNotifyInformation struct {
 	FileName string `smb2:"len=FileNameLength,max=65534,utf16"`
 }
 
-// EncodeWithin is EncodeWire with the entries, their padding counted, held to
-// limit bytes, the request's OutputBufferLength or less. It refuses entries
-// past it with ErrNotifyBuffer, out left as it was: they are sent all or none
-// (RFC 22 section 8). Entries past their own maxima pass any limit and are
-// refused the same.
-func (x *ChangeNotifyResponse) EncodeWithin(limit int, v uint32, out *resources.Buf) error {
-	start := len(out.B)
-	err := x.EncodeWire(v, out)
-	if errors.Is(err, errMax) || err == nil && len(out.B)-start-notifyFixed > limit {
-		out.B = out.B[:start]
-		return ErrNotifyBuffer
+// Size is the bytes x takes in a response, but for what pads it to a multiple of 4.
+func (x *FileNotifyInformation) Size() int {
+	n := notifyNameAt
+	for _, r := range x.FileName {
+		n += utf16Unit * utf16.RuneLen(r)
 	}
-	return err
+	return n
+}
+
+// NotifySize is the length of a response's Buffer that holds entries, a name that can't
+// be written counted as if it could: each entry's Size and its padding, the last one's
+// too.
+func NotifySize(entries []FileNotifyInformation) (n int) {
+	for i := range entries {
+		n += (entries[i].Size() + notifyAlign - 1) &^ (notifyAlign - 1)
+	}
+	return n
 }

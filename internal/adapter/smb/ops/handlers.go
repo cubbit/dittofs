@@ -26,6 +26,10 @@ type Handlers struct {
 	// Settings is the adapter's settings now, which bound how long a request is
 	// held.
 	Settings func() settings.SMB
+	// Changes is what the changes kept for the opens' next CHANGE_NOTIFYs are charged
+	// to.
+	Changes *resources.Budget
 
-	waits lockWaits
+	waits   lockWaits
+	watches watches
 }

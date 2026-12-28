@@ -2,23 +2,15 @@ package smb
 
 import (
 	"context"
-	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// errNoDelivery is a change notification, which SMB does not deliver yet, so the
-// service does not take it as delivered.
-var errNoDelivery = errors.New("smb: no change notification is delivered")
-
 // callbacks is what the service calls every client of the adapter back through: the
 // adapter's sessions, and the requests its handlers hold waiting, but nothing about
 // files (RFC 20 §3.3). Each callback names what it is for.
-//
-// It sends no change notification yet: Notify fails, so the service takes no change
-// as delivered.
 type callbacks struct {
 	sessions *protocol.Registry
 	handlers *ops.Handlers
@@ -34,16 +26,18 @@ func (c callbacks) RecallGrant(
 	return c.sessions.Break(s, openers, g, to)
 }
 
-// Notify delivers nothing, and says so.
-func (callbacks) Notify(context.Context, vfs.WatchID, []vfs.Change) error {
-	return errNoDelivery
+// Notify answers the CHANGE_NOTIFY that waits for the watch's changes, or keeps them for
+// the next (RFC 22 §8). It never fails, since the service sends none of them again.
+func (c callbacks) Notify(_ context.Context, w vfs.WatchID, changes []vfs.Change) error {
+	c.handlers.Notify(w, changes)
+	return nil
 }
 
 // Revoked ends the client's trees of a share that was removed or moved (RFC 22
-// §6.3), and answers the LOCKs that wait on them, or on any open of a client whose
-// every state was released (§7).
+// §6.3), and answers what waits on them, or on any open of a client whose every state
+// was released (§7, §8).
 //
-// ponytail: a LOCK that waits on a shard whose state was lost is not answered. On one
+// ponytail: what waits on a shard whose state was lost is not answered. On one
 // node that state is lost only with the node, and the request with it. Answer the
 // shard's once a shard can be lost while the adapter runs.
 func (c callbacks) Revoked(_ context.Context, what vfs.Revocation) {
