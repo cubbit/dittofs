@@ -19,6 +19,9 @@ type source struct {
 	staging map[TenantID]*tenant // added, their Rebuild still running, cancelled or not
 	runs    map[*run]struct{}    // in flight, a cancelled tenant's too
 	held    map[Key]*run         // keys a cancelled tenant's run still has
+	turn    turn                 // among the instance's sources
+	floor   float64              // the highest pass picked among its tenants
+	working float64              // the weights of its tenants with work, as of this pass
 }
 
 // tenant returns id's tenant, or nil for one absent or cancelled, and whether
@@ -181,6 +184,8 @@ func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c T
 		}
 
 		live.change(c, now)
+
+		// A changed weight moves the bounds, so an entry held back may run now.
 		s.wakeUp()
 
 		return nil
