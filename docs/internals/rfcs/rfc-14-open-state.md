@@ -2129,7 +2129,7 @@ as this table says; the rows for locks, setuid and handle caching are §7's,
 
 | Grant | Broken by another client's |
 | --- | --- |
-| read | open whose access includes write or delete, or whose deny includes read; write; set-attribute; rename or unlink of the file |
+| read | open whose access includes write or delete, whose deny includes read, or that overwrites the file; write; set-attribute; rename or unlink of the file |
 | write | open, whatever its access, but a stat open; read; write; set-attribute; rename or unlink of the file |
 | handle | only what §6 says: a deny-mode conflict over an open it covers, before the conflict is refused |
 
@@ -2137,7 +2137,9 @@ The same client under the grant's key never breaks it ([§2.4](#2.4%20CachingGra
 **A stat open breaks nothing.** An open whose access holds only
 read-attributes, write-attributes and synchronize, plus read-control against
 a lease, breaks no grant, whatever its deny (MS-FSA 2.1.4.12), so a
-client listing a directory's attributes keeps another's lease. The set is
+client listing a directory's attributes keeps another's lease. An open that
+overwrites the file is no stat open: it is judged as one asking write data,
+whatever it asks. The set is
 narrower than [§6](#6.%20A%20deny%20mode%20is%20checked%20at%20open)'s: an
 open asking for extended attributes or the security descriptor is outside the
 sharing check but still breaks write caching. "Against a lease" reads the grant,
@@ -3554,6 +3556,7 @@ type OpenRequest struct {
 	Access, Deny  Access
 	Durability    Durability
 	Durable       *DurableKeys  // an SMB-durable or persistent open's keys
+	Overwrites    bool          // the open empties the file it finds, so it breaks other clients' grants as one asking write data (§5.2); its own access and deny check are unchanged
 	DeleteOnClose bool
 	Lease         LeaseKey      // the key of the grant to cover it; zero: none
 	Conn          []Principal   // SMB: the principals of the other sessions on the create's connection; one among an existing lease's openers lets the caller join it (§2.4)

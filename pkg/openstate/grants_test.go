@@ -1481,6 +1481,85 @@ func TestStatOpenBreaksNoGrant(t *testing.T) {
 	}
 }
 
+// An open that overwrites breaks another's grants as a write does, whatever it
+// asks, and keeps only the access it asked; the caller's own lease stands.
+func TestAnOverwritingOpenBreaksReadCaching(t *testing.T) {
+	const attrs = entity.ReadAttributes | entity.Synchronize
+	for _, c := range []struct {
+		name     string
+		access   entity.AccessMask
+		key      LeaseKey // of the overwriting open, by the client it names
+		overs    bool
+		recalled bool
+	}{
+		{name: "reading", access: rd, overs: true, recalled: true},
+		{name: "reading attributes", access: attrs, overs: true, recalled: true},
+		{name: "reading, overwriting nothing", access: rd},
+		{name: "under the lease's own key", access: rd, key: LeaseKey{1}, overs: true},
+		{name: "under another key of its client", access: rd, key: LeaseKey{2}, overs: true, recalled: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			a, who := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
+			if c.key != (LeaseKey{}) {
+				who = a
+			}
+			file := anyFile()
+			_, g := f.grantOpen(t, a, file, OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: rh})
+			req := OpenRequest{Access: c.access, Lease: c.key, Overwrites: c.overs}
+			_, err := f.open(who, file, req)
+			r := f.sink.takeRecalls()
+			if !c.recalled {
+				if err != nil || len(r) != 0 {
+					t.Errorf("the open: %v, recalls %+v; want it granted and none", err, r)
+				}
+				return
+			}
+			if delayedFor(err) != DelayRecall || len(r) != 1 || r[0].g.ID != g.ID || r[0].to != GrantNone {
+				t.Fatalf("the open: %v, recalls %+v; want ErrDelay and the lease recalled to none", err, r)
+			}
+			if err := f.ack(a, g, GrantNone); err != nil {
+				t.Fatal(err)
+			}
+			if o := f.mustOpen(t, who, file, req); o.Mode.Access != c.access {
+				t.Errorf("the open once the lease ended holds %#x, want %#x", o.Mode.Access, c.access)
+			}
+		})
+	}
+}
+
+// An owner that opens its file again to overwrite it, by an upgrade or by a
+// reclaim in a shard that lost nothing, breaks another client's delegation and
+// keeps its own.
+func TestAnOwnersOverwriteBreaksOnlyOthersDelegations(t *testing.T) {
+	for _, reclaim := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reclaim %v", reclaim), func(t *testing.T) {
+			f := newFixture(t)
+			a, c := f.caller(t, nfsAs("a", entity.RecoverStatus)), f.caller(t, nfsAs("c", entity.RecoverStatus))
+			f.oweElsewhere(t, c)
+			file := in(5)
+			req := OpenRequest{Access: rd, Owner: owner(c, "oo"), Want: GrantRead}
+			_, mine := f.grantOpen(t, c, file, req)
+			_, others := f.grantOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "oo"), Want: GrantRead})
+			if mine == nil || others == nil {
+				t.Fatalf("delegations %v and %v, want both", mine, others)
+			}
+			req.Overwrites, req.Reclaim = true, reclaim
+			_, err := f.open(c, file, req)
+			if r := f.sink.takeRecalls(); delayedFor(err) != DelayRecall || len(r) != 1 || r[0].g.ID != others.ID {
+				t.Fatalf("the overwrite: %v, recalls %+v; want ErrDelay and the other client's delegation alone", err, r)
+			}
+			if err := f.ack(a, others, GrantNone); err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.open(c, file, req)
+			if r := f.sink.takeRecalls(); err != nil || len(r) != 0 {
+				t.Errorf("the overwrite once the delegation ended: %v, recalls %+v; want it answered and the owner's own kept", err, r)
+			}
+		})
+	}
+}
+
 // A change through an open treats as the caller's own only the grant under
 // that open's lease key: another key of the same client is broken as another
 // client's would be. With no open named, every grant of the client is its own.
