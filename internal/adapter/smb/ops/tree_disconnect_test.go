@@ -203,3 +203,17 @@ func TestADisconnectOutlivesItsConnection(t *testing.T) {
 		}
 	})
 }
+
+// Closes that block share the disconnect's one 30 s: the first returns after
+// 20 s and the second is ended at 30 s.
+func TestADisconnectsSlowClosesShareOneContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOpened(t, 2)
+		slow := f.Faults.Hold(vfs.OpClose)
+		f.Faults.Hold(vfs.OpClose) // never released
+		time.AfterFunc(20*time.Second, slow.Release)
+		if took, _ := f.disconnect(t, "two slow Closes"); took != 30*time.Second {
+			t.Errorf("the disconnect took %s, want 30s", took)
+		}
+	})
+}
