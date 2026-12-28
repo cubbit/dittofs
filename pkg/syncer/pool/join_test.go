@@ -521,6 +521,7 @@ func TestCancelledDemandsLeaveNoBackgroundReadInTheirQueue(t *testing.T) {
 		b := openFlow(t, e.s, e.id)
 
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		defer release() // a Fatalf below ends the test without the hold left up
 		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
 		var reads []<-chan result
@@ -587,6 +588,7 @@ func TestCancelledDemandLeavesAClosedFlowsReadInPlace(t *testing.T) {
 		b := openFlow(t, e.s, e.id)
 
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		defer release() // a Fatalf below ends the test without the hold left up
 		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
 		synctest.Wait()
 		read := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
@@ -598,8 +600,17 @@ func TestCancelledDemandLeavesAClosedFlowsReadInPlace(t *testing.T) {
 			t.Fatalf("A's Close = %v, want nil", err)
 		}
 		cancel()
-		if res := <-demand; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
-			t.Fatalf("the cancelled demand yielded %v, want context.Canceled once", res.errs)
+		select {
+		case res := <-demand:
+			if len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+				t.Fatalf("the cancelled demand yielded %v, want context.Canceled once", res.errs)
+			}
+		// Backstop: a cancelled call returns at once. A Return to the closed
+		// flow panics instead, and the deferred leave then blocks on the half's
+		// lock, which stops the bubble's clock, so that case ends at the test
+		// binary's timeout with the panic in its dump.
+		case <-time.After(time.Minute):
+			t.Fatalf("the cancelled demand has not returned once A's flow closed, want it ended by its cancel")
 		}
 		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{Demand: 1}) {
 			t.Errorf("B's queue depth after A's close and the cancel = %+v, want A's read still in it", d)
@@ -1868,6 +1879,7 @@ func TestJoinerOfTheLastChunkIsServedPastItsLengthInADamagedHeader(t *testing.T)
 		name, cs, ranges := e.putBlock(t, 1)
 		last := len(ranges) - 1
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		defer release() // a Fatalf below ends the test without the hold left up
 		undo, _ := e.faults(t).Flip(ranges[0].Range.Off-lengthWord, everyGet)
 		defer undo()
 		starter := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
