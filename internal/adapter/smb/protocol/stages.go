@@ -19,13 +19,7 @@ var (
 	_ core.Router      = (*router)(nil)
 )
 
-var (
-	errForeign = errors.New("smb: a header this stage did not decode")
-
-	// ErrCancel is a CANCEL, which is answered nothing (MS-SMB2 3.3.5.16): the
-	// router refuses it, and the stages' table maps this to a row with no reply.
-	ErrCancel = errors.New("smb: a CANCEL is answered nothing")
-)
+var errForeign = errors.New("smb: a header this stage did not decode")
 
 // header is a request's SMB2 header, where it lies in its record and the
 // connection it came on.
@@ -52,6 +46,8 @@ type header struct {
 	flaw    error // what is wrong with it, for Unwrap to refuse
 	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
+	owed    uint16 // what its interim withheld, for its final reply to grant
+	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
 	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
 }
@@ -132,10 +128,22 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	// with a status alone, and the client reads only the second. Overturned if
 	// core comes to send two replies under one header.
 	if !v.granted {
-		v.grant, v.granted = v.conn.credits.grant(v.h.Credits()), true
+		if v.async != 0 {
+			// Not before: a parked request has this header long before its
+			// reply, and the client none of these credits until then.
+			v.conn.credits.settle(v.owed)
+			v.grant = v.owed
+		} else {
+			v.grant = v.conn.credits.grant(v.h.Credits())
+		}
+		v.granted = true
 	}
 	at := len(out.B)
-	out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)
+	if v.async != 0 {
+		out.B = wire.AppendAsyncReply(out.B, v.h, uint32(s), v.grant, v.async)
+	} else {
+		out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)
+	}
 	if s == 0 && v.h.Command() == wire.CommandTreeConnect && v.state != nil && v.state.Tree != nil {
 		(*wire.Header)(out.B[at:]).SetTreeID(v.state.Tree.ID)
 	}
@@ -236,22 +244,11 @@ type routed struct {
 // tree or open. A request's level past that is what its session and tree
 // reach; no stage keeps either yet, so none has one, and a row that needs a
 // session or a tree is refused before its handler runs, core.ErrNoSession.
-// Withdrawn once a request's session and tree are resolved here. A CANCEL is
-// refused here, ErrCancel, which the table maps to a row with no reply, so
-// every CANCEL counts in adapter_refusals_total{protocol="smb",stage="route"}
-// until CANCEL gets its own row. A CANCEL inside a compound ends the chain
-// there, as any refusal with no reply does: the members before it are
-// answered, and the members after it neither run nor are answered, a case
-// MS-SMB2 leaves undefined.
+// Withdrawn once a request's session and tree are resolved here.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	switch h.Op() {
-	case wire.CommandCancel: // answered nothing (MS-SMB2 3.3.5.16)
-		return r.table, nil, ErrCancel
-	case wire.CommandNegotiate:
-		if r.negotiated.Swap(true) {
-			r.conn.Close(ErrNegotiated)
-			return r.table, nil, ErrNegotiated
-		}
+	if h.Op() == wire.CommandNegotiate && r.negotiated.Swap(true) {
+		r.conn.Close(ErrNegotiated)
+		return r.table, nil, ErrNegotiated
 	}
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
 	if q.req.Version != 0 {

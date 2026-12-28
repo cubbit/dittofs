@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/netip"
@@ -334,6 +335,51 @@ func TestACallStillInTheServiceGetsAnInterim(t *testing.T) {
 			t.Errorf("the Create's final reply is %+v, want success", r)
 		}
 	})
+}
+
+// A request of an Unannounced row gets no interim, neither past the interval in
+// the service nor held between attempts: its one reply, with the PutFH's before
+// it, carries its own ID and grants what it asked (§4.6). Catches an interim
+// sent to a client that does not expect one, and a reply in the form that
+// follows one.
+func TestAnUnannouncedRequestHasOneReply(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clk := newManualClock()
+				s := newHeld(t, 1<<20, adapter.Deps{}, clk)
+				s.tp.Tables()[1].Ops[testproto.OpCreate].Unannounced = true
+				answer := func() { clk.Advance(10 * time.Millisecond) }
+				if held {
+					s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+				} else {
+					hold := s.faults.Hold(vfs.OpCreate)
+					defer hold.Release()
+					answer = hold.Release
+				}
+				msgs := s.heldChain(1, "f")
+				msgs[0].Credits, msgs[1].Credits = 2, 2
+				before := s.client.Balance()
+				s.serve(msgs...)
+				next := s.recvLater()
+				synctest.Wait()
+				if !held {
+					clk.Advance(time.Second)
+				}
+				if next.arrived() {
+					t.Fatalf("before the Create was answered the chain got %+v", next.rs)
+				}
+				answer()
+				<-next.done
+				if next.err != nil || len(next.rs) != 2 || next.rs[0].Status != testproto.StatusOK || next.rs[1].Interim || next.rs[1].ID != 2 || next.rs[1].Status != testproto.StatusOK {
+					t.Errorf("the chain is answered %+v (%v), want the PutFH's success and the Create's under its own ID", next.rs, next.err)
+				}
+				if got := s.client.Balance() - before; got != 4 {
+					t.Errorf("the replies granted %d credits, want two each", got)
+				}
+			})
+		})
+	}
 }
 
 // A held Create whose interim does not encode closes its connection as a

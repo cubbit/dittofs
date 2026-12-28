@@ -107,6 +107,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R25 | A connection has at most 511 pending requests; a drain's refusals do not count. | bound | RFC 22 §3.3 | T3.7 |
 | R26 | `Pends` is true only for a `CREATE` held on a lease or oplock break before the last member of a chain; any other held error there is `STATUS_INTERNAL_ERROR`. | MUST | RFC 22 §16.5 | T3.7 |
 | R27 | A synchronous `CANCEL`'s message ID and an asynchronous one's async ID name the same held request; a `CANCEL` that passes is never answered. | MUST | RFC 22 §4.1; RFC 20 §4.7 | T3.7, T3.9 |
+| R40 | A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` get no interim, however long the service takes: each is held as any other request and answered once, in the sync form. | MUST NOT | RFC 22 §16.5; RFC 20 §4.6 | T3.7 |
 
 ### 3.4 Errors
 
@@ -127,7 +128,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 - **D3, a command before `NEGOTIATE`.** MS-SMB2 3.3.5.2.2 disconnects with no reply. No row of the error table can say that: `NoReply` does not close, and `CloseAfter` is read only for a header's decode error. `Unwrap` therefore returns no header, which closes the connection (T3.3). `core` checks a request's version before its needs, so `ErrNotNegotiated` is never the answer; its row is `STATUS_INTERNAL_ERROR`, for totality. A `decision:` marker on the row says so. Prior art: none looked up.
 - **D4, `ErrNoFH` and `ErrTooLong`.** `ErrNoFH` is `STATUS_INVALID_HANDLE`, the answer of MS-SMB2 3.3.5.2.7.2 to a related member with no file ID. `ErrTooLong` is raised only for a compound row's member cap, which SMB has none of, so its row is `STATUS_INTERNAL_ERROR`, as §16.5 treats `ErrReplyTooBig`. A `decision:` marker on each row says when it would become reachable. Prior art: none looked up.
 - **D5, where keys come from.** The `Security` stage reads keys through a small interface it declares; E5's registry implements it. The contract is pinned here because signing cannot be tested without it, and its conformance suite holds both implementations. Prior art: none looked up.
-- **D6, a `CANCEL` inside a chain.** `core` settles it: once `Cancels` (T3.7) answers for a `CANCEL`, it ends the hold after `Unwrap`, sends no reply and never reaches `Route`. The members after it run, a related one starting from no request (RFC 20 §4.7). T3.9 therefore removes the scaffold's `ErrCancel` refusal and its `NoReply` row.
+- **D6, a `CANCEL` inside a chain.** `core` settles it: once `Cancels` (T3.7) answers for a `CANCEL`, it ends the hold after `Unwrap`, sends no reply and never reaches `Route`. The members after it run, a related one starting from no request (RFC 20 §4.7). T3.7 therefore removes the scaffold's `ErrCancel` refusal and its `NoReply` row.
 - **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3) and a malformed header (T3.6), whose answer, though never signed, would go out under the target's message ID. A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
 
 ## 5. Target tree
@@ -297,13 +298,14 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 **Subtask T3.7 estimate: 2.5 man-days.**
 
 - **Track:** A. **Depends on:** T3.6.
-- **Covers:** R23 to R27, R31, R34.
-- **Deliverables:** `Key` (never 0: message ID 0 maps to a non-zero key), `Interim` with and without grant and with `after`, `Final`, `Cancels`, `Pends`, and `MaxPending` 511 in `Stages`, consumed by `core`'s hold machinery.
+- **Covers:** R23 to R27, R31, R34, R40.
+- **Deliverables:** `Key` (never 0: message ID 0 maps to a non-zero key), `Interim` with and without grant and with `after`, `Final`, `Cancels`, `Pends`, and `MaxPending` 511 in `Stages`, consumed by `core`'s hold machinery; the table holds, with the rows `core` asks of one that does; the removal of the scaffold's `ErrCancel` refusal and row, which `Cancels` replaces; `core`'s `Op.Unannounced`, set on the rows of R40, `SESSION_SETUP`'s in E5.
 - **Acceptance criteria:**
-  - An interim grants the request's credits and those of earlier chain members, or only keeps the balance at one; the final grants the remainder or none.
+  - An interim grants the request's credits, or only keeps the balance at one; the final grants the remainder or none. Earlier chain members are granted theirs by their own replies.
   - A `CANCEL` by message ID or async ID names the same key.
   - `Cancels` answers true for every `CANCEL`, one that names no held request included, so none reaches `Route`.
   - `Pends` is true only as R26 says.
+  - A request of an `Unannounced` row that lasts, or is held, gets its final reply and nothing before it.
   - A request past 511 pending is `STATUS_INSUFFICIENT_RESOURCES` at once.
   - A drain's refusals do not count towards the 511.
   - `ErrDraining` and `ErrMoved` give an interim with the request's credits and those of the members after it (`after`), and no final response.
@@ -338,7 +340,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 
 - **Track:** A. **Depends on:** T3.2, T3.3, T3.7, T3.8, S3.
 - **Covers:** R27, R34, R37, and §18's §3.1 dialect, server GUID and capability rows (the second node's half of the GUID row is **(cluster)**).
-- **Deliverables:** the `ECHO` structs, their golden vectors in the codec's suite and in `FuzzCodec`, and the handler; the removal of the scaffold's `ErrCancel` refusal and row, which `Cancels` replaces; loopback tests of `NEGOTIATE` for each dialect, of `ECHO` and of chains of `ECHO`.
+- **Deliverables:** the `ECHO` structs, their golden vectors in the codec's suite and in `FuzzCodec`, and the handler; loopback tests of `NEGOTIATE` for each dialect, of `ECHO` and of chains of `ECHO`.
 - **Acceptance criteria:**
   - A real client negotiates each dialect and an `ECHO` chain round-trips over loopback.
   - A `CANCEL` that passes `Unwrap` gets no reply, alone or inside a chain; the members after it run, and a related one starts from no request (D6).

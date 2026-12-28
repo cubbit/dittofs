@@ -96,6 +96,11 @@ type Op struct {
 	// since a cap each compound's Decode checked would be a check a protocol
 	// can forget. Overturned if a protocol's cap must vary per request.
 	MaxMembers int
+	// Unannounced is a request that lasts or is held with no interim: its one
+	// reply is its final one, encoded as if it had come at once. Set on a row
+	// whose client waits for that reply; a drain's refusal is still an interim
+	// (§4.6).
+	Unannounced bool
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -267,8 +272,8 @@ type Hooks[Req any] struct {
 // row is built. It infers Req and Rep from h, takes their decoder and encoder
 // from the protocol's generated codec (§5.1), and returns the Op whose Decode
 // is Bind's over them, with Code, Name and Needs set. The columns Row does
-// not take (Versions, Cacheable, Role, Expired) are set on the Op it returns
-// where a row needs other than their zero value (§4.7).
+// not take (Versions, Cacheable, Role, Expired, Unannounced) are set on the Op
+// it returns where a row needs other than their zero value (§4.7).
 //
 // decision: the handler takes the ops file's form, its request and its reply
 // by value, and Row lifts it to Handler (§4.3): a reply returned beside its

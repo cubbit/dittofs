@@ -564,8 +564,9 @@ flight.
   and what bounds them is bytes — the floor, the hold pool and their receive
   reservations. The balance never reaches zero (MS-SMB2 3.3.1.2), a drain's
   refusals included (§16.5), so the client can still acknowledge a lease
-  break the call may be waiting on. Credits of chain members answered before
-  it ride on its interim and are granted in full.
+  break the call may be waiting on. A chain member answered before it is
+  granted its credits in full by its own reply, which goes out with that
+  interim.
 
 > ponytail: one credit target and one hold floor per connection, neither a
 > setting, over RFC 24's one hold pool per node. 512 credits keep a client's
@@ -3545,6 +3546,17 @@ metadata store, a read-only journal (`DelayJournal`) or a store conflict (`Delay
 [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks) states, and the two settings
 [RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)'s.
 
+A `NEGOTIATE`, a `SESSION_SETUP` and a `TREE_CONNECT` **MUST NOT** get an
+interim, however long the service takes: one held pending is re-run on the same
+backoff, to the same bound, and answered once, in the sync form.
+
+> decision: a request that sets up a connection, a session or a tree is put off
+> without a word. A `TREE_CONNECT`'s response names its tree in the header's
+> `TreeId`, which the async form has no room for (MS-SMB2 2.2.1.1), and Samba
+> sends neither it nor a `SESSION_SETUP` an interim, on the grounds that clients
+> do not expect one there. Overturned if a client is found that gives up on such
+> a request sooner without an interim than with one.
+
 **The hold follows the delay's cause.** `ErrDelay` arrives as a `Delay`
 carrying its `DelayCause` and, for a freeze, its bound in `Until` —
 `DelayRecall`, `DelayClone`, `DelayConflict`, `DelayFrozen` (with `Moved` once
@@ -4059,6 +4071,7 @@ name, a SID, a principal or a client address
 | §5.2 IPC$ | smbtorture `rpc.srvsvc`, `rpc.wkssvc`; a hidden share is absent from `NetShareEnumAll`. | |
 | §2 profile containers | The reference workload's sign-in storm and an hour of random 64 KiB overwrites, with a gateway node and then a primary failed mid-run: every container mounts again without a repair prompt, and every write acknowledged before the failure reads back. Then truncate a container by 20% through the session's own handle, as sign-out compaction does, and read it back cold (no cache on the reading node): byte-for-byte equal to the expected prefix. | a truncate through a held handle that leaves stale data past the new end, or loses data before it |
 | §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob, and in a second run as anonymous: `STATUS_ACCESS_DENIED`, and the session, its tree and open gone, the anonymous one counted once as `invalid` in `identity_authentications_total`. Re-authenticate an anonymous session as alice: `STATUS_ACCESS_DENIED`, and the session gone. smbtorture `smb2.session.reauth1` and `reauth6` pass, and `reauth2` to `reauth5` as an smbtorture carrying Samba's fix for CVE-2026-120972 expects the refusal. |
+| §16.5 setting up without an interim | Connect to a share whose root the service takes 2 s to return: assert one response, in the sync form, whose `TreeId` serves the next request, and no `STATUS_PENDING`. The same for a `SESSION_SETUP` whose sign-in takes 2 s. | an interim where a client expects none, or a tree whose ID its client never learns |
 | §16.5 chains | smbtorture `smb2.compound.interim1`: a `CHANGE_NOTIFY` that is a chain's last member goes pending after the `CREATE` before it succeeds, and a `CANCEL` ends it `STATUS_CANCELLED`. smbtorture `smb2.compound.interim2`: a `CHANGE_NOTIFY` before the last member is answered `STATUS_INTERNAL_ERROR` and the `GETINFO` after it succeeds. | a member before the last held pending, or a pending last member answered at once |
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |

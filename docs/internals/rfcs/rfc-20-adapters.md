@@ -2298,7 +2298,11 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   error whose row has a `Hold` gets it at once, as its hold starts, so nothing
   crosses into the service to announce a hold. A call still in the service
   gets its interim only in a buffer the reply pool has at once (`BufPool.TryGet`), tried
-  once; with none, it goes on unannounced and is answered as any other call;
+  once; with none, it goes on unannounced and is answered as any other call.
+  A row that is `Unannounced` (§4.7) gets none either way: its request runs, is
+  held and is re-driven as any other, and its final reply, in the form of one
+  answered at once, is the only one its client sees. A drain's refusal is an
+  interim whatever its row;
 - each attempt re-runs the held `Invocation`'s `Resolve` and `Call` (§4.7), with
   a fresh 30 s attempt deadline inside the hold's bound (§6.4) —
   the same decoded arguments, the wire IDs resolved again, so an open closed
@@ -2333,9 +2337,9 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   once with `ErrTooManyPending`. A call whose interim the timer sends while it
   is still in the service goes pending past it, and past the hold floor with
   the hold pool full; its interim then withholds its own credits but for what
-  keeps the client's balance at one, and its final reply grants the rest. The
-  credits of chain members answered before it ride on that interim and are
-  granted in full. Where its call then returns an error whose row holds, it is
+  keeps the client's balance at one, and its final reply grants the rest. A
+  chain member answered before it is granted its credits in full by its own
+  reply, which goes out with that interim. Where its call then returns an error whose row holds, it is
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
@@ -2713,6 +2717,7 @@ type Op struct {
 	// Invocation.Count past it with ErrTooLong before it decodes any member.
 	// NewOpTable refuses a row with Members and no MaxMembers.
 	MaxMembers int
+	Unannounced bool // gets no interim (§4.6): SMB's NEGOTIATE, SESSION_SETUP and TREE_CONNECT (RFC 22 §16.5)
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -2831,9 +2836,9 @@ func Bind[Req, Rep any](
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
 // ERROR body with the symlink data, or the generic one from a nil reply. A
 // security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
-// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The columns Row does not
-// take — Versions, Cacheable, Role, Expired — are set on the Op it returns
-// where a row needs other than their zero value.
+// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The
+// columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced —
+// are set on the Op it returns where a row needs other than their zero value.
 func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
 	code uint32, name string, needs Needs,
 	h func(ctx context.Context, r *Request, req Req) (Rep, error),
@@ -3471,8 +3476,8 @@ type HoldCodec interface {
 	// Interim encodes STATUS_PENDING. It grants the request's credits if grant;
 	// if not (a call in the service past MaxPending, or past the hold floor
 	// with the hold pool full, §4.6), only what keeps the client's balance at
-	// one. Either way it grants the credits of the chain members answered
-	// before it, which ride on its header. For a NoReply row (a drain's
+	// one. The chain members answered before it are granted theirs by their own
+	// replies, sent with it. For a NoReply row (a drain's
 	// refusal) it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and

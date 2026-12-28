@@ -1205,7 +1205,7 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		}
 	}
 	eh := h
-	if pd != nil && pd.pend {
+	if pd != nil && pd.pend && !op.Unannounced {
 		eh = p.st.Hold.Final(h, pd.grant)
 	}
 	// Empty from Get, and cut all the same: the encoder appends, so a path
