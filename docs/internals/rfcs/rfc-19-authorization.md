@@ -472,9 +472,9 @@ Five kinds of call take a different path through the sequence:
   `open(O_CREAT|O_WRONLY, 0444)` must succeed. The gate is the parent's add a
   file or add a subdirectory right, decided in the create's transaction
   ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
-- **A call that only releases state** — a close, an unlock, a lock cancel, the
-  acknowledgement of a lease, oplock or delegation break, the return of a grant,
-  a logoff or tree disconnect — is not refused at step 2 when the caller's
+- **A call that only releases state** — a close, an unlock, a lock cancel, the end of
+  a watch, the acknowledgement of a lease, oplock or delegation break, the return
+  of a grant, a logoff or tree disconnect — is not refused at step 2 when the caller's
   ceiling no longer admits it, and runs no walk. Nor is it refused at
   resolution when its principal is disabled or deleted, and nor are NFSv4.1's
   `FREE_STATEID`, `TEST_STATEID` and `RECLAIM_COMPLETE`, which name no share:

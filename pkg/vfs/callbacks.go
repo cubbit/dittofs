@@ -22,7 +22,8 @@ type Callbacks interface {
 		ctx context.Context, s SessionRef, openers []Principal,
 		g CachingGrant, h Handle, to GrantKind,
 	) (sent bool, err error)
-	// Notify delivers the changes watch w matched.
+	// Notify delivers the changes watch w matched. A ChangeDeletePending is
+	// the last of them: w has ended, and is not to be unwatched.
 	Notify(ctx context.Context, w WatchID, changes []Change) error
 	// Revoked is state ended without the client asking: the adapter answers
 	// what it holds pending on it.

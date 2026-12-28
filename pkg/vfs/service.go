@@ -285,6 +285,10 @@ type Locking interface {
 	Unlock(ctx context.Context, c Call, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error)
 	// AckRecall answers a recall of g; to GrantNone returns it.
 	AckRecall(ctx context.Context, c Call, g GrantID, to GrantKind) error
+	// Watch reports the changes w names through Callbacks.Notify, until
+	// Unwatch, the client's end, or the directory's own end: marked for
+	// deletion or removed, it is told by one last ChangeDeletePending. A
+	// directory already so is ErrDeletePending.
 	Watch(ctx context.Context, c Call, w WatchSpec) (WatchID, error)
 	Unwatch(ctx context.Context, c Call, w WatchID) error
 }

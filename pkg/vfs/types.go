@@ -255,16 +255,17 @@ const (
 	RevokedShardState   = state.RevokedShardState
 	RevokedShare        = state.RevokedShare
 
-	ChangeRemove    = state.ChangeRemove
-	ChangeRename    = state.ChangeRename
-	ChangeAddEntry  = state.ChangeAddEntry
-	ChangeAttrs     = state.ChangeAttrs
-	ChangeSetID     = state.ChangeSetID
-	ChangeSize      = state.ChangeSize
-	ChangeTimes     = state.ChangeTimes
-	ChangeSecurity  = state.ChangeSecurity
-	ChangeStreams   = state.ChangeStreams
-	ChangeEnumerate = state.ChangeEnumerate
+	ChangeRemove        = state.ChangeRemove
+	ChangeRename        = state.ChangeRename
+	ChangeAddEntry      = state.ChangeAddEntry
+	ChangeAttrs         = state.ChangeAttrs
+	ChangeSetID         = state.ChangeSetID
+	ChangeSize          = state.ChangeSize
+	ChangeTimes         = state.ChangeTimes
+	ChangeSecurity      = state.ChangeSecurity
+	ChangeStreams       = state.ChangeStreams
+	ChangeEnumerate     = state.ChangeEnumerate
+	ChangeDeletePending = state.ChangeDeletePending
 )
 
 // Identity's value types an adapter passes or receives.

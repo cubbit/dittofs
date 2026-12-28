@@ -1509,9 +1509,9 @@ no user, or a guest one, naming the guest account.
   what stops a session or GSS context set up before the change, within §7.2's
   bound.
 - A call that only gives state back **MUST** succeed for a release-only
-  principal: a close, an unlock, a lock cancel, the acknowledgement of a break,
-  the return of a grant, and NFSv4.1's `FREE_STATEID`, `TEST_STATEID` and
-  `RECLAIM_COMPLETE`, as
+  principal: a close, an unlock, a lock cancel, the end of a watch, the
+  acknowledgement of a break, the return of a grant, and NFSv4.1's
+  `FREE_STATEID`, `TEST_STATEID` and `RECLAIM_COMPLETE`, as
   [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)
   classes the calls that only release. Resolution answers the principal
   `ErrAccess` naming the principal it mapped to; only those calls take that
