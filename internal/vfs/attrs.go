@@ -360,9 +360,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	asked := rightsOf(a.caller.Identity, f, ch.Attrs)
 	want, touch := asked, false
-	// beside is ch without the parts that ask a right of their own: the size,
-	// and of a caller other than the owner the mode, the owner and the group,
-	// as the store judges them.
+	// beside is ch without the parts that ask a right of their own: the ACL, the
+	// size, and of a caller other than the owner the mode, the owner and the
+	// group, as the store judges them.
 	beside := ch.Attrs
 	beside.Mask &^= entity.AttrSize
 	if a.caller.Principal != f.Owner {
@@ -370,7 +370,8 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
-	} else if beside.OnlyServerTimes() {
+	}
+	if beside.OnlyServerTimes() {
 		// A writer sets the access and modify times to the server's on
 		// write data alone (RFC 7 §7.7), as the store judges it: a caller
 		// holding it is decided on it, one without on write attributes.

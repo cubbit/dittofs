@@ -124,7 +124,8 @@ func testGroupByChangeOwner(t *testing.T, kvo Opener) {
 // the group in one change, or either beside a time: all of it applies when each
 // part may be set, the server's time on write data alone and one the caller gives
 // on write attributes, and none of it otherwise. Catches a time beside a new owner
-// or group refused to one who may set both.
+// or group refused to one who may set both, and change the owner not asked of a group
+// with a time beside it.
 func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -150,14 +151,15 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 		{"itself and the server's time, with write data", writer, entity.Attrs{}.WithOwner(bob.Principal).WithModifyNow(), true},
 		{"a group and the server's time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
 		{"a group and the server's time, with neither", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
+		{"a group and the server's time, without change the owner", entity.WriteData, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
 	} {
 		h, was := f.create(alice, pub, row.name, regular(0o644))
 		acl := entity.ACLFromMode(0o644, false)
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
 		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
 		got, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
-		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) {
-			t.Errorf("%s: %v, want applied %v, or ErrPermissionDenied", row.name, err, row.ok)
+		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) && !isDenied(err) {
+			t.Errorf("%s: %v, want applied %v, or a refusal", row.name, err, row.ok)
 		}
 		owner, group, modify := was.Owner, was.Group, was.Modify
 		if row.ok {

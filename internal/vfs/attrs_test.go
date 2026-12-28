@@ -1437,6 +1437,53 @@ func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
 	}
 }
 
+// An ACL set beside the server's time asks write the ACL and write data, as each does
+// alone, and change the owner beside a new owner. Catches the time asking write
+// attributes because an ACL goes with it, either part's right not asked, and a change
+// the store refuses that another client's grant was recalled for first.
+func TestAServerTimeBesideAnACL(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	const writer = entity.WriteACL | entity.WriteData
+	now := entity.Attrs{}.WithModifyNow()
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
+	for _, row := range []struct {
+		name   string
+		rights entity.AccessMask
+		set    entity.Attrs
+		want   error
+	}{
+		{"holding write the ACL and write data", writer, now, nil},
+		{"with itself as the owner, holding change the owner too", writer | entity.WriteOwner, now.WithOwner(s.bob.Principal), nil},
+		{"with itself as the owner, without change the owner", writer, now.WithOwner(s.bob.Principal), vfs.ErrAccess},
+		{"without write data", entity.WriteACL, now, vfs.ErrAccess},
+		{"without write the ACL", entity.WriteData, now, vfs.ErrAccess},
+		{"with a time the caller gives", writer, entity.Attrs{}.WithModify(time.Unix(1, 0)), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		held := vfs.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}, ownerRW}}
+		s.must(t, s.setACL(t, admin, h, vfs.ACLAccess, held))
+		was := s.record(t, h)
+		sent := vfs.ACLSet{ACL: vfs.ACL{Entries: []entity.ACE{ownerRW}}, Parts: vfs.ACLAccess}
+		asked.changes.Store(0)
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set, ACL: &sent}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if n := asked.changes.Load(); row.want != nil && n != 0 {
+			t.Errorf("%s: refused, it asked open state %d times, want never", row.name, n)
+		}
+		want, applied := held, row.want == nil
+		if applied {
+			want = sent.ACL
+		}
+		if f, acl := s.record(t, h), s.stored(t, h); f.Modify.After(was.Modify) != applied || !reflect.DeepEqual(acl, want) {
+			t.Errorf("%s: modify %v after %v and ACL %+v, want changed %t and %+v", row.name, f.Modify, was.Modify, acl, applied, want)
+		}
+	}
+}
+
 // A size and the server's time through an open are judged as each is alone: the size
 // on the open's grant, the time on the caller's own rights. Catches the time asking
 // write attributes of the open, and the size no longer asking write data of it.
