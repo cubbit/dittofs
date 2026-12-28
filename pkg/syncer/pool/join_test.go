@@ -308,7 +308,7 @@ func TestDemandJoinRehomesAQueuedPrefetch(t *testing.T) {
 }
 
 // A demand that joins A's queued Prefetch and is cancelled leaves it back in
-// A's speculation queue, a queue length of times over: B's demand queue holds
+// A's speculation queue, a queue length of times: B's demand queue holds
 // none of them, a fresh demand of B's is admitted, and every Prefetch is
 // yielded its block (a re-homed guess left in B's demand queue past its demand
 // grows that queue by one each round, until B's next demand is refused as
@@ -330,7 +330,8 @@ func TestCancelledDemandsLeaveNoGuessInTheirQueue(t *testing.T) {
 		var blocks [][]remote.Chunk
 		for i := range rounds {
 			name, cs, _ := e.putBlock(t, 2+i)
-			guesses, blocks = append(guesses, fetchAsync(a.Prefetch(t.Context(), name, nil, nil))), append(blocks, cs)
+			guesses = append(guesses, fetchAsync(a.Prefetch(t.Context(), name, nil, nil)))
+			blocks = append(blocks, cs)
 			synctest.Wait()
 			ctx, cancel := context.WithCancel(t.Context())
 			demand := fetchAsync(b.Fetch(ctx, name, nil, nil))
@@ -353,13 +354,78 @@ func TestCancelledDemandsLeaveNoGuessInTheirQueue(t *testing.T) {
 		synctest.Wait()
 
 		release()
-		<-holder
+		if res := <-holder; len(res.errs) != 0 {
+			t.Errorf("the holder yielded %v, want no error", res.errs)
+		}
 		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, freshCs) {
 			t.Errorf("B's fresh demand yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
 		}
 		for i, g := range guesses {
 			if res := <-g; len(res.errs) != 0 || !sameChunks(res.cs, blocks[i]) {
 				t.Errorf("Prefetch %d yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A re-homed Prefetch whose demand is cancelled while a second demand still
+// waits on it stays in the demand queue; once A's speculation queue has
+// filled meanwhile, the last demand's cancel finds no room for it there, and
+// the Prefetch is yielded queue_full, A's waiters left exact (a demote on the
+// first demand's leave sends the guess back under a demand still waiting;
+// one that drops the starter's waiter before a refused re-add counts it out
+// twice).
+func TestAGuessGoesBackOnlyWhenItsLastDemandLeaves(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const queueLen = pool.QueueMultiple // at a pool of 1
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		name, _, _ := e.putBlock(t, 1)
+		a := openFlow(t, e.s, e.id)
+		b := openFlow(t, e.s, e.id)
+
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+		synctest.Wait()
+		guess := fetchAsync(a.Prefetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		var demands []<-chan result
+		var cancels []context.CancelFunc
+		for range 2 {
+			ctx, cancel := context.WithCancel(t.Context())
+			demands = append(demands, fetchAsync(b.Fetch(ctx, name, nil, nil)))
+			cancels = append(cancels, cancel)
+			synctest.Wait()
+		}
+		cancels[0]()
+		<-demands[0]
+		if d := flowStats(t, e.s, b.ID()).QueueDepth; d != (syncer.ByClass[int]{Demand: 1}) {
+			t.Errorf("B's queue depth with one demand still waiting = %+v, want the re-homed Prefetch", d)
+		}
+		var others []<-chan result
+		for i := range queueLen {
+			other, _, _ := e.putBlock(t, 2+i)
+			others = append(others, fetchAsync(a.Prefetch(t.Context(), other, nil, nil)))
+			synctest.Wait()
+		}
+		cancels[1]()
+		<-demands[1]
+		if res := <-guess; len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrThrottled) || !strings.Contains(res.errs[0].Error(), "queue_full") {
+			t.Errorf("the Prefetch sent back to a full queue yielded %v, want one error wrapping remote.ErrThrottled that says queue_full", res.errs)
+		}
+		if fs := flowStats(t, e.s, a.ID()); fs.QueueDepth != (syncer.ByClass[int]{Speculation: queueLen}) || fs.Waiters != fs.QueueDepth {
+			t.Errorf("A's queue depth %+v and waiters %+v once its Prefetch was refused, want %d of each in speculation", fs.QueueDepth, fs.Waiters, queueLen)
+		}
+
+		release()
+		if res := <-holder; len(res.errs) != 0 {
+			t.Errorf("the holder yielded %v, want no error", res.errs)
+		}
+		for i, o := range others {
+			if res := <-o; len(res.errs) != 0 {
+				t.Errorf("Prefetch %d of the full queue yielded %v, want no error", i, res.errs)
 			}
 		}
 		noWaiters(t, e.s)

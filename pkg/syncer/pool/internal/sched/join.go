@@ -20,8 +20,8 @@ import "fmt"
 // memory the bound was meant to cap.
 //
 // decision: an entry stays joined once a caller joined it, after every joiner
-// has left too: Leave names a flow and class, not the entry, so the scheduler
-// cannot see an entry's last joiner go. Such an entry is passed over by
+// has left too, until a Remove and a fresh Add: Leave names a flow and class,
+// not the entry, so the scheduler cannot see an entry's last joiner go. Such an entry is passed over by
 // displacement and eviction for the rest of its stay. Give Leave the entry,
 // with a count of callers per entry, if joined entries left with one caller
 // are seen holding the bound against displacement.

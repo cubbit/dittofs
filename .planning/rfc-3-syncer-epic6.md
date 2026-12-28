@@ -321,7 +321,8 @@ T4.7), which this epic runs on the flight unchanged.
   refusing the entry would refuse its joined callers. Eviction passes over them too, as RFC 3
   §2.9 states: it takes only queued speculation no caller has joined, and a demand that finds only
   joined speculation queued is refused. An entry stays joined after its joiners leave, since
-  `Leave(f, c)` names no entry. The rules on joined entries in this
+  `Leave(f, c)` names no entry, until the pool removes and adds it again (a guess sent back to
+  its starter's class once its last joiner left). The rules on joined entries in this
   item were decided on 2026-12-17. On an entry's first admitted join, an entry queued and not
   dispatched since its last `Add` is **converted**: its starter's waiter leaves the bound, the
   starter counted nowhere from then on, and the entry holds no waiter of its own, now or on any
@@ -674,8 +675,11 @@ pkg/syncer/
     dispatched before A's queued background work; a demand joining A's running `Prefetch` promotes
     it, and a throttled requeue of it waits in the demand queue, its callers attached; the same for
     A's running background fetch.
-  - A's queued `Prefetch` re-homed by B's demand, then cancelled while still queued: the entry
+  - A's queued `Prefetch` re-homed by B's demand, then cancelled by A while still queued: the entry
     stays in B's demand queue, B is yielded its chunks, and A's waiters drop by one.
+  - The same `Prefetch` with B's demand cancelled instead goes back to A's speculation queue, or,
+    that queue full, is yielded `queue_full`; it stays in B's demand queue while a second demand
+    still waits on it.
   - A join in an unhealthy get direction is refused before anything is attached.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
   `Hold`, `Fail` and `Link`, in a bubble; gets at the in-memory store's record, joins and re-homes at

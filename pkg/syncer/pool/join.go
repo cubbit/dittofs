@@ -119,27 +119,23 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 		}
 		// Its own run stops at the first chunk a flight brings, looked up
 		// in one set of the chunks the joinable flights have still to bring.
-		if fs := h.flights[key]; run > 1 && len(fs) > 0 {
-			brought, whole := map[[32]byte]bool{}, false
-			for _, fl := range fs {
+		// A whole-block flight adds none: the loop above joined any that
+		// brings a chunk.
+		if run > 1 {
+			brought := map[[32]byte]bool{}
+			for _, fl := range h.flights[key] {
 				if !h.joinable(fl, cr.class) {
 					continue
 				}
 				fl.mu.Lock()
-				switch {
-				case len(fl.callers) == 0:
-				case len(fl.want) == 0:
-					whole = whole || fl.handed == 0
-				default:
+				if len(fl.callers) > 0 && len(fl.want) > 0 {
 					for _, w := range fl.want[fl.handed:] {
 						brought[w.Hash] = true
 					}
 				}
 				fl.mu.Unlock()
 			}
-			if whole {
-				run = 1
-			} else if k := slices.IndexFunc(want[1:], func(w remote.ChunkRange) bool { return brought[w.Hash] }); k >= 0 {
+			if k := slices.IndexFunc(want[1:], func(w remote.ChunkRange) bool { return brought[w.Hash] }); k >= 0 {
 				run = 1 + k
 			}
 		}
@@ -260,34 +256,40 @@ func (h *half) rehome(cl *call, f *flow) {
 }
 
 // demote moves fl's entry, re-homed to a demand's flow and not dispatched,
-// back to its starter's flow and class once its last joiner has left: a
-// guess no demand waits on holds no place in a demand queue, which rehome
-// passes the queue length to give it, and speculation stays bounded by its
-// own queue (RFC 3 §4.3, RFC 8 §7.4). Its starter's queue may refuse it, as
-// it refuses a fresh call, and the starter is then yielded that refusal. The
-// caller holds the lock.
+// back to its starter's flow and class once its last joiner has left, so a
+// guess no demand waits on holds no place in a demand queue and speculation
+// stays bounded by its own queue (RFC 3 §4.3, RFC 8 §7.4). Its starter's
+// queue may refuse it, as it refuses a fresh call, and the starter is then
+// yielded that refusal. The caller holds the lock.
 //
-// decision: an entry its loop requeued after a dispatch stays where it is,
-// since its wait and backoff belong to that loop, not to the queue. Move it
-// back too if requeued guesses are seen holding demand queues past their
-// demands.
+// decision: it moves only when its starter is its one caller left, the
+// queue at its tail, its wait counted from there. An entry its loop
+// requeued after a dispatch stays where it is, since its wait and backoff
+// belong to that loop, not to the queue; and one another guess or its
+// starter's peers still wait on stays too, since the re-add clears its join
+// marks and would leave those callers' entry displaceable. Move these too,
+// with a count of callers per entry, if guesses are seen holding demand
+// queues past their demands.
 func (h *half) demote(fl *flight) {
 	e, st := &fl.cl.e, fl.starter
 	if fl.cl.fl == nil || e.Class == st.class || !h.s.Remove(e) {
 		return
 	}
 	h.unqueue(fl.cl)
-	h.unlist(fl)
-	if e.Converted() {
-		// The starter waits on its own entry again, counted by its queue.
-		st.flow.halves[h.i].waiters[st.class].Add(-1)
-	}
+	h.unlist(fl) // admitLocked lists it again
+	converted := e.Converted()
 	e.Flow, e.Class = sched.FlowKey(st.flow.id), st.class
 	fl.cl.fh = &st.flow.halves[h.i]
 	fl.l.demand = false
 	if err := h.admitLocked(fl.cl); err != nil {
+		// Still converted: the starter's leave drops its waiter.
 		fl.cl.fl = nil
 		fl.endLocked(st.flow.refusal(err))
+		return
+	}
+	if converted {
+		// The starter waits on its own entry again, counted by its queue.
+		st.flow.halves[h.i].waiters[st.class].Add(-1)
 	}
 }
 
