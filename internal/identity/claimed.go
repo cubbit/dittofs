@@ -35,8 +35,8 @@ import (
 // cannot hold records for.
 func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity) (entity.Principal, entity.User, error) {
 	uid := id.Claims.UID
-	if p, ok := reservedIDs[uid]; ok {
-		return p, entity.User{}, nil
+	if holder, ok := reservedIDs[uid]; ok {
+		return holder.user, entity.User{}, nil
 	}
 	p, ok, err := s.claimedNumber(ctx, st, pr, id.Client, entity.SchemeUID, uid)
 	if err != nil {
@@ -68,7 +68,8 @@ func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Princ
 			continue
 		}
 		seen[gid] = true
-		g, ok := reservedIDs[gid]
+		holder, ok := reservedIDs[gid]
+		g := holder.group
 		if !ok {
 			if g, ok, err = s.claimedNumber(ctx, st, pr, id.Client, entity.SchemeGID, gid); err != nil {
 				return entity.Principal{}, nil, err

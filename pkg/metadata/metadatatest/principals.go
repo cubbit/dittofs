@@ -32,9 +32,12 @@ func machine(ids ...entity.ProtocolID) entity.User {
 func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp := s.ControlPlane()
-	for _, p := range []entity.Principal{entity.RootPrincipal, {Kind: entity.PrincipalSpecial, ID: entity.NewPrincipalID()}} {
+	for _, p := range []entity.Principal{entity.RootPrincipal, entity.RootGroupPrincipal, {Kind: entity.PrincipalSpecial, ID: entity.NewPrincipalID()}} {
 		if _, err := cp.PutUser(ctx, entity.User{Principal: p, Name: "root"}, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("PutUser of %v: %v, want invalid argument", p, err)
+		}
+		if _, err := cp.PutGroup(ctx, entity.Group{Principal: p, Name: "root"}, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("PutGroup of %v: %v, want invalid argument", p, err)
 		}
 	}
 	// Nor is a bare number's principal, which is spelled from its ID alone.

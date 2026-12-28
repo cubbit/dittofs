@@ -51,32 +51,32 @@ var specialWhos = []struct {
 // principals have no ID (RFC 18 §2.1).
 var unmodelledWhos = []string{"INTERACTIVE@", "BATCH@", "DIALUP@", "SERVICE@"}
 
-// rootWho is root's who, without the group flag (RFC 21 §11.3).
+// rootWho is root's who, and with the group flag gid 0's (RFC 21 §11.3).
 const rootWho = "0"
 
 // nullSID is the SID that names nobody, a deleted principal's (RFC 19 §5.2).
 const nullSID = "S-1-0-0"
 
 // who is p's who, and whether the group flag goes with it: a special name,
-// root's 0, or what n spells, the flag set exactly for a group or GROUP@
-// (RFC 21 §11.3). byNames reports a who n spelled.
+// root's and its group's 0, or what n spells, the flag set exactly for a group
+// or GROUP@ (RFC 21 §11.3). byNames reports a who n spelled.
 func who(ctx context.Context, p vfs.Principal, n Names) (w string, group, byNames bool, err error) {
 	for _, s := range specialWhos {
 		if s.p == p {
 			return s.who, p == vfs.OwnerGroup, false, nil
 		}
 	}
-	if p == vfs.RootPrincipal {
-		return rootWho, false, false, nil
+	if p == vfs.RootPrincipal || p == vfs.RootGroupPrincipal {
+		return rootWho, p.IsGroup(), false, nil
 	}
 	w, err = n.Who(ctx, p)
-	return w, p.Kind == vfs.PrincipalGroup, true, err
+	return w, p.IsGroup(), true, err
 }
 
 // principal is the principal w names on a set, among groups when group:
-// deleted for the null SID at any domain, which names nobody; a special name
-// or root's 0 without the group flag, with no lookup; and what n finds for
-// any other who, 0 with the group flag among them, which is gid 0.
+// deleted for the null SID at any domain, which names nobody; a special name,
+// or the 0 of root and with the group flag of its group, with no lookup; and
+// what n finds for any other who.
 func principal(ctx context.Context, w string, group bool, n Names) (p vfs.Principal, deleted bool, err error) {
 	if isNullSID(w) {
 		return vfs.Principal{}, true, nil
@@ -86,7 +86,10 @@ func principal(ctx context.Context, w string, group bool, n Names) (p vfs.Princi
 			return s.p, false, nil
 		}
 	}
-	if w == rootWho && !group {
+	if w == rootWho {
+		if group {
+			return vfs.RootGroupPrincipal, false, nil
+		}
 		return vfs.RootPrincipal, false, nil
 	}
 	p, err = n.PrincipalByWho(ctx, w, group)

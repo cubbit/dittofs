@@ -633,10 +633,10 @@ func matches(id entity.Identity, f entity.File, who entity.Principal) bool {
 	case entity.AnonymousPrincipal, entity.RootPrincipal:
 		return id.Principal == who // not one who only holds its gid
 	}
-	switch who.Kind {
-	case entity.PrincipalGroup:
+	switch {
+	case who.IsGroup():
 		return id.InGroup(who)
-	case entity.PrincipalSpecial:
+	case who.Kind == entity.PrincipalSpecial:
 		return false
 	}
 	return id.Principal == who

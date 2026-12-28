@@ -164,7 +164,7 @@ func TestEachFlag(t *testing.T) {
 	for _, c := range []struct {
 		p     vfs.Principal
 		group bool
-	}{{vfs.OwnerGroup, true}, {vfs.Owner, false}, {vfs.Everyone, false}, {vfs.RootPrincipal, false}} {
+	}{{vfs.OwnerGroup, true}, {vfs.Owner, false}, {vfs.Everyone, false}, {vfs.RootPrincipal, false}, {vfs.RootGroupPrincipal, true}} {
 		v, _ := spell(t, vfs.ACL{Entries: []vfs.ACE{{Type: vfs.ACEAllow, Mask: vfs.ReadData, Who: c.p}}}, AttrDACL)
 		if got := v[0].Flags&idGroup != 0; got != c.group {
 			t.Errorf("%s reads with the group flag %v, want %v", v[0].Who, got, c.group)
@@ -223,8 +223,9 @@ func TestTheNullSIDIsLeftOutAndCounted(t *testing.T) {
 	}
 }
 
-// Each special name and root's 0 is its principal both ways, with no
-// lookup, and the group flag comes with GROUP@ alone.
+// Each special name, and the 0 of root and with the group flag of its group,
+// is its principal both ways, with no lookup, and the group flag comes with
+// GROUP@ and gid 0's 0 alone.
 func TestTheFixedNamesBothWays(t *testing.T) {
 	defer noLookup(t)
 	for _, c := range []struct {
@@ -239,10 +240,11 @@ func TestTheFixedNamesBothWays(t *testing.T) {
 		{"NETWORK@", vfs.Network, false},
 		{"ANONYMOUS@", vfs.AnonymousPrincipal, false},
 		{"0", vfs.RootPrincipal, false},
+		{"0", vfs.RootGroupPrincipal, true},
 	} {
 		for _, flags := range []uint32{0, idGroup} {
-			if c.who == "0" && flags != 0 {
-				continue // gid 0, which Names finds
+			if c.who == "0" && (flags != 0) != c.group {
+				continue // the other 0
 			}
 			s, _ := set(t, []NFSv4ACE{{Type: allowed, Flags: flags, Mask: 0x1, Who: c.who}}, 0, AttrDACL)
 			if got := s.ACL.Entries[0].Who; got != c.p {

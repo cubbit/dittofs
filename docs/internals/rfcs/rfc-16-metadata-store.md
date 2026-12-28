@@ -372,6 +372,8 @@ this table is only the encoding.
 | 0x0B | built-in users |
 | 0x0C | anonymous |
 | 0x0D | root |
+| 0x0E | root's group |
+| 0x0F | anonymous's group |
 
 **A bare number has a fixed ID too.** A file a chown gives to a uid or gid no
 record holds is owned by that number
@@ -388,9 +390,9 @@ a record that later takes the number is minted its own.
 no group holds a well-known principal's grants and no record is spelled as a
 bare number.
 
-uid and gid 0 are root's and 65534 anonymous's, held by rule and never as `PX`
-rows; a `PutUser`, `PutGroup` or `Minter` write naming either is refused
-`ErrInvalid`.
+uid 0 is root's and uid 65534 anonymous's, and the gid of each number is its
+group's, held by rule and never as `PX` rows; a `PutUser`, `PutGroup` or `Minter`
+write naming either number is refused `ErrInvalid`.
 
 Every other identity type sits beside the only entities that use it: the
 content identities (`ChunkHash`, `BlockName`, `JournalVersion`) and

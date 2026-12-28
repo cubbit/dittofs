@@ -141,8 +141,8 @@ var (
 	// RootPrincipal is what a claimed uid 0 maps to: privileged where a
 	// share leaves it unsquashed, and the owner of what it creates there.
 	// Resolution treats a proven caller bound to it as root, though no
-	// sign-in binds one yet. No ACL check matches it, so ACL.Valid refuses a
-	// deny naming it.
+	// sign-in binds one yet. An ACL check matches it by the caller's principal,
+	// never by a gid 0 the caller holds, which is RootGroupPrincipal's.
 	//
 	// decision: uid 0 is a well-known principal, root, not a user an operator
 	// creates. Without it a claimed uid 0 maps to no principal and acts as
@@ -152,34 +152,67 @@ var (
 	// Overturned if a deployment needs root on one host told apart from root
 	// on another; that is a per-host link, not a second rule.
 	RootPrincipal = Principal{PrincipalSpecial, PrincipalID{15: 0x0D}}
+	// RootGroupPrincipal and AnonymousGroupPrincipal are the groups gid 0 and
+	// 65534 map to, matched by a caller who holds the gid, whoever it is, and
+	// not by root or anonymous without it. Neither has a record or a member of
+	// its own, and no caller acts as one.
+	//
+	// decision: a gid 0 or 65534 is a principal apart from the uid of the same
+	// number, as every other group is from every user. As one principal, an ACL
+	// entry for user 0 and one for group 0 are the same stored entry, which then
+	// matches either too few callers or too many. Samba and the Linux kernel's NFS
+	// server keep the two apart. Overturned if a protocol needs one name for both.
+	RootGroupPrincipal      = Principal{PrincipalSpecial, PrincipalID{15: 0x0E}}
+	AnonymousGroupPrincipal = Principal{PrincipalSpecial, PrincipalID{15: lastWellKnown}}
 )
+
+// lastWellKnown is the number of the last well-known principal above.
+const lastWellKnown = 0x0F
 
 // WellKnown reports whether p is one of the well-known principals above.
 func (p Principal) WellKnown() bool {
 	var prefix [15]byte
-	return p.Kind == PrincipalSpecial && [15]byte(p.ID[:15]) == prefix && p.ID[15] >= 0x01 && p.ID[15] <= 0x0D
+	return p.Kind == PrincipalSpecial && [15]byte(p.ID[:15]) == prefix && p.ID[15] >= 0x01 && p.ID[15] <= lastWellKnown
 }
 
 // IsCreator reports CREATOR OWNER or CREATOR GROUP, which act only through
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
 
+// IsGroup reports a group: one with a record, a bare gid, or the group gid 0 or
+// 65534 maps to. OWNER@'s and GROUP@'s placeholders are none.
+func (p Principal) IsGroup() bool {
+	return p.Kind == PrincipalGroup || p == RootGroupPrincipal || p == AnonymousGroupPrincipal
+}
+
+// OwnGroup is the group of a file p makes holding none: p itself, a group of
+// one, or for root and anonymous the group of the gid equal to their uid.
+func (p Principal) OwnGroup() Principal {
+	switch p {
+	case RootPrincipal:
+		return RootGroupPrincipal
+	case AnonymousPrincipal:
+		return AnonymousGroupPrincipal
+	}
+	return p
+}
+
 // MatchesAsOwner reports whether a caller can be p, a file's owner, and so be
 // matched by its OWNER@ entries. None is a group, a bare number, or a
 // well-known principal other than root and anonymous. Nor is one a principal
 // whose record is deleted, which p alone does not say.
-func (p Principal) MatchesAsOwner() bool { return p.Kind != PrincipalGroup && p.MatchesAsGroup() }
+func (p Principal) MatchesAsOwner() bool { return !p.IsGroup() && p.MatchesAsGroup() }
 
 // MatchesAsGroup reports whether a caller can be in p, a file's group, and so
 // be matched by its GROUP@ entries: in a group, or a user, a group of one, but
-// never a bare number, or a well-known principal other than root and
-// anonymous. Nor is one in a group whose record is deleted, which p alone does
-// not say.
+// never a bare number, or a well-known principal other than root, anonymous
+// and their groups. Nor is one in a group whose record is deleted, which p
+// alone does not say.
 func (p Principal) MatchesAsGroup() bool {
 	if _, bare := p.Numeric(); bare || p.IsZero() {
 		return false
 	}
-	return p.Kind != PrincipalSpecial || p == RootPrincipal || p == AnonymousPrincipal
+	return p.Kind != PrincipalSpecial || p.IsGroup() || p == RootPrincipal || p == AnonymousPrincipal
 }
 
 // A bare number's ID is laid out from its end: the number, then one byte of

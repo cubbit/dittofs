@@ -236,3 +236,34 @@ func TestClaimedStoreErrorCreatesNothing(t *testing.T) {
 		t.Errorf("the directory lists %d entries after the refused create, want %d", got, before)
 	}
 }
+
+// An ACL entry for gid 0 or 65534 applies to every AUTH_SYS call claiming that gid,
+// and one for the uid of that number does not. Catches the two resolved or stored
+// as one principal, which holds back too few callers or too many.
+func TestAnEntryForGIDZeroAppliesToACallClaimingIt(t *testing.T) {
+	c := newClaimedShare(t)
+	ctx := t.Context()
+	h := c.file(t, "f", c.alice.Principal, 0o644)
+	admin, bob := proven(c.fs.Admin.Principal, inLab), uid(t, c.bob)
+	for _, row := range []struct {
+		name   string
+		denied entity.Principal
+		gid    uint32
+		want   entity.AccessMask
+	}{
+		{"root's group denied, gid 0 claimed", entity.RootGroupPrincipal, 0, 0},
+		{"root denied, gid 0 claimed", entity.RootPrincipal, 0, entity.ReadData},
+		{"root's group denied, gid 65534 claimed", entity.RootGroupPrincipal, 65534, entity.ReadData},
+		{"anonymous's group denied, gid 65534 claimed", entity.AnonymousGroupPrincipal, 65534, 0},
+		{"anonymous denied, gid 65534 claimed", entity.AnonymousPrincipal, 65534, entity.ReadData},
+	} {
+		_, err := c.SetACL(ctx, admin, vfs.Target{H: h}, entity.ACL{Entries: []entity.ACE{
+			{Type: entity.ACEDeny, Mask: entity.ReadData, Who: row.denied},
+			{Type: entity.ACEAllow, Mask: entity.ReadData, Who: entity.Everyone},
+		}})
+		c.must(t, err)
+		if got, err := c.Access(ctx, claimed(inLab, bob, row.gid), h, nil, entity.ReadData); err != nil || got != row.want {
+			t.Errorf("%s: access %#x, %v; want %#x", row.name, got, err, row.want)
+		}
+	}
+}

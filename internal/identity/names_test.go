@@ -182,8 +182,8 @@ func TestQualified(t *testing.T) {
 	}
 }
 
-// The well-known principals map to their SIDs both ways, and root and
-// anonymous to their reserved uid and gid.
+// The well-known principals map to their SIDs both ways, root and anonymous
+// to their reserved uid, and their groups to the gid.
 func TestWellKnownSpellings(t *testing.T) {
 	r := naming(t)
 	ctx := context.Background()
@@ -202,10 +202,12 @@ func TestWellKnownSpellings(t *testing.T) {
 		{entity.System, sidSpelling("S-1-5-18")},
 		{entity.AnonymousPrincipal, sidSpelling("S-1-5-7")},
 		{entity.RootPrincipal, sidSpelling("S-1-22-1-0")},
+		{entity.RootGroupPrincipal, sidSpelling("S-1-22-2-0")},
+		{entity.AnonymousGroupPrincipal, sidSpelling("S-1-22-2-65534")},
 		{entity.RootPrincipal, pid.Spelling{Scheme: pid.SchemeUID, Num: 0}},
-		{entity.RootPrincipal, pid.Spelling{Scheme: pid.SchemeGID, Num: 0}},
+		{entity.RootGroupPrincipal, pid.Spelling{Scheme: pid.SchemeGID, Num: 0}},
 		{entity.AnonymousPrincipal, pid.Spelling{Scheme: pid.SchemeUID, Num: 65534}},
-		{entity.AnonymousPrincipal, pid.Spelling{Scheme: pid.SchemeGID, Num: 65534}},
+		{entity.AnonymousGroupPrincipal, pid.Spelling{Scheme: pid.SchemeGID, Num: 65534}},
 	} {
 		got, err := r.srv.Spell(ctx, c.p, c.sp.Scheme)
 		if err != nil || !spellingsEqual(got, c.sp) {
@@ -229,12 +231,13 @@ func TestWellKnownSpellings(t *testing.T) {
 			t.Errorf("Spell(%v, SID) = %+v, %v; want a SID", p, sp, err)
 		}
 	}
-	// OWNER@ and GROUP@ have no SID of their own, and no well-known principal
-	// but root and anonymous a uid.
+	// OWNER@ and GROUP@ have no SID of their own, no well-known principal but
+	// root and anonymous a uid, and none but their groups a gid.
 	for _, c := range []struct {
 		p      entity.Principal
 		scheme pid.Scheme
-	}{{entity.Owner, pid.SchemeSID}, {entity.OwnerGroup, pid.SchemeSID}, {entity.Everyone, pid.SchemeUID}, {entity.RootPrincipal, pid.SchemeUserName}} {
+	}{{entity.Owner, pid.SchemeSID}, {entity.OwnerGroup, pid.SchemeSID}, {entity.Everyone, pid.SchemeUID}, {entity.RootPrincipal, pid.SchemeUserName},
+		{entity.RootPrincipal, pid.SchemeGID}, {entity.AnonymousPrincipal, pid.SchemeGID}, {entity.RootGroupPrincipal, pid.SchemeUID}, {entity.AnonymousGroupPrincipal, pid.SchemeUID}} {
 		if sp, err := r.srv.Spell(ctx, c.p, c.scheme); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
 			t.Errorf("Spell(%v, %d) = %+v, %v; want ErrUnknownPrincipal", c.p, c.scheme, sp, err)
 		}

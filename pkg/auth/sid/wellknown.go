@@ -42,21 +42,28 @@ var (
 
 	// WellKnownUnixRoot is the Unix-user SID of uid 0: S-1-22-1-0.
 	WellKnownUnixRoot = ParseSIDMust("S-1-22-1-0")
+
+	// WellKnownUnixRootGroup and WellKnownUnixAnonymousGroup are the Unix-group
+	// SIDs of gid 0 and gid 65534.
+	WellKnownUnixRootGroup      = ParseSIDMust("S-1-22-2-0")
+	WellKnownUnixAnonymousGroup = ParseSIDMust("S-1-22-2-65534")
 )
 
 // wellKnownNames maps well-known SID strings to display names.
 var wellKnownNames = map[string]string{
-	"S-1-1-0":      "Everyone",
-	"S-1-3-0":      "CREATOR OWNER",
-	"S-1-3-1":      "CREATOR GROUP",
-	"S-1-3-4":      "OWNER RIGHTS",
-	"S-1-5-7":      "NT AUTHORITY\\ANONYMOUS LOGON",
-	"S-1-5-11":     "NT AUTHORITY\\Authenticated Users",
-	"S-1-5-18":     "NT AUTHORITY\\SYSTEM",
-	"S-1-5-32-544": "BUILTIN\\Administrators",
-	"S-1-5-32-545": "BUILTIN\\Users",
-	"S-1-5-2":      "NT AUTHORITY\\NETWORK",
-	"S-1-22-1-0":   "Unix User\\root",
+	"S-1-1-0":        "Everyone",
+	"S-1-3-0":        "CREATOR OWNER",
+	"S-1-3-1":        "CREATOR GROUP",
+	"S-1-3-4":        "OWNER RIGHTS",
+	"S-1-5-7":        "NT AUTHORITY\\ANONYMOUS LOGON",
+	"S-1-5-11":       "NT AUTHORITY\\Authenticated Users",
+	"S-1-5-18":       "NT AUTHORITY\\SYSTEM",
+	"S-1-5-32-544":   "BUILTIN\\Administrators",
+	"S-1-5-32-545":   "BUILTIN\\Users",
+	"S-1-5-2":        "NT AUTHORITY\\NETWORK",
+	"S-1-22-1-0":     "Unix User\\root",
+	"S-1-22-2-0":     "Unix Group\\root",
+	"S-1-22-2-65534": "Unix Group\\nogroup",
 }
 
 // WellKnownName returns the display name for a well-known SID.

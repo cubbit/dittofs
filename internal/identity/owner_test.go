@@ -64,8 +64,8 @@ func newOwners(t *testing.T) *owners {
 }
 
 // The owner scheme spells a user, and owner_group a group, by name in the
-// domain, or by number when it has no name; root and anonymous by their
-// reserved numbers. Each spelling finds its principal back.
+// domain, or by number when it has no name; root, anonymous and their groups by
+// their reserved numbers. Each spelling finds its principal back.
 func TestOwnerSpell(t *testing.T) {
 	o := newOwners(t)
 	ctx := context.Background()
@@ -79,9 +79,11 @@ func TestOwnerSpell(t *testing.T) {
 		{o.unnamedUser, pid.SchemeOwner, "3000"},
 		{o.unnamedGroup, pid.SchemeOwnerGroup, "3001"},
 		{entity.RootPrincipal, pid.SchemeOwner, "0"},
-		{entity.RootPrincipal, pid.SchemeOwnerGroup, "0"},
+		{entity.RootGroupPrincipal, pid.SchemeOwnerGroup, "0"},
 		{entity.AnonymousPrincipal, pid.SchemeOwner, "65534"},
-		{entity.AnonymousPrincipal, pid.SchemeOwnerGroup, "65534"},
+		{entity.AnonymousGroupPrincipal, pid.SchemeOwnerGroup, "65534"},
+		{entity.RootPrincipal, pid.SchemeOwnerGroup, ""},
+		{entity.AnonymousGroupPrincipal, pid.SchemeOwner, ""},
 		{o.alice, pid.SchemeOwnerGroup, ""},
 		{o.aliceGroup, pid.SchemeOwner, ""},
 		{o.deleted, pid.SchemeOwner, ""},
@@ -126,7 +128,8 @@ func TestOwnerFind(t *testing.T) {
 		{pid.SchemeOwner, "1500", o.alice},
 		{pid.SchemeOwnerGroup, "1500", o.aliceGroup},
 		{pid.SchemeOwner, "0", entity.RootPrincipal},
-		{pid.SchemeOwnerGroup, "65534", entity.AnonymousPrincipal},
+		{pid.SchemeOwnerGroup, "0", entity.RootGroupPrincipal},
+		{pid.SchemeOwnerGroup, "65534", entity.AnonymousGroupPrincipal},
 		{pid.SchemeOwner, "alice@other.example", entity.Principal{}},
 		{pid.SchemeOwnerGroup, "alice@other.example", entity.Principal{}},
 		{pid.SchemeOwner, "alice", entity.Principal{}},

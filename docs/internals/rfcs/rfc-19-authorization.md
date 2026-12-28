@@ -213,8 +213,8 @@ principal.
 - the **everyone-like** principals — `EVERYONE@`, Authenticated Users,
   BUILTIN\Users, NETWORK and ANONYMOUS LOGON — which match callers whatever
   their memberships, and are the *other* class;
-- the **named** principals — users, groups, root and Administrators — which
-  match only some callers;
+- the **named** principals — users, groups, root, root's and anonymous's groups,
+  and Administrators — which match only some callers;
 - `OWNER@`, `GROUP@` and owner rights, which follow the file; SYSTEM, CREATOR
   OWNER and CREATOR GROUP match no caller.
 

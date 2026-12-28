@@ -168,7 +168,7 @@ subtasks and tests can cite them.
 | R15 | Every principal an entry can name has a `who`; no entry is left out of a read for want of one, and a principal with a SID and no owner string is spelled by its SID | MUST | RFC 19 §5.2, §7 (Z9); RFC 21 §11.3 (`who`, its decision) | T6.2 |
 | R16 | Owner, group and everyone are `OWNER@`, `GROUP@`, `EVERYONE@`; authenticated users, network and anonymous are `AUTHENTICATED@`, `NETWORK@`, `ANONYMOUS@` | MUST | RFC 21 §11.3 (`who`) | T6.2 |
 | R17 | Root is `0` on every call | MUST | RFC 21 §11.3 (`who`) | T6.2 |
-| R48 | The group flag decides how `0` is resolved: without it, root with no lookup; with it, gid 0, which goes to `Find` under the group scheme like any other gid, and `Find` maps gid 0 to root, as RFC 18 §2.1 has it ("Root holds uid and gid 0, reserved to it") and §4.3 applies it | MUST | RFC 21 §11.3 (`who`); RFC 18 §2.1, §4.3, §4.5 | T6.2 |
+| R48 | The group flag decides how `0` is resolved: without it, root with no lookup; with it, gid 0, which goes to `Find` under the group scheme like any other gid, and `Find` maps gid 0 to root's group, as RFC 18 §2.1 has it and §4.3 applies it | MUST | RFC 21 §11.3 (`who`); RFC 18 §2.1, §4.3, §4.5 | T6.2 |
 | R18 | Owner rights, built-in users, administrators, system, creator owner and creator group are the SID's string form at RFC 18 §4.5's domain, such as `S-1-3-4@example.com` | MUST | RFC 21 §11.3 (`who`); RFC 18 §4.5 | T6.2 |
 | R19 | A user or group is RFC 18 §4.5's owner string for the call's proof kind, `name@domain` on a proven caller and the decimal uid or gid on a claimed one, with the group flag for a group | MUST | RFC 21 §11.3 (`who`); RFC 18 §4.5 | T6.2 |
 | R20 | A deleted principal is the null SID, `S-1-0-0@domain` | MUST | RFC 21 §11.3 (`who`); RFC 19 §5.2 | T6.2 |
@@ -286,7 +286,7 @@ which are the service's and E16's T16.10.
   `S-1-0-0@` and any domain is recognised and its entry left out and counted (R12), since the SID
   names nobody in any domain and the entry is dropped either way. On a read the null SID is
   `Spell`'s, through `Who` (D4), which knows the domain; `translate` never spells it. With the group flag, `0` is
-  gid 0 and goes to `Find` under `SchemeWhoGroup` like any other gid, and `Find` maps gid 0 to root (RFC 18 §2.1, §4.3; R48). `ops/v4/names.go` implements the rest over `Spell`
+  gid 0 and goes to `Find` under `SchemeWhoGroup` like any other gid, and `Find` maps gid 0 to root's group (RFC 18 §2.1, §4.3; R48). `ops/v4/names.go` implements the rest over `Spell`
   and `Find` bound to the call: for a claimed or anonymous caller, `SchemeUID` or `SchemeGID`
   printed in decimal, falling back to E7's `SchemeWho` (D4) for a principal with no number; for a
   proven caller, `SchemeWho`; `PrincipalByWho` hands every other string to `Find` under

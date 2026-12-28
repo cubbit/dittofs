@@ -38,8 +38,8 @@ func TestClaimedRootByUIDAndGIDZero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uid 0 on a share squashing nobody: %v", err)
 	}
-	if c.Mapped != entity.RootPrincipal || c.Principal != entity.RootPrincipal || c.Group != entity.RootPrincipal || !slices.Equal(c.Groups, []entity.Principal{entity.RootPrincipal}) {
-		t.Errorf("uid 0, gid 0 unsquashed: Mapped %v, Principal %v, Group %v, Groups %v; want root for each", c.Mapped, c.Principal, c.Group, c.Groups)
+	if c.Mapped != entity.RootPrincipal || c.Principal != entity.RootPrincipal || c.Group != entity.RootGroupPrincipal || !slices.Equal(c.Groups, []entity.Principal{entity.RootGroupPrincipal}) {
+		t.Errorf("uid 0, gid 0 unsquashed: Mapped %v, Principal %v, Group %v, Groups %v; want root twice, then its group", c.Mapped, c.Principal, c.Group, c.Groups)
 	}
 	if !c.Privileged || c.Authenticated || c.Admin {
 		t.Errorf("uid 0 unsquashed: Privileged %v, Authenticated %v, Admin %v; want true, false, false", c.Privileged, c.Authenticated, c.Admin)
@@ -62,14 +62,14 @@ func TestClaimedRootByUIDAndGIDZero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alice claiming gid 0 on a root-squashed share: %v", err)
 	}
-	if c.Principal != alice.Principal || c.Group != entity.RootPrincipal || c.Privileged {
-		t.Errorf("alice claiming gid 0, root-squashed: Principal %v, Group %v, Privileged %v; want alice, root, false", c.Principal, c.Group, c.Privileged)
+	if c.Principal != alice.Principal || c.Group != entity.RootGroupPrincipal || c.Privileged {
+		t.Errorf("alice claiming gid 0, root-squashed: Principal %v, Group %v, Privileged %v; want alice, root's group, false", c.Principal, c.Group, c.Privileged)
 	}
 }
 
 // A claimed uid 65534 is the well-known anonymous, unsquashed on a share
-// squashing nobody or root: it keeps its claimed gids, the group holding gid
-// 65534 being anonymous too, with no flag. Only a squash of everyone
+// squashing nobody or root: it keeps its claimed gids, gid 65534 being
+// anonymous's group, with no flag. Only a squash of everyone
 // replaces it with the share's Anonymous, its claimed gids dropped.
 func TestClaimedUID65534IsSquashedOnlyByASquash(t *testing.T) {
 	ctx := context.Background()
@@ -85,8 +85,8 @@ func TestClaimedUID65534IsSquashedOnlyByASquash(t *testing.T) {
 		gid   uint32
 		group entity.Principal
 	}{
-		{"squashing nobody, gid 65534", entity.SquashNone, 65534, entity.AnonymousPrincipal},
-		{"squashing root, gid 65534", entity.SquashRoot, 65534, entity.AnonymousPrincipal},
+		{"squashing nobody, gid 65534", entity.SquashNone, 65534, entity.AnonymousGroupPrincipal},
+		{"squashing root, gid 65534", entity.SquashRoot, 65534, entity.AnonymousGroupPrincipal},
 		{"squashing nobody, eng's gid", entity.SquashNone, engGID, eng},
 	} {
 		share := entity.SharePolicy{Share: r.sharing(t, grants...), Squash: row.sq, Anonymous: nobody.Principal}

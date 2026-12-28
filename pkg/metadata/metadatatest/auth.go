@@ -499,9 +499,9 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	authed, admin := bob, bob
 	authed.Authenticated, admin.Admin = true, true
 	anonymous := entity.Identity{Principal: entity.AnonymousPrincipal, Access: entity.AccessRead}
-	root := entity.Identity{Principal: entity.RootPrincipal, Group: entity.RootPrincipal, Access: entity.AccessRead}
-	wheel := bob
-	wheel.Group = entity.RootPrincipal
+	root := entity.Identity{Principal: entity.RootPrincipal, Access: entity.AccessRead}
+	wheel, nogroup := bob, bob
+	wheel.Group, nogroup.Groups = entity.RootGroupPrincipal, []entity.Principal{entity.AnonymousGroupPrincipal}
 	for _, c := range []struct {
 		who          entity.Principal
 		yes, no      entity.Identity
@@ -510,8 +510,10 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 		{entity.AuthenticatedUsers, authed, bob, "Authenticated Users", "an asserted identity"},
 		{entity.BuiltinUsers, authed, bob, "BUILTIN\\Users", "an asserted identity"},
 		{entity.Administrators, admin, bob, "Administrators", "a caller not marked admin"},
-		{entity.AnonymousPrincipal, anonymous, bob, "anonymous", "a caller acting as itself"},
+		{entity.AnonymousPrincipal, anonymous, nogroup, "anonymous", "a caller who only holds its gid"},
+		{entity.AnonymousGroupPrincipal, nogroup, anonymous, "anonymous's group", "anonymous without its gid"},
 		{entity.RootPrincipal, root, wheel, "root", "a caller who only holds its gid"},
+		{entity.RootGroupPrincipal, wheel, root, "root's group", "root without its gid"},
 	} {
 		must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: c.who}))
 		if err := files.Authorize(ctx, c.yes, h, nil, nil, read); err != nil {
@@ -542,14 +544,19 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	if _, err := files.SetACL(ctx, f.admin, h, unknownAudit); !isCode(err, merrs.ErrInvalidArgument) {
 		t.Errorf("an audit entry naming an unknown special principal: %v, want ErrInvalidArgument", err)
 	}
-	// Catches a deny naming root that is refused, or stored and held against
-	// nobody or against everybody in root's group.
-	must(t, set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: entity.RootPrincipal}, entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Everyone}))
-	if err := files.Authorize(ctx, root, h, nil, nil, read); !isDenied(err) {
-		t.Errorf("root under a deny naming it: %v, want denied", err)
-	}
-	if err := files.Authorize(ctx, wheel, h, nil, nil, read); err != nil {
-		t.Errorf("a caller who only holds root's gid, under a deny naming root: %v", err)
+	// Catches a deny naming root, or its group, that is refused, or stored and held
+	// against nobody or against the other of the two.
+	for _, c := range []struct {
+		who          entity.Principal
+		denied, kept entity.Identity
+	}{{entity.RootPrincipal, root, wheel}, {entity.RootGroupPrincipal, wheel, root}} {
+		must(t, set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: c.who}, entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Everyone}))
+		if err := files.Authorize(ctx, c.denied, h, nil, nil, read); !isDenied(err) {
+			t.Errorf("%+v under a deny naming %v: %v, want denied", c.denied, c.who, err)
+		}
+		if err := files.Authorize(ctx, c.kept, h, nil, nil, read); err != nil {
+			t.Errorf("%+v under a deny naming %v: %v, want allowed", c.kept, c.who, err)
+		}
 	}
 
 	must(t, set(entity.ACE{Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: read, Who: entity.CreatorOwner},

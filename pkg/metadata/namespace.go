@@ -484,6 +484,8 @@ func inheritedACL(r kv.Reader, d, f entity.File) (acl entity.ACL, inherited bool
 	return acl, inherited, nil
 }
 
+// createGroup is the group of a new file in d: d's when d has setgid, else the
+// credential's, else the caller's primary group, else the caller's own.
 func createGroup(r kv.Reader, id entity.Identity, d entity.File) (entity.Principal, error) {
 	if d.Mode&entity.ModeSetgid != 0 && !d.Group.IsZero() {
 		return d.Group, nil
@@ -502,7 +504,7 @@ func createGroup(r kv.Reader, id entity.Identity, d entity.File) (entity.Princip
 			}
 		}
 	}
-	return id.Principal, nil
+	return id.Principal.OwnGroup(), nil
 }
 
 // applyRequested applies the owner, group, times and markers a create request names,

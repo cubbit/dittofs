@@ -230,12 +230,17 @@ so a principal matched by privilege would grant nothing anyone walks.
 | `0x0B` | built-in users | as authenticated users |
 | `0x0C` | **anonymous** | a caller whose `Principal` is it: a `None` caller, an anonymous or guest session, a caller squashed under a policy whose `Anonymous` is it (§6.2) |
 | `0x0D` | **root** | a caller whose `Principal` is it: a claimed uid 0, or a name an operator linked to it (§4.2) |
+| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0 |
+| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534 |
 
-- **Anonymous** holds uid and gid 65534, reserved to it. It is never
-  `authenticated`, never `admin` and never privileged.
-- **Root** holds uid and gid 0, reserved to it. It is privileged where a share
-  leaves it unsquashed (§6.5), and owns what it creates there, as the superuser
-  does on a POSIX server.
+- **Anonymous** holds uid 65534, reserved to it, and its group gid 65534. It is
+  never `authenticated`, never `admin` and never privileged.
+- **Root** holds uid 0, reserved to it, and its group gid 0. It is privileged
+  where a share leaves it unsquashed (§6.5), and owns what it creates there, as
+  the superuser does on a POSIX server.
+- **Neither group has a record**, so no user is made a member of one and no grant
+  names one. Root and anonymous are in their groups only by holding the gid, as
+  any caller is; a file one of them creates holding no group is given its group.
 - A caller whose `Authenticated` is unset matches neither authenticated users
   nor built-in users, though an entry naming its own principal does; what that
   means for a tree's ACL is
@@ -251,6 +256,14 @@ so a principal matched by privilege would grant nothing anyone walks.
 > server with `no_root_squash`. Overturned if a deployment needs root on one
 > host told apart from root on another; that is a per-host link, not a second
 > rule.
+
+> decision: gid 0 and 65534 are principals of their own, not root and anonymous
+> under another number, as every other gid is a principal apart from the uid
+> equal to it. As one principal, an ACL entry for the user and one for the group
+> are stored as the same entry, which then matches either only the user or
+> everyone holding the gid, and one of the two is not what was set. Samba keeps
+> them apart, as `S-1-22-1-0` and `S-1-22-2-0`, and so does the Linux kernel's NFS
+> server. Overturned if a protocol spells the two with one name.
 
 **Administrator is not a kind.** A principal is an administrator of a share
 when that share's grant names it `admin`, and that counts only for a proof of
@@ -334,9 +347,9 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
    transaction that writes the record. An allocated ID **MUST NOT** be
    allocated again, even after its principal is deleted.
 3. A uid or gid the operator assigns, or the directory supplies, **MAY** be any
-   value no current principal holds. 0 is root's and 65534 anonymous's
-   (§2.1): neither is ever allocated, and either is refused for any other
-   principal. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
+   value no current principal holds. 0 is root's and 65534 anonymous's, or as a
+   gid its group's (§2.1): neither is ever allocated, and either is refused for
+   any other principal. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
    unchanged", is no principal's: it is refused for every principal, and an
    `identity.id_range` that reaches it is refused. A directory entry whose
    `uidNumber` or `gidNumber` is one of these three,
@@ -1687,13 +1700,14 @@ match its directory's realm.
 ### 4.3 uid and gid
 
 - A uid maps to the user holding it in the `uid` index, a gid to the group in
-  the `gid` index; uid and gid 0 map to root and 65534 to anonymous (§2.1). With
+  the `gid` index; uid 0 maps to root and 65534 to anonymous, and those gids to
+  their groups (§2.1). With
   a directory configured, a claimed uid or gid with no row is asked of the
   directory by `uidNumber` or `gidNumber`, and an entry that answers is minted
   as a directory principal under §5.5's guards. That lookup is the
   `attributes` ID source's. Under `sssd`, §4.7's one rule maps a number
-  claimed, set or shown in place of these bullets: 0 and 65534 keep root and
-  anonymous, a number outside the span goes through the index as here, and
+  claimed, set or shown in place of these bullets: 0 and 65534 are mapped as
+  here, a number outside the span goes through the index as here, and
   the directory is never asked by number. Such lookups are
   capped per client address, and such mints per node (§7.3).
 - **An `AUTH_SYS` uid with no principal behind it**, after that lookup, maps
@@ -2132,7 +2146,7 @@ remapped (`identity_mints_remapped_total`).
 client claims it (§4.3's credential), sets it (a `chown`'s `sattr3`, a
 decimal owner string, an ACL entry naming a number) or the installation shows
 it. It is never asked of the directory by `uidNumber` or `gidNumber`, and 0
-and 65534 keep §4.3's root and anonymous whatever the span:
+and 65534 map as §4.3 says whatever the span:
 
 - a number inside `[range_min, range_max)` names only the principal, a user
   for a uid and a group for a gid, whose own SID's formula ID it is under the
@@ -3162,7 +3176,7 @@ alice's still signs in as alice.
 | --- | --- | --- |
 | ID1 | Every comparison of identity compares `PrincipalID`s, never a spelling, and every cache of a caller is keyed by everything it was derived from. | §10 one uid, two proofs; client in the key |
 | ID2 | No ID given to a principal is given to another: `PrincipalID`, allocated uid, gid and RID alike. | §10 no reuse (RFC 16's suite) |
-| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone. | §10 one uid, two proofs; SID-less directory; no file spelling |
+| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone, or as a gid its group's. | §10 one uid, two proofs; SID-less directory; no file spelling |
 | ID4 | A SID never changes once given. | §10 SID-less directory |
 | ID5 | A store or directory error is never read as "no such principal", and never yields a session, a guest, anonymous or a default grant; a failed sign-in yields no session. | §10 error is not "unknown"; no map to guest |
 | ID6 | `Admin` is set only from a share grant, for a proof of `Secret` or above; `Claimed` and `None` callers are never `authenticated`. | §10 admin needs proof |

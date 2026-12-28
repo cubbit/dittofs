@@ -241,6 +241,14 @@ func testOwnerAndGroupAtCreate(t *testing.T, kvo Opener) {
 	if _, file := f.create(carol, pub, "lone", regular(0o644)); file.Group != carol.Principal {
 		t.Errorf("no group at all: group %v, want the creator's own principal", file.Group)
 	}
+	// Root and anonymous have a group of their own number, so a file one of them
+	// makes holding no group shows gid 0 or 65534.
+	for _, c := range []struct{ who, group entity.Principal }{{entity.RootPrincipal, entity.RootGroupPrincipal}, {entity.AnonymousPrincipal, entity.AnonymousGroupPrincipal}} {
+		who := entity.Identity{Principal: c.who, Access: entity.AccessReadWrite}
+		if _, file := f.create(who, pub, "by "+c.who.String(), regular(0o644)); file.Owner != c.who || file.Group != c.group {
+			t.Errorf("a create by %v holding no group: owner %v, group %v, want itself and %v", c.who, file.Owner, file.Group, c.group)
+		}
+	}
 	// A primary group marked deleted counts as none.
 	gone := f.group("gone")
 	dave := f.member("dave", gone)
