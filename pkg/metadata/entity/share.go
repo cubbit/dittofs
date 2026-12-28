@@ -24,6 +24,10 @@ var (
 	// marker makes of a delete (RFC 7 §7.9): the store carries it under its
 	// access-denied error, so the refusal says why.
 	ErrReadOnlyMarker = errors.New("entity: the read-only marker refuses the delete")
+
+	// ErrSystemSecurity is the cause of a create refused because it names the
+	// audit list and its caller is no administrator (RFC 19 §3.5).
+	ErrSystemSecurity = errors.New("entity: only an administrator sets the audit list")
 	// ErrRehoming is a share whose namespace a re-home is moving.
 	ErrRehoming = errors.New("entity: share is being re-homed")
 	// ErrMoving is a share one of whose namespaces a move has paused.

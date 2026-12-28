@@ -243,7 +243,7 @@ func TestPrivilegeOnEveryCallDecidesWherePrivilegeCounts(t *testing.T) {
 		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		// bob owns f, so the admin has no owner's right to its mode.
 		bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
-		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
+		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil, nil)
 		n.must(t, err)
 		deny := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 		for _, f := range []vfs.Handle{h, n.fs.Root} {

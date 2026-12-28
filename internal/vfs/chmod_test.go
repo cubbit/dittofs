@@ -18,7 +18,7 @@ func TestTheOwnerKeepsItsDataAccessAfterChmodZero(t *testing.T) {
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o600)
 	alice, bob := proven(s.alice.Principal, inLab), proven(s.bob.Principal, inLab)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil)
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil, nil)
 	s.must(t, err)
 
 	if w, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable); err != nil || w.N != 5 {
@@ -76,7 +76,7 @@ func TestTheOwnerOverrideStaysBehindTheShareGrant(t *testing.T) {
 	ctx := t.Context()
 	ro := s.user(t, "ro", "", s.share, entity.AccessRead)
 	h := s.file(t, "f", ro.Principal, 0)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil)
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil, nil)
 	s.must(t, err)
 
 	c := proven(ro.Principal, inLab)
@@ -94,7 +94,7 @@ func TestAnOwnerKeepsItsOpenThroughChmodZero(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o600)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "f", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil)
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0), nil, nil, nil)
 	s.must(t, err)
 
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("hello"), vfs.Unstable); err != nil {
@@ -121,7 +121,7 @@ func TestTheOwnerClearsSetIDAfterChmodZero(t *testing.T) {
 	if f, err := s.GetAttr(ctx, alice, h); err != nil || f.Mode&0o6000 != 0 {
 		t.Errorf("the file's mode after the owner's write: %o, %v; want setid cleared", f.Mode, err)
 	}
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4444), nil, nil)
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4444), nil, nil, nil)
 	s.must(t, err)
 	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(0)}); err != nil {
 		t.Errorf("the owner's truncate of a setuid file after chmod 0: %v; want it truncated", err)
@@ -139,7 +139,7 @@ func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
 	c := newClaimedShare(t)
 	ctx := t.Context()
 	h := c.file(t, "f", entity.AnonymousPrincipal, 0o755)
-	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal), nil, nil)
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal), nil, nil, nil)
 	c.must(t, err)
 	for _, row := range []struct {
 		name string
@@ -149,7 +149,7 @@ func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
 		{"gid 65534, in the file's group", 65534, 0o2755},
 		{"gid 65533, outside the file's group", 65533, 0o755},
 	} {
-		c.must(t, errOf(c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithMode(0o755), nil, nil)))
+		c.must(t, errOf(c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithMode(0o755), nil, nil, nil)))
 		if _, err := c.SetAttr(ctx, claimed(inLab, 65534, row.gid), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o2755)}); err != nil {
 			t.Fatalf("%s: chmod 02755 by the owner: %v", row.name, err)
 		}
@@ -165,7 +165,7 @@ func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
 func TestCreateByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 	c := newClaimedShare(t)
 	ctx := t.Context()
-	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, c.dir, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal).WithMode(0o2777), nil, nil)
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, c.dir, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal).WithMode(0o2777), nil, nil, nil)
 	c.must(t, err)
 	for _, row := range []struct {
 		name string

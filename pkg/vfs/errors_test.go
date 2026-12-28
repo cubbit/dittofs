@@ -24,6 +24,7 @@ var sentinels = []error{
 
 var wantErrors = append(slices.Clone(sentinels),
 	&vfs.AccessError{Cause: vfs.AccessReadOnly},
+	&vfs.AccessError{Cause: vfs.AccessSystemSecurity},
 
 	&vfs.InvalidError{Cause: vfs.TooBig},
 	&vfs.InvalidError{Cause: vfs.BadName},

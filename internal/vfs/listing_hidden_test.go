@@ -48,7 +48,7 @@ func TestAFilteredListingPages(t *testing.T) {
 	shown := func(i int) bool { return i >= 3 && i < 200 && i%5 != 0 || i >= 520 && i < files-4 }
 	for i, e := range all.Entries {
 		if !shown(i) {
-			n.must(t, errOf(n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, e.Handle, entity.Attrs{}.WithMode(0o600), nil, nil)))
+			n.must(t, errOf(n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, e.Handle, entity.Attrs{}.WithMode(0o600), nil, nil, nil)))
 		}
 	}
 	after := func(from int) []string { // the names shown past the first from entries

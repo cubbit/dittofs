@@ -93,7 +93,7 @@ func testNamespaceCosts(t *testing.T, kvo Opener) {
 		{"list 21 entries, hiding none from a privileged caller", list(f.admin), kv.Counts{Gets: 2, Scanned: 21}},
 		// The file and its version-index entry moved.
 		{"chmod", func() error {
-			_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o600), nil, nil)
+			_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o600), nil, nil, nil)
 			return err
 		},
 			kv.Counts{Gets: 3, Sets: 2, Deletes: 1}},

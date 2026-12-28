@@ -23,6 +23,7 @@ type (
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet
+	ACLView    = entity.ACLView
 	ACLFlags   = entity.ACLFlags
 	ACE        = entity.ACE
 	ACEType    = entity.ACEType

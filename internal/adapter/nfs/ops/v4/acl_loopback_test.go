@@ -131,11 +131,11 @@ func (l *aclLoop) set(t *testing.T, h vfs.Handle, s vfs.ACLSet) {
 // stored is h's whole ACL as the service holds it.
 func (l *aclLoop) stored(t *testing.T, h vfs.Handle) vfs.ACL {
 	t.Helper()
-	a, err := l.mem.GetACL(t.Context(), l.mem.Admin(), h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
+	a, err := l.mem.GetACL(t.Context(), l.mem.Admin(), vfs.Target{H: h}, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
 	if err != nil {
 		t.Fatalf("GetACL: %v", err)
 	}
-	return a
+	return a.ACL
 }
 
 // mode is h's mode as the service holds it.

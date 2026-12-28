@@ -98,7 +98,10 @@ type (
 	Extent       = vfserr.Extent
 )
 
-const AccessReadOnly = vfserr.AccessReadOnly
+const (
+	AccessReadOnly       = vfserr.AccessReadOnly
+	AccessSystemSecurity = vfserr.AccessSystemSecurity
+)
 
 const (
 	TooBig  = vfserr.TooBig

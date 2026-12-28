@@ -119,7 +119,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 		// Only an admin reads or writes the audit list, as SetACL guards it,
 		// so a creating open, which decides nothing on the new file, cannot
 		// hand it to another caller either.
-		return vfs.OpenResult{}, vfs.ErrAccess
+		return vfs.OpenResult{}, &vfs.AccessError{Cause: vfs.AccessSystemSecurity}
 	case len(req.Name) == 0:
 		return fs.openHandle(ctx, a, c, req)
 	}

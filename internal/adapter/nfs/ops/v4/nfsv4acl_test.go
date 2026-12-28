@@ -36,11 +36,11 @@ func (r *aclRig) setACL(t *testing.T, h vfs.Handle, s vfs.ACLSet) {
 // reads it.
 func (r *aclRig) getACL(t *testing.T, h vfs.Handle) vfs.ACL {
 	t.Helper()
-	a, err := r.mem.GetACL(t.Context(), r.admin, h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
+	a, err := r.mem.GetACL(t.Context(), r.admin, vfs.Target{H: h}, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
 	if err != nil {
 		t.Fatalf("GetACL: %v", err)
 	}
-	return a
+	return a.ACL
 }
 
 // sameACL reports whether a and b hold the same entries, in order, and the

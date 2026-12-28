@@ -1145,10 +1145,9 @@ create's transaction; the new file's permission bits are then the list's, as
 audit list stays the inherited one unless the set names the audit list, which
 needs the system-security right: without it the create is `ErrAccess` with
 cause `SystemSecurity`, as an `Open` asking that right is, and nothing is
-created. The code answers a plain `ErrAccess` today: the cause comes with
-RFC 22's security descriptors. `CreateArgs.Umask` is applied to the mode only
-when the new file inherits no effective access entry and the set names no
-access list, and is ignored otherwise
+created. `CreateArgs.Umask` is applied to the mode only when the new file
+inherits no effective access entry and the set names no access list, and is
+ignored otherwise
 ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
 parts a protocol's attribute names is that protocol's RFC's
 ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
@@ -1660,8 +1659,8 @@ Every method first calls `Opens.Channel` when the call's `Channel` names an open
 | `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed`, with the share's fold rule, which runs a rename's `Namespace.Rename` within its step, and again after an unlink or a rename over a file or directory to clear its opens' entry and end a directory's watches ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
-| `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
-| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the target's open, which `GetACL` first checks with `Opens.Entry` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
+| `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Opens.OpenGrant` for a change of security through an open (§4.6); `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
+| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the grant of the target's open, from `Opens.OpenGrant` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
 | `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -2020,12 +2019,17 @@ wt, err = open.CheckIO(ctx, keyOf(f), ref, r, want) // wt: the open is write-thr
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
   states; `MaximalAccess` is still computed without the privilege.
-- **A read of the ACL checks its open with `Opens.Entry`.** No `CheckIO` or
-  `CheckChange` follows it: `CheckIO` takes only data rights, and `CheckChange`
-  recalls grants. So the service asks `Opens.Entry`
-  ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)), which refuses an open
+- **`Opens.OpenGrant` checks the open a read of the ACL names.** No `CheckIO`
+  or `CheckChange` follows it: `CheckIO` takes only data rights, and
+  `CheckChange` recalls grants. `Opens.OpenGrant`, which answers the grant
+  itself ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)), refuses an open
   that is gone, disconnected or of another file, recalls nothing and changes
   nothing.
+- **An open's grant decides a file's security only where the call names the
+  open by its ID**, as SMB's calls do. The stateid of an NFSv4 `SETATTR` names
+  the open its size goes through and nothing else (RFC 8881 §18.30), and its
+  access is read and write alone, so an ACL, an owner or a group beside the
+  size is decided against the file.
 - **Deny modes.** A granted open's deny mode is evaluated once, at open
   ([RFC 14 §6](rfc-14-open-state.md#6.%20A%20deny%20mode%20is%20checked%20at%20open)).
   An anonymous open has no open to evaluate at, so each of its reads and writes

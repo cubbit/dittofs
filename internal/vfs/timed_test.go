@@ -279,7 +279,7 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 			_, err := svc.SetAttr(ctx, admin, vfs.Target{H: f}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o644)})
 			return err
 		}},
-		{"GetACL", vfs.OpGetACL, "ok", func() error { _, err := svc.GetACL(ctx, admin, f, vfs.ACLAccess); return err }},
+		{"GetACL", vfs.OpGetACL, "ok", func() error { _, err := svc.GetACL(ctx, admin, vfs.Target{H: f}, vfs.ACLAccess); return err }},
 		{"SetACL", vfs.OpSetACL, "ok", func() error {
 			_, err := svc.SetACL(ctx, admin, vfs.Target{H: f}, entity.ACLFromMode(0o644, false))
 			return err

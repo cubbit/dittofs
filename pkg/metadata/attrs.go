@@ -74,7 +74,14 @@ func changed(tx kv.Txn, f *entity.File) {
 // existence commit keeps the later of it and the write's mtime, so a caller
 // setting it commits the file's pending existence first, as the filesystem's
 // SetAttr does.
-func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet) (entity.File, error) {
+//
+// through is the grant of the open the change comes through, nil for none: it
+// decides the whole change in place of the file's mode or ACL, and its
+// privilege in place of id's (RFC 7 §7.2, RFC 19 §3.5).
+func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet, through *entity.OpenGrant) (entity.File, error) {
+	if through != nil {
+		id.Privileged = through.Privileged
+	}
 	if a.Changes(entity.AttrSize) {
 		return entity.File{}, merrs.NewInvalidArgumentError("a size change goes through the write path")
 	}
@@ -105,7 +112,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		// An ACL set alone asks only its own rights; with attributes beside
 		// it, theirs too.
 		if acl == nil || a.Mask != 0 {
-			if err := mayChange(tx, id, file, a); err != nil {
+			if err := mayChange(tx, id, file, a, through); err != nil {
 				return err
 			}
 			if file.IsDir() && a.Names(entity.FlagSparse) {
@@ -113,7 +120,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			}
 		}
 		if acl != nil {
-			if err := maySet(tx, id, file, acl.Parts); err != nil {
+			if err := maySet(tx, id, file, acl.Parts, through); err != nil {
 				return err
 			}
 		}
@@ -299,10 +306,10 @@ func invalidACL(err error) error {
 // (RFC 19 §3.5): the access list asks write the ACL; the audit list asks the
 // system-security right, which no entry grants, with write the ACL allowed
 // by the share grant and the file's flags, whatever the file's own ACL
-// gives the caller.
-func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLParts) error {
+// gives the caller. Through an open, its grant holds each right.
+func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLParts, through *entity.OpenGrant) error {
 	if parts&entity.ACLAccess != 0 {
-		if err := authorize(r, id, f, entity.WriteACL); err != nil {
+		if err := authorizeThrough(r, id, f, entity.WriteACL, through); err != nil {
 			return err
 		}
 	}
@@ -315,7 +322,7 @@ func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLPart
 	if err := flagsAllow(f, entity.WriteACL); err != nil {
 		return err
 	}
-	return authorize(r, id, f, entity.SystemSecurity)
+	return authorizeThrough(r, id, f, entity.SystemSecurity, through)
 }
 
 // JudgeOwnerChange refuses the owner and group a change a of f names that
@@ -327,11 +334,11 @@ func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLPart
 // decision: an unprivileged caller may set the owner to itself, taking the
 // file, or the group to one it is in, though this reads nothing and so does
 // not ask the change-the-owner right that RFC 7 §7.4 makes the condition of
-// both: mayChange asks it of a caller other than f's owner after this allows
-// the change. A caller of this alone, as the service's
-// quota rehoming is, relies on the right being asked elsewhere, as the
-// service asks it first (rightsOf). Ask it here, reading the ACL, once a path
-// judges an owner change with this alone and no rights check.
+// both: mayChange asks it of a caller other than f's owner, and
+// mayChangeThrough of the open's grant. A caller of this alone, as the
+// service's quota rehoming is, relies on the right being asked elsewhere, as
+// the service asks it first (rightsOf). Ask it here, reading the ACL, once a
+// path judges an owner change with this alone and no rights check.
 func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
 	switch {
 	case id.Privileged:
@@ -344,8 +351,9 @@ func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
 	return nil
 }
 
-// mayChange decides whether the caller may make the attribute change a.
-func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) error {
+// mayChange decides whether the caller may make the attribute change a,
+// through an open whose grant is through, or through none for nil.
+func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, through *entity.OpenGrant) error {
 	// Every change is a write to the share, which a read-only grant refuses
 	// before any privilege below is considered.
 	if err := grantAllows(r, id, f.Share, entity.WriteAttributes); err != nil {
@@ -363,6 +371,9 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 			return merrs.NewPrivilegeRequiredError("clear immutable or append-only")
 		}
 		return nil
+	}
+	if through != nil {
+		return mayChangeThrough(r, id, f, a, through)
 	}
 	if id.Privileged {
 		return nil
@@ -423,6 +434,37 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		}
 	}
 	return authorize(r, id, f, entity.WriteAttributes)
+}
+
+// mayChangeThrough is mayChange's decision on a change made through an open:
+// its grant holds change the owner for an owner or a group, write the ACL for a
+// mode and write attributes for the rest. What a right does not give keeps its
+// rule: whom the owner and the group may be set to, and that only f's owner
+// changes its flags, of which only a privileged caller changes the locking two.
+func mayChangeThrough(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, through *entity.OpenGrant) error {
+	var want entity.AccessMask
+	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 {
+		want |= entity.WriteOwner
+	}
+	if a.Changes(entity.AttrMode) {
+		want |= entity.WriteACL
+	}
+	if a.Mask&^(entity.AttrOwner|entity.AttrGroup|entity.AttrMode) != 0 {
+		want |= entity.WriteAttributes
+	}
+	if err := authorizeThrough(r, id, f, want, through); err != nil {
+		return err
+	}
+	const locked = entity.FlagImmutable | entity.FlagAppendOnly
+	switch {
+	case id.Privileged:
+		return nil
+	case (a.FlagsOver(f.Flags)^f.Flags)&locked != 0:
+		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
+	case a.Changes(entity.AttrFlags) && id.Principal != f.Owner:
+		return merrs.NewPermissionDeniedError("only the owner changes the flags")
+	}
+	return JudgeOwnerChange(id, f, a)
 }
 
 // times are the attributes a non-owner may set with write attributes from
@@ -531,12 +573,15 @@ func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 // list asks read the ACL; the audit list asks the system-security right,
 // which alone suffices to read it, ACLAudit refused without it and
 // ACLAuditIfHeld leaving the list out. ACLListFlags adds the flags of each
-// list returned.
-func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, parts entity.ACLParts) (entity.ACL, error) {
+// list returned. Through an open, whose grant is through, the grant holds each
+// right in place of the file's mode or ACL; nil is a read through none. The
+// view's owner and group are the file's in the same read, and ask no right of
+// their own.
+func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, parts entity.ACLParts, through *entity.OpenGrant) (entity.ACLView, error) {
 	if err := invalidACL(parts.CheckRead()); err != nil {
-		return entity.ACL{}, err
+		return entity.ACLView{}, err
 	}
-	var out entity.ACL
+	var out entity.ACLView
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -547,13 +592,13 @@ func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, par
 			return err
 		}
 		if parts&entity.ACLAccess != 0 {
-			if err := authorize(r, id, file, entity.ReadACL); err != nil {
+			if err := authorizeThrough(r, id, file, entity.ReadACL, through); err != nil {
 				return err
 			}
 		}
 		audit := false
 		if parts&(entity.ACLAudit|entity.ACLAuditIfHeld) != 0 {
-			switch err := authorize(r, id, file, entity.SystemSecurity); {
+			switch err := authorizeThrough(r, id, file, entity.SystemSecurity, through); {
 			case err == nil:
 				audit = true
 			case parts&entity.ACLAudit != 0 || !merrs.IsAccessDeniedError(err):
@@ -565,17 +610,17 @@ func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, par
 			return err
 		}
 		flags := parts&entity.ACLListFlags != 0
-		out = entity.ACL{}
+		out = entity.ACLView{Owner: file.Owner, Group: file.Group}
 		if parts&entity.ACLAccess != 0 {
-			out.Entries = acl.Entries
+			out.ACL.Entries = acl.Entries
 			if flags {
-				out.Flags = acl.Flags
+				out.ACL.Flags = acl.Flags
 			}
 		}
 		if audit {
-			out.Audit = acl.Audit
+			out.ACL.Audit = acl.Audit
 			if flags {
-				out.AuditFlags = acl.AuditFlags
+				out.ACL.AuditFlags = acl.AuditFlags
 			}
 		}
 		return nil

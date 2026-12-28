@@ -192,7 +192,7 @@ func TestAReadThatLeavesTheAccessTime(t *testing.T) {
 	}
 	flags := func(f entity.FileFlags) func(*testing.T, *accessFixture) {
 		return func(t *testing.T, a *accessFixture) {
-			a.must(t, errOf(a.fs.Store.Files().SetAttrs(t.Context(), a.fs.Admin, a.h, entity.Attrs{}.WithFlags(f), nil, nil)))
+			a.must(t, errOf(a.fs.Store.Files().SetAttrs(t.Context(), a.fs.Admin, a.h, entity.Attrs{}.WithFlags(f), nil, nil, nil)))
 			a.clk.Advance(tick)
 		}
 	}
