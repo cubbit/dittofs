@@ -708,17 +708,39 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 			return advanced, err
 		}
 		var more bool
+		var lost []entity.Extent
 		err = c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
 			if frees {
 				tx.Freeing()
 			}
-			more, err = c.s.resumeBatch(tx, share, file)
+			lost = lost[:0] // an attempt the store retries carries its refs again
+			more, err = c.s.resumeBatch(tx, share, file, &lost)
 			return err
 		})
+		if err == nil {
+			c.logLost(share, file, lost)
+		}
 		if err != nil || !more {
 			return advanced, err
 		}
 		advanced = true
+	}
+}
+
+// logLost counts and logs at Error each extent of file a committed clone
+// batch carried as Lost from a source ref whose chunk record is gone or names
+// a deleted block, once per ref, however often the batch was retried.
+//
+// decision: the count lives in the log line, a running count of the store's,
+// as RFC 6 §10.2 names no series for this backstop, which a correct store
+// never reaches. Withdraw it when RFC 6 names a series.
+func (c Content) logLost(share entity.ShareID, file entity.FileID, lost []entity.Extent) {
+	for _, x := range lost {
+		n := c.s.lostCarried.Add(1)
+		if c.log != nil {
+			c.log.Error("a clone carried a source ref with no chunk as lost", "share", share, "file", file,
+				"off", x.Offset, "len", x.Length, "lost", n)
+		}
 	}
 }
 
@@ -744,8 +766,9 @@ func (c Content) nextFrees(ctx context.Context, share entity.ShareID, file entit
 }
 
 // resumeBatch runs one batch of the oldest removal not done, reporting
-// whether any removal is left.
-func (s *Store) resumeBatch(tx kv.Txn, share entity.ShareID, file entity.FileID) (bool, error) {
+// whether any removal is left. A clone's batch appends to lost each
+// destination extent it carries as Lost from a source ref with no chunk.
+func (s *Store) resumeBatch(tx kv.Txn, share entity.ShareID, file entity.FileID, lost *[]entity.Extent) (bool, error) {
 	ms, err := masksOf(tx, share, file)
 	if err != nil || len(ms) == 0 {
 		return false, err
@@ -855,7 +878,7 @@ func (s *Store) resumeBatch(tx kv.Txn, share entity.ShareID, file entity.FileID)
 		if live {
 			dst = &f
 		}
-		if err := adopt(tx, share, file, dst, &m, batch, ms, nss, deltas); err != nil {
+		if err := adopt(tx, share, file, dst, &m, batch, ms, nss, deltas, lost); err != nil {
 			return false, err
 		}
 	}

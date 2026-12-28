@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -119,6 +120,8 @@ type Store struct {
 	reg     *metrics.Registry    // where the store's series register; nil exports none
 	elapsed func() time.Duration // the clock health reads; nil until Open
 	health  *storeHealth         // nil when the store measures nothing
+
+	lostCarried atomic.Int64 // source refs clone batches carried as Lost, the backstop's running count
 }
 
 // Option sets one of a Store's values at Open.

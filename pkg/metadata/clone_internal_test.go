@@ -133,7 +133,7 @@ func TestCloneHolesInPhase2(t *testing.T) {
 	budget := 5*batchItemKeys + 4 // one record of each kind per batch
 	f.s.SetKeyBudget(budget)
 	before := f.get(dst)
-	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { _, err := f.s.resumeBatch(tx, f.share, dst); return err }); err != nil {
+	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { _, err := f.s.resumeBatch(tx, f.share, dst, new([]entity.Extent)); return err }); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.get(dst); got.Version != before.Version || got.Charged != before.Charged {
