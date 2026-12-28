@@ -2188,7 +2188,7 @@ its own reservation and slots, so a deletion storm fills only its own.
   budget weight. It is not on the request path: a writer only posts.
 - **Posting never blocks and never grows with bytes.** A post for a pending key
   merges into its entry, so the queue holds at most one entry per key, within the
-  instance's fixed total ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)).
+  instance's fixed total as [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler) bounds it.
 - **A key is in at most one run.** A key whose run is in flight is not dispatched
   again; a post for it only marks it to run again once the run returns. So no two
   passes on this node offer the same file's unreported extents, and a pass slower
@@ -2311,8 +2311,8 @@ type Item struct {
 type Outcome uint8
 
 const (
-	Done       Outcome = iota // the key leaves, or is pending again at once if a post marked it
-	Retry                     // the key backs off
+	Done       Outcome = iota // the key leaves, or is pending again at once if a post marked it and its tenant is within its reservation
+	Retry                     // the key backs off, or leaves if its tenant is above its reservation
 	Throttled                 // as Retry; once Rate pacing lands, its tenant's pace also drops until the tenant's next Done
 	StopTenant                // as CancelTenant for the item's tenant
 )
@@ -2342,7 +2342,7 @@ type Limits struct {
 type Tenant struct {
 	Weight                 int           // its share of its source
 	BackoffMin, BackoffMax time.Duration // jittered exponential backoff per key
-	Paused                 bool          // dispatch none of its entries; keep them, and grow no backoff
+	Paused                 bool          // dispatch none of its entries, drop none for the pause, and grow no backoff
 }
 
 type Stats struct { // per source and tenant
@@ -2371,7 +2371,7 @@ type Clock interface {
 // Stop has returned.
 type Loop interface {
 	Turn() // a dispatch or a run's return completed
-	Idle() // waiting, with no entry due
+	Idle() // waiting, with nothing it could dispatch
 }
 
 func New(clk Clock, loop Loop) *Scheduler                   // Clock: the subset of the node's clock it reads; loop: its watchdog turn
@@ -2401,13 +2401,15 @@ source, since it sizes the source's slots and reservation.
 | --- | --- | --- |
 | absent | → pending; or dropped and counted while its tenant holds its reservation | — |
 | pending, not before *t* | merges; the earlier *t* wins | — |
-| running | sets the key's *redo* mark, nothing else | `Done`: → absent, or → pending at once if *redo* is set; `Retry`, `Throttled`: → backoff; `StopTenant`: → absent, with its tenant |
+| running | sets the key's *redo* mark, nothing else | `Done`: → absent, or → pending at once if *redo* is set; `Retry`, `Throttled`: → backoff; any of these: → absent while its tenant is above a shrunk reservation (below); `StopTenant`: → absent, with its tenant |
 | backoff, until *t* | sets *redo*; never moves *t* earlier | at *t*: → pending |
 
 A post never shortens a backoff, so a file that fails and keeps being written is
 not retried once per write. Lowering a tenant's `BackoffMax` is the one way to,
 and it pulls each of the tenant's keys in backoff in to at most now plus the new
-cap.
+cap. An entry dropped because its tenant's reservation shrank (below), while in
+backoff or when its run fails, loses its backoff, its failure count and its
+`Deadline` clock, so its re-derived post is new work, due at once.
 
 The scheduler **MUST**:
 
@@ -2420,38 +2422,69 @@ The scheduler **MUST**:
   tenant, and keeps its slot, since the scheduler cannot reclaim a goroutine, only
   report it;
 - **turn its watchdog loop**: after each dispatch and each run's return. It reports
-  idle unless an entry is due that its tenant's and its source's concurrency
-  bounds let it dispatch, or every slot of a source with entries due holds an
+  idle unless an entry is due, its key in no run, that its tenant's and its
+  source's concurrency bounds let it dispatch, or every slot of a source with entries due holds an
   overdue run. So a lost wakeup, with entries due and a slot free, or a
   source whose slots are all held by overdue runs, fails liveness within the
   watchdog's bound ([RFC 25 §3.5](rfc-25-observability.md#3.5%20Liveness)), and `work_queue_stalled` is raised as
   well once entries have been due with none dispatched for 5 minutes;
 - **retry per key**: `Retry` and `Throttled` back the key off with jitter,
-  doubling from its tenant's `BackoffMin` to `BackoffMax`, and `Done` resets it.
+  doubling from its tenant's `BackoffMin` to `BackoffMax`: the first delay is
+  between `BackoffMin` and twice `BackoffMin`, each next range is twice the one
+  before, and at the cap a delay is between half of `BackoffMax` and
+  `BackoffMax`. No delay is above `BackoffMax`, and none is
+  below `BackoffMin` unless the item's `Deadline` comes first. `Done`
+  resets it. A failure reported while the key's tenant is paused backs the key
+  off without doubling, and a pause moves no retry time.
   This is the only backoff a source's work has: no source re-posts at a deadline
-  of its own, and a re-derived post merges into the entry in backoff, so it never
-  resets the backoff to `BackoffMin`. `Deadline` bounds an item's retries for a source with a caller to
-  answer, never by an attempt count ([RFC 0 §9.2](rfc-0-data-lifecycle.md#9.2%20Conflicts%20and%20their%20retries)); at it the item is counted
-  and dispatched once more with `Expired` set, so its source records the failure
-  and decides, and is never dropped silently. The engine's sources register zero
+  of its own, and a re-derived post for a key still in backoff merges into
+  its entry, so it never resets the backoff to `BackoffMin`. `Deadline`
+  bounds an item's retries for a source with a caller to
+  answer, never by an attempt count ([RFC 0 §9.2](rfc-0-data-lifecycle.md#9.2%20Conflicts%20and%20their%20retries)); at it the item is
+  dispatched once more with `Expired` set and counted at that dispatch, so its
+  source records the failure and decides, and is never dropped silently. A paused
+  tenant, or no free slot for its tenant or its source, can hold that dispatch past
+  the deadline:
+  it is then the item's first dispatch after it, and a pause never extends the
+  deadline. The engine's sources register zero
   (O2). A batch's successes are never retried with its failures;
 - **bound concurrency**: at most `Concurrency` runs per source, and per tenant at
   most max(1, ⌈`Concurrency` × its weight ÷ the weights of the source's tenants
-  with work⌉), so a slow or throttled tenant holds only its own slots;
+  with work⌉), checked when a run starts, so a slow or throttled tenant holds only its
+  own slots;
+- **count a run for its tenant until it returns**, the tenant cancelled or added
+  back meanwhile. Such a run takes one of the tenant's slots once it is added back;
+  while the tenant is absent it takes a slot of its source only, and the tenant's
+  weight is not in the bound above. It is overdue as any other, from its start, and
+  `Stats` keeps the tenant's row, its counters included, while it is in flight. It
+  holds no part of the tenant's reservation, and a key it holds is not dispatched
+  until it returns;
 - **reserve the total**: an instance holds a fixed total of entries
   ([RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)), all of it reserved: each source its `Total`, and within a
   source each tenant max(1, ⌊`Total` × its weight ÷ the source's weights⌋). A
   post for an absent key whose tenant holds its reservation is dropped and
-  counted, and never takes another tenant's entry. A paused tenant's entries
-  stay, so pausing loses no work; The source **MUST** re-derive
-  dropped work from its durable records within its own bound: offload by the age
-  tick, removals by the rescan ([§6.1](#6.1%20The%20work%20queue)), GC by its cursors. The instances
+  counted, and never takes another tenant's entry. Adding or
+  reweighting a tenant is refused where the reservations would pass `Total`; a
+  cancel, or an addition undone by a failed `Rebuild`, is never refused, and where
+  the recomputed reservations would pass it the tenants left keep theirs.
+  When adding or reweighting a tenant shrinks a
+  reservation below the entries its tenant holds, the excess not in a run is
+  dropped and counted, and while the tenant is still above it an entry in a run
+  leaves when its item reports, whatever it reports, counted as
+  dropped if its redo mark was set, or if it failed (`Retry` or `Throttled`) and was not
+  `Expired`. Pausing itself drops no entry; a paused tenant's excess is dropped as any
+  other's. The source **MUST** re-derive dropped work from its durable records within its
+  own bound: offload by the age tick, removals by the rescan
+  ([§6.1](#6.1%20The%20work%20queue)), GC by its cursors. The instances
   are bounded by count too: one per journal for the engine's two sources, and
   one per process for GC, whose sources serve every GC partition the node leases
   ([RFC 9 §7.1](rfc-9-gc.md#7.1%20GC%20bounds%20its%20own%20work)), so a node holds at most its journals plus one times the
-  total;
+  total, plus, after a reservation shrinks, the entries in runs above it until
+  their items report;
 - **share fairly**: under contention, sources receive dispatch in proportion to
-  their `Weight`, and a source's tenants in proportion to theirs;
+  their `Weight`, and a source's tenants in proportion to theirs. A source's
+  weight orders launches among sources with a free slot; it does not cap
+  throughput, and no source with a free slot waits for another;
 - **rate-limit, once its first caller, GC's sources, lands**: a source with a `Rate`
   is paced to it, and a `Throttled` result lowers only its tenant's pace, until that
   tenant's next `Done`. So one throttled store slows no other: GC's tenant is a
@@ -2461,7 +2494,8 @@ The scheduler **MUST**:
 
 > decision: no tenant borrows another's reservation. Borrowing would make a
 > tenant's room depend on how full the others are, and taking the entries back
-> would need an eviction rule; a dropped post costs only the latency of its
+> would need evicting them whenever a tenant posts, not only when a reservation
+> shrinks; a dropped post costs only the latency of its
 > re-derivation. Overturned if a tenant's drops are shown delaying its offload
 > past the age bound while the instance has free entries.
 
@@ -2527,11 +2561,13 @@ scheduler backs off (O2).
   ([RFC 3 §2.9](rfc-3-syncer.md#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) plus a transfer bound proportional to the block's size.
 - **O2 — retries never stop.** A file whose pass failed is retried with jittered
   exponential backoff, per file, by the scheduler alone ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)), for as long
-  as this node is the shard's primary. A shard paused for a put-unhealthy store
+  as this node is the shard's primary, or offered again by the age tick, its backoff
+  lost, if its tenant's reservation shrank. A shard paused for a put-unhealthy store
   is not stopped: the store's own probes keep testing it, and the pause lifts at
   the next tick after it answers.
-  It starts at `offload.retry_min` and is capped by `offload.retry_max`, or by
-  `offload.retry_max_pressure` under capacity pressure while the store is
+  Its first delay is between `offload.retry_min` and twice that, and no delay is
+  above `offload.retry_max`, or above `offload.retry_max_pressure` under capacity
+  pressure while the store is
   healthy ([RFC 13](rfc-13-configuration.md); proposal: 1 s, 60 s and 5 s); the first success resets it. Overturned by
   a measurement showing the cap either hammers a failing store or leaves a
   recovered one idle.
@@ -2580,10 +2616,11 @@ recompute each chunk's hash as it reads and fail the put on a mismatch
 **A put-unhealthy store pauses its shards' offload.** The engine reads
 `Healthy(Put)` on the share's flow ([RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work)) at each age tick and before each
 pass. While the store is put-unhealthy each of its shards is a paused tenant
-([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)): its entries stay, none is dispatched, no file's backoff grows,
-and a pass it meets is skipped and its file returned pending, not failed. The
-share's condition covers the outage ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)), and the syncer's own
-probes observe the recovery that unpauses it at the next tick.
+([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)): the pause drops none of its
+entries, none is dispatched, no file's backoff grows, and a pass it meets is skipped and
+its file returned pending, not failed. The share's condition covers the outage
+([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)),
+and the syncer's own probes observe the recovery that unpauses it at the next tick.
 
 **Checks.** The pipeline is tested with every component it drives replaced by a
 fault wrapper around its in-memory implementation, and again as production composes it.
@@ -2597,7 +2634,7 @@ fault wrapper around its in-memory implementation, and again as production compo
 | all-zero stretch | Offer a stretch whose chunks are all zeros. Assert no intent is recorded and nothing is put, one zero-ref commit writes the zero refs within `K`, the extents are reported offloaded, and the journal releases them. |
 | namespace captured | Start a re-home switch after a pass's capture and before its intent. Assert the plan is refused at intent, nothing is put under the new namespace with chunk IDs keyed by the old one, and the content is re-offered and reads back. Repeat under sustained writes to the share: assert the `Bind` returns once the passes captured before it are joined, and no pass captured after it carries the old namespace. |
 | O4 own intents | Abandon an attempt past its put bound with the primary still live. Assert its intent is abandoned and its object deleted without an epoch change. |
-| O6 poison file | One file's offered reader fails every read, among 10³ other dirty files, and it is written at 100 writes a second for 10 simulated minutes with the age tick running. Assert the others become offloaded at the unloaded rate, the failing file is backed off alone and reported by name, and its passes number at most 10 minutes ÷ `offload.retry_max` + 5. Register a source with `Deadline` 10 s whose `Run` fails every item: assert each item is dispatched once more with `Expired` set and counted. |
+| O6 poison file | One file's offered reader fails every read, among 10³ other dirty files, and it is written at 100 writes a second for 10 simulated minutes with the age tick running. Assert the others become offloaded at the unloaded rate, the failing file is backed off alone and reported by name, and its passes number at most 24 with `offload.retry_min` 1 s and `offload.retry_max` 60 s, the count when every delay is the shortest [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler) allows. Register a source with `Deadline` 10 s whose `Run` fails every item: assert each item is dispatched once more with `Expired` set and counted. |
 | O7 stale epoch | Move the shard mid-pass. Assert the pass stops, reports nothing more, and the new primary offloads the content. |
 | O2 long outage | Make the remote unavailable for 24 simulated hours with 10⁴ dirty files. Assert the share's passes are paused while the store is put-unhealthy, no `file_offload_failing` is raised and exactly one `store_put_unhealthy` is, the share reports its offload condition, and offload resumes within one age tick of the store reporting healthy, with no intervention. |
 | soak | Run for hours with random faults at every step, and partitions to the store and to metadata. Assert every stabilised byte reads back throughout; once the faults stop, the oldest unoffloaded age falls below the maximum age; and no abandoned attempt's intent outlives its bound. |
@@ -3198,7 +3235,8 @@ It masks nothing, so it has no first transaction.
   guard, so no pass captured before the removal can be missed.
 - A failed phase-2 run (a bounded `Resume` and the prune after it) returns `Retry`, and the scheduler backs it off
   between `offload.retry_min` and `offload.retry_max`, for as long as the node is
-  the shard's primary ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)). After five consecutive failed runs
+  the shard's primary, or the rescan re-derives it if its tenant's reservation
+  shrank ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)). After five consecutive failed runs
   the removal is the condition `removal_stalled`, naming the file and the
   removal's kind, cleared by its next run that advances or finishes; the count is kept by
   the removal, which the file's guard makes the file's only one at a time. A stalled clone holds writes to
@@ -4326,7 +4364,7 @@ remote, cold, or pinned. Residency is computed ([RFC 0 §4.2](rfc-0-data-lifecyc
 | E19 | Every existence commit syncs the file in the journal first. |
 | E20 | An artificial stretch end leaves its tail Dirty and re-offered from `consumed`, except past the age ceiling. |
 | E21 | A put-unhealthy or drifted store stops offload and never refuses a read. |
-| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff; no step waits without a deadline, and retries never stop while this node is the shard's primary. |
+| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff, or re-derived if its tenant's reservation shrank (§6.1.1); no step waits without a deadline, and retries never stop while this node is the shard's primary. |
 | E23 | The work queue is rebuilt from durable state for every shard the node gains; a lost event delays an offer by at most the maximum age plus one age tick, and a removal by at most the rescan bound, each plus the time its shard takes to drain the entries ahead of it. |
 | E24 | A group-commit conflict delays only the conflicting files. |
 | E25 | Speculation never delays a demand read, never causes a write to be refused, and never fetches a block whose every byte the journal holds. |
