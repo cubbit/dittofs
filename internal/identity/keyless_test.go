@@ -174,8 +174,8 @@ func TestKeylessSetupsFoldAPrefix(t *testing.T) {
 }
 
 // Setups from many connections at once, while windows end and the server
-// stops, are each told once: the events count every setup, and none is told
-// once Stop has returned. Catches a count lost or told twice as its window
+// stops, are each told once: the events count every setup once a Stop that runs
+// beside none has returned. Catches a count lost or told twice as its window
 // ends, and one Stop drops or leaves a goroutine to tell.
 func TestKeylessSetupsAreEachToldOnce(t *testing.T) {
 	r, _ := keylessServer(t)
