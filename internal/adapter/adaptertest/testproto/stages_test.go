@@ -204,6 +204,22 @@ func TestWrapSealsAReplyOnce(t *testing.T) {
 		t.Errorf("the wrapped chain opens to %+v, %v", replies, err)
 	}
 
+	// A reply that lent its body is sealed whole, and the buffer it borrowed
+	// is left clear.
+	seg := &resources.Buf{B: []byte("lent-body")}
+	lent := reply(t, bytes.Clone(request), "")
+	lent.B = append(make([]byte, 0, len(lent.B)+len(seg.B)), lent.B...)
+	lent.Attach(seg)
+	if err := (security{}).Wrap(nil, lent); err != nil {
+		t.Fatal(err)
+	}
+	if replies, err := openReplies(bytes.Join(lent.AppendBuffers(nil), nil)); err != nil || len(replies) != 1 || string(replies[0].Body) != "lent-body" || replies[0].Checksum == 0 {
+		t.Errorf("the reply that lent its body opens to %+v, %v; want it sealed whole", replies, err)
+	}
+	if string(seg.B) != "lent-body" {
+		t.Errorf("the buffer the reply borrowed reads %q after Wrap, want it as it was", seg.B)
+	}
+
 	plain := reply(t, bytes.Clone(echoVector[lengthLen:]), "reply-body")
 	before := bytes.Clone(plain.B)
 	if err := (security{}).Wrap(nil, plain); err != nil || !bytes.Equal(plain.B, before) {
@@ -430,6 +446,12 @@ func TestReplayStoresItsOwnCopyPerSessionAndSequence(t *testing.T) {
 	rep.B[0] = 'X'
 	if got := r.m[replayKey{3, 7}]; string(got) != "the reply" {
 		t.Errorf("the cache holds %q after the caller changed its reply, want its own copy", got)
+	}
+	lent := &resources.Buf{B: []byte("the ")}
+	lent.Attach(&resources.Buf{B: []byte("lent reply")})
+	r.Store(req, lent)
+	if got := r.m[replayKey{3, 7}]; string(got) != "the lent reply" {
+		t.Errorf("the cache holds %q of a reply that lent its end, want the whole of it", got)
 	}
 	// Sequence 0 is not sequenced: its reply is never cached, and a request
 	// carrying it is never answered from the cache, whatever the cache holds.

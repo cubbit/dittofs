@@ -300,11 +300,15 @@ func testCreateCost(t *testing.T, kvo Opener) {
 	f.create(f.admin, f.root, "warm", regular(0o644))
 	for i := range 300 {
 		f.c.Take()
+		f.c.TakeReads()
 		f.create(f.admin, f.root, "f"+string(rune('a'+i%26))+string(rune('a'+i/26)), regular(0o644))
 		// The file, its entry, the directory's delta, the version-index
 		// entries of the file and the delta, and the usage delta.
 		if n := f.c.Take(); n.Sets != 6 || n.Deletes != 0 || n.Scanned != 0 {
 			t.Fatalf("create %d wrote %+v", i, n)
+		}
+		if n := f.c.TakeReads(); n != 5 {
+			t.Fatalf("create %d made %d reads, want 5", i, n)
 		}
 	}
 }

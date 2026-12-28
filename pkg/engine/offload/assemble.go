@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // maxBlockChunks is the block format's count cap N, the most chunks one block
@@ -24,18 +25,20 @@ const maxBlockChunks = 1024
 var errOverK = errors.New("offload: a plan's commit passes K")
 
 // assembly is a pass's Assemble state (RFC 8 §6.3; RFC 2 §5): one fold, which
-// takes every chunk the pass carves, and the plans it refused.
+// takes every chunk the pass carves, and the failures of the plans it took on.
 type assembly struct {
 	fold    Fold
 	budget  entity.Budget
 	planned func(carver.BlockPlan) error
-	refused map[entity.FileID]error // each file of a refused plan, with the refusal
+	put     func(carver.BlockPlan) error // a carrying plan's put attempt; answers nil once stored
+	failed  failures
 }
 
 // assemble starts the pass's fold over the store's key budget, the share's
 // block target and maximum age, and the block format's count cap. Each plan
-// the fold puts out within K is handed to p's planned hook.
-func assemble(d Deps, p Pass) (*assembly, error) {
+// the fold puts out within K is handed to p's planned hook, then, when it
+// carries a chunk, to put.
+func assemble(d Deps, p Pass, put func(carver.BlockPlan) error) (*assembly, error) {
 	b := d.Store.Budget()
 	fold, err := d.Carver.NewFold(carver.AssemblerConfig{
 		BlockTarget: p.BlockTarget,
@@ -48,7 +51,7 @@ func assemble(d Deps, p Pass) (*assembly, error) {
 	if err != nil {
 		return nil, fmt.Errorf("offload: the pass's fold: %w", err)
 	}
-	return &assembly{fold: fold, budget: b, planned: p.planned, refused: map[entity.FileID]error{}}, nil
+	return &assembly{fold: fold, budget: b, planned: p.planned, put: put, failed: failures{}}, nil
 }
 
 // add folds in the next chunk, in file order, and takes on each plan it
@@ -78,7 +81,9 @@ func (a *assembly) finish(now time.Time) error {
 // take hands plan pl on, unless its keys, recomputed from its refs, pass K:
 // then each of its files is refused with the count, its extents left Dirty,
 // and the pass goes on with the plans after it, its files' included: a failed
-// block holds back no other block (RFC 8 §6.3 O5, §6.8).
+// block holds back no other block (RFC 8 §6.3 O5, §6.8). A plan that carries
+// a chunk is put, and a failed put fails its files alike; one that carries
+// none is the zero-ref commit, which records no intent and puts nothing.
 //
 // decision: Carve ends a stretch before any chunk whose commit could pass K,
 // so a plan over K is reachable only through a bug in Carve or the fold, which
@@ -88,16 +93,40 @@ func (a *assembly) finish(now time.Time) error {
 // such a chunk.
 func (a *assembly) take(pl carver.BlockPlan) error {
 	if n := planKeys(pl, a.budget); n > a.budget.K {
-		err := fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K)
-		for _, r := range pl.Refs {
-			a.refused[r.File] = err
+		a.failed.add(pl, fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K))
+		return nil
+	}
+	if a.planned != nil {
+		if err := a.planned(pl); err != nil {
+			return err
 		}
-		return nil
 	}
-	if a.planned == nil {
-		return nil
+	if len(pl.Carried) > 0 {
+		a.failed.add(pl, a.put(pl))
 	}
-	return a.planned(pl)
+	return nil
+}
+
+// failures is each file's first failure in a pass, a throttled put's
+// replaced by any other.
+type failures map[entity.FileID]error
+
+// add records err, when set, against each file of pl.
+//
+// decision: a file whose plans failed both ways is Retry, not Throttled: a
+// throttled put is no failed pass (RFC 8 §6.3 O6), but a refusal or a failed
+// put in the same pass is one, and counts toward the file's five. Keep the
+// throttled answer only if a full queue is seen to count against files that
+// failed for it alone.
+func (f failures) add(pl carver.BlockPlan, err error) {
+	if err == nil {
+		return
+	}
+	for _, r := range pl.Refs {
+		if prev, ok := f[r.File]; !ok || errors.Is(prev, remote.ErrThrottled) && !errors.Is(err, remote.ErrThrottled) {
+			f[r.File] = err
+		}
+	}
 }
 
 // planKeys is the most keys pl's commit writes as of its cut: each ref's keys,

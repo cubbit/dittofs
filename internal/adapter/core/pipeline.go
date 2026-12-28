@@ -897,7 +897,7 @@ func copyWaits(err error) bool {
 func (alone) halted() bool { return false }
 
 func (a alone) answered(tr *track, h Header, reply *resources.Buf, key uint64, s Status, _ bool, err error) {
-	n := len(reply.B)
+	n := recordLen(reply)
 	a.p.end(tr, a.p.send(tr, h, reply, key), s, n, err)
 }
 

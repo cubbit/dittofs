@@ -233,6 +233,7 @@ type Server struct {
 	lookupCap  *lookupCap               // the directory lookups each client's Claimed callers send
 	mintCap    mintCap                  // the records Claimed callers mint on this node
 	replay     *replayCache             // the Kerberos authenticators seen within the clock skew
+	keyless    *keylessFold             // the keyless setups' events of the last minute
 	signIns    *prometheus.CounterVec   // by protocol, mechanism and outcome
 	signInSec  *prometheus.HistogramVec // by mechanism
 
@@ -332,6 +333,7 @@ func New(d Deps) (*Server, error) {
 	s.signInSec = histogram(d.Metrics, signInSecondsSpec)
 	s.throttle = newThrottle(throttleBound, counter(d.Metrics, evictionsSpec).WithLabelValues())
 	s.replay = newReplayCache(replayBound, replayShare)
+	s.keyless = newKeylessFold(d.Logons, d.Clock)
 	s.lookupCap = newLookupCap(claimUnits, s.logger)
 	return s, nil
 }
@@ -561,7 +563,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 // Stop drops every in-memory table, the applied State, the held join
 // credentials, the logon throttle and the replay cache among them, so a
-// restart needs an Apply before its Start, ends every call to a domain
+// restart needs an Apply before its Start, emits the keyless setups counted
+// and not yet told, ends every call to a domain
 // controller in flight, stops the rotation's schedule, closes the node's
 // secure channel, and closes its directory client once the questions running
 // on it return. It closes nothing it was handed.
@@ -576,6 +579,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.dropHolds()
 	s.throttle.drop()
 	s.replay.drop()
+	s.keyless.drop()
 	s.closeChannel()
 	s.mu.Unlock()
 	// A domain SID read takes mu to apply what it read, so it is waited for

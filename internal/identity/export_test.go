@@ -208,6 +208,14 @@ func (s *Server) OnScheduled(f func()) { s.scheduled = f }
 // from client.
 func ThrottleKey(user string, client netip.Addr) [32]byte { return throttleKeyOf(user, client) }
 
+// KeylessWindows is how many windows of keyless setups are open. One whose timer
+// fired is until its goroutine has judged it, which the clock cannot tell.
+func (s *Server) KeylessWindows() int {
+	s.keyless.mu.Lock()
+	defer s.keyless.mu.Unlock()
+	return len(s.keyless.run.windows)
+}
+
 // ThrottleFootprint is the bytes the logon throttle's table holds: each
 // pair's key and its record.
 func (s *Server) ThrottleFootprint() int {

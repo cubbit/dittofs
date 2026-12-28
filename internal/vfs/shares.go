@@ -316,7 +316,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, Fold: a.share.Fold, Names: a.share.Names, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
 			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},
@@ -444,6 +444,19 @@ func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) 
 		return vfs.ServerNames{}, errNoIdentity
 	}
 	return fs.auth.ServerNames(ctx)
+}
+
+// Keyless passes through to Deps.Auth. A filesystem that is not serving, or
+// has no Deps.Auth, answers no session setup, so it has none to record.
+func (fs *Filesystem) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return
+	}
+	defer done()
+	if fs.auth != nil {
+		fs.auth.Keyless(ctx, k)
+	}
 }
 
 // Spell passes through to Deps.Names.

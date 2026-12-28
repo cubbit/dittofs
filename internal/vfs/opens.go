@@ -87,6 +87,9 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	}
 	defer release()
 	if a == nil {
+		if !typesAgree(req) {
+			return vfs.OpenResult{}, vfs.ErrInvalid
+		}
 		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, req.Disposition)
 	}
 	req.Name = a.spelled(c, req.Name)
@@ -104,6 +107,8 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	case req.DeleteOnClose && req.Access&entity.Delete == 0:
 		// Refused before anything is created, as an open asking delete on
 		// close without delete opens nothing.
+		return vfs.OpenResult{}, vfs.ErrInvalid
+	case !typesAgree(req):
 		return vfs.OpenResult{}, vfs.ErrInvalid
 	case req.Access&^(entity.EntryRights|entity.SystemSecurity|vfs.MaximumAllowed) != 0:
 		// A right no entry names is granted to no one on an existing file,
@@ -142,7 +147,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // reads what the name names again under them: again is set when it moved. An
 // exclusive create, CreateNew with a verifier, of a name already taken is
 // ErrExist before any right is decided where the file's verifier is not the
-// request's, and otherwise still made as a create, so the store answers the
+// request's, but for a link RefuseSymlink refuses, and otherwise still made as a create, so the store answers the
 // file it made: the retry of a create whose answer was lost (RFC 7 section
 // 2.10).
 //
@@ -198,6 +203,8 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 		return vfs.OpenResult{}, err == nil, err
 	}
 	switch {
+	case f != nil && req.RefuseSymlink && f.IsSymlink():
+		return vfs.OpenResult{File: *f}, false, typeErr(vfs.ErrInvalid, *f)
 	case f != nil && req.Disposition == vfs.CreateNew && !exclusive,
 		f != nil && exclusive && !bytes.Equal(f.CreateVerifier, req.Create.Verifier[:]):
 		return vfs.OpenResult{}, false, vfs.ErrExist
@@ -243,6 +250,8 @@ func (fs *Filesystem) openHandle(ctx context.Context, a *admitted, c vfs.Call, r
 	switch {
 	case err != nil:
 		return vfs.OpenResult{}, storeErr(err)
+	case req.RefuseSymlink && f.IsSymlink():
+		return vfs.OpenResult{File: f}, typeErr(vfs.ErrInvalid, f)
 	case req.Disposition == vfs.CreateNew:
 		return vfs.OpenResult{}, vfs.ErrExist
 	}
@@ -321,7 +330,7 @@ func runAfter(f func()) {
 }
 
 // grant decides and records the open of f, which h names, holding f's
-// admission lock: for a request asking a regular file alone, f's type first,
+// admission lock: for a request stating the type it opens, f's type first,
 // any other refused before anything is decided or recorded; the rights it
 // asks, decided through the directory it was resolved through, an overwrite
 // deciding write data besides; for a maximal
@@ -352,12 +361,13 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	// f is the call's subject whether a handle names it or the name reaches
 	// it, so a refusal for its type is a TypeError either way (RFC 17 §4.3).
-	if req.RegularOnly && !f.IsRegular() {
-		sentinel := vfs.ErrInvalid
-		if f.IsDir() {
-			sentinel = vfs.ErrIsDir
-		}
-		return vfs.OpenResult{}, nil, typeErr(sentinel, f)
+	switch {
+	case req.DirectoryOnly && !f.IsDir():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrNotDir, f)
+	case (req.RegularOnly || req.NonDirectory) && f.IsDir():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrIsDir, f)
+	case req.RegularOnly && !f.IsRegular():
+		return vfs.OpenResult{}, nil, typeErr(vfs.ErrInvalid, f)
 	}
 	if overwrite {
 		if err := content(f); err != nil {
@@ -612,6 +622,26 @@ func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Dispos
 // creates reports whether d creates a file the name does not name.
 func creates(d vfs.Disposition) bool {
 	return d == vfs.CreateNew || d == vfs.OpenOrCreate || d == vfs.OverwriteOrCreate || d == vfs.Supersede
+}
+
+// typesAgree reports whether the types req states can be met together, and by
+// the file req creates where it may create one: refused later, it would be
+// left made.
+func typesAgree(req vfs.OpenRequest) bool {
+	if req.DirectoryOnly && (req.RegularOnly || req.NonDirectory) {
+		return false
+	}
+	if !creates(req.Disposition) || len(req.Name) == 0 { // an open by handle creates nothing
+		return true
+	}
+	switch kind := req.Create.Kind; {
+	case req.DirectoryOnly && kind != vfs.CreateDir,
+		req.NonDirectory && kind == vfs.CreateDir,
+		req.RegularOnly && kind != vfs.CreateRegular,
+		req.RefuseSymlink && kind == vfs.CreateSymlink:
+		return false
+	}
+	return true
 }
 
 // overwrites reports whether d truncates a file the name names.

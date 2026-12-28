@@ -271,6 +271,10 @@ suites:
       # under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/ ./pkg/remote/s3/ ./pkg/syncer/pool/
+      # The offload pipeline's allocation check, which skips under -race: a put's source holds
+      # one chunk per worker, so its bytes per put are flat from a 1 MiB block to a 64 MiB one.
+      engine-allocs:
+        cmd: go test -timeout=5m -run=^TestAllocs ./pkg/engine/offload/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
       # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
       # name digest every lookup computes, which allocates nothing, and the store's decode of a
@@ -302,10 +306,10 @@ suites:
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, SMB1's NEGOTIATE, the codec of SMB's commands, SMB's names and NTLM's messages fuzz two
-  # minutes each: each reads a few fixed-width fields, short lists or one name, and fuzz-weekly
-  # gives them their hour. The shard record, as short, fuzzes one minute. That brings the cell to
-  # about 116 of the 125 minutes.
+  # ref, SMB1's NEGOTIATE, the codecs of SMB's commands and control codes, SMB's names and NTLM's
+  # messages fuzz two minutes each: each reads a few fixed-width fields, short lists or one name,
+  # and fuzz-weekly gives them their hour. The shard record, as short, fuzzes one minute. That
+  # brings the cell to about 118 of the 125 minutes.
   # ponytail: one five-minute target more fits the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
@@ -353,6 +357,7 @@ suites:
       # The security descriptor both ways: decode, encode and decode again to the same value.
       - go test -run=^$ -fuzz=^FuzzDescriptor$ -fuzztime=5m ./internal/adapter/translate/
       - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/
+      - go test -run=^$ -fuzz=^FuzzCodec$ -fuzztime=2m ./internal/adapter/smb/ops/ioctl/
       - go test -run=^$ -fuzz=^FuzzMultiProtocolNegotiate$ -fuzztime=2m ./internal/adapter/smb/wire/
       # The mapping between stored names and the names SMB shows.
       - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
@@ -1719,7 +1724,7 @@ suites:
         cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
         tests: test/scenarios/[0-9][0-9]-*.sh
         # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
-        # (roadmap v1.1): v2's SMB adapter negotiates a dialect and answers every other command
+        # (roadmap v1.1): v2's SMB adapter negotiates a dialect and answers a session setup
         # NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at their first SMB call on every
         # develop commit. The nightly keeps the long 9x ones an NFS scenario may add. Drop both
         # selects when RFC 22's rows land.

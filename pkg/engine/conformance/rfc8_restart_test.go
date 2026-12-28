@@ -48,6 +48,9 @@ const (
 	// notYet is how long a row waits to see that a held call has not
 	// answered, or that a state has not come about.
 	notYet = 100 * time.Millisecond
+	// retryPoll is the pause between a row's advances of the clock while it
+	// watches for a retry that must not come.
+	retryPoll = 5 * time.Millisecond
 )
 
 // §4.1 verifier inputs, the offloaded loss: an extent already offloaded and
@@ -1032,8 +1035,16 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		f.FailUpdatesSetting(nil)
 		f.RefuseOpensOn(f.Dir, false)
 		// The failed start's engine is kept running, so a retry it armed would
-		// open the directory on this advance.
-		f.Clock.Advance(2 * retryEvery)
+		// open the directory, on its own goroutine, once the clock reaches it.
+		// No clock reaches that goroutine's open: a bounded wait, advancing the
+		// clock past each retry, is the assertion that none comes.
+		opens := len(f.JournalOpenTimes())
+		for end := time.Now().Add(notYet); time.Now().Before(end); time.Sleep(retryPoll) {
+			f.Clock.Advance(retryEvery)
+		}
+		if got := len(f.JournalOpenTimes()) - opens; got != 0 {
+			t.Errorf("opens of the refused directory after the failed Start = %d, want 0", got)
+		}
 		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
 			t.Errorf("the directory changed after the failed Start: %v, was %v", now, dir)
 		}

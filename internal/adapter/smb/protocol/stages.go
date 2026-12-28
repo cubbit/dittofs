@@ -43,14 +43,17 @@ var (
 // ponytail: each header allocates once. Make it with the request and State
 // Route allocates, or one array for a record, if a profile shows it.
 type header struct {
-	h    *wire.Header
-	conn *Conn
-	off  int // where it lies in its record
-	next int // the record's offset of the next member: 0 for the last, pastEnd for a refused step
+	h     *wire.Header
+	conn  *Conn
+	state *State // its request's, once Route set it; nil for one refused before
+	off   int    // where it lies in its record
+	next  int    // the record's offset of the next member: 0 for the last, pastEnd for a refused step
 
 	flaw    error // what is wrong with it, for Unwrap to refuse
 	granted bool  // its reply was encoded once, and grant is what it grants
 	grant   uint16
+
+	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -117,7 +120,8 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 // Encode appends the reply's header for s and, for a status other than
 // success, the ERROR response's body, which a refusal answered with a status
 // alone needs (RFC 22 §16.5, MS-SMB2 3.3.4.4). A success's body is its
-// command's.
+// command's. A TREE_CONNECT's success names the tree it made, which its
+// request could not (MS-SMB2 3.3.5.7).
 func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
@@ -130,7 +134,11 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	if !v.granted {
 		v.grant, v.granted = v.conn.credits.grant(v.h.Credits()), true
 	}
+	at := len(out.B)
 	out.B = wire.AppendReply(out.B, v.h, uint32(s), v.grant)
+	if s == 0 && v.h.Command() == wire.CommandTreeConnect && v.state != nil && v.state.Tree != nil {
+		(*wire.Header)(out.B[at:]).SetTreeID(v.state.Tree.ID)
+	}
 	// decision: every status but success gets the ERROR body here, though RFC
 	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
 	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
@@ -151,8 +159,9 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 // record is complete, written by SMB's Wrap before it signs, as RFC 20
 // section 4.7 calls Wrap once on the joined record.
 //
-// ponytail: a chain's last reply goes out unpadded, since no Wrap is served
-// yet. The Wrap that signs pads it first, with wire.Chain's more false.
+// ponytail: a chain's last reply goes out unpadded, since no reply is signed
+// yet. The Wrap that signs pads it first, with wire.Chain's more false, before
+// it hashes a NEGOTIATE's reply, whose hash covers the bytes as sent.
 func (headerStage) Chain(out *resources.Buf, prev int) error {
 	var err error
 	out.B, err = wire.Chain(out.B, prev, true)
@@ -222,10 +231,11 @@ type routed struct {
 // other request, a related member with no prev included (RFC 20 §4.7). The
 // request's version is its connection's dialect, 0 until NEGOTIATE fixes one.
 //
-// decision: every request is routed at level NeedsNothing, and a new State
-// holds no session, tree or open. A request's level is what its session and
-// tree reach; no stage keeps either yet, so none has one, and a row that needs
-// more than nothing meets its check only once the pipeline's row checks land.
+// decision: a request is routed at level NeedsNegotiated once its connection
+// has a dialect and at NeedsNothing before, and a new State holds no session,
+// tree or open. A request's level past that is what its session and tree
+// reach; no stage keeps either yet, so none has one, and a row that needs a
+// session or a tree is refused before its handler runs, core.ErrNoSession.
 // Withdrawn once a request's session and tree are resolved here. A CANCEL is
 // refused here, ErrCancel, which the table maps to a row with no reply, so
 // every CANCEL counts in adapter_refusals_total{protocol="smb",stage="route"}
@@ -244,12 +254,19 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		}
 	}
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
-	if s := stateOf(prev); s != nil {
-		q.req.State = s
-	} else {
-		q.state.Conn = r.smb
-		q.req.State = &q.state
+	if q.req.Version != 0 {
+		q.req.Level = core.NeedsNegotiated
 	}
+	s := stateOf(prev)
+	if s == nil {
+		s = &q.state
+		s.Conn = r.smb
+	}
+	if v, ok := h.(*header); ok {
+		s.Charge = v.h.CreditCharge()
+		v.state = s
+	}
+	q.req.State = s
 	return r.table, &q.req, nil
 }
 

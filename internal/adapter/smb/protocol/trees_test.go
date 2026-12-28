@@ -1,0 +1,210 @@
+package protocol
+
+import (
+	"encoding/binary"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+// costOfATree is what RFC 24 section 4.5 charges a tree, written from there.
+const costOfATree = 512
+
+// newTrees is a session's table over a pool with room for n trees.
+func newTrees(n int64) (*Trees, *resources.Budget) {
+	pool := resources.NewBudget("connection", n*costOfATree)
+	return NewTrees(pool, &FileIDs{}), pool
+}
+
+// mustAdd adds a tree that has to fit.
+func mustAdd(t *testing.T, ts *Trees) *Tree {
+	t.Helper()
+	tree, err := ts.Add(Tree{})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	return tree
+}
+
+// A tree is found under its ID until it is removed, once, takes opens from its
+// Add on, and its ID is never issued again.
+func TestATreesIDIsNeverIssuedAgain(t *testing.T) {
+	ts, _ := newTrees(8)
+	first, err := ts.Add(Tree{Pipe: true})
+	if err != nil || first.ID != 1 || !first.Pipe {
+		t.Fatalf("the first Add = %+v, %v; want the tree given, under ID 1", first, err)
+	}
+	if got, ok := ts.Get(1); !ok || got != first {
+		t.Errorf("Get(1) = %p, %t; want the tree Add answered, %p", got, ok, first)
+	}
+	mustOpen(t, ts.files, openOf(1, 10))
+	if !ts.Remove(1) || ts.Remove(1) {
+		t.Error("two Removes of one tree: want the first alone to report it was connected")
+	}
+	if _, ok := ts.Get(1); ok {
+		t.Error("Get finds a removed tree")
+	}
+	if next := mustAdd(t, ts); next.ID != 2 {
+		t.Errorf("the tree after a removed one has ID %d, want 2", next.ID)
+	}
+}
+
+// A session holds 1,024 trees; the next is refused, charged nothing and in no
+// table, and connects once one is gone.
+func TestASessionHoldsAtMost1024Trees(t *testing.T) {
+	ts, pool := newTrees(2000)
+	for range 1024 {
+		mustAdd(t, ts)
+	}
+	if _, err := ts.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
+		t.Errorf("the 1,025th tree: %v, want ErrTooManyTrees", err)
+	}
+	if _, err := ts.files.Add(openOf(1025, 10)); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of the refused tree: %v, want core.ErrNoTree", err)
+	}
+	if got := pool.Reserved(); got != 1024*costOfATree {
+		t.Errorf("1,024 trees and a refused one are charged %d bytes, want %d", got, 1024*costOfATree)
+	}
+	ts.Remove(7)
+	if tree := mustAdd(t, ts); tree.ID != 1025 {
+		t.Errorf("the tree after a refused one has ID %d, want 1025: a refusal issues none", tree.ID)
+	}
+}
+
+// A tree the connection-state pool cannot charge is refused, and connects once
+// another tree's cost is back: by its disconnect, or with its session.
+func TestATreesCostReturnsHoweverItEnds(t *testing.T) {
+	ts, pool := newTrees(1)
+	other := NewTrees(pool, &FileIDs{})
+	first := mustAdd(t, ts)
+	if _, err := other.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
+		t.Fatalf("a tree the pool has no room for: %v, want ErrTooManyTrees", err)
+	}
+	ts.Remove(first.ID)
+	mustAdd(t, other)
+	other.RemoveAll()
+	other.RemoveAll()
+	if got := pool.Reserved(); got != 0 {
+		t.Errorf("the pool holds %d bytes once every tree has ended, want 0", got)
+	}
+	mustAdd(t, ts)
+}
+
+// A session that ended connects no tree, so none outlives it.
+func TestAnEndedSessionConnectsNoTree(t *testing.T) {
+	ts, pool := newTrees(2)
+	first := mustAdd(t, ts)
+	ts.RemoveAll()
+	if _, err := ts.Add(Tree{}); !errors.Is(err, core.ErrNoSession) || pool.Reserved() != 0 {
+		t.Errorf("Add after RemoveAll: %v, %d bytes charged; want core.ErrNoSession and none", err, pool.Reserved())
+	}
+	if _, ok := ts.Get(first.ID); ok || ts.Remove(first.ID) {
+		t.Error("a tree is still connected after RemoveAll")
+	}
+}
+
+// The highest ID issued is one below all-ones, which names the tree of the
+// member before. Past it the session connects no more, and none is numbered 0
+// or 1 again.
+func TestTreeIDsEndBelowAllOnes(t *testing.T) {
+	ts, _ := newTrees(8)
+	ts.last = 0xFFFFFFFD
+	if tree := mustAdd(t, ts); tree.ID != 0xFFFFFFFE {
+		t.Errorf("the last tree has ID %#x, want 0xFFFFFFFE", tree.ID)
+	}
+	for range 3 {
+		if tree, err := ts.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
+			t.Errorf("a tree past the last ID: %+v, %v; want ErrTooManyTrees", tree, err)
+		}
+	}
+}
+
+// 32 goroutines connect, look up and disconnect trees of one session while it
+// ends, under -race: no ID is given twice, no tree is ended twice, and nothing
+// is left charged. A profile run reports the wait for the table's lock (RFC 20
+// section 6.9):
+//
+//	go test -run TestTreesAreSafeForConcurrentUse -mutexprofile m.out \
+//	  -blockprofile b.out ./internal/adapter/smb/protocol/
+func TestTreesAreSafeForConcurrentUse(t *testing.T) {
+	// A worker leaves every other tree connected, 960 in all, so the bound of
+	// 1,024 never refuses one however late the session ends.
+	const workers, rounds = 32, 60
+	ts, pool := newTrees(workers * rounds)
+	ids := make([][]uint32, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			for n := range rounds {
+				if i == 0 && n == rounds/2 {
+					ts.RemoveAll()
+				}
+				tree, err := ts.Add(Tree{})
+				if err != nil {
+					if !errors.Is(err, core.ErrNoSession) {
+						t.Errorf("Add: %v", err)
+					}
+					return
+				}
+				ids[i] = append(ids[i], tree.ID)
+				if got, ok := ts.Get(tree.ID); ok && got != tree {
+					t.Errorf("Get(%d) answers another tree", tree.ID)
+				}
+				if n%2 == 0 {
+					ts.Remove(tree.ID)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[uint32]bool{}
+	for _, own := range ids {
+		for _, id := range own {
+			if seen[id] {
+				t.Errorf("ID %d was given twice", id)
+			}
+			seen[id] = true
+		}
+	}
+	if len(ts.trees) != 0 || pool.Reserved() != 0 {
+		t.Errorf("the ended session keeps %d trees and %d bytes charged, want none", len(ts.trees), pool.Reserved())
+	}
+}
+
+// A TREE_CONNECT's success carries the ID of the tree its request made, where
+// the request's is 0, and its refusal keeps the request's. Another command's
+// reply keeps its request's too.
+func TestATreeConnectsReplyNamesItsTree(t *testing.T) {
+	const cmdTreeConnect = 0x0003
+	for _, c := range []struct {
+		name   string
+		cmd    uint16
+		status core.Status
+		want   uint32
+	}{
+		{"a TREE_CONNECT", cmdTreeConnect, 0, 9},
+		{"a refused TREE_CONNECT", cmdTreeConnect, statusInvalidParameter, 5},
+		{"a READ", cmdRead, 0, 5},
+	} {
+		stages := New(newRouter().table).NewConn(&core.Conn{})
+		h, err := stages.Header.Decode(&resources.Buf{B: request(c.cmd, 0, 0, 1, 8, 0)}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, req, err := stages.Router.Route(h, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.State.(*State).Tree = &Tree{ID: 9}
+		out := &resources.Buf{B: make([]byte, 8)} // the reply lies behind another's bytes
+		if err := stages.Header.Encode(h, c.status, out); err != nil {
+			t.Fatal(err)
+		}
+		if got := binary.LittleEndian.Uint32(out.B[8+36:]); got != c.want {
+			t.Errorf("%s's reply names tree %d, want %d", c.name, got, c.want)
+		}
+	}
+}

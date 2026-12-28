@@ -114,7 +114,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `settings-scan-smoke` | the reconcile scan benchmark once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
-| `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, seven of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
+| `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, eight of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
 | `fuzz-weekly` | every target of `fuzz`, the NFSv3 and NFSv4 codecs and DCE/RPC, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
 | `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
 | `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped; `knfsd` is the NFS reference control on a random 800-round generator 6 block and `nfs` runs DittoFS as the NFS DUT on a random 200-round generator 6 block; generator 6's v4 epochs draw NFS 4.0/4.1 on a v3 base | nightly | Linux, root; SMB: Docker, `smb-client`; NFS: `knfsd`, `nfs-client`, `rpcbind` (knfsd control also `port:2049`) |
@@ -678,9 +678,9 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
 - **Nightly, `fuzz`** (22:13 UTC): one serial cell, five minutes a target, two for the small
   ones, close to two hours in all: the storage stack's targets, the journal against its model,
   the NFS and SMB codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`,
-  `nfs/ops/mount`, `nlm`, `nsm` and `cb`, and in `internal/adapter/smb/wire` and `smb/ops`, the
-  security descriptor's, `FuzzDescriptor` in `internal/adapter/translate`, the reader of an
-  SMB1 `NEGOTIATE`, and the messages of an NTLM sign-in, `FuzzNTLMMessage` in
+  `nfs/ops/mount`, `nlm`, `nsm` and `cb`, and in `internal/adapter/smb/wire`, `smb/ops` and
+  `smb/ops/ioctl`, the security descriptor's, `FuzzDescriptor` in `internal/adapter/translate`,
+  the reader of an SMB1 `NEGOTIATE`, and the messages of an NTLM sign-in, `FuzzNTLMMessage` in
   `internal/adapter/gss`. `fuzz-engine` runs `FuzzEngine` for ten minutes beside it,
   non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
@@ -1708,6 +1708,7 @@ Flags:
       --corpus[=true|false]                       run the suite's corpus option
       --coverage[=true|false]                     write one set-mode profile over ./pkg/... and ./internal/... for a go-json cell's first pass (a base root cell profiles its covered dfs), merging to <out>/coverage.txt; drops -race and runs on the host
       --cross-protocol[=true|false]               run the suite's cross-protocol option
+      --engine-allocs[=true|false]                run the suite's engine-allocs option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
       --journal-conformance-norace[=true|false]   run the suite's journal-conformance-norace option
       --journal-index[=true|false]                run the suite's journal-index option

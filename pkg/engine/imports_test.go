@@ -53,7 +53,7 @@ var allowed = map[string][]string{
 	// The fixture plants a segment recovery rebuilds a file from under a
 	// second tag, which no journal call writes.
 	module + "pkg/journal/journaltest/raw": {"enginetest"},
-	module + "internal/prof":               {"enginetest", unitTests},
+	module + "internal/prof":               {"enginetest", unitTests, "offload_test"},
 	module + "internal/statfs":             {"."},
 	// A salvage export syncs its directory the way each platform can.
 	module + "pkg/internal/dirsync":      {"."},
@@ -74,14 +74,20 @@ var allowed = map[string][]string{
 	// chain over RFC 5's in-memory key provider. The fixture's store
 	// configuration composes the chain over the key provider's contract and
 	// its in-memory provider, which WrapKeys wraps.
-	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests},
-	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
-	module + "pkg/remote/codec":             {unitTests},
-	module + "pkg/syncer/pool":              {unitTests},
-	module + "pkg/transform":                {unitTests},
-	module + "pkg/transform/chain":          {unitTests},
+	//
+	// The offload pipeline types its put ports over the remote tier's, the
+	// transform chain's and the key provider's contracts; its tests put
+	// through RFC 3's syncer over the codec over that store, the chain over
+	// the in-memory key provider, through the node's content wiring, as the
+	// fixture's NewPuts composes them.
+	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests, "offload", "offload_test"},
+	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests, "offload_test"},
+	module + "pkg/remote/codec":             {unitTests, "enginetest"},
+	module + "pkg/syncer/pool":              {unitTests, "enginetest"},
+	module + "pkg/transform":                {unitTests, "enginetest", "offload"},
+	module + "pkg/transform/chain":          {unitTests, "enginetest"},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
-	module + "pkg/transform/keys":           {".", "enginetest", unitTests},
+	module + "pkg/transform/keys":           {".", "enginetest", unitTests, "offload", "offload_test"},
 	module + "pkg/transform/keys/provider":  {unitTests},
 	module + "pkg/transform/keystest":       {"enginetest", unitTests},
 	module + "internal/archtest":            {internalTests},
@@ -97,8 +103,8 @@ var allowed = map[string][]string{
 	// import. Each other component's contract joins with the port that first
 	// types over it. The pipeline's tests and the engine's unit tests build
 	// settings and cut with carve, and recompute chunk IDs with it.
-	module + "pkg/carver":       {"offload", "offload_test", unitTests},
-	module + "pkg/carver/carve": {"offload_test", unitTests},
+	module + "pkg/carver":       {"offload", "offload_test", "enginetest", unitTests},
+	module + "pkg/carver/carve": {"offload_test", "enginetest", unitTests},
 	// The pipeline's tests and the engine's unit tests fold through the
 	// real assembler, behind the Carver port's NewFold.
 	module + "pkg/carver/assembler": {"offload_test", unitTests},
@@ -283,6 +289,11 @@ func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
 		{module + "pkg/journal", true},
 		{module + "pkg/workqueue", true},
 		{module + "pkg/metadata", false},
+		{module + "pkg/remote", true},
+		{module + "pkg/transform", true},
+		{module + "pkg/transform/keys", true},
+		{module + "pkg/transform/keystest", false},
+		{module + "pkg/remote/memory", false},
 		{"os", false},
 		{"context", true},
 	} {

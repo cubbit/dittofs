@@ -1,6 +1,7 @@
 package wire_test
 
 import (
+	"bytes"
 	"reflect"
 	"runtime"
 	"slices"
@@ -126,6 +127,19 @@ func readEcho(r *sr, _ uint32) EchoRequest { // 2.2.28
 	r.size(4, 4)
 	r.next(2)
 	return EchoRequest{}
+}
+
+func readRead(r *sr, _ uint32) ReadResponse { // 2.2.20
+	var x ReadResponse
+	r.size(17, 17)
+	off := int(r.u8())
+	r.next(1)
+	n := int(r.u32())
+	x.DataRemaining = r.u32()
+	x.Flags = r.u32()
+	x.Data = &resources.Buf{B: r.located(off, n, 8<<20, 1)}
+	r.end = max(r.end, 17) // the Buffer's byte its StructureSize counts
+	return x
 }
 
 func readWrite(r *sr, _ uint32) WriteRequest { // 2.2.21
@@ -573,11 +587,13 @@ func against[T any, P generated[T]](hand func(*sr, uint32) T) func(*testing.T, [
 		if err := P(&got).EncodeWire(v, &out); err != nil {
 			t.Fatalf("%T at %#x: a decoded value does not encode: %v", got, v, err)
 		}
-		if max := P(&got).MaxWire(v); len(out.B) > max {
-			t.Fatalf("%T at %#x: encoded to %d bytes, past MaxWire's %d", got, v, len(out.B), max)
+		flat := bytes.Join(out.AppendBuffers(nil), nil)
+		out.Release() // gives back a buffer the value lent
+		if max := P(&got).MaxWire(v); len(flat) > max {
+			t.Fatalf("%T at %#x: encoded to %d bytes, past MaxWire's %d", got, v, len(flat), max)
 		}
-		r = &sr{b: out.B, base: 64}
-		if again := hand(r, v); r.bad || r.end != len(out.B) || !reflect.DeepEqual(again, got) {
+		r = &sr{b: flat, base: 64}
+		if again := hand(r, v); r.bad || r.end != len(flat) || !reflect.DeepEqual(again, got) {
 			t.Fatalf("%T at %#x: its encoding reads back as\n  %+v\nnot\n  %+v", got, v, again, got)
 		}
 	}
@@ -624,6 +640,7 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[wire.OplockBreak](readOplockBreak),
 	against[wire.LeaseBreakNotification](readLeaseBreakNotification),
 	against[wire.LeaseBreakAck](readLeaseBreakAck),
+	against[ReadResponse](readRead),
 }
 
 // dialects are the ones an input's second byte names.
@@ -643,7 +660,7 @@ func FuzzCodec(f *testing.F) {
 		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
 		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{},
 		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{},
-		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}} {
+		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}, ReadResponse{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range append(infoLayouts(), infoCaptures(f)...) {
@@ -659,6 +676,9 @@ func FuzzCodec(f *testing.F) {
 	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, golden(f, "samba-lock-lock-request")...))              // its Reserved not 0
 	noLocks := patched(golden(f, "samba-lock-lock-request"), 66, 0, 0)
 	f.Add(append([]byte{kinds[reflect.TypeFor[wire.LockRequest]()], 4}, noLocks...))
+	readBody := []byte{17, 0, 80, 0, 5, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0, 'h', 'e', 'l', 'l', 'o'}
+	f.Add(append([]byte{kinds[reflect.TypeFor[ReadResponse]()], 4}, readBody...))
+	f.Add(append([]byte{kinds[reflect.TypeFor[ReadResponse]()], 4}, patched(readBody[:17], 66, 0, 0, 0, 0, 0, 0)...)) // no data
 	for _, name := range []string{"negotiate_request", "negotiate_response", "create_request", "create_response"} {
 		body := wire.ReadGolden(f, name)[wire.FrameHeaderLen+wire.HeaderLen:]
 		for i := range targets {

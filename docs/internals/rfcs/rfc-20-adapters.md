@@ -1414,10 +1414,27 @@ type VersionRange struct {
 	Max string `json:"max"`
 }
 
+// ImplID is the nfs_impl_id4 every EXCHANGE_ID reply carries (RFC 21 §3.3).
+// Domain and Name hold at most 1024 bytes of UTF-8 and no control character;
+// an empty one is sent empty.
+type ImplID struct {
+	Domain string   `json:"domain"`
+	Name   string   `json:"name"`
+	Date   ImplDate `json:"date"`
+}
+
+// ImplDate is an nfstime4: seconds since 1970, below zero for a date before
+// it, and at most 999,999,999 nanoseconds.
+type ImplDate struct {
+	Seconds  int64  `json:"seconds"`
+	NSeconds uint32 `json:"nseconds"`
+}
+
 type NFS struct {
 	Adapter
 	TLS      TLS          `json:"tls" class:"live"`
 	Versions VersionRange `json:"versions" class:"live"` // "3", "4.0", "4.1", "4.2"; 3 to 4.2. "3" is NFSv3 with MOUNT v3, NLM v4 and NSM v1
+	ImplID   ImplID       `json:"impl_id" class:"live"`  // "dittofs.io", "DittoFS" and a zero date
 }
 
 type SMB struct {
@@ -1745,7 +1762,7 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `Disconnect` with `Last` repeated at the newer `Gen` the previous one
   returned, in any handler. §7.2's test exempts every call this section places
   outside the rule by the request's context, not by its operation.
-- Except for SMB's `TREE_CONNECT` below, it **MAY** make further read-only
+- Except for the two SMB cases below, it **MAY** make further read-only
   calls only to fill fields the reply
   carries, and only where the service's mutating call does not already return
   them. Every mutating call returns the `WCC` of each object it changed —
@@ -1755,9 +1772,13 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `change_info4` come from it ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)).
   The one read-only call after a mutation is for an attribute no result
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
-  answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
-  nothing and makes a second read that fills no reply field: `StatFS`, for the
-  share's ID, file id digest, fold rule and name rule its tree keeps (§4.10).
+  answered by `GetACL`. The two exceptions are SMB's, and neither fills a reply
+  field. `TREE_CONNECT`, which changes nothing, makes a second read, `StatFS`,
+  for the share's ID, file id digest, fold rule and name rule its tree keeps
+  (§4.10). A `SET_INFO` of the position or an `IOCTL` the adapter answers itself
+  makes one `DeletePending`, its only service call, so that the primary checks
+  the request's channel sequence
+  ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
 - SMB's `Close` calls in two cases are outside the single changing call.
   `TREE_DISCONNECT` calls `Close` once for each open of the tree, since closing
   a tree's opens is the protocol's own rule and no service operation names a
@@ -2128,7 +2149,13 @@ takes a `vfs.Call`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and
 `Client`, the SMB session's or the NFSv4.1 session a `SEQUENCE` names, and
-`Channel`, an SMB request's `ChannelSequence` and replay flag. Where no session
+`Channel`, an SMB 3.x request's `ChannelSequence`, its replay flag and whether
+its command is refused when stale, to which the row's `Resolve` adds the open
+the request's FileId names; its `Open` stays zero, which asks for no check,
+for a request that names no FileId, and a `CREATE` still carries its sequence,
+the new open's first
+([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+Where no session
 names the client, the row's `Resolve` (§4.7), which the pipeline runs before
 the handler, sets `Client` on the member's `r.Call` from its decoded arguments:
 over NFSv4.0 the client on the state its
@@ -2803,7 +2830,8 @@ func Bind[Req, Rep any](
 // returns its reply beside STATUS_STOPPED_ON_SYMLINK, as an NFSv3 failure
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
 // ERROR body with the symlink data, or the generic one from a nil reply. A
-// handler returns its reply by value (§4.3). The columns Row does not
+// security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
+// size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The columns Row does not
 // take — Versions, Cacheable, Role, Expired — are set on the Op it returns
 // where a row needs other than their zero value.
 func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
@@ -4009,7 +4037,10 @@ lent to the service is never reused before its request is answered and every
 borrower has released it, and a buffer
 holding a reply is never reused before the writer has sent it.
 
-Encryption and signing are the exception, §5.5's.
+Encryption and signing are the exception, §5.5's, and so is a reply that does
+not go out from its own buffer: `core` copies what it lent once, into a chain's
+joined record, a chain's copy of a replay hit or a parked reply's small buffer
+(§4.7), each of which the reply pool already counts.
 
 ### 5.4 How codecs are tested
 
@@ -4160,8 +4191,9 @@ encrypted SMB message, the inner one. A connection with no transform has no
   protocols need only a unique nonce or sequence number per message, not an
   order, so replies are sealed in parallel and the writer only sends (§6.2).
 - **In place.** Encryption and signing, where a protocol wraps the whole
-  message, read every byte: they are the one copy the data path makes, and both
-  directions write into the buffer they read from, never a further one.
+  message, read every byte: they and §5.3's are the only copies the data path
+  makes, and both directions write into the buffer they read from, never a
+  further one.
   A reply with lent segments (§5.3) is signed in its first part, where its
   header lies, moving only the reply's own bytes after it (`GrowHead`); a
   checksum reads each part where it lies; a seal first joins the segments

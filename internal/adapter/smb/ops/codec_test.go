@@ -3,11 +3,14 @@ package ops
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -85,6 +88,23 @@ var vectors = []vector{
 		negotiateContext{ContextType: 8, Signing: signingCapabilities{Algorithms: []uint16{2}}},
 	)},
 	{"MULTI_PROTOCOL_NEGOTIATE", true, "multi-protocol-negotiate-reply", 0, sambaReply(0x02FF, 0x07, 0x01dd932a4993a446)},
+	{"IOCTL", false, "samba-ioctl-validatenegotiate-request", 0x0302, &ioctlRequest{
+		CtlCode: 0x00140204, Persistent: 0xFFFFFFFFFFFFFFFF, Volatile: 0xFFFFFFFFFFFFFFFF, OutputOffset: 0x78, MaxOutputResponse: 24, Flags: 1,
+		Input: unhex("7f00000046e79763790292449522" + "6fa136491bf40300020000030203"),
+	}},
+	{"IOCTL", false, "samba-ioctl-allocatedranges-request", 0x0311, &ioctlRequest{
+		CtlCode: 0x000940CF, Persistent: 0xc9a9004b, Volatile: 0x6a559b2e, MaxOutputResponse: 1024, Flags: 1, Input: unhex("00000000000000000000000000000000"),
+	}},
+	{"IOCTL", true, "samba-ioctl-validatenegotiate-reply", 0x0302, &ioctlResponse{
+		CtlCode: 0x00140204, Persistent: 0xFFFFFFFFFFFFFFFF, Volatile: 0xFFFFFFFFFFFFFFFF, InputOffset: 0x70,
+		Output: unhex("4f0000007265660000000000000000000000000001000203"),
+	}},
+	{"TREE_CONNECT", false, "samba-tree-treeconnect-request", 0x0311, &wire.TreeConnectRequest{TreeConnect: wire.TreeConnect{Path: `\\ref.dittofs.ad\profiles`}}},
+	{"TREE_CONNECT", false, "samba-tree-treeconnect-ipc-request", 0x0311, &wire.TreeConnectRequest{TreeConnect: wire.TreeConnect{Path: `\\ref.dittofs.ad\IPC$`}}},
+	{"TREE_CONNECT", true, "samba-tree-treeconnect-reply", 0x0311, &treeConnectResponse{ShareType: 1, MaximalAccess: 0x001F01FF}},
+	{"TREE_CONNECT", true, "samba-tree-treeconnect-ipc-reply", 0x0311, &treeConnectResponse{ShareType: 2, MaximalAccess: 0x001F00A9}},
+	{"TREE_DISCONNECT", false, "samba-tree-treedisconnect-request", 0x0311, &treeDisconnectRequest{}},
+	{"TREE_DISCONNECT", true, "samba-tree-treedisconnect-reply", 0x0311, &treeDisconnectResponse{}},
 }
 
 // golden reads one of wire's golden messages.
@@ -104,6 +124,27 @@ func golden(t testing.TB, name string) []byte {
 		t.Fatalf("%s: %v", name, err)
 	}
 	return b
+}
+
+// A tag's max that a named size bounds is that size: an IOCTL carries as much
+// as NEGOTIATE says it may, and a NEGOTIATE and the validation of it take the
+// same dialects.
+func TestTheTagsMaxima(t *testing.T) {
+	for _, c := range []struct {
+		of    reflect.Type
+		field string
+		want  int
+	}{
+		{reflect.TypeFor[ioctlRequest](), "Input", maxTransfer},
+		{reflect.TypeFor[ioctlResponse](), "Output", maxTransfer},
+		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
+	} {
+		f, ok := c.of.FieldByName(c.field)
+		want := fmt.Sprintf("max=%d", c.want)
+		if tag := f.Tag.Get("smb2"); !ok || !slices.Contains(strings.Split(tag, ","), want) {
+			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, tag, want)
+		}
+	}
 }
 
 // fresh is a zero value of c's struct.

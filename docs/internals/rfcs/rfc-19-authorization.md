@@ -324,7 +324,9 @@ A set **MUST** be refused whole, with `ErrInvalid`, and nothing stored, when:
 - either list, counted as a security descriptor spells it ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)) — an
   effective, inheritable `OWNER@` or `GROUP@` entry counting two — holds more
   than 128 entries, or that spelling is larger than 64 KiB (both fixed values),
-  so writing back what was read never exceeds the limit;
+  so writing back what was read never exceeds the limit. An entry left out for
+  naming the null SID (§5.2) does not count, and a list that cannot fit whatever
+  its principals are is refused before any of them is looked up;
 - an entry is of a kind §2.2 does not hold;
 - a mask holds a generic bit (§2.4): cleared, a generic bit in a deny would
   narrow the deny;
@@ -347,12 +349,12 @@ the set with that error, never `ErrInvalid`
 so a client retries a set the store could not check.
 
 A set **MUST NOT** be accepted with one entry left out, but for an entry naming
-a deleted principal (§5.2). Leaving out an allow loses a grant the client meant;
-leaving out a deny grants what the client forbade, and the client is told it
-succeeded.
+the null SID, as a deleted principal's does (§5.2). Leaving out an allow loses a
+grant the client meant; leaving out a deny grants what the client forbade, and
+the client is told it succeeded.
 
-**A list the server builds** — the ACL a `chmod` merges (§4.3), the inherited
-ACL of a create (§4.4) — **MUST** be within the same limit. One that would
+**A list the server builds**, the ACL a `chmod` merges (§4.3), the inherited
+ACL of a create (§4.4), **MUST** be within the same limit. One that would
 exceed it fails the operation building it, `ErrInvalid` for a `chmod` and
 `ErrNoSpace` for a create, and stores nothing. A list is never truncated to fit:
 truncation can drop a deny. A read never truncates either: a reply that cannot
@@ -373,7 +375,7 @@ carry the list whole fails with the protocol's too-small status.
 > `DIALUP@` and `SERVICE@`, is refused as a deny naming one is, rather than
 > stored or left out: an entry stores a principal ID and nothing else, the
 > table gives such a principal none, and a set may leave out only an entry
-> naming a deleted principal. The cost: a set carrying one, which would have
+> naming the null SID (§5.2). The cost: a set carrying one, which would have
 > granted or selected nothing, fails whole. Overturned by
 > [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)
 > giving those principals IDs, after which such an entry is stored and matches
@@ -427,7 +429,9 @@ after the service has admitted the call and resolved the caller
    write data and append
    ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)).
    The marker's refusal of a delete is the delete's own, not a right removed
-   here, since an open asking delete to rename the file is allowed.
+   here, since an open asking delete to rename the file is allowed. The marker
+   an open itself sets, on a file it makes or overwrites, removes nothing from
+   that open's `G`.
 9. **Cut to the ceiling**: the granted set `G` is what steps 3–8 granted, within
    `C`. `Granted` returns the part of its `want` in `G`. `Authorize` succeeds exactly when every right in
    `want` is in `G`, and is refused `ErrAccess` otherwise; a maximal request as
@@ -631,11 +635,11 @@ This section says what privilege changes in a decision.
   (step 8), and the ceiling still cuts it (step 9).
 - **Privilege may be scoped to an open.** An open the service marks privileged
   makes its granted access and **every** later request through it privileged — a
-  set of the owner to another principal, a write of the owner, group and ACL, a
-  rename — and no other open of the same principal. Those requests reach the
-  chokepoint with the open they came through (`SetAttrs`, `SetACL`, `Rename`,
-  `Unlink` and the xattr calls take an open reference,
-  [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)), so the open's
+  set of the owner to another principal, a read or a write of the owner, group
+  and ACL, a rename, and no other open of the same principal. Those requests
+  reach the chokepoint with the open they came through (`SetAttrs`, `ACL`,
+  `SetACL`, `Rename`, `Unlink` and the xattr calls that change one take an open
+  reference, [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)), so the open's
   grant and privilege decide them, never a fresh unprivileged check. An open asks
   for it as a backup or restore intent (`OpenRequest.Backup`,
   [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the service marks it
@@ -659,6 +663,15 @@ that writes. So under an admission narrowed to read-only an administrator may
 read the audit list, and a set of it is refused. `C` is taken per call, so an
 open made before the admission narrowed cannot write the audit list after it.
 The refusal each protocol answers is RFC 21's and RFC 22's (RFC 21 §11.3, RFC 22 §11).
+
+> decision: a read or a set of the audit list through an open is decided by the
+> right that open was granted
+> ([RFC 17 §4.6](rfc-17-vfs.md#4.6%20One%20chokepoint)), so it goes on after the
+> identity's `admin` flag is withdrawn, until the open closes. The cost: an
+> administrator removed while holding such an open still reads the audit list
+> through it, and still changes it where the call's `C` holds write the ACL.
+> Overturned if withdrawing `admin` must stop either on opens already made: the
+> call then asks the caller's flag every time.
 
 ### 3.6 Audit entries select events
 
@@ -703,11 +716,24 @@ A share whose policy asks for access-based enumeration (the share setting of
 [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings),
 spelled on the wire by RFC 22) has every listing the service returns on it, to a
 call that does not state `ListsEveryEntry`
-([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), filter each entry: an entry is listed only when `Granted` on its file, through the
-listed directory, holds read data, read attributes, read extended attributes or
-read the ACL. Each entry's answer is an ordinary `Granted`, run at the chokepoint
-and keyed as RFC 7 §7.5 says; no adapter decides it. `LookupEntry` is a listing
-of one name and is filtered the same: a hidden name answers as a missing one.
+([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), filter each entry: an entry is listed only when its file itself grants the caller
+read data, read attributes, read extended attributes and read the ACL, all four,
+as MS-SMB2 3.3.5.18 asks. The file grants what steps 5 and 6 of §3.1 give: the owner's implicit rights, and the walk
+over its stored ACL or the ACL its mode implies. Step 7 does not count: the listed
+directory's list right does not make an entry's attributes readable here. A
+privileged caller is listed every entry (step 3). The chokepoint decides each
+entry, in the transaction that lists it; no adapter decides it. `LookupEntry` is a
+listing of one name and is filtered the same: a hidden name answers as a missing
+one. An entry hidden or listed selects no audit event, as a query that asks no
+right selects none (§3.6); the decision to list the directory is audited as any
+other.
+
+> decision: the filter is not an ordinary `Granted`. Whoever lists a directory
+> holds list on it, and step 7 grants read attributes on every file in it to
+> such a caller, so a filter counting that right would hide nothing. Nor may the
+> filter count read attributes where an implementation answers it to every caller
+> for the service's own reads of a file's record. Overturn when `Granted` can be
+> asked for the file's own answer, without the parent's.
 
 > decision: access-based enumeration filters every listing except one from a
 > profile stating `ListsEveryEntry`; both NFS profiles state it, so an NFS
@@ -880,9 +906,10 @@ to grant what an allow appended at the end would.
     or group class too, and the stored `Mode` then holds more than was asked: an
     ACL from 0600 set to 0604 becomes allow `OWNER@` `R(rw-)` and allow
     `EVERYONE@` `R(r--)`, whose `Mode(o)` is 0644, so the group can read, where
-    §4.1's ACL for 0604 refuses it. Either way the stored `Mode` shows what is
-    granted, never more. A merge that would exceed §2.8's limit fails
-    `ErrInvalid` and changes nothing.
+    §4.1's ACL for 0604 refuses it. Either way the stored `Mode` is the merged
+    ACL's `Mode(o)`: it sums up §4.2's imaginary callers, so it can show a right
+    an entry denies a real one, as a deny naming the file's own group does. A
+    merge that would exceed §2.8's limit fails `ErrInvalid` and changes nothing.
 - **A `chmod` of a file with no stored ACL** changes `Mode` and stores no ACL.
 - **Setting an ACL** stores it and stores `Mode` as its `Mode(o)` for the owner
   the file has after the set, with the special bits kept, in one transaction.
@@ -1002,32 +1029,54 @@ type NFSv4ACE struct {
 }
 
 // Normalised is what a set had cleared or replaced to fit the model; the adapter counts it (§8).
+// DeletedPrincipals counts every entry left out for naming the null SID, as null_sid.
 type Normalised struct{ MaskBits, EntryFlags, DeletedPrincipals, NullDACL int }
 
 // RefusedError is a refused set and its reason, one of §8's, which the adapter
 // counts. It unwraps to Err: ErrInvalid, or for a spelling no principal holds
 // the lookup's ErrUnknownPrincipal (§2.8).
 type RefusedError struct {
-	Reason string // kind, principal, limit, deny_unmatched, generic
+	Reason string // kind, principal, limit, deny_unmatched, generic, absent
+	Part   string // of a descriptor: owner or group when that SID, or its absence, is what is refused; empty otherwise
 	Err    error
 }
 
+// DescriptorParts names a descriptor's parts: the ACL's, and the owner and
+// group, which are the File's attributes and no part of its ACL.
+type DescriptorParts struct {
+	Owner, Group bool
+	ACL          metadata.ACLParts
+}
+
+// DescriptorSet is what a descriptor sets, carried by one call: Owner and Group
+// in its Attrs, ACL as its ACL set. A part the descriptor does not set is nil.
+type DescriptorSet struct {
+	Owner, Group *metadata.Principal
+	ACL          *metadata.ACLSet
+}
+
 // ctx: each function may look a principal up through n, which passes it on.
-// owner, group: the file's before the set (RFC 22 §11); NFSv4 folds OWNER@ and GROUP@,
-// never the owner's own principal, so ACLFromNFSv4 takes neither (RFC 21 §11.3).
+// owner, group: the file's, which a descriptor spells OWNER@ and GROUP@ with.
+// ACLFromDescriptor takes neither: its set names ACLFoldOwner, and the store
+// folds (RFC 7 §2.6). NFSv4 folds OWNER@ and GROUP@, never the owner's own
+// principal, so ACLFromNFSv4 takes neither (RFC 21 §11.3).
 // a holds only the lists the caller may read (§3.5).
 // p: the parts the request's security-information bits name; for a CREATE's descriptor, the parts it holds (RFC 22 §11).
 // flags: the list's aclflag4 for dacl and sacl; zero for acl, which carries none (RFC 21 §11.3).
-func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p metadata.ACLParts, n Names) ([]byte, error)
-func ACLFromDescriptor(ctx context.Context, sd []byte, owner, group metadata.Principal, p metadata.ACLParts, n Names) (metadata.ACLSet, Normalised, error)
+func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n Names) ([]byte, error)
+func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n Names) (DescriptorSet, Normalised, error)
 func NFSv4FromACL(ctx context.Context, a metadata.ACL, attr Attr, n Names) (v []NFSv4ACE, flags uint32, sidWhos int, err error)
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (metadata.ACLSet, Normalised, error)
 ```
 
-`SID` is RFC 18's. `ACLParts` names which parts a request reads or sets — owner,
-group, access list, audit list — and `ACLSet` is a set by those parts: owner,
-group, each list's entries and flags, and the request to recompute inheritance.
-Two parts beside them serve NFSv4: on a read, the audit list where the caller
+`SID` is RFC 18's. `ACLParts` names which parts of the ACL a request reads or
+sets, the access list, the audit list and the flags of those lists, and `ACLSet`
+is a set by those parts. A descriptor's list always goes with its flags. Its
+auto-inherit request is no part of the ACL: it only decides whether the list
+keeps its auto-inherited flag
+([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)). Its owner and
+group are no part of the ACL: a set of them travels in the same call's `Attrs`.
+Two parts serve NFSv4: on a read, the audit list where the caller
 holds the system-security right, left out otherwise, which an `acl` read asks;
 and the named lists' flags as a part of their own, since `acl` sets a list and
 not its flags, which a set not naming them keeps
@@ -1044,15 +1093,18 @@ The translation **MUST**:
 - change principals' spellings, flag bit positions and list framing, and
   nothing else: the kinds, the rights, the order and the flags' meanings cross
   unchanged; each flag is mapped by name, since a mask copied byte for byte turns
-  NFSv4's inherited flag into Windows' failed-access flag. The one flag dropped
-  is the inherited flag in NFSv4's `acl`, which RFC 8881 forbids there
-  ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace));
+  NFSv4's inherited flag into Windows' failed-access flag. Two flags are
+  dropped: the inherited flag in NFSv4's `acl`, which RFC 8881 forbids there
+  ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)), and over SMB a set's
+  auto-inherited flag sent without the auto-inherit request
+  ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors));
 - refuse anything §2.8 refuses, with the error §2.8 names, as a `RefusedError`
   naming its reason, rather than store less than it was given;
 - round-trip: for every ACL `a` the model holds, reading `a` through one protocol
   and writing back what was read stores `a`, and so does the same through the
   other protocol, for a caller allowed to see both lists; through NFSv4's `acl`,
-  less the inherited flag.
+  less the inherited flag, and over SMB as an ACL that decides the same, within
+  the limits [RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors) states.
 
 The translation decides nothing about access: whether the caller may read or
 write a part, and which lists it is handed, are the chokepoint's, asked with the
@@ -1078,14 +1130,26 @@ failure of [Start here](#Start%20here).
 `S-1-0-0`); its entries match no caller (§3.3). They are shown with that
 spelling, and on a set an entry naming the null SID, or NFSv4's spelling of it,
 is left out and counted. This is the one entry a set may leave out (§2.8, Z2,
-Z8): it matched no caller before the set and cannot match one after it, so no
-request is answered differently.
+Z8): a deleted principal's matched no caller before the set and cannot match one
+after it, so no request on this file is answered differently, but for a privileged caller's
+execute (§3.1). A file later created below a directory can be, when it would
+inherit no other effective access entry: it then takes the access its create's
+mode implies (§4.4). Over SMB the effective `OWNER@` or `GROUP@` entry of a file
+whose owner or group no caller matches is spelled the same way, and so is left
+out too: it matches no caller until the owner or group changes, and a later one
+does not get it
+([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 
-> decision: an entry naming a deleted principal is left out of a set, the one
-> exception to §2.8, because it matched no caller before and cannot after.
-> Overturned the day a deleted principal can be restored under its ID: the
+> decision: an entry naming the null SID, as a deleted principal's does, is left
+> out of a set, the one exception to §2.8. A deleted principal's entry matched no
+> caller before and cannot after. An `OWNER@` or `GROUP@` entry spelled so could
+> match after a `chown` or `chgrp`, and leaving it out loses that: a deny left out
+> so does not deny the next owner or group. The cost: a
+> file later created below a directory can take wider access, from its create's
+> mode (§4.4).
+> Overturned the day a deleted principal can be restored under its ID, since the
 > dropped entries would then be grants and denies the restore should have
-> revived.
+> revived, or if a workload is shown to lose access this way.
 
 ## 6. A worked example across protocols
 
@@ -1106,7 +1170,8 @@ spelled with SIDs (RFC 22 §11):
 | 3 | allow | Everyone | `R(r-x)` | none |
 
 **2. alice sets a new DACL**, which Explorer writes in canonical order with the
-protected and auto-inherited flags:
+protected and auto-inherited flags and the auto-inherit request, without which
+the auto-inherited flag would be cleared (RFC 22 §11):
 
 | # | Kind | Principal | Mask | Flags |
 | --- | --- | --- | --- | --- |
@@ -1171,13 +1236,13 @@ inherit-only copy.
 | # | Invariant |
 | --- | --- |
 | Z1 | A stored entry names its principal by ID, holds only the fourteen entry rights, and is one of four kinds. |
-| Z2 | A set either stores every entry it carried, in its order — entries naming deleted principals aside (§5.2) — or stores nothing. |
+| Z2 | A set either stores every entry it carried, in its order, or stores nothing. Entries naming the null SID are left out (§5.2), an owner pair is stored as one entry, and over SMB an allow naming the file's owner or group is stored as `OWNER@` or `GROUP@` (RFC 22 §11). |
 | Z3 | The same request by the same caller of the same file is granted the same set, whatever protocol carried it. |
 | Z4 | `Authorize(want)` succeeds exactly when `Granted(want)` is `want`, an empty `want` included; `Granted(want)` is within `want` and the share ceiling; a maximal request whose `G` is empty is refused by the service. |
 | Z5 | No file ACL widens a share ceiling, and no share ceiling is written into a file's ACL, stored or shown. |
 | Z6 | The ACL a client is shown is the ACL the walk reads, `ACLFromMode` of the mode where none is stored. |
 | Z7 | `ACLFromMode(m, d).Mode(o) == m`; `a.WithMode(a.Mode(o), o, d)` grants what `a` grants on a file owned by `o`, for every `a` §4.2 names; and no `chmod` raises an existing allow that an effective deny follows, or places a new allow before any other entry. |
-| Z8 | Reading an ACL through either protocol and writing back what was read stores the same ACL, less entries naming deleted principals (§5.2) and, through NFSv4's `acl`, the inherited flag (§5.1); over SMB, a named allow with no inherit flags for the file's current owner or group comes back as `OWNER@` or `GROUP@` (RFC 22 §11). |
+| Z8 | Reading an ACL through NFSv4 and writing back what was read stores the same ACL, less entries naming the null SID (§5.2) and, through `acl`, the inherited flag (§5.1), and with an owner pair folded (RFC 21 §11.3). Over SMB it stores an ACL that grants and audits the same, on the file and on every file later created below it, within the limits RFC 22 §11 states: the owner and group entries and `Mode` may differ. |
 | Z9 | Every principal an entry can name has a SID and an NFSv4 `who`; no entry is left out of a read for want of a spelling. |
 | Z10 | Audit and alarm entries never change a decision; the system-security right is granted only to a caller with `admin` set. |
 | Z11 | A change to one file's ACL changes no other file's. |
@@ -1195,8 +1260,8 @@ the policy or an entry selected it.
 
 | Answers | Metric | Type |
 | --- | --- | --- |
-| ACL sets refused, and why (`kind`, `principal`, `limit`, `deny_unmatched`, `generic`; `deny_unmatched` is an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)) | `acl_set_refused_total{protocol, reason}` | counter |
-| what a set had cleared or replaced to fit the model (§2.4, §2.5, §2.6, §5.2) | `acl_set_normalised_total{protocol, kind}`: `mask_bit`, `entry_flag`, `deleted_principal`, `null_dacl` | counter |
+| ACL sets refused, and why (`kind`, `principal`, `limit`, `deny_unmatched`, `generic`, `absent`; `absent` is a part a set names and its descriptor does not carry ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)); `deny_unmatched` is an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)) | `acl_set_refused_total{protocol, reason}` | counter |
+| what a set had cleared or replaced to fit the model (§2.4, §2.5, §2.6, §5.2) | `acl_set_normalised_total{protocol, kind}`: `mask_bit`, `entry_flag`, `null_sid`, `null_dacl` | counter |
 | reads spelled with a SID fallback `who` (§5.2) | `acl_who_sid_fallback_total` | counter |
 
 > ponytail: no counter of refusals made by the share ceiling rather than the file.
@@ -1239,7 +1304,7 @@ server.
 | §4.1 shown is evaluated | On a 0640 file with no stored ACL, query the descriptor over SMB and `acl` over NFSv4: assert both are `ACLFromMode(0640)`, and that each listed principal is granted exactly what its entry says. On 0604: assert a group deny is shown and a group member is refused read over both. |
 | §2.8 no partial set | Set over SMB a DACL holding a callback deny for bob and an allow for everyone; assert the set is refused and the stored ACL unchanged, and bob's read still refused or granted as before. Repeat with an object allow, and with 129 entries. |
 | §2.8 server-built lists | 100 effective and inheritable named entries, then `chmod`: refused `ErrInvalid`, ACL unchanged. 70 inheritable CREATOR OWNER entries with both flags: a `mkdir` below is refused `ErrNoSpace`. A `GETATTR` of `acl` with a small `maxresponsesize`: `NFS4ERR_REP_TOO_BIG`, never a shorter `acl`. |
-| §5.2, Z8 round trip | Set from SMB an ACL naming a SID-only group with a deny, owner rights, CREATOR OWNER inherit-only, and a user with an NFS name. Read it over NFSv4.1's `dacl` and `sacl` as an administrator, write back exactly what was read, read it over SMB: assert byte-equal descriptors; through `acl`, byte-equal but for the inherited flag, which `acl` never carries. Then the reverse, starting from `nfs4_setfacl`. A translation that leaves out an entry it cannot name fails on the deny. |
+| §5.2, Z8 round trip | Set from SMB an ACL naming a SID-only group with a deny, owner rights, CREATOR OWNER inherit-only, and a user with an NFS name. Read it over NFSv4.1's `dacl` and `sacl` as an administrator, write back exactly what was read, read it over SMB: assert byte-equal descriptors; through `acl`, byte-equal but for the inherited flag, which `acl` never carries. Then the reverse, starting from `nfs4_setfacl` and writing back over SMB: assert every caller granted, and every access audited, the same, within RFC 22 §11's limits. A translation that leaves out an entry it cannot name fails on the deny. |
 | RFC 22 §11 fold | On a directory, set over NFSv4 `A:fd:OWNER@:rwx` and `A:fdg:GROUP@:rx`: read the descriptor over SMB and assert four entries, each owner or group SID followed by CREATOR OWNER or CREATOR GROUP inherit-only; write it back unchanged and read over NFSv4: assert the two original entries, byte-equal. Create a child: assert its entries are `OWNER@` and `GROUP@` either way. |
 | §2.8 count | Set over NFSv4 64 effective, inheritable `OWNER@` entries with distinct masks: assert stored; read over SMB: assert 128 entries; write back: assert accepted and unchanged. Set 65: assert refused `ErrInvalid` over NFSv4 though it carries 65 entries. |
 | §3.2 ceiling | bob's grant `read`; a file's ACL allows him full control: assert `Granted` over both protocols is the read row, a write open is refused, and a maximal open is granted read. As the file's owner on that share, set the ACL, `chmod`, `chgrp` to a group she is in, and `touch -d`: assert each refused over NFS; a DOS-attribute set and a DACL set over SMB: refused. As a privileged caller on a read-only admission: assert no write. |
@@ -1254,14 +1319,14 @@ server.
 | §3.4 what an open holds | Open a file for read data only where the ACL grants full control: through that handle a write, a DACL set and a rename are refused. A backup-intent read-only open as an authenticated `admin`: a DACL set and an owner set are refused; opened asking write the ACL and change the owner with the intent: both succeed. |
 | §3.4 privilege in access queries | On a mode-000 file owned by alice, on an export leaving root unsquashed: NFS `ACCESS` asking `READ` as uid 0 reports `READ`, and the read succeeds. Over SMB, a backup-intent open by an authenticated `admin` of a file whose DACL refuses it write: assert the open granted and `MaximalAccess` without write. |
 | §3.6 audit selection | With the share's policy honouring file entries and an inheritable failed-write audit entry on the root: a refused write by bob over SMB and over NFS each emit one event; a granted write emits none; with the policy off, none. A privileged caller's refused execute emits one. With a successful-read entry: a maximal-only open granted read emits one. With a failed-write entry: a maximal-only open of a file granting bob nothing emits one. An `ACCESS` query emits none. |
-| §3.5 system security | As a file's owner without `admin`: SMB query of the SACL is `STATUS_PRIVILEGE_NOT_HELD`, NFS `sacl` is refused. As an `admin` over `AUTH_SYS`, where `admin` is never set: refused. As an authenticated `admin`: both succeed, and an SMB open asking `ACCESS_SYSTEM_SECURITY` is granted with the right in its grant; a maximal request alone does not include it. Under an admission narrowed to read-only, as that `admin`: the open asking it is granted, a SACL query and a `sacl` `GETATTR` succeed, and a SACL set and a `sacl` `SETATTR` are refused. An open made before the narrowing cannot set the SACL after it. |
-| §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. |
+| §3.5 system security | As a file's owner without `admin`: an SMB open asking `ACCESS_SYSTEM_SECURITY` is `STATUS_PRIVILEGE_NOT_HELD`, an SMB query of the SACL through an open made without it is `STATUS_ACCESS_DENIED`, and NFS `sacl` is refused. As an `admin` over `AUTH_SYS`, where `admin` is never set: refused. As an authenticated `admin`: both succeed, and an SMB open asking `ACCESS_SYSTEM_SECURITY` is granted with the right in its grant; a maximal request alone does not include it. Under an admission narrowed to read-only, as that `admin`: the open asking it is granted, a SACL query and a `sacl` `GETATTR` succeed, and a SACL set and a `sacl` `SETATTR` are refused. An open made before the narrowing cannot set the SACL after it. |
+| §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. A file whose ACL grants bob all four rights: listed. One whose ACL lacks any one of them, or a directory of mode 0711, though he may list its parent: hidden, and `LookupEntry` of its name answers `ErrNotFound` as for a missing one. |
 | §3.8 locks outside an open | Over NFSv3's lock manager, as bob on alice's 0600 file: a read lock and a write lock refused. On a 0644 file: both allowed. As alice on her own 0200 file: a write lock allowed, by ownership. |
 | §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
 | §4.4 create-time ACL | Put an inheritable failed-write audit entry on the root. As bob, `OPEN(CREATE)` with an `acl` attribute, and over SMB a `CREATE` with a `SecD` without a SACL: assert the inherited audit entry kept, and another caller's refused write emits one event. A `SecD` carrying a SACL from a non-admin: refused. |
 | §2.3 kinds | A user entry for a principal whose UID equals a group's GID: assert a member of that group is not matched. |
 | §2.7 stored order | Over SMB set `allow EVERYONE@ write data`, then `deny bob write data`: assert bob granted write over both protocols, and both reads return that order. A build that canonicalises fails. |
-| §5.2 deleted principal | Delete a user named in a deny; read over NFS and SMB: assert the entry spelled with the null SID. Write back what was read: assert accepted, the entry gone, and `acl_set_normalised_total{kind="deleted_principal"}` up by one. |
+| §5.2 deleted principal | Delete a user named in a deny; read over NFS and SMB: assert the entry spelled with the null SID. Write back what was read: assert accepted, the entry gone, and `acl_set_normalised_total{kind="null_sid"}` up by one. |
 | §2.8 lookup failure | Fail the principal lookup once, with an error other than `ErrUnknownPrincipal`, during an SMB set naming a SID: assert the set refused with that error, not `ErrInvalid`, and the stored ACL unchanged. |
 | Z1, §2.4 masks | Set over NFSv4 an allow whose mask holds `0x200`, `0x01000000` and a reserved bit: assert the stored mask holds none of them, and the clearing counted. |
 | Z9 | For every principal kind an entry can name (§5.2), and every well-known row, read a one-entry ACL over both protocols: assert no error and no entry missing. |
@@ -1371,11 +1436,12 @@ tests.
 | §4.1 | the mode-implied ACL is shown and evaluated | a file with no stored ACL is shown owner and SYSTEM full control over SMB and an empty `acl` over NFSv4, and evaluated by a separate mode check in which the write bit grants delete on the file and ownership grants change-the-owner (`SynthesizeWindowsDefault`) |
 | §4.2 | setting an ACL stores the mode it implies | setting an ACL leaves `Mode` unchanged; the mode-from-ACL function has no production caller |
 | §4.3 | `chmod` limits named allows and raises no allow that an effective deny follows | `chmod` rewrites only the owner, group and everyone entries and leaves named entries unchanged |
-| §4.4 | the inherited flag follows the parent's auto-inherited flag | the auto-inherited flag is kept only when a set carries both it and the auto-inherit request, unless a per-share setting (`acl flag inherited canonicalization = no`) keeps it as sent; inheritance past the size limit is truncated, oldest first |
+| §4.4 | the inherited flag follows the parent's auto-inherited flag | a per-share setting (`acl flag inherited canonicalization = no`) keeps the auto-inherited flag as sent without the auto-inherit request; inheritance past the size limit is truncated, oldest first |
 | §4.4 | no server-side propagation | a propagation function exists with no production caller, and the SMB fidelity guide lists recursive propagation as working (`PropagateACL`) |
 | §5.1, RFC 20 §2.3 | one translation both adapters share | NFS writes stored who strings verbatim; SMB has its own principal-to-SID mapping inside its handler package |
 | §5.1, Z6, Z8 | every enforced entry is shown by both protocols | an entry may carry an `NFSNumericTwin` marker: a hidden enforced entry one protocol shows and the other does not |
 | RFC 22 §11 | an unresolvable owner SID refuses the set | it is ignored and the rest of the set applied |
+| RFC 22 §11 | a set naming a list its descriptor does not carry is refused | an absent DACL is stored as the null one, which grants everyone everything, as `docs/guide/smb-acl-fidelity.md` says |
 | RFC 21 §11.3 | `acl`, `dacl`, `sacl` | only `acl` is served; it carries no audit entries on read, and audit entries sent in it are stored in the access list; `aclsupport` reports all four kinds |
 | RFC 21 §11.3 | the group flag from the principal's kind | the group flag is neither set on read nor read on write |
 | RFC 21 §8.1 | `ACCESS` bits by right | a directory's `MODIFY` and `EXTEND` both map to one write permission needing write data and append together |

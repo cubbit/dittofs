@@ -19,9 +19,27 @@ import (
 // order them against a commit by another primary of the file's shard. On
 // one node there is no other primary; read the fence once a shard can change
 // hands.
-type Namespace struct{ s *Store }
+type Namespace struct {
+	s              *Store
+	hideUnreadable bool // listings leave out the entries listedTo refuses the caller
+}
 
-func (s *Store) Namespace() Namespace { return Namespace{s} }
+func (s *Store) Namespace() Namespace { return Namespace{s: s} }
+
+// HidingUnreadable is n whose Entries, EntriesPlus and LookupEntry leave out
+// each entry of a file that does not grant the caller all of read data, read
+// attributes, read extended attributes and read the ACL, as if dir did not
+// hold it. Each entry is decided in the transaction that lists it, and a
+// cookie resumes as in n, one of an entry left out included. Its other calls
+// are n's.
+func (n Namespace) HidingUnreadable() Namespace {
+	n.hideUnreadable = true
+	return n
+}
+
+// hides reports whether n's listings leave entries out for id: a privileged
+// caller can read every file.
+func (n Namespace) hides(id entity.Identity) bool { return n.hideUnreadable && !id.Privileged }
 
 // maxNameBytes is the longest name any share accepts.
 const maxNameBytes = 255
@@ -197,7 +215,11 @@ type NewFile struct {
 	// setgid and sticky coming from Mode. The audit list stays the
 	// inherited one unless the set names it, which asks the system-security
 	// right.
-	ACL      *entity.ACLSet
+	ACL *entity.ACLSet
+	// Xattrs are the new file's xattrs, applied in order in the create's
+	// transaction as ChangeXattrs applies a list, with no right asked on the
+	// new file. A list it refuses makes no file.
+	Xattrs   []entity.Xattr
 	Target   []byte
 	Device   entity.DeviceID
 	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
@@ -235,6 +257,9 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err := invalidACL(nf.ACL.Check()); err != nil {
 			return nil, entity.File{}, err
 		}
+	}
+	if err := checkXattrs(nf.Xattrs); err != nil {
+		return nil, entity.File{}, err
 	}
 	share, _, err := dir.Parse()
 	if err != nil {
@@ -348,6 +373,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		if err := putFile(tx, entity.JournalVersion{}, f); err != nil {
 			return err
+		}
+		if len(nf.Xattrs) > 0 { // a create carrying none scans nothing
+			if err := applyXattrs(tx, f, nf.Xattrs); err != nil {
+				return err
+			}
 		}
 		if err := chargeFile(tx, share, nil, &f); err != nil {
 			return err

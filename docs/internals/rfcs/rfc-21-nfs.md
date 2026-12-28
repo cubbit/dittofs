@@ -461,8 +461,8 @@ a channel is how many requests may be in flight on it at once.
 
 - The fore channel offers at most **64 slots**. The call that opens a session
   (`CREATE_SESSION`) grants the lesser of what the client asks and that, and
-  fewer where the node cannot charge the session's reply cache, or the client's
-  address would pass its quarter of the pool: the slots it can charge, at least
+  fewer as the client's address nears its quarter of the pool the session's reply
+  cache is charged to, or where the node cannot charge that cache: at least
   one; where it cannot charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`
   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 - The back channel echoes what the client offers: `CREATE_SESSION` returns its
@@ -600,17 +600,38 @@ sessions, because a session's slots live in one node's memory (§3.2).
   `NFS4ERR_BADSESSION`. Session trunking across connections to one node is
   allowed.
 
-Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3):
-`nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero `nii_date`, never a
-version, a build or a host value, since the field only names the software in
-the client's logs and any caller can read it. This goes against RFC 8881
-§3.3.21, which recommends (RECOMMENDED) a version in `nii_name`.
+Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3): the
+installation's `adapters.nfs.impl_id` setting
+([RFC 13, Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)),
+its `domain`, `name` and `date` sent as configured. A change reaches the
+connections a node accepts after running it, which every node does within 5 s
+([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)), so two nodes can
+answer differently for that long, and a connection already open keeps the value
+it was accepted with. Any caller that can send an `EXCHANGE_ID` can read the
+configured value.
 
-> decision: the value is fixed, though RFC 8881 §18.35.3 says an
-> implementation MUST let the impl id be configured to any value. No setting
-> reaches the `EXCHANGE_ID` handler yet, and the follow-up issue
-> #7384 adds one under RFC 13. Overturned when an operator needs
-> another value in the client's logs, or when that setting exists.
+The default is `nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero
+`nii_date`, never a version, a build or a host value, since the field only names
+the software in the client's logs. The default goes against RFC 8881 §3.3.21,
+which recommends (RECOMMENDED) a version in `nii_name`; an operator who wants one
+there sets it.
+
+`nii_domain` and `nii_name` each hold at most 1024 bytes of UTF-8. The bound is
+this server's own, RFC 8881 gives none, and an empty string is sent empty, never
+read as unset. `nii_domain` is not checked as a DNS name. The date is sent as
+`seconds`, below zero before 1970, and at most 999,999,999 `nseconds`.
+
+> decision: `domain` and `name` are refused above 1024 bytes or with a control
+> character (Unicode category Cc: NUL, tab, line feed, DEL and the others),
+> though RFC 8881 §18.35.3 says an implementation MUST let the impl id be set to
+> any specified value and §3.3.21 calls `nii_name` completely free form. Past
+> 1024 bytes the reply does not encode and the client gets a closed connection.
+> The Linux client prints both strings unescaped into `/proc/self/mountstats`,
+> where a line feed starts a new line and a NUL cuts the string, and a setting
+> promises that every value in its range works (RFC 13 §4.1). Every other UTF-8
+> string of at most 1024 bytes is accepted, the empty one included. Overturned
+> when an operator needs a control character or a longer string in the id to
+> interoperate with a peer.
 
 `EXCHANGE_ID` also tells the client which roles a node plays: every node sets
 `EXCHGID4_FLAG_USE_NON_PNFS`.
@@ -2936,8 +2957,10 @@ auditing off, so both protocols gate them alike
   `who` is resolved in. It is not stored.
 - **Owner pairs.** An effective `OWNER@` or `GROUP@` entry with no inherit flags
   directly followed by the CREATOR OWNER or CREATOR GROUP inherit-only entry that
-  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so no stored ACL
-  holds an unfolded pair whichever protocol wrote it.
+  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so neither protocol
+  stores the two apart. NFSv4 folds the literal `OWNER@` and `GROUP@` pairs
+  whoever owns the file: it spells them as themselves, so it needs no owner and
+  cannot tell an owner no caller matches.
 
 **`who`.** Every principal an entry can name has a spelling
 ([RFC 19 §5.2](rfc-19-authorization.md#5.2%20Principals%20on%20the%20wire)):
@@ -3148,7 +3171,7 @@ empty list.
 | `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
 | `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on `DEALLOCATE`, `COPY` and `CLONE`, `NFS4ERR_WRONG_TYPE` for every type, as RFC 7862 §15.4.3, §15.2.3 and §15.13.3 require of anything but a regular file; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2, or RFC 7862 §11.2 for an NFSv4.2 operation (`SEEK` among them), lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.6 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
 | `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR`, and on `DEALLOCATE`, `COPY` and `CLONE`, which RFC 7862 §15.4.3, §15.2.3 and §15.13.3 refuse `NFS4ERR_WRONG_TYPE` for anything but a regular file | `NFS3ERR_ISDIR` |
-| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
+| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), and a create's `SystemSecurity` cause ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
 | `ErrDelay`: a recall or break in progress, a write held behind a clone past its own deadline or past what its session lets wait (`DelayClone`, §9.3), a share frozen for a move (§7.4), any transient refusal [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes as retry-later, a stability reply waiting on a stalled store (§9.1), a stable write whose sync may have lost it (`DelayCommit`, §9.1), or a store conflict still unresolved at the caller's deadline (`DelayConflict`, [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_DELAY`, for as long as the cause lasts | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD` |
@@ -3202,6 +3225,7 @@ empty list.
 | `ErrExpired`: a ticket that ended after the call's header verified (§10) | `NFS4ERR_ACCESS`: the client does not resend, so the members before it never run twice, and its next call meets the expired context at unwrap | the RPC is rejected `RPCSEC_GSS_CTXPROBLEM`; NLM, NSM and MOUNT likewise |
 | `ErrState` (`AdapterVersion`) | never met: a node writes only an `Adapter` version every node of the installation reads ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)); the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`NoRecall`) | never met: it answers an acknowledgement, with no recall in flight, of a grant that covers opens, a lease or an oplock ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)); a delegation covers none, so an unasked `DELEGRETURN` is a return; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
+| `ErrState` (`StaleChannel`) | never met: it answers an SMB request whose channel sequence is stale ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and an NFS call carries none; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`CreateInUse`) | never met: it answers an SMB create naming a create ID another open of its client holds ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), and an NFS open carries none; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 
 The adapter answers the capacity error the service returns and decides none of
