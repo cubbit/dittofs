@@ -10,15 +10,11 @@ For the design behind it, see [the security model](../internals/security-model.m
 
 > **On this version:**
 >
-> - This build serves no file protocol yet (see
->   [Getting Started](getting-started.md#5-stores-and-namespaces)). `dfsctl user`,
->   `dfsctl group` and `dfsctl netgroup` work today; the share, grant and mount steps
->   below are the commands to use once a share exists.
-> - A client that only *claims* a user ID, as NFS `AUTH_SYS` does, is refused: mapping a
->   claimed uid to a DittoFS user is not built yet. Only a caller that signs in (an SMB
->   password or Kerberos sign-in) or an anonymous one reaches a share.
-> - NFS Kerberos is not served yet (see [NFS](nfs.md)), so on this version a signed-in
->   caller arrives over SMB.
+> - NFS is served once its adapter is enabled (`dfsctl adapter set nfs --enabled`). SMB
+>   serves no file operation yet, so the SMB steps below are for when it does.
+> - A client that only *claims* a user ID, as NFS `AUTH_SYS` does, acts as the DittoFS
+>   user with that uid. A uid no user has gets only what the share grants to everyone.
+> - A caller that signs in arrives over NFS with Kerberos.
 
 ## Two checks on every request
 
@@ -41,12 +37,12 @@ The grant levels:
 | `none` | nothing: the caller is refused, even if one of its groups is granted more |
 | `read` | read files and list directories |
 | `read-write` | read and change files, as the file permissions allow |
-| `admin` | everything, past file permissions too: an admin can change any file's owner, mode or ACL (not on a share that squashes the caller, see [squash](#map-users-to-an-anonymous-user-squash)) |
+| `admin` | everything, past file permissions too: an admin can change any file's owner, mode or ACL (not on a share that squashes the caller, see [squash](#map-users-to-an-anonymous-user-squash), and not over NFS with `AUTH_SYS`, where the caller only claims a uid: there it works as `read-write`) |
 
 A caller's **own** grant decides, if it has one. With no grant of its own, the highest
 grant among its groups decides. With neither, a grant to all signed-in users or to
-everyone decides, if the share has one (`dfsctl grant` has no flag naming those yet).
-Otherwise it is refused. A new share admits nobody
+everyone decides, if the share has one (see
+[Grant everyone](#grant-everyone)). Otherwise it is refused. A new share admits nobody
 until a grant names someone.
 
 ## Give alice read-write on the archive share
@@ -65,7 +61,7 @@ until a grant names someone.
    ```
 
    `set-password` prompts for the password. It needs `keys.protocol` in the config file
-   (see [Getting Started](getting-started.md#2-initialize-and-start-the-server)).
+   (see [Encryption](encryption.md#local-key-files)).
 
 2. Grant her read-write:
 
@@ -91,6 +87,12 @@ until a grant names someone.
 
    ```bash
    dfsctl share mount archive /mnt/archive --protocol smb --username alice
+   ```
+
+   Over NFS, first [grant everyone read](#grant-everyone), then:
+
+   ```bash
+   dfsctl share mount archive /mnt/archive --protocol nfs --nfs-version 4.1
    ```
 
    She can create and change files she owns. Writing a file someone else owns with mode
@@ -132,6 +134,20 @@ something else:
 ```bash
 dfsctl grant remove archive --user carol
 ```
+
+## Grant everyone
+
+A Linux client mounts an NFS share as root, whatever user will work in it. With
+`AUTH_SYS` no grant names root, so the mount is refused until the share grants something
+to everyone: with `access denied by server` on NFSv3, and with `Operation not permitted`
+on NFSv4.1. `dfsctl grant` has no flag for "everyone": name it by its fixed ID.
+
+```bash
+dfsctl grant set archive --principal-id 00000000-0000-0000-0000-000000000003 --access read
+```
+
+Everyone now includes any client the share's [client rules](#allow-only-some-machines)
+let in. File permissions still apply, and alice keeps her own grant.
 
 ## Make a whole share read-only
 
@@ -224,7 +240,7 @@ set with `--squash`:
 | `--squash` | Who is squashed |
 | --- | --- |
 | `none` | nobody |
-| `root` *(default)* | a caller signed in as root |
+| `root` *(default)* | root: over NFS with `AUTH_SYS`, any client that sends uid 0 |
 | `all` | every caller |
 
 Map every user to the anonymous user, for a share where who wrote a file should not
@@ -234,11 +250,17 @@ matter:
 dfsctl share export-policy update archive --squash all
 ```
 
-Grants are read **before** the squash, against who the caller really is. So on an `all`
-share, alice still needs her own grant (or her group's) to get in. Once in, her files
-are created and checked as the anonymous user, not as alice.
+What a squashed caller may do depends on how it proved who it is:
 
-How grants and squash combine for a caller who signed in as alice (a user with a uid):
+- **Kerberos:** the grant is read **before** the squash, against who the caller really
+  is. So on an `all` share, alice still needs her own grant (or her group's) to get in.
+  Once in, her files are created and checked as the anonymous user, not as alice.
+- **`AUTH_SYS`:** the client only claims a uid, so the squash comes **first**, and only
+  what the share [grants to everyone](#grant-everyone) counts. On an `all` share, alice's
+  own grant does nothing over `AUTH_SYS`.
+
+How grants and squash combine for a caller who signed in as alice with Kerberos (a user
+with a uid):
 
 | alice's grant | `--squash none` | `--squash root` | `--squash all` |
 | --- | --- | --- | --- |
@@ -250,14 +272,13 @@ How grants and squash combine for a caller who signed in as alice (a user with a
 Two kinds of caller always act as the anonymous user, whatever `--squash` says:
 
 - an anonymous or guest session, which proves no identity. It gets only what the share
-  grants to everyone; `dfsctl grant` has no flag for that yet.
+  [grants to everyone](#grant-everyone).
 - a signed-in account with no uid, such as a computer account. It gets the anonymous
   user's access too.
 
-`--squash root` only matters for a caller that maps to root, and no sign-in maps to root
-on this version, so today it behaves like `none`. No squash mode keeps root's
-administrator rights: only an `admin` grant lets a caller past file permissions, and
-only when the caller is not squashed.
+Keep `--squash root` on any share that serves `AUTH_SYS`. With `--squash none`, a client
+that sends uid 0 acts as root: it reads every file whatever its mode, and, when the share
+grants everyone `read-write`, it also changes any file's content and owner.
 
 ## Grant users and groups from Active Directory
 
@@ -325,8 +346,8 @@ mode bits the ACL works out to.
    [SMB ACL fidelity](smb-acl-fidelity.md#sacl-audit).
 2. **The share's anonymous user cannot be chosen.** The export policy has no `dfsctl`
    flag for it, so squashed callers act as the built-in anonymous user.
-3. **No grant to everyone from `dfsctl`.** `dfsctl grant` names a user, a group or a
-   directory principal; it has no flag for "everyone" or "all signed-in users".
+3. **No flag for "everyone" in `dfsctl grant`.** It takes the fixed ID instead; see
+   [Grant everyone](#grant-everyone).
 4. **A share's top-directory owner is set only at create.** `dfsctl share create
    --owner` sets it; after that, an `admin` grantee changes it from a client.
 
@@ -342,5 +363,5 @@ mode bits the ACL works out to.
   `dfsctl grant remove archive --user carol`.
 - **Every client is refused after adding a netgroup rule.** The netgroup holds host
   names, which are not resolved, or a rule above it refuses the client. Use addresses.
-- **An NFS mount with `sec=sys` is refused.** A claimed uid is not accepted on this
-  version. Use SMB with a password or Kerberos sign-in.
+- **An NFS mount is refused with `access denied by server` or `Operation not permitted`.**
+  The client mounts as root, and the share grants everyone nothing. See [Grant everyone](#grant-everyone).

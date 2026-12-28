@@ -6,8 +6,8 @@ Each entry shows the error, what it means, and what to do.
 
 > **Two parts.** [The server and its API](#the-server-and-its-api) covers this
 > version. Everything from [Connection issues](#connection-issues) down covers NFS
-> and SMB clients, which this version does not serve yet: those entries describe the
-> released server.
+> and SMB clients, and was written for the released server. This version serves NFS
+> once its adapter is enabled; it serves no SMB file operation yet.
 
 ## Find your problem
 
@@ -152,8 +152,14 @@ $ dfsctl login --server http://127.0.0.1:8080 --username admin
 Error: dfsctl login: 503 starting: Service Unavailable: the node is starting
 ```
 
-The node takes a few seconds to open its stores. Wait until the readiness check
-answers `ready`, then retry.
+The node opens its stores and reads its journal back before it answers `dfsctl`. On a new
+installation that takes seconds. A later start reads the segments the journal already
+holds, which can take minutes on a slow disk. Retry until it answers.
+
+The first start then prepares the journal's spare segments, which can also take minutes.
+`dfsctl` is admitted meanwhile, but on a slow disk a command can still fail with
+`503 unavailable: ... the node did not answer the call within 8s`. The readiness check
+answers `starting`, and client writes wait, until it answers `ready`.
 
 ### Is the server up?
 
@@ -238,8 +244,8 @@ $ dfsctl store create --setting remote.endpoint=https://s3.example.com
 Error: dfsctl store create: 400 required: Bad Request: refused by the settings table: required and has no value (field remote.credential)
 ```
 
-A store's create must state every required key: `remote.endpoint`, `remote.bucket`
-and the credential, as `--credential-file`. A namespace's must state
+A store's create must state every required key: `remote.endpoint`, `remote.bucket`,
+`remote.materials` and the credential, as `--credential-file`. A namespace's must state
 `remote.prefix` and `encrypts`. The refusal names a missing key, the first of several, so
 state it and run the command again.
 
@@ -292,8 +298,8 @@ If you are still stuck:
 
 ---
 
-> **The sections below describe the released server.** This version serves no NFS or
-> SMB yet.
+> **The sections below were written for the released server.** This version serves NFS,
+> and no SMB file operation yet.
 
 ## Connection Issues
 
@@ -328,8 +334,8 @@ mount.nfs: Connection timed out
 
 1. Check the network path: `nc -vz 192.0.2.10 12049`.
 2. Check the adapter's timeouts: `read_timeout`, `write_timeout`, `idle_timeout`
-   and `handshake_timeout` are adapter settings. On this version they cannot be read
-   yet, so `dfsctl adapter get nfs` shows an empty `SETTINGS` column.
+   and `handshake_timeout` are adapter settings. The `SETTINGS` column of
+   `dfsctl adapter get nfs` lists only those you set: an empty one means defaults.
 
 ## Mount Issues
 
@@ -350,12 +356,13 @@ mkdir -p /tmp/nfs                       # macOS: /mnt does not exist, use /tmp
 
 ```text
 mount.nfs: access denied by server while mounting
+mount.nfs: Operation not permitted
 ```
 
 1. **macOS:** add the `resvport` option:
 
    ```bash
-   sudo mount -t nfs -o tcp,port=12049,mountport=12049,resvport 127.0.0.1:/archive /tmp/archive
+   sudo mount -t nfs -o tcp,port=12049,mountport=12049,resvport,locallocks 127.0.0.1:/archive /tmp/archive
    ```
 
 2. **Linux:** allow non-privileged source ports:
@@ -380,6 +387,10 @@ mount.nfs: access denied by server while mounting
 
    The same cause gives the message `authentication failed`.
 
+5. **Check that the share grants something to everyone.** A Linux client mounts as root,
+   which no grant names. NFSv4.1 answers `Operation not permitted` for it. See
+   [Grant everyone](access-control.md#grant-everyone).
+
 ### No such file or directory
 
 ```text
@@ -391,7 +402,7 @@ share was created with:
 
 ```bash
 dfsctl share list
-sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049 127.0.0.1:/archive /mnt/archive
+sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,nolock 127.0.0.1:/archive /mnt/archive
 ```
 
 The same cause gives the message `export not found`.
@@ -450,19 +461,22 @@ it by itself.
 touch: cannot touch 'file.txt': Permission denied
 ```
 
-1. **Squash mode.** A squashed client runs every operation as the anonymous user:
-
-   ```bash
-   dfsctl share export-policy get archive
-   dfsctl share export-policy update archive --squash none   # development only
-   ```
+1. **The grant.** A share admits nobody until a grant names them:
+   `dfsctl grant list archive`. If the mount itself is refused, see
+   [Permission denied when mounting](#permission-denied-when-mounting).
 
 2. **Your user ID.** NFS sends your numeric user ID. Check it with `id -u`, and
    check that the DittoFS user you were granted access as has the same `--uid`
    (`dfsctl user list`).
 
-3. **The grant.** A share admits nobody until a grant names them:
-   `dfsctl grant list archive`.
+3. **Squash mode.** A squashed client runs every operation as the anonymous user. By
+   default that is the client's root only, so work as a normal user. `--squash none` lets
+   root on any client past file permissions:
+
+   ```bash
+   dfsctl share export-policy get archive
+   dfsctl share export-policy update archive --squash none   # development only
+   ```
 
 4. **Debug logging.** `DITTOFS_LOGGING_LEVEL=debug dfs start` logs the user and group
    IDs of each request.
@@ -496,7 +510,7 @@ server's ([Upgrading from v1](upgrading-from-v1.md)). Unmount and mount again:
 
 ```bash
 sudo umount /mnt/archive
-sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049 127.0.0.1:/archive /mnt/archive
+sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,nolock 127.0.0.1:/archive /mnt/archive
 ```
 
 File handles survive a restart as long as `metadata.badger.path` stays the same.
@@ -579,7 +593,7 @@ next request fails with `EXPIRED` or `ADMIN_REVOKED`, which forces a refresh. To
 off attribute caching on the client:
 
 ```bash
-sudo mount -t nfs4 -o noac 192.0.2.10:/archive /mnt/archive
+sudo mount -t nfs4 -o noac,port=12049 192.0.2.10:/archive /mnt/archive
 ```
 
 ### A new file is missing from a directory listing
@@ -598,7 +612,7 @@ mount.nfs4: Protocol not supported
 ```
 
 Check that the client supports NFSv4; older clients default to NFSv3. Name the
-version explicitly: `sudo mount -t nfs4 127.0.0.1:/archive /mnt/archive`.
+version explicitly: `sudo mount -t nfs4 -o port=12049 127.0.0.1:/archive /mnt/archive`.
 
 ### Session expired or lost
 
@@ -610,8 +624,6 @@ The server restarted and the session was lost. Mount again. If the server is in 
 grace period after a restart, wait for it to end first.
 
 ### Kerberos authentication fails
-
-Not available yet on this version: Kerberos for NFS. On the released server:
 
 1. Check the keytab: `klist -k /etc/krb5.keytab`.
 2. Check that the service principal matches the server's host name.
@@ -625,4 +637,4 @@ setfacl: Operation not supported
 ```
 
 ACLs need NFSv4; NFSv3 has only mode bits. Mount with
-`sudo mount -t nfs4 127.0.0.1:/archive /mnt/archive`.
+`sudo mount -t nfs4 -o port=12049 127.0.0.1:/archive /mnt/archive`.

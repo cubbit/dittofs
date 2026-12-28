@@ -3,9 +3,9 @@
 Short answers to common questions about DittoFS, and the list of its known
 limitations. If something does not work, see [Troubleshooting](troubleshooting.md).
 
-> **This version is a rebuild (v2), in progress.** It runs a node and its management
-> API, but serves no NFS or SMB yet, so a share cannot be mounted. Answers about the
-> protocols describe the released server and say so.
+> **This version is a rebuild (v2), in progress.** It serves NFS once its adapter is
+> enabled (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, and
+> nothing is copied to a remote store. Answers about SMB describe the released server.
 
 ## Table of Contents
 
@@ -50,40 +50,35 @@ The MIT License, which allows commercial use.
 
 ### Which NFS versions are supported?
 
-Not served on this version. The released server supports:
+NFSv3, NFSv4.0, NFSv4.1 and NFSv4.2:
 
-- **NFSv3** over TCP, all 28 procedures.
-- **NFSv4.0** and **NFSv4.1**: compound operations, sessions, file and directory
-  delegations, and ACLs.
+- **NFSv3**: mounts, files and, where the server's host runs `rpcbind`, locks.
+- **NFSv4.0** and **NFSv4.1**: locking and ACLs inside the protocol; NFSv4.1 adds
+  sessions and file delegations.
 - **NFSv4.2**: extended attributes and sparse files.
 
-Kerberos for NFS is not served yet; see
+For `sec=krb5`, see
 [Does it support Kerberos?](#does-it-support-kerberos-authentication)
 
 ### Does it support file locking?
 
-On the released server, yes:
+Yes, over NFS:
 
 - **NFSv4** has locking built into the protocol. Nothing to set up; this is the
   recommended way.
-- **SMB** supports shared and exclusive byte-range locks.
-- **NFSv3** locks through a separate protocol, NLM, with NSM for crash recovery, over
-  TCP and UDP. macOS and BSD clients reach NLM over UDP and find it through the
-  portmapper on port 111. So for those clients, two settings of the NFS adapter must
-  be turned on, then the adapter restarted:
-  - `udp_enabled`, for the UDP transport;
-  - `portmapper_enabled` and `portmapper_port`, for a portmapper on port 111. Binding
-    port 111 needs root or `CAP_NET_BIND_SERVICE`.
-
-  Both are off by default. NFSv3 mounting, reading and writing work without them; only
-  locking needs them. If you don't need locks across clients, mount with `-o nolock`,
-  or use NFSv4 (`dfsctl share mount --nfs-version 4.1`). See
+- **NFSv3** locks through a separate protocol, NLM, with NSM for crash recovery.
+  Clients find it through `rpcbind` on port 111 of the server, so NFSv3 locks work
+  only when the host that runs DittoFS runs `rpcbind`. NFSv3 mounting, reading and
+  writing work without it. If you don't need locks across clients, mount with
+  `-o nolock`, or use NFSv4 (`dfsctl share mount --nfs-version 4.1`). See
   [the NFS guide](nfs.md#nfsv3-file-locking-nlmnsm).
+- **SMB** serves no file operation on this version yet. The released server supports
+  shared and exclusive byte-range locks.
 
 ### Does it support Kerberos authentication?
 
-- **NFS:** not available yet on this version. The NFS adapter refuses Kerberos
-  (RPCSEC_GSS). Use `AUTH_SYS` on a trusted network or a VPN.
+- **NFS:** yes, over TCP: `sec=krb5`, `krb5i` and `krb5p`. See
+  [the NFS guide](nfs.md#kerberos-seckrb5).
 - **SMB:** the released server supports Kerberos through SPNEGO, beside NTLM. See
   [Identity](identity.md).
 
@@ -152,27 +147,27 @@ the `blobs/` and `logs/` cache. Copy the files back in through a protocol instea
 
 ### Can I use this with Windows clients?
 
-On the released server, yes. Windows connects over SMB with no extra software.
-Windows 10 Pro and Enterprise also include an NFS client. See
-[Windows clients](windows.md).
+Over SMB, on the released server only for now: Windows connects with no extra
+software, but this version serves no SMB file operation yet. Windows 10 Pro and
+Enterprise also include an NFS client. See [Windows clients](windows.md).
 
 ### How do I mount DittoFS shares?
 
-Not served on this version. On the released server, for a share named `archive`:
+For a share named `archive`:
 
 ```bash
 # Linux (NFS)
-sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049 127.0.0.1:/archive /mnt/archive
+sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,nolock 127.0.0.1:/archive /mnt/archive
 
 # macOS (NFS)
-sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,resvport 127.0.0.1:/archive /tmp/archive
+sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,resvport,locallocks 127.0.0.1:/archive /tmp/archive
 
 # Any of them: let dfsctl build the command
 dfsctl share mount archive /mnt/archive --protocol nfs
 ```
 
 ```powershell
-# Windows (SMB), prompts for alice's password
+# Windows (SMB, released server only), prompts for alice's password
 net use Z: \\192.0.2.10\archive /user:alice
 ```
 
@@ -215,14 +210,16 @@ The log goes to `~/.local/state/dittofs/dittofs.log` by default; see
 
 ### Why do I get "permission denied" errors?
 
-On the released server, the usual causes are:
+The usual causes are:
 
-1. **Squash mode:** for development, try
-   `dfsctl share export-policy update archive --squash none`.
-2. **No grant:** a share admits nobody until a grant names them;
-   check `dfsctl grant list archive`.
-3. **User ID mismatch:** your `id -u` must match the DittoFS user's `--uid`.
-4. **Client rules:** check them with `dfsctl share export-policy get archive`.
+1. **No grant:** a share admits nobody until a grant names them;
+   check `dfsctl grant list archive`. If the mount itself is refused, the share usually
+   grants everyone nothing: see [Grant everyone](access-control.md#grant-everyone).
+2. **User ID mismatch:** your `id -u` must match the DittoFS user's `--uid`.
+3. **Client rules:** check them with `dfsctl share export-policy get archive`.
+4. **Squash mode:** by default the client's root acts as the anonymous user, so work as
+   a normal user. `--squash none` lifts this, but lets root on any client past file
+   permissions: use it for development only.
 
 See [Troubleshooting](troubleshooting.md#permission-issues).
 
@@ -286,7 +283,7 @@ NFS or SMB server, and from the node's journal. The usual client mount options a
 ### NFS Protocol Limitations
 
 These limits come from the NFS protocols. Many are lifted by NFSv4. They describe the
-released server, since this version serves no NFS yet.
+released server, unless an entry says otherwise.
 
 #### ETXTBSY (text file busy)
 
@@ -355,20 +352,20 @@ See [the NFS guide](nfs.md#supported-versions).
 | Status | Reason |
 |--------|--------|
 | NFSv3: not supported | NFSv3 has no ALLOCATE operation |
-| NFSv4.2: supported, best effort | ALLOCATE and DEALLOCATE |
+| NFSv4.2: punching holes only | DEALLOCATE is served; ALLOCATE is not on this version |
 
 Over NFSv3, space is allocated only when data is written.
 
 Over NFSv4.2:
 
-- `fallocate <file>` grows the file; the new range reads as zeros.
+- `fallocate <file>` fails with `Operation not supported`. Use `truncate` to grow a file.
 - `fallocate -p <file>` punches a hole: the range reads as zeros and its storage is
   freed.
 - `lseek` with `SEEK_HOLE` and `SEEK_DATA` finds the next hole or data.
 
-**ALLOCATE does not reserve space.** Storage is thin-provisioned, so DittoFS makes
-the range readable and grows the file, but sets no space aside. Running out of space
-shows up on a later write, as with any sparse file. The NFSv4.2 standard allows this.
+**No space is reserved.** Storage is thin-provisioned, so running out of space shows up
+on a later write, as with any sparse file. The released server accepts ALLOCATE and grows
+the file, but sets no space aside either.
 
 #### Concurrent writers and the change attribute
 
@@ -414,7 +411,7 @@ the mount is yours. Run `dfsctl` as yourself, not with `sudo`. See
 
 #### Hard links
 
-The metadata store supports hard links; no protocol serves them yet.
+NFS serves hard links. SMB serves no file operation yet.
 
 #### Special files
 
@@ -444,8 +441,8 @@ DittoFS is experimental and has had no security audit. See [Security](security.m
 
 The released server passes **99.99%** of the
 [pjdfstest](https://github.com/saidsay-so/pjdfstest) POSIX suite over NFSv3, with the
-Badger metadata store: 8,788 of 8,789 tests. This version has not been measured,
-since it serves no NFS yet.
+Badger metadata store: 8,788 of 8,789 tests. The figure is not of
+this version.
 
 | Metric | Value |
 |--------|-------|
@@ -462,7 +459,7 @@ since it serves no NFS yet.
 | `open::etxtbsy` | NFS protocol limitation; not testable |
 | `flock/*`, `fcntl/lock*`, `lockf/*` | NFSv3 locking is opt-in (UDP and a portmapper on port 111); use NFSv4 |
 | `xattr/*`, `*xattr/*` | not in NFSv3 |
-| `fallocate/*` | no ALLOCATE in NFSv3; supported over NFSv4.2 |
+| `fallocate/*` | no ALLOCATE in NFSv3, and not served over NFSv4.2 on this version |
 | `chflags/*` | BSD file flags, not supported; on Linux pjdfstest ends these early and reports them as passed |
 
 Only `utimensat/09.t:test5` actually fails. The other patterns have no tests in the

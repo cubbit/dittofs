@@ -114,10 +114,9 @@ else.
 - `core` holds the listeners, connections and request pipeline every adapter
   shares; `nfs` and `smb` add their protocol's wire and operation tables.
 - An adapter reaches files only through `vfs.Service` (`pkg/vfs`).
-- An adapter's settings will be records under `adapters.<protocol>` once the
-  node's settings table declares that section; today no record enables an
-  adapter. The node binds each adapter on the bootstrap's `adapters.listen`
-  addresses.
+- An adapter's settings are records under `adapters.<protocol>`, managed
+  through the API: `dfsctl adapter set nfs --enabled` turns NFS on. The node
+  binds each enabled adapter on the bootstrap's `adapters.listen` addresses.
 
 **Filesystem service and identity** (`internal/vfs`, `internal/identity`)
 - `vfs.Service` admits each call (`internal/vfs/admit`: the share's security
@@ -243,8 +242,8 @@ management API ([RFC 23](rfcs/rfc-23-control-plane.md)):
    file's; the filesystem service resolves the share and its binding from it.
 
 A share is created with its export policy, in a namespace on a remote store.
-On this branch no namespace can be created yet (the store's and namespace's
-settings are not declared), so this command cannot succeed:
+Create the store and the namespace first, as the
+[Quick Start](../../README.md#quick-start) shows:
 
 ```bash
 ./dfsctl share create export --path /export --namespace <namespace-id> --flavor sys --client 0.0.0.0/0=read-write
