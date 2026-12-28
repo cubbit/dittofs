@@ -409,8 +409,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     queried and written back. Every caller of a small fixed set (the owner, a member of the group,
     one holding the group deny-only, an administrator, a stranger, an anonymous one) is granted the
     same rights before and after, and so on a child created below. The owner and the group are drawn
-    from a user, a group, one user as both, Administrators and a deleted principal. §11's limits and
-    a deny naming root (O9) are apart. Catches a lost flag, a reordered entry, or a rule that takes
+    from a user, a group, one user as both, Administrators and a deleted principal. §11's limits
+    are apart. Catches a lost flag, a reordered entry, or a rule that takes
     a grant away.
   - One fixed ACL for each form that comes back changed, with the entries expected: a named allow
     for the owner, `deny OWNER@`, an inherit-only `OWNER@`, a deny naming the owner before `CREATOR
@@ -578,8 +578,6 @@ A suggestion only: one pull request per subtask works as well.
   document follows the text of that pull request.
 - **O8.** The SMB plan counts 5 subtasks and 12.5 man-days for this epic. The next change to
   the SMB plan carries the figures of this document.
-- **O9.** On `develop` a set with a deny naming root is `ErrInvalid` until a claimed uid 0 resolves
-  to root, by a `decision:` in `pkg/metadata/entity/acl.go`, while RFC 19 §2.8 stores it. A file of
-  root's with a deny for `OWNER@` reads as such a deny, so writing back what was read is refused.
-  Owner: the RFC 18 plan's E3 (T3.10), which makes the check match root and can then lift the
-  refusal.
+- **O9.** Settled: a deny naming root is stored, as RFC 19 §2.8 has it, and the check matches root by
+  the caller's principal, so what is read of a file of root's with a deny for `OWNER@` can be written
+  back.

@@ -242,7 +242,7 @@ func TestTheFixedNamesBothWays(t *testing.T) {
 	} {
 		for _, flags := range []uint32{0, idGroup} {
 			if c.who == "0" && flags != 0 {
-				continue // gid 0, which Names finds
+				continue // gid 0, which Names is asked for
 			}
 			s, _ := set(t, []NFSv4ACE{{Type: allowed, Flags: flags, Mask: 0x1, Who: c.who}}, 0, AttrDACL)
 			if got := s.ACL.Entries[0].Who; got != c.p {

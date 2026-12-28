@@ -64,7 +64,8 @@ func who(ctx context.Context, p vfs.Principal, n Names) (w string, group, byName
 // principal is the principal w names on a set, among groups when group:
 // deleted for the null SID at any domain, which names nobody; a special name
 // or root's 0 without the group flag, with no lookup; and what n finds for
-// any other who, 0 with the group flag among them, which is gid 0.
+// any other who, 0 with the group flag among them, which is gid 0 and no
+// principal an entry can name.
 func principal(ctx context.Context, w string, group bool, n Names) (p vfs.Principal, deleted bool, err error) {
 	if isNullSID(w) {
 		return vfs.Principal{}, true, nil

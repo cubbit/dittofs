@@ -149,6 +149,24 @@ func TestAnACLRoundTripsThroughTheStore(t *testing.T) {
 	}
 }
 
+// An entry of any kind for the group of gid 0 or 65534 is refused as one naming no
+// principal, on a claimed and a proven call. Catches one stored as root's or
+// anonymous's own, whose deny holds back nobody who is only in the group.
+func TestAnEntryForRootsOrAnonymousGroupIsRefused(t *testing.T) {
+	r := newACLRig(t, memory.New(t))
+	for _, c := range []vfs.Call{r.claimed, r.admin} {
+		for _, who := range []string{"0", "65534"} {
+			for typ := range uint32(4) {
+				v := []translate.NFSv4ACE{{Type: typ, Flags: ace4Group, Mask: 1, Who: who}}
+				_, _, err := translate.ACLFromNFSv4(t.Context(), v, 0, translate.AttrACL, r.names(c))
+				if !errors.Is(err, vfs.ErrUnknownPrincipal) {
+					t.Errorf("on a %v call, an entry of type %d for the group %s: %v, want ErrUnknownPrincipal", proof(c), typ, who, err)
+				}
+			}
+		}
+	}
+}
+
 // fuzzWhos are the whos the fuzz generator draws by index: every special
 // name, root's and gid 0's 0, the null SID at two domains, every
 // well-known principal's SID, the rig's users and groups by name and number,

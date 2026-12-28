@@ -69,7 +69,7 @@ func (s ACLSet) Check() error {
 	case s.Parts&(ACLAccess|ACLAudit) == 0:
 		detail = "a set names neither list"
 	case !sent.Valid():
-		detail = "an entry is of the wrong list, names nobody or an unknown special principal, or denies root"
+		detail = "an entry is of the wrong list, or names nobody or an unknown special principal"
 	case !sent.Fits():
 		detail = "a list holds more entries than an ACL may"
 	default:

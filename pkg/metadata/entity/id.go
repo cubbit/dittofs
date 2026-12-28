@@ -141,8 +141,8 @@ var (
 	// RootPrincipal is what a claimed uid 0 maps to: privileged where a
 	// share leaves it unsquashed, and the owner of what it creates there.
 	// Resolution treats a proven caller bound to it as root, though no
-	// sign-in binds one yet. No ACL check matches it, so ACL.Valid refuses a
-	// deny naming it.
+	// sign-in binds one yet. An ACL check matches it by the caller's principal,
+	// never by a gid 0 the caller holds.
 	//
 	// decision: uid 0 is a well-known principal, root, not a user an operator
 	// creates. Without it a claimed uid 0 maps to no principal and acts as

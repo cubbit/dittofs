@@ -2980,7 +2980,9 @@ the group flag says. NFSv4's other special names — `INTERACTIVE@`, `BATCH@`,
 `DIALUP@`, `SERVICE@` — are well-known principals with no row in
 [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s
 table, so an entry of any kind naming one is refused, as RFC 19 §2.8 decides,
-until RFC 18 §2.1 gives them IDs.
+until RFC 18 §2.1 gives them IDs. With the group flag, `0` and `65534` name no
+principal: an entry naming root or anonymous is matched to the caller's
+principal, never to a gid it holds, so it cannot stand for either group.
 
 **Refusals.** A set RFC 19 refuses is refused whole and nothing is stored
 ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)):

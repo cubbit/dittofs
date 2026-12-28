@@ -225,8 +225,18 @@ func whoOwner(scheme identity.Scheme) identity.Scheme {
 }
 
 // whoKind reports whether a who scheme holds p: who a user or a machine,
-// who_group a group, and either a well-known principal, which is neither.
+// who_group a group, and either a well-known principal, which is neither, but
+// for root and anonymous, which only who holds.
+//
+// decision: no who names the group that gid 0 or 65534 is. An access check
+// matches root and anonymous by the caller's own principal, never by a gid it
+// holds (RFC 18 §2.1), so an entry cannot stand for either group. The cost: a
+// list that names one can't be set, and GROUP@ alone reaches its members. Accept
+// it once an entry can name a held gid 0.
 func whoKind(p entity.Principal, scheme identity.Scheme) bool {
+	if p == entity.RootPrincipal || p == entity.AnonymousPrincipal {
+		return scheme == identity.SchemeWho
+	}
 	if p.Kind == entity.PrincipalSpecial {
 		return true
 	}
@@ -289,7 +299,8 @@ func (s *Server) spellWhoWellKnown(p entity.Principal, scheme identity.Scheme) (
 // SID when the domain is the applied one, ASCII letters folded; any other as
 // the owner scheme finds it, but a number no record holds, which is
 // ErrUnknownPrincipal. A user is found only in who, a group only in
-// who_group, and a well-known principal in either.
+// who_group, and a well-known principal in either, but for root and anonymous,
+// which are found only in who.
 func (s *Server) findWho(ctx context.Context, sp identity.Spelling) (entity.Principal, error) {
 	d, domain, ok := whoSID(sp.Text)
 	if !ok {
@@ -301,7 +312,7 @@ func (s *Server) findWho(ctx context.Context, sp identity.Spelling) (entity.Prin
 		// an inheritable CREATOR OWNER or CREATOR GROUP entry stores an entry
 		// naming the number, which reads back as its decimal and cannot be
 		// set back. Accept a number here once a caller can act as one.
-		if _, numeric := p.Numeric(); numeric && err == nil {
+		if _, numeric := p.Numeric(); err == nil && (numeric || !whoKind(p, sp.Scheme)) {
 			return entity.Principal{}, vfserr.ErrUnknownPrincipal
 		}
 		return p, err

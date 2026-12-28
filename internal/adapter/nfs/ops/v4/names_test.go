@@ -174,9 +174,9 @@ func TestTheGroupFlagPicksTheNamespace(t *testing.T) {
 	}
 }
 
-// 0 without the group flag is root with no lookup; with it, it is gid 0,
-// which Find resolves as any other gid; and root reads as 0 without the
-// group flag.
+// 0 without the group flag is root with no lookup; with it, it is gid 0, which
+// Find is asked for as any other gid and answers for no entry; and root reads
+// as 0 without the group flag.
 func TestZeroIsRootWithoutTheGroupFlag(t *testing.T) {
 	r := newACLRig(t, memory.New(t))
 	n := r.names(r.admin)
@@ -194,12 +194,8 @@ func TestZeroIsRootWithoutTheGroupFlag(t *testing.T) {
 	if left := r.svc.Disarm(); len(left) != 0 {
 		t.Errorf("faults left armed: %v, want Find's fired by 0 with the group flag alone", left)
 	}
-	want, err := r.mem.Find(t.Context(), r.admin, vfs.Spelling{Scheme: vfs.SchemeGID, Num: 0})
-	if err != nil {
-		t.Fatalf("Find of gid 0: %v", err)
-	}
-	if s, err := set(ace4Group); err != nil || s.ACL.Entries[0].Who != want {
-		t.Errorf("0 with the group flag sets %+v, %v; want gid 0's holder %v", s.ACL.Entries, err, want)
+	if s, err := set(ace4Group); !errors.Is(err, vfs.ErrUnknownPrincipal) {
+		t.Errorf("0 with the group flag sets %+v, %v; want ErrUnknownPrincipal", s.ACL.Entries, err)
 	}
 	v, _, _, err := translate.NFSv4FromACL(t.Context(), vfs.ACL{Entries: []vfs.ACE{allow(vfs.RootPrincipal)}}, translate.AttrDACL, n)
 	if err != nil || v[0].Who != "0" || v[0].Flags&ace4Group != 0 {
