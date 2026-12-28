@@ -266,11 +266,14 @@ func TestAnOverwriteWhoseMarkersFailIsUndone(t *testing.T) {
 // failed after them, else the size and times too.
 func TestAnOverwriteReportsItsMarkers(t *testing.T) {
 	for name, c := range map[string]struct {
+		marks entity.FileFlags
+		sent  []vfs.Xattr
 		fails error
 		want  openstate.ChangeMask
 	}{
-		"a truncate that fails": {vfs.ErrIO, openstate.ChangeAttrs},
-		"a truncate that works": {nil, openstate.ChangeAttrs | openstate.ChangeSize | openstate.ChangeTimes},
+		"a truncate that fails": {marks: markArchive, fails: vfs.ErrIO, want: openstate.ChangeAttrs},
+		"a truncate that works": {marks: markArchive, want: openstate.ChangeAttrs | openstate.ChangeSize | openstate.ChangeTimes},
+		"xattrs alone":          {sent: []vfs.Xattr{{Name: []byte("tag"), Value: []byte("v")}}, fails: vfs.ErrIO, want: openstate.ChangeAttrs},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newAttrs(t)
@@ -279,7 +282,9 @@ func TestAnOverwriteReportsItsMarkers(t *testing.T) {
 			alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
 			s.must(t, errOf(s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: c.want})))
 			s.fail(contenttest.OpTruncate, c.fails)
-			if _, err := s.Open(ctx, alice, overwriting(s.fs.Root, "f", markArchive, entity.ReadData)); !errors.Is(err, c.fails) {
+			req := overwriting(s.fs.Root, "f", c.marks, entity.ReadData)
+			req.Create.Xattrs = c.sent
+			if _, err := s.Open(ctx, alice, req); !errors.Is(err, c.fails) {
 				t.Fatalf("the overwrite: %v, want %v", err, c.fails)
 			}
 			if what := heard(t, s, cb, "f")["f"]; what != c.want {
@@ -324,8 +329,9 @@ func TestAnOverwritesXattrsAreJudgedBeforeItsContent(t *testing.T) {
 			}
 			req := overwriting(s.fs.Root, "f", markArchive, entity.ReadData)
 			req.Create.Xattrs = c.sent
-			if _, err := s.Open(ctx, s.smb(t, "bob-pc", s.bob.Principal), req); !errors.Is(err, c.want) {
-				t.Errorf("the overwrite: %v, want %v", err, c.want)
+			r, err := s.Open(ctx, s.smb(t, "bob-pc", s.bob.Principal), req)
+			if !errors.Is(err, c.want) || r.Granted&entity.WriteNamedAttrs != 0 {
+				t.Errorf("the overwrite: %v, granted %#x; want %v, and no right it did not ask", err, r.Granted, c.want)
 			}
 			admin := proven(s.fs.Admin.Principal, inLab)
 			f, err := s.GetAttr(ctx, admin, h)

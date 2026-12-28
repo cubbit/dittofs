@@ -2640,8 +2640,10 @@ sends one ([RFC 22 §9.5](rfc-22-smb.md#9.5%20Extended%20attributes)).
 > Samba 4.25 has it. MS-FSA 2.1.5.1.2 does not say what becomes of them, and asks
 > the right to write them on every overwrite, where this asks it only when there
 > is something to write, again as Samba does. If the markers or the truncate then
-> fail, the attributes stay changed. Overturned by a Windows server
-> shown to drop the old ones.
+> fail, the attributes stay changed. MS-SMB2 3.3.5.9.1 has the server ignore the
+> list on a request "to open an existing file", read here as one that keeps the
+> file's content. Overturned by a Windows server shown to drop the old ones, or
+> to ignore the list on an overwrite.
 
 `MaximalAccess` answers for the file as the open leaves it: without write data
 and append data when a create or an overwrite left a file read-only, though the
