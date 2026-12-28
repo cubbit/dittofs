@@ -241,9 +241,9 @@ func pastTheEnd(t *testing.T, e Env) {
 // released and run as far as it can, until the caller's next iteration
 // (RFC 3 §4.2, §7.1). A fetch that reads chunk 1 before yielding chunk 0
 // never yields it under the hold; one that decodes chunk 1 into chunk 0's
-// buffer changes the bytes the caller holds. A fetch of the whole block is
-// one get from the block's offset 0, so chunk 1's block offset is that get's
-// body byte.
+// buffer changes the bytes the caller holds. The row relies on a fetch of
+// the whole block being one get from the block's offset 0, so that chunk 1's
+// block offset is that get's body byte.
 //
 // decision: the bytes are checked once the syncer has settled, which moves
 // no time, so under an opener whose get takes time chunk 1 may not have
