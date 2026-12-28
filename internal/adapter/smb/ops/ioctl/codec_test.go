@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -130,6 +131,32 @@ func TestGoldenVectors(t *testing.T) {
 		}
 		if !have[kind{code, false}] && !noInput[code] || !have[kind{code, true}] {
 			t.Errorf("control code %#x lacks a golden input or output in vectors", code)
+		}
+	}
+}
+
+// A payload encodes into a warm buffer, and one of fixed fields decodes, at 0
+// allocations (RFC 20 section 6.10). A validation's dialects take the one slice
+// that holds them.
+func TestPayloadAllocations(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the allocation count says nothing under the detector")
+	}
+	out := resources.Buf{B: make([]byte, 0, 256)}
+	for _, v := range vectors {
+		if n := testing.AllocsPerRun(100, func() {
+			out.B = out.B[:0]
+			_ = v.want.EncodeWire(0x0302, &out)
+		}); n != 0 {
+			t.Errorf("%T: its encode allocates %v times, want 0", v.want, n)
+		}
+		want := 0.0
+		if _, ok := v.want.(*validateRequest); ok {
+			want = 1
+		}
+		b, into := golden(t, v.file, v.reply)[v.at:], fresh(v.want)
+		if n := testing.AllocsPerRun(100, func() { _, _ = into.DecodeWire(b, 0x0302) }); n != want {
+			t.Errorf("%T: its decode allocates %v times, want %v", v.want, n, want)
 		}
 	}
 }
