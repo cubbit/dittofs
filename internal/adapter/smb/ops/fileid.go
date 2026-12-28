@@ -17,11 +17,14 @@ var errFileClosed = errors.New("smb: a FileId that names no open")
 // before it named or made, whatever FileId it sends itself, and is core.ErrNoFH
 // where none did (MS-SMB2 3.3.5.2.7.2). An id that names no open is errFileClosed, as
 // all ones is in any other request, and the related members after it are
-// answered the same. A row that calls it needs a tree, so s has one and the
-// session's table.
+// answered the same. A row that calls it needs a tree, so r's state has one and
+// the session's table.
 //
 // A handler calls it before it refuses the request for anything else, so that a
 // chain's CLOSE closes the file of a refused member (RFC 22 §16.5).
+//
+// On 3.x it also names the open in r's Call, so that the service judges each call the
+// request makes by the open's channel sequence (RFC 22 §6.5).
 //
 // decision: a member with no FileId, such as an ECHO, leaves the current open as
 // it was, where MS-SMB2 3.3.5.2.7.2 has the members after it refused.
@@ -32,7 +35,8 @@ var errFileClosed = errors.New("smb: a FileId that names no open")
 // request or with its tree is gone without anything clearing it, a named
 // pipe's included. The cost is one hold of the table's lock for each related
 // member. Overturned if a mutex profile shows that lock.
-func openOf(s *protocol.State, id wire.FileID) (protocol.Open, error) {
+func openOf(r *core.Request, id wire.FileID) (protocol.Open, error) {
+	s := r.State.(*protocol.State)
 	if s.Chained {
 		if s.Current == nil {
 			return protocol.Open{}, core.ErrNoFH
@@ -48,6 +52,9 @@ func openOf(s *protocol.State, id wire.FileID) (protocol.Open, error) {
 		return protocol.Open{}, errFileClosed
 	}
 	setCurrent(s, open)
+	if r.Version >= wire.Dialect300 {
+		r.Call.Channel.Open = open.Ref.Open
+	}
 	return open, nil
 }
 

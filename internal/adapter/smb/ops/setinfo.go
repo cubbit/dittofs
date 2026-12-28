@@ -106,7 +106,7 @@ func setClassOf(kind, class uint8) (setClass, error) {
 // an open's file, or of the open, in at most one call.
 func (h *Handlers) setInfo(ctx context.Context, r *core.Request, a setInfoRequest) (setInfoResponse, error) {
 	s := r.State.(*protocol.State)
-	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	o, err := openOf(r, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if err != nil {
 		return setInfoResponse{}, err
 	}

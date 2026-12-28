@@ -20,7 +20,10 @@ const (
 	cmdCreate    = 0x0005
 	cmdClose     = 0x0006
 	cmdRead      = 0x0008
+	cmdWrite     = 0x0009
+	cmdIoctl     = 0x000B
 	cmdCancel    = 0x000C
+	cmdSetInfo   = 0x0011
 	related      = 0x00000004 // SMB2_FLAGS_RELATED_OPERATIONS
 )
 

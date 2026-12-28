@@ -63,7 +63,7 @@ func TestAMembersFileIDNamesItsOpen(t *testing.T) {
 		{"related, and no member had a file", func(*testing.T, *protocol.State, ids) {}, func(i ids) wire.FileID { return i.ones }, 0, statusInvalidHandle},
 		{"related, sending a FileId where no member had a file", func(*testing.T, *protocol.State, ids) {}, func(i ids) wire.FileID { return i.a }, 0, statusInvalidHandle},
 		{"related, after a member whose FileId named nothing", func(t *testing.T, s *protocol.State, i ids) {
-			if _, err := openOf(s, i.other); statusOf(err) != statusFileClosed {
+			if _, err := openOf(&core.Request{State: s}, i.other); statusOf(err) != statusFileClosed {
 				t.Fatalf("a member that sends another tree's FileId: %v", err)
 			}
 		}, func(i ids) wire.FileID { return i.a }, 0, statusFileClosed},
@@ -101,7 +101,7 @@ func TestAMembersFileIDNamesItsOpen(t *testing.T) {
 				c.before(t, s, i)
 				s.Chained = true
 			}
-			open, err := openOf(s, c.sends(i))
+			open, err := openOf(&core.Request{State: s}, c.sends(i))
 			if got := statusOf(err); got != c.status || open.Ref.Open != c.want {
 				t.Errorf("open %d, status %#x; want open %d, %#x", open.Ref.Open, uint32(got), c.want, uint32(c.status))
 			}
@@ -112,7 +112,7 @@ func TestAMembersFileIDNamesItsOpen(t *testing.T) {
 // mustOpenOf is openOf of a FileId that has to name an open.
 func mustOpenOf(t *testing.T, s *protocol.State, id wire.FileID) protocol.Open {
 	t.Helper()
-	open, err := openOf(s, id)
+	open, err := openOf(&core.Request{State: s}, id)
 	if err != nil {
 		t.Fatalf("the open %+v names: %v", id, err)
 	}
@@ -151,11 +151,11 @@ func TestAnOpenTheServiceNoLongerHasLeavesTheTable(t *testing.T) {
 			if got, _, _, _ := errorTable(holds{}).Map(err, &core.Op{Code: wire.CommandRead}, 0x0311); got != c.status {
 				t.Errorf("the call is answered %#x (%v), want %#x", uint32(got), err, uint32(c.status))
 			}
-			if _, err := openOf(s, id); (err == nil) != c.stays {
+			if _, err := openOf(&core.Request{State: s}, id); (err == nil) != c.stays {
 				t.Errorf("the same FileId again: %v; want it found %t", err, c.stays)
 			}
 			s.Chained = true
-			if _, err := openOf(s, relatedID); (err == nil) != c.stays {
+			if _, err := openOf(&core.Request{State: s}, relatedID); (err == nil) != c.stays {
 				t.Errorf("a related member after it: %v; want it found %t", err, c.stays)
 			}
 			s.Chained = false

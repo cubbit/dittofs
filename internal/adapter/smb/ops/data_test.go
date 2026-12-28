@@ -27,34 +27,45 @@ const (
 )
 
 // transfers passes each call through to the service, keeping what the last Read
-// and Write were handed, and the open each of them, a Lock and an Unlock was
-// made through.
+// and Write were handed, and the open each of them, a Lock, an Unlock, a Commit
+// and a Close was made through and is judged by.
 type transfers struct {
 	vfs.Service
 	reads, writes int
 	ref           vfs.OpenRef
+	channel       vfs.OpenID // the call's Channel.Open
 	bytes         []byte
 	stability     vfs.Stability
 }
 
 func (s *transfers) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
-	s.reads, s.ref, s.bytes = s.reads+1, ref, dst
+	s.reads, s.ref, s.channel, s.bytes = s.reads+1, ref, c.Channel.Open, dst
 	return s.Service.Read(ctx, c, ref, off, dst)
 }
 
 func (s *transfers) Write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, src []byte, st vfs.Stability) (vfs.WriteResult, error) {
-	s.writes, s.ref, s.bytes, s.stability = s.writes+1, ref, src, st
+	s.writes, s.ref, s.channel, s.bytes, s.stability = s.writes+1, ref, c.Channel.Open, src, st
 	return s.Service.Write(ctx, c, ref, off, src, st)
 }
 
 func (s *transfers) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r vfs.LockReq) (vfs.StateRef, error) {
-	s.ref = ref
+	s.ref, s.channel = ref, c.Channel.Open
 	return s.Service.Lock(ctx, c, ref, r)
 }
 
 func (s *transfers) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o *vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
-	s.ref = ref
+	s.ref, s.channel = ref, c.Channel.Open
 	return s.Service.Unlock(ctx, c, ref, o, rs, q, replay)
+}
+
+func (s *transfers) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off, length int64) (vfs.Verifier, error) {
+	s.ref, s.channel = ref, c.Channel.Open
+	return s.Service.Commit(ctx, c, ref, off, length)
+}
+
+func (s *transfers) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q vfs.Seqs) (*vfs.WCC, error) {
+	s.ref, s.channel = ref, c.Channel.Open
+	return s.Service.Close(ctx, c, ref, q)
 }
 
 // openFile is a session with a file open on a tree of the node's share.
@@ -119,7 +130,7 @@ func (f *openFile) adds(t *testing.T, access vfs.Access, writeThrough bool) wire
 		t.Fatal(err)
 	}
 	f.ref = res.Ref
-	id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, WriteThrough: writeThrough})
+	id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, Access: res.Granted, WriteThrough: writeThrough})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,4 +257,43 @@ func TestNoByteOfAFileIsCopied(t *testing.T) {
 		t.Errorf("the reply sends its data from %d bytes of its own, not the 4096 Read was handed", len(last))
 	}
 	out.Release()
+}
+
+// On 3.x a request's call names the open its FileId does, a related member's the one
+// before it used, so that open's channel sequence judges it, and before 3.0 none
+// (RFC 22 §6.5). Catches a command whose stale request runs, one judged by another
+// open, and a 2.1 client refused for a field it does not send.
+func TestARequestsCallNamesItsOpen(t *testing.T) {
+	f := newOpenFile(t, pattern(8))
+	related := readOf(relatedID, 0, 4, 0)
+	related[16] |= wire.FlagRelatedOperations
+	const elsewhere = vfs.OpenID(1) << 40
+	for _, v := range []core.Version{wire.Dialect311, wire.Dialect300, wire.Dialect210} {
+		id := f.opens(t, false)
+		want := f.ref.Open
+		if v < wire.Dialect300 {
+			want = 0
+		}
+		f.opens(t, false) // which nothing here names
+		for _, r := range []struct {
+			name    string
+			msg     []byte
+			due     []vfs.Op
+			chained bool
+		}{
+			{name: "READ", msg: readOf(id, 0, 4, 0)},
+			{name: "related READ", msg: related, chained: true},
+			{name: "WRITE", msg: writeOf(id, 0, 0, pattern(4)), due: []vfs.Op{vfs.OpWrite}},
+			{name: "LOCK", msg: lockOf(id, 0, one(0, 1, exclusive|failNow)...), due: []vfs.Op{vfs.OpLock}},
+			{name: "LOCK that unlocks", msg: lockOf(id, 0, one(0, 1, unlock)...), due: []vfs.Op{vfs.OpUnlock}},
+			{name: "FLUSH", msg: byFileIDMessage(cmdFlush, 0, id), due: []vfs.Op{vfs.OpCommit}},
+			{name: "CLOSE", msg: byFileIDMessage(cmdClose, 0, id), due: []vfs.Op{vfs.OpClose}},
+		} {
+			f.svc.channel, f.s.Chained = elsewhere, r.chained
+			rep := f.sends(t, v, r.msg, r.due...)
+			if rep.Status != 0 || f.svc.channel != want {
+				t.Errorf("a %s on %#x: status %#x, judged by open %d; want a success, by %d", r.name, uint32(v), uint32(rep.Status), f.svc.channel, want)
+			}
+		}
+	}
 }

@@ -412,24 +412,33 @@ func TestAnIdentityIsBuiltForEachRequest(t *testing.T) {
 }
 
 // On 3.x a request's Call has the channel sequence and the replay flag of its header,
-// and before it neither, where the field is a status (RFC 22 §16.4). Catches a sequence
-// read from another field, and a 2.1 client whose request is taken for a replay.
+// and before it neither, where the field is a status (RFC 22 §16.4). A stale WRITE,
+// SET_INFO or IOCTL alone is to be refused (RFC 22 §6.5). Catches a sequence read from
+// another field, a 2.1 client whose request is taken for a replay, a READ refused, and
+// a change that runs late.
 func TestACallHasItsHeadersChannelSequence(t *testing.T) {
 	const replay = 0x20000000
 	for dialect, seq := range map[uint16]uint16{0x0210: 0, 0x0300: 0xBEEF, 0x0311: 0xBEEF} {
 		for _, marked := range []bool{false, true} {
-			e := newEnds()
-			e.grants(8)
-			e.Negotiated.Store(talking(dialect).Negotiated.Load())
-			flags := uint32(0)
-			if marked {
-				flags = replay
-			}
-			msg := asked(wire.CommandEcho, flags, 0, 0, 2, nil) // on a session with no key
-			binary.LittleEndian.PutUint16(msg[8:], 0xBEEF)
-			got, _ := e.calls(t, msg, false)
-			if is := marked && dialect != 0x0210; got.Channel.Seq != seq || got.Channel.Replay != is {
-				t.Errorf("dialect %#x, marked %t: the Call's channel is %+v, want the sequence %#x and a replay %t", dialect, marked, got.Channel, seq, is)
+			for cmd := uint16(wire.CommandTreeDisconnect); cmd <= wire.CommandOplockBreak; cmd++ {
+				if cmd == wire.CommandCancel { // which has no reply
+					continue
+				}
+				e := newEnds()
+				e.grants(8)
+				e.Negotiated.Store(talking(dialect).Negotiated.Load())
+				flags := uint32(0)
+				if marked {
+					flags = replay
+				}
+				msg := asked(cmd, flags, 0, 0, 2, nil) // on a session with no key
+				binary.LittleEndian.PutUint16(msg[8:], 0xBEEF)
+				got, _ := e.calls(t, msg, false)
+				on3 := dialect != 0x0210
+				change := cmd == cmdWrite || cmd == cmdIoctl || cmd == cmdSetInfo
+				if want := (vfs.ChannelCheck{Seq: seq, Replay: marked && on3, Refuse: change && on3}); got.Channel != want {
+					t.Errorf("dialect %#x, command %#x, marked %t: the Call's channel is %+v, want %+v", dialect, cmd, marked, got.Channel, want)
+				}
 			}
 		}
 	}

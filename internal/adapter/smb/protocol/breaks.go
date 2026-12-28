@@ -31,7 +31,8 @@ const breakWait = time.Minute
 // Break is a break the client has yet to acknowledge.
 type Break struct {
 	Grant   vfs.GrantID
-	session uint64 // the one it was sent to
+	open    vfs.OpenID // the one an oplock is of; zero for a lease, whose acknowledgement names none
+	session uint64     // the one it was sent to
 
 	in    *breaks
 	key   breakKey
@@ -57,10 +58,10 @@ type breaks struct {
 	sent map[breakKey]*Break
 }
 
-// add enters the break of grant sent to session under key, in the place of the one
-// there, which is over: a grant is broken once at a time.
-func (bs *breaks) add(key breakKey, grant vfs.GrantID, session uint64) *Break {
-	b := &Break{Grant: grant, session: session, in: bs, key: key}
+// add enters the break of grant, an oplock's of open, sent to session under key, in
+// the place of the one there, which is over: a grant is broken once at a time.
+func (bs *breaks) add(key breakKey, grant vfs.GrantID, open vfs.OpenID, session uint64) *Break {
+	b := &Break{Grant: grant, open: open, session: session, in: bs, key: key}
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	if old := bs.sent[key]; old != nil {
@@ -113,12 +114,19 @@ func (s *State) Breaking(o Open) bool {
 
 // CallFor is c, the request's call, as it acknowledges b: made as the session b was
 // sent to where the connection holds that one, since the users of one machine share
-// its connection and nothing says which of them answers (RFC 22 §4.4).
-func (s *State) CallFor(b *Break, c vfs.Call) (vfs.Call, error) {
-	if h := s.Conn.held(b.session); h != nil && h.Session != nil {
-		return h.Session.call(c.Identity.Client, c.Identity.Protection)
+// its connection and nothing says which of them answers (RFC 22 §4.4). On 3.x the
+// acknowledgement of an oplock's break counts in the channel of the open it names
+// (RFC 22 §6.5).
+func (s *State) CallFor(b *Break, c vfs.Call) (_ vfs.Call, err error) {
+	channel := c.Channel
+	if s.Conn.dialect() >= wire.Dialect300 {
+		channel.Open = b.open
 	}
-	return c, nil
+	if h := s.Conn.held(b.session); h != nil && h.Session != nil {
+		c, err = h.Session.call(c.Identity.Client, c.Identity.Protection)
+	}
+	c.Channel = channel
+	return c, err
 }
 
 // recipient is a session a callback is for, and the connections that hold it.
@@ -201,14 +209,16 @@ func (r *Registry) Break(at vfs.SessionRef, openers []vfs.Principal, g vfs.Cachi
 func (r *Registry) sendBreak(s recipient, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
 	acked := g.Kind&^to&(vfs.GrantWrite|vfs.GrantHandle) != 0
 	key := breakKey{client: g.Client, lease: g.Key}
-	var under uint64 // the session its header names, which a lease's break has none of
+	var under uint64    // the session its header names, which a lease's break has none of
+	var open vfs.OpenID // the open an oplock is of
 	var note notification
 	if g.Key == (vfs.LeaseKey{}) {
-		id, ok := s.files.oplocked(g.ID)
+		o, ok := s.files.oplocked(g.ID)
 		if !ok {
 			return false, nil
 		}
-		key.oplock, under = id, s.session.ID
+		id := o.ID
+		key.oplock, under, open = id, s.session.ID, o.Ref.Open
 		// The service breaks an oplock to Level II or to none (RFC 14 §2.4).
 		n := &wire.OplockBreak{FileIDPersistent: id.Persistent, FileIDVolatile: id.Volatile}
 		if to&vfs.GrantRead != 0 {
@@ -227,7 +237,7 @@ func (r *Registry) sendBreak(s recipient, g vfs.CachingGrant, to vfs.GrantKind) 
 	}
 	var b *Break
 	if acked { // before it goes out, since the answer may come before Send returns
-		b = r.breaks.add(key, g.ID, s.session.ID)
+		b = r.breaks.add(key, g.ID, open, s.session.ID)
 	}
 	for _, c := range s.on {
 		if c.notify(under, note) == nil {

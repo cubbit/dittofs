@@ -102,7 +102,7 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 		code = ioctl.Refused
 	}
 	s := r.State.(*protocol.State)
-	open, err := openNamed(s, code.Names, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	open, err := openNamed(r, code.Names, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if a.Flags != flagFSCTL {
 		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
 	}
@@ -141,9 +141,9 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 
 // openNamed is the open id names, as n has it: none, from an id of all ones alone,
 // or one of the request's tree.
-func openNamed(s *protocol.State, n ioctl.Names, id wire.FileID) (protocol.Open, error) {
+func openNamed(r *core.Request, n ioctl.Names, id wire.FileID) (protocol.Open, error) {
 	if n != ioctl.Nothing {
-		return openOf(s, id)
+		return openOf(r, id)
 	}
 	if !id.AllOnes() {
 		return protocol.Open{}, fmt.Errorf("%w: it is about no open and names one", core.ErrDecode)

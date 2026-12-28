@@ -189,7 +189,7 @@ func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 // for it before it is read.
 func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoAnswer, error) {
 	s := r.State.(*protocol.State)
-	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	o, err := openOf(r, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if err != nil {
 		return queryInfoAnswer{}, err
 	}

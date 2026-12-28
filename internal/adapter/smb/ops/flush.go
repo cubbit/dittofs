@@ -35,7 +35,7 @@ type flushResponse struct {
 // content that is staged.
 func (h *Handlers) flush(ctx context.Context, r *core.Request, a flushRequest) (flushResponse, error) {
 	s := r.State.(*protocol.State)
-	open, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
+	open, err := openOf(r, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return flushResponse{}, err
 	}

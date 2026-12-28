@@ -14,7 +14,7 @@ import (
 const (
 	offStructureSize = 4
 	offCharge        = 6
-	offStatus        = 8
+	offStatus        = 8 // a request's ChannelSequence
 	offCommand       = 12
 	offCredits       = 14
 	offFlags         = 16
@@ -37,6 +37,7 @@ type Request struct {
 	Command uint16
 	Flags   uint32
 	Charge  uint16 // CreditCharge
+	Channel uint16 // ChannelSequence, on 3.x
 	Credits uint16 // CreditRequest
 	ID      uint64 // MessageId
 	Async   uint64 // AsyncId, sent in Tree's place under wire.FlagAsyncCommand
@@ -56,6 +57,7 @@ func Encode(rs ...Request) []byte {
 		copy(h, protocolID)
 		binary.LittleEndian.PutUint16(h[offStructureSize:], headerLen)
 		binary.LittleEndian.PutUint16(h[offCharge:], r.Charge)
+		binary.LittleEndian.PutUint16(h[offStatus:], r.Channel)
 		binary.LittleEndian.PutUint16(h[offCommand:], r.Command)
 		binary.LittleEndian.PutUint16(h[offCredits:], r.Credits)
 		binary.LittleEndian.PutUint32(h[offFlags:], r.Flags)

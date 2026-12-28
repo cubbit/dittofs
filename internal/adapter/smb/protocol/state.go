@@ -548,15 +548,15 @@ func (f *FileIDs) Opened(tree uint32, id vfs.OpenID) (Open, bool) {
 //
 // ponytail: it walks every open of the session. Index the opens by oplock when a
 // profile shows a break holding the lock.
-func (f *FileIDs) oplocked(g vfs.GrantID) (wire.FileID, bool) {
+func (f *FileIDs) oplocked(g vfs.GrantID) (Open, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, o := range f.opens {
 		if o.Oplock == g {
-			return o.ID, true
+			return o, true
 		}
 	}
-	return wire.FileID{}, false
+	return Open{}, false
 }
 
 // leased reports whether an open in the table asked for the lease under key.

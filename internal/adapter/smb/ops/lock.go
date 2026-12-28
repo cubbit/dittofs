@@ -73,7 +73,7 @@ func lockRole(_ *core.Request, a *wire.LockRequest) core.Role {
 // of the open, which an unlock leaves.
 func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest) (lockReply, error) {
 	s := r.State.(*protocol.State)
-	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
+	o, err := openOf(r, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return lockReply{}, err
 	}

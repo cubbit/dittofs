@@ -116,7 +116,7 @@ func changeNotifyBound(_ *core.Request, a *wire.ChangeNotifyRequest, _ int) (int
 // §8). The open's first request sets what it is told of, for as long as it is open.
 func (h *Handlers) changeNotify(ctx context.Context, r *core.Request, a wire.ChangeNotifyRequest) (changeNotifyReply, error) {
 	s := r.State.(*protocol.State)
-	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
+	o, err := openOf(r, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	switch {
 	case err != nil:
 		return changeNotifyReply{}, err

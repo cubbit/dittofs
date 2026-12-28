@@ -47,7 +47,7 @@ type closeResponse struct {
 // takes no LOCK and no CHANGE_NOTIFY.
 func (h *Handlers) close(ctx context.Context, r *core.Request, a closeRequest) (closeResponse, error) {
 	s := r.State.(*protocol.State)
-	open, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
+	open, err := openOf(r, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return closeResponse{}, err
 	}
