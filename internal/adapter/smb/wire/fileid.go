@@ -9,3 +9,9 @@ type FileID struct {
 	Persistent uint64
 	Volatile   uint64
 }
+
+// AllOnes reports whether id is the FileId of a request that names no open of
+// its own (MS-SMB2 3.2.4.1.4, 3.3.5.15).
+func (id FileID) AllOnes() bool {
+	return id == FileID{Persistent: 1<<64 - 1, Volatile: 1<<64 - 1}
+}

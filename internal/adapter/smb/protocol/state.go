@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -29,11 +30,24 @@ type State struct {
 	Current *Open
 	Slot    Open
 
+	// Charge is the CreditCharge of the request the State is with, which the
+	// router sets for each member of a chain that shares the State.
+	Charge uint16
+
 	// TreeMade is set with a Tree that a TREE_CONNECT earlier in the chain
 	// made, which tells a related member naming that tree from one whose tree
 	// is not the one its signature and encryption were checked against.
 	TreeMade bool
 }
+
+// creditBytes is what one credit pays for, of a request or its answer (MS-SMB2
+// 3.3.5.2.5).
+const creditBytes = 64 << 10
+
+// Pays reports whether the request's CreditCharge covers n bytes, the larger of
+// what it carries and what it asks: a credit for each creditBytes or part of it,
+// a charge of 0 covering one.
+func (s *State) Pays(n uint64) bool { return n <= uint64(max(s.Charge, 1))*creditBytes }
 
 // Conn is what one connection negotiated, shared by every State of its
 // requests.
@@ -45,6 +59,21 @@ type Conn struct {
 
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
+
+	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
+	// about to be sent, and never changes after.
+	preauth atomic.Pointer[Preauth]
+}
+
+// Preauth is the connection's preauthentication hash, which the hash of each
+// session set up on it goes on from. It is zero on a dialect before 3.1.1, and
+// on a 3.1.1 connection whose NEGOTIATE came later in a chain, which no session
+// may be set up on: its hash would not cover the NEGOTIATE.
+func (c *Conn) Preauth() Preauth {
+	if p := c.preauth.Load(); p != nil {
+		return *p
+	}
+	return Preauth{}
 }
 
 // dialect is the dialect the connection negotiated, 0 until it has.
@@ -56,12 +85,27 @@ func (c *Conn) dialect() uint16 {
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a
-// handler asks, never a dialect number (RFC 20 §4.9), and the client's GUID.
+// handler asks, never a dialect number (RFC 20 §4.9), and what the client said
+// of itself.
 type Negotiated struct {
-	Caps       Caps
-	ClientGuid [16]byte
+	Caps   Caps
+	Client Client
 
 	dialect uint16 // the version the connection's messages are coded at
+}
+
+// Client is what a client's NEGOTIATE says of the client, which its
+// VALIDATE_NEGOTIATE_INFO says again (MS-SMB2 2.2.31.4).
+type Client struct {
+	GUID         [16]byte
+	SecurityMode uint16
+	Capabilities uint32
+	Dialects     []uint16 // in the order it offered them
+}
+
+// Equal reports whether c and o say the same, dialects in the same order.
+func (c Client) Equal(o Client) bool {
+	return c.GUID == o.GUID && c.SecurityMode == o.SecurityMode && c.Capabilities == o.Capabilities && slices.Equal(c.Dialects, o.Dialects)
 }
 
 // Caps is what a connection's dialect and negotiate contexts give it, which
