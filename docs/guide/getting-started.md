@@ -57,6 +57,7 @@ metadata:
     path: $HOME/dittofs-data/metadata
 journals:
   - path: $HOME/dittofs-data/journal
+    streams: 2      # a small journal for a first try; leave it out for real use
 keys:
   storage:
     kind: local
@@ -71,7 +72,7 @@ What each part is for:
 |-----|---------|
 | `node.id` | A UUID that names this node. Generate it once and never change it. |
 | `metadata.badger.path` | Where the node keeps file metadata, users, shares and settings. |
-| `journals` | Where the node keeps file content. The directory must exist before `dfs init`. |
+| `journals` | Where the node keeps file content. The directory must exist before `dfs init`. `streams: 2` makes the first start prepare fewer spare segments; without it the journal uses its default of 16 streams. |
 | `keys.storage` | A key file that protects the secrets in the metadata store. `dfs init` creates it. |
 
 Paths must be absolute: `~` is not expanded inside the file, which is why the
@@ -120,9 +121,10 @@ dfs start
 It runs in the foreground and prints nothing to the terminal. It writes its log to
 `~/.local/state/dittofs/dittofs.log`. Leave it running and open a second terminal.
 The node answers `starting`, then `ready`. The first start prepares the journal's spare
-segments, about 9.4 GB of disk with this config, and client writes wait until it is done.
-A later start reads the journal back, and `dfsctl` is refused until then. Each can take
-minutes on a slow disk. How many segments it prepares is set by the journal's
+segments, about 1.9 GB of disk with this config and 9.4 GB without `streams: 2`, and
+client writes wait until enough of them are ready. A later start reads the journal back,
+and `dfsctl` is refused until then. Each can take minutes on a slow disk. How many
+segments it prepares is set by the journal's
 [`streams` and `spare_target`](configuration.md#the-keys). Wait for `ready`:
 
 ```console

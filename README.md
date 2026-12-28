@@ -116,9 +116,9 @@ more at [dittofs.io/pro](https://dittofs.io/pro).
 ## Quick Start
 
 This gets a node running and a share mounted over NFS, on macOS or Linux. Only the mount
-needs root.
+needs root. The mount lines below are for Linux.
 [Getting Started](docs/guide/getting-started.md) is the same walk-through with every
-output and explanation.
+output and explanation, and has the macOS mount.
 
 ### 1. Build
 
@@ -147,6 +147,7 @@ metadata:
     path: $HOME/dittofs-data/metadata
 journals:
   - path: $HOME/dittofs-data/journal
+    streams: 2      # a small journal for a first try; leave it out for real use
 keys:
   storage:
     kind: local
@@ -170,9 +171,9 @@ dfs start
 
 It runs in the foreground, prints nothing, and logs to
 `~/.local/state/dittofs/dittofs.log`. Stop it with Ctrl+C. The first start prepares the
-journal's spare segments, about 9.4 GB of disk with the config above, and a later start
-reads the journal back. Each can take minutes on a slow disk: wait until
-`curl http://127.0.0.1:8080/health/ready` answers `ready`. A journal's
+journal's spare segments, about 1.9 GB of disk with the config above and 9.4 GB without
+`streams: 2`, and a later start reads the journal back. Each can take minutes on a slow
+disk: wait until `curl http://127.0.0.1:8080/health/ready` answers `ready`. A journal's
 [`streams` and `spare_target`](docs/guide/configuration.md#the-keys) set how many segments
 it prepares.
 

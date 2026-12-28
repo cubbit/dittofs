@@ -891,8 +891,7 @@ protocol holds it, the service recalls the grant through the holder's adapter,
 `vfs.Callbacks.RecallGrant`: an NFS CB_RECALL on the client's back channel, or an SMB
 lease or oplock break on the session. A directory change is delivered to the watches it
 matches through `vfs.Callbacks.Notify`, which SMB answers as CHANGE_NOTIFY. NFS serves its
-recalls today and never sends CB_NOTIFY; SMB serves none of this yet, as its operation
-table holds no file operation.
+recalls today and never sends CB_NOTIFY; SMB serves none of this yet.
 
 ### Hidden Files
 

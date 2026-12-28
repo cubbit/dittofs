@@ -4,8 +4,8 @@ This document provides a deep dive into DittoFS's architecture, design patterns,
 
 > **On this branch NFS is served and SMB is not.** The node builds the NFS and SMB
 > adapters of [RFC 20](rfcs/rfc-20-adapters.md) over `vfs.Service`. The NFS adapter
-> serves NFSv3 with MOUNT, NLM and NSM, and NFSv4.0 to 4.2, once enabled; SMB's
-> operation table holds no file operation yet (see [Data path](#data-path)). The
+> serves NFSv3 with MOUNT, NLM and NSM, and NFSv4.0 to 4.2, once enabled; SMB serves
+> no file operation yet (see [Data path](#data-path)). The
 > adapter sections below that describe SMB's state machines describe the protocol
 > design, not code this branch runs.
 

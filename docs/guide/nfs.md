@@ -322,9 +322,10 @@ The change applies to the next request, with no restart.
 - **Kerberos** proves who the user is. The grant is checked against the proven
   user, then the squash applies.
 
-With `none`, an AUTH_SYS client's root goes past file permissions, up to what the
-share grants everyone: it reads any file with a `read` grant, and changes any
-file and its owner with a `read-write` one. See
+With `none`, an AUTH_SYS client's root goes past file permissions, up to the widest
+grant the share gives everyone or any group whose gid the client sends: it reads any
+file with a `read` grant, and changes any file and its owner with a `read-write` one.
+With [`--manage-gids`](#groups-from-the-server-manage-gids) the gids it sends don't count. See
 [access control](access-control.md#map-users-to-an-anonymous-user-squash). A squashed caller acts
 as the installation's anonymous user; you cannot choose another.
 

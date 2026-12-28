@@ -159,7 +159,8 @@ holds, which can take minutes on a slow disk. Retry until it answers.
 The first start then prepares the journal's spare segments, which can also take minutes.
 `dfsctl` is admitted meanwhile, but on a slow disk a command can still fail with
 `503 unavailable: ... the node did not answer the call within 8s`. The readiness check
-answers `starting`, and client writes wait, until it answers `ready`.
+answers `starting` until all of them are ready, and client writes wait until enough of
+them are.
 
 ### Is the server up?
 

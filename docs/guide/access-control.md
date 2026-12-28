@@ -13,7 +13,9 @@ For the design behind it, see [the security model](../internals/security-model.m
 > - NFS is served once its adapter is enabled (`dfsctl adapter set nfs --enabled`). SMB
 >   serves no file operation yet, so the SMB steps below are for when it does.
 > - A client that only *claims* a user ID, as NFS `AUTH_SYS` does, acts as the DittoFS
->   user with that uid. A uid no user has gets only what the share grants to everyone.
+>   user with that uid, in the groups whose gids it sends. Members added with `dfsctl group`
+>   count there only with [`--manage-gids`](nfs.md#groups-from-the-server-manage-gids).
+>   A uid no user has gets only what the share grants to everyone.
 > - A caller that signs in arrives over NFS with Kerberos.
 
 ## Two checks on every request
@@ -278,7 +280,9 @@ Two kinds of caller always act as the anonymous user, whatever `--squash` says:
 
 Keep `--squash root` on any share that serves `AUTH_SYS`. With `--squash none`, a client
 that sends uid 0 acts as root: it reads every file whatever its mode, and, when the share
-grants everyone `read-write`, it also changes any file's content and owner.
+grants `read-write` to everyone or to any group whose gid the client sends, it also changes
+any file's content and owner. With
+[`--manage-gids`](nfs.md#groups-from-the-server-manage-gids) the gids it sends don't count.
 
 ## Grant users and groups from Active Directory
 
