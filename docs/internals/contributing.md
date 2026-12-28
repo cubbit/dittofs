@@ -150,11 +150,11 @@ DITTOFS_LOGGING_LEVEL=debug ./dfs start
 ./dfsctl login --server http://127.0.0.1:8080 --username admin
 ```
 
-This build serves no file protocol: `dfs start` runs the management API and
-metrics. An adapter's settings are records under `adapters.<protocol>`, managed
-through the API, never config-file keys or `DITTOFS_ADAPTERS_*` variables; the
-config file holds only the host's bootstrap (see
-[Configuration](../guide/configuration.md)).
+`dfs start` runs the management API and metrics, and serves NFS once its adapter is
+enabled (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet. An
+adapter's settings are records under `adapters.<protocol>`, managed through the API,
+never config-file keys or `DITTOFS_ADAPTERS_*` variables; the config file holds only the
+host's bootstrap (see [Configuration](../guide/configuration.md)).
 
 ### Pre-commit Hooks
 
@@ -545,12 +545,12 @@ publishing either port. The OTLP/HTTP receiver is published on
 v1's NFS handlers are deleted. RFC 20's adapter lives in `internal/adapter/nfs`:
 `wire` decodes, `ops` holds the operation tables, and each operation reaches files
 only through `vfs.Service`, which admits the caller and resolves its identity, so
-a handler builds no auth context of its own. The tables hold no file operation
-yet; [RFC 21's plan](../../.planning/rfc-21-nfs-plan.md) says how they are added.
+a handler builds no auth context of its own. A new procedure is a row in its
+program's `table.go` (`ops/v3`, `ops/v4`) and a handler beside it.
 
 ### Adding a New Store Backend
 
-Business logic (permission checking, locking, quotas) lives in the filesystem service (`internal/vfs`) and the engine (`pkg/engine`), which the adapters reach through `vfs.Service` once its file operations land (see [Data path](architecture.md#data-path)).
+Business logic (permission checking, locking, quotas) lives in the filesystem service (`internal/vfs`) and the engine (`pkg/engine`), which the adapters reach through `vfs.Service` (see [Data path](architecture.md#data-path)).
 
 **Metadata Store:**
 

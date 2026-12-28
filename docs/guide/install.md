@@ -15,8 +15,9 @@ management API.
 > version, [build it from source](#build-from-source), or
 > [build the Docker image yourself](#build-the-image).
 
-> **Not served on this version:** NFS and SMB. Steps that mount a share, and the NFS
-> and SMB ports below, describe the released server.
+> **On this version**, NFS is served once its adapter is enabled
+> (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so steps that
+> mount a share over SMB describe the released server.
 
 ## Build from source
 
@@ -457,8 +458,8 @@ and Helm chart are in [`k8s/dittofs-operator/`](../../k8s/dittofs-operator/).
 
 | Port | Service |
 |------|---------|
-| `12049` | NFS, once served |
-| `12445` | SMB, once served |
+| `12049` | NFS, once its adapter is enabled |
+| `12445` | SMB, once its adapter is enabled; it serves no file operation yet |
 | `8080`  | Management API and health checks (`api.listen`, default `127.0.0.1:8080`) |
 | `9090`  | Prometheus metrics (`metrics.listen`, default `127.0.0.1:9090`) |
 
@@ -479,14 +480,11 @@ sudo mount -t nfs -o vers=4.1,tcp,port=12049 server:/export /mnt/point
 sudo mount -t nfs -o vers=4.1 server:/export /mnt/point
 ```
 
-> **Not available yet on this version:** setting the adapter ports. The commands in
-> step 2 are refused with `unknown_key` until the adapters' settings exist
-> ([why](configuration.md#the-management-api)).
-
 ### 1. Free the standard ports on the host
 
 The operating system's own NFS, SMB and rpcbind services usually hold `2049` and
-`445`. Stop them first:
+`445`. Stop them first. Leave `rpcbind` out of the command if clients need NFSv3 locks:
+the node registers its lock service there.
 
 ```bash
 # Linux (systemd)

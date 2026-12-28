@@ -38,9 +38,10 @@ Leave the v1 data where it is, or move it out of the paths this release reads. W
 new config file in this release's keys, pointing `metadata.badger.path` and each
 `journals` device at empty directories, then run `dfs init` and `dfs start`.
 
-This build serves no file protocol yet (see
-[Data path](../internals/architecture.md#data-path)), so there is nothing yet to copy a
-v1 share's files into. Block layouts are covered in the
+Nothing converts a v1 share. To bring its files over, create a share on this release,
+mount both over NFS, and copy the files from a client (see
+[Getting Started](getting-started.md#once-shares-can-be-created)). This release serves
+no SMB file operation yet. Block layouts are covered in the
 [block store migration guide](block-store-migration.md).
 
 ## v1 releases stay available

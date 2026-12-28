@@ -890,8 +890,8 @@ service alone consults. When an open or a change conflicts with a grant, whichev
 protocol holds it, the service recalls the grant through the holder's adapter,
 `vfs.Callbacks.RecallGrant`: an NFS CB_RECALL on the client's back channel, or an SMB
 lease or oplock break on the session. A directory change is delivered to the watches it
-matches through `vfs.Callbacks.Notify`, which SMB answers as CHANGE_NOTIFY and NFS as
-CB_NOTIFY. Neither adapter serves these yet: their operation tables are empty.
+matches through `vfs.Callbacks.Notify`, which SMB answers as CHANGE_NOTIFY. NFS serves its
+recalls today and never sends CB_NOTIFY; SMB serves none of this yet.
 
 ### Hidden Files
 
@@ -1033,7 +1033,7 @@ events delivered through the unified notification queue.
 
 ### Current Status
 
-The SMB adapter serves no command but `NEGOTIATE` yet. Watches are kept by the
+The SMB adapter serves no `CHANGE_NOTIFY` yet. Watches are kept by the
 filesystem service ([RFC 14 §2.5](rfcs/rfc-14-open-state.md)), and their changes reach the
 adapter through `vfs.Callbacks.Notify`.
 

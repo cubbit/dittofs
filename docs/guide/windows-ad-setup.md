@@ -10,12 +10,11 @@ Each step gives the exact command, PowerShell on a domain controller or an
 admin workstation with RSAT, or `dfsctl`, and what success looks like.
 [Identity](identity.md) has the full reference for every setting used here.
 
-> **Not available yet on this version.** This version does not serve SMB or
-> NFS, so the client-side steps (step 10 onward) cannot run yet. Steps 1 to 7
-> (the directory and the domain join) run today and are kept for when SMB is
-> served. Step 8 (grants) needs a share ([Getting Started](getting-started.md#once-shares-can-be-created)),
-> and step 9 needs the SMB adapter, which cannot be
-> turned on yet (`unknown_key`). NFS with Kerberos is not served on this version either.
+> **SMB is not available yet on this version.** The SMB adapter serves no file
+> operation yet, signing in included, so the client-side steps (step 10 onward)
+> cannot run yet. Steps 1 to 9 (the directory, the domain join, the grants and
+> the adapter) run today and are kept for when SMB is served. Step 8 needs a
+> share ([Getting Started](getting-started.md#once-shares-can-be-created)).
 
 > DittoFS is **not production ready**. See the [FAQ](faq.md).
 
@@ -331,8 +330,7 @@ to port 445, so in an AD domain run the SMB adapter there:
 dfsctl adapter set smb --enabled --setting port=445
 ```
 
-On this version that command is refused with `unknown_key` (see the note at
-the top). Binding 445 needs root or `CAP_NET_BIND_SERVICE` on Linux; see
+Binding 445 needs root or `CAP_NET_BIND_SERVICE` on Linux; see
 [Running on standard ports](install.md#running-on-standard-ports-production).
 If you keep the default 12445 instead, open 12445 below, and map drives with
 `net use … /TCPPORT:12445` (Windows 11 24H2 or later) rather than Group Policy.
@@ -447,7 +445,7 @@ users only.
 
 The join covers the computer account's own names, such as
 `cifs/files.corp.example.com`. Any other name, such as `nfs/files.corp.example.com`
-for NFS with Kerberos (not served on this version), needs a keytab from a
+for NFS with Kerberos, needs a keytab from a
 service account. Do **not** put the computer account's names in it: DittoFS
 refuses a keytab that holds them.
 
