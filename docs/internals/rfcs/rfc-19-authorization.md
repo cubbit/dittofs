@@ -1107,7 +1107,9 @@ The translation **MUST**:
   and writing back what was read stores `a`, and so does the same through the
   other protocol, for a caller allowed to see both lists; through NFSv4, less
   the entries naming the null SID (§5.2) and, through `acl`, the inherited flag,
-  and over SMB as an ACL that decides the same, within
+  and with an owner pair folded
+  ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)), and over SMB as an ACL that
+  decides the same, within
   the limits [RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors) states.
 
 The translation decides nothing about access: whether the caller may read or

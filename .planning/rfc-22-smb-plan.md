@@ -386,14 +386,14 @@ rows of RFC 20's deferral ledger.
 | E9 | Leases, breaks and held requests | caching requests, break callbacks and acknowledgements, `Revoked`, holds by cause | 6 | 18 | A | E10; E11 (partly) |
 | E10 | Durable and persistent handles, and replay | durability on `CREATE`, reconnect, replay, app instance takeover | 5 | 13 | A | E16 |
 | E11 | Byte-range locks and change notification | `LOCK`, waiting locks, `CHANGE_NOTIFY` | 5 | 14 | C | E16 |
-| E12 | Security descriptors and quotas | the descriptor codec, `translate`'s descriptor functions, principals by SID, security and quota classes | 5 | 12.5 | B | E16 |
+| E12 | Security descriptors and quotas | the descriptor codec, `translate`'s descriptor functions, principals by SID, security and quota classes | 7 | 20.5 | B | E16 |
 | E13 | Control codes and Previous Versions | the `ioctl/` codes of Appendix F, server-side copy; snapshots parked (§6.5) | 4 | 9 | C | E16 |
 | E14 🔀 | Wire tests against Samba | the ordered comparison and its runner, SMB scripts per area, the divergence list, the nightly suite | 7 | 18 | B | E16 |
 | E15 🔀 | Integration with the node | settings, the SMB suites turned on | none | planned after S7 | team | E16 (partly) |
 | E16 🔀 | E2E green | in-process rows, every SMB suite burned down to green, e2e, Windows and system rows, cross-protocol rows, benchmarks, pins | 7 | 22.5 | team | none |
-| | **Total** | | **90** | **235.75** | | |
+| | **Total** | | **92** | **243.75** | | |
 
-**Plan estimate: 90 subtasks, 235.75 man-days, not counting epic 15.**
+**Plan estimate: 92 subtasks, 243.75 man-days, not counting epic 15.**
 
 Nor T16.3, the SMB suites' burn-down, which is planned after E15 as E15 is (§6.2, point 12), nor
 the two rows parked in §6.5's deferral ledger: T13.4's Previous Versions and T16.1's remote outage
@@ -556,7 +556,8 @@ holds its S4 and its epic 7.
   (S4), a guest's,
   waits for no sign-in but for T6.1's guest flag (plan gap 19), and its signed one (S4b) for RFC
   18's plan's S2 (S6a). E9 needs E7's `CREATE` and E6's `TREE_CONNECT`, which tracks C and B finish
-  well before. At 70 man-days this is the workload's critical path, and as long as track B.
+  well before. At 70 man-days this is the workload's critical path. Track B is longer, but the
+  workload waits for neither its E12 nor its E14.
 - **Track B: E2's T2.4, E4 but T4.3, E6's T6.1 to T6.4, T4.3, T6.5, E12, E14, and T2.5 as soon
   as S2b lands.** The amendments below the adapter, then authentication, then trees and the RPC
   services, then security descriptors, then the wire tests.
@@ -567,7 +568,7 @@ holds its S4 and its epic 7.
   Kerberos, and T4.3's rows wait for S6b anyway. T2.4 and E4 but T4.3, 16.25 man-days, end inside
   E3's 24, so E5 starts no later. In E6, `TREE_CONNECT` comes first because every file
   request needs a tree. E14's runner and scripts are built against Samba alone and its DittoFS side
-  waits for S5. At 70.25 man-days the track ends with track A; it then takes E16's in-process rows
+  waits for S5. At 78.25 man-days the track ends after track A; it then takes E16's in-process rows
   (T16.1, T16.2) as S5 and their epics allow.
 - **Track C: E7, E8, E13, E11.** The data path, then file information and names, then control codes,
   then locks and notification, all on the open E7 resolves. E13 goes before E11 because E11 waits
@@ -579,7 +580,7 @@ holds its S4 and its epic 7.
   and streams. At 66 man-days.
 - **The team.** E1 and E2 but T2.4 and T2.5 before the tracks, which start at S2 without them; E15
   at S7; E16 after the tracks. E1, E2 but T2.4 and T2.5, and E16, 29.5 man-days, are the
-  difference between the tracks' 206.25 and the plan's 235.75.
+  difference between the tracks' 214.25 and the plan's 243.75.
 - **The FSLogix workload.** One VHDX of 10 to 30 GB per user, held open through one handle all
   session, overwritten at random in 64 KiB pieces, and truncated at sign-out. It can first run at
   three points, each as early as the dependencies allow:
@@ -1280,7 +1281,7 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
 
 ### Epic 12 - Security descriptors and quotas
 
-**Epic 12 estimate: 5 subtasks, 12.5 man-days.**
+**Epic 12 estimate: 7 subtasks, 20.5 man-days.**
 
 A Windows security descriptor as the spelling of RFC 19's one ACL, through the translation both
 adapters share, and the quota class by SID.
@@ -1295,11 +1296,12 @@ classes; RFC 19 §2, §3.4, §3.5, §4.4, §5.1, §5.2; RFC 18 §4.4.
   through `Spell` and `Find` bound to the call, one `Find` per SID beside the one `SetAttr` or `Open`,
   outside the one-call rule (A5); round-trip property tests of the form before the fold, which
   T12.4's, through the store, cover with it.
-- T12.3 Principals by SID: §16.3's well-known SIDs, a deleted principal as `S-1-0-0`.
+- T12.3 Principals by SID: §16.3's well-known SIDs, a deleted principal or a bare number
+  as `S-1-0-0`.
 - T12.4 Security `QUERY_INFO` and `SET_INFO`: the parts the security-information bits name, through
   the open; the owner and group refusals; the auto-inherit request's flag rule; the SACL behind
   `ACCESS_SYSTEM_SECURITY`; `SecD` on `CREATE`, its SIDs found as T12.2's are (A5). In the service
-  and the store, which the estimate above does not count yet: the built `vfs.GetACL` and `Files.ACL`
+  and the store: the built `vfs.GetACL` and `Files.ACL`
   take the target's open and return `ACLView`, the NFS adapter's call and `vfstest`'s wrappers
   changed with them, and the SMB harness's row of a `Find` per SID before one `SetACL`, which
   becomes one `SetAttr` (T2.1); a security set through an open is decided by its grant, and
@@ -1853,6 +1855,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
 | Named streams in the service: passing the stream an open names to open state, `renameAt` refusing a rename through a stream's open, the `SetAttr` and `Rename` tests of A6, the stream rows of T7.5, T8.4, T8.5 and T8.8, and T10.1's stream case (plan gap 25) | the store neither lists nor creates a named stream: listing is in RFC 17's plan, §5 point 3 (`Files.Streams`), and no RFC names the call that creates one | unowned | the store lists and creates named streams |
+| Listing a volume's quotas: `SMB2_0_INFO_QUOTA` with no SID list | RFC 22 Appendix E.1: `Quota` answers one principal's, and nothing lists them | unowned | a client is seen to need the list |
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |

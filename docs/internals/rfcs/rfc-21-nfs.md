@@ -2927,7 +2927,8 @@ auditing off, so both protocols gate them alike
   it, and a set clears it and counts it as a cleared entry flag, as
   [RFC 8881 §6.2.1.4.1](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.2.1.4.1)
   requires ("MUST clear this bit in the acl attribute"). `dacl` and `sacl`
-  carry it, so a round trip through `acl` loses that flag and nothing else
+  carry it, so that flag is the one thing a round trip through `acl` loses and
+  one through them keeps
   ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)).
 
 - **The group flag** (`ACE4_IDENTIFIER_GROUP`, `0x40`) is not a flag of the
