@@ -540,6 +540,8 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		t.cmu.Lock()
 		delete(t.adopted, o.Client) // it came back: its installed state is its own again
 		t.cmu.Unlock()
+		// As recorded: a disconnect, and a break that ends after it, close a
+		// durable open that no handle caching covers, so none comes back.
 		res.Open, res.Grant = e.held(o), e.grantOf(o)
 		return nil
 	})

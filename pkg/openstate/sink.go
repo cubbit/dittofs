@@ -114,7 +114,12 @@ func (o *outbox) raise(t *Table, sink Sink) {
 		sink.Revoked(r)
 	}
 	for _, c := range o.full {
-		sink.RecallAny(c, keepGrants)
+		t.idx.Lock()
+		full := t.granted[c] >= maxGrants // not once the open whose grant reached it was refused
+		t.idx.Unlock()
+		if full {
+			sink.RecallAny(c, keepGrants)
+		}
 	}
 	for _, r := range o.recalls {
 		sink.RecallGrant(r.g)
