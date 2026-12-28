@@ -1680,9 +1680,9 @@ descriptors are the stock process collectors'
 ([RFC 25 §2.1](rfc-25-observability.md#2.1%20Names)).
 
 No metric carries a share or client label. A share refused by its cap, and an
-address at its quarter of the connections or of the sessions' pool, are named in
-a log line at warning, at most once a minute each, so the noisy share or client
-is found without a label per share.
+address refused at its quarter of the connections or of the sessions' pool, are
+named in a log line at warning, at most once a minute each, so the noisy share or
+client is found without a label per share.
 
 Health conditions: `memory_limit_below_floors`, when the ceilings' sum passes
 three quarters of *L* (§2.4), `fd_limit_low` (§6.3),

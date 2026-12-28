@@ -469,8 +469,9 @@ a channel is how many requests may be in flight on it at once.
   `ca_maxrequests` and `ca_maxoperations` unchanged, because the server
   **MUST NOT** change them for the back channel (RFC 8881 §18.36.3). The node
   limits only the callbacks it has in flight on a session at once, to the
-  lesser of the slots the client offered and **16**, and each stays within the
-  `ca_maxoperations` the client offered.
+  lesser of the slots the client offered and **16**, and fewer where it cannot
+  charge them, as above; each stays within the `ca_maxoperations` the client
+  offered. A session it can charge no callback for has no back channel.
 - `CREATE_SESSION` grants the fore channel a `ca_maxoperations` of the lesser
   of what the client asks and §11.5's compound cap, 128 (RFC 8881 §18.36.3). A
   `COMPOUND` on the session longer than what it was granted is refused
