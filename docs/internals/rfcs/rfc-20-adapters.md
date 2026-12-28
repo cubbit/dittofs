@@ -2829,7 +2829,7 @@ func Bind[Req, Rep any](
 // whose arguments did not decode carries the same arm, a void one writing
 // nothing; SMB2 answers a failure with its
 // ERROR body, which the header codec writes, not Rep, but for RFC 22 §16.5's
-// exceptions, which it tells from the command and the status. Rep is the
+// exceptions, whose handler marks the request's State. Rep is the
 // operation's result past the status, its zero value its fail arm: an arm its
 // status selects is an arm field, a pointer the encoder writes whole when set
 // and skips when nil, with no discriminant, since the status before it is
@@ -2838,7 +2838,7 @@ func Bind[Req, Rep any](
 // encoder writes nothing from nil. A CREATE
 // returns its reply beside STATUS_STOPPED_ON_SYMLINK, as an NFSv3 failure
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
-// ERROR body with the symlink data, or the generic one from a nil reply. A
+// ERROR body with the symlink data. A
 // security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
 // size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The
 // columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced —

@@ -3063,7 +3063,7 @@ link).
   (Appendix G); once one does, a target set over SMB is stored with `\` turned
   to `/`; one that is absolute in Windows terms (a drive letter, or `\??\`) is
   stored as given and resolves nowhere over NFS. A target with a component
-  case 3 would hide is refused on query with
+  case 3 would hide is refused, on query and to a `CREATE` the link stops, with
   `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered. So is a target longer
   than a reparse buffer's 16-bit length holds twice, 16,380 UTF-16 code units
   (MS-FSCC 2.1.2.4).
@@ -3860,8 +3860,8 @@ as `STATUS_STOPPED_ON_SYMLINK`'s does ([§12.4](#12.4%20Reparse%20points)) and
 control code answers in ([§12.4](#12.4%20Reparse%20points)): the `CREATE`, `QUERY_INFO` or `IOCTL` handler
 returns its reply beside that status, as RFC 20 §4.7 lets an NFSv3 failure
 return its WCC data, and that command's encoder writes the whole error response,
-with the symlink error data (MS-SMB2 2.2.2.2.1) or the size needed, or the
-generic one from a nil reply. The
+with the symlink error data (MS-SMB2 2.2.2.2.1) or the size needed; the header codec writes the
+generic one, when the handler marks none. The
 named-pipe `READ` case never arises here: a pipe `READ` that does not fit is
 answered a short read with `STATUS_SUCCESS` ([§3.3](#3.3%20Sizes%20and%20credits)).
 Nor does the `FSCTL_DFS_GET_REFERRALS` case: Appendix F answers that control
