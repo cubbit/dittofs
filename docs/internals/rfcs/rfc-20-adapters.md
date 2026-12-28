@@ -3553,6 +3553,18 @@ var ErrParked = errors.New("core: parked")
 // core calls cancel at most once, whichever of these comes first.
 func (r *Request) Park(cancel func()) (done func(err error), err error)
 
+// Outlast is the context of §4.3's Close calls: ctx's values, without its end.
+// It ends 30 s from now, or 30 s after the connection's close where it closed
+// already, and at the drain's deadline. cancel frees it.
+func (r *Request) Outlast(ctx context.Context) (out context.Context, cancel func())
+
+// The backoff of a held request's re-drives and of §4.3's repeated Close calls:
+// RedriveFirst, doubling to RedriveMax (RFC 22 §6.3).
+const (
+	RedriveFirst = 10 * time.Millisecond
+	RedriveMax   = time.Second
+)
+
 // core's own refusals. Each table maps every one its domain holds, and §7.3's totality test
 // takes them from Errors() beside vfs.Errors().
 var (

@@ -539,5 +539,29 @@ func (r *Request) Park(cancel func()) (done func(err error), err error) {
 	return r.pd.p.park(r.pd, cancel)
 }
 
+// Outlast is the context of the calls that release what the request holds and
+// that its connection's close must not end (SMB's Close calls, §4.3): ctx's
+// values, ended attemptDeadline from now, or that long after the connection's
+// close where it closed already, and at a drain's deadline. cancel frees it.
+func (r *Request) Outlast(ctx context.Context) (out context.Context, cancel func()) {
+	if r.Conn == nil { // a handler run with no pipeline, as Park is refused
+		return withClockDeadline(context.WithoutCancel(ctx), runtimeClock{}, time.Now().Add(attemptDeadline))
+	}
+	sh := r.Conn.sh
+	from := sh.clock.Now()
+	if at := r.Conn.closedAt.Load(); at != 0 {
+		from = time.Unix(0, at)
+	}
+	return withClockDeadline(outlasting{sh.drained, ctx}, sh.clock, from.Add(attemptDeadline))
+}
+
+// outlasting ends as its Context does and has the values of another.
+type outlasting struct {
+	context.Context
+	values context.Context
+}
+
+func (o outlasting) Value(key any) any { return o.values.Value(key) }
+
 // errNoPark refuses Park on a request of a table that does not hold.
 var errNoPark = fmt.Errorf("core: park: a table that does not hold: %w", errors.ErrUnsupported)

@@ -76,14 +76,15 @@ var ErrParked = errors.New("core: parked")
 const interimAfter = time.Second
 
 // A held request is re-driven on a backoff of 10 ms doubling to 1 s, never
-// past its hold's deadline (RFC 22 §6.3).
+// past its hold's deadline (RFC 22 §6.3). SMB's Close calls are repeated on it too
+// (§4.3).
 //
 // ponytail: the service signals nothing when a delay's cause ends, so a held
 // request is re-driven on a backoff. Re-drive on that signal once the
 // service gives one.
 const (
-	redriveFirst = 10 * time.Millisecond
-	redriveMax   = time.Second
+	RedriveFirst = 10 * time.Millisecond
+	RedriveMax   = time.Second
 )
 
 // cloneWait is the error a call waiting behind a clone is answered with,
@@ -362,7 +363,7 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 			reply.Release()
 		}
 		pd.rec.Retain()
-		pd.held, pd.backoff = true, redriveFirst
+		pd.held, pd.backoff = true, RedriveFirst
 		p.add()
 		if pd.tr.span != nil {
 			_, span := p.sh.tracer.Start(pd.tr.ctx, pd.ts.names[pd.op.Code], trace.WithTimestamp(pd.callAt))
@@ -373,7 +374,7 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 	}
 	pd.last, pd.bound = err, bound
 	wait := min(pd.backoff, at.Sub(now))
-	pd.backoff = min(2*pd.backoff, redriveMax)
+	pd.backoff = min(2*pd.backoff, RedriveMax)
 	t := &p.pend
 	t.mu.Lock()
 	closed := t.closed
