@@ -5,32 +5,39 @@ import (
 	"time"
 )
 
-// entry is a key's one entry, pending or running; an absent key has none.
+// entry is a key's one entry, pending, running or in backoff; an absent key has
+// none.
 type entry struct {
-	item    Item
-	due     time.Duration // on the clock's Elapsed
-	seq     uint64        // the post that made it pending: orders one due time
-	running bool
-	redo    bool // posted while running: pending again once its run reports
-	index   int  // its place in its tenant's due heap while pending
+	item       Item          // its Expired is of the latest dispatch
+	due        time.Duration // on the clock's Elapsed; in backoff, the retry's
+	seq        uint64        // the post or report that queued it: orders one due time
+	running    bool
+	backingOff bool
+	redo       bool          // posted while running or in backoff: runs again after a Done
+	failures   int           // consecutive ones, none counted while its tenant is paused
+	expiry     time.Duration // when its source's Deadline ends; 0: none running
+	index      int           // its place in the heap that holds it
 }
 
 // tenant is one tenant's entries within its source.
 type tenant struct {
-	conf     Tenant // stored for the backoff and the shares that read it
+	conf     Tenant
+	deadline time.Duration // its source's Limits.Deadline
 	entries  map[Key]*entry
 	due      dueHeap // the pending entries, earliest due first
+	backoff  dueHeap // the entries in backoff, earliest retry first
 	runs     int     // runs in flight
+	expired  uint64
 	lastDone time.Time
 }
 
-func newTenant(c Tenant) *tenant {
-	return &tenant{conf: c, entries: map[Key]*entry{}}
+func newTenant(c Tenant, deadline time.Duration) *tenant {
+	return &tenant{conf: c, deadline: deadline, entries: map[Key]*entry{}}
 }
 
 // post applies a post to its key, as §6.1.1's state table says: an absent key
-// becomes pending, a pending one keeps the earlier due time, a running one is
-// marked to run again.
+// becomes pending, a pending one keeps the earlier due time, a running one or
+// one in backoff is marked to run again, its retry unmoved.
 //
 // ponytail: the state table is checked by a table test, not by a model: one
 // entry per key is the property a model target would check (RFC 8 §15.3). Add
@@ -43,7 +50,7 @@ func (t *tenant) post(it Item, due time.Duration, seq uint64) {
 		e = &entry{item: it, due: due, seq: seq}
 		t.entries[it.Key] = e
 		heap.Push(&t.due, e)
-	case e.running:
+	case e.running || e.backingOff:
 		e.redo = true
 	case due < e.due:
 		e.due, e.item.NotBefore = due, it.NotBefore
@@ -56,19 +63,27 @@ func (t *tenant) post(it Item, due time.Duration, seq uint64) {
 func (t *tenant) take(now time.Duration, n int) []*entry {
 	var out []*entry
 
-	for len(out) < n && len(t.due) > 0 && t.due[0].due <= now {
+	for len(out) < n && t.ready(now) {
 		e, _ := heap.Pop(&t.due).(*entry)
 		e.running = true
+		t.expire(e, now)
 		out = append(out, e)
 	}
 
 	return out
 }
 
-// settle moves a key whose run reported: to absent, or to pending at once if a
-// post marked it while it ran.
-func (t *tenant) settle(e *entry, now time.Duration, seq uint64) {
-	e.running = false
+// settle moves a key whose run reported: to backoff if it failed, its mark
+// kept, unless that was its last dispatch. Otherwise to absent, or to pending
+// at once, as new work, if a post marked it.
+func (t *tenant) settle(e *entry, o Outcome, now time.Duration, seq uint64) {
+	e.running, e.seq = false, seq
+
+	if (o == Retry || o == Throttled) && !e.item.Expired {
+		t.backOff(e, now)
+
+		return
+	}
 
 	if !e.redo {
 		delete(t.entries, e.item.Key)
@@ -76,11 +91,12 @@ func (t *tenant) settle(e *entry, now time.Duration, seq uint64) {
 		return
 	}
 
-	e.redo, e.due, e.seq = false, now, seq
+	e.redo, e.failures, e.expiry = false, 0, 0
+	e.due = now
 	heap.Push(&t.due, e)
 }
 
-// dueHeap orders pending entries by due time, then by post.
+// dueHeap orders entries by due time, then by post or report.
 type dueHeap []*entry
 
 func (h dueHeap) Len() int {

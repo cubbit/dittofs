@@ -91,8 +91,8 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 				s.launch(so, t, batch)
 			}
 
-			if len(t.due) > 0 && (wait == 0 || t.due[0].due-now < wait) {
-				wait = t.due[0].due - now
+			if d := t.nextDue(now); d > 0 && (wait == 0 || d < wait) {
+				wait = d
 			}
 		}
 	}
