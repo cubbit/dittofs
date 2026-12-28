@@ -376,6 +376,13 @@ func TestEvictionReadOnlyAndFailedSegmentAgreeWithTheJournal(t *testing.T) {
 			other := journal.NewFileID([16]byte{'w'})
 			unsynced := func(t *testing.T, h engine.Handle) { write(t, h, other, 0, "unsynced") }
 			fail := func(h engine.Handle) {
+				// The synced record keeps the failed segment held, so nothing retires
+				// it before the listing. A segment holding only the lost write is
+				// retired as soon as that write is lost, maybe before the listing.
+				write(t, h, other, 8, "synced")
+				if _, err := h.Sync(t.Context(), other); err != nil {
+					t.Fatalf("Sync before the armed window: %v", err)
+				}
 				unsynced(t, h)
 				if _, ok := f.FailNextWindow(); !ok {
 					t.Fatal("FailNextWindow armed nothing behind an unsynced write")
