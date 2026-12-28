@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -48,40 +49,73 @@ const (
 // ponytail: no lease, oplock or durable open is granted, so the contexts that
 // ask for one are read and not answered, and a reconnect finds no open. Pass
 // them to the Open once the grants are served.
-func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest) (createResponse, error) {
+func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest) (createAnswer, error) {
 	s := r.State.(*protocol.State)
 	t := s.Tree
 	if t.Pipe {
-		return createResponse{}, errUnserved
+		return createAnswer{}, errUnserved
 	}
 	req, path, err := openRequest(t, &a)
 	if err != nil {
-		return createResponse{}, err
+		return createAnswer{}, err
 	}
 	at, err := h.resolve(ctx, r.Call, t.Root, path, true)
 	if err != nil {
-		return createResponse{}, err
+		return stopped(s, a.Name, err)
 	}
 	req.Dir, req.Name, req.H = at.dir, at.name, at.h
 	res, err := h.VFS.Open(ctx, r.Call, req)
 	if err != nil {
 		switch {
 		case req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
-			err = &symlinkError{target: res.File.Target}
+			err = &symlinkError{target: res.File.Target, before: len(path.dirs)}
 		case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
 			err = errPathNotFound // a directory the walk found, removed since
 		}
-		return createResponse{}, err
+		return stopped(s, a.Name, err)
 	}
 	open := protocol.Open{Tree: t.ID, Ref: res.Ref, Access: res.Granted, WriteThrough: a.CreateOptions&wire.FileWriteThrough != 0}
 	if open.ID, err = s.Files.Add(open); err != nil {
 		if errors.Is(err, core.ErrNoTree) {
 			h.closeAll(ctx, r, []protocol.Open{open})
 		}
-		return createResponse{}, err
+		return createAnswer{}, err
 	}
 	setCurrent(s, open)
-	return createReply(t, &a, open.ID, req.Disposition, res), nil
+	return createAnswer{createResponse: createReply(t, &a, open.ID, req.Disposition, res)}, nil
+}
+
+// stopped is the answer of a CREATE of name on s's tree that err ends: a symbolic
+// link's comes with the link, for the client to follow, and a link whose target
+// cannot be shown is refused for that instead.
+func stopped(s *protocol.State, name string, err error) (createAnswer, error) {
+	link, ok := errors.AsType[*symlinkError](err)
+	if !ok {
+		return createAnswer{}, err
+	}
+	target, relative, unshown := translate.TargetToSMB(link.target, s.Tree.Names)
+	if unshown != nil {
+		return createAnswer{}, unshown
+	}
+	s.OwnBody = true
+	return createAnswer{Stopped: &wire.Symlink{Target: target, Relative: relative, Unparsed: unparsed(name, link.before)}}, err
+}
+
+// unparsed is what follows, in a CREATE's path, the component that before others
+// precede, its separator first (MS-SMB2 2.2.2.2.1.1).
+//
+// decision: a link's stream or its "::$DATA" is unparsed too, colon first, so a
+// client that puts the target in the link's place still asks for the same data.
+// MS-SMB2 shows a path past a directory's link alone. Overturned by a Windows server shown to
+// count no stream.
+func unparsed(path string, before int) string {
+	for range before {
+		_, path, _ = strings.Cut(path, `\`)
+	}
+	if i := strings.IndexAny(path, `\:`); i >= 0 {
+		return path[i:]
+	}
+	return ""
 }
 
 // openRequest is the Open a asks on t but for where its path leads, and the

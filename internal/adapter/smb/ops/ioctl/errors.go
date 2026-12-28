@@ -1,6 +1,9 @@
 package ioctl
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // The answers a control code returns beside its reply that MS-SMB2 3.3.4.4
 // does not count as failures. IOCTL's rows name the command and not the code,
@@ -17,3 +20,20 @@ var (
 	// states (FSCTL_SRV_COPYCHUNK, FSCTL_SRV_COPYCHUNK_WRITE).
 	ErrCopyLimits = errors.New("smb: a copy past the server's limits")
 )
+
+// The failures a control code answers of its own.
+var (
+	// ErrNotReparsePoint is a reparse point asked of a file that is none.
+	ErrNotReparsePoint = errors.New("smb: the file is no reparse point")
+	// ErrBufferTooSmall is every TooSmall.
+	ErrBufferTooSmall = errors.New("smb: the client's buffer is too small for the answer's fixed part")
+)
+
+// TooSmall is an answer whose fixed part, of that many bytes, the client has no
+// room for, which it is told (MS-SMB2 2.2.2.2).
+type TooSmall uint32
+
+func (n TooSmall) Error() string { return fmt.Sprintf("%v, %d bytes", ErrBufferTooSmall, uint32(n)) }
+
+// Is reports whether target is ErrBufferTooSmall.
+func (TooSmall) Is(target error) bool { return target == ErrBufferTooSmall }

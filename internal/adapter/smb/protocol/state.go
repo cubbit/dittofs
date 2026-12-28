@@ -39,6 +39,12 @@ type State struct {
 	// router sets for each member of a chain that shares the State.
 	Charge uint16
 
+	// OwnBody is whether the command's encoder writes the body of a reply whose
+	// status is not success: its own response, or an ERROR response with data.
+	// The handler sets it, and the header stage takes it as it encodes that
+	// reply, to which it then adds no ERROR response.
+	OwnBody bool
+
 	// TreeMade is set with a Tree that a TREE_CONNECT earlier in the chain
 	// made, which tells a related member naming that tree from one whose tree
 	// is not the one its signature and encryption were checked against.

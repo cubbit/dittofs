@@ -128,8 +128,9 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 // Encode appends the reply's header for s and, for a status other than
 // success, the ERROR response's body, which a refusal answered with a status
 // alone needs (RFC 22 §16.5, MS-SMB2 3.3.4.4). A success's body is its
-// command's. A TREE_CONNECT's success names the tree it made, which its
-// request could not (MS-SMB2 3.3.5.7).
+// command's, and so is that of a reply whose handler set State.OwnBody. A
+// TREE_CONNECT's success names the tree it made, which its request could not
+// (MS-SMB2 3.3.5.7).
 func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
@@ -159,13 +160,15 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	if s == 0 && v.h.Command() == wire.CommandTreeConnect && v.state != nil && v.state.Tree != nil {
 		(*wire.Header)(out.B[at:]).SetTreeID(v.state.Tree.ID)
 	}
-	// decision: every status but success gets the ERROR body here, though RFC
-	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
-	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
-	// STATUS_MORE_PROCESSING_REQUIRED on SESSION_SETUP, and an error response
-	// carrying the command's error data, as STATUS_STOPPED_ON_SYMLINK's on
-	// CREATE. No command served here answers one. Overturned by the first that
-	// does: this codec then leaves that pair's body to the command's encoder.
+	// decision: whose body it is comes from the handler and not from the command
+	// and status, which do not tell a copy past the server's limits, answered
+	// with them, from one that does not decode. It is taken once, so a member
+	// after it in the chain, or a second reply with a status alone, has the
+	// ERROR body. Overturned if core comes to hand this stage the reply.
+	if v.state != nil && v.state.OwnBody {
+		v.state.OwnBody = false
+		return nil
+	}
 	if s != 0 {
 		out.B = wire.AppendError(out.B)
 	}

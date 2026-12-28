@@ -3064,7 +3064,9 @@ link).
   to `/`; one that is absolute in Windows terms (a drive letter, or `\??\`) is
   stored as given and resolves nowhere over NFS. A target with a component
   case 3 would hide is refused on query with
-  `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered.
+  `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered. So is a target longer
+  than a reparse buffer's 16-bit length holds twice, 16,380 UTF-16 code units
+  (MS-FSCC 2.1.2.4).
 - The server does not follow symlinks for the client: a link is always
   returned to the client to resolve.
 
@@ -3097,7 +3099,8 @@ link).
 - Other tags are refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)).
 - `GET_REPARSE_POINT` on a file that is no reparse point is
   `STATUS_NOT_A_REPARSE_POINT`, and with an output buffer smaller than the
-  reparse header `STATUS_BUFFER_TOO_SMALL` (MS-FSA 2.1.5.10.14). A buffer that
+  reparse header `STATUS_BUFFER_TOO_SMALL` (MS-FSA 2.1.5.10.14), with the
+  header's 8 bytes as the size needed in its error data (MS-SMB2 2.2.2.2). A buffer that
   holds the header and not the whole reply gets what fits,
   `STATUS_BUFFER_OVERFLOW` (MS-FSCC 2.3.28; MS-SMB2 3.3.5.15).
 
@@ -3853,7 +3856,8 @@ holds the ranges that fit (below), and an error response carrying the command's
 error data,
 as `STATUS_STOPPED_ON_SYMLINK`'s does ([§12.4](#12.4%20Reparse%20points)) and
 `STATUS_BUFFER_TOO_SMALL`'s to a security `QUERY_INFO`, the size needed
-([§11](#11.%20Security%20descriptors)): the `CREATE` or `QUERY_INFO` handler
+([§11](#11.%20Security%20descriptors)), and to an `IOCTL`, the least size its
+control code answers in ([§12.4](#12.4%20Reparse%20points)): the `CREATE`, `QUERY_INFO` or `IOCTL` handler
 returns its reply beside that status, as RFC 20 §4.7 lets an NFSv3 failure
 return its WCC data, and that command's encoder writes the whole error response,
 with the symlink error data (MS-SMB2 2.2.2.2.1) or the size needed, or the
@@ -3865,7 +3869,7 @@ code `STATUS_FS_DRIVER_REQUIRED`.
 The error table marks MS-SMB2 3.3.4.4's pairs above, and `STATUS_BUFFER_OVERFLOW`
 in an `FSCTL_GET_REPARSE_POINT` response, `NotFailure`, so a related member after
 one runs, as MS-SMB2 3.3.5.2.7.2 fails a related member only after a failure; an
-error response that carries error data, as those two do, stays a failure
+error response that carries error data, as those do, stays a failure
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 Each pair reaches the runner as an error its handler returns beside the reply
 its encoder writes the body from
@@ -3929,11 +3933,12 @@ included, with `ErrNoSession`, `STATUS_USER_SESSION_DELETED`, the status
 > is seen to act on Windows' code.
 
 > decision: the symlink error data reaches the wire through the `CREATE`
-> reply, and the size a security query needs through the `QUERY_INFO` reply, so
-> nothing carries either from the handler to the header codec. A
-> handler returning its reply beside its error is what an NFSv3 failure
-> already does for its WCC data, and the header codec tells the exception
-> from the command and the status, as it does the others, so
+> reply, and the size a security query or a control code needs through the
+> `QUERY_INFO` or `IOCTL` reply, as an NFSv3 failure returns its WCC data
+> beside its error. The handler marks the request's state when its command's
+> encoder writes the body, and the header codec, which would otherwise append
+> the error response, takes the mark: the command and the status cannot say it,
+> since a copy past the server's limits and one that does not decode share both.
 > `HeaderCodec.Encode` is unchanged.
 
 **Malformed headers.** A message shorter than the 64-byte SMB2 header, a header
