@@ -1798,7 +1798,7 @@ store owns the pool or the detached-buffer cap. The throttle limit is exported a
 | `syncer_refused_total` | counter | calls refused, labelled `reason` = `unhealthy`, `queue_full`, `waiters_full`, `displaced` (a queued transfer refused for a flow below its share of the waiter bound), `evicted` (speculation evicted for a demand) or `closed` |
 | `syncer_detached_buffers` | gauge | chunk buffers held by detached callers, against the detached-buffer cap ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)) |
 | `syncer_detached_buffers_limit` | gauge | the detached-buffer cap ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) |
-| `syncer_waiters` | gauge | queued transfers no join converted, joined callers, and the starter of each queued transfer a join converted, counted outside both; only the first count against the half's waiter bound, and joined callers against their flow's cap ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
+| `syncer_waiters` | gauge | queued transfers no join converted, joined callers, and the starter of each transfer a join converted, queued or running, counted outside both; only the first count against the half's waiter bound, and joined callers against their flow's cap ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
 | `syncer_waiters_limit` | gauge | the half's waiter bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) |
 
 **Transfers** — what moved, and how it ended?
@@ -1985,16 +1985,19 @@ Joining requires each of the following:
   detached ([§1.3](#1.3%20Interface)), each at the chunk it has reached, and fetch again on their
   own flows. A share being removed is not a failure of another share's read.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
-  error, unless it is a verification failure of bytes the caller was not owed and
-  its own get never reads: another chunk, or a whole-block get's header or layout.
-  That caller fetches the rest of its want again; the next demand after it starts a fresh fetch. A remembered failure is a
+  error, unless it is a verification failure the caller's own get may never read:
+  of another chunk, or one that names no chunk, such as a whole-block get's header
+  or layout, another range, or a body cut short. That caller fetches the rest of
+  its want again, and its own get tells; the next demand after it starts a fresh fetch. A remembered failure is a
   latch ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 - **A demand joining a speculative fetch promotes it.** From then on it is a
   demand and [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) applies to it as one; a reader **MUST NOT** wait at
-  speculative priority because a guess got there first. A guess still queued
-  when its own caller is the only one left, every demand that joined it gone,
-  goes back to its own class, which may refuse it as it refuses a new guess.
-  One that another caller still waits on stays a demand.
+  speculative priority because a guess got there first. A guess still queued,
+  and not dispatched yet, when its own caller is the only one left, every demand
+  that joined it gone, goes back to its own class, which may refuse it as it
+  refuses a new guess. One that another caller still waits on, or that was
+  dispatched and queued again, stays a demand. A background read stays a demand
+  too: a refusal would fail a reader that still wants it.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach
@@ -2149,7 +2152,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) abandonable | Cancel a `Prefetch` mid-stream while a demand has joined it; assert the demand completes and nothing fails. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) failure window | Pass the probe while failing every put with `ErrTransient` for the window, then again with `ErrDenied`; assert the store turns put-unhealthy and stays get-healthy, that the shared probe passing does not clear it, that its own-namespace put probe passing does, and that puts are retried once per re-admission backoff for a denial, not continuously, while a transient failure turns it again a window later. Fail every put with `ErrCorrupt` for the window; assert put-unhealthy. Fail every call for the window with `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error or a local error instead; assert the store stays healthy. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throughput floor | Trickle every put to a store below the floor; assert they fail within the interval and count toward health. Share a link just above the floor among the whole pool, so each transfer is below it and the aggregate is not; assert none fails. Stop one transfer's bytes entirely while the aggregate is healthy; assert it fails as stalled and does not count toward health. Stall a reader of a fetch instead; assert the transfer does not fail. Hold a put inside `src` past the first-byte bound; assert it fails at the bound, as a stalled network would. |
-| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
+| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Fail verification of a chunk one joined caller was not owed, or with a failure that names no chunk; assert that caller fetches its want again and is served. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
 | [§1.3](#1.3%20Interface) lifecycle | Call on a closed flow and after `Close`; assert both fail. Assert `Close` returns only when transfers have ended, and that `src` is never called after `Upload` returns. |
 | [§1.3](#1.3%20Interface) stream rules | Assert an error is yielded once and ends the stream, and that leaving the loop stops the store's read. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) store level | Run eight flows on a slow store and one on a healthy one; assert the healthy store's flow starts within one round and that, while the healthy store has work waiting, no dispatch takes the slow store past its cap. Let the slow store hold its cap while the healthy store has work and holds no worker; assert the next free worker goes to the healthy store. |

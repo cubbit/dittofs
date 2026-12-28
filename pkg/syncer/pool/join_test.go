@@ -99,17 +99,22 @@ func TestCallsOfOneChunkMakeOneGet(t *testing.T) {
 // is yielded its chunk from that one get; once the whole-block fetch has
 // handed chunks, a chunk call makes a get of its own rather than wait on a
 // fetch that may have passed it (a whole-block flight joined after it passed
-// the chunk would never yield it).
+// the chunk would never yield it). A call of two chunks past it looks for a
+// flight of its second chunk among positions a whole-block flight does not
+// have (a search that slices a whole-block flight's empty want past what it
+// handed panics).
 func TestChunkCallJoinsAWholeBlockFetchNotYetPastIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		heldAt int // the chunk the whole-block get is held at
-		chunk  int // the chunk the second call asks
+		chunk  int // the first chunk the second call asks
+		n      int // how many chunks it asks
 		gets   int
 		joined uint64
 	}{
-		{"before its first chunk", 0, 2, 1, 1},
-		{"past the chunk", 2, 0, 2, 0},
+		{"before its first chunk", 0, 2, 1, 1, 1},
+		{"past the chunk", 2, 0, 1, 2, 0},
+		{"past two chunks", 2, 0, 2, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prof.Watch(t, prof.Options{})
@@ -123,15 +128,15 @@ func TestChunkCallJoinsAWholeBlockFetchNotYetPastIt(t *testing.T) {
 				release, _ := e.faults(t).Hold(remote.DirGet, at, 1)
 				whole := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
 				synctest.Wait()
-				chunk := fetchAsync(e.f.Fetch(t.Context(), name, ranges[tc.chunk:tc.chunk+1], nil))
+				chunk := fetchAsync(e.f.Fetch(t.Context(), name, ranges[tc.chunk:tc.chunk+tc.n], nil))
 				synctest.Wait()
 
 				release()
 				if res := <-whole; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
 					t.Errorf("the whole-block call yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
 				}
-				if res := <-chunk; len(res.errs) != 0 || !sameChunks(res.cs, cs[tc.chunk:tc.chunk+1]) {
-					t.Errorf("the chunk call yielded %x and %v, want chunk %d and no error", hashes(res.cs), res.errs, tc.chunk)
+				if res := <-chunk; len(res.errs) != 0 || !sameChunks(res.cs, cs[tc.chunk:tc.chunk+tc.n]) {
+					t.Errorf("the chunk call yielded %x and %v, want %d chunks from chunk %d and no error", hashes(res.cs), res.errs, tc.n, tc.chunk)
 				}
 				if got := gets(e.mem); len(got) != tc.gets {
 					t.Errorf("%d gets reached the store, want %d", len(got), tc.gets)
@@ -435,6 +440,102 @@ func TestAGuessGoesBackOnlyWhenItsLastDemandLeaves(t *testing.T) {
 			if res := <-o; len(res.errs) != 0 {
 				t.Errorf("Prefetch %d of the full queue yielded %v, want no error", i, res.errs)
 			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A demand that joins A's queued background read and is cancelled, once A's
+// background queue has filled meanwhile, leaves the read queued where it is:
+// A's read is yielded its block (a read moved back to its own full queue is
+// refused queue_full, failing a live read because another flow's demand
+// left).
+func TestACancelledDemandFailsNoBackgroundReadItJoined(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const queueLen = pool.QueueMultiple // at a pool of 1
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		name, cs, _ := e.putBlock(t, 1)
+		a, err := e.s.OpenFlow(e.id, true)
+		if err != nil {
+			t.Fatalf("OpenFlow(background) = %v, want nil", err)
+		}
+		b := openFlow(t, e.s, e.id)
+
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+		synctest.Wait()
+		read := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		demand := fetchAsync(b.Fetch(ctx, name, nil, nil))
+		synctest.Wait()
+		if ss := e.storeStats(t); ss.Rehomed != 1 {
+			t.Fatalf("Rehomed = %d, want 1: the demand re-homed A's queued read", ss.Rehomed)
+		}
+		var others []<-chan result
+		for i := range queueLen {
+			other, _, _ := e.putBlock(t, 2+i)
+			others = append(others, fetchAsync(a.Fetch(t.Context(), other, nil, nil)))
+			synctest.Wait()
+		}
+		cancel()
+		if res := <-demand; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+			t.Fatalf("the cancelled demand yielded %v, want context.Canceled once", res.errs)
+		}
+
+		release()
+		if res := <-holder; len(res.errs) != 0 {
+			t.Errorf("the holder yielded %v, want no error", res.errs)
+		}
+		if res := <-read; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("A's background read yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		for i, o := range others {
+			if res := <-o; len(res.errs) != 0 {
+				t.Errorf("background read %d of the full queue yielded %v, want no error", i, res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A joiner of chunk 0 in a ranged fetch whose last range is past the chain's
+// bound is yielded chunk 0 from a get of its own: the fetch's ErrCorrupt
+// names no chunk, so it may not be the joiner's (a joiner yielded every
+// unnamed failure fails a read its own get serves).
+func TestJoinerOfARangedFetchRefetchesPastAFailureNamingNoChunk(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const pastBound = 1 << 40 // a range length past any chain's decode bound
+		e := newFetchEnv(t, 1)
+		held, _, _ := e.putBlock(t, 0)
+		name, cs, ranges := e.putBlock(t, 1)
+		bad := slices.Clone(ranges)
+		bad[len(bad)-1].Range.Len = pastBound
+
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), held, nil, nil))
+		synctest.Wait()
+		starter := fetchAsync(e.f.Fetch(t.Context(), name, bad, nil))
+		synctest.Wait()
+		joined := e.storeStats(t).Joined
+		joiner := fetchAsync(e.f.Fetch(t.Context(), name, ranges[:1], nil))
+		synctest.Wait()
+		if got := e.storeStats(t).Joined - joined; got != 1 {
+			t.Fatalf("%d callers joined, want the joiner of chunk 0", got)
+		}
+
+		release()
+		if res := <-holder; len(res.errs) != 0 {
+			t.Errorf("the holder yielded %v, want no error", res.errs)
+		}
+		if res := <-starter; len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrCorrupt) {
+			t.Errorf("the starter yielded %d chunks and %v, want none and one error wrapping remote.ErrCorrupt", len(res.cs), res.errs)
+		}
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs[:1]) {
+			t.Errorf("the joiner of chunk 0 yielded %x and %v, want chunk 0 and no error", hashes(res.cs), res.errs)
 		}
 		noWaiters(t, e.s)
 	})
@@ -807,6 +908,39 @@ func TestLateCallerFetchesWhatWentPastAndJoinsTheRest(t *testing.T) {
 		}
 		if ss := storeStats(t, e.s, id, pool.FetchHalf); ss.Joined != 1 {
 			t.Errorf("Joined = %d, want 1, the late caller's join for the chunks still to come", ss.Joined)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A late caller whose want names chunk 2 twice, second and last, stops its
+// own get at the first: it fetches chunk 0 alone, then joins the fetch for
+// chunk 2, and is yielded its want in order (a search keyed on a chunk's last
+// place in the want fetches chunks 0, 2 and 1 on its own).
+func TestLateCallerStopsItsOwnGetAtTheFirstPlaceOfAChunkAFlightBrings(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 2)
+		name, cs, ranges := e.putBlock(t, 1)
+		rec := &wantsRecorder{Store: e.codec}
+		id := registerStore(t, e.s, "recorded", rec)
+		f := openFlow(t, e.s, id)
+		release, _ := e.faults(t).Hold(remote.DirGet, ranges[2].Range.Off-ranges[0].Range.Off, 1)
+		first := fetchAsync(f.Fetch(t.Context(), name, ranges, nil))
+		synctest.Wait()
+		want := []remote.ChunkRange{ranges[0], ranges[2], ranges[1], ranges[2]}
+		late := fetchAsync(f.Fetch(t.Context(), name, want, nil))
+		synctest.Wait()
+
+		release()
+		if res := <-first; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the first caller yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if res, wantCs := <-late, []remote.Chunk{cs[0], cs[2], cs[1], cs[2]}; len(res.errs) != 0 || !sameChunks(res.cs, wantCs) {
+			t.Errorf("the late caller yielded %x and %v, want %x and no error", hashes(res.cs), res.errs, hashes(wantCs))
+		}
+		if asked := rec.asked(); len(asked) < 2 || !slices.Equal(asked[1], ranges[:1]) {
+			t.Errorf("gets asked %v, want the late caller's first get of chunk 0 alone, %v", asked, ranges[:1])
 		}
 		noWaiters(t, e.s)
 	})
