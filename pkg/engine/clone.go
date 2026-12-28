@@ -781,7 +781,7 @@ func (e *Engine) runClone(c *cloneRun) {
 // failures in a row raise removal_stalled. A copy refused because a loss
 // split a run past what was reserved is retried after sizing and reserving
 // again. Sizing again narrows again, so a source the store answers stale
-// or delayed for fails the copies here, before phase 1's check for an
+// for, or fails for, fails the copies here, before phase 1's check for an
 // ended destination; the source's registration keeps it from going, as at
 // phase 1. A failure that never clears pins the destination's guard and both
 // registrations until Close, which leaves the clone to the next start's

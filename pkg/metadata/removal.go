@@ -730,9 +730,10 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 
 // logLost counts and logs at Error each extent of file a committed clone
 // batch carried as Lost from a source ref whose chunk record is gone or names
-// a deleted block: uncarved, read from a copy the journal holds there, else
-// Lost. It logs once per carried extent, however often the batch was
-// retried: a ref two batches carry is two extents.
+// a deleted block, left uncarved: the destination reads a copy the journal
+// holds there, else Lost. The fault is the source's, so a released
+// destination's batch logs it too. It logs once per carried extent, however
+// often the batch was retried: a ref two batches carry is two extents.
 //
 // decision: the count lives in the log line, a running count of the store's,
 // as RFC 6 §10.2 names no series for this backstop, which a correct store
@@ -742,7 +743,7 @@ func (c Content) logLost(share entity.ShareID, file entity.FileID, lost []entity
 	for _, x := range lost {
 		n := c.s.lostCarried.Add(1)
 		if c.log != nil {
-			c.log.Error("a clone met a source ref with no chunk", "share", share, "file", file,
+			c.log.Error("a clone carried a source ref with no chunk as lost", "share", share, "file", file,
 				"off", x.Offset, "len", x.Length, "lost", n)
 		}
 	}

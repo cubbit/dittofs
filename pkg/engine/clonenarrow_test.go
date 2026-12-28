@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -191,9 +192,9 @@ func TestAHeldRunOverAGoneChunkIsCopied(t *testing.T) {
 				t.Errorf("reserved %d bytes, want %d", reserved, w)
 			}
 			r.read(t, dst, 0, p)
-			// The adoption still meets the two refs with no chunk, the store's
+			// The adoption still carries the two refs with no chunk, the store's
 			// fault, and logs each, though the destination reads its copy there.
-			if got := strings.Count(r.logs.String(), "a clone met a source ref with no chunk"); got != 2 {
+			if got := strings.Count(r.logs.String(), lostLine+`" share=`+r.share.ID.String()+" file="+dst.String()); got != 2 {
 				t.Errorf("logged %d lines of a ref with no chunk, want 2:\n%s", got, r.logs.String())
 			}
 		})
@@ -338,27 +339,30 @@ func TestACloneWithoutAFlowCopiesEveryHeldRun(t *testing.T) {
 // file f failing with the store's ErrStale, as for a file gone.
 type staleCovering struct {
 	engine.Content
-	f entity.FileID
+	f atomic.Pointer[entity.FileID]
 }
 
 func (c *staleCovering) Covering(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
-	if f != c.f {
+	if p := c.f.Load(); p == nil || *p != f {
 		return c.Content.Covering(ctx, s, f, off, n)
 	}
 	return func(yield func(entity.Span, error) bool) { yield(entity.Span{}, entity.ErrStale) }
 }
 
 // A source the store answers stale for at the clone's narrowing is answered
-// ErrStale, the store's answer, never a journal failure.
+// ErrStale, the store's answer, never a journal failure, and copies nothing.
 func TestACloneOfASourceTheStoreCallsStaleIsStale(t *testing.T) {
 	stale := &staleCovering{}
 	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { stale.Content = c; return stale }})
 	p := payload(narrowChunk, 17)
 	src, _ := r.heldFile(t, "src", p)
 	dst := r.create(t, "dst")
-	stale.f = src
+	stale.f.Store(&src)
 	if err := r.e.Clone(bounded(t), r.share.ID, src, r.share.ID, dst, vfserr.Extent{Len: int64(len(p))}); !errors.Is(err, vfserr.ErrStale) {
 		t.Fatalf("Clone of a source the store calls stale = %v, want ErrStale", err)
+	}
+	if got := r.copiedTo(t, dst); len(got) != 0 {
+		t.Errorf("copies %v, want none from a clone refused before its journal step", got)
 	}
 }
 
@@ -386,17 +390,26 @@ func (r *remoteRig) shareInNamespace(t *testing.T, name string) entity.ShareID {
 // share has one: the destination could not read an adopted ref, so the held
 // run is copied and the destination reads the source's bytes.
 func TestACloneIntoAShareWithoutAFlowIsNotNarrowed(t *testing.T) {
-	r := newRemote(t, rigOpts{clones: true})
+	var calls *coveringCalls
+	r := newRemote(t, rigOpts{clones: true, content: func(c engine.Content) engine.Content { calls = &coveringCalls{Content: c}; return calls }})
 	other := r.shareInNamespace(t, "other")
 	p := payload(2*narrowChunk, 16)
 	src, v := r.heldFile(t, "src", p)
 	r.carveHeld(t, src, 0, p, v)
 	dst := r.createIn(t, other, "dst")
+	before := len(calls.of(src))
 	if err := r.e.Clone(bounded(t), r.share.ID, src, other, dst, vfserr.Extent{Len: int64(len(p))}); err != nil {
 		t.Fatalf("Clone into the other share: %v", err)
 	}
+	if got := calls.of(src)[before:]; len(got) != 0 {
+		t.Errorf("covering lookups of the source %v, want none", got)
+	}
 	r.readIn(t, other, dst, 0, p)
 }
+
+// lostLine is the store's log line for a source ref a clone carries with no
+// chunk.
+const lostLine = "a clone carried a source ref with no chunk as lost"
 
 // gone is how a carved row loses its chunk: the record gone with its block's,
 // as a block pruned under a wrong count leaves them, or only the block's
@@ -441,7 +454,7 @@ func TestACloneCarriesARefWithNoChunkAsLost(t *testing.T) {
 			}
 			var lines []string
 			for l := range strings.Lines(r.logs.String()) {
-				if strings.Contains(l, "a clone met a source ref with no chunk") {
+				if strings.Contains(l, lostLine) {
 					lines = append(lines, l)
 				}
 			}
