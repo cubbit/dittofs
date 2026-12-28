@@ -164,11 +164,12 @@ func (t *tenant) nextDue(now time.Duration) time.Duration {
 // entered or last succeeded, through a pause too. At it the item is dispatched
 // once more with Expired set, and the key leaves whatever that run reports,
 // unless a post marked it meanwhile, which is new work: its deadline starts
-// again at its next failure. Only a key running or in backoff is marked
-// (§6.1.1), so a post that finds it pending, even with its backoff and deadline
-// both over, merges into the Expired item and leaves with it. Expired is
-// decided at the dispatch, so what held the item back cannot hide it. Withdraw
-// this if a source with a deadline needs an expired item kept.
+// again at its next failure. Above a shrunk reservation it leaves even marked.
+// Only a key running or in backoff is marked (§6.1.1), so a post that finds it
+// pending, even with its backoff and deadline both over, merges into the
+// Expired item and leaves with it. Expired is decided at the dispatch, so what
+// held the item back cannot hide it. Withdraw this if a source with a deadline
+// needs an expired item kept.
 func (t *tenant) expire(e *entry, now time.Duration) {
 	e.item.Expired = e.expiry > 0 && e.expiry <= now
 
