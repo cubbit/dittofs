@@ -47,7 +47,7 @@ type journalStats struct {
 	// a share's files for its limit, so no other share's bytes are released
 	// for it.
 	Entries map[journal.FileID][]journal.IndexEntry
-	// Stranded is the engine's own set of the journal's stranded tags, whose
+	// Stranded is the journal's stranded tags, from the engine's own list, whose
 	// bytes are never released.
 	Stranded []journal.ShareTag
 }
