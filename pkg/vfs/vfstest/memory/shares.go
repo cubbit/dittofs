@@ -1,12 +1,14 @@
 package memory
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
@@ -37,6 +39,13 @@ func (s *Service) AddShare(t *testing.T, name, path string) (vfs.ShareID, vfs.Ha
 func (s *Service) Grant(t *testing.T, share vfs.ShareID, p vfs.Principal) {
 	t.Helper()
 	s.grant(t, share, p, entity.AccessReadWrite)
+}
+
+// GrantEveryone gives every caller read and write on share, one that proved
+// nothing included.
+func (s *Service) GrantEveryone(t *testing.T, share vfs.ShareID) {
+	t.Helper()
+	s.grant(t, share, entity.Everyone, entity.AccessReadWrite)
 }
 
 // grant sets p's grant on share to a, replacing any it holds.
@@ -112,6 +121,21 @@ func (s *Service) SMBFlags(t *testing.T, share vfs.ShareID, flags vfs.SMBFlags) 
 	ep.SMB = flags
 	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
 	must(t, err)
+}
+
+// RenameServer sets identity.netbios_name to name, the server's own name
+// from then on.
+func (s *Service) RenameServer(t testing.TB, name string) {
+	t.Helper()
+	cp := s.Store.Store.ControlPlane()
+	scope := entity.SettingScope{Kind: entity.ScopeInstallation}
+	was, _, err := cp.Setting(t.Context(), scope, identity.NetBIOSNameSetting)
+	must(t, err)
+	value, err := json.Marshal(name)
+	must(t, err)
+	_, err = cp.PutSetting(t.Context(), entity.Setting{Scope: scope, Key: identity.NetBIOSNameSetting, Value: value}, was.Generation)
+	must(t, err)
+	s.reapply(t)
 }
 
 // SquashRoot sets whether share's export policy squashes a root caller to

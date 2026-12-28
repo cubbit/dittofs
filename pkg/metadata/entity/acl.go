@@ -434,18 +434,7 @@ func (a ACL) WithMode(mode uint32, owner Principal, dir bool) ACL {
 			masked = masked || e.Who != owner && e.Who.named()
 			limited = e.limited(mode, owner, dir)
 		}
-		if limited == e.Mask {
-			out.Entries = append(out.Entries, e)
-			continue
-		}
-		if e.Inheritable() {
-			kept := e
-			kept.Flags |= ACEInheritOnly
-			out.Entries = append(out.Entries, kept)
-			e.Flags &^= ACEFileInherit | ACEDirInherit | ACENoPropagate
-		}
-		e.Mask = limited
-		out.Entries = append(out.Entries, e)
+		out.Entries = appendLimited(out.Entries, e, limited)
 	}
 	has := out.Mode(owner)
 	for _, c := range []struct {
@@ -457,6 +446,23 @@ func (a ACL) WithMode(mode uint32, owner Principal, dir bool) ACL {
 		}
 	}
 	return out
+}
+
+// appendLimited adds e, an entry whose mask is limited to m, to es. One both
+// effective and inheritable that the limit narrows becomes two: an unchanged
+// inherit-only copy, for its children, and the limited effective one.
+func appendLimited(es []ACE, e ACE, m AccessMask) []ACE {
+	if m == e.Mask {
+		return append(es, e)
+	}
+	if e.Inheritable() {
+		kept := e
+		kept.Flags |= ACEInheritOnly
+		es = append(es, kept)
+		e.Flags &^= ACEFileInherit | ACEDirInherit | ACENoPropagate
+	}
+	e.Mask = m
+	return append(es, e)
 }
 
 // limited is e's mask limited to the bits mode gives its class on a file
@@ -526,68 +532,70 @@ func (a ACL) Fits() bool {
 	return true
 }
 
-// Inherit is the ACL a new file, or a new directory when dir, created under a
-// directory holding a, gets, as RFC 8881 §6.4.3 and MS-DTYP 2.5.3.4 derive
-// it; ok is false when nothing is inherited, and the new file's mode then
-// governs with no stored ACL.
+// Inherit is the ACL a new file, or a new directory when dir, that owner owns
+// gets, created under a directory holding a (RFC 19 §4.4); ok is false when
+// nothing is inherited, and the new file's mode then governs with no stored
+// ACL.
 //   - A new file gets an effective copy of each file-inherit entry.
-//   - A new directory gets an effective copy of each directory-inherit
-//     entry, which, unless it is no-propagate, it also keeps for its own
-//     children; a file-inherit entry passes through it inherit-only.
-//   - In an effective copy CREATOR OWNER and CREATOR GROUP become owner and
-//     group; the copy that propagates keeps them, inherit-only.
+//   - A new directory gets one effective copy of each directory-inherit
+//     entry, which keeps the inherit flags unless it is no-propagate; an entry
+//     with file inherit alone passes through it inherit-only.
+//   - A copy naming CREATOR OWNER or CREATOR GROUP names OWNER@ or GROUP@, so
+//     it follows a later chown.
 //   - mode then applies as an and, limiting each effective allow to the
 //     bits mode gives its class as chmod's merge would (limited), never
-//     adding an entry or a right.
+//     adding a right.
 //
 // Audit and alarm entries are inherited by the same rules, unlimited.
-func (a ACL) Inherit(dir bool, owner, group Principal, mode uint32) (ACL, bool) {
-	out := ACL{
-		Entries: inherit(a.Entries, dir, owner, group),
-		Audit:   inherit(a.Audit, dir, owner, group),
-	}
-	if len(out.Entries) == 0 && len(out.Audit) == 0 {
+func (a ACL) Inherit(dir bool, owner Principal, mode uint32) (ACL, bool) {
+	entries := inherit(a.Entries, dir)
+	out := ACL{Audit: inherit(a.Audit, dir)}
+	if len(entries) == 0 && len(out.Audit) == 0 {
 		return ACL{}, false
 	}
-	for i, e := range out.Entries {
+	for _, e := range entries {
+		m := e.Mask
 		if e.Effective() && e.Type == ACEAllow {
-			out.Entries[i].Mask = e.limited(mode, owner, dir)
+			m = e.limited(mode, owner, dir)
 		}
+		out.Entries = appendLimited(out.Entries, e, m)
 	}
 	return out, true
 }
 
-func inherit(es []ACE, dir bool, owner, group Principal) []ACE {
+// inherit is the copies of es a new file, or a new directory when dir, gets,
+// at most one of each (RFC 19 §4.4's table).
+func inherit(es []ACE, dir bool) []ACE {
 	const flow = ACEFileInherit | ACEDirInherit | ACENoPropagate | ACEInheritOnly
 	var out []ACE
 	for _, e := range es {
-		file, sub := e.Flags&ACEFileInherit != 0, e.Flags&ACEDirInherit != 0
-		propagates := dir && e.Flags&ACENoPropagate == 0
-		effective := (!dir && file) || (dir && sub)
-		if effective {
-			c := e
-			c.Flags = c.Flags&^flow | ACEInherited
-			switch c.Who {
-			case CreatorOwner:
-				c.Who = owner
-			case CreatorGroup:
-				c.Who = group
-			}
-			out = append(out, c)
+		file, sub, ends := e.Flags&ACEFileInherit != 0, e.Flags&ACEDirInherit != 0, e.Flags&ACENoPropagate != 0
+		switch {
+		case !dir && file, dir && sub && ends:
+			e.Flags &^= flow
+		case !dir, ends, !file && !sub:
+			continue
+		case sub:
+			e.Flags &^= ACEInheritOnly
+		default:
+			e.Flags |= ACEInheritOnly
 		}
-		if propagates && (file || sub) {
-			c := e
-			c.Flags = c.Flags | ACEInheritOnly | ACEInherited
-			out = append(out, c)
+		e.Flags |= ACEInherited
+		switch e.Who {
+		case CreatorOwner:
+			e.Who = Owner
+		case CreatorGroup:
+			e.Who = OwnerGroup
 		}
+		out = append(out, e)
 	}
 	return out
 }
 
 // Stored is the ACL as the store keeps it: an inheritable entry naming
 // CREATOR OWNER or CREATOR GROUP is inherit-only, since those match no caller
-// and act only through inheritance, which turns them into effective entries
-// for the new file's owner or group.
+// and act only through inheritance, which turns them into OWNER@ and GROUP@
+// entries on the new file.
 func (a ACL) Stored() ACL {
 	out := ACL{Flags: a.Flags, Entries: append([]ACE(nil), a.Entries...), Audit: append([]ACE(nil), a.Audit...), AuditFlags: a.AuditFlags}
 	for i, e := range out.Entries {
@@ -617,8 +625,7 @@ func (a ACL) LimitsOwner() bool {
 // root is invalid too, for the same reason a deny naming the unknown one is.
 //
 // decision: an entry naming a bare number (NumericUser, NumericGroup) is
-// valid here, as an inherited CREATOR OWNER or CREATOR GROUP entry becomes
-// one on a file a bare number owns; such an entry counts in Mode's classes
+// valid here, though none is made; such an entry counts in Mode's classes
 // as any named one does, and no caller matches it, since nobody acts as a
 // bare number. An entry a client sets never names one: the identity
 // server's who lookup refuses a number no record holds. Refuse it here too

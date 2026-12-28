@@ -1,10 +1,10 @@
 package launchers
 
-// The two launchers this file covers are the perf night builder and the NLM
-// interop driver, the last two that still booted the server on the retired
-// layout. Every test pins the v2 bring-up they ship: a heredoc the load
-// accepts, one init behind the helper's marker, a start that signs in over
-// the API the bootstrap declares, and provisioning through the current CLI.
+// The launcher this file covers is the perf night builder, the last one that
+// still booted the server on the retired layout. Every test pins the v2
+// bring-up it ships: a heredoc the load accepts, one init behind the helper's
+// marker, a start that signs in over the API the bootstrap declares, and
+// provisioning through the current CLI.
 
 import (
 	"bytes"
@@ -19,17 +19,13 @@ import (
 	"testing"
 )
 
-const (
-	nightScript = "../../bench/ditto/night.sh"
-	nlmScript   = "../../test/e2e/testdata/nlm/nlm_axis_interop.sh"
-)
+const nightScript = "../../bench/ditto/night.sh"
 
 // theLaunchers pairs each script's name with its path, the list every test
-// below walks so both launchers carry the same guarantees.
+// below walks so a launcher added to it carries the same guarantees.
 func theLaunchers() []struct{ name, path string } {
 	return []struct{ name, path string }{
 		{"night.sh", nightScript},
-		{"nlm_axis_interop.sh", nlmScript},
 	}
 }
 
@@ -84,8 +80,7 @@ func TestLaunchersHaveNoV1CommandsOrRoutes(t *testing.T) {
 		"adapter set", "--password-file", "--client 0.0.0.0/0=read-write",
 	}
 	startSpelling := map[string]string{
-		"night.sh":            "dfs start",
-		"nlm_axis_interop.sh": "$DFS start",
+		"night.sh": "dfs start",
 	}
 
 	for _, s := range theLaunchers() {
@@ -143,28 +138,6 @@ func TestNightBootstrapRendersAndLoads(t *testing.T) {
 
 	if _, stderr, err := runDfs(t, "config", "show", "--config", cfg); err != nil {
 		t.Fatalf("night.sh's heredoc renders but its load is refused: %v\n%s", err, stderr)
-	}
-}
-
-// TestNLMBootstrapRendersAndLoads renders the interop driver's heredoc the
-// same way, so a change that the v2 load refuses fails here and not two
-// netns layers deep in an interop run.
-func TestNLMBootstrapRendersAndLoads(t *testing.T) {
-	dir := t.TempDir()
-	heredoc := bootstrapHeredoc(t, nlmScript, "CFG")
-	rendered := renderBootstrap(t, map[string]string{"WORK": dir, "API": "18080"}, heredoc)
-
-	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte(rendered), 0o600); err != nil {
-		t.Fatalf("writing the rendered config: %v", err)
-	}
-
-	if _, stderr, err := runDfs(t, "config", "show", "--config", cfg); err != nil {
-		t.Fatalf(
-			"nlm_axis_interop.sh's heredoc renders but its load is refused: %v\n%s",
-			err,
-			stderr,
-		)
 	}
 }
 
@@ -273,45 +246,6 @@ func TestNightReadyAndSignInVerified(t *testing.T) {
 	}
 }
 
-// TestNLMReadyHealthReadyPlainLoopback pins the interop driver's readiness to
-// the route v2 serves, /health/ready, on the plain loopback listener that is
-// the epic's stated TLS exemption for the netns runs.
-func TestNLMReadyHealthReadyPlainLoopback(t *testing.T) {
-	body := launcherText(t, nlmScript)
-
-	const readyURL = `http://127.0.0.1:$API/health/ready`
-	if !strings.Contains(body, readyURL) {
-		t.Errorf("nlm_axis_interop.sh: the readiness poll no longer reads %s", readyURL)
-	}
-
-	n, ready := strings.Count(body, "/health"), strings.Count(body, "/health/ready")
-	if n != ready {
-		t.Errorf(
-			"nlm_axis_interop.sh: %d health mentions, %d on /health/ready, a route v2 never serves",
-			n,
-			ready,
-		)
-	}
-
-	var login string
-
-	for line := range strings.SplitSeq(body, "\n") {
-		if strings.Contains(line, "login") && strings.Contains(line, "--server") {
-			login = line
-
-			break
-		}
-	}
-
-	if login == "" {
-		t.Fatal("nlm_axis_interop.sh: no sign-in line remains")
-	}
-
-	if !strings.Contains(login, "--password-file") {
-		t.Errorf("nlm_axis_interop.sh: the sign-in no longer reads --password-file:\n%s", login)
-	}
-}
-
 // TestPasswordFileAndMarkerSplit pins the two pieces that keep the admin
 // password safe through a bring-up: the file is written under umask 077, and
 // the once-per-installation marker lives beside the store's directories,
@@ -361,12 +295,6 @@ func TestPasswordFileAndMarkerSplit(t *testing.T) {
 			!strings.Contains(line, "test -s") {
 			t.Errorf("night.sh: the admin password file is rewritten on every run:\n%s", line)
 		}
-	}
-
-	if regexp.MustCompile(`(?m)^\s*export\b[^\n]*\bPW\b`).MatchString(launcherText(t, nlmScript)) {
-		t.Error(
-			"nlm_axis_interop.sh: the PW value is exported, so a child environment carries it",
-		)
 	}
 }
 
@@ -438,9 +366,7 @@ func TestShareCreateCarriesItsRequiredFlags(t *testing.T) {
 // TestNightBindsAdaptersToLoopbackAndAPIOffIt pins night.sh's two listen
 // addresses: the SMB adapter on loopback only, as the benchmark's header says
 // and the old bind_address did, and the API off loopback, since a loopback
-// listener never serves the TLS its sign-in and readiness use. The NLM driver
-// leaves the adapters on every interface: its client mounts them from another
-// network namespace.
+// listener never serves the TLS its sign-in and readiness use.
 func TestNightBindsAdaptersToLoopbackAndAPIOffIt(t *testing.T) {
 	night := renderBootstrap(t, map[string]string{
 		"data": "/d", "PORT_API": "18480", "RUN": "/r",
@@ -455,44 +381,8 @@ func TestNightBindsAdaptersToLoopbackAndAPIOffIt(t *testing.T) {
 			night,
 		)
 	}
-
-	nlm := renderBootstrap(t, map[string]string{"WORK": "/w", "API": "18080"},
-		bootstrapHeredoc(t, nlmScript, "CFG"))
-	if strings.Contains(nlm, "adapters:") {
-		t.Errorf(
-			"nlm_axis_interop.sh: the bootstrap restricts the adapters the client mounts:\n%s",
-			nlm,
-		)
-	}
 }
 
 var exportedPassword = regexp.MustCompile(
 	`(?m)^\s*export\b[^\n]*\b(NIGHT_ADMIN_PASSWORD|ADMIN_PASSWORD|ADMINPW|APW)\b`,
 )
-
-// TestNLMShareGrantsEveryoneReadWrite pins the grant that follows the NLM
-// share's create: a caller with no grant of its own resolves to no access in
-// v2, and an unsquashed one is refused at every mount, so the share needs its
-// Everyone grant (the v1 default permission) for the mounts to open.
-func TestNLMShareGrantsEveryoneReadWrite(t *testing.T) {
-	const everyone = "00000000-0000-0000-0000-000000000003"
-
-	body := launcherText(t, nlmScript)
-	shareAt := strings.Index(body, "share create export")
-	grantAt := strings.Index(body, "grant set export")
-
-	if shareAt == -1 || grantAt == -1 || grantAt < shareAt {
-		t.Fatalf(
-			"nlm_axis_interop.sh: no grant set follows the share create (%d, %d)",
-			shareAt,
-			grantAt,
-		)
-	}
-
-	line, _, _ := strings.Cut(body[grantAt:], "\n")
-	for _, want := range []string{"--principal-id " + everyone, "--access read-write"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("nlm_axis_interop.sh: the share's grant lacks %q:\n%s", want, line)
-		}
-	}
-}

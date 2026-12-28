@@ -18,17 +18,16 @@ The epic is [E12 of the SMB plan](rfc-22-smb-plan.md#epic-12---security-descript
 
 **Epic 12 estimate: 7 subtasks, 20.5 man-days.**
 
-The SMB plan gives this epic 5 subtasks and 12.5 man-days. T12.4 is split in three. T12.4a is
-service and store work the SMB plan's estimate does not count: on `develop` a security query and a
+The SMB plan's outline has T12.4 as one subtask; it is split in three here. T12.4a is service and
+store work that outline did not count: on `develop` a security query and a
 security set through an open are decided against the file and not by the open's grant, a query
 answers no owner or group, and the store does not fold the owner and group entries. T12.4b is the
-two rows and T12.4c the descriptor of a `CREATE`. The rest of the difference is the translation and
-its tests.
+two rows and T12.4c the descriptor of a `CREATE`.
 
 **Depends on:** synchronisation point S2 (E2 except T2.4 and T2.5). Each other dependency holds one
 part: E7's `CREATE` row (T7.5) for T12.4b's opens and for T12.4c, E8's `QUERY_INFO` and `SET_INFO`
 rows (T8.3b, T8.4b) for T12.4b and T12.5, and S6a for the rows where a `Spell` or a `Find`
-succeeds. #8836, pending, settles the RFC text that T12.2, T12.4a, T12.4b, T12.4c and T12.5 follow.
+succeeds.
 
 **Blocks:** E16.
 
@@ -122,10 +121,10 @@ Sources are RFC 22 sections unless they name another document.
 | R7 | On a write the translation leaves out entries naming the null SID, and the set names `ACLFoldOwner`: the store then folds, in the set's transaction, against the owner and group the file has after the set. A pair alike in kind, mask and every flag but the inherit flags becomes one entry. Next, an allow entry with no inheritance flag that names that owner's SID becomes `OWNER@`, and likewise the group. Where one principal is both, such allows are taken in order: `OWNER@` while the list holds no effective `OWNER@` allow, then `GROUP@` while it holds none of those, then `OWNER@`. An owner or group no caller can match is never taken for `OWNER@` or `GROUP@`. A deny entry, and every other one, stays named. | invariant | §11, RFC 7 §2.6 | T12.2, T12.4a |
 | R8 | The control bits carry protected, auto-inherited and defaulted for each list, both ways. | invariant | §11 | T12.2 |
 | R9 | A null DACL is stored as one allow entry giving `EVERYONE@` every right, and counted. An empty DACL is stored empty, and a SACL present with no SACL is the empty audit list. A query answers every list it was asked for with its present bit set. | invariant | §11 | T12.2 |
-| R10 | An object or callback entry, a label, resource attribute or scoped policy entry, an unknown kind, an audit entry in the DACL, an allow or deny entry in the SACL, and a list the security information names whose present bit is clear refuse the whole descriptor. | MUST | §11, RFC 19 §2.8 | T12.2 |
-| R11 | A list over 128 entries, counted as the descriptor spells them, or an ACL over 64 KiB is refused whole. | MUST | §11, RFC 19 §2.8 | T12.2 |
-| R12 | An entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | RFC 19 §2.8 | T12.2 |
-| R13 | An entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. | MUST | RFC 19 §2.8 | T12.2 |
+| R10 | In a part the set names, an object or callback entry, a label, resource attribute or scoped policy entry, an unknown kind, an audit entry in the DACL, or an allow or deny entry in the SACL refuses the whole descriptor. So does a list the security information names whose present bit is clear. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R11 | A list the set names that is over 128 entries, counted as the descriptor spells them and without those naming the null SID, or over 64 KiB, is refused whole, before any SID of it is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R12 | In a list the set names, an entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | §11, RFC 19 §2.8 | T12.2 |
+| R13 | In a list the set names, an entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. No SID of a part the set does not name is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R14 | No entry is left out of a set, except one naming the null SID, which is left out and counted. | MUST NOT | RFC 19 §2.8, §5.2 | T12.2, T12.3 |
 | R15 | Reading both lists of an ACL as a descriptor and writing them back leaves every caller the same rights on the file, the same accesses audited, and the files later created below it deciding the same, until the owner, group, mode or ACL next changes, within §11's five limits. The stored entries and `Mode` may differ. | MUST | §11, RFC 19 §5.1, Z8 | T12.4b |
 | R16 | The translation is a set of stateless functions that import the standard library and `pkg/vfs` alone, do no lookup of their own and decide nothing about access. | MUST | RFC 19 §5.1, RFC 20 §2.3 | T12.1, T12.2 |
@@ -136,20 +135,20 @@ Sources are RFC 22 sections unless they name another document.
 |---|-------------|------|--------|----------|
 | R17 | Each well-known principal has the SID of §16.3's table, root's `S-1-22-1-0` included, and each maps back to the same principal. | invariant | §16.3 | T12.3 |
 | R18 | Every principal an entry can name is spelled by a SID, and none is left out of a read. | MUST | RFC 19 §5.2 | T12.3 |
-| R19 | A deleted principal is shown as `S-1-0-0`. | invariant | RFC 19 §5.2, RFC 18 §4.4 | T12.3 |
+| R19 | A deleted principal, or a bare number, is shown as `S-1-0-0`. | invariant | RFC 19 §5.2, RFC 18 §4.4 | T12.3 |
 | R20 | A SID is spelled and found through the service's `Spell` and `Find`, for the caller of the request. | invariant | §16.3, RFC 19 §5.1 | T12.3 |
 
 ### 3.3 Queries and sets
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
-| R21 | A query returns only the parts its security information names. A label, attribute or scope part is never returned and does not fail the query: a query naming only those still asks read the ACL and answers a descriptor holding no part. A query naming no part asks no right, makes no `GetACL` and answers the same. | invariant | §11 | T12.4b |
-| R22 | A set changes only the parts it names, all in one transaction with the mode the list implies. A set naming no part asks no right, changes nothing and succeeds. | invariant | §11, RFC 7 §2.6 | T12.4a, T12.4b |
+| R21 | A query returns only the parts its security information names. A label, attribute or scope part is never returned and does not fail the query: a query naming only those still asks read the ACL and answers a descriptor holding no part. A query naming no part asks no right, makes no `GetACL` and answers the same. A bit that names no part of any descriptor is ignored, on a query as on a set. | invariant | §11 | T12.4b |
+| R22 | A set changes only the parts it names, all in one transaction with the mode the list implies. A set naming no part asks no right, changes nothing and succeeds, unless its bytes are no whole descriptor, which is refused first. | invariant | §11, RFC 7 §2.6 | T12.4a, T12.4b |
 | R23 | The owner, group and DACL are read with the right to read the ACL: a query for the owner or the group alone names the access list in its `GetACL`, and leaves the list out of the answer. The owner is set with the right to change the owner, the group by the file's owner or with that right, and the DACL with the right to write the ACL. | invariant | §11 | T12.4a, T12.4b |
-| R24 | The SACL is read or set only through the system-security right, which only an administrator holds. A set also needs write the ACL in the call's ceiling. A query or a set of the SACL through a handle without the right is `STATUS_ACCESS_DENIED`, and the rest of the descriptor is not returned without a word about the SACL. A `CREATE` refused the right, one asking `ACCESS_SYSTEM_SECURITY` or carrying a `SecD` with a SACL from a caller who is no administrator, is `STATUS_PRIVILEGE_NOT_HELD`. | MUST | §11, RFC 19 §3.5, MS-SMB2 3.3.5.21.3, MS-FSA 2.1.5.14 and 2.1.5.17 | T12.4a, T12.4b, T12.4c |
+| R24 | The SACL is read or set only through the system-security right, which only an administrator holds, or a caller through an open that was granted it. A set also needs write the ACL in the call's ceiling. A query or a set of the SACL through a handle without the right is `STATUS_ACCESS_DENIED`, and the rest of the descriptor is not returned without a word about the SACL. A `CREATE` refused the right, one asking `ACCESS_SYSTEM_SECURITY` or carrying a `SecD` with a SACL from a caller who is no administrator, is `STATUS_PRIVILEGE_NOT_HELD`. | MUST | §11, RFC 19 §3.5, MS-SMB2 3.3.5.21.3, MS-FSA 2.1.5.14 and 2.1.5.17 | T12.4a, T12.4b, T12.4c |
 | R25 | A request through a handle is decided by the grant of that handle's open, after the ACL changed too. | invariant | §11, §17, RFC 17 §4.6 | T12.4a, T12.4b |
 | R26 | The adapter leaves `PrivilegeOnEveryCall` unset, so privilege counts only through an open made with backup intent. | invariant | §11, RFC 19 §3.5 | T12.4b |
-| R27 | An owner SID no principal holds is `STATUS_INVALID_OWNER`, and such a group SID `STATUS_INVALID_PRIMARY_GROUP`. An owner or group the security information names and the descriptor does not carry is refused the same way. | invariant | §11 | T12.2, T12.4b |
+| R27 | In a set naming the owner or the group, an owner SID no principal holds is `STATUS_INVALID_OWNER`, and such a group SID `STATUS_INVALID_PRIMARY_GROUP`. An owner or group the security information names and the descriptor does not carry is refused the same way. | invariant | §11 | T12.2, T12.4b |
 | R28 | Setting an owner or a group the caller may not give is `STATUS_ACCESS_DENIED`. | invariant | §11, RFC 7 §7.4 | T12.4b |
 | R29 | A set computes no inheritance: it stores the entries it was sent, inherited flags included, and adds none from a parent. A list keeps its auto-inherited flag only when the descriptor carries both that flag and the list's request bit. The request bit is never stored. | invariant | §11 | T12.2, T12.4b |
 | R30 | A read naming neither list, a read naming `ACLFoldOwner`, and a set naming `ACLFoldOwner` with neither list are `ErrInvalid`. | invariant | RFC 7 §2.6 | T12.4a |
@@ -190,8 +189,8 @@ Sources are RFC 22 sections unless they name another document.
   read the file's attributes read any principal's quota, as its `decision:` says. The adapter adds no
   check (O1).
 - **D6. A quota query with no SID list, a start SID given or not, answers no entry.** The service
-  has no call that lists quotas, so `STATUS_NO_MORE_ENTRIES` is answered with a `ponytail:` marker
-  until O2 settles.
+  has no call that lists quotas, so `STATUS_NO_MORE_ENTRIES` is answered with the `decision:` of
+  RFC 22 Appendix E.1, until O2 settles.
 
 ## 5. Target tree
 
@@ -248,7 +247,7 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 **Subtask T12.2 estimate: 3.5 man-days.**
 
-- **Track:** B. **Depends on:** T12.1, T12.4a for `ACLFoldOwner`, #8836.
+- **Track:** B. **Depends on:** T12.1, T12.4a for `ACLFoldOwner`.
 - **Covers:** R2 to R14, R16, R27, R29, R32.
 - **Deliverables:** the two functions of RFC 19 §5.1 with `DescriptorParts` and `DescriptorSet`,
   where `ACLFromDescriptor` takes no owner or group and its set names `ACLFoldOwner`; `SID` and
@@ -280,6 +279,13 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     SID with no row in RFC 18 §2.1's table in an allow and in a deny: the reason of each. An
     `OWNER@` pair that takes the spelled list to 129 is refused. Catches the limit counted after the
     fold.
+  - A list of 129 entries whose SIDs nobody has looked up: refused with no lookup made. One of 128
+    entries and one naming the null SID: taken. Catches a list over the limit asked of the directory
+    first, or the entry left out counted.
+  - A set naming the DACL alone, of a descriptor whose SACL holds a callback entry and one for a
+    SID no principal holds, and whose owner no principal holds: taken, and neither looked up. The
+    same set with the SACL's bytes cut short: refused. Catches a part the set does not name refusing
+    it, or not being checked for its form.
   - An entry with each of the four generic bits: stored with the file rights §6.1 gives it, and no
     generic bit left. Catches the bit cleared, or the set refused.
   - `PrincipalBySID` failing with an error other than `ErrUnknownPrincipal`: that error comes out.
@@ -310,8 +316,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     principals sharing a SID, or `CREATOR OWNER` (`S-1-3-0`) taken for owner rights (`S-1-3-4`).
   - A user and a group on `memory.New`: spelled, then found as the same principal. Catches the wrong
     scheme. Runs once S6a is met.
-  - A deleted principal: `S-1-0-0`. Catches a query that fails whole because one entry names a user
-    who is gone.
+  - A deleted principal, then a bare number: `S-1-0-0` for each. Catches a query that fails whole
+    because one entry names a user who is gone, or a uid no user has.
   - `Spell` failing with a delay: the error is passed on. Catches an outage shown as `S-1-0-0`,
     which a client would write back and so delete the entry.
   - `Find` returning `ErrUnknownPrincipal`: passed on as it is. Catches a mapping to `EVERYONE@`.
@@ -321,12 +327,14 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 **Subtask T12.4a estimate: 4.5 man-days.**
 
-- **Track:** B. **Depends on:** S2, #8836.
+- **Track:** B. **Depends on:** S2.
 - **Covers:** R7, R22 to R25, R30.
 - **Deliverables:**
   - `GetACL` takes a `Target` and answers `ACLView`, in `pkg/vfs`, `internal/vfs` with its timed
     wrapper, and `vfstest`. The NFS adapter's one call passes a `Target` with no open and behaves as
     before.
+  - The SMB harness's row for a security set makes a `Find` for each SID and then one `SetAttr`, in
+    place of its `SetACL`.
   - The store's `ACL` and `SetAttrs` take an `OpenGrant`. The type is new in the code. T8.3c gives
     `Unlink` one too, and the first of the two to merge adds the type.
   - `GetACL`, and a `SetAttr` that carries an ACL, an owner or a group, through an open are decided
@@ -404,7 +412,9 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
   - An administrator's handle opened without `ACCESS_SYSTEM_SECURITY` asks for the SACL:
     `STATUS_ACCESS_DENIED`. Catches the caller's flag used in place of the open's grant.
   - A query and a set naming no security information bit: success, no service call for the
-    descriptor, nothing changed. Catches a right asked for nothing.
+    descriptor, nothing changed. The same set with its descriptor cut short:
+    `STATUS_INVALID_SECURITY_DESCR`. Catches a right asked for nothing, and a set that names nothing
+    answered before its bytes are checked.
   - Property test: a random ACL of the model whose descriptor form is within the limits, both lists,
     queried and written back. Every caller of a small fixed set (the owner, a member of the group,
     one holding the group deny-only, an administrator, a stranger, an anonymous one) is granted the
@@ -434,6 +444,9 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     are equal. Catches a loss in the store, which the translation alone cannot show (RFC 19 §9).
   - A handle opened with write the ACL sets the DACL after an entry denies its caller. Catches a
     `Target` without its open.
+  - A set and a query whose one bit is `BACKUP_SECURITY_INFORMATION`, through a handle opened with
+    read attributes alone: success, with nothing changed, and a descriptor holding no part. Catches
+    an ignored bit refused, or taken for a part.
   - A handle opened with backup intent, and one without, by the same principal: only the first has
     privilege. Catches `PrivilegeOnEveryCall` set.
   - `Find` failing with a delay during a set: the retry status, and no mutating call. Catches a set
@@ -449,7 +462,7 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 - **Track:** B. **Depends on:** T12.2, T12.3, T12.4a, E7's T7.5, S6a for the rows that name a user.
 - **Covers:** R24, R33 to R36.
 - **Deliverables:** `SecD`'s bytes, which E7 decodes to a typed context, translated into
-  `CreateArgs`'s `ACL` and `Owners`. E7's refusal of a `CREATE` that carries one is removed.
+  `CreateArgs`'s `Attrs` and `ACL`. E7's refusal of a `CREATE` that carries one is removed.
 - **Acceptance criteria:**
   - A `CREATE` with a `SecD` is one `Open`.
   - A `CREATE` refused the system-security right is `STATUS_PRIVILEGE_NOT_HELD`, from the service's
@@ -479,7 +492,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 **Subtask T12.5 estimate: 3 man-days.**
 
-- **Track:** B. **Depends on:** T12.4b, T12.4c, E8's T8.3b and T8.4b, S6a, #8836.
+- **Track:** B. **Depends on:** T12.4b, T12.4c, E8's T8.3b and T8.4b, S6a, and #9091 for
+  §18's `deny GROUP@` step.
 - **Covers:** R37 to R39.
 - **Deliverables:** the quota query's input and entries in `smb/wire`; the quota class and
   `FileFsControlInformation` in `ops/queryinfo.go`; the refusal of both sets; the SMB half of the
@@ -489,8 +503,9 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
   - An entry is whole or absent: the reply never ends inside one.
 - **Tests:**
   - A user with a hard and a soft limit, one with none, and an unknown SID, in one list: three
-    entries in order, with the limits, with -1, and with zeros. Catches no limit sent as zero, which
-    a client shows as a full disk.
+    entries in order, with the soft limit as the threshold and the hard one as the limit, with -1,
+    and with zeros. Catches the two swapped, or no limit sent as zero, which a client shows as a full
+    disk.
   - A buffer that holds one entry of two, one that holds none, and `ReturnSingle` with two SIDs.
     Catches an entry cut at the end of the buffer.
   - A long SID list and a buffer of one entry: one lookup and one `Quota` call. Catches every SID
@@ -503,7 +518,7 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     Catches a set that reports success and stores nothing.
   - The SMB half of the §18 rows on `memory.New`; the NFS half and the real clients are T16.6's and
     T16.5's: §11 SACL, backup intent, owner entries over SMB, inheritance at set, owner SID, null
-    DACL, absent list, descriptor size, query through the handle, and Appendix E's quota by SID.
+    DACL, absent list, malformed descriptor, descriptor size, query through the handle, and Appendix E's quota by SID.
     Catches a piece that works alone and not in the pipeline.
 - **Rules:** 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13.
 
@@ -544,7 +559,7 @@ A suggestion only: one pull request per subtask works as well.
 
 | PR | Subtasks | Man-days | After | Why together |
 |----|----------|----------|-------|--------------|
-| 1 | T12.4a | 4.5 | S2, #8836 | service and store, reviewed by other people |
+| 1 | T12.4a | 4.5 | S2 | service and store, reviewed by other people |
 | 2 | T12.1, T12.2 | 6 | PR 1 | the codec has no caller without the translation |
 | 3 | T12.3, T12.4b | 5.5 | PR 2, T7.5, T8.3b, T8.4b | the first rows that use the names |
 | 4 | T12.4c, T12.5 | 4.5 | PR 3 | the last callers and the epic's §18 rows |
@@ -555,8 +570,8 @@ A suggestion only: one pull request per subtask works as well.
   attributes read any principal's use and limits, and D5 follows it. Owner: a ruling by the owners
   of RFC 17 and RFC 19, before T12.5 closes.
 - **O2.** A quota query without a SID list asks for every quota of the volume, and RFC 17 has no
-  call that lists them. D6 answers that there is none. Owner: unowned; the RFC 17 change that adds
-  the call.
+  call that lists them. D6 answers that there is none. Owner: unowned, as the SMB plan's deferral
+  ledger (§6.5) says.
 - **O3.** `Find` can mint a principal record before the `SetAttr` that needs it is authorised, so a
   refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect,
   and the quota query's lookups can each ask the directory, with no cap for a signed-in caller.
@@ -572,14 +587,11 @@ A suggestion only: one pull request per subtask works as well.
   adapter, and RFC 20 §10 has `core` record every metric. T12.4b and T12.4c hand over the reason and
   the counts, and the series land with the first epic whose code reaches RFC 20's recorder, as
   `adapter_translation_refused_total` does. Owner: E7, E8 and this epic, whichever comes first.
-- **O7.** #8836 is pending. Until it merges, the RFCs give a security query no open and no owner or
-  group, have the adapter fold the owner and group entries, recompute inherited entries at a set,
-  and do not state the answers of a small buffer, an unknown quota SID and a quota set. This
-  document follows the text of that pull request.
-- **O8.** The SMB plan counts 5 subtasks and 12.5 man-days for this epic. The next change to
-  the SMB plan carries the figures of this document.
-- **O9.** On `develop` a set with a deny naming root is `ErrInvalid` until a claimed uid 0 resolves
-  to root, by a `decision:` in `pkg/metadata/entity/acl.go`, while RFC 19 §2.8 stores it. A file of
-  root's with a deny for `OWNER@` reads as such a deny, so writing back what was read is refused.
-  Owner: the RFC 18 plan's E3 (T3.10), which makes the check match root and can then lift the
-  refusal.
+- **O7.** Settled in RFC 22 §11 and Appendix E: a security query through an open and its owner and
+  group, the fold in the store, no inherited entry recomputed at a set, and the answers of a small
+  buffer, an unknown quota SID and a quota set.
+- **O8.** Settled: the SMB plan carries this document's figures.
+- **O9.** On `develop` an entry naming root matches nobody, where RFC 18 §2.1 has it match root's
+  callers, so a set with a deny naming root is `ErrInvalid`, by a `decision:` in
+  `pkg/metadata/entity/acl.go`. RFC 19 §2.8 stores it. A file of root's with a deny for `OWNER@`
+  reads as such a deny, so writing back what was read is refused. Owner: #9091, before T12.5 closes.

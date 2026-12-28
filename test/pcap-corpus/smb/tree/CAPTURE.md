@@ -43,3 +43,16 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/tree/reference.pcap <frame> 
 | `samba-tree-treeconnect-noshare-{request,reply}.hex` | 33 | 34 |
 | `samba-tree-treedisconnect-{request,reply}.hex` | 11 | 12 |
 | `samba-tree-pipetransceive-{request,reply}.hex` | 47 | 49 |
+| `samba-tree-enumshares-{request,reply}.hex` | 50 | 52 |
+| `samba-tree-srvinfo-{request,reply}.hex` | 69 | 70 |
+| `samba-tree-enumshares-rpc-{request,reply}.hex` | 76 | 77 |
+| `samba-tree-shareinfo1-{request,reply}.hex` | 83 | 84 |
+| `samba-tree-shareinfo2-{request,reply}.hex` | 85 | 86 |
+| `samba-tree-shareinfo501-{request,reply}.hex` | 87 | 88 |
+| `samba-tree-shareinfo1005-{request,reply}.hex` | 89 | 90 |
+| `samba-tree-wkstainfo100-{request,reply}.hex` | 111 | 112 |
+| `samba-tree-wkstainfo101-{request,reply}.hex` | 113 | 114 |
+
+`enumshares` is `smbclient -L`'s, at level 1, and `enumshares-rpc` `rpcclient`'s, at level 2. Not
+recorded: `NetShareEnumAll` at levels 0 and 501, `NetShareGetInfo` at 0 and `NetSrvGetInfo` at 100,
+which neither client asked.
