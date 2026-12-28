@@ -223,17 +223,18 @@ type namedList struct {
 // generic rights become the file rights they stand for, and bits outside the
 // model are cleared and counted. A null DACL is EVERYONE@ with every right,
 // counted; a null SACL the empty list. An entry naming the null SID is left
-// out and counted. No entry is added, whatever inheritance sd asks for.
+// out and counted. No inherited entry is added, whatever inheritance sd asks for.
 //
 // Bytes that are no descriptor are vfs.ErrInvalid. Every other refusal is a
 // RefusedError, with the Part it is of where that is the owner or the group,
 // and stores nothing: absent for a part p names and sd does not carry; kind
 // for an entry that is not of the four basic kinds, or of the other list;
 // limit for a list past RFC 19 §2.8's limit; principal for a SID no principal
-// holds, and for a null owner or group; deny_unmatched for a well-known SID
-// with no principal, or a list ACLSet.Check refuses. Nothing is looked up
-// before the first three are judged, and any other lookup error is returned
-// as it is. No error quotes a SID.
+// holds, and for a null owner or group; deny_unmatched for an entry naming a
+// well-known SID with no principal, which as an owner or a group is refused
+// principal, or for a list ACLSet.Check refuses. Nothing is looked up before
+// the first three are judged, and any other lookup error is returned as it is.
+// No error quotes a SID.
 func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDNames) (DescriptorSet, Normalised, error) {
 	d, err := decodeDescriptor(sd)
 	if err != nil {

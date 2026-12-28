@@ -215,6 +215,20 @@ func TestWellKnownSpellings(t *testing.T) {
 			t.Errorf("Find(%+v) = %v, %v; want %v", c.sp, p, err, c.p)
 		}
 	}
+	// Every other one has a SID, one added later included: without its row it reads as
+	// the null SID over SMB, and writing the list back drops its entry.
+	for i := byte(1); ; i++ {
+		p := entity.Principal{Kind: entity.PrincipalSpecial, ID: entity.PrincipalID{15: i}}
+		if !p.WellKnown() {
+			break
+		}
+		if p == entity.Owner || p == entity.OwnerGroup {
+			continue
+		}
+		if sp, err := r.srv.Spell(ctx, p, pid.SchemeSID); err != nil {
+			t.Errorf("Spell(%v, SID) = %+v, %v; want a SID", p, sp, err)
+		}
+	}
 	// OWNER@ and GROUP@ have no SID of their own, and no well-known principal
 	// but root and anonymous a uid.
 	for _, c := range []struct {

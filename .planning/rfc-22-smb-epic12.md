@@ -51,7 +51,7 @@ At the end of the epic:
 ### 1.1 In scope
 
 - The descriptor codec: the self-relative form, SIDs, ACLs and every entry kind.
-- `translate`'s `DescriptorFromACL` and `ACLFromDescriptor`, and the two SID methods of its `Names`.
+- `translate`'s `DescriptorFromACL` and `ACLFromDescriptor`, and the two methods of its `SIDNames`.
 - The well-known SIDs of §16.3 and the deleted principal.
 - In the service and the store: `GetACL` by `Target`, `ACLView`, security sets decided by the open's
   grant, the owner and group fold, and why a system-security right was refused.
@@ -90,7 +90,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 
 | Rule | Subtasks | How |
 |------|----------|-----|
-| rule 1, Independent unit tests, under `-race` | all | The codec and the translation on vectors and a fake `Names`; the store calls in the store conformance suite; the rows on `memory.New` through `smbharness`. |
+| rule 1, Independent unit tests, under `-race` | all | The codec and the translation on vectors and a fake `SIDNames`; the store calls in the store conformance suite; the rows on `memory.New` through `smbharness`. |
 | rule 2, Fuzz tests where relevant | T12.1, T12.2, T12.5 | Fuzz targets for the descriptor, for `ACLFromDescriptor` and for the quota query's SID list. T12.4b and T12.4c decode with T12.1's codec. |
 | rule 3, Observability follows RFC 25 and RFC 20 §10 | T12.2, T12.4b, T12.4c | The translation returns the refusal's reason and the counts of `Normalised`. No SID, name or path reaches a label, span or log line. §9's O6 names the series with no recorder yet. |
 | rule 4, Leaks, allocations and profiles | T12.1, T12.4b, T12.4c, T12.5 | Every pipeline test ends with `adaptertest.CheckLeaks`. The codec's encode is registered with one allocation, the reply's bytes. |
@@ -198,10 +198,10 @@ Sources are RFC 22 sections unless they name another document.
 internal/adapter/translate/
   descriptor.go            the self-relative codec, SID bytes [T12.1]
   descriptoracl.go         DescriptorFromACL, ACLFromDescriptor, the spelling [T12.2]
-  names.go                 SID and PrincipalBySID on Names [T12.2]
+  names.go                 SIDNames: SID and PrincipalBySID [T12.2]
   nfsv4.go                 Normalised gains NullDACL, RefusedError gains Part [T12.2]
 internal/adapter/smb/ops/
-  names.go                 the call's Names over Spell and Find [T12.3]
+  names.go                 the call's SIDNames over Spell and Find [T12.3]
   queryinfo.go             security [T12.4b], quota and FsControl [T12.5]
   setinfo.go               security [T12.4b], the two refusals [T12.5]
   create.go                SecD [T12.4c]
@@ -251,10 +251,10 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 - **Covers:** R2 to R14, R16, R27, R29, R32.
 - **Deliverables:** the two functions of RFC 19 §5.1 with `DescriptorParts` and `DescriptorSet`,
   where `ACLFromDescriptor` takes no owner or group and its set names `ACLFoldOwner`; `SID` and
-  `PrincipalBySID` on `Names`; `NullDACL` and the null SID count on `Normalised`; `Part` and the
+  `PrincipalBySID` on `SIDNames`; `NullDACL` and the null SID count on `Normalised`; `Part` and the
   reason `absent` on `RefusedError`. The
-  NFS adapter's `Names` gains the two methods in the same change, or the interface is split in two,
-  one per spelling, so that the NFS adapter compiles with no code it does not use.
+  interface is split in two, one per spelling: `Names` stays NFSv4's, so the NFS adapter compiles
+  with no code it does not use.
 - **Acceptance criteria:**
   - Every row of §11's refusal table gives its reason of RFC 19 §8, and the owner and the group are
     told apart by `Part`.
@@ -306,7 +306,7 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 - **Track:** B. **Depends on:** T12.2, and S6a for the rows where a lookup succeeds.
 - **Covers:** R14, R17 to R20.
-- **Deliverables:** `smb/ops`'s `Names`, bound to one call: `Service.Spell` and `Service.Find` with
+- **Deliverables:** `smb/ops`'s `SIDNames`, bound to one call: `Service.Spell` and `Service.Find` with
   the SID scheme for every principal, the well-known ones included. The adapter keeps no table of
   its own (§16.1).
 - **Acceptance criteria:**

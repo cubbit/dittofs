@@ -48,6 +48,18 @@ func TestEachEntryFlagIsItsOwnBit(t *testing.T) {
 	}
 }
 
+// The bits cleared of a list's entries are counted over all of them. Catches a count
+// that holds the last entry's alone.
+func TestClearedBitsAreCountedOverAList(t *testing.T) {
+	const flag, right = 0x20, 0x200 // neither of which the model has
+	r := newSIDRig(t, memory.New(t))
+	e := aceBytes(sdAllow, flag, right, worldSID)
+	_, n := r.set(t, sdBytes(0, nil, nil, nil, aclBytes(e, e, aceBytes(sdAllow, 0, 1, worldSID))), daclPart)
+	if want := (translate.Normalised{EntryFlags: 2, MaskBits: 2}); n != want {
+		t.Errorf("two entries with an unknown flag and right each, and one without: %+v, want %+v", n, want)
+	}
+}
+
 // Each of an entry's fourteen rights is its own bit both ways; each generic
 // bit is the file rights it stands for; and any other bit is cleared and
 // counted. Catches a generic bit stored, cleared or refused.
@@ -176,7 +188,7 @@ func TestADescriptorsOwnerAndGroup(t *testing.T) {
 
 // An entry naming an account no principal holds is refused as a principal, and
 // one naming a well-known SID the model has no principal for as
-// deny_unmatched, an allow and a deny alike, each with no part. Catches either
+// deny_unmatched, whatever the entry's kind, each with no part. Catches either
 // entry dropped, or mapped to another principal.
 func TestAnEntryNamingNoPrincipalIsRefused(t *testing.T) {
 	r := newSIDRig(t, memory.New(t))
@@ -193,8 +205,12 @@ func TestAnEntryNamingNoPrincipalIsRefused(t *testing.T) {
 		{"INTERACTIVE", sidBytes(5, 4), "deny_unmatched", vfs.ErrInvalid},
 		{"Backup Operators", sidBytes(5, 32, 551), "deny_unmatched", vfs.ErrInvalid},
 	} {
-		for _, kind := range []byte{sdAllow, sdDeny} {
-			re := r.refused(t, sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdAllow, 0, 0x1, worldSID), aceBytes(kind, 0, 0x1, c.sid))), daclPart)
+		for _, kind := range []byte{sdAllow, sdDeny, sdAudit, sdAlarm} {
+			sd, part := sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdAllow, 0, 0x1, worldSID), aceBytes(kind, 0, 0x1, c.sid))), daclPart
+			if kind == sdAudit || kind == sdAlarm {
+				sd, part = sdBytes(0, nil, nil, aclBytes(aceBytes(sdAudit, 0, 0x1, worldSID), aceBytes(kind, 0, 0x1, c.sid)), nil), saclPart
+			}
+			re := r.refused(t, sd, part)
 			if re.Reason != c.reason || re.Part != "" || !errors.Is(re, c.err) {
 				t.Errorf("%s in an entry of kind %d: %+v, want the reason %s, no part, and %v", c.name, kind, re, c.reason, c.err)
 			}
@@ -265,23 +281,31 @@ func (r *sidRig) stored(t *testing.T, h vfs.Handle) vfs.ACL {
 }
 
 // A list at the limit once each owner entry is spelled as two reads whole, and
-// its descriptor sets the same list again. Catches a read cut at the limit,
-// and a write-back refused for the entries a read adds, which would leave the
-// file's ACL readable and not settable.
+// its descriptor sets the same list again; one past the limit, which the store
+// refuses, is still translated whole. Catches a read cut at the limit, and a
+// write-back refused for the entries a read adds, which would leave the file's
+// ACL readable and not settable.
 func TestAListAtTheLimitReadsWholeAndWritesBack(t *testing.T) {
 	r := newSIDRig(t, memory.New(t))
-	var a vfs.ACL
-	var want [][]byte
-	for i := range uint32(translate.ListLimit / 2) {
-		mask := i + 1
-		a.Entries = append(a.Entries, vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.Access(mask), Flags: vfs.ACEFileInherit, Who: vfs.Owner})
-		want = append(want, aceBytes(sdAllow, 0, mask, r.aliceSID), aceBytes(sdAllow, 0x09, mask, creatorOwnerSID))
+	owners := func(n uint32) (a vfs.ACL, spelled []byte) {
+		var es [][]byte
+		for mask := range n {
+			mask++
+			a.Entries = append(a.Entries, vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.Access(mask), Flags: vfs.ACEFileInherit, Who: vfs.Owner})
+			es = append(es, aceBytes(sdAllow, 0, mask, r.aliceSID), aceBytes(sdAllow, 0x09, mask, creatorOwnerSID))
+		}
+		return a, sdBytes(0, nil, nil, nil, aclBytes(es...))
 	}
+	a, want := owners(translate.ListLimit/2 + 1)
+	if sd := r.read(t, a, r.alice, r.staff, daclPart); !bytes.Equal(sd, want) {
+		t.Errorf("a list spelled past the limit reads as %d bytes, want %d: %x", len(sd), len(want), sd)
+	}
+	a, want = owners(translate.ListLimit / 2)
 	h := r.file(t, "long", r.alice, r.staff)
 	r.change(t, h, vfs.AttrChange{ACL: &vfs.ACLSet{ACL: a, Parts: vfs.ACLAccess}})
 	sd := r.read(t, r.stored(t, h), r.alice, r.staff, daclPart)
-	if !bytes.Equal(sd, sdBytes(0, nil, nil, nil, aclBytes(want...))) {
-		t.Fatalf("a list of %d entries, %d as a descriptor's, reads as %d bytes: %x", len(a.Entries), len(want), len(sd), sd)
+	if !bytes.Equal(sd, want) {
+		t.Fatalf("a list of %d entries reads as %d bytes, want %d: %x", len(a.Entries), len(sd), len(want), sd)
 	}
 	r.change(t, h, vfs.AttrChange{ACL: &vfs.ACLSet{ACL: vfs.ACL{}, Parts: vfs.ACLAccess}})
 	s, _ := r.set(t, sd, daclPart)

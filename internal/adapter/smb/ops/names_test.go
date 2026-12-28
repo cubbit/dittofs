@@ -69,16 +69,24 @@ const (
 	sdAllow, sdDeny, sdAudit, sdAlarm byte = 0, 1, 2, 3
 )
 
+// The fixed parts of an entry, a list and a descriptor (MS-DTYP 2.4.4.2, 2.4.5, 2.4.6).
+const (
+	sdACEHeader = 4
+	sdACEMask   = 4
+	sdACLHeader = 8
+	sdHeader    = 20
+)
+
 // aceBytes is an entry as MS-DTYP 2.4.4.2 lays it out.
 func aceBytes(kind, flags byte, mask uint32, sid []byte) []byte {
-	b := binary.LittleEndian.AppendUint16([]byte{kind, flags}, uint16(4+4+len(sid)))
+	b := binary.LittleEndian.AppendUint16([]byte{kind, flags}, uint16(sdACEHeader+sdACEMask+len(sid)))
 	return append(binary.LittleEndian.AppendUint32(b, mask), sid...)
 }
 
 // aclBytes is a list of entries as MS-DTYP 2.4.5 lays it out.
 func aclBytes(entries ...[]byte) []byte {
 	body := slices.Concat(entries...)
-	b := binary.LittleEndian.AppendUint16([]byte{2, 0}, uint16(8+len(body)))
+	b := binary.LittleEndian.AppendUint16([]byte{2, 0}, uint16(sdACLHeader+len(body)))
 	b = binary.LittleEndian.AppendUint16(b, uint16(len(entries)))
 	return append(append(b, 0, 0), body...)
 }
@@ -94,7 +102,7 @@ func sdBytes(control uint16, owner, group, sacl, dacl []byte) []byte {
 		control |= 0x0004
 	}
 	b := binary.LittleEndian.AppendUint16([]byte{1, 0}, control)
-	at := 20
+	at := sdHeader
 	for _, p := range [][]byte{owner, group, sacl, dacl} {
 		if p == nil {
 			b = binary.LittleEndian.AppendUint32(b, 0)
