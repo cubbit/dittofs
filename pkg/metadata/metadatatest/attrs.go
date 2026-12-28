@@ -1814,7 +1814,7 @@ func testACLSetIsOneTransaction(t *testing.T, kvo Opener) {
 // setgid and sticky taken from the create's mode and the umask ignored. The
 // audit list stays the inherited one unless the set names it, which asks the
 // system-security right. A file inheriting only audit entries gets the
-// access list the create's mode implies, the umask ignored. A set RFC 19
+// access list the create's mode implies, the umask applied. A set RFC 19
 // §2.8 refuses creates nothing. All of it is the create's own transaction.
 func testCreateWithACL(t *testing.T, kvo Opener) {
 	var faults *kvtest.FaultKV
@@ -1877,17 +1877,16 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 		t.Errorf("a create naming the access list without its flags stored access flags %b, want none", got.Flags)
 	}
 
-	// A parent passing down only an audit entry: the new file inherits an
-	// entry, so the umask is ignored, and its list, holding no access entry,
-	// holds the one the mode sent implies, defaulted, which grants the owner
-	// the file.
+	// A parent passing down only an audit entry: the new file inherits no
+	// access entry, so the umask is applied, and its list holds the entries
+	// the mode left implies, defaulted, which grant the owner the file.
 	logged, _ := f.create(alice, pub, "logged", directory(0o777))
 	must(t, errOf(files.SetAttrs(ctx, sec, logged, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAudit, ACL: entity.ACL{
 		Audit: []entity.ACE{audit(entity.Everyone, inherits)},
 	}})))
 	h, made = f.create(alice, logged, "notes", metadata.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022})
-	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
-		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", made.Mode, got, want)
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o644 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 644 and %+v", made.Mode, got, want)
 	}
 	if err := files.Authorize(ctx, alice, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %v", err)
@@ -1926,8 +1925,8 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 
 // RFC 19 §4.4: a parent whose access entries are all file inherit gives a new
 // directory only inherit-only copies, no effective access entry, so it gets
-// the access list its mode implies beside them, the umask ignored as an entry
-// was inherited, and still passes them to a file created in it.
+// the access list its mode implies beside them, the umask applied as neither
+// grants anything on it, and still passes them to a file created in it.
 func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -1940,14 +1939,14 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 		{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: bob.Principal},
 	}
 	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: passed})))
-	d, made := f.create(alice, top, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o750, Umask: 0o077})
+	d, made := f.create(alice, top, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o027})
 	want := entity.ACLFromMode(0o750, true).Entries
 	for _, e := range passed {
 		e.Flags |= entity.ACEInheritOnly | entity.ACEInherited
 		want = append(want, e)
 	}
 	if got := f.acl(d); made.Mode&entity.ModeRWX != 0o750 || !reflect.DeepEqual(got.Entries, want) || got.Flags != 0 {
-		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
+		t.Errorf("a directory with mode 0777 and umask 027 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
 	}
 	if err := files.Authorize(ctx, alice, d, nil, nil, entity.AddFile|entity.ListDirectory); err != nil {
 		t.Errorf("the owner's add a file and list of her directory: %v", err)

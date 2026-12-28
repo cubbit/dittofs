@@ -682,16 +682,18 @@ func inheritedByDir(e vfs.ACE) []vfs.ACE {
 // granting GROUP@ read, write and execute, the umask is ignored, the
 // directory's group bits read write, and its list holds the inherited entry
 // alone; under a parent holding only a directory-inherit entry, a FIFO, which
-// inherits none, made with 0666 and 022 is 0644; under a parent holding only
-// an inheritable audit entry, which a FIFO inherits, the umask is ignored and
-// it is 0666, the access list its mode implies beside the audit entry. Each
-// is one Create.
+// inherits none, made with 0666 and 022 is 0644, as is one under a parent
+// holding only an inheritable audit entry, which grants nothing on the FIFO
+// that inherits it; under a parent holding only a file-inherit entry, a
+// directory made with 0777 and 022 keeps it inherit-only and is 0755. Each is
+// one Create.
 func TestTheModeUmaskRow(t *testing.T) {
 	f := newACLFixture(t)
 	groupRWX := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.ReadData | vfs.WriteData | vfs.Execute, Who: vfs.OwnerGroup}
-	inheritable, dirOnly := groupRWX, groupRWX
+	inheritable, dirOnly, fileOnly := groupRWX, groupRWX, groupRWX
 	inheritable.Flags = vfs.ACEFileInherit | vfs.ACEDirInherit
 	dirOnly.Flags = vfs.ACEDirInherit
+	fileOnly.Flags = vfs.ACEFileInherit
 	inheritableAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
 	create := func(dir vfs.Handle, typ uint32, name string, mode uint32) vfs.File {
 		t.Helper()
@@ -725,8 +727,13 @@ func TestTheModeUmaskRow(t *testing.T) {
 	}
 
 	audited := f.dirWith(t, "audited", vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})
-	if got := create(audited, typeFifo, "p", 0o666); got.Mode&0o7777 != 0o666 {
-		t.Errorf("a FIFO made with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 666, the umask ignored", got.Mode&0o7777)
+	if got := create(audited, typeFifo, "p", 0o666); got.Mode&0o7777 != 0o644 {
+		t.Errorf("a FIFO made with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 644", got.Mode&0o7777)
+	}
+
+	parent = f.dirWith(t, "file-only", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{fileOnly}}, Parts: vfs.ACLAccess})
+	if got := create(parent, typeDir, "d", 0o777); got.Mode&0o7777 != 0o755 {
+		t.Errorf("a directory made with mode_umask {0777, 022} under a file-inherit entry alone has mode %o, want 755", got.Mode&0o7777)
 	}
 }
 

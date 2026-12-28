@@ -1153,9 +1153,9 @@ func TestChangeInJudgesTheACLSetAndTheMaskedMode(t *testing.T) {
 // (RFC 19 §4.4): naming the audit list without the system-security right is
 // ErrAccess and creates nothing; an access list alone takes the inherited
 // one's place, keeps the inherited audit list and gives the mode its bits,
-// the umask ignored; with only the audit list inherited and nothing sent the
-// file takes the mode sent, the umask ignored, and its owner reads and
-// writes it; with nothing inherited or sent the umask applies.
+// the umask ignored; with only the audit list inherited, or nothing, and
+// nothing sent the file takes the mode sent with the umask applied, and its
+// owner reads and writes it.
 func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1191,8 +1191,8 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	}
 	r, err = s.Create(ctx, alice, d, []byte("audited"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666), Umask: 0o022})
 	s.must(t, err)
-	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: []entity.ACE{kept}}); r.File.Mode != 0o666 || !reflect.DeepEqual(got, want) {
-		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", r.File.Mode, got, want)
+	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Flags: entity.ACLDefaulted, Audit: []entity.ACE{kept}}); r.File.Mode != 0o644 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 644 and %+v", r.File.Mode, got, want)
 	}
 	if got, err := s.Access(ctx, alice, r.Handle, nil, entity.ReadData|entity.WriteData); err != nil || got != entity.ReadData|entity.WriteData {
 		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %#x, %v; want both", got, err)
