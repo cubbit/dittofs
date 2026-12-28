@@ -241,7 +241,7 @@ func TestAPendingReleaseRunsAfterARestart(t *testing.T) {
 	f.must(t, f.Start(t.Context()))
 	_, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", metadata.Regular(0o644))
 	f.stored(t, file.ID)
-	if _, err := f.fs.Store.Namespace().Unlink(t.Context(), f.fs.Admin, f.fs.Root, []byte("f")); err != nil {
+	if _, err := f.fs.Store.Namespace().Unlink(t.Context(), f.fs.Admin, f.fs.Root, []byte("f"), nil); err != nil {
 		t.Fatal(err)
 	}
 	g := f.restart(t)
@@ -966,7 +966,7 @@ func TestAFailedOverwriteOfAnUnlinkedFileReleasesIt(t *testing.T) {
 	ctx := t.Context()
 	h, file := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, file.ID)
-	_, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("f"))
+	_, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("f"), nil)
 	n.must(t, err)
 	n.fail(contenttest.OpTruncate, errors.New("disk gone"))
 	// The client drops as the undo's release begins: the release lands all
@@ -1464,32 +1464,6 @@ func TestWhatAMaximalOpenIsGranted(t *testing.T) {
 	}
 }
 
-// An SMB admin's delete on close asked without backup intent unlinks
-// without privilege: once the directory denies everyone, it is refused at
-// the close.
-func TestADeleteOnCloseWithoutIntentIsUnprivileged(t *testing.T) {
-	n := newNames(t)
-	ctx := t.Context()
-	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	d := n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir).Handle
-	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o644))
-	doc := byName(d, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
-	doc.DeleteOnClose = true
-	r, err := n.Open(ctx, c, doc)
-	n.must(t, err)
-	locked := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
-	_, err = n.fs.Store.Files().SetACL(ctx, n.fs.Admin, d, locked)
-	n.must(t, err)
-	before := testutil.ToFloat64(n.refusals)
-	if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = n.Lookup(ctx, n.admin, d, []byte("f"))
-	if refused := testutil.ToFloat64(n.refusals) - before; err != nil || refused != 1 {
-		t.Errorf("after the close: %v, %v refusals; want f kept and one refusal", err, refused)
-	}
-}
-
 // An SMB admin's open without backup intent is decided as anyone's is in
 // all of it, its lookup, create and truncate included: in a directory
 // denying everyone it neither finds nor adds a name, it names no other
@@ -1790,7 +1764,7 @@ func TestATimedOutDurableOpenReleasesItsUnlinkedFile(t *testing.T) {
 	n.must(t, err)
 	_, x := n.fs.Create(t, n.fs.Admin, n.fs.Root, "x", metadata.Regular(0o644))
 	n.stored(t, x.ID)
-	_, err = n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("x"))
+	_, err = n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("x"), nil)
 	n.must(t, err)
 	if !n.released(t, x.ID, 11*time.Second) {
 		t.Fatal("the shard's grace never ended")
@@ -1850,28 +1824,17 @@ func TestAnOverwritingOpenAsksWriteData(t *testing.T) {
 }
 
 // A backup intent is a privilege only for a caller holding it: a share
-// user's backup-intent open with delete on close, who loses write on the
-// directory before the close, has its deferred unlink refused.
+// user's backup-intent open with delete on close is refused in a directory
+// the user may not remove from.
 func TestABackupIntentWithoutThePrivilegeGrantsNone(t *testing.T) {
 	n := newNames(t)
-	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o755))
 	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o666))
-	c := n.smbClient(t, "pc", alice.Principal)
 	req := byName(d, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	req.DeleteOnClose, req.Backup = true, true
-	r, err := n.Open(ctx, c, req)
-	n.must(t, err)
-	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithMode(0o755), nil, nil)
-	n.must(t, err)
-	before := testutil.ToFloat64(n.refusals)
-	if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = n.Lookup(ctx, n.admin, d, []byte("f"))
-	if refused := testutil.ToFloat64(n.refusals) - before; err != nil || refused != 1 {
-		t.Errorf("after the close: %v, %v refusals; want f kept and one refusal", err, refused)
+	if _, err := n.Open(t.Context(), n.smbClient(t, "pc", alice.Principal), req); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a user's backup-intent open with delete on close: %v, want ErrAccess", err)
 	}
 }
 
@@ -2219,7 +2182,7 @@ func TestAPendingReleaseInASecondShareRunsAfterARestart(t *testing.T) {
 	f, err := n.fs.Store.Files().Get(ctx, n.fs.Admin, h)
 	n.must(t, err)
 	n.storedIn(t, h.Share(), f.ID)
-	if _, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, bRoot, []byte("disk")); err != nil {
+	if _, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, bRoot, []byte("disk"), nil); err != nil {
 		t.Fatal(err)
 	}
 	g := n.restart(t)
@@ -2355,7 +2318,7 @@ func TestTwoReleasesOfOneFileDeleteItOnce(t *testing.T) {
 		}
 		return nil
 	})
-	_, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("f"))
+	_, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("f"), nil)
 	n.must(t, err)
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = n.releaseAlone(ctx, n.fs.Share.ID, f.ID) })

@@ -709,7 +709,7 @@ func TestDropEndsAReleasesRetryWithUnavailableAndNoDone(t *testing.T) {
 
 	names := r.fs.Store.Namespace()
 
-	if _, err := names.Unlink(ctx, r.fs.Admin, r.fs.Root, []byte("a")); err != nil {
+	if _, err := names.Unlink(ctx, r.fs.Admin, r.fs.Root, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -954,7 +954,7 @@ func TestADeleteWhoseRetryIsPostedWhileUnbindJoinsIsEndedByDrop(t *testing.T) {
 	f := u.create(t, "a")
 	names := u.fs.Store.Namespace()
 
-	if _, err := names.Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte("a")); err != nil {
+	if _, err := names.Unlink(t.Context(), u.fs.Admin, u.fs.Root, []byte("a"), nil); err != nil {
 		t.Fatal(err)
 	}
 
