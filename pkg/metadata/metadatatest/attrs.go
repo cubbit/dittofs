@@ -115,6 +115,60 @@ func testGroupByChangeOwner(t *testing.T, kvo Opener) {
 	if got, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithGroup(staff), nil, nil); err != nil || got.Group != staff || got.Owner != alice.Principal {
 		t.Errorf("a group set by a caller in it holding change the owner: group %v, owner %v, %v, want %v, %v", got.Group, got.Owner, err, staff, alice.Principal)
 	}
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithGroup(staff), nil, nil); !isDenied(err) {
+		t.Errorf("the group the file has named by a caller holding write attributes alone: %v, want ErrAccessDenied", err)
+	}
+}
+
+// A caller other than the owner, holding change the owner, names the owner and
+// the group in one change, or either beside a time it gives: all of it applies
+// when each part may be set, and none of it otherwise. Catches a time given
+// beside a new owner or group refused to one who may set both.
+func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	staff, finance := f.group("staff"), f.group("finance")
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{}, staff)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	at := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
+	both := entity.WriteOwner | entity.WriteAttributes
+	for _, row := range []struct {
+		name  string
+		right entity.AccessMask
+		set   entity.Attrs
+		ok    bool
+	}{
+		{"itself and a group it is in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(staff), true},
+		{"itself and a group it is not in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), false},
+		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), true},
+		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
+		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), true},
+	} {
+		h, was := f.create(alice, pub, row.name, regular(0o644))
+		acl := entity.ACLFromMode(0o644, false)
+		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
+		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
+		_, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
+		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) {
+			t.Errorf("%s: %v, want applied %v, or ErrPermissionDenied", row.name, err, row.ok)
+		}
+		owner, group, modify := was.Owner, was.Group, was.Modify
+		if row.ok {
+			if row.set.Changes(entity.AttrOwner) {
+				owner = bob.Principal
+			}
+			if row.set.Changes(entity.AttrGroup) {
+				group = staff
+			}
+			if row.set.Changes(entity.AttrModify) {
+				modify = at
+			}
+		}
+		if now, err := files.Get(ctx, alice, h); err != nil || now.Owner != owner || now.Group != group || !now.Modify.Equal(modify) {
+			t.Errorf("%s: owner %v, group %v, modify %v, %v, want %v, %v, %v", row.name, now.Owner, now.Group, now.Modify, err, owner, group, modify)
+		}
+	}
 }
 
 // A chmod asks write the ACL: a non-owner granted it changes the permission

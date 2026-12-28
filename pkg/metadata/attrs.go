@@ -39,10 +39,12 @@ func changed(tx kv.Txn, f *entity.File) {
 }
 
 // SetAttrs changes the attributes a names. Only a privileged caller changes
-// the owner or the immutable and append-only flags; the owner may change
-// the group to one it is in, the mode and the times, and a caller holding
-// write the ACL the mode's permission bits: never setuid or setgid on a
-// non-directory, and never the sticky bit, which it neither sets nor clears.
+// the immutable and append-only flags, or gives the file to another; a caller
+// holding change the owner may set the owner to itself and, like the owner,
+// the group to one the caller is in. The owner also changes the mode and the
+// times, and a caller holding write the ACL the mode's permission bits: never
+// setuid or setgid on a non-directory, and never the sticky bit, which it
+// neither sets nor clears.
 // A chmod on a file with a stored ACL merges into the ACL, and both are
 // written together.
 //
@@ -313,7 +315,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 	case turned&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
 	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
-		if a.Mask&^times != 0 {
+		if a.Mask&^(times|entity.AttrOwner|entity.AttrGroup) != 0 {
 			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")
 		}
 		// A non-owner sets a time it gives only through write attributes
