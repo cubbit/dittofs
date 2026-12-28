@@ -85,9 +85,10 @@ func divergences(list, rfc22 []byte) ([]entry, error) {
 	return es, nil
 }
 
-// check is what is red in a script: the differences no entry excuses, and the entries whose
-// difference is not there. A step that was not sent, for want of what an earlier one did not get,
-// is red only where no such step is: what an entry excuses ends no script unseen.
+// check is what is red in a script: those of its differences ds, in the order of its steps, that no
+// entry excuses, and the entries whose difference is not there. A step that was not sent is red
+// unless an earlier red difference stops the script; one that an entry excuses never does, so it
+// ends no script unseen.
 func check(script string, ds []difference, es []entry) (red []difference, stale []entry) {
 	excused := map[difference]bool{}
 
@@ -118,11 +119,18 @@ func check(script string, ds []difference, es []entry) (red []difference, stale 
 func (d difference) unsent() bool { return d.reference == unsent || d.dittofs == unsent }
 
 // stops reports whether d can be why a later step was not sent: a final reply that has another
-// status or did not come, or a step not sent itself. A reply where the reference has none, as to a
-// CANCEL, stops nothing.
+// status or did not come, a connection closed in its place, or a step not sent itself. A reply
+// where the reference has none, as to a CANCEL, stops nothing.
+//
+// decision: it does not ask which step the later one took its value from, so a red reply also
+// hides a step not sent for another reason, and a value missing from a reply that came, such as a
+// FileId, hides none. The script is red either way, so nothing passes that should not. Overturned
+// if a cause is ever missed behind another's.
 func (d difference) stops() bool {
-	return d.unsent() || strings.HasSuffix(d.path, "/reply/smb2.nt_status") ||
-		(strings.HasSuffix(d.path, "/reply") && d.reference != absent)
+	_, what, _ := strings.Cut(d.path, "/")
+
+	return d.unsent() || d.dittofs == closed || what == "reply/smb2.nt_status" ||
+		(what == "reply" && d.reference != absent)
 }
 
 // The list holds only whole entries that cite a rule of RFC 22, one for a field. Catches a

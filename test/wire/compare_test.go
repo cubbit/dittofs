@@ -867,8 +867,26 @@ func TestAStepNotSent(t *testing.T) {
 		}
 	}
 
-	ds := []difference{{"create-b/reply", absent, success}, info}
-	if red, _ := check("open", ds, nil); !slices.Equal(red, ds) {
-		t.Errorf("a reply where the reference has none: red %+v, want %+v", red, ds)
+	for name, c := range map[string]struct{ ds, red []difference }{
+		"a reply where the reference has none": {
+			[]difference{{"create-b/reply", absent, success}, info},
+			[]difference{{"create-b/reply", absent, success}, info},
+		},
+		"a connection closed where the reference has no reply": {
+			[]difference{{"create-b/reply", absent, closed}, info},
+			[]difference{{"create-b/reply", absent, closed}},
+		},
+		"a listed file called reply": {
+			[]difference{{"list/entries/reply", present, absent}, info},
+			[]difference{{"list/entries/reply", present, absent}, info},
+		},
+		"a step the reference did not send": {
+			[]difference{{"info/request", unsent, sent}, {"read/request", unsent, sent}},
+			[]difference{{"info/request", unsent, sent}},
+		},
+	} {
+		if red, _ := check("open", c.ds, nil); !slices.Equal(red, c.red) {
+			t.Errorf("%s: red %+v, want %+v", name, red, c.red)
+		}
 	}
 }
