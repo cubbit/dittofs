@@ -139,30 +139,31 @@ func testOwnerAndGroupInOneChange(t *testing.T, kvo Opener) {
 		name  string
 		right entity.AccessMask
 		set   entity.Attrs
-		ok    bool
+		code  merrs.ErrorCode // it is refused with; 0: applied
 	}{
-		{"itself and a group it is in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(staff), true},
-		{"itself and a group it is not in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), false},
-		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), true},
-		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
-		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), true},
-		{"a group and a time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModify(at), false},
-		{"a group and the server's time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
-		{"itself and the server's time, with write data", writer, entity.Attrs{}.WithOwner(bob.Principal).WithModifyNow(), true},
-		{"a group and the server's time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModifyNow(), true},
-		{"a group and the server's time, with neither", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
-		{"a group and the server's time, without change the owner", entity.WriteData, entity.Attrs{}.WithGroup(staff).WithModifyNow(), false},
+		{"itself and a group it is in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(staff), 0},
+		{"itself and a group it is not in", entity.WriteOwner, entity.Attrs{}.WithOwner(bob.Principal).WithGroup(finance), merrs.ErrPermissionDenied},
+		{"a group and a time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModify(at), 0},
+		{"a group and a time, without write attributes", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModify(at), merrs.ErrPermissionDenied},
+		{"itself and a time, with write attributes", both, entity.Attrs{}.WithOwner(bob.Principal).WithModify(at), 0},
+		{"a group and a time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModify(at), merrs.ErrPermissionDenied},
+		{"a group and the server's time, with write data", writer, entity.Attrs{}.WithGroup(staff).WithModifyNow(), 0},
+		{"itself and the server's time, with write data", writer, entity.Attrs{}.WithOwner(bob.Principal).WithModifyNow(), 0},
+		{"a group and the server's time, with write attributes", both, entity.Attrs{}.WithGroup(staff).WithModifyNow(), 0},
+		{"a group and the server's time, with neither", entity.WriteOwner, entity.Attrs{}.WithGroup(staff).WithModifyNow(), merrs.ErrPermissionDenied},
+		{"a group and the server's time, without change the owner", entity.WriteData, entity.Attrs{}.WithGroup(staff).WithModifyNow(), merrs.ErrAccessDenied},
 	} {
 		h, was := f.create(alice, pub, row.name, regular(0o644))
 		acl := entity.ACLFromMode(0o644, false)
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | row.right, Who: bob.Principal})
 		must(t, errOf(files.SetACL(ctx, alice, h, acl)))
 		got, err := files.SetAttrs(ctx, bob, h, row.set, nil, nil)
-		if row.ok != (err == nil) || !row.ok && !isCode(err, merrs.ErrPermissionDenied) && !isDenied(err) {
-			t.Errorf("%s: %v, want applied %v, or a refusal", row.name, err, row.ok)
+		applied := row.code == 0
+		if applied != (err == nil) || (!applied && !isCode(err, row.code)) {
+			t.Errorf("%s: %v, want applied %t, or else the code %v", row.name, err, applied, row.code)
 		}
 		owner, group, modify := was.Owner, was.Group, was.Modify
-		if row.ok {
+		if applied {
 			if row.set.Changes(entity.AttrOwner) {
 				owner = bob.Principal
 			}

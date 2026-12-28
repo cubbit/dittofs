@@ -1386,8 +1386,8 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 }
 
 // A time set to the server's beside a new size or mode asks what each asks alone:
-// write data for the size and the time, write the ACL for the mode, and write
-// attributes for a time the caller gives (RFC 7 §7.7). Catches a truncate that sets
+// write data for the size, write data or write attributes for the time, write the ACL
+// for the mode, and write attributes for a time the caller gives (RFC 7 §7.7). Catches a truncate that sets
 // the modify time, as ftruncate(2) does over NFS, refused to a caller an ACL grants
 // write data alone; a refused chmod no longer ErrPerm; and part of a refused change
 // applied.
@@ -1396,7 +1396,7 @@ func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
 	ctx := t.Context()
 	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
 	const data, chmod = entity.WriteData, entity.WriteACL
-	sized, mode, given := entity.Attrs{}.WithSize(1), entity.Attrs{}.WithMode(0o600), time.Unix(1, 0)
+	sized, mode, given := entity.Attrs{}.WithSize(1), entity.Attrs{}.WithMode(0o600), time.Unix(1, 0) // a cut, from 9 bytes
 	asked := &countingChecks{Checks: s.checks}
 	s.checks = asked
 	for _, row := range []struct {
@@ -1419,6 +1419,7 @@ func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
 		{"a mode and a size, holding write data", data, mode.WithSize(1).WithModifyNow(), vfs.ErrAccess},
 	} {
 		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		s.must(t, errOf(s.SetAttr(ctx, admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(9)})))
 		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}}}
 		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
 		was := s.shown(t, h)
@@ -1433,6 +1434,32 @@ func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
 		newSize, newMode := applied && row.set.Changes(entity.AttrSize), applied && row.set.Changes(entity.AttrMode)
 		if now.Modify.After(was.Modify) != applied || (now.Size != was.Size) != newSize || (now.Mode != was.Mode) != newMode {
 			t.Errorf("%s: size %d, mode %o, modify %v after %d, %o, %v; want changed %t", row.name, now.Size, now.Mode, now.Modify, was.Size, was.Mode, was.Modify, applied)
+		}
+	}
+}
+
+// Under an entry that names owner rights the file's owner asks for a size and the
+// server's time what a writer asks, write data alone, and beside a mode the time asks
+// write attributes of it (RFC 19 §3.1). Catches the owner's truncate refused as its
+// chmod is.
+func TestAnOwnersServerTimeUnderOwnerRights(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	const held = entity.ReadData | entity.ReadAttributes | entity.WriteData | entity.WriteACL
+	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: held, Who: entity.OwnerRights}}}
+	for _, row := range []struct {
+		name string
+		set  entity.Attrs
+		want error
+	}{
+		{"a size", entity.Attrs{}.WithSize(1), nil},
+		{"a mode", entity.Attrs{}.WithMode(0o600), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set.WithModifyNow()}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
 		}
 	}
 }
@@ -1478,8 +1505,12 @@ func TestAServerTimeBesideAnACL(t *testing.T) {
 		if applied {
 			want = sent.ACL
 		}
-		if f, acl := s.record(t, h), s.stored(t, h); f.Modify.After(was.Modify) != applied || !reflect.DeepEqual(acl, want) {
-			t.Errorf("%s: modify %v after %v and ACL %+v, want changed %t and %+v", row.name, f.Modify, was.Modify, acl, applied, want)
+		owner := was.Owner
+		if applied && row.set.Changes(entity.AttrOwner) {
+			owner = row.set.Owner
+		}
+		if f, acl := s.record(t, h), s.stored(t, h); f.Modify.After(was.Modify) != applied || f.Owner != owner || !reflect.DeepEqual(acl, want) {
+			t.Errorf("%s: modify %v after %v, owner %v and ACL %+v, want changed %t, %v and %+v", row.name, f.Modify, was.Modify, f.Owner, acl, applied, owner, want)
 		}
 	}
 }

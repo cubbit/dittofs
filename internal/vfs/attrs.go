@@ -376,8 +376,8 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		// write data alone (RFC 7 §7.7), as the store judges it: a caller
 		// holding it is decided on it, one without on write attributes.
 		//
-		// ponytail: a touch reads the file's rights twice, Rights then
-		// Decide. Decide once on either right when the chokepoint takes a
+		// ponytail: a touch, and a truncate that sets the server's time as
+		// well, reads the file's rights twice, Rights then Decide. Decide once on either right when the chokepoint takes a
 		// want any of whose rights grants, if SETATTR shows in a profile.
 		got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
 		if err != nil {

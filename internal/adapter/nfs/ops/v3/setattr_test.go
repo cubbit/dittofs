@@ -252,6 +252,9 @@ func TestSetattrTruncatesOnWriteDataAlone(t *testing.T) {
 	if _, err := g.rn.Mem.SetACL(t.Context(), g.admin, vfs.Target{H: h}, acl); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithSize(20)}); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name string
 		size uint64
