@@ -60,9 +60,13 @@ var fixtureStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // under.
 var fixtureInstall = journal.InstallationID{'e', 'n', 'g', 'i', 'n', 'e'}
 
+// Streams is how many streams the fixture's journal has, each of which takes a
+// spare of the pool at its first roll.
+const Streams = 2
+
 // fixtureSettings keeps each open's spare pool at 4 segments (2 content, 1
 // headroom, 1 reserve) instead of the defaults' 18 of 256 MiB each.
-var fixtureSettings = journal.Settings{Streams: 2, SpareTarget: 2}
+var fixtureSettings = journal.Settings{Streams: Streams, SpareTarget: 2}
 
 // fixtureDefaultMaxBytes is the journal maximum the fixture opens with when
 // a test names none: large enough for every row's spares and writes, and

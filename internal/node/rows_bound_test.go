@@ -114,10 +114,6 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 				},
 			)
 		})
-		// The node folds once as it starts. That turn, come late, would fold
-		// the usage of the file committed below between the two reads of the
-		// rows around a refused write.
-		awaitFold(t, folds)
 
 		cp := w.h.Store().ControlPlane()
 		seed := func(kind entity.ScopeKind, id [16]byte, key, value string) {
@@ -179,6 +175,15 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 
 		caughtUp(t, w.h)
+		// The commit left usage deltas. A fold turn finding any rewrites the
+		// share's usage rows, and every advance of the clock releases a turn,
+		// which may come late, between the two reads of the rows around a
+		// refused write. One finding none rewrites nothing.
+		deltas := append(keys.ID([]byte{keys.KindS}, sh.ID[:]), keys.SUd)
+		for len(rawRows(t, w.fault, deltas)) != 0 {
+			w.h.Clock().Advance(node.FoldInterval)
+			awaitFold(t, folds)
+		}
 
 		at := func(kind, id string, key string) string {
 			return "/api/v1/" + kind + "/" + id + "/settings/" + key
