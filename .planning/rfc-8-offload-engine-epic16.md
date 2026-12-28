@@ -186,7 +186,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R21 | The engine reads `Healthy(Put)` on the share's flow at each age tick and before each pass, and never probes the store itself | MUST, MUST NOT | RFC 8 §6.3, §11.1; RFC 3 §2.8 | T16.4 |
-| R22 | While the store is put-unhealthy each of its shards is a paused tenant: its entries stay, none is dispatched, no file's backoff grows, and a pass it meets is skipped and its files returned, not failed; the pause lifts at the next tick after the flow reports healthy, which the syncer's probe (RFC 3 §2.8) drives back while no pass runs, so offload never stops without something independent observing recovery | MUST, MUST NOT | RFC 8 §6.3, O2; §6.1.1 (`Paused`); §11.1 | T16.4 |
+| R22 | While the store is put-unhealthy each of its shards is a paused tenant: the pause drops none of its entries, none is dispatched, no file's backoff grows, and a pass it meets is skipped and its files returned, not failed; the pause lifts at the next tick after the flow reports healthy, which the syncer's probe (RFC 3 §2.8) drives back while no pass runs, so offload never stops without something independent observing recovery | MUST, MUST NOT | RFC 8 §6.3, O2; §6.1.1 (`Paused`); §11.1 | T16.4 |
 | R23 | Offload is gated on `Healthy(Put)` and nothing else: a get-unhealthy store pauses no pass | invariant | RFC 8 §11.1 | T16.4 |
 | R24 | Under pressure, only a shard whose store is put-healthy at that tick has its cap lowered to `offload.retry_max_pressure`; one whose store is put-unhealthy keeps `offload.retry_max` | MUST | RFC 8 §6.1, §6.3 O2 | T16.4 |
 | R25 | O2 long outage, the pause half: the remote unavailable for 24 simulated hours with 10⁴ dirty files; the share's passes are paused while the store is put-unhealthy, no file reaches five failures, and offload resumes within one age tick of the store reporting healthy | test row | RFC 8 §6.3 (Checks) | T16.4 |
@@ -581,7 +581,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   the in-memory journal's offer record (catches an unbounded pass, R11); a file below the block target failed
   twice through a `Fail` rule on `Remote()` under pressure, then dispatched with pressure off and so placed in no
   pass, then due by age and failed again, its next dispatch on the test clock later than twice
-  `offload.retry_min` with its jitter, where a reset backoff dispatches it within one (catches a
+  `offload.retry_min`, where a reset backoff dispatches it within twice `offload.retry_min` (catches a
   `Done` resetting it); RFC 8 §6.1's "one run per
   key" with puts, over the store's object listing (each block put once) and the commit results (no
   `ErrInconsistent`) (R15); its "rebuild" pass half, the engine restarted over the in-memory journal
@@ -607,8 +607,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   D12). The removing and switch arms are T16.5's and T16.6's. Consumed by T16.5, T16.6, epic 18 (the
   refusal table reads `Health(Put)` from the same flow) and epic 20 (the put condition).
 - **Acceptance criteria:**
-  - While the store is put-unhealthy, no pass of its shards is dispatched, their entries stay, no
-    file's backoff grows and no failure is counted.
+  - While the store is put-unhealthy, no pass of its shards is dispatched, the pause drops none of
+    their entries, no file's backoff grows and no failure is counted.
   - The pause lifts at the first age tick after the flow reports healthy, also after a skip paused
     it.
   - A get-unhealthy, put-healthy store pauses nothing; under pressure a put-unhealthy shard's cap
@@ -649,10 +649,10 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 - **Covers:** R5 (`Close`'s order), R6, R7, R8 (unit), R9, R28, R29, R30 (unit).
 - **Deliverables:** in `unbind.go`, `Unbind` marks the binding removing, which `retune` turns into a
   paused offload tenant for each of its shards, whatever the store's health or the switch, so no pass
-  starts and its entries stay until `Drop`; the age tick and the rescan post nothing for a removing
-  share. It then calls `WaitTenant` on the offload source for each shard. A paused tenant suits
-  offload, unlike the removal source, whose clone batches `Unbind` still waits for (epic 14 D3).
-  `Drop` marks the binding dropped and calls `CancelTenant` on the offload source before the
+  starts and the pause drops none of its entries; the age tick and the rescan post nothing for a
+  removing share. It then calls `WaitTenant` on the offload source for each shard. A paused tenant
+  suits offload, unlike the removal source, whose clone batches `Unbind` still waits for (epic 14
+  D3). `Drop` marks the binding dropped and calls `CancelTenant` on the offload source before the
   handle's `Close`. In `close.go`, stop step 4 closes each share's flow first, after steps 2 and 3
   joined the passes and the loops; a join past its bound leaves the flows, handles and journals it
   guards open and names them in `Close`'s error. In `share.go`, `change` refuses a new `Store` or
