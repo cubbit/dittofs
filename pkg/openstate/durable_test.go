@@ -865,6 +865,42 @@ func TestRefusedOpenTakesBackTheLeaseMadeForIt(t *testing.T) {
 	}
 }
 
+// So it does while the store keeps failing, though the earlier open's record,
+// which the refused open's write reached, then can't be saved at once: it is
+// written again once the store answers, under no lease. Catches a lease left in
+// place, or in the store, because its opens could not be saved.
+func TestRefusedOpenTakesBackTheLeaseWhileTheStoreFails(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a, b := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
+	file, r := f.fileIn(t, "disk")
+	r.Access, r.Lease = rd, LeaseKey{1}
+	r = keep(r, entity.DurabilityPersistent, s1, time.Minute, 1)
+	first := f.mustOpen(t, a, file, r)
+	late := r
+	late.Want, late.Durable.Create = rh, [16]byte{2}
+	st.failFrom.Store(st.updates.Load() + 2) // the earlier open's record is written first, all else fails
+	_, err := f.open(a, file, late)
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("an open whose own write is refused: %v, want its error", err)
+	}
+	r.Replay = true
+	if res, err := f.Opens().Open(ctx, a, file, r); err != nil || res.Open.ID != first.ID || res.Open.Grant != (GrantID{}) || res.Grant != nil {
+		t.Errorf("the earlier open's replay: open %v under %v, grant %+v, %v; want open %v under none", res.Open.ID, res.Open.Grant, res.Grant, err, first.ID)
+	}
+	st.failFrom.Store(0)
+	f.idle(0)
+	if err := f.check(); err != nil {
+		t.Errorf("once the store answers again: %v", err)
+	}
+	if got := f.stored(t, file); len(got) != 1 || got[0].ID != first.ID || got[0].Lease != nil {
+		t.Errorf("stored once the store answers again: %+v, want the earlier open under no lease", got)
+	}
+	if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
+		t.Errorf("another client's write open after the refused open: %v", err)
+	}
+}
+
 // An open that widens a lease cut to none and whose write is refused leaves
 // the lease out of its client's grant budget, as it was.
 func TestRefusedOpenLeavesALeaseAtNoneUncounted(t *testing.T) {

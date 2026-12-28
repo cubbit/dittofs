@@ -134,6 +134,30 @@ func TestHandleCachingAddedLaterMakesNoOpenDurable(t *testing.T) {
 	}
 }
 
+// A later open by the same owner, which widens the one it holds, is told the
+// durability that open holds then, none once a break took its handle caching.
+// Catches an open widened and answered as it was granted.
+func TestAWidenedOpenIsToldTheDurabilityHeldNow(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
+	file := anyFile()
+	r := keep(OpenRequest{Access: rd, Deny: wr, Owner: owner(a, "oo"), Lease: LeaseKey{1}, Want: rh}, entity.DurabilityDurable, s1, time.Minute, 1)
+	o, g := f.grantOpen(t, a, file, r)
+	if o.Durability != entity.DurabilityDurable {
+		t.Fatalf("the first open: durability %v under %+v, want it durable", o.Durability, g)
+	}
+	if _, err := f.open(b, file, OpenRequest{Access: wr}); delayedFor(err) != DelayRecall {
+		t.Fatalf("a write open against its deny mode: %v, want its handle caching recalled first", err)
+	}
+	if err := f.ack(a, g, f.sink.takeRecalls()[0].to); err != nil {
+		t.Fatal(err)
+	}
+	wider := f.mustOpen(t, a, file, OpenRequest{Access: rd | entity.Execute, Deny: wr, Owner: owner(a, "oo"), Lease: LeaseKey{1}, Session: s1})
+	if wider.ID != o.ID || wider.Durability != entity.DurabilityNone || wider.Durable.Timeout != 0 {
+		t.Errorf("widened after the break: open %v durability %v for %v; want open %v, none", wider.ID, wider.Durability, wider.Durable.Timeout, o.ID)
+	}
+}
+
 // A replay of an open granted durable says none while a break has taken its
 // handle caching, as a disconnect then would close it, and durable again once
 // a later open under its lease key brings the caching back: the open itself is
