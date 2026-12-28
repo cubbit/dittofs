@@ -626,7 +626,8 @@ func TestInherit(t *testing.T) {
 				want = slices.Clone(c.dir)
 			}
 			// The parent's entry is itself inherited, and its list protected
-			// and defaulted, none of which passes on.
+			// and defaulted, none of which passes on. The other list, with no
+			// entry, has the opposite auto-inherited flag, which is not taken.
 			parent, flags, wantFlags := c.parent, ACLProtected|ACLDefaulted, ACLFlags(0)
 			parent.Flags |= ACEInherited
 			if auto {
@@ -638,7 +639,7 @@ func TestInherit(t *testing.T) {
 					wantFlags = ACLAutoInherited
 				}
 			}
-			got, ok := ACL{Entries: []ACE{parent}, Flags: flags}.Inherit(dir, alice, c.mode)
+			got, ok := ACL{Entries: []ACE{parent}, Flags: flags, AuditFlags: flags ^ ACLAutoInherited}.Inherit(dir, alice, c.mode)
 			if ok != (len(want) > 0) || !slices.Equal(got.Entries, want) || got.Flags != wantFlags || got.AuditFlags != 0 {
 				t.Errorf("%s, a directory %v, auto-inherited %v: inherits %v\n %+v\nwant\n %+v with flags %b", c.name, dir, auto, ok, got, want, wantFlags)
 			}
@@ -651,7 +652,7 @@ func TestInherit(t *testing.T) {
 			for i := range want {
 				want[i].Type = ACEAudit
 			}
-			got, ok = ACL{Audit: []ACE{audit}, AuditFlags: flags}.Inherit(dir, alice, 0)
+			got, ok = ACL{Audit: []ACE{audit}, AuditFlags: flags, Flags: flags ^ ACLAutoInherited}.Inherit(dir, alice, 0)
 			if ok != (len(want) > 0) || len(got.Entries) != 0 || !slices.Equal(got.Audit, want) || got.Flags != 0 || got.AuditFlags != wantFlags {
 				t.Errorf("%s, a directory %v, auto-inherited %v, audited: inherits %v\n %+v\nwant\n %+v with flags %b", c.name, dir, auto, ok, got, want, wantFlags)
 			}
