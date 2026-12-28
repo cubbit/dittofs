@@ -14,7 +14,8 @@ with the coarser figure above it, and nobody can pick it up.
 
 **Once an issue exists, it holds the figures.** The documents keep the first ones and are
 never revised to follow the issues. Each figure is read from the newest source that states
-it, which is also what the burn-up does:
+it. The burn-up reads the issues alone, never a document, so a figure or a dependency that is
+only in a document does not show there:
 
 - **Estimate.** A subtask's is its issue's `Estimate`, else its epic document's estimate
   line, else its share of the plan's epic figure. An epic's is the sum of its subtask
@@ -38,8 +39,7 @@ it, which is also what the burn-up does:
 
 **The documents' dependencies stay required, and must be right.** The plan's §2 Blocks
 column and §3, the epic document's header **Depends on:** line and each subtask's in §6 are
-what the blocked-by links are created from, and what the burn-up reads for an issue that has
-none. An issue's body does not copy them; the links carry them.
+what the blocked-by links are created from. An issue's body does not copy them; the links carry them.
 
 **Sync points.** A sync point (`S2`, `S4a`) is a named point in the plan's §3 where the
 team converges: the moment a set of epics or subtasks is done, or an agreement outside the
@@ -327,9 +327,8 @@ this plan's.
 5. **Report** the links added and those still pending, each with the epic whose issues it
    waits for.
 
-The burn-up checks the result: its Process tab lists every blocker a document names that
-GitHub's links leave out ("Dependencies"), and `burnup.py backfill` in cubbit/dittofs-progress
-proposes the missing links from the documents.
+Nothing checks the links against the documents afterwards: the burn-up's Process tab lists only
+cycles and blockers closed as not planned ("Dependencies"). So check them here, before the report.
 
 ### 6.6 Deferral-ledger issues
 
