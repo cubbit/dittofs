@@ -495,6 +495,15 @@ func (tm timed) ServerNames(ctx context.Context) (_ vfs.ServerNames, err error) 
 	return tm.fs.ServerNames(ctx)
 }
 
+// Keyless is counted ok whether or not its report was recorded: the call has no
+// error to tell a dropped one by.
+func (tm timed) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	err := errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpKeyless, tm.fs.clock.Elapsed(), &err)
+	tm.fs.Keyless(ctx, k)
+	err = nil
+}
+
 func (tm timed) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (_ vfs.Principal, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpFind, tm.fs.clock.Elapsed(), &err)

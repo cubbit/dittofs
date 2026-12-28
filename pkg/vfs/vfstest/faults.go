@@ -770,6 +770,14 @@ func (f *FaultService) ServerNames(ctx context.Context) (vfs.ServerNames, error)
 	return f.inner.ServerNames(ctx)
 }
 
+// Keyless answers nothing, so a fault on it loses the record.
+func (f *FaultService) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	if err := f.at(ctx, vfs.OpKeyless); err != nil {
+		return
+	}
+	f.inner.Keyless(ctx, k)
+}
+
 func (f *FaultService) Find(ctx context.Context, c vfs.Call, s vfs.Spelling) (vfs.Principal, error) {
 	if err := f.at(ctx, vfs.OpFind); err != nil {
 		return vfs.Principal{}, err

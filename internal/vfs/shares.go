@@ -446,6 +446,20 @@ func (fs *Filesystem) ServerNames(ctx context.Context) (vfs.ServerNames, error) 
 	return fs.auth.ServerNames(ctx)
 }
 
+// Keyless passes through to Deps.Auth. A report that reaches a filesystem not
+// serving is dropped: a stop drains the adapters first (RFC 17 §2.5), so none
+// does. So is one where there is no Deps.Auth, which answers no sign-in either.
+func (fs *Filesystem) Keyless(ctx context.Context, k vfs.KeylessSetup) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return
+	}
+	defer done()
+	if fs.auth != nil {
+		fs.auth.Keyless(ctx, k)
+	}
+}
+
 // Spell passes through to Deps.Names.
 func (fs *Filesystem) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spelling, error) {
 	ctx, done, err := fs.enter(ctx)

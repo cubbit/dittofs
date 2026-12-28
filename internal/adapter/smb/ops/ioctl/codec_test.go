@@ -1,0 +1,143 @@
+package ioctl
+
+import (
+	"bytes"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+// codec is what the generator writes for a struct.
+type codec interface {
+	DecodeWire(b []byte, v uint32) (int, error)
+	EncodeWire(v uint32, out *resources.Buf) error
+}
+
+// The offsets of an IOCTL's input and output from its header, as the reference
+// server and its client lay them out (MS-SMB2 2.2.31, 2.2.32).
+const (
+	input  = wire.HeaderLen + 56
+	output = wire.HeaderLen + 48
+)
+
+// vectors is the codec's golden suite, one of each kind for every row Table
+// gains: a captured IOCTL's input or output, and the struct its fields make,
+// read off its bytes by hand.
+var vectors = []struct {
+	code  uint32
+	reply bool
+	file  string // in wire's golden directory, from the SMB2 header on
+	want  codec
+}{
+	{0x00140204, false, "samba-ioctl-validatenegotiate-request", &validateRequest{
+		Capabilities: 0x7f, GUID: [16]byte{0x46, 0xe7, 0x97, 0x63, 0x79, 0x02, 0x92, 0x44, 0x95, 0x22, 0x6f, 0xa1, 0x36, 0x49, 0x1b, 0xf4},
+		SecurityMode: 3, Dialects: []uint16{0x0300, 0x0302},
+	}},
+	{0x00140204, true, "samba-ioctl-validatenegotiate-reply", &validateResponse{
+		Capabilities: 0x4f, GUID: [16]byte{'r', 'e', 'f'}, SecurityMode: 1, Dialect: 0x0302,
+	}},
+}
+
+// A validation takes as many dialects as the NEGOTIATE it repeats: were its
+// max lower, a client whose NEGOTIATE was taken would be disconnected here.
+func TestTheDialectsMaximum(t *testing.T) {
+	f, ok := reflect.TypeFor[validateRequest]().FieldByName("Dialects")
+	want := fmt.Sprintf("max=%d", wire.MaxDialects)
+	if tag := f.Tag.Get("smb2"); !ok || !slices.Contains(strings.Split(tag, ","), want) {
+		t.Errorf("validateRequest.Dialects tag = %q, want %s", tag, want)
+	}
+}
+
+// golden is v's bytes: a captured message past the IOCTL it came in.
+func golden(t testing.TB, file string, reply bool) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../../wire/testdata/golden/" + file + ".hex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digits strings.Builder
+	for line := range strings.Lines(string(data)) {
+		line, _, _ = strings.Cut(line, "#")
+		digits.WriteString(strings.Join(strings.Fields(line), ""))
+	}
+	b, err := hex.DecodeString(digits.String())
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	if reply {
+		return b[output:]
+	}
+	return b[input:]
+}
+
+// fresh is a zero value of c's struct.
+func fresh(c codec) codec { return reflect.New(reflect.TypeOf(c).Elem()).Interface().(codec) }
+
+// Each vector's bytes decode, whole, to its fields, and its fields encode to
+// those bytes, no more of an answer than its row's Output (RFC 20 section 5.4).
+// Every control code served has a vector of its input and one of its output.
+func TestGoldenVectors(t *testing.T) {
+	type kind struct {
+		code  uint32
+		reply bool
+	}
+	table, have := Table(&Handlers{}), map[kind]bool{}
+	for _, v := range vectors {
+		have[kind{v.code, v.reply}] = true
+		b, got := golden(t, v.file, v.reply), fresh(v.want)
+		if n, err := got.DecodeWire(b, 0x0302); err != nil || n != len(b) || !reflect.DeepEqual(got, v.want) {
+			t.Errorf("%s decodes to\n%+v (%d of %d bytes, %v)\nwant\n%+v", v.file, got, n, len(b), err, v.want)
+		}
+		var out resources.Buf
+		if err := v.want.EncodeWire(0x0302, &out); err != nil || !bytes.Equal(out.B, b) {
+			t.Errorf("%s: its fields encode to\n%x (%v)\nwant\n%x", v.file, out.B, err, b)
+		}
+		if most := table[v.code].Output; v.reply && len(b) > most {
+			t.Errorf("%s: an answer of %d bytes, past the %d its row states", v.file, len(b), most)
+		}
+	}
+	for code := range table {
+		if !have[kind{code, false}] || !have[kind{code, true}] {
+			t.Errorf("control code %#x lacks a golden input or output in vectors", code)
+		}
+	}
+}
+
+// FuzzCodec decodes an input's bytes past its first as the struct its first
+// picks among the vectors': what decodes takes no more than the bytes, and
+// re-encodes to bytes that decode, whole, to the same value (RFC 20 section
+// 5.4). Seeded with every vector.
+func FuzzCodec(f *testing.F) {
+	for i, v := range vectors {
+		f.Add(append([]byte{byte(i)}, golden(f, v.file, v.reply)...))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if len(in) < 1 {
+			return
+		}
+		pick, b := vectors[int(in[0])%len(vectors)].want, in[1:]
+		got := fresh(pick)
+		n, err := got.DecodeWire(b, 0x0302)
+		if err != nil {
+			return
+		}
+		if n < 0 || n > len(b) {
+			t.Fatalf("%T: took %d bytes of %d", got, n, len(b))
+		}
+		out := &resources.Buf{}
+		if err := got.EncodeWire(0x0302, out); err != nil {
+			t.Fatalf("%T: a decoded value does not encode: %v", got, err)
+		}
+		again := fresh(pick)
+		if m, err := again.DecodeWire(out.B, 0x0302); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
+			t.Fatalf("%T: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, got, out.B, again, m, len(out.B), err)
+		}
+	})
+}

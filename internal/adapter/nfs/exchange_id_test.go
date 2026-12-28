@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -37,8 +39,10 @@ const (
 	replyFlags    = replyMember + 20
 	replyMinor    = replyMember + 28
 	replyMajor    = replyMember + 40
+	replyImplID   = replyMajor + 16 + 4 + 16 // past the major ID and the scope, 16 bytes each here
 	opExchangeID  = 42
 	flagUseNonPNF = 0x00010000
+	flagConfirmed = 0x80000000
 )
 
 // exchangeIDCall is a COMPOUND of minor version 1 holding the one EXCHANGE_ID
@@ -149,6 +153,80 @@ func TestExchangeIDOverTheWire(t *testing.T) {
 
 	if st := binary.BigEndian.Uint32(rep.Body[replyStatus:]); st != 10044 {
 		t.Errorf("minor version 0 answered status %d, want NFS4ERR_OP_ILLEGAL, 10044", st)
+	}
+}
+
+// EXCHANGE_ID's reply ends with the one implementation id the settings give,
+// to a client the service has not confirmed and to one it has: the domain,
+// the name and the date, each as configured, an empty string sent empty and
+// never as the default (RFC 8881 sections 3.3.21 and 18.35.3).
+func TestExchangeIDAnswersTheConfiguredImplID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   settings.ImplID
+		want []byte
+	}{
+		{
+			"every member set",
+			settings.ImplID{
+				Domain: "example.net",
+				Name:   "Filer 9",
+				Date:   settings.ImplDate{Seconds: -2, NSeconds: 999_999_999},
+			},
+			slices.Concat(
+				words(1),
+				opaque([]byte("example.net")),
+				opaque([]byte("Filer 9")),
+				words(0xffffffff, 0xfffffffe, 999_999_999),
+			),
+		},
+		{"every member empty", settings.ImplID{}, words(1, 0, 0, 0, 0, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := nfsSettings(only4)
+			s.ImplID = tc.id
+			srv := serve(t, leakChecked(t), s)
+			c := client(t, srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0])
+
+			asked := func(when string, flags uint32) []byte {
+				t.Helper()
+
+				rep, err := c.Do(within(t), exchangeIDCall(t, 100))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				b := rep.Body
+				if len(b) < replyMajor || binary.BigEndian.Uint32(b[replyOpStatus:]) != 0 {
+					t.Fatalf("%s: the reply is %x, want EXCHANGE_ID answered NFS4_OK", when, b)
+				}
+
+				if f := binary.BigEndian.Uint32(b[replyFlags:]); f != flags {
+					t.Fatalf("%s: the flags are %#x, want %#x", when, f, flags)
+				}
+
+				if got := b[min(len(b), replyImplID):]; !bytes.Equal(got, tc.want) {
+					t.Errorf("%s: the implementation id is %x, want %x", when, got, tc.want)
+				}
+
+				return b
+			}
+
+			b := asked("before the confirm", flagUseNonPNF)
+			cl := binary.BigEndian.Uint64(b[replyClientID:])
+			seq := binary.BigEndian.Uint32(b[replySeqID:])
+
+			rep, err := c.Do(within(t), createSessionCall(100, cl, seq))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if st := binary.BigEndian.Uint32(rep.Body[replyStatus:]); st != 0 {
+				t.Fatalf("CREATE_SESSION answered status %d, want NFS4_OK", st)
+			}
+
+			asked("after the confirm", flagConfirmed|flagUseNonPNF)
+		})
 	}
 }
 

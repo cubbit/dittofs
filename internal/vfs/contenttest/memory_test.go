@@ -62,7 +62,7 @@ func TestMemoryOverAStore(t *testing.T) {
 			Other:   other,
 			File: func(t *testing.T) entity.FileID {
 				_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
-				if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
+				if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f"), nil); err != nil {
 					t.Fatalf("Unlink: %v", err)
 				}
 				return f.ID
@@ -195,7 +195,7 @@ func TestMemoryOverAStoreReleasesAWriteStagedDuringARelease(t *testing.T) {
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
 	_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
-	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
+	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f"), nil); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
 	var dones atomic.Int32
@@ -229,7 +229,7 @@ func TestMemoryOverAStoreAnswersAHeldReleaseFileOpen(t *testing.T) {
 	}
 	open := entity.OpenRecord{ID: entity.OpenID(id), File: f.ID, Client: 1, Principal: fs.Admin.Principal, Access: 0x3}
 	// The unlink of the last name writes the open durable: it holds the file.
-	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f"), open); err != nil {
+	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f"), nil, open); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
 	if _, err := m.Delete(t.Context(), f.Share, f.ID); !errors.Is(err, vfserr.ErrFileOpen) {

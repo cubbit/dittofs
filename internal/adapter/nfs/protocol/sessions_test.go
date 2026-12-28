@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -571,6 +572,59 @@ func TestCreateGrantsWhatThePoolCharges(t *testing.T) {
 	if both.BackAttrs.Slots != 4 {
 		t.Errorf("BackAttrs.Slots = %d, want the 4 offered, whatever the pool charged",
 			both.BackAttrs.Slots)
+	}
+}
+
+// Sessions of one address get fewer slots as it nears its quarter of the pool:
+// each stays within a 64th of what the address had left, with as many slots as
+// that takes and at least one, and its back channel whole. So 480 Linux clients
+// behind one address have a session each, the first 180 with every slot, where
+// the 246th had none (RFC 24 section 4.5). Another address is granted them all.
+func TestCreateGrantsFewerSlotsNearTheQuarter(t *testing.T) {
+	const (
+		quarter = 128 << 20
+		back    = 16 * wantSlotCost
+		clients = 480
+	)
+
+	// Not registry's: its random source repeats a session's ID after 16.
+	pool := resources.NewBudget("connection", 4*quarter)
+	s := NewSessions(&resources.Budgets{Connection: pool}, &fakeClock{}, rand.Reader)
+
+	spec := Spec{
+		Addr:     netip.MustParseAddr("192.0.2.1"),
+		Fore:     ask(64, maxSize, 8<<10, 8),
+		Back:     ask(16, 4096, 0, 2),
+		Callback: sysCallback(),
+	}
+
+	whole := 0
+
+	for i := range clients {
+		held := pool.Reserved()
+		sess := mustCreate(t, s, vfs.ClientID(i+1), spec)
+		slots, share := int64(sess.Fore.Slots), (quarter-held)/64
+
+		if want := max(1, min(64, (share-wantSessionCost-back)/wantSlot8K)); slots != want {
+			t.Fatalf("session %d is granted %d slots with %d bytes left, want %d", i+1, slots, quarter-held, want)
+		}
+
+		if sess.Back == nil || sess.Back.Slots != 16 {
+			t.Fatalf("session %d has the back channel %+v, want its 16 slots", i+1, sess.Back)
+		}
+
+		if slots == 64 {
+			whole++
+		}
+	}
+
+	if whole != 181 {
+		t.Errorf("%d sessions have every slot, want 181", whole)
+	}
+
+	spec.Addr = netip.MustParseAddr("192.0.2.2")
+	if sess := mustCreate(t, s, clients+1, spec); sess.Fore.Slots != 64 {
+		t.Errorf("another address's session is granted %d slots, want 64", sess.Fore.Slots)
 	}
 }
 

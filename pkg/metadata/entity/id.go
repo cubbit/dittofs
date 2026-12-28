@@ -164,6 +164,24 @@ func (p Principal) WellKnown() bool {
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
 
+// MatchesAsOwner reports whether a caller can be p, a file's owner, and so be
+// matched by its OWNER@ entries. None is a group, a bare number, or a
+// well-known principal other than root and anonymous. Nor is one a principal
+// whose record is deleted, which p alone does not say.
+func (p Principal) MatchesAsOwner() bool { return p.Kind != PrincipalGroup && p.MatchesAsGroup() }
+
+// MatchesAsGroup reports whether a caller can be in p, a file's group, and so
+// be matched by its GROUP@ entries: in a group, or a user, a group of one, but
+// never a bare number, or a well-known principal other than root and
+// anonymous. Nor is one in a group whose record is deleted, which p alone does
+// not say.
+func (p Principal) MatchesAsGroup() bool {
+	if _, bare := p.Numeric(); bare || p.IsZero() {
+		return false
+	}
+	return p.Kind != PrincipalSpecial || p == RootPrincipal || p == AnonymousPrincipal
+}
+
 // A bare number's ID is laid out from its end: the number, then one byte of
 // kind, and zeros before them. FixedIDZeros, how many leading zero bytes mark
 // a fixed principal ID, follows from it: a well-known principal's (fifteen

@@ -70,7 +70,7 @@ func TestAReleaseRefusedByAnUnopenedJournalRunsOnceItOpens(t *testing.T) {
 	c.RestartAfter(func() {
 		c.RefuseOpens(true)
 		// The last name goes with the process down, so nothing released the file.
-		if _, err := c.FS.Store.Namespace().Unlink(t.Context(), c.FS.Admin, c.FS.Root, []byte("f")); err != nil {
+		if _, err := c.FS.Store.Namespace().Unlink(t.Context(), c.FS.Admin, c.FS.Root, []byte("f"), nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -141,7 +141,7 @@ func TestAReleaseWhoseCallEndedIsADelay(t *testing.T) {
 	if _, err := c.fs.Write(t.Context(), c.admin, vfs.Anonymous(h), 0, []byte("content"), vfs.FileSync); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.FS.Store.Namespace().Unlink(t.Context(), c.FS.Admin, c.FS.Root, []byte("f")); err != nil {
+	if _, err := c.FS.Store.Namespace().Unlink(t.Context(), c.FS.Admin, c.FS.Root, []byte("f"), nil); err != nil {
 		t.Fatal(err)
 	}
 	ended, cancel := context.WithCancel(t.Context())

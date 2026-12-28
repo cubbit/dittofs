@@ -304,6 +304,17 @@ func Links(region []byte, align, least int) int {
 	return n
 }
 
+// Most returns n, a linked chain's members, refused and 0 when past limit. A
+// member decoded is larger than its bytes, so the count is what bounds the
+// memory a chain takes.
+func (d *Decoder) Most(n, limit int) int {
+	if n > limit {
+		d.fail(errMax)
+		return 0
+	}
+	return n
+}
+
 // Chain returns where a counted chain of n members begins, at offset off,
 // each member at least least bytes (MS-SMB2 2.2.3's negotiate contexts). It is
 // refused before anything is made when n is past limit, when off is not a

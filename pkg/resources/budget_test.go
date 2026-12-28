@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +69,181 @@ func TestBudgetRefusesPastItsCeiling(t *testing.T) {
 	if _, err := b.Reserve(-1); err == nil || !strings.Contains(err.Error(), "cannot be negative") || b.Reserved() != 10 {
 		t.Errorf("Reserve(-1) = %v with %d reserved, want a refusal naming the negative charge and 10", err, b.Reserved())
 	}
+}
+
+// other is a second address, beside client.
+var other = netip.MustParseAddr("192.0.2.2")
+
+// forAddr is b's ReserveFor for addr alone.
+func forAddr(b *Budget, addr netip.Addr) func(int64) (Reservation, error) {
+	return func(n int64) (Reservation, error) { return b.ReserveFor(addr, n) }
+}
+
+// quiet is a Budget of ceiling bytes that logs nothing.
+func quiet(ceiling int64) *Budget {
+	b := NewBudget("connection", ceiling)
+	b.c.log = slog.New(slog.DiscardHandler)
+	return b
+}
+
+// An address is charged up to and including a quarter of the ceiling, and a
+// refusal past it charges nothing. Another address's charges, and those for no
+// address, neither take from its quarter nor give it room; its own do, once
+// they are released.
+func TestAnAddressIsHeldToItsQuarter(t *testing.T) {
+	b := quiet(40)
+	refused := func(addr netip.Addr, n, reserved int64) {
+		t.Helper()
+		if _, err := b.ReserveFor(addr, n); !errors.Is(err, ErrAddrQuarter) || b.Reserved() != reserved {
+			t.Errorf("ReserveFor(%s, %d) = %v with %d reserved, want ErrAddrQuarter and %d", addr, n, err, b.Reserved(), reserved)
+		}
+	}
+	mustReserve(t, b.Reserve, 11)
+	mine := mustReserve(t, forAddr(b, client), 10)
+	refused(client, 1, 21)
+	theirs := mustReserve(t, forAddr(b, other), 9)
+	refused(other, 2, 30)
+	theirs.Release()
+	refused(client, 1, 21)
+
+	mine.Shrink(6)
+	again := mustReserve(t, forAddr(b, client), 4)
+	refused(client, 1, 21)
+	mine.Release()
+	again.Release()
+	mustReserve(t, forAddr(b, client), 10)
+}
+
+// The ceiling is the first bound an address meets, and says so: a refusal by it
+// is not ErrAddrQuarter. A charge for no address has no quarter, and a negative
+// one is refused whoever's it is.
+func TestReserveForIsReserveOutsideTheQuarter(t *testing.T) {
+	b := quiet(40)
+	mustReserve(t, forAddr(b, netip.Addr{}), 35)
+	if _, err := b.ReserveFor(client, 6); err == nil || errors.Is(err, ErrAddrQuarter) || b.Reserved() != 35 {
+		t.Errorf("ReserveFor(6) over 35 of 40 = %v with %d reserved, want the ceiling's refusal and 35", err, b.Reserved())
+	}
+	if _, err := b.ReserveFor(client, -1); err == nil || !strings.Contains(err.Error(), "cannot be negative") || b.Reserved() != 35 {
+		t.Errorf("ReserveFor(-1) = %v with %d reserved, want a refusal naming the negative charge and 35", err, b.Reserved())
+	}
+}
+
+// Left is the most ReserveFor still charges for an address: the rest of its
+// quarter, or of the ceiling where others left less. For no address it is the
+// rest of the ceiling.
+func TestLeftIsWhatReserveForStillCharges(t *testing.T) {
+	b := quiet(40)
+	left := func(addr netip.Addr, want int64) {
+		t.Helper()
+		if got := b.Left(addr); got != want {
+			t.Errorf("Left(%s) = %d with %d reserved, want %d", addr, got, b.Reserved(), want)
+		}
+	}
+	left(client, 10)
+	mine := mustReserve(t, forAddr(b, client), 4)
+	left(client, 6)
+	left(other, 10)
+	left(netip.Addr{}, 36)
+	mustReserve(t, b.Reserve, 33)
+	left(client, 3)
+	left(other, 3)
+	mustReserve(t, forAddr(b, client), 3)
+	left(client, 0)
+	mine.Release()
+	left(client, 4)
+}
+
+// An address that holds nothing takes no memory: a budget lives as long as its
+// node, and any number of addresses connect to it.
+func TestAnAddressIsForgottenOnceItHoldsNothing(t *testing.T) {
+	b := quiet(40)
+	first, second := mustReserve(t, forAddr(b, client), 4), mustReserve(t, forAddr(b, client), 5)
+	first.Release()
+	if s := b.addrs[client]; s.held != 5 {
+		t.Errorf("after releasing 4 of 9 the address holds %d, want 5", s.held)
+	}
+	second.Shrink(0)
+	if len(b.addrs) != 0 {
+		t.Errorf("the budget still keeps %v of addresses that hold nothing", b.addrs)
+	}
+}
+
+// A copy released after its original is caught on its address's count, though
+// others' bytes keep the budget's above zero, and theirs stay counted.
+func TestReleasePastZeroIsCaughtOnTheAddress(t *testing.T) {
+	b := quiet(40)
+	mustReserve(t, b.Reserve, 7)
+	mustReserve(t, forAddr(b, other), 5)
+	r := mustReserve(t, forAddr(b, client), 4)
+	twin := r
+	r.Release()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("releasing a copy past the address's zero did not panic")
+			}
+		}()
+		twin.Release()
+	}()
+	if got := b.Reserved(); got != 12 {
+		t.Errorf("after the panic %d reserved, want the others' 12", got)
+	}
+}
+
+// A refused address is named in a warning, at most one a minute, which counts
+// the refusals since its last. Another address's lines, and giving everything
+// back in between, change neither. One that holds nothing is forgotten after
+// its minute, at the next line of another, and so are the refusals its last line
+// did not count.
+func TestARefusedAddressIsNamedOnceAMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &records{}
+		b := NewBudget("connection", 40)
+		b.c.log = slog.New(h)
+		refuse := func(addr netip.Addr, times int) {
+			for range times {
+				if _, err := b.ReserveFor(addr, 11); !errors.Is(err, ErrAddrQuarter) {
+					t.Errorf("ReserveFor(%s, 11) of a quarter of 10 = %v, want ErrAddrQuarter", addr, err)
+				}
+			}
+		}
+		held := mustReserve(t, forAddr(b, client), 10)
+		refuse(client, 3)
+		held.Release()
+		refuse(other, 1)
+		mustReserve(t, forAddr(b, client), 10)
+		refuse(client, 1)
+		time.Sleep(time.Minute)
+		refuse(other, 1)
+		refuse(client, 2)
+		time.Sleep(time.Minute)
+		refuse(client, 1)
+
+		var got []string
+		for _, r := range h.got {
+			line := r.Level.String()
+			r.Attrs(func(a slog.Attr) bool {
+				if a.Key != "error" {
+					line += " " + a.String()
+				}
+				return true
+			})
+			got = append(got, line)
+		}
+		want := []string{
+			"WARN pool=connection client=192.0.2.1 suppressed=0",
+			"WARN pool=connection client=192.0.2.2 suppressed=0",
+			"WARN pool=connection client=192.0.2.2 suppressed=0",
+			"WARN pool=connection client=192.0.2.1 suppressed=3",
+			"WARN pool=connection client=192.0.2.1 suppressed=1",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if _, kept := b.addrs[other]; kept {
+			t.Error("the address that holds nothing is kept past its minute")
+		}
+	})
 }
 
 // Release lowers the count once: a second Release and a Release of the zero

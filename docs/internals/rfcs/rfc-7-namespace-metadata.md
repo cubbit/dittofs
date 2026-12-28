@@ -689,8 +689,8 @@ type ACE struct {
 }
 
 // ACLParts names the parts of an ACL a read returns or a set changes
-// (RFC 19 §5.1). RFC 19 §5.1's owner, group and inheritance parts, which an
-// SMB request's security information names, join these with the fields they set.
+// (RFC 19 §5.1). The owner and group are no part of it: they are the File's,
+// which a read returns beside the parts and a set names in Attrs.
 type ACLParts uint8
 
 const (
@@ -698,6 +698,7 @@ const (
 	ACLAudit                            // the audit list's entries: the system-security right (RFC 19 §3.5)
 	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
 	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+	ACLFoldOwner                        // a set only: the store folds the entries carried into OWNER@ and GROUP@
 )
 
 // ACLSet is a set by parts: the parts named are taken from ACL and applied in
@@ -706,21 +707,42 @@ type ACLSet struct {
 	ACL   ACL
 	Parts ACLParts
 }
+
+// ACLView is what a read returns: the parts it named, and the owner and group
+// the file held in that same read, which a descriptor spells OWNER@ and GROUP@
+// with (RFC 22 §11).
+type ACLView struct {
+	ACL          ACL
+	Owner, Group Principal
+}
 ```
 
 **Each list has its own flags, and a call names the parts it reads or sets.**
 The access list's flags and the audit list's are kept apart, each holding
 [RFC 19 §2.6](rfc-19-authorization.md#2.6%20ACL%20flags%2C%20null%20and%20empty)'s
 three, defaulted among them, so a set of one list's flags never changes the
-other's. A read returns the parts it names and nothing else; a call carrying an `ACLSet`
-changes the parts it names and leaves every other part as stored, so no caller reads a part
-to write it back
+other's. A read returns the parts it names, no other part, and the owner and
+group of that same read; a call carrying an `ACLSet` changes the parts it names
+and leaves every other part as stored, so no caller reads a part to write it back
 ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)).
 A part named needs the right RFC 19 gives it: the audit list needs the
 system-security right, and a call naming `ACLAudit` without it is refused
 `ErrAccess`, while a read naming `ACLAuditIfHeld` leaves the audit list out
 instead ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
-A set naming `ACLAuditIfHeld` is `ErrInvalid`.
+A set naming `ACLAuditIfHeld` is `ErrInvalid`, and so are a read naming neither
+list, a read naming `ACLFoldOwner` and a set naming `ACLFoldOwner` with neither
+list.
+
+A set naming `ACLFoldOwner` folds the entries it carries, in each list it names,
+by [RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)'s write rules,
+against the owner and group the file has after the set, read in the set's
+transaction. So the caller reads no owner
+first, which its right to write the ACL need not allow, and no `chown` can
+commit between such a read and the set. SMB's security set and a `CREATE`'s
+descriptor name it. It adds no entry: a set stores what it was sent, whatever
+auto-inherit request came with it, which only decides whether a list keeps its
+auto-inherited flag. NFSv4 does not name it: it folds its own literal pairs
+([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
 
 **`Mode` and the ACL always agree, and neither is updated alone.**
 
@@ -1562,7 +1584,10 @@ around the read.
 ### 5.3 Rename moves an entry and nothing else
 
 A rename **MUST NOT** change a handle ([§6.1](#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)), invalidate a lock ([RFC 14](rfc-14-open-state.md)), touch a
-ref ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)), or move a byte. Everything below this component keys on the
+ref ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)), or move a byte. Beside what
+[§5.1](#5.1%20One%20transaction) lists, its transaction writes the entry's new
+name in the record of each persistent open made through it
+([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)). Everything below this component keys on the
 file, which did not change.
 
 An implementation that has to do work proportional to a file's size or its lock
@@ -2015,7 +2040,12 @@ The filesystem service passes the
 directory the open resolved through ([RFC 17 §4.6](rfc-17-vfs.md#4.6%20One%20chokepoint)), on `Granted` too, so a
 maximal-access open carries the **delete** its parent grants. A
 delete-on-close or a rename through that handle uses the open's grant: it is
-not re-checked against the directory, and `Rename` takes the
+not re-checked against the directory, the sticky rule aside, since the file's
+own ACL can grant an open **delete** whatever the directory's mode. An open
+that asks delete on close where the sticky rule refuses the removal is refused
+itself, since its close could tell no client, a directory that holds an entry
+included, which may hold none by then; one that asks **delete** alone is
+granted, as a rename needs it. `Rename` takes the
 open reference that carries the grant ([§11.1](#11.1%20Interface)). Without the parent, a group member of a 0775 directory cannot delete
 or rename even her own file through such a protocol, since no mode bit implies **delete**
 on a file and nothing here inherits an ACL that would. A cached decision made
@@ -2171,8 +2201,8 @@ Delete on close and delete pending are open state
 a third holder ([§4.4](#4.4%20There%20is%20no%20third%20holder)). When the last open closes, the filesystem service
 unlinks the recorded entry through `Unlink`, as a client would, with two
 differences: it runs as the principal of the open that set the delete mark, and
-it is authorised by that open's grant ([§7.2](#7.2%20Two%20timings%2C%20both%20allowed%3B%20one%20owner%2C%20always)), not checked afresh, since the
-right to delete was decided when the mark was set. `Unlink` takes that open's
+it is authorised by that open's grant ([§7.2](#7.2%20Two%20timings%2C%20both%20allowed%3B%20one%20owner%2C%20always)), not checked afresh, the
+sticky rule aside, since the right to delete was decided when the mark was set. `Unlink` takes that open's
 reference ([§11.1](#11.1%20Interface)), its privilege included, so a delete on close through a
 privileged open is not re-checked unprivileged against an ACL that
 excludes its caller. The open record stores that
@@ -2648,7 +2678,7 @@ type Namespace interface {
 	// through an open, a delete on close), whose grant and privilege decide
 	// it (§7.4, §7.7, §8.2); nil otherwise.
 	Unlink(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, open *OpenGrant) (Orphaned, error) // §4; of a directory, range-guards its entries (§3.6)
-	Rename(ctx context.Context, id Identity, v Versions, from Handle, fromName []byte, to Handle, toName []byte, open *OpenGrant) (Orphaned, error) // §5
+	Rename(ctx context.Context, id Identity, v Versions, from Handle, fromName []byte, to Handle, toName []byte, open *OpenGrant, recs ...OpenRecord) (Orphaned, error) // §5; recs: open records its transaction writes, the moved file's under their new name (RFC 14 §9.4) and those that keep a replaced file (RFC 14 §9.1)
 	PendingReleases(ctx context.Context, share ShareID, shard ShardID) iter.Seq2[FileID, error] // recovery: one shard's rows of the pending-release index (§4.3)
 }
 
@@ -2685,7 +2715,7 @@ type Files interface {
 	// MoveAccess stores the access times of reads already judged, many files in
 	// a transaction; it only moves a time later, and skips a file gone (§9.2).
 	MoveAccess(ctx context.Context, moves []AccessMove) error
-	// open, on SetAttrs, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
+	// open, on SetAttrs, ACL, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
 	// SetProject makes the empty directory h a new project's root (§2.8):
@@ -2693,7 +2723,7 @@ type Files interface {
 	// project it is not the root of or not a directory, ErrPerm for a caller
 	// not privileged (§7.4). On a project's root it returns that project.
 	SetProject(ctx context.Context, id Identity, v JournalVersion, h Handle) (ProjectID, error)
-	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts) (ACL, error) // the parts named (§2.6), synthesised from Mode if none stored
+	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts, open *OpenGrant) (ACLView, error) // the parts named (§2.6), synthesised from Mode if none stored
 	SetACL(ctx context.Context, id Identity, v JournalVersion, h Handle, acl ACL, open *OpenGrant) (File, error) // ErrInvalid for an entry naming a well-known principal with no row in RFC 18 §2.1's table (RFC 19 §2.8)
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
@@ -2815,7 +2845,7 @@ here. Each adapter maps every row through its one error table
 | `ErrNotDir`, `ErrIsDir` | a directory operation on a non-directory, or the reverse; a rename pairing a directory with a non-directory ([§5.4](#5.4%20Rename%20over%20an%20existing%20entry)) |
 | `ErrAccess` | the share grant, the mode or the ACL refuses the caller ([§7](#7.%20Permissions)); the read-only marker refuses a write or a delete ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), with its cause `ReadOnly` on a delete |
 | `ErrPerm` | refused whatever the caller's access: the flags of [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint); an owner, group, mode-bit or marker change only the owner or a privileged caller may make ([§7.4](#7.4%20The%20identity%20arrives%20resolved)); `SetProject` by an unprivileged caller |
-| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld` ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project; an xattr's name that is empty or holds a NUL, or its value, or one list's values together, past the share's bound ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)), the value as `ErrXattrTooBig`, which the filesystem service surfaces as its `ErrInvalid` with cause `TooBig` |
+| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld`, a read naming neither list or `ACLFoldOwner`, or a set naming `ACLFoldOwner` with neither list ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project; an xattr's name that is empty or holds a NUL, or its value, or one list's values together, past the share's bound ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)), the value as `ErrXattrTooBig`, which the filesystem service surfaces as its `ErrInvalid` with cause `TooBig` |
 | `ErrNameTooLong` | a name past the share's `MaxNameBytes` ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)); an xattr's name past the store's bound for one ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)) |
 | `ErrNoSpace` | a set of an xattr the file does not hold, on a file holding as many as the share's bound allows ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)); a replaced value is no new xattr |
 | `ErrStale` | a handle whose file was released ([§6.3](#6.3%20Staleness%20is%20reported%2C%20never%20guessed)); an open or link by handle of a file being released ([§4.5](#4.5%20A%20release%20re-checks%20its%20holders%20inside%20its%20own%20transaction)) |

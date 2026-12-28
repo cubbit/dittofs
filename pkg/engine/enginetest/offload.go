@@ -273,7 +273,7 @@ func (f *Fixture) UnlinkThroughOpens(ctx context.Context, name string, id entity
 	if err != nil {
 		return fmt.Errorf("fixture: the durable opens of %s: %w", name, err)
 	}
-	orphan, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte(name), recs...)
+	orphan, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte(name), nil, recs...)
 	commit(err == nil && !orphan.File.IsZero())
 	if err != nil {
 		return fmt.Errorf("fixture: unlink %s: %w", name, err)

@@ -93,7 +93,7 @@ func TestADeleteRecordCarriesTheSuspendedMask(t *testing.T) {
 			if err := f.E.CommitExistence(ctx, f.Share.ID, id); err != nil {
 				t.Fatalf("commit existence: %v", err)
 			}
-			if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("f")); err != nil {
+			if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("f"), nil); err != nil {
 				t.Fatalf("unlink: %v", err)
 			}
 			f.FailUpdatesAfter(0)

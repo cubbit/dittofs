@@ -1,0 +1,38 @@
+# A CREATE request of the root written by hand from MS-SMB2 2.2.13 and
+# 2.2.13.2.11: a DH2Q whose Flags, 0 in every capture, are set.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 5, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 05 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+39 00                       # [64,66)    StructureSize 57
+00                          # [66,67)    SecurityFlags
+09                          # [67,68)    RequestedOplockLevel: batch
+00 00 00 00                 # [68,72)    ImpersonationLevel
+00 00 00 00 00 00 00 00     # [72,80)    SmbCreateFlags
+00 00 00 00 00 00 00 00     # [80,88)    Reserved
+00 00 00 00                 # [88,92)    DesiredAccess
+00 00 00 00                 # [92,96)    FileAttributes
+00 00 00 00                 # [96,100)   ShareAccess
+00 00 00 00                 # [100,104)  CreateDisposition
+00 00 00 00                 # [104,108)  CreateOptions
+00 00                       # [108,110)  NameOffset, of an empty name
+00 00                       # [110,112)  NameLength 0
+78 00 00 00                 # [112,116)  CreateContextsOffset 120
+38 00 00 00                 # [116,120)  CreateContextsLength 56
+00 00 00 00                 # [120,124)  Next 0
+10 00                       # [124,126)  NameOffset 16
+04 00                       # [126,128)  NameLength 4
+00 00                       # [128,130)  Reserved
+18 00                       # [130,132)  DataOffset 24
+20 00 00 00                 # [132,136)  DataLength 32
+44 48 32 51                 # [136,140)  Name "DH2Q"
+00 00 00 00                 # [140,144)  padding to 8
+01 02 03 04                 # [144,148)  Timeout (2.2.13.2.11)
+05 06 07 08                 # [148,152)  Flags
+00 00 00 00 00 00 00 00     # [152,160)  Reserved
+11 12 13 14 15 16 17 18     # [160,176)  CreateGuid
+19 1a 1b 1c 1d 1e 1f 20

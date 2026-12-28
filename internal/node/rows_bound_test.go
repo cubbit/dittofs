@@ -14,6 +14,7 @@ import (
 	iidentity "github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -88,8 +89,10 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 	skipped := []string{"remote.bucket", "remote.prefix", "encrypts"}
 
 	onBackends(t, func(t *testing.T, memory bool) {
+		folds := make(chan []metadata.Folded, 1024)
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
 			standIns(h)
+			h.Node().OnFold(func(calls []metadata.Folded) { folds <- calls })
 			h.Node().DeclareSections(
 				node.Declared{
 					Prefix: "rowns",
@@ -111,6 +114,7 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 				},
 			)
 		})
+
 		cp := w.h.Store().ControlPlane()
 		seed := func(kind entity.ScopeKind, id [16]byte, key, value string) {
 			t.Helper()
@@ -170,7 +174,33 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Without this the content's size and usage deltas reach the store with a
+		// later group commit, which may land between the two reads of the rows
+		// around a refused write.
+		if err := w.h.Node().Engine().CommitExistence(t.Context(), sh.ID, file.ID); err != nil {
+			t.Fatal(err)
+		}
+
 		caughtUp(t, w.h)
+		// The commit left usage deltas. A fold turn finding any rewrites the
+		// share's usage rows, and every advance of the clock releases a turn,
+		// which may come late, between those two reads. One finding none
+		// rewrites nothing. The turns that ended before this loop are dropped, so
+		// that it counts its own.
+		for len(folds) != 0 {
+			<-folds
+		}
+
+		const maxTurns = 20
+
+		deltas := append(keys.ID([]byte{keys.KindS}, sh.ID[:]), keys.SUd)
+		for turn := 0; len(rawRows(t, w.fault, deltas)) != 0; turn++ {
+			if turn == maxTurns {
+				t.Fatalf("the share still has usage deltas after %d fold turns", maxTurns)
+			}
+			w.h.Clock().Advance(node.FoldInterval)
+			awaitFold(t, folds)
+		}
 
 		at := func(kind, id string, key string) string {
 			return "/api/v1/" + kind + "/" + id + "/settings/" + key

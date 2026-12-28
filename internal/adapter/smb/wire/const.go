@@ -16,6 +16,11 @@ const (
 	ErrorLen = 9
 )
 
+// MaxDialects is the max of the tag on each list of the dialects a client
+// offers: a VALIDATE_NEGOTIATE_INFO repeats its NEGOTIATE's, so one the
+// NEGOTIATE's codec takes is never refused by the other's.
+const MaxDialects = 64
+
 // ProtocolSMB2 is the protocol ID that opens a server's own SMB2 message on
 // the Direct TCP stream, 0xFE 'S' 'M' 'B' read as the little-endian field it
 // is (MS-SMB2 2.2.1.2), the one header DecodeHeader decodes. A transform
@@ -33,6 +38,7 @@ const (
 	// it made (MS-SMB2 3.3.5.7).
 	CommandTreeConnect    = 0x0003
 	CommandTreeDisconnect = 0x0004
+	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16):
 	// the protocol's router refuses it, ErrCancel in hand.
 	CommandCancel = 0x000C
@@ -75,6 +81,27 @@ const (
 // the request did not carry. It stays while no capture shows a reply dropping
 // it.
 const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
+
+// The bits of a CREATE's CreateOptions the server acts on or refuses (MS-SMB2
+// 2.2.13, RFC 22 Appendix D). Any other bit below FileOptionsInvalid's is a
+// hint, accepted and ignored.
+const (
+	FileDirectoryFile    = 0x00000001
+	FileWriteThrough     = 0x00000002
+	FileNonDirectoryFile = 0x00000040
+	// FileCreateTreeConnection is refused as FileReserveOpfilter is: MS-SMB2
+	// leaves the bit undefined.
+	FileCreateTreeConnection = 0x00000080
+	FileNoEaKnowledge        = 0x00000200
+	FileDeleteOnClose        = 0x00001000
+	FileOpenByFileID         = 0x00002000
+	FileOpenForBackupIntent  = 0x00004000
+	FileReserveOpfilter      = 0x00100000
+	FileOpenReparsePoint     = 0x00200000
+	// FileOptionsInvalid is the bits no option has, any of them an invalid
+	// parameter.
+	FileOptionsInvalid = 0xFF000000
+)
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (

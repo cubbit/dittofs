@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -1517,6 +1519,71 @@ func TestVersionsRowLive(t *testing.T) {
 			err,
 		)
 	}
+}
+
+// The impl_id row is live, with no restart: EXCHANGE_ID on a connection
+// accepted after it was written answers the members it names and the defaults
+// of those it omits, while a connection accepted before keeps the id it had
+// (RFC 20 section 3.6, RFC 21 section 3.3).
+func TestImplIDRowLive(t *testing.T) {
+	h := nodetest.New(t, nodetest.Watch())
+	port := freePort(t)
+	putSettings(t, h, adapterRows("adapters.nfs", true, port))
+	started(t, h)
+
+	dial := func() *nfsclient.Client {
+		t.Helper()
+
+		addr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+
+		c, err := nfsclient.Dial(t.Context(), addr)
+		if err != nil {
+			t.Fatalf("dial the node's NFS port: %v", err)
+		}
+
+		t.Cleanup(func() {
+			_ = c.Close()
+		})
+
+		return c
+	}
+
+	implID := func(name string, seconds uint64) []byte {
+		var w nfswire.Writer
+		w.Uint32(1) // one entry
+		w.String("dittofs.io")
+		w.String(name)
+		w.Uint64(seconds)
+		w.Uint32(0)
+
+		return w.Bytes()
+	}
+
+	answers := func(c *nfsclient.Client, what string, want []byte) {
+		t.Helper()
+
+		call := v4Call(1, rootSys, exchangeID4("impl-id", sp4None))
+
+		body := replyOf(t, sendRPC(t, c, call), what)
+		if st, _ := result4(t, body, what); st != nfsOK {
+			t.Fatalf("%s: status %d, want NFS4_OK", what, st)
+		}
+
+		if !bytes.HasSuffix(body, want) {
+			t.Errorf("%s: the reply is %x, want it to end with %x", what, body, want)
+		}
+	}
+
+	fixed := implID("DittoFS", 0)
+	before := dial()
+	answers(before, "EXCHANGE_ID before the row", fixed)
+
+	writeRows(t, h, map[string]string{
+		"adapters.nfs.impl_id": `{"name":"Filer 9","date":{"seconds":1700000000}}`,
+	})
+
+	answers(dial(), "EXCHANGE_ID on a connection accepted after", implID("Filer 9", 1700000000))
+	answers(before, "EXCHANGE_ID on the connection accepted before", fixed)
 }
 
 // namesOnly fails the test unless refused names the records want, each once,
