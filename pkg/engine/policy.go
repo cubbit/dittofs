@@ -3,9 +3,11 @@ package engine
 import (
 	"bytes"
 	"cmp"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -15,7 +17,8 @@ import (
 // the node hands it in.
 const defaultUploadWorkers = 128
 
-// journalStats is what offloadDue and fill read of one journal.
+// journalStats is what offloadDue, fill, evict and repackDue read of one
+// journal.
 type journalStats struct {
 	// Workers is the pass bound in block targets: a pass offers at most
 	// Workers block targets of dirty bytes across its files.
@@ -28,6 +31,30 @@ type journalStats struct {
 	Free float64
 	// FillLowWater is the fill low-water mark, Settings.FillLowWater.
 	FillLowWater float64
+
+	// MaxBytes, UsedBytes and UnreclaimedBytes are the journal's Stats
+	// figures of the same names; MaxBytes is zero for a journal with no
+	// maximum.
+	MaxBytes, UsedBytes, UnreclaimedBytes int64
+	// RepackThreshold is Settings.RepackThreshold.
+	RepackThreshold float64
+
+	// Segments is the inspection's per-segment accounting, every share's
+	// bytes counted.
+	Segments []journal.SegmentInfo
+	// Entries is the inspection's index entries of the files in eviction's
+	// scope: every file for the journal's own capacity, a share's files for
+	// its limit, so no other share's bytes are released for it.
+	Entries []indexEntry
+	// Stranded is the journal's stranded tags, whose bytes are never
+	// released.
+	Stranded []journal.ShareTag
+}
+
+// indexEntry is one index entry with the file it belongs to.
+type indexEntry struct {
+	File  journal.FileID
+	Entry journal.IndexEntry
 }
 
 // readInfo is what fill reads of one read.
@@ -180,4 +207,125 @@ func offloadDue(now time.Time, s journalStats, shares []shareView) []offloadPass
 	}
 
 	return passes
+}
+
+// evictUnit is one Release evict decides: whole index entries of one file,
+// offloaded and held in one segment, in offset order.
+type evictUnit struct {
+	segment journal.SegmentID
+	file    journal.FileID
+	extents []journal.Extent
+}
+
+// evictable reports whether a segment may be evicted from: a sealed or failed
+// one, since releasing from an active segment frees nothing until a repack
+// seals it, and never a damaged, retired or suspect one.
+func evictable(seg journal.SegmentInfo) bool {
+	return (seg.Sealed || seg.Failed) && !seg.Damaged && !seg.Retired && !seg.Suspect
+}
+
+// evict decides which offloaded extents are released so that need bytes are
+// freed: only held entries with the offloaded bit set, of evictable segments,
+// of a tag not stranded, each entry whole. It takes whole segments, ranked by
+// the fraction of their allocation still held after eviction (dirty, retained
+// and out-of-scope bytes), lowest first so the repack that follows copies
+// least, then by ID, oldest first, until the bytes released reach need; a
+// need of zero or less releases nothing. The caller computes need from
+// UsedBytes less UnreclaimedBytes less the target, so bytes already released
+// and awaiting repack count as freed, since Release frees nothing itself. It
+// does no I/O and keeps no state; now is unread, an extent's age being its
+// segment's place in the append order.
+//
+// ponytail: segment order is the age of a segment's oldest byte, and a slow
+// stream's open segment holds new bytes under a low ID; the per-segment
+// offloaded bytes come from walking the whole inspection, which copies the
+// index, once per round. Keep a per-segment last-append time in memory when
+// repack bytes per byte freed pass 5.7, and have the journal serve each
+// segment's offloaded bytes when the walk shows in a profile.
+//
+// decision: the offloaded bit is trusted while bucket-setting drift goes
+// undetected, so a drift that lost a committed body loses the held copy too.
+// Withdrawn once a recheck of the remote copy runs before a release.
+func evict(_ time.Time, s journalStats, need int64) []evictUnit {
+	stranded := make(map[journal.ShareTag]bool, len(s.Stranded))
+	for _, t := range s.Stranded {
+		stranded[t] = true
+	}
+
+	type candidate struct {
+		info     journal.SegmentInfo
+		released int64
+		units    map[journal.FileID][]journal.Extent
+	}
+
+	cands := map[journal.SegmentID]*candidate{}
+	for _, seg := range s.Segments {
+		if evictable(seg) {
+			cands[seg.ID] = &candidate{info: seg, units: map[journal.FileID][]journal.Extent{}}
+		}
+	}
+
+	for _, fe := range s.Entries {
+		e := fe.Entry
+		c := cands[e.Location.Segment]
+		if c == nil || e.Kind != journal.EntryHeld || !e.Offloaded || stranded[e.Tag] || e.Extent.Len <= 0 {
+			continue
+		}
+		c.units[fe.File] = append(c.units[fe.File], e.Extent)
+		c.released += e.Extent.Len
+	}
+
+	ranked := make([]*candidate, 0, len(cands))
+	for _, c := range cands {
+		if c.released > 0 {
+			ranked = append(ranked, c)
+		}
+	}
+
+	liveAfter := func(c *candidate) float64 {
+		if c.info.Allocated <= 0 {
+			return 0
+		}
+		return float64(c.info.HeldBytes+c.info.RetainedBytes-c.released) / float64(c.info.Allocated)
+	}
+	slices.SortFunc(ranked, func(a, b *candidate) int {
+		return cmp.Or(cmp.Compare(liveAfter(a), liveAfter(b)), cmp.Compare(a.info.ID, b.info.ID))
+	})
+
+	var (
+		units    []evictUnit
+		released int64
+	)
+	for _, c := range ranked {
+		if released >= need {
+			break
+		}
+		files := slices.SortedFunc(maps.Keys(c.units), func(a, b journal.FileID) int {
+			x, y := a.Bytes(), b.Bytes()
+			return bytes.Compare(x[:], y[:])
+		})
+		for _, f := range files {
+			ext := c.units[f]
+			slices.SortFunc(ext, func(a, b journal.Extent) int { return cmp.Compare(a.Off, b.Off) })
+			units = append(units, evictUnit{segment: c.info.ID, file: f, extents: ext})
+		}
+		released += c.released
+	}
+
+	return units
+}
+
+// repackDue reports whether the journal asks for a repack: its unreclaimed
+// bytes reach RepackThreshold of its maximum, or its allocation reaches the
+// maximum, whatever is unreclaimed.
+//
+// decision: a journal with no maximum is never due, since a threshold of no
+// capacity names no figure; it repacks only when a write is refused. Settle
+// a figure for it when an unbounded journal's unreclaimed bytes are seen
+// filling its device.
+func repackDue(s journalStats) bool {
+	if s.MaxBytes <= 0 {
+		return false
+	}
+	return s.UsedBytes >= s.MaxBytes || float64(s.UnreclaimedBytes) >= s.RepackThreshold*float64(s.MaxBytes)
 }

@@ -576,8 +576,9 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   func evict(now time.Time, s journalStats, need int64) []evictUnit
   func repackDue(s journalStats) bool
   ```
-  `journalStats` gains the inspection's segments and each segment's offloaded extents, gathered by
-  the caller over the refusal's scope (a share's files for its limit, D2). `evict` considers sealed
+  `journalStats` gains the inspection's segments and the index entries of the files in the
+  refusal's scope, gathered by the caller (a share's files for its limit, D2), and the stranded tags;
+  `evict` keeps only the held entries whose offloaded bit is set. `evict` considers sealed
   and failed segments only, ranks and takes them as D2 says, units of whole offloaded entries only,
   until the released bytes cover `need`; stranded tags and damaged, retired and suspect segments are
   left out. The caller computes `need` from `UsedBytes` less `UnreclaimedBytes` less the target, so
