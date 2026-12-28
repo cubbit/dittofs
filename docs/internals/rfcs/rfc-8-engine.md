@@ -3645,7 +3645,7 @@ refusal of the first chunk returns the error.
 > held piece left to the adoption is read from the source's refs again by each
 > batch: the source's writes answer `ErrDelay` through the clone, so a ref an
 > offload commits over the piece meanwhile carries the same bytes at or above
-> its version, and the piece's chunk stays live while a ref names it.
+> its version, and that ref's chunk stays live while the ref names it.
 
 ## 10. Local space
 

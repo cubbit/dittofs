@@ -853,9 +853,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   ref whose chunk is gone, or under no ref, is still copied, never left to the backstop. Adoption
   reads the source's refs again in each batch, after `size`; that is safe because the source's
   writes answer `ErrDelay` through the clone, so a ref an offload commits over a piece meanwhile
-  carries the same bytes at or above the run's version, and the piece's chunk stays live while a
+  carries the same bytes at or above the run's version, and that ref's chunk stays live while the
   ref names it. §9.1's clone-copies `decision:` reworded to
-  say so. In `kvstore`, `Content.WithLogger(log *slog.Logger) Content` and the clone batch's log of
+  say so. A clone is narrowed only when both its shares have a flow; otherwise every held run is
+  copied, as before offload (a `decision:` at the narrowing). In `kvstore`, `Content.WithLogger(log *slog.Logger) Content` and the clone batch's log of
   each source ref it carries as **Lost** with a running count, after the batch's transaction
   commits (D8's `decision:`); the carrying itself
   is the first part's. The fixture passes its logger. Consumed by the first part's clone path and
@@ -876,9 +877,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   drops it to the backstop, reading **Lost** for bytes the journal has, R38); the half-covered and
   the straddling held runs, asserting the reservation's byte count and the destination's bytes over
   the uncovered part (catches a whole held run dropped when one span over it qualifies, R38); the
-  two backstop legs, record gone and block deleted, asserting **Lost** and the captured log line,
+  two backstop legs, record gone and block record gone, asserting **Lost** and the captured log line
+  (block deleted, which no exported call writes, at `kvstore`'s `Resume`),
   the carry a regression check of the first part's (catches a silent carry, R39), and the same batch
-  forced through two conflicts by the fault-injecting `kv.KV`, at the store's `Resume`, one line and
+  forced through two conflicts by the fault-injecting `kv.KV`, at `kvstore`'s `Resume`, one line and
   a count of 1 (catches a log inside the retried transaction, D8); the held fill, with
   `Stats.Fills` counting it `refused` (catches a fill installed over the removal, R40), and the
   same with a speculative fill, a hint on the destination held between its covering lookup and its
@@ -886,7 +888,9 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   of the source committing between `size` and the first adoption batch, the destination reading
   the source's bytes (catches a narrowing that trusts refs the batch no longer sees, R38); a source
   of several `copyBuf` windows, a pass-through recorder of the engine's content view seeing one
-  covering lookup per window, over that window (catches one lookup over the whole source); the remote
+  covering lookup per window, over that window (catches one lookup over the whole source); a source
+  share, and a destination share, with no flow, every held run copied (catches narrowing on a node
+  with offload off, or into a share that cannot read the adopted refs); the remote
   unavailable throughout the first case, asserting the clone completes (catches a clone that
   fetches, R38).
 
