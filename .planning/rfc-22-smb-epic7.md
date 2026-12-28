@@ -368,7 +368,8 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Deliverables:**
   - One function that turns a request's `FileId` into an open. A related member is on the chain's
     current open whatever `FileId` it sends (MS-SMB2 3.3.5.2.7.2), and is refused
-    `STATUS_INVALID_HANDLE` when the members before it used and made none. The all-ones `FileId` in
+    `STATUS_INVALID_HANDLE` when the members before it used and made none; one with no `FileId`, as
+    an `ECHO`, leaves the current open as it was, where that section refuses what follows it. The all-ones `FileId` in
     any other request names no open, `STATUS_FILE_CLOSED`.
   - `State.Chained`, which the router sets for a related member that follows another.
   - The current open looked up in the table again for each related member, on the member's tree. One
