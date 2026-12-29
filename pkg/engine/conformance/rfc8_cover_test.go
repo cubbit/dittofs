@@ -405,12 +405,31 @@ func TestRFC8A_SourceRegistrationRebuilt(t *testing.T) {
 
 	f.HoldBatches()
 
+	// The clone's reservation holds its spares at once, one per segment cap its
+	// bytes cross plus one, and the pool makes back in real time those the
+	// writes' rolls took: reserved before they land, it is refused the spare
+	// limit, and the clone answers retry-later without reaching its phase 1.
+	const cloneSpares = (n+mib-1)/mib + 1
+
+	f.AwaitSpares(cloneSpares)
+
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	go func() { _ = f.E.Clone(cctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}) }()
+	cloned := make(chan error, 1)
+
+	go func() {
+		cloned <- f.E.Clone(cctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n})
+	}()
 
 	eventually(t, "the clone's phase 1 writes the source's clone-kind open", func() bool {
+		// The batches are held, so the clone answers here only if it was refused.
+		select {
+		case err := <-cloned:
+			t.Fatalf("Clone answered %v before its phase 1", err)
+		default:
+		}
+
 		opens, err := f.FS.Store.Opens().Of(ctx, f.Share.ID, src)
 
 		return err == nil && hasCloneSource(opens)
