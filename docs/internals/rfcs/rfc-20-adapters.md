@@ -1835,7 +1835,8 @@ requests are run by the adapter's compound runner, one handler per operation,
 carrying the compound state of §2.2 between them. The runner stops at the first
 failure as NFSv4 requires. In an SMB chain it answers the related members after
 a failed one that failure, without running them, only where the failed one was to
-make what they inherit: their file, tree or session (`Op.FailsRelated`, §4.7).
+make what they inherit: their file, tree or session (`Op.FailsRelated`, §4.7), or
+was refused before its handler, at `Unwrap`, `Admit` or `Route`.
 After any other failure they run. A failure is the protocol's
 to say: an NFSv4 `COMPOUND` stops at the first operation whose status is not
 `NFS4_OK` (RFC 8881 §16.2.3), with no exception; for SMB,

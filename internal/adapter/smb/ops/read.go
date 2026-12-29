@@ -113,10 +113,10 @@ func readBound(_ *core.Request, a *readRequest, room int) (int, bool) {
 // the reply lends its client (MS-SMB2 3.3.5.12).
 func (h *Handlers) read(ctx context.Context, r *core.Request, a readRequest) (readResponse, error) {
 	s := r.State.(*protocol.State)
+	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if a.Sent > maxTransfer || !s.Pays(uint64(a.Sent)) {
 		return readResponse{}, fmt.Errorf("%w: a READ of %d bytes, past MaxReadSize or its CreditCharge", core.ErrDecode, a.Sent)
 	}
-	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return readResponse{}, err
 	}
