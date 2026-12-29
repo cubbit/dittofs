@@ -11,17 +11,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// maxPath is the longest path a class spells, and the most a name in one takes
-// (MS-FSCC 2.4.7).
-const maxPath = 65534
-
-// The fixed parts of the classes that end in a name or a list (MS-FSCC 2.4.2,
-// 2.4.33, 2.4.49), and the shortest buffer each takes, which MS-FSA pads to the
-// structure's alignment (MS-FSA 2.1.5.12).
+// The shortest buffer each class that ends in a name or a list takes: its fixed
+// part, padded to the structure's alignment (MS-FSA 2.1.5.12).
 const (
-	allLen             = 100
 	allLeast           = 104
-	normalizedLen      = 4
 	normalizedLeast    = 8
 	streamLen          = 24
 	streamLeast        = 32
@@ -33,25 +26,27 @@ const (
 // decision: a class asks of the open the right MS-SMB2 3.3.5.20.1 names for it,
 // and none where it names none, so the size of a file's extended attributes, its
 // streams and its size are told to an open granted nothing but SYNCHRONIZE, as
-// Windows and Samba tell them. Overturned if MS-SMB2 names a right for one.
+// Windows and Samba tell them, to a caller who may read the file's attributes:
+// the service asks that right of the caller itself. Overturned if MS-SMB2 names a
+// right for one.
 var fileClasses = map[uint8]infoClass{
-	wire.FileBasicInfo:          fixed(40, query.basic).asking(vfs.ReadAttributes),
-	wire.FileStandardInfo:       fixed(24, query.standard),
-	wire.FileInternalInfo:       fixed(8, query.internal),
-	wire.FileEaInfo:             fixed(4, query.eaSize),
-	wire.FileAccessInfo:         fixed(4, query.access),
-	wire.FilePositionInfo:       fixed(8, query.position),
+	wire.FileBasicInfo:          fixed(&wire.FileBasicInformation{}, query.basic).asking(vfs.ReadAttributes),
+	wire.FileStandardInfo:       fixed(&wire.FileStandardInformation{}, query.standard),
+	wire.FileInternalInfo:       fixed(&wire.FileInternalInformation{}, query.internal),
+	wire.FileEaInfo:             fixed(&wire.FileEaInformation{}, query.eaSize),
+	wire.FileAccessInfo:         fixed(&wire.FileAccessInformation{}, query.access),
+	wire.FilePositionInfo:       fixed(&wire.FilePositionInformation{}, query.position),
 	wire.FileFullEaInfo:         {most: maxTransfer, right: vfs.ReadNamedAttrs, run: query.fullEa},
-	wire.FileModeInfo:           fixed(4, query.mode),
-	wire.FileAlignmentInfo:      fixed(4, query.alignment),
-	wire.FileAllInfo:            {least: allLeast, most: allLen + maxPath, right: vfs.ReadAttributes, run: query.all},
-	wire.FileAlternateNameInfo:  fixed(alternateNameLeast, query.alternateName),
+	wire.FileModeInfo:           fixed(&wire.FileModeInformation{}, query.mode),
+	wire.FileAlignmentInfo:      fixed(&wire.FileAlignmentInformation{}, query.alignment),
+	wire.FileAllInfo:            {least: allLeast, most: longest(&wire.FileAllInformation{}), right: vfs.ReadAttributes, run: query.all},
+	wire.FileAlternateNameInfo:  {least: alternateNameLeast, most: alternateNameLeast, run: query.alternateName},
 	wire.FileStreamInfo:         {least: streamLeast, most: dataStreamLen, run: query.streams},
-	wire.FileCompressionInfo:    fixed(16, query.compression),
-	wire.FileNetworkOpenInfo:    fixed(56, query.networkOpen).asking(vfs.ReadAttributes),
-	wire.FileAttributeTagInfo:   fixed(8, query.attributeTag).asking(vfs.ReadAttributes),
-	wire.FileNormalizedNameInfo: infoClass{least: normalizedLeast, most: normalizedLen + maxPath, run: query.normalizedName}.from(wire.Dialect311),
-	wire.FileIDInfo:             fixed(24, query.id).from(wire.Dialect300),
+	wire.FileCompressionInfo:    fixed(&wire.FileCompressionInformation{}, query.compression),
+	wire.FileNetworkOpenInfo:    fixed(&wire.FileNetworkOpenInformation{}, query.networkOpen).asking(vfs.ReadAttributes),
+	wire.FileAttributeTagInfo:   fixed(&wire.FileAttributeTagInformation{}, query.attributeTag).asking(vfs.ReadAttributes),
+	wire.FileNormalizedNameInfo: infoClass{least: normalizedLeast, most: longest(&wire.FileNormalizedNameInformation{}), run: query.normalizedName}.from(wire.Dialect311),
+	wire.FileIDInfo:             fixed(&wire.FileIDInformation{}, query.id).from(wire.Dialect300),
 }
 
 // dataStream is the name of a file's unnamed stream, its content.
