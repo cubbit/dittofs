@@ -7,6 +7,7 @@ package reclaim
 
 import (
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -127,6 +128,12 @@ type Tracker struct {
 	// as present and leaves the snapshot the caller's word alone.
 	member func(core.SegmentID) bool
 
+	// classMarksReleased, when set, is told after the last in-flight class
+	// mark naming a segment is cleared: a hand-over waiting on that class's
+	// marks looks again. It is set once, beside the tracker's construction;
+	// nil wakes nobody.
+	classMarksReleased func(core.SegmentID)
+
 	// rm guards the re-test registry below. It is taken by the events, by
 	// Droppable and by the registrations and releases that touch the
 	// registry, never by a Held.
@@ -184,6 +191,11 @@ type Tracker struct {
 	// decision: tests read it through export_test.go; promote it into Stats
 	// if a running journal should expose unpaired releases.
 	underflows atomic.Uint64
+	// segClasses indexes each segment's live registered identity classes by
+	// their registration count in that segment, so the class gate reads a
+	// segment's classes without walking every registered file. It moves only
+	// where recs does and under the same rm lock. Guarded by rm.
+	segClasses map[core.SegmentID]map[recId]int
 	// identities is each registered record's set of live placements, keyed
 	// by the record's identity (identityOf), then by the SEGMENT each
 	// placement sits in — holding the whole Rec of every placement still
@@ -236,13 +248,31 @@ type Tracker struct {
 	// time — because the class hold rule makes a two-placement class hold
 	// neither placement, so a class's two segments can read not held at
 	// once and nothing else keeps their retires from overlapping windows.
-	// The mark is cleared by the named segment's own SegmentRetired sweep
-	// (which also re-holds each swept class's survivor) and, as a janitor
-	// behind hand-overs a vanished segment leaked, by
+	// The mark is cleared by the named segment's own SegmentUnlinked and
+	// SegmentRetired sweeps (which re-hold each swept class's survivor), by a
+	// failed retirement that took its claim (the queued hand-over's failed
+	// hook, or a direct caller's release before the claim release), when the
+	// last hand-over that took the mark for the segment releases it, and, as
+	// a janitor behind hand-overs a vanished segment leaked, by
 	// pruneClassesInFlight, which asks for both the segment's leaving the
 	// set and the registry's holding no placement of the class in it.
 	// Guarded by rm, like the registries the gate reads.
 	inflight map[recId]core.SegmentID
+	// inflightOwners holds, per segment, the hand-over tokens of the flights
+	// holding the marks naming it, each naming whether the hand-over was the
+	// retirement worker's queued hand-over: a release gives back only its own
+	// token, so a hand-over that never claimed the segment cannot take the
+	// marks off a retirement that still owns them, and a failed queued
+	// retirement releases the worker's token alone. Guarded by rm.
+	inflightOwners map[core.SegmentID]map[uint64]bool
+	// inflightFailed marks a segment whose retirement failed after removing
+	// or renaming storage: its class marks stay until a retry completes, even
+	// when an unmoved retry releases the last hand-over token, and a class-mate
+	// waiting on them answers an error. Cleared with the marks on the
+	// segment's own retirement sweep. Guarded by rm.
+	inflightFailed map[core.SegmentID]bool
+	// ownerSeq numbers the hand-over tokens. Guarded by rm.
+	ownerSeq uint64
 	// released keeps, per segment, the records a re-test's release spent:
 	// one count per released registration, mirroring how recs counts the
 	// live ones, so a release is recoverable by count. A re-test's release
@@ -450,6 +480,85 @@ func New(ix *index.Index, candidate func(core.SegmentID)) *Tracker {
 // run; a tracker left without one treats every snapshot segment as
 // present.
 func (t *Tracker) SetMember(member func(core.SegmentID) bool) { t.member = member }
+
+// SetClassMarksReleased registers fn, called with the segment id after the
+// last in-flight class mark naming it is cleared, with no lock held. Nil
+// wakes nobody; a second call replaces the first; set it beside the
+// tracker's construction, before events run.
+func (t *Tracker) SetClassMarksReleased(fn func(core.SegmentID)) { t.classMarksReleased = fn }
+
+func (t *Tracker) notifyClassMarksReleased(seg core.SegmentID) {
+	if t.classMarksReleased != nil {
+		t.classMarksReleased(seg)
+	}
+}
+
+// MarkRetirementFailed records that seg's retirement failed after removing or
+// renaming storage, so its class marks stay until a retry completes.
+func (t *Tracker) MarkRetirementFailed(seg core.SegmentID) {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	if t.inflightFailed == nil {
+		t.inflightFailed = make(map[core.SegmentID]bool)
+	}
+	t.inflightFailed[seg] = true
+}
+
+// RetirementFailed reports whether seg's in-flight class marks stand over a
+// retirement that failed after removing or renaming storage.
+func (t *Tracker) RetirementFailed(seg core.SegmentID) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	return t.inflightFailed[seg]
+}
+
+// GateQueuedHandover is the queued retirement's gate, run under the
+// segment's claim: it walks the segment's current identity classes and takes
+// the queued class marks unless a class-mate's flight refuses, refusing a
+// segment held again so its retry does not unlink the class's last
+// placement. The walk runs on every pass because a repack may have
+// re-registered a class in the segment since the worker's own mark. Any
+// refusal after the marks were taken is released by the failed hook before
+// the claim goes.
+func (t *Tracker) GateQueuedHandover(seg core.SegmentID) error {
+	busy, release := t.takeClassesInFlight(seg, true)
+	if busy != nil {
+		return segment.ErrClassInFlight
+	}
+	if t.Held(seg) {
+		release()
+		return segment.ErrHeld
+	}
+	return nil
+}
+
+// ValidateDirectHandover re-walks the current identity classes of seg under
+// the claim a direct hand-over took, marking any class registered since its
+// pre-claim mark under the hand-over's standing token, then re-reads Held. It
+// answers segment.ErrClassInFlight when a class-mate's flight refuses and
+// segment.ErrHeld when the segment is held again. The caller's token must
+// already stand from MarkClassesInFlight; this adds no token of its own.
+func (t *Tracker) ValidateDirectHandover(seg core.SegmentID) error {
+	t.rm.Lock()
+	classes, busy := t.classesOfLocked(seg)
+	if len(busy) > 0 {
+		t.rm.Unlock()
+		return segment.ErrClassInFlight
+	}
+	if len(classes) > 0 {
+		if t.inflight == nil {
+			t.inflight = make(map[recId]core.SegmentID)
+		}
+		for _, id := range classes {
+			t.inflight[id] = seg
+		}
+	}
+	t.rm.Unlock()
+	if t.Held(seg) {
+		return segment.ErrHeld
+	}
+	return nil
+}
 
 // inSet answers the member check, or true when none was set: without one
 // nothing may be assumed gone, so a snapshot is taken as it was given.
@@ -951,6 +1060,7 @@ func (t *Tracker) addLocked(rec Rec) (crossed []core.SegmentID) {
 		t.rangeSegs[rec.RangeSeg] = struct{}{}
 	}
 	id := identityOf(rec)
+	t.addSegClassLocked(rec.Seg, id)
 	if t.identities[id] == nil {
 		t.identities[id] = make(map[core.SegmentID]map[Rec]struct{})
 	}
@@ -1065,6 +1175,7 @@ func (t *Tracker) take(rec Rec) (delta int64, taken bool) {
 		return 0, false
 	}
 	id := identityOf(rec)
+	t.takeSegClassLocked(rec.Seg, id)
 	class := t.identities[id]
 	delta = 1
 	if class != nil {
@@ -1219,59 +1330,198 @@ type spentRec struct {
 // never reached its sweep — a retirer's re-check finding the segment held
 // again, a pass whose carry kept it — leaves its own marks standing while
 // the segment stays a member, and a segment refused by them would never be
-// reclaimed again. Re-handing the same segment re-marks its classes, the
-// same segment for the same class, which changes no state.
+// reclaimed again. Re-handing the same segment adds this hand-over's token
+// to the marks' owners, which its own release gives back while another
+// hand-over's token still holds the marks.
 //
-// ponytail: the walk visits every registered record of every file,
-// O(all registered records), under rm per hand-over. Upgrade to an
-// identity-keyed secondary index beside identities, one per-segment
-// membership set, when a hand-over's walk shows in a profile. Its sibling
-// registeredIn marks the same pattern.
+// The walk reads segClasses[seg], the per-segment class index kept in step
+// with recs under rm, so its cost is the segment's classes rather than every
+// registered record.
 func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
-	t.rm.Lock()
-	defer t.rm.Unlock()
-	var classes []recId
-	seen := make(map[recId]struct{})
-	for _, rs := range t.recs {
-		for rec := range rs {
-			if rec.Seg != seg {
-				continue
-			}
-			id := identityOf(rec)
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			if other, busy := t.inflight[id]; busy && other != seg {
-				return true
-			}
-			classes = append(classes, id)
+	refused, _ = t.markClassesInFlightOwned(seg)
+	return refused
+}
+
+// markClassesInFlightOwned is markClassesInFlight with the release of the
+// hand-over's token, for a caller that hands the marks back on a refusal it
+// answers itself.
+func (t *Tracker) markClassesInFlightOwned(seg core.SegmentID) (refused bool, release func()) {
+	busy, rel := t.takeClassesInFlight(seg, false)
+	return busy != nil, rel
+}
+
+// markClassesInFlightQueued is markClassesInFlightOwned for the retirement
+// worker's queued hand-over, whose token a failed queued retirement gives
+// back through ReleaseQueuedClassesInFlight.
+func (t *Tracker) markClassesInFlightQueued(seg core.SegmentID) (refused bool, release func()) {
+	busy, rel := t.takeClassesInFlight(seg, true)
+	return busy != nil, rel
+}
+
+// addSegClassLocked counts one registration of id in seg. The caller holds
+// rm.
+func (t *Tracker) addSegClassLocked(seg core.SegmentID, id recId) {
+	if t.segClasses == nil {
+		t.segClasses = make(map[core.SegmentID]map[recId]int)
+	}
+	if t.segClasses[seg] == nil {
+		t.segClasses[seg] = make(map[recId]int)
+	}
+	t.segClasses[seg][id]++
+}
+
+// takeSegClassLocked releases one registration of id in seg, dropping the
+// class and segment entries once empty. The caller holds rm.
+func (t *Tracker) takeSegClassLocked(seg core.SegmentID, id recId) {
+	set := t.segClasses[seg]
+	if set == nil {
+		return
+	}
+	if set[id]--; set[id] <= 0 {
+		delete(set, id)
+		if len(set) == 0 {
+			delete(t.segClasses, seg)
 		}
 	}
-	if len(classes) > 0 && t.inflight == nil {
+}
+
+// classesOfLocked returns the distinct identity classes registered live in
+// seg and the segments their flights name, other than seg itself. The caller
+// holds rm.
+func (t *Tracker) classesOfLocked(seg core.SegmentID) (classes []recId, busy []core.SegmentID) {
+	for id := range t.segClasses[seg] {
+		classes = append(classes, id)
+		if other, inFlight := t.inflight[id]; inFlight && other != seg && !slices.Contains(busy, other) {
+			busy = append(busy, other)
+		}
+	}
+	return classes, busy
+}
+
+// MarkClassesInFlight takes the in-flight marks of every identity class with
+// a registration live in seg under this hand-over's own token, and answers
+// the segments whose flights refuse it and the release that gives the token
+// back: no busy segments and a release when the marks were taken, else the
+// busy segments and a release that does nothing, with no mark taken. A mark
+// naming seg itself is not busy.
+func (t *Tracker) MarkClassesInFlight(seg core.SegmentID) ([]core.SegmentID, func()) {
+	return t.takeClassesInFlight(seg, false)
+}
+
+func (t *Tracker) takeClassesInFlight(seg core.SegmentID, queued bool) (busy []core.SegmentID, release func()) {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	classes, busy := t.classesOfLocked(seg)
+	if len(busy) > 0 {
+		return busy, func() {}
+	}
+	if t.inflight == nil {
 		t.inflight = make(map[recId]core.SegmentID)
+	}
+	if t.inflightOwners == nil {
+		t.inflightOwners = make(map[core.SegmentID]map[uint64]bool)
 	}
 	for _, id := range classes {
 		t.inflight[id] = seg
 	}
-	return false
+	t.ownerSeq++
+	owner := t.ownerSeq
+	if t.inflightOwners[seg] == nil {
+		t.inflightOwners[seg] = make(map[uint64]bool)
+	}
+	t.inflightOwners[seg][owner] = queued
+	return nil, func() {
+		t.rm.Lock()
+		wake := t.releaseClassesInFlightLocked(seg, owner)
+		t.rm.Unlock()
+		if wake {
+			t.notifyClassMarksReleased(seg)
+		}
+	}
 }
 
-// unmarkClassesInFlight takes back the marks a gate consult just took for
-// seg: the caller's hand-over came apart after the consult — a held
-// re-read, whatever the next pass does with it — and nothing of the
-// segment is in flight to hold the marks against, so keeping them would
-// refuse the class-mates the gate protects for a segment that never
-// retired. The caller holds seg's claim; the sweep, the janitor and the
-// next consult's refusal — the marks' other three ends — are untouched.
-func (t *Tracker) unmarkClassesInFlight(seg core.SegmentID) {
+// ClassesInFlight reports the segments whose in-flight retirements hold an
+// identity class registered in seg, nil when none; it takes no mark.
+func (t *Tracker) ClassesInFlight(seg core.SegmentID) []core.SegmentID {
 	t.rm.Lock()
-	for id, retiring := range t.inflight {
-		if retiring == seg {
-			delete(t.inflight, id)
+	defer t.rm.Unlock()
+	_, busy := t.classesOfLocked(seg)
+	return busy
+}
+
+// ReleaseQueuedClassesInFlight releases the retirement worker's queued
+// hand-over token for seg when a queued retirement failed after taking its
+// claim: a direct hand-over's token stays, its caller releasing it after its
+// own retirement answers. The marks go once no token remains, unless the
+// segment is marked failed after moving storage, when they stay for a retry.
+func (t *Tracker) ReleaseQueuedClassesInFlight(seg core.SegmentID) {
+	t.rm.Lock()
+	owners := t.inflightOwners[seg]
+	if owners == nil {
+		t.rm.Unlock()
+		return
+	}
+	for owner, queued := range owners {
+		if queued {
+			delete(owners, owner)
+		}
+	}
+	wake := false
+	if len(owners) == 0 {
+		delete(t.inflightOwners, seg)
+		if !t.inflightFailed[seg] {
+			wake = t.clearClassesInFlightLocked(seg)
 		}
 	}
 	t.rm.Unlock()
+	if wake {
+		t.notifyClassMarksReleased(seg)
+	}
+}
+
+// clearClassesInFlightLocked drops every mark and owner naming seg and
+// answers whether any stood. The caller holds rm.
+func (t *Tracker) clearClassesInFlightLocked(seg core.SegmentID) bool {
+	had := false
+	for id, retiring := range t.inflight {
+		if retiring == seg {
+			delete(t.inflight, id)
+			had = true
+		}
+	}
+	if _, ok := t.inflightOwners[seg]; ok {
+		delete(t.inflightOwners, seg)
+		had = true
+	}
+	if t.inflightFailed[seg] {
+		delete(t.inflightFailed, seg)
+		had = true
+	}
+	return had
+}
+
+// releaseClassesInFlightLocked gives back one hand-over's token for seg's
+// marks and clears the marks once no token remains, unless the segment is
+// marked failed after moving storage, when they stay for a retry. It answers
+// whether the marks were cleared. A token already cleared with its segment
+// does nothing. The caller holds rm.
+func (t *Tracker) releaseClassesInFlightLocked(seg core.SegmentID, owner uint64) bool {
+	owners := t.inflightOwners[seg]
+	if owners == nil {
+		return false
+	}
+	if _, ok := owners[owner]; !ok {
+		return false
+	}
+	delete(owners, owner)
+	if len(owners) > 0 {
+		return false
+	}
+	delete(t.inflightOwners, seg)
+	if t.inflightFailed[seg] {
+		return false
+	}
+	return t.clearClassesInFlightLocked(seg)
 }
 
 // pruneClassesInFlight is the in-flight gate's janitor: a mark is cleared
@@ -1286,38 +1536,67 @@ func (t *Tracker) unmarkClassesInFlight(seg core.SegmentID) {
 // still holds are kept, whichever way they leaked in.
 func (t *Tracker) pruneClassesInFlight() {
 	t.rm.Lock()
-	defer t.rm.Unlock()
+	wake := map[core.SegmentID]bool{}
 	for id, retiring := range t.inflight {
 		if t.inSet(retiring) {
 			continue
 		}
 		if ps := t.identities[id][retiring]; len(ps) == 0 {
 			delete(t.inflight, id)
+			wake[retiring] = true
+			owned := false
+			for _, s := range t.inflight {
+				if s == retiring {
+					owned = true
+					break
+				}
+			}
+			if !owned {
+				delete(t.inflightOwners, retiring)
+				delete(t.inflightFailed, retiring)
+			}
 		}
+	}
+	t.rm.Unlock()
+	for seg := range wake {
+		t.notifyClassMarksReleased(seg)
 	}
 }
 
 // SegmentUnlinked reports the unlink of seg, durable or not: the segment
 // leaves its classes' span and each class that spanned seg and exactly one
 // other segment re-holds that one, by the sum of its placements' counts.
-// It releases no registration, lowers no count and clears no mark: the
-// durable signal alone owns the releases (the Registrer-forget gate's own
-// decision), and a crash that undoes the unlink must find every
-// registration intact — this errs held, adding holds a rebuild cannot be
-// owed but can never lose a record to. Whichever of this call and the
-// durable sweep runs first performs the transition: the sweep's takes find
-// the class already collapsed — one segment, no re-hold — and this call
-// finds the placements already released. A failed directory sync, whose
-// SegmentRetired never runs, keeps the survivor held through it — the one
-// hand-over path that consults no in-flight gate (the open's emptying of
-// a recovery-ended segment, which runs alone) would otherwise retire a
+// It releases no registration, lowers no count, and clears the marks and
+// owners naming seg alone: the durable signal alone owns the releases (the
+// Registrer-forget gate's own decision), and a crash that undoes the unlink
+// must find every registration intact — this errs held, adding holds a
+// rebuild cannot be owed but can never lose a record to. Whichever of this
+// call and the durable sweep runs first performs the transition: the sweep's
+// takes find the class already collapsed — one segment, no re-hold — and
+// this call finds the placements already released. A failed directory sync,
+// whose SegmentRetired never runs, keeps the survivor held through it — the
+// one hand-over path that consults no in-flight gate (the open's emptying
+// of a recovery-ended segment, which runs alone) would otherwise retire a
 // two-wide class's survivor while its unlink is not durable, destroying a
 // removal record's last live placements; the pass's own hand-over goes
 // through the gate.
 func (t *Tracker) SegmentUnlinked(seg core.SegmentID) {
 	t.rm.Lock()
-	defer t.rm.Unlock()
-	for id, class := range t.identities {
+	wake := t.clearClassesInFlightLocked(seg)
+	defer func() {
+		t.rm.Unlock()
+		if wake {
+			t.notifyClassMarksReleased(seg)
+		}
+	}()
+	// The hand-over's flight ends at the unlink: the class's survivors are
+	// re-held below, so its marks go with the landing whether or not the
+	// directory sync proved the removal.
+	for id := range t.segClasses[seg] {
+		class := t.identities[id]
+		if class == nil {
+			continue
+		}
 		if _, gone := class[seg]; !gone {
 			continue
 		}

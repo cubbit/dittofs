@@ -1273,6 +1273,63 @@ func TestRetireRefusals(t *testing.T) {
 	}
 }
 
+// TestOwnedRetireConsultsTheOwnedGateUnderTheClaim pins that an owned direct
+// retirement runs its gate under the claim without moving storage, reports
+// the failure to its caller, and that a plain retirement does not consult it.
+func TestOwnedRetireConsultsTheOwnedGateUnderTheClaim(t *testing.T) {
+	seam := newSeam(t)
+	set := segment.NewSet(segCap, nil)
+	m := segment.NewMaker(seam.FS(), set, noMax, 0, nil)
+	c := segment.NewDescriptors(seam.FS(), format.SegmentName, core.NewDescriptorBudget(64))
+	gateErr := error(segment.ErrClassInFlight)
+	gateCalls := 0
+	r := segment.NewRetirer(segment.RetirerConfig{
+		Set: set, Cache: c, Maker: m, FS: seam.FS(),
+		OwnedGate: func(core.SegmentID) error {
+			gateCalls++
+			return gateErr
+		},
+	})
+	t.Cleanup(r.Stop)
+	sealed := func() core.SegmentID {
+		id, err := m.Make()
+		if err != nil {
+			t.Fatalf("the segment's making: %v", err)
+		}
+		if err := set.Take(id); err != nil {
+			t.Fatalf("the segment's takeover: %v", err)
+		}
+		if err := set.Seal(id, false); err != nil {
+			t.Fatalf("the segment's seal: %v", err)
+		}
+		return id
+	}
+
+	refused := sealed()
+	failed, moved := 0, true
+	if _, err := r.RetireOwned(refused, segment.NotHeld, func(m bool) { failed++; moved = m }); !errors.Is(err, segment.ErrClassInFlight) {
+		t.Fatalf("RetireOwned under the refusing gate = %v, want %v", err, segment.ErrClassInFlight)
+	}
+	if gateCalls != 1 {
+		t.Fatalf("OwnedGate calls = %d, want 1", gateCalls)
+	}
+	if failed != 1 || moved {
+		t.Fatalf("onFailed = %d calls with moved %v, want one with moved false", failed, moved)
+	}
+	if st, err := set.State(refused); err != nil || st != segment.Sealed {
+		t.Fatalf("the refused segment's state = %v, %v, want sealed and present", st, err)
+	}
+
+	gateErr = errors.New("a plain retirement consulted the owned gate")
+	unowned := sealed()
+	if _, err := r.Retire(unowned, segment.NotHeld); err != nil {
+		t.Fatalf("Retire without an owned hand-over = %v, want it to skip OwnedGate", err)
+	}
+	if gateCalls != 1 {
+		t.Fatalf("OwnedGate calls after the plain retirement = %d, want it untouched at 1", gateCalls)
+	}
+}
+
 // TestRetireAFailedMakeLeftover: a spare whose making failed and whose unlink
 // failed is Ended in the set with a file under its spare's temporary name —
 // the leftover a retirement unlinks under whichever of the id's two names it

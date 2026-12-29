@@ -1727,7 +1727,7 @@ func TestPassARefusedHandOverCarriesTheSourceOnce(t *testing.T) {
 
 	d := f.core.Durability()
 	cop := reclaim.NewCopier(f.ix, f.counters, f.core.Streams(), f.un, tr, f.core.Domains(), nil,
-		f.corrupt, f.clock, slog.New(slog.DiscardHandler), nil, nil, nil, nil)
+		f.corrupt, f.clock, slog.New(slog.DiscardHandler), nil, nil, nil, nil, nil)
 	pass := reclaim.NewPass(reclaim.PassConfig{
 		Selector:   sel,
 		Copier:     cop,

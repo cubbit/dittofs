@@ -3,6 +3,7 @@ package recovery
 import (
 	"bytes"
 	"cmp"
+	"container/heap"
 	"errors"
 	"fmt"
 	"io"
@@ -98,6 +99,12 @@ type kindResults struct {
 	// order the pass read it, its events unfired until the open's own
 	// wiring places them into its loss ring.
 	Losses []OpenLoss
+
+	// LossNames holds one entry per synced acknowledged loss record's
+	// dropped piece: the open claims each as Named without publishing an
+	// event, because a settlement under another dropped record may report
+	// its bytes while the dropped record itself still answers loss planning.
+	LossNames []OpenLoss
 
 	// Forgets holds one entry per forgotten share tag, ascending by tag, the
 	// greatest seq the tag's forget records name.
@@ -363,6 +370,142 @@ type lossPiece struct {
 	ext core.Extent
 }
 
+// openLossEvent is the event the open publishes for one loss record found on
+// disk, with every field read from the record.
+func openLossEvent(d decoded) core.LossEvent {
+	return core.LossEvent{
+		Share:     d.h.Tag,
+		File:      d.h.File,
+		Extent:    d.h.Extent,
+		Version:   d.h.Version,
+		Reason:    fromFormat(d.l.Reason),
+		Offloaded: d.l.Offloaded,
+		Synced:    d.l.Synced,
+		AtOpen:    true,
+	}
+}
+
+// reconcileAckedLosses collects the events of the synced acknowledged loss
+// records in header sequence order: a later record supersedes earlier ones
+// over its extent for the same file and version, splitting what remains of
+// them, so a settlement's corrected, split or copy report wins over an
+// earlier placement record's bit whatever its dropped record.
+func reconcileAckedLosses(acked []decoded) []OpenLoss {
+	slices.SortStableFunc(acked, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
+	type lossKey struct {
+		file    core.FileID
+		version core.Version
+	}
+	var order []lossKey
+	groups := map[lossKey][]decoded{}
+	for _, d := range acked {
+		key := lossKey{d.h.File, d.h.Version}
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], d)
+	}
+	var out []OpenLoss
+	for _, key := range order {
+		out = append(out, reconcileAckedGroup(groups[key])...)
+	}
+	return out
+}
+
+// reconcileAckedGroup resolves acknowledged loss records of one file and
+// version latest-wins per byte, sweeping the extents' endpoints with an
+// active max-index heap so the cost is O(n log n) rather than quadratic in
+// the records.
+func reconcileAckedGroup(recs []decoded) []OpenLoss {
+	if len(recs) == 0 {
+		return nil
+	}
+	if len(recs) == 1 {
+		d := recs[0]
+		return []OpenLoss{{Ev: openLossEvent(d), Dropped: d.l.Dropped}}
+	}
+	coords := make([]int64, 0, len(recs)*2)
+	type span struct {
+		idx    int
+		lo, hi int64
+	}
+	spans := make([]span, 0, len(recs))
+	var zero []OpenLoss
+	for i, d := range recs {
+		if d.h.Extent.Len <= 0 {
+			zero = append(zero, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
+			continue
+		}
+		lo, hi := d.h.Extent.Off, d.h.Extent.Off+d.h.Extent.Len
+		spans = append(spans, span{idx: i, lo: lo, hi: hi})
+		coords = append(coords, lo, hi)
+	}
+	if len(spans) == 0 {
+		return zero
+	}
+	slices.Sort(coords)
+	coords = slices.Compact(coords)
+	starts := make([][]int, len(coords))
+	ends := make([][]int, len(coords))
+	for _, sp := range spans {
+		si, _ := slices.BinarySearch(coords, sp.lo)
+		ei, _ := slices.BinarySearch(coords, sp.hi)
+		starts[si] = append(starts[si], sp.idx)
+		ends[ei] = append(ends[ei], sp.idx)
+	}
+	active := make([]bool, len(recs))
+	var h maxIndexHeap
+	var out []OpenLoss
+	last := -1
+	for at := 0; at+1 < len(coords); at++ {
+		for _, idx := range ends[at] {
+			active[idx] = false
+		}
+		for _, idx := range starts[at] {
+			active[idx] = true
+			heap.Push(&h, idx)
+		}
+		for h.Len() > 0 && !active[h[0]] {
+			heap.Pop(&h)
+		}
+		if h.Len() == 0 {
+			continue
+		}
+		idx := h[0]
+		lo, hi := coords[at], coords[at+1]
+		if lo >= hi {
+			continue
+		}
+		if last == idx && len(out) > 0 &&
+			out[len(out)-1].Ev.Extent.Off+out[len(out)-1].Ev.Extent.Len == lo {
+			out[len(out)-1].Ev.Extent.Len += hi - lo
+			continue
+		}
+		d := recs[idx]
+		ev := openLossEvent(d)
+		ev.Extent = core.Extent{Off: lo, Len: hi - lo}
+		out = append(out, OpenLoss{Ev: ev, Dropped: d.l.Dropped})
+		last = idx
+	}
+	return append(out, zero...)
+}
+
+// maxIndexHeap is a max-heap of record indexes, so the active record with
+// the greatest index is the latest writer over the current byte interval.
+type maxIndexHeap []int
+
+func (h maxIndexHeap) Len() int           { return len(h) }
+func (h maxIndexHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h maxIndexHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *maxIndexHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *maxIndexHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
+
 // decodeAsides decides the aside records the rebuild set aside against the
 // kinds' own rules, over the scans the rebuild answered in. The pass reads
 // nobody's bytes: the header walk read and verified each loss, hold, unhold
@@ -496,6 +639,7 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 		}
 	}
 
+	var acked []decoded
 	for i := range dl {
 		if !effLoss[i] {
 			continue
@@ -518,22 +662,36 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			Superseded: d.l.Reason == format.LossSuperseded,
 			Loc:        segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
 		})
+		if d.l.Synced && d.l.Reason == format.LossAcknowledged {
+			acked = append(acked, d)
+			continue
+		}
 		piece := lossPiece{seq: d.l.Dropped, ext: d.h.Extent}
 		if ks.pieces[piece] {
 			continue // the piece is delivered: a carried-forward copy reports once
 		}
 		ks.pieces[piece] = true
-		ev := core.LossEvent{
-			Share:     d.h.Tag,
-			File:      d.h.File,
-			Extent:    d.h.Extent,
-			Version:   d.h.Version,
-			Reason:    fromFormat(d.l.Reason),
-			Offloaded: d.l.Offloaded,
-			Synced:    d.l.Synced,
-			AtOpen:    true,
+		ks.Losses = append(ks.Losses, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
+	}
+	names := map[lossPiece]OpenLoss{}
+	var nameOrder []lossPiece
+	for _, d := range acked {
+		piece := lossPiece{seq: d.l.Dropped, ext: d.h.Extent}
+		if _, ok := names[piece]; !ok {
+			names[piece] = OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped}
+			nameOrder = append(nameOrder, piece)
 		}
-		ks.Losses = append(ks.Losses, OpenLoss{Ev: ev, Dropped: d.l.Dropped})
+	}
+	for _, piece := range nameOrder {
+		ks.LossNames = append(ks.LossNames, names[piece])
+	}
+	for _, lo := range reconcileAckedLosses(acked) {
+		piece := lossPiece{seq: lo.Dropped, ext: lo.Ev.Extent}
+		if ks.pieces[piece] {
+			continue
+		}
+		ks.pieces[piece] = true
+		ks.Losses = append(ks.Losses, lo)
 	}
 
 	// The forget map above is the tag maxima over the effective forgets
