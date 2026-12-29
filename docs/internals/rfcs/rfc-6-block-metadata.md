@@ -1372,15 +1372,20 @@ the `holeCredit` path past them ([§6.2](#6.2%20Truncation%20and%20deallocation)
 
 **A store whose K cannot hold one chunk's commit is refused at open.** The floor
 is the most keys an offload commit of one chunk of one byte, in a block of its
-own, can write ([§4.1](#4.1%20What%20one%20commit%20records)): its fixed keys — its ref, the ref's reverse key and its
+own, is charged ([§4.1](#4.1%20What%20one%20commit%20records)): its fixed keys — its ref, the ref's reverse key and its
 chunk record, and the delete of the ref it replaces, at worst one it lands
 inside and splits, with the reverse keys, history moves ([§6.5](#6.5%20Who%20owns%20a%20ref)) and count
 changes that replacement requires ([§6](#6.%20Reference%20counting)); the per-block keys — the put
 intent's delete, the block record and its GC index key
-([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)); and the per-file key, the offload fence `F_o(file)`. It also counts what
+([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)), and the record and GC index key of the live block a counted chunk is
+repointed from when that block's material is destroyed or its key record missing ([§4.1](#4.1%20What%20one%20commit%20records)), which the commit
+charges beside its own block's though one commit never writes both GC index keys; and the
+per-file key, the offload fence `F_o(file)`. It also counts what
 the commit reads with conflict tracking, whose conflict ranges [RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend)
 charges to `TxnBytes`: `F_o(file)`, `Intent(name)`, `Node(primary)` and one key
-record per material the block's `encodings` name ([§5.4](#5.4%20Reads%20that%20gate%20a%20commit)). A zero-ref commit
+record per material the block's `encodings` name ([§5.4](#5.4%20Reads%20that%20gate%20a%20commit)). The key records it reads for
+another block, an adopted or repointed chunk's or a kept ref's, are far smaller
+than a written key's charge, which covers them. A zero-ref commit
 ([§4.1](#4.1%20What%20one%20commit%20records)) writes and reads a subset of these, so it does not move the floor. The store
 **MUST** refuse to open, naming K and the floor, when K derived as above is below
 it, beside its refusal of a record that does not fit `TxnLimits.Key` or
@@ -2249,7 +2254,8 @@ and cannot be made safe without them.
 
 Retirement is not a separate operation: it is part of every transaction that
 leaves a block's `live` at zero — a ref drop, a relocation, an audit lowering,
-or the commit that creates a block with `live` = 0 ([RFC 9 §2.2](rfc-9-gc.md#2.2%20Retirement%20is%20decided%20where%20the%20count%20reaches%20zero)). That
+the commit that creates a block with `live` = 0, or an offload commit that
+repoints a live block's last counted chunk ([RFC 9 §2.2](rfc-9-gc.md#2.2%20Retirement%20is%20decided%20where%20the%20count%20reaches%20zero)). That
 transaction already writes the block record, so the condition is evaluated inside
 it by construction. Retirement deletes no chunk record: each still names the
 block, which is what lets an adoption resurrect it ([§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence)). A block is therefore

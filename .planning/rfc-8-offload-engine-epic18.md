@@ -83,8 +83,8 @@ refuses under it, and an extent committed or filled before it is made dirty agai
   four rows: see T18.9;
 - every write is paced by RFC 8 §10.2.1's law and the journal's pressure follows its band;
 - an offload commit refuses a block whose `encodings` name a key record marked destroyed, and
-  repoints a chunk it would adopt from a block under destroyed material, and replaces a ref it would
-  keep as already committed whose block is under destroyed material; the destroyed-material
+  repoints a chunk it would adopt from a block whose key record is destroyed or missing, and replaces
+  a ref it would keep as already committed whose block is under destroyed material; the destroyed-material
   notice unmarks every held extent a destroyed material's blocks cover, and neither Mark nor a fill
   marks after a destroy the engine has been told of.
 
@@ -246,7 +246,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R45 | A destroyed master key is covered the same way: the commit refuses a data key it wraps, whose record the provider marked | invariant | RFC 8 §10.4; RFC 5 Appendix B.2 | T18.4, T18.5 |
 | R46 | The engine never marks an attempt's extents offloaded once any material the attempt's refs depend on has been reported destroyed: Mark checks under the lock the notice's `Unmark` takes and leaves the extents Dirty | MUST NOT | RFC 8 §10.4 | T18.4 |
 | R47 | The commit refuses only on a key record marked destroyed: a loss no operator has declared marks no record, and a commit under it lands | invariant | RFC 8 §10.4 (its `decision:`) | T18.5 |
-| R51 | A commit never lands a ref whose chunk record names a block under destroyed material: a chunk it would adopt from an older live block whose `encodings` name a destroyed key record is repointed to its own block | invariant | RFC 8 §13 E11; this document's D15 | T18.5 |
+| R51 | A commit never lands a ref whose chunk record names a block under destroyed material: a chunk it would adopt from an older live block whose `encodings` name a destroyed or missing key record is repointed to its own block | invariant | RFC 8 §13 E11; this document's D15 | T18.5 |
 | R53 | A fill never lands an extent offloaded once the engine has been told the material of the block it was fetched from is destroyed | invariant | RFC 8 §10, §13 E11; this document's D10 | T18.4 |
 | R54 | A commit never keeps, as already committed, a ref whose chunk record names a block whose `encodings` name a key record marked destroyed or missing: a new ref at that ref's own `newest` replaces it as if it were newer, and one below it is refused as live, its extent left unreported, so no ref is replaced with strictly older content (RFC 6 M10) | MUST | RFC 6 §4.4, §5.4 (as D17 amends them); RFC 8 §10.4 | T18.5 |
 | R48 | §10.4 destroyed material, but its crash leg: covered extents lose their bit, are not evicted, are offloaded again and read back; a remote-only chunk reads **Lost**; a master key destroyed, or a record marked destroyed, between pin and Commit refuses the commit and no block commits; a destroy between Commit and Mark leaves the extents unmarked; no replacement material refuses the pass at Intent | test row | RFC 8 §15.1 | T18.6 |
@@ -452,7 +452,9 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   so a destroy of an adopted block's material reported between the commit and Mark leaves the
   extents Dirty too. RFC 8 §10.4 and RFC 6 §5.4 name only the block's own `encodings`; this document
   decides the rest, and the implementing pull request amends both sections to name the adopted
-  blocks'. A `decision:` at the repoint. Prior art: none found. As built, a ref of a chunk the
+  blocks'. A `decision:` at the repoint. Prior art: none found. As built, a key record missing on
+  an adopted block is judged as destroyed, as D17 judges a kept ref's, so the chunk repoints. As
+  built too, a ref of a chunk the
   commit does not carry, whose record names such a block, is refused whole rather than repointed,
   since the commit has no copy to repoint it to; the engine's plans carry every chunk their refs
   name, so only another caller of the store meets it. A `decision:` at the refusal.
@@ -782,7 +784,8 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   without the provider; a `destroyed` state refuses the whole transaction with
   `ErrCommitUnderDestroyedMaterial` naming the material, and a missing record refuses it as
   `ErrInconsistent` (D11, its `decision:`). The same tracked read of each adopted block's
-  `encodings`, repointing a chunk whose older block's material is destroyed, and `CommitResult`
+  `encodings`, repointing a chunk whose older block's material is destroyed or has no record, and
+  `CommitResult`
   gaining the materials of every block its refs read (D15, its `decision:`). In `replaceRefs`, the
   same tracked read of the block each ref it would keep as already committed names, when any record
   reads `destroyed` or is missing replacing that ref at its own `newest` and refusing a new ref
@@ -836,11 +839,7 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   In the engine, over the unit fixture: a pass whose commit is refused leaves its extents Dirty,
   its intent abandoned, and a second pass under the provider's current material commits (R44);
   the destroyed-material and the missing-record refusals both answer the file Retry and so count
-  toward its failures (D12); the straddling case end to
-  end, a destroy of the material of a file's offloaded extent, a write next to it, and the re-offer
-  committed with the gates' switch on (D14): after eviction the extent reads back its bytes from the
-  new block, never **Lost** (R54 at the read, its consumer). Doubles: kind 3 on the
-  `kv.KV`.
+  toward its failures (D12). Doubles: kind 3 on the `kv.KV`.
 - **Rules:** rule 8: the conflict is a property of the store, run on the real backends; rule 9: the
   three markers.
 
@@ -874,7 +873,10 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
 - **Acceptance criteria:**
   - Every leg of R48 passes, each failing first on its own assertion with the change it guards
     reverted (the notice's unmark, the commit's read, Mark's check).
-- **Tests:** the row. Doubles: the fixture's holds, kind 3.
+- **Tests:** the row; and, over the unit fixture, the straddling case end to end, a destroy of the
+  material of a file's offloaded extent, a write next to it, and the re-offer committed with the
+  gates' switch on (D14): after eviction the extent reads back its bytes from the new block, never
+  **Lost** (R54 at the read, its consumer). Doubles: the fixture's holds, kind 3.
 - **Rules:** rule 6: the entry rewritten, then removed.
 
 ### T18.7 `admit`, the pacing law and pressure

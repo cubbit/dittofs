@@ -1037,7 +1037,9 @@ by its chunk ID alone ([RFC 6 §4.1](rfc-6-block-metadata.md#4.1%20What%20one%20
 both commits carried the bytes and both refs name one record. The record keeps
 the block of the first commit that carried the chunk. A later commit carrying the
 same chunk while that block is live adds its ref to the record and does not
-repoint it, so its own copy is unreferenced in its block from the start and is
+repoint it, unless that block's material is destroyed or its key record missing,
+when it repoints the record to its own copy as it does for a retired block
+([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)). Otherwise its own copy is unreferenced in its block from the start and is
 left for the compactor. The second file's bytes are then read from the first
 carrier's block. That is safe: a block is not deleted while a referenced chunk's
 record locates the chunk in it (I3), and once the block is retired a commit
@@ -1053,6 +1055,10 @@ and clones and server-side copies made from an existing ref
 > and a count per copy. It holds while the first carrier's block is protected by
 > I3 and by the repoint on retirement; overturned if a live block can become
 > unreadable without being retired, which would make a second copy worth keeping.
+> A live block under destroyed material is the one such case, and it still holds
+> one copy per chunk ID: the next carrier's commit reads the block's key records
+> and repoints the record to its own copy, so the record never keeps naming the
+> unreadable one while a readable carrier commits.
 
 Offload never resurrects a block: a commit that
 carries a chunk whose record names a retired block repoints the record to its

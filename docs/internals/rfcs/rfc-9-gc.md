@@ -379,7 +379,10 @@ can leave `live` at zero are exactly:
 - the commit that creates the block with `live` = 0: a **born-dead** block
   ([RFC 6 §4.1](rfc-6-block-metadata.md#4.1%20What%20one%20commit%20records));
 - the relocation that moves a source's last live chunk out ([§4.2](#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move));
-- an audit lowering that takes `live` to zero ([§6.2](#6.2%20Corrections)).
+- an audit lowering that takes `live` to zero ([§6.2](#6.2%20Corrections));
+- an offload commit that repoints the last counted chunk of a live block whose
+  key record is destroyed or missing to its own block, moving that chunk's count with it
+  ([RFC 6 §4.1](rfc-6-block-metadata.md#4.1%20What%20one%20commit%20records)).
 
 A block therefore never rests in state `live` with `live` = 0 at a commit point,
 and no pass has to find such blocks. A block can be born dead in three ways:
