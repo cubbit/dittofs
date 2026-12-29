@@ -490,7 +490,7 @@ internal/node/
   }
   // RFC 16 §3.1: the reseed's read (epic 19).
   type Refs interface {
-  	Refs(ctx context.Context, file entity.FileID, from int64) iter.Seq2[entity.ChunkRef, error]
+  	Refs(ctx context.Context, share entity.ShareID, file entity.FileID, from int64) iter.Seq2[entity.ChunkRef, error]
   }
   // Handle gains, in the journal's types as feat/storage-v2 has them (RFC 1 §3.3), each only
   // once called (R17), so Offload joins only if epic 15's Capture calls it beside OffloadMany:

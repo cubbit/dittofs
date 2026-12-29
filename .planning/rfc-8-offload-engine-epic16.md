@@ -463,10 +463,11 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     under RFC 4's fault wrapper, and `RemoteOf(store string) *memory.Wrapper` added for the second
     store (epic 12's D2 amendment). In-package tests that build `Deps` by hand get one from
     `export_test.go`. Every `offload-known.yaml` entry whose message is `fixture: the syncer is not composed`
-    rewritten, in the same change, to the first refusal its row meets now: `WithRefs`'s for a row
-    that asks for it, since `New` checks it right after the syncer (epic 12 D1); `PrimaryPair`'s for
+    rewritten, in the same change, to the first refusal its row meets now: `PrimaryPair`'s for
     a row that calls it before its first pass; otherwise the first unbuilt control it calls,
-    `fixture: the offload pass is not built` for most.
+    `fixture: the offload pass is not built` for most. `WithRefs` refuses nothing once epic 19's
+    T19.2 has landed; if this lands first, a row that asks for it meets its refusal, since `New`
+    checks it right after the syncer (epic 12 D1).
     `Recorder()`, epic 12's D8 control for RFC 5's engine rows, made real: what the codec under the
     syncer recorded (RFC 4's outputs, such as its verification failures), read after the fact.
     In `enginetest/remote.go`, epic 12's `FlowHealth(d remote.Direction) error` made real: the
