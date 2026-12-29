@@ -434,14 +434,15 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `workqueue.New(e.d.Clock, loop)`, the two `SourceID`s, the `Limits` of D5 with their `decision:`,
   the retrying owner of D12, and `tenantOf(entity.ShardID) workqueue.TenantID` and its inverse
   (big-endian in the last four bytes, epic 11's D2). It is built where `groupCommitFor` builds the
-  journal's removal loop today, so `Start`, `Bind` and the reopens in `recover.go` and `loss.go` reach
+  journal's removal loop today, so `Start`, `Bind` and the reopens in `recover.go` reach
   it as they do now; each bound shard is added with `SetTenant` (weight 1, backoff from
   `OffloadRetryMin` and `OffloadRetryMax`) at start step 6 and at `Bind`, and `Start` is called at
   step 7, so nothing is dispatched before it. An instance built after step 7, at a runtime `Bind`
   that is the first share on its journal (a node that started with no share bound builds its first
-  one there) or at a reopen in `recover.go` or `loss.go`, has its `Start` called where it is built,
-  after its tenants are added: step 7 has passed, and an instance never started turns no loop, so
-  60 s later liveness fails and the node restarts. Neither runs under `e.mu`, which is never held across
+  one there) or at a reopen in `recover.go`, has its `Start` called where it is built,
+  after its tenants are added: step 7 has passed, and an instance never started dispatches nothing but
+  reports idle (epic 13, R23), so liveness does not catch it. The tests below do, through a truncate
+  that must reach done. Neither runs under `e.mu`, which is never held across
   I/O while `SetTenant` runs the source's `Rebuild` (the index read, `DirtyFiles`) synchronously:
   `Start` and a late attach each send them once `publishOpened` has returned and `mu` is released, as
   `attachLate` already runs its unwind, so a late-attached journal's removals run from this epic on,

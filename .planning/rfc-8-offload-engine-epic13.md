@@ -141,14 +141,14 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
 | --- | --- | --- | --- | --- |
 | R19 | Every `Run`'s ctx carries `RunTimeout` | MUST | §6.1.1 | T13.4 |
 | R20 | A `Run` still running at twice `RunTimeout` is overdue: counted once in `OverdueRuns` (`engine_work_runs_overdue_total`), held in `Overdue` while it runs, its tenant `Stalled`, naming the source and the tenant; it keeps its slot; a run whose tenant was cancelled is overdue the same way, from its start (D15) | MUST | §6.1.1 (as amended), §14 | T13.4, T13.5 |
-| R21 | A source whose entries have been due with none of them dispatched for 5 minutes is stalled too: `Stalled` is set on the tenant holding its oldest due entry; an entry's wait starts at the latest of its due time, its tenant's last resume (D7) and the end of its tenant's `Rebuild` (D10), the oldest is the one whose wait started first, the lower tenant id on a tie, and the 5 minutes count from the later of the source's last dispatch and that start | MUST | §6.1.1 (as amended) | T13.4 |
+| R21 | A source whose entries have been due with none of them dispatched for 5 minutes is stalled too: `Stalled` is set on the tenant holding its oldest due entry; an entry's wait starts at the latest of its due time, its tenant's last resume (D7) and the end of its tenant's `Rebuild` (D10), the oldest is the one whose wait started first, the lower tenant id on a tie, and the 5 minutes count from the later of the source's last dispatch and that start; none is raised before `Start` (R23) or once `Stop` is called (R36) | MUST | §6.1.1 (as amended) | T13.4 |
 
 **The watchdog loop**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R22 | The scheduler turns its loop (`Turn`) after each dispatch and each run's return, from the dispatcher, except while R23 withholds every report, so a dispatcher that stops turns no loop however many runs return; the dispatcher outlives `Stop` until the last run has returned | MUST | §6.1.1 (as amended); RFC 25 §3.5 | T13.4 |
-| R23 | While an entry is due whose key is in no run, it withholds `Idle` if the entry's tenant and source are under their bounds, and both `Turn` and `Idle` if every slot of its source is held by an overdue run (D14: the slots of the entry's source), whatever the instance's other sources dispatch; otherwise it reports `Idle` while it waits, repeated at least every 30 s; so a lost wakeup with entries due and a slot free that no other wake repairs, or a source whose slots all hold overdue runs with such an entry waiting, fails liveness within the watchdog's 60 s; once `Stop` is called it withholds nothing by this rule (R36, R37) | MUST | §6.1.1 (as amended); RFC 25 §3.5 | T13.4 |
+| R23 | While an entry is due whose key is in no run, it withholds `Idle` if the entry's tenant and source are under their bounds, and both `Turn` and `Idle` if every slot of its source is held by an overdue run (D14: the slots of the entry's source), whatever the instance's other sources dispatch; otherwise it reports `Idle` while it waits, repeated at least every 30 s; so a lost wakeup with entries due and a slot free that no other wake repairs, or a source whose slots all hold overdue runs with such an entry waiting, fails liveness within the watchdog's 60 s; before `Start` and once `Stop` is called it withholds nothing by this rule: before `Start` it reports `Idle`, repeated at least every 30 s, whatever is due, and after `Stop` R36 and R37 say what it reports | MUST | §6.1.1 (as amended); RFC 25 §3.5 | T13.4 |
 | R24 | §15.2's "§6.1.1 a stuck run", over one instance: with two tenants holding work, a `Run` of one that ignores its ctx in every slot that tenant may hold makes `work_queue_stalled` (`Stalled`) name its source and tenant within twice `RunTimeout`, `engine_work_runs_overdue_total` (`OverdueRuns`) rise, and the other tenant's work still run; every slot of a source held by overdue runs, with an entry of it due whose key is in no run, while a second source of the instance keeps dispatching, and separately one dispatch wakeup lost with entries due, a slot free and no other wakeup that dispatches, each fail liveness within 60 s | test row | §15.2; §6.1.1 (as amended) | T13.4 |
 
 **Concurrency and fairness**
@@ -253,9 +253,11 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
   Prior art: benbjohnson/clock's mock `WithTimeout` (from memory).
 - **D6, the idle heartbeat never dispatches.** The scheduler wakes at least every 30 s to repeat
   `Idle`, and that wakeup only reports: it dispatches nothing. Neither do the wakeups at a run's
-  deadline, at twice it and at the 5-minute stall: a timer dispatches only once an entry's due time
-  is reached, while an event such as a post, a return or a resume always wakes a pass that
-  dispatches. A heartbeat that dispatched would turn a lost wakeup into a hidden 30-second delay,
+  deadline, at twice it and at the 5-minute stall: a timer dispatches only once the next due time the
+  last pass saw is reached, even if the wait was armed for the heartbeat and handled late. An entry
+  that was already due when a pass first saw it, as one posted due whose `Post` wake was lost, sets no
+  such time. An event such as a post, a return or a resume always wakes a pass that dispatches. A
+  heartbeat that dispatched would turn a lost wakeup into a hidden 30-second delay,
   which RFC 25 §3.5's decision says the work scheduler must not do: it is the one loop whose lost
   wakeup fails liveness. `decision:` at the heartbeat, overturned with RFC 25's decision. Prior art:
   none found.
@@ -380,8 +382,9 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
   instance has one loop, and a turn for another source would hide a source that dispatches nothing
   until one of its runs returns, which nothing else reports on its own before epic 20. Its cost,
   named in the `decision:` too: a dependency that hangs calls which ignore their ctx restarts the
-  node again and again, even while another source works. `decision:` at the idle rule. Prior art:
-  none found.
+  node again and again, even while another source works. `decision:` at the idle rule, withdrawn
+  if, once epic 20 raises `work_queue_stalled`, such restarts are seen to cost clients more than the
+  stalled source does. Prior art: none found.
 - **D15, a run counts for its tenant until it returns.** A cancel cannot end a run that ignores its
   ctx, and the tenant can be added back while the run is in flight, as RFC 8 §2.5's abandoned drain
   does. Until it returns, the run counts for its `TenantID`, the tenant cancelled or added back
@@ -582,8 +585,9 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   `Idle` only until a `Stop` returns its ctx's error (R36, R37), with `TestStopBoundedByCtx` changed
   to expect it.
   In `dispatch.go`, `Turn` from the dispatcher after each dispatch and each run's return it handles,
-  `Turn` and `Idle` withheld by R23's rule as D14 reads it, with its `decision:`, and the 30-second
-  heartbeat that reports only (D6), with its `decision:`; `workqueue.go`'s `Loop.Idle` comment, now
+  `Turn` and `Idle` withheld by R23's rule as D14 reads it, with its `decision:`, `Idle` alone
+  repeated before `Start` (R23), and the 30-second heartbeat that reports only (D6), with its
+  `decision:`; `workqueue.go`'s `Loop.Idle` comment, now
   "waiting, with no entry due", says R23's rule, and `Loop`'s says when it is closed (§6.1.1).
   `workqueue.go`'s `Stats` gains `OverdueRuns` and `Stalled` with their comments (D8); `Stats` fills
   `Overdue`, `OverdueRuns` and `Stalled`. The fault-injecting clock of D9 in `clock_test.go`, and
@@ -603,6 +607,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   - An idle instance, a busy one whose slots hold runs that are not overdue, and one whose only
   waiting entries are a paused tenant's (D7), its slots free or all overdue, keep the watchdog live;
   §15.2's "§6.1.1 a stuck run" passes over one instance, each assertion of R24.
+  - Before `Start`, with entries due, `Live` holds, nothing is dispatched and nothing is `Stalled`
+    (R21, R23).
   - `Live` holds while `Stop` waits, fails within 60 s of the last report once a `Stop` has given
     up, and holds for 60 s more after each late return (R36, R37).
   - If T13.5 merged first, this subtask adds what T13.5's criteria leave to the second to merge: the
@@ -634,6 +640,9 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     `Rebuild` is held, the `Rebuild` released 6 minutes after the entry's due time with the slots
     full, `Stalled` false at the release and true only 5 minutes after it (catches a staged entry
     counted from its due time, D10);
+  - an entry due posted before `Start`, the clock advanced 6 minutes: `Live` true throughout, nothing
+    dispatched and no 5-minute stall (catches `Idle` withheld, or a stall raised, on a node still
+    starting, R21, R23);
   - an idle instance, `Live` true after 10 minutes (catches a heartbeat that never repeats, R23);
     continuous short runs with a backlog always due for 10 minutes, `Live` true (catches a busy
     dispatcher that reports nothing, R22); every slot held by runs that are not overdue with entries
@@ -657,6 +666,9 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   - a `Post` of a due entry whose wake is lost, a slot free, no other source active and the
     heartbeat left to run: nothing dispatched, `Live` false past 60 s (catches a heartbeat that
     reports idle with work due, or that dispatches it, D6, R23);
+  - an entry posted due at 45 s, the clock advanced from 0 s to 60 s in one step, so the wait armed
+    for the heartbeat is handled after the due time: the entry runs (catches a late heartbeat that
+    leaves an entry a pass had seen, D6);
   - `Stop` with two runs that ignore their cancel and entries due, `RunTimeout` 10 min: `Live` true
     at 200 s while `Stop` waits (catches a dispatcher that leaves at the call); its ctx ended then,
     false past 60 s after it (catches a heartbeat that outlives a `Stop` that gave up); one run

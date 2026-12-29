@@ -635,7 +635,10 @@ or the disk.
 > period, every SMB client reconnects, and the store is as unreachable as before.
 > A run that ignores its ctx is not a dependency failing, even when a hung store holds
 > it: its slot is lost until it returns, and if it never does only a restart frees
-> it. If the store still hangs such calls, the node restarts again and again.
+> it. If the store still hangs such calls, the node restarts again and again. On a
+> single node a metadata commit is such a call once it has begun, so when commits hang,
+> [§3.6](#3.6%20Readiness)'s self-fenced node is live only until every slot of a source holds an
+> overdue run and an entry of that source is due whose key is in no run.
 > Overturned by a failure a restart demonstrably clears, which is then a bug to
 > fix, not a probe to add.
 
@@ -650,7 +653,7 @@ listener clients are sent to is down.
 | starting: opening stores, recovering journals, re-applying existence, making the journals' first spares | yes | no | starting |
 | serving | yes | yes | from its conditions |
 | in grace after a restart | yes | yes — clients must reach it to reclaim | from its conditions; grace is information |
-| self-fenced: a write transaction outstanding or failing for 30 s with none committed ([RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)) | yes | yes — reads continue | unhealthy, `node_fenced` |
+| self-fenced: a write transaction outstanding or failing for 30 s with none committed ([RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)) | yes, until its hung commits fail the watchdog ([§3.5](#3.5%20Liveness)) | yes: reads continue | unhealthy, `node_fenced` |
 | some shares refused: a journal device lost, a journal directory refused as unsuitable storage, a share's store denied, a journal owing a metadata reconcile (until the reconcile exists, [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)) | yes | yes | unhealthy for those shares |
 | started from a copied image the platform reports | yes | yes — reads of offloaded content continue | unhealthy, `copied_image`; each namespace also raises `namespace_unclaimed` (copy) until its copy is accepted |
 | a namespace's claim answered copy, foreign or pending, or could not be read ([RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim)) | yes | yes — the node's other shares serve, and a copy's serve reads | unhealthy for that namespace's shares, `namespace_unclaimed` naming it and the answer |
@@ -1497,7 +1500,7 @@ names, on the composed single-node harness of the [index](rfc-index.md#Test%20ha
 | §2.8 export does not block | Hold the engine's state lock; scrape. Assert the scrape returns within 6 s without the engine's series and `health_export_partial_total` rose; release; assert a write completed during the scrape. | an export that takes a request-path lock |
 | §3.3 share does not set node | Deny puts on one store under one share of a hundred: assert the share unhealthy naming the store, the node's status unchanged by it, `health_shares{state="unhealthy"}` = 1, readiness and liveness true. | a readiness probe that restarts for a bucket policy |
 | §3.4 never latched | Make a store get-unhealthy, then fix it without touching DittoFS. Assert the condition clears within its owner's bound and the share returns healthy, with no operator action. | a latched condition |
-| §3.5 liveness | Stop the metadata store and the remote, fill the journal's device: assert liveness stays true throughout. Block the request scheduler: assert liveness fails within 60 s. | liveness on a dependency |
+| §3.5 liveness | Stop the metadata store and the remote, so that their calls fail rather than hang, and fill the journal's device: assert liveness stays true throughout. Block the request scheduler: assert liveness fails within 60 s. | liveness on a dependency |
 | §3.6 readiness | Assert not ready during recovery, ready in grace, ready while self-fenced, not ready with the metadata store lost and while draining. Drop one listener: assert not ready and `adapter_listener_lost`. Enable an adapter with a setting it cannot apply: assert ready, `adapter_refused` naming it, and the other adapter and the management API serving. Fail a start step: assert `not_ready` and `start_failed` naming the step. **(cluster)** Relinquish a shard on a node: assert the node stays ready and `shard_relinquished` is raised. | a node unreachable for reclaim; a probe stricter than §3.6 |
 | §3.9 registry | §3.9's Go table and the RFC table agree, and every `Name` is returned by some `Source` in a test that injects its cause, with the severity the registry's rule gives that cause. | a condition no alert knows |
 | §4.3 never blocks | With the access policy at every decision, stop the writer; run 10⁵ operations. Assert all 10⁵ operations complete, `events_dropped_total{reason="ring_full"}` equal to the events beyond the ring, and, once the writer resumes, one gap record covering exactly those sequence numbers, after every record below them and before every record above. Stop again, drop, and emit nothing more: assert the gap record is written within a second of the writer resuming. | a blocking sink; a silent drop; a gap out of order |

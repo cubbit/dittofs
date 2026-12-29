@@ -2432,15 +2432,18 @@ The scheduler **MUST**:
   such an entry waiting fails liveness within the watchdog's bound ([RFC 25 §3.5](rfc-25-observability.md#3.5%20Liveness)),
   even beside a source that still runs, and so does a lost wakeup with entries due
   and a slot free, unless another wakeup that dispatches, such as a return or a
-  post of any source, comes first, since one such pass serves them all. The wakeup
-  that repeats the idle report dispatches nothing. `work_queue_stalled` is raised
+  post of any source, comes first, since one such pass serves them all. A timer
+  dispatches only once the next due time the last pass saw is reached, so one that
+  only repeats the idle report dispatches nothing. `work_queue_stalled` is raised
   as well once entries have been due with none dispatched for 5 minutes, a
   tenant's entries counting from its last resume and the end of its `Rebuild` at
-  the earliest. Once `Stop` is called it dispatches nothing, raises no new
-  5-minute stall and withholds no report for an entry due: it turns the loop at
-  each run's return, and reports idle until a `Stop` returns its ctx's error.
-  After that only a run that returns late turns the loop, so the loop, left open,
-  fails liveness within the watchdog's bound of the last report;
+  the earliest. Before `Start`, and once `Stop` is called, it dispatches nothing,
+  raises no new 5-minute stall and withholds no report for an entry due. Before
+  `Start` it reports idle, so a slow `Rebuild` does not fail liveness on a node
+  still starting. Once `Stop` is called it turns the loop at each run's return, and
+  reports idle until a `Stop` returns its ctx's error. After that only a run that
+  returns late turns the loop, so the loop, left open, fails liveness within the
+  watchdog's bound of the last report;
 - **retry per key**: `Retry` and `Throttled` back the key off with jitter,
   doubling from its tenant's `BackoffMin` to `BackoffMax`: the first delay is
   between `BackoffMin` and twice `BackoffMin`, each next range is twice the one
