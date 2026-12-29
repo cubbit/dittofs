@@ -247,8 +247,10 @@ cmd_run() {
     # while `go build` alone fails outright on the test-only packages this
     # filter deliberately keeps. The ceiling is linking: a main package with no
     # tests is compiled but never linked, so a pure link error in cmd/ slips.
+    # The large clones stay out: they need more disk than a hosted runner's
+    # scratch mount has, and they have a nightly cell of their own.
     # shellcheck disable=SC2086 # patterns is a deliberate list of package paths
-    if go vet $patterns && go test -count=1 -timeout=10m $patterns; then
+    if go vet $patterns && go test -count=1 -timeout=10m -skip='^TestNFSCloneLarge' $patterns; then
       summary "- ok        $label -- $patterns"
     else
       broken=$((broken + 1))
