@@ -547,6 +547,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, openErr(err)
 		}
 	}
+	if size && !a.caller.Privileged && !id.Privileged { // those clearSetID clears for
+		ch = clearedUnderMask(f, ch)
+	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
 	if rest.Mask != 0 || ch.ACL != nil {
@@ -676,10 +679,28 @@ func moved(f vfs.File, ch vfs.Attrs) (c quota.Charge, scopes []vfs.QuotaScope) {
 	return c, scopes
 }
 
+// clearedUnderMask is ch, a truncate of f, with the setuid and setgid that a
+// truncate naming no mode clears cleared in its mode's own change, where its
+// mask leaves them out: those f has, and those that the group execute it gives
+// f makes count (RFC 7 §9.6). A bit the mask covers is as ch sets it.
+func clearedUnderMask(f vfs.File, ch vfs.AttrChange) vfs.AttrChange {
+	if ch.ModeMask == nil {
+		return ch
+	}
+	mask := *ch.ModeMask
+	clears := f.Mode &^ f.ClearSetID()
+	f.Mode = f.Mode&^mask | ch.Mode&mask
+	clears = (clears | f.Mode&^f.ClearSetID()) &^ mask
+	ch.Mode &^= clears
+	mask |= clears
+	ch.ModeMask = &mask
+	return ch
+}
+
 // truncate stages f's size change in the engine, once an unprivileged
 // caller's change has cleared setuid and setgid in a committed change, as a
-// write's does, which changes the mode alone; a change naming the mode sets
-// it explicitly instead. It leaves alone the times suspended names.
+// write's does, which changes the mode alone; a change naming the mode has
+// set or cleared them itself. It leaves alone the times suspended names.
 func (fs *Filesystem) truncate(ctx context.Context, a *admitted, t vfs.Target, f vfs.File, ch vfs.Attrs, suspended entity.TimeMask) error {
 	if !ch.Changes(entity.AttrMode) {
 		if _, err := fs.clearSetID(ctx, a, t, f, false); err != nil {

@@ -2589,7 +2589,9 @@ does the same:
 - a write, truncate, deallocate, clone or copy into a regular file by a caller
   that is not privileged ([§7.4](#7.4%20The%20identity%20arrives%20resolved)) — the file's owner included — **MUST** clear the
   set-user-ID bit, and the set-group-ID bit when group execute is set (without
-  group execute the bit marks mandatory locking, and stays);
+  group execute the bit marks mandatory locking, and stays). A truncate that
+  sets the mode too sets the bits it names; those a mode mask leaves out are
+  cleared, in the mode's own change;
 - a change of the owner or group of any file but a directory **MUST** clear the same
   bits, in the transaction that makes it, whoever makes it, as Linux does.
 
