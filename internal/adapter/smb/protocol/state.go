@@ -281,8 +281,13 @@ type FileIDs struct {
 
 // Reserve is the open a CREATE of path is about to make, of which only Path is
 // set, once the path is charged to the connection-state pool (RFC 24 §4.5): a
-// client chooses its bytes, up to 64 KiB of them. A pool with no room is a
-// vfs.Delay of DelayResources, so a CREATE is refused before it opens anything.
+// client chooses it, up to 64 KiB of UTF-16, which is up to 96 KiB of the UTF-8
+// it is kept and charged as. A pool with no room is a vfs.Delay of
+// DelayResources, so a CREATE is refused before it opens anything.
+//
+// ponytail: a path is charged to the pool alone, as a tree is, and not to its
+// client's address, which the table does not know. Charge it through the pool's
+// ReserveFor once a session is set up with its address.
 func (f *FileIDs) Reserve(path string) (Open, error) {
 	if f.pool == nil || path == "" {
 		return Open{Path: path}, nil

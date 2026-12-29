@@ -624,7 +624,8 @@ func getEAs(names ...string) []byte {
 
 // A query that names attributes is answered those, by the names it used and in
 // its order: letter case aside, the first in byte order where two match, once
-// where it names one twice, and an empty value where the file has none.
+// where it names one twice, an empty value where the file has none, and the first
+// alone where it asks for a single entry.
 func TestExtendedAttributesByName(t *testing.T) {
 	f := newDescribed(t)
 	for _, x := range [][2]string{{"b", "lower"}, {"B", "upper"}, {"other", "x"}} {
@@ -638,6 +639,11 @@ func TestExtendedAttributesByName(t *testing.T) {
 	a.room = uint32(len(want)) - 1 // the two entries fit but for the byte between them
 	if status, body := f.asks(t, 0x0311, a); status != 0x80000005 || !bytes.Equal(body, infoBody(entry(0, "b", "upper"))) {
 		t.Errorf("into %d bytes: status %#x and % x, want STATUS_BUFFER_OVERFLOW and the first", a.room, uint32(status), body)
+	}
+	const single = 2 // SL_RETURN_SINGLE_ENTRY
+	a.room, a.flags = wholeRoom, single
+	if status, body := f.asks(t, 0x0311, a); status != 0 || !bytes.Equal(body, infoBody(entry(0, "b", "upper"))) {
+		t.Errorf("a single entry: status %#x and % x, want success and the first", uint32(status), body)
 	}
 	a.input = a.input[:len(a.input)-3]
 	if status, _ := f.asks(t, 0x0311, a); status != 0xC000000D {

@@ -94,6 +94,12 @@ func (q query) fullEa(ctx context.Context) (information, error) {
 // scanStart is the first entry of count to answer: the one the request's index
 // names, counted from 1, or the one after the last this open was answered.
 //
+// decision: an index one past the last attribute is answered as the end of a
+// scan, as Microsoft's published FAT driver answers a caller that counts through
+// them, where MS-SMB2 3.3.5.20.1 has every index out of range be
+// STATUS_NONEXISTENT_EA_ENTRY. Overturned if a client is found that takes the
+// end for an attribute it asked for.
+//
 // ponytail: the place is a count, so an attribute set or removed between two
 // queries of one scan shifts it by one. Keep the last name answered instead if
 // a client is found that changes them while it lists them.
@@ -158,6 +164,9 @@ func (q query) namedEAs(xs []vfs.Xattr) (information, error) {
 			return nil, &vfs.InvalidError{Cause: vfs.TooBig}
 		}
 		eas = append(eas, wire.FullEa{Name: a.Name, Value: value})
+	}
+	if q.req.Flags&returnSingleEntry != 0 {
+		eas = eas[:min(1, len(eas))]
 	}
 	n, _ := fitEAs(eas, int(q.req.OutputBufferLength))
 	if n == 0 {

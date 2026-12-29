@@ -45,6 +45,9 @@ type queryInfoResponse struct {
 // queryInfoLen is the length of a queryInfoResponse before its information.
 const queryInfoLen = 8
 
+// codeUnit is the length of a UTF-16 code unit, which no cut parts.
+const codeUnit = 2
+
 // The InfoTypes of a QUERY_INFO (MS-SMB2 2.2.37).
 const (
 	infoFile     = 1
@@ -153,6 +156,10 @@ func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 // ponytail: a buffer too short for the fixed part is answered with no error
 // data, where SMB 3.1.1 has an empty error context say so. Add it with the
 // first error whose client reads one.
+//
+// ponytail: only the reply is charged to a budget, not what a class reads and
+// encodes to fill it. Encode into the reply's own buffer, and charge what is read
+// for it before it is read.
 func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoResponse, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
@@ -182,7 +189,7 @@ func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRe
 		return queryInfoResponse{}, bad
 	}
 	if len(out.B) > room {
-		out.B, err = out.B[:room&^1], errInfoCut // no half of a UTF-16 code unit
+		out.B, err = out.B[:room-room%codeUnit], errInfoCut
 	}
 	s.OwnBody = err != nil && len(out.B) > 0 // cut, and with something to show
 	return queryInfoResponse{Info: out.B}, err

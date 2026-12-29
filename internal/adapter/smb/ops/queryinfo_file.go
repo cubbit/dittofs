@@ -46,7 +46,7 @@ var fileClasses = map[uint8]infoClass{
 	wire.FileAlignmentInfo:      fixed(4, query.alignment),
 	wire.FileAllInfo:            {least: allLeast, most: allLen + maxPath, right: vfs.ReadAttributes, run: query.all},
 	wire.FileAlternateNameInfo:  fixed(alternateNameLeast, query.alternateName),
-	wire.FileStreamInfo:         {least: streamLeast, most: streamLen + 2*len(dataStream), run: query.streams},
+	wire.FileStreamInfo:         {least: streamLeast, most: dataStreamLen, run: query.streams},
 	wire.FileCompressionInfo:    fixed(16, query.compression),
 	wire.FileNetworkOpenInfo:    fixed(56, query.networkOpen).asking(vfs.ReadAttributes),
 	wire.FileAttributeTagInfo:   fixed(8, query.attributeTag).asking(vfs.ReadAttributes),
@@ -56,6 +56,9 @@ var fileClasses = map[uint8]infoClass{
 
 // dataStream is the name of a file's unnamed stream, its content.
 const dataStream = "::$DATA"
+
+// dataStreamLen is the length of its entry in a list of streams.
+const dataStreamLen = streamLen + codeUnit*len(dataStream)
 
 // file is the open's file, and what SMB reports of it.
 func (q query) file(ctx context.Context) (vfs.File, translate.FileInfo, error) {
@@ -218,7 +221,7 @@ func (q query) streams(ctx context.Context) (information, error) {
 	if f.Type == vfs.TypeDirectory {
 		return &wire.FileStreamInformation{}, nil
 	}
-	if int(q.req.OutputBufferLength) < streamLen+2*len(dataStream) {
+	if int(q.req.OutputBufferLength) < dataStreamLen {
 		return &wire.FileStreamInformation{}, errInfoCut
 	}
 	return &wire.FileStreamInformation{Streams: []wire.FileStream{
@@ -268,7 +271,10 @@ func (q query) attributeTag(ctx context.Context) (information, error) {
 // decision: on a share that folds case the path may spell a name otherwise than
 // it is stored, and MS-FSCC 2.1.5 has a normalized name spelled as stored, so
 // the class is not supported there, as before SMB 3.1.1, and a client goes by
-// the name it opened. Overturned once the service answers a file's own path.
+// the name it opened. Where case tells names apart, the name a client sent with a
+// last dot or space, or with the private-use character that stands for one, is
+// answered as it was sent, though both reach one file. Overturned once the
+// service answers a file's own path.
 //
 // ponytail: a rename since the CREATE is not seen, as Open.Path has it.
 func (q query) normalizedName(context.Context) (information, error) {
