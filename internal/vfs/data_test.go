@@ -1260,6 +1260,33 @@ func TestAContentChangeLeavesAloneTheTimesItsOpenSuspends(t *testing.T) {
 	}
 }
 
+// A flush asks write data or append data of what its open was granted, either
+// of the two, whatever its caller may do to the file; a commit that is no
+// flush, through no open or an NFS one, asks nothing. Catches an open that only
+// reads syncing its file, one of the two asked alone, and an NFS COMMIT refused.
+func TestAFlushAsksForTheRightToWrite(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	s.user(t, "alice41", "2000", s.share, entity.AccessReadWrite)
+	h := s.file(t, "f", s.alice.Principal, 0o777)
+	pc, nfs := s.smb(t, "pc", s.alice.Principal), s.nfs41(t, "a-host", 2000, 1)
+	for name, c := range map[string]struct {
+		call vfs.Call
+		ref  vfs.OpenRef
+		want error
+	}{
+		"write data":          {pc, s.opener(t, pc, "f", entity.WriteData), nil},
+		"append data":         {pc, s.opener(t, pc, "f", entity.AppendData), nil},
+		"neither":             {pc, s.opener(t, pc, "f", entity.ReadData|entity.Execute|entity.WriteAttributes), vfs.ErrAccess},
+		"no open":             {pc, vfs.Anonymous(h), nil},
+		"an NFS open to read": {nfs, s.opener(t, nfs, "f", entity.ReadData), nil},
+	} {
+		if _, err := s.Commit(ctx, c.call, c.ref, 0, 0); !errors.Is(err, c.want) {
+			t.Errorf("a commit through %s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
 // A commit through an open is a flush that learns of a loss only for a
 // caller stating WantOpenID: an NFS open of a file with no name is issued an
 // OpenID too, as open state must find it again, and a commit through it

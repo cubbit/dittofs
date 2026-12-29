@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -237,11 +238,13 @@ func stable(a *admitted, ref vfs.OpenRef, st vfs.Stability) bool {
 // at most once, whether as ErrLost or as the failure; a retry, ErrDelay, or a
 // cancelled call records nothing, so the retried flush still answers ErrLost.
 //
-// decision: a commit decides no right and asks open state nothing but a
-// flush's loss through an open named by its OpenID, for a caller stating
-// WantOpenID: it changes no content, only makes what was staged durable, so
-// any caller admitted to the share may sync a file it can name. Overturned if
-// syncing on demand is found to be a load a caller must hold a right for.
+// A flush is ErrAccess where the open was granted neither write data nor
+// append data, a directory's or a symbolic link's too.
+//
+// decision: any other commit decides no right and asks open state nothing: it
+// changes no content, only makes what was staged durable, so any caller
+// admitted to the share may sync a file it can name. Overturned if syncing on
+// demand is found to be a load a caller must hold a right for.
 func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off, length int64) (vfs.Verifier, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -253,7 +256,19 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 		return vfs.Verifier{}, err
 	}
 	defer release()
-	f, err := fs.file(ctx, a, ref.Handle)
+	// An open made with no name, or held when its file lost its last name,
+	// has an OpenID whatever its caller states, so the caller decides.
+	flushes := wantsOpenID(c) && ref.Kind == openstate.RefOpened && ref.Open != 0
+	if flushes {
+		grant, gerr := fs.grantOf(ctx, a, vfs.Target{H: ref.Handle, Open: &ref})
+		if err = gerr; err == nil && !authz.Holds(*grant, entity.WriteData) && !authz.Holds(*grant, entity.AppendData) {
+			err = vfs.ErrAccess
+		}
+	}
+	var f vfs.File
+	if err == nil {
+		f, err = fs.file(ctx, a, ref.Handle)
+	}
 	if err == nil {
 		err = content(f)
 	}
@@ -278,9 +293,7 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 		// error, when only that one should record the loss.
 		loss = fs.engine.LossSeq(f.Share, f.ID)
 	}
-	// An open made with no name, or held when its file lost its last name,
-	// has an OpenID whatever its caller states, so the caller decides.
-	if wantsOpenID(c) && ref.Kind == openstate.RefOpened && ref.Open != 0 {
+	if flushes {
 		unlock, lerr := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(f.ID)}})
 		if lerr != nil {
 			return vfs.Verifier{}, errContended
