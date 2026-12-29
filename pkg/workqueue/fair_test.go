@@ -3,6 +3,7 @@ package workqueue_test
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -97,6 +98,9 @@ func (r *rig) waitRunsOf(src workqueue.SourceID, id workqueue.TenantID, n int) {
 func TestRunBounds(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
+	// Three of these share a Concurrency of 9 at just above 3 each in a float.
+	const heavy = 1002359767438751
+
 	for _, c := range []struct {
 		name        string
 		concurrency int
@@ -113,6 +117,9 @@ func TestRunBounds(t *testing.T) {
 		{"shares rounded up", 5, []int{1, 1}, []int{20, 20}, nil, 5, 3},
 		{"more tenants than runs", 2, []int{1, 1, 1}, []int{20, 20, 20}, nil, 2, 1},
 		{"a tiny weight still runs", 3, []int{1, 100}, []int{20, 20}, []int{1, 2}, 3, 3},
+		{"a share just above 2", 4, []int{1<<40 + 1, 1 << 40}, []int{20, 1}, []int{3, 1}, 4, 3},
+		{"the largest Concurrency", math.MaxInt, []int{1}, []int{20}, []int{20}, 20, 20},
+		{"equal weights near 10¹⁵", 9, []int{heavy, heavy, heavy}, []int{20, 1, 1}, []int{3, 1, 1}, 5, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newLimitedRig(t, newWorkload(), limits(c.concurrency, 1, 1))

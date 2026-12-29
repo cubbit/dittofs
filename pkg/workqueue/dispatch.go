@@ -181,7 +181,14 @@ func (so *source) next(now time.Duration) *tenant {
 // every tenant with work can run. A run in flight when the bound falls below it
 // finishes.
 func (so *source) bound(t *tenant) int {
-	return int(math.Ceil(float64(so.limits.Concurrency) * float64(t.conf.Weight) / so.working))
+	share := float64(so.limits.Concurrency) * float64(t.conf.Weight) / so.working
+
+	// Rounding can leave share just above its exact value: past a whole number,
+	// the ceiling gives a run too many, and past math.MaxInt the conversion can
+	// give a negative bound. Taking off more than that error prevents both, while
+	// the weights with work add up to 2⁵³ at most. The bound can come out low only
+	// once Concurrency × weight passes 2⁵⁰.
+	return int(math.Ceil(share * (1 - 0x1p-51)))
 }
 
 // hasDue reports whether any of so's tenants has an entry to dispatch now.
