@@ -2627,9 +2627,8 @@ and by the overwrite's right
 ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
 Hidden, system and archive are set before the truncate is staged, as a
 `SetAttr`'s attributes are (§5.5). A read-only marker is set alone, once the
-truncate has committed: set before it, it would refuse the truncate's clear of
-setuid and setgid (§5.1 step 5) and every later run of the same open. The
-rights the open is granted are those decided before either change.
+truncate has committed: set before it, it would refuse every later run of the
+same open. The rights the open is granted are those decided before either change.
 
 **An overwrite's extended attributes are applied before its content goes.** An
 open that overwrites a file and carries `Create.Xattrs` is decided with write

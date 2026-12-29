@@ -574,11 +574,14 @@ func flagsRefuse(f vfs.File, off int64, appendable bool) bool {
 // append data admits as well as write data.
 //
 // decision: the clear takes the change's own access, as the write or truncate
-// that clears the bits does: AuthorizeOpened judges it, so a file's owner
-// clears setid after a chmod as the change itself is allowed, and a caller
-// that has since lost write data is refused as the change is. The share, the
-// flags and the read-only marker still decide. Overturned once the store
-// judges a write through an open by the open's stored grant.
+// that clears the bits does: ClearSetIDOpened judges it on the file as it is
+// now, so a file's owner clears setid after a chmod as the change itself is
+// allowed, and any other caller that has since lost write data is refused, a
+// write its open's grant allows included. The share and the flags still
+// decide. The read-only marker does not: it was asked when the change was
+// decided, and a write through an open that precedes it goes on (RFC 7 §7.9).
+// Overturned once the store judges a write through an open by the open's
+// stored grant.
 func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, appends bool) (bool, error) {
 	if a.caller.Privileged || f.ClearSetID() == f.Mode {
 		return false, nil

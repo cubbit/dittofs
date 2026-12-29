@@ -2607,6 +2607,8 @@ checks append-only before it clears the bits: a write the flags refuse clears
 nothing, and a write they allow — an unprivileged append to an append-only
 setuid file — clears the bits even though [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) refuses any other mode change
 on that file. Without the exemption the append fails on its own clearing.
+The read-only marker is not asked at the clearing either: the change was decided
+against it ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)).
 
 ## 10. Invariants
 
