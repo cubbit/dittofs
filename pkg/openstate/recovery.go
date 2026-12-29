@@ -267,6 +267,12 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 // rename not settled yet is asked first, since a pending delete's record still
 // holds the old name and nothing is left here to write the new one later.
 //
+// ponytail: a rename the store says nothing of, or that is not asked about so
+// soon after it last said nothing, is dropped all the same, and the record keeps
+// the old name: the last close, wherever the shard is served by then, removes
+// nothing. A single node meets this neither at a drop nor at a serve. Keep the
+// wait until the store answers once shards are found to move.
+//
 // decision: a call admitted under the old instance, on a file holding no
 // state of s, that mints after the old state is dropped keeps its state,
 // stamped with the instance installed by then, or zero while none is, though
@@ -329,12 +335,13 @@ func (t *Table) lose(in func(ShardID) bool, ask bool) map[entity.ClientID]struct
 // and a retry would never be served. Name the moved-share error here if
 // shards are found to move with calls in flight.
 //
-// decision: DropShare writes nothing to the store: a removed share's
-// records go with its keys, a moved share's move carries them, and its
-// shards run no grace-end pass, which would close records the move still
-// carries, nor raise GraceEnded, as the share has no pending release here
-// left to run. Close them here if a share is found removed with its records
-// left behind.
+// decision: DropShare closes no record: a removed share's records go with
+// its keys, a moved share's move carries them, and its shards run no
+// grace-end pass, which would close records the move still carries, nor
+// raise GraceEnded, as the share has no pending release here left to run.
+// All it may write is the name a rename not settled yet gave the record of a
+// pending delete, in a share that moves. Close them here if a share is found
+// removed with its records left behind.
 func (v recovery) DropShare(ctx context.Context, share entity.ShareID, why DropReason, addr netip.Addr) error {
 	t := v.t
 	sink, err := t.running()

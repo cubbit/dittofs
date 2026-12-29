@@ -137,7 +137,8 @@ func (f *FaultKV) SetFault(fault sim.Fault) {
 
 // LoseReply makes the next Update that writes commit, and then answer cause
 // beside kv.ErrInDoubt, as a store does whose commit landed and whose reply was
-// lost.
+// lost. One that starts while a commit is still to be held (HoldCommit) never
+// takes cause: it is left to the next.
 func (f *FaultKV) LoseReply(cause error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
