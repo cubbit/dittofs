@@ -63,9 +63,10 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// backs a key off without counting it, the pass cannot post its own key,
 	// and the refusal's error is the store's, which this package does not
 	// import. Answer it without a count once the error is reachable here and
-	// the queue or the pass can offer the key again uncounted. The mark does not yet check the materials the result names:
-	// nothing evicts what a pass reported until it does, so no read depends
-	// on a block whose material a destroy reported after the commit.
+	// the queue or the pass can offer the key again uncounted. The mark does
+	// not yet check the materials the result names: nothing evicts what a
+	// pass reported until it does, so no read depends on a block whose
+	// material a destroy reported after the commit.
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
