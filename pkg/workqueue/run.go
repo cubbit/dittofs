@@ -75,6 +75,7 @@ func (r *run) done(i int, res Result) {
 
 	if res.Outcome == StopTenant {
 		r.so.cancelTenant(r.t.id, r.s.clk.Elapsed())
+		r.s.wakeUp()
 
 		return
 	}

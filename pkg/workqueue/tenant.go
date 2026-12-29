@@ -295,6 +295,9 @@ func (s *Scheduler) CancelTenant(src SourceID, t TenantID) {
 
 	if so := s.source(src); so != nil {
 		so.cancelTenant(t, s.clk.Elapsed())
+
+		// The tenants left share the source's runs, so one of them may run now.
+		s.wakeUp()
 	}
 }
 

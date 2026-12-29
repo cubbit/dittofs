@@ -108,7 +108,7 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 
 // wait returns how long until the next entry comes due, 0 for none. A tenant
 // still holding an entry due is skipped: the bounds hold it back, so the return
-// of a run serves it, and its later entries with it.
+// of a run or a cancel serves it, and its later entries with it.
 func (s *Scheduler) wait(now time.Duration) time.Duration {
 	var wait time.Duration
 
