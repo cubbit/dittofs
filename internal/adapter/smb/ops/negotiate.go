@@ -1,6 +1,6 @@
 package ops
 
-//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go ioctl.go create.go close.go flush.go read.go write.go queryinfo.go
+//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go ioctl.go create.go close.go flush.go read.go write.go queryinfo.go echo.go
 
 import (
 	"context"
