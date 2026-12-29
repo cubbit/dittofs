@@ -33,6 +33,10 @@ func (s *Scheduler) launch(so *source, t *tenant, batch []*entry) {
 	so.runs[r] = struct{}{}
 	t.runs++
 
+	if s.onLaunch != nil {
+		s.onLaunch(so, batch)
+	}
+
 	s.runs.Go(func() {
 		so.src.Run(t.ctx, items, r.done)
 		r.finish()

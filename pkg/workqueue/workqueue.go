@@ -10,9 +10,9 @@
 // reservations and cancellation apply to: a shard for the engine, a namespace
 // for GC.
 //
-// Dispatch, backoff, pausing, the reservations and cancellation by tenant run,
-// but the fair shares of dispatch, the concurrency bounds and the watchdog turns
-// are not built yet: nothing turns or idles the loop.
+// Dispatch, bounded and shared by weight, backoff, pausing, the reservations and
+// cancellation by tenant run, but the watchdog turns are not built yet: nothing
+// turns or idles the loop.
 package workqueue
 
 import (
@@ -85,7 +85,7 @@ type Limits struct {
 	Batch       int           // items per Run
 	Concurrency int           // Runs in flight for the source
 	Rate        float64       // Cost per second; 0 is unlimited, and Register refuses any other value until pacing lands
-	Weight      int           // the source's share of dispatch under contention
+	Weight      int           // orders launches among sources with a run free; caps no throughput
 	Total       int           // the source's reservation of the instance's fixed total
 	RunTimeout  time.Duration // the deadline on every Run's ctx
 	Deadline    time.Duration // longest one item is retried; 0: for as long as the source asks
@@ -142,6 +142,9 @@ type Scheduler struct {
 	started bool
 	stopped bool
 	onPass  func() func() // the tests' dispatch-pass hook; nil in production
+
+	floor    float64                 // the highest pass picked among the sources
+	onLaunch func(*source, []*entry) // the tests' launch hook, called under mu; nil in production
 
 	wake   chan struct{} // one slot: something to look at since the last pass
 	quit   chan struct{} // closed by Stop

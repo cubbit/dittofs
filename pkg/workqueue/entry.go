@@ -47,6 +47,7 @@ type tenant struct {
 	ctx       context.Context // its Runs' and its Rebuild's
 	stop      context.CancelFunc
 	cancelled bool // for good: SetTenant adds it back as a new tenant
+	turn      turn // among its source's tenants
 }
 
 // post applies a post to its key, as §6.1.1's state table says: an absent key
@@ -167,6 +168,12 @@ func latestFirst(p []*entry, n int) {
 			p, n = p[later+1:], n-later-1
 		}
 	}
+}
+
+// withWork reports whether t counts in the shares: it has an entry to dispatch
+// now or a run in flight. A paused tenant counts only for its runs.
+func (t *tenant) withWork(now time.Duration) bool {
+	return t.runs > 0 || t.ready(now)
 }
 
 // take removes up to n entries due by now, earliest first, and marks them

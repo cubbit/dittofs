@@ -1,6 +1,9 @@
 package workqueue
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // PassWatch delivers the end of a scheduler's dispatcher passes. The
 // dispatcher's one wait has no duration a test could name to the clock, so a
@@ -79,6 +82,49 @@ func (w *PassWatch) next(until chan struct{}) <-chan struct{} {
 // Exited returns a channel closed once s's dispatcher has returned.
 func Exited(s *Scheduler) <-chan struct{} {
 	return s.exited
+}
+
+// Launch is one batch the dispatcher launched.
+type Launch struct {
+	Source SourceID
+	Tenant TenantID
+	Items  int
+}
+
+// LaunchLog records the order the dispatcher launches batches in, which the
+// batches a workload receives do not show: each comes from its own goroutine.
+type LaunchLog struct {
+	mu  sync.Mutex
+	log []Launch
+}
+
+// WatchLaunches sets s's launch hook.
+func WatchLaunches(s *Scheduler) *LaunchLog {
+	l := &LaunchLog{}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.onLaunch = func(so *source, batch []*entry) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		l.log = append(l.log, Launch{
+			Source: SourceID(slices.Index(s.sources, so)),
+			Tenant: batch[0].item.Key.Tenant,
+			Items:  len(batch),
+		})
+	}
+
+	return l
+}
+
+// Launches returns the launches so far, in order.
+func (l *LaunchLog) Launches() []Launch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.log)
 }
 
 // BackoffDelay is the wait after a key's n-th consecutive failure, for failure
