@@ -93,7 +93,7 @@ func TestFoldDeltasEmptiesTheDeltas(t *testing.T) {
 	if _, err := ns.Unlink(ctx, id, dh, []byte("s0"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.Rename(ctx, id, dh, []byte("f1"), root, []byte("moved")); err != nil {
+	if _, err := ns.Rename(ctx, id, dh, []byte("f1"), root, []byte("moved"), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Directories written by one kind of call only, so each call's own
@@ -396,7 +396,7 @@ func TestFoldFindsEveryWrittenDirectory(t *testing.T) {
 	if _, err := ns.Unlink(ctx, id, hs["unlinked"], []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.Rename(ctx, id, hs["from"], []byte("x"), hs["to"], []byte("x")); err != nil {
+	if _, err := ns.Rename(ctx, id, hs["from"], []byte("x"), hs["to"], []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, dir := range dirs {

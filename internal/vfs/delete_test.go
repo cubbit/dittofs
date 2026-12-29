@@ -218,7 +218,7 @@ func TestADeleteAtOnceLeavesAnotherFileUnderItsName(t *testing.T) {
 	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
 	ref := d.opened(t, "f", entity.Delete)
 	ns := d.fs.Store.Namespace()
-	d.must(t, errOf(ns.Rename(ctx, d.fs.Admin, d.dir, []byte("f"), d.dir, []byte("g"))))
+	d.must(t, errOf(ns.Rename(ctx, d.fs.Admin, d.dir, []byte("f"), d.dir, []byte("g"), nil)))
 	d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o644))
 	if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, deletion(false, true)); err != nil || !d.named(t, "f") {
 		t.Errorf("a delete at once: %v, f there %v; want no error and the other file kept", err, d.named(t, "f"))
@@ -391,6 +391,17 @@ func TestADeletesOptionsStandWithDeleteAlone(t *testing.T) {
 	}
 }
 
+// moves renames f, old in the deleter's directory, to name in to, in the store
+// and in open state as the service does, taking none of its locks.
+func (d *deleter) moves(t *testing.T, f entity.File, to entity.Handle, name string) {
+	t.Helper()
+	d.must(t, d.tab.Opens().Renamed(t.Context(), keyOf(f), fileOf(d.dir), []byte("old"), fileOf(to), []byte(name), entity.FoldIdentity, &openstate.RenameTx{
+		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
+			return errOf(d.fs.Store.Namespace().Rename(ctx, d.fs.Admin, d.dir, []byte("old"), to, []byte(name), nil, recs...))
+		},
+	}))
+}
+
 // A delete at once waiting for its directory while a rename moves the open's
 // entry, and a link puts the file back under the old name, removes the entry
 // the open moved to and leaves the link.
@@ -409,11 +420,7 @@ func TestADeleteAtOnceFollowsARenameItWaitedOn(t *testing.T) {
 	}()
 	until(t, "the delete waiting for its directory", func() bool { return d.locks.Waiters(set) > 0 })
 	ns := d.fs.Store.Namespace()
-	d.must(t, d.tab.Opens().Renamed(ctx, keyOf(f), fileOf(d.dir), []byte("old"), fileOf(d.dir), []byte("new"), entity.FoldIdentity, &openstate.RenameTx{
-		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
-			return errOf(ns.Rename(ctx, d.fs.Admin, d.dir, []byte("old"), d.dir, []byte("new"), recs...))
-		},
-	}))
+	d.moves(t, f, d.dir, "new")
 	d.must(t, ns.Link(ctx, d.fs.Admin, d.dir, []byte("old"), h))
 	unlock()
 	if err := <-done; err != nil {

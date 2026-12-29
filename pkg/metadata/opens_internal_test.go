@@ -78,7 +78,7 @@ func TestARenameWritesItsStreamsOpens(t *testing.T) {
 	rows(t, f.s, fileKey(f.share, stream.ID), encodeFile(stream), append(streamsPrefix(f.share, base.ID), stream.ID[:]...), encodeEmpty())
 	op := entity.OpenRecord{ID: 1, File: stream.ID, Client: 1, Principal: admin.Principal, Name: []byte("b")}
 	onReplaced := entity.OpenRecord{ID: 2, File: replaced.ID, Client: 1, Principal: admin.Principal}
-	if out, err := ns.Rename(ctx, id, root, []byte("a"), root, []byte("b"), op, onReplaced); err != nil || out != (Orphaned{File: replaced.ID}) {
+	if out, err := ns.Rename(ctx, id, root, []byte("a"), root, []byte("b"), nil, op, onReplaced); err != nil || out != (Orphaned{File: replaced.ID}) {
 		t.Fatalf("the rename: orphaned %v, %v; want the file it replaced", out, err)
 	}
 	if got, err := f.s.Opens().Of(ctx, f.share, stream.ID); err != nil || len(got) != 1 || string(got[0].Name) != "b" {

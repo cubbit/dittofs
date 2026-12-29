@@ -99,13 +99,13 @@ func testNamespaceCosts(t *testing.T, kvo Opener) {
 			kv.Counts{Gets: 3, Sets: 2, Deletes: 1}},
 		// The entry, the file and its index entry, the directory's time delta and its index entry.
 		{"link", func() error { return ns.Link(ctx, f.admin, d2, []byte("b"), h) }, kv.Counts{Gets: 4, Sets: 5, Deletes: 1}},
-		{"rename in a directory", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("a"), d1, []byte("c")); return err },
+		{"rename in a directory", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("a"), d1, []byte("c"), nil); return err },
 			kv.Counts{Gets: 7, Sets: 5, Deletes: 2}},
 		// A time delta under each directory.
-		{"rename across", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("c"), d2, []byte("e")); return err },
+		{"rename across", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("c"), d2, []byte("e"), nil); return err },
 			kv.Counts{Gets: 7, Sets: 7, Deletes: 2}},
 		// The replaced file loses its entry: its record, index entry and pending release too.
-		{"rename over", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("f0"), d1, []byte("f1")); return err },
+		{"rename over", func() error { _, err := ns.Rename(ctx, f.admin, d1, []byte("f0"), d1, []byte("f1"), nil); return err },
 			kv.Counts{Gets: 10, Sets: 9, Deletes: 4}},
 		{"unlink, a name left", func() error { _, err := ns.Unlink(ctx, f.admin, d2, []byte("b"), nil); return err },
 			kv.Counts{Gets: 5, Sets: 4, Deletes: 2}},

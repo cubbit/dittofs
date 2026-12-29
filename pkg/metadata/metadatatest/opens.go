@@ -89,7 +89,7 @@ func testDurableOpens(t *testing.T, kvo Opener) {
 	_, over := f.create(f.admin, f.root, "c", regular(0o644))
 	f.create(f.admin, f.root, "d", regular(0o644))
 	c := f.newOpen(over.ID)
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d"), f.root, []byte("c"), c); err != nil {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d"), f.root, []byte("c"), nil, c); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := opens.Of(ctx, f.share.ID, over.ID); err != nil || len(got) != 1 || got[0].ID != c.ID {

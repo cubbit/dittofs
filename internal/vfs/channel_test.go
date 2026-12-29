@@ -101,7 +101,7 @@ func (c *channel) calls() map[string]func(context.Context, vfs.Call) error {
 		"Unlink": func(ctx context.Context, v vfs.Call) error { return errOf(c.Unlink(ctx, v, dir, []byte("none"))) },
 		"Rmdir":  func(ctx context.Context, v vfs.Call) error { return errOf(c.Rmdir(ctx, v, dir, []byte("none"))) },
 		"Rename": func(ctx context.Context, v vfs.Call) error {
-			return errOf(c.Rename(ctx, v, vfs.Target{H: root, Open: &ref}, []byte("f"), root, []byte("g"), false))
+			return errOf(c.Rename(ctx, v, file, nil, root, []byte("g"), false))
 		},
 		"GetAttr":       func(ctx context.Context, v vfs.Call) error { return errOf(c.GetAttr(ctx, v, ref.Handle)) },
 		"DeletePending": func(ctx context.Context, v vfs.Call) error { return errOf(c.DeletePending(ctx, v, ref.Handle)) },

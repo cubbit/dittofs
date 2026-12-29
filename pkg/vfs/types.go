@@ -359,8 +359,9 @@ type ChannelCheck struct {
 	Refuse bool   // a stale request is refused StateStaleChannel, as a WRITE, a SET_INFO and an IOCTL are; any other runs
 }
 
-// Target is what a mutation acts on: the file for an attribute change, the
-// directory for a name change. Open, when set, is the open the request came
+// Target is what a mutation acts on: the file for an attribute change and for a
+// rename through an open named by its ID, the directory for any other name
+// change. Open, when set, is the open the request came
 // through, whose grant authorises it: always an open of the file the change
 // acts on, never of the directory in H.
 type Target struct {

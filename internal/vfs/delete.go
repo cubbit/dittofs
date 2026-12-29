@@ -25,7 +25,7 @@ func ignoresReadOnly(ch vfs.AttrChange, g entity.OpenGrant) bool {
 func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, ch vfs.AttrChange) (vfs.WCC, error) {
 	rest := ch
 	rest.DeleteOnClose, rest.DeleteNow, rest.IgnoreReadOnly = nil, false, false
-	if rest != (vfs.AttrChange{}) || t.Open == nil || t.Open.Open == 0 {
+	if rest != (vfs.AttrChange{}) || !namedByID(t.Open) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	ctx, done, err := fs.enter(ctx)
@@ -40,11 +40,20 @@ func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, c
 	defer release()
 	ref := openstate.OpenRef{Kind: openstate.RefOpened, Open: t.Open.Open, Handle: t.H}
 	for {
-		g, name, seen, err := fs.openEntry(ctx, a, t.H, ref)
+		g, name, seen, err := fs.openEntry(ctx, a, vfs.OpSetAttr, t.H, ref)
 		if err != nil {
 			return vfs.WCC{}, err
 		}
 		if seen == nil {
+			if g.Via == nil {
+				held, err := fs.meta.Namespace().HasEntries(ctx, a.share.ID, g.File)
+				if err != nil {
+					return vfs.WCC{}, storeErr(err)
+				}
+				if held {
+					return vfs.WCC{}, vfs.ErrNotEmpty // the share's root: a directory removed holds none
+				}
+			}
 			break
 		}
 		grant := func() (*entity.OpenGrant, bool, error) {
@@ -67,12 +76,17 @@ func (fs *Filesystem) deleteNow(ctx context.Context, c vfs.Call, t vfs.Target, c
 	return vfs.WCC{After: fs.attrs(ctx, a, t.H)}, nil
 }
 
-// openEntry is the grant of the open ref names on h's file, refused without
-// delete, and the file its entry names, nil when the entry is gone or names
-// another file. The name comes from the open, not the caller, so it is looked
-// up whatever rights the caller has left on the directory. It holds the file's admission lock, under which a rename moves
-// both the entry and the open's name, so the two agree.
-func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, ref openstate.OpenRef) (g entity.OpenGrant, name []byte, seen *vfs.File, err error) {
+// namedByID reports whether ref names an open by its ID, as SMB names one, so
+// that the open's grant decides what is changed through it.
+func namedByID(ref *vfs.OpenRef) bool { return ref != nil && ref.Open != 0 }
+
+// openEntry is the grant of the open ref names on h's file, refused to op
+// without delete, and the file its entry names, nil when the entry is gone or
+// names another file, and for the share's root, which has none. The name comes
+// from the open, not the caller, so it is looked up whatever rights the caller
+// has left on the directory. It holds the file's admission lock, under which a
+// rename moves both the entry and the open's name, so the two agree.
+func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, op vfs.Op, h vfs.Handle, ref openstate.OpenRef) (g entity.OpenGrant, name []byte, seen *vfs.File, err error) {
 	unlock, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(h))}})
 	if err != nil {
 		return g, nil, nil, errContended
@@ -83,17 +97,10 @@ func (fs *Filesystem) openEntry(ctx context.Context, a *admitted, h vfs.Handle, 
 	}
 	switch {
 	case !authz.Holds(g, entity.Delete):
-		return g, nil, nil, storeErr(fs.authz.DecideThrough(ctx, a.caller, vfs.OpSetAttr, g, h, g.Via, name))
+		return g, nil, nil, storeErr(fs.authz.DecideThrough(ctx, a.caller, op, g, h, g.Via, name))
 	case g.File != fileOf(h):
 		return g, nil, nil, vfs.ErrInvalid // a named stream's open: a stream has no entry
 	case g.Via == nil:
-		held, err := fs.meta.Namespace().HasEntries(ctx, a.share.ID, g.File)
-		if err != nil {
-			return g, nil, nil, storeErr(err)
-		}
-		if held {
-			return g, nil, nil, vfs.ErrNotEmpty // the share's root: a directory removed holds none
-		}
 		return g, nil, nil, nil
 	}
 	if seen, err = fs.named(ctx, g.Via, name); err != nil || seen == nil || seen.ID != g.File {

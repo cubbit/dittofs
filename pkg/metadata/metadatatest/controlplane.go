@@ -902,16 +902,16 @@ func testProjects(t *testing.T, kvo Opener) {
 	other, _ := f.create(f.admin, f.root, "other", directory(0o777))
 	_, err = files.SetProject(ctx, f.admin, other)
 	must(t, err)
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("tree"), f.root, []byte("renamed")); err != nil {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("tree"), f.root, []byte("renamed"), nil); err != nil {
 		t.Errorf("a project's root renamed in place: %v", err)
 	}
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("renamed"), out, []byte("tree")); err != nil {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("renamed"), out, []byte("tree"), nil); err != nil {
 		t.Errorf("a project's root moved outside every project: %v", err)
 	}
-	if _, err := ns.Rename(ctx, f.admin, out, []byte("tree"), other, []byte("tree")); !errors.Is(err, entity.ErrCrossProject) {
+	if _, err := ns.Rename(ctx, f.admin, out, []byte("tree"), other, []byte("tree"), nil); !errors.Is(err, entity.ErrCrossProject) {
 		t.Errorf("a project's root moved into another project: %v", err)
 	}
-	if _, err := ns.Rename(ctx, f.admin, sub, []byte("b"), out, []byte("b")); !errors.Is(err, entity.ErrCrossProject) {
+	if _, err := ns.Rename(ctx, f.admin, sub, []byte("b"), out, []byte("b"), nil); !errors.Is(err, entity.ErrCrossProject) {
 		t.Errorf("a file moved out of its project: %v", err)
 	}
 }

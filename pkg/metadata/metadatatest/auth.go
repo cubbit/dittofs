@@ -38,7 +38,7 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 		if _, e := ns.Unlink(ctx, who, pub, []byte("x"), nil); !isPerm(e) {
 			t.Errorf("unlink by the %s: %v", name, e)
 		}
-		if _, e := ns.Rename(ctx, who, pub, []byte("x"), pub, []byte("z")); !isPerm(e) {
+		if _, e := ns.Rename(ctx, who, pub, []byte("x"), pub, []byte("z"), nil); !isPerm(e) {
 			t.Errorf("rename by the %s: %v", name, e)
 		}
 	}
@@ -144,10 +144,10 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 			t.Errorf("%s: unlink of a marked file: %v, want access denied caused by the marker", c.name, e)
 		}
 		f.create(alice, dir, "o", regular(0o644))
-		if _, e := ns.Rename(ctx, who, dir, []byte("o"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		if _, e := ns.Rename(ctx, who, dir, []byte("o"), dir, []byte("x"), nil); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 			t.Errorf("%s: rename over a marked file: %v, want access denied with no cause", c.name, e)
 		}
-		if _, e := ns.Rename(ctx, who, dir, []byte("x"), dir, []byte("y")); e != nil {
+		if _, e := ns.Rename(ctx, who, dir, []byte("x"), dir, []byte("y"), nil); e != nil {
 			t.Errorf("%s: rename of a marked file: %v", c.name, e)
 		}
 		if e := ns.Link(ctx, who, dir, []byte("z"), h); e != nil {
@@ -185,12 +185,12 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 			t.Errorf("%s: unlink of a marked directory: %v, want access denied caused by the marker", c.name, e)
 		}
 		f.create(alice, dir, "e2", directory(0o755))
-		if _, e := ns.Rename(ctx, who, dir, []byte("e2"), dir, []byte("e")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		if _, e := ns.Rename(ctx, who, dir, []byte("e2"), dir, []byte("e"), nil); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 			t.Errorf("%s: rename over a marked directory: %v, want access denied with no cause", c.name, e)
 		}
 		// Moved to another parent, its ".." changes, a write of the
 		// directory itself, which the marker leaves.
-		if _, e := ns.Rename(ctx, who, dir, []byte("e"), pub, []byte(c.name+"-e")); e != nil {
+		if _, e := ns.Rename(ctx, who, dir, []byte("e"), pub, []byte(c.name+"-e"), nil); e != nil {
 			t.Errorf("%s: move of a marked directory: %v", c.name, e)
 		}
 	}
@@ -206,7 +206,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	if _, e := ns.Unlink(ctx, bob, dir, []byte("x"), nil); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 		t.Errorf("bob's unlink of a marked file he may not remove: %v, want access denied with no cause", e)
 	}
-	if _, e := ns.Rename(ctx, bob, pub, []byte("b"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+	if _, e := ns.Rename(ctx, bob, pub, []byte("b"), dir, []byte("x"), nil); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 		t.Errorf("bob's rename over a marked file he may not remove: %v, want access denied with no cause", e)
 	}
 	fixed, _ := f.create(alice, dir, "i", regular(0o644))
@@ -215,7 +215,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	if _, e := ns.Unlink(ctx, alice, dir, []byte("i"), nil); !isPerm(e) {
 		t.Errorf("unlink of an immutable marked file: %v, want not permitted", e)
 	}
-	if _, e := ns.Rename(ctx, alice, dir, []byte("o"), dir, []byte("i")); !isPerm(e) {
+	if _, e := ns.Rename(ctx, alice, dir, []byte("o"), dir, []byte("i"), nil); !isPerm(e) {
 		t.Errorf("rename over an immutable marked file: %v, want not permitted", e)
 	}
 }
@@ -823,7 +823,7 @@ func testDeleteThroughNamedEntry(t *testing.T, kvo Opener) {
 	if err := files.Authorize(ctx, bob, doc, other, []byte("report.txt"), entity.Delete); !isDenied(err) {
 		t.Errorf("delete through a directory not naming the file: %v", err)
 	}
-	if _, err := ns.Rename(ctx, bob, dir, []byte("report.txt"), dir, []byte("renamed.txt")); err != nil {
+	if _, err := ns.Rename(ctx, bob, dir, []byte("report.txt"), dir, []byte("renamed.txt"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := files.Authorize(ctx, bob, doc, dir, []byte("report.txt"), entity.Delete); !isDenied(err) {

@@ -553,7 +553,10 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 }
 
 // Rename moves the entry fromName in from to toName in to, both of one
-// share, replacing an entry there unless noReplace. It takes the steps of
+// share, replacing an entry there unless noReplace. Through an open named by
+// its ID, from is that open's file and fromName is empty: the entry is the one
+// the open was made through, as renames have moved it, and the open's grant
+// stands for the caller's right to remove it. It takes the steps of
 // both directories, the moved file and any file replaced, looks both names
 // up again under them, and starts over if either moved. Then it decides
 // delete through from and through to on the file replaced, refuses a file
@@ -580,16 +583,33 @@ func (fs *Filesystem) Rename(ctx context.Context, c vfs.Call, from vfs.Target, f
 	if err := a.same(to); err != nil {
 		return vfs.RenameResult{}, err
 	}
+	byID := namedByID(from.Open)
+	if byID && len(fromName) != 0 {
+		return vfs.RenameResult{}, vfs.ErrInvalid
+	}
+	at := from
 	for {
-		src, err := fs.entry(ctx, a, from.H, fromName)
-		if err != nil {
+		var src vfs.File
+		if byID {
+			at.Open = &openstate.OpenRef{Kind: openstate.RefOpened, Open: from.Open.Open, Handle: from.H}
+			g, name, seen, err := fs.openEntry(ctx, a, vfs.OpRename, from.H, *at.Open)
+			if err != nil {
+				return vfs.RenameResult{}, err
+			}
+			if seen == nil {
+				// The share's root, or a file whose entry is gone: MS-FSA
+				// 2.1.5.15.12 refuses a rename through a deleted link's open.
+				return vfs.RenameResult{}, vfs.ErrAccess
+			}
+			at.H, fromName, src = g.Via, name, *seen
+		} else if src, err = fs.entry(ctx, a, from.H, fromName); err != nil {
 			return vfs.RenameResult{}, err
 		}
 		dst, err := fs.entryIf(ctx, a, to, toName)
 		if err != nil {
 			return vfs.RenameResult{}, err
 		}
-		r, again, err := fs.renameLocked(ctx, a, c, from, fromName, to, toName, noReplace, src, dst)
+		r, again, err := fs.renameLocked(ctx, a, c, at, fromName, to, toName, noReplace, src, dst)
 		if !again {
 			return r, err
 		}
@@ -598,7 +618,8 @@ func (fs *Filesystem) Rename(ctx context.Context, c vfs.Call, from vfs.Target, f
 
 // renameLocked is one attempt of Rename, holding the steps of both
 // directories, of src and of dst, the files the names named when looked up,
-// dst nil for none; again is set when either name has moved since.
+// dst nil for none; again is set when either name has moved since. from is the
+// entry's directory, also where the rename comes through an open.
 func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call, from vfs.Target, fromName []byte, to vfs.Handle, toName []byte, noReplace bool, src vfs.File, dst *vfs.File) (_ vfs.RenameResult, again bool, _ error) {
 	fd, td := lockorder.Key(fileOf(from.H)), lockorder.Key(fileOf(to))
 	files := []lockorder.Key{fd, td, lockorder.Key(src.ID)}
@@ -615,8 +636,20 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.RenameResult{}, false, errContended
 	}
 	defer unlock()
-	s, err := fs.entry(ctx, a, from.H, fromName)
-	if err != nil || s.ID != src.ID {
+	var g *entity.OpenGrant // decides the entry's removal in place of the caller's rights; nil: no open named by its ID
+	if namedByID(from.Open) {
+		now, name, err := fs.opens.OpenGrant(ctx, a.who(), *from.Open)
+		if err != nil {
+			return vfs.RenameResult{}, false, openErr(err)
+		}
+		// The name comes from the open, so it is looked up whatever rights the
+		// caller has left on the directory.
+		s, err := fs.named(ctx, from.H, fromName)
+		if err != nil || s == nil || s.ID != src.ID || !bytes.Equal(now.Via, from.H) || !bytes.Equal(name, fromName) {
+			return vfs.RenameResult{}, err == nil, err
+		}
+		g = &now
+	} else if s, err := fs.entry(ctx, a, from.H, fromName); err != nil || s.ID != src.ID {
 		return vfs.RenameResult{}, err == nil, err
 	}
 	t, err := fs.entryIf(ctx, a, to, toName)
@@ -630,13 +663,12 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		return vfs.RenameResult{}, false, vfs.ErrExist
 	}
 	srcH := entity.NewHandle(a.share.ID, src.ID)
-	// decision: a rename through an open is authorised by the caller's own
-	// rights, not the open's grant, and the open is passed to open state
-	// alone, which checks it is the caller's open of the file. So a rename
-	// through a handle opened with DELETE by a caller without delete-child
-	// on the directory is refused. Decide through the open's grant once the
-	// store's Rename takes one.
-	if err := fs.authz.Decide(ctx, a.caller, vfs.OpRename, srcH, from.H, fromName, entity.Delete); err != nil {
+	if g != nil {
+		err = fs.authz.DecideThrough(ctx, a.caller, vfs.OpRename, *g, srcH, from.H, fromName)
+	} else {
+		err = fs.authz.Decide(ctx, a.caller, vfs.OpRename, srcH, from.H, fromName, entity.Delete)
+	}
+	if err != nil {
 		return vfs.RenameResult{}, false, storeErr(err)
 	}
 	replaces := dst != nil && dst.ID != src.ID
@@ -688,7 +720,7 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 	} else {
 		r.From.Before = fs.before(ctx, a, from.H)
 	}
-	orphan, landed, err := fs.renameDurable(ctx, a, src, from.H, fromName, to, toName, dst, replaces)
+	orphan, landed, err := fs.renameDurable(ctx, a, src, from.H, fromName, to, toName, dst, replaces, g)
 	if !landed {
 		return vfs.RenameResult{}, false, err
 	}
@@ -735,7 +767,8 @@ func (fs *Filesystem) settling(ctx context.Context) (context.Context, context.Ca
 // opens as the records the rename writes durable should it take the last name
 // of dst, the file it replaces. landed is whether the rename was committed,
 // which it may have been beside an error. The orphan is dst once it has no name;
-// its release leaves it to its last close while an open holds it.
+// its release leaves it to its last close while an open holds it. g is the grant
+// of the open the rename comes through, nil for none.
 //
 // ponytail: a rename whose outcome is learnt only after its call has answered
 // moves the names of src's opens and no more. A file it replaced then keeps its
@@ -749,7 +782,7 @@ func (fs *Filesystem) settling(ctx context.Context) (context.Context, context.Ca
 // more of them than the store takes in one transaction can't be renamed until
 // some close. Write them in several, under a mark that a start finishes from, if
 // a file is seen with that many.
-func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.File, from vfs.Handle, fromName []byte, to vfs.Handle, toName []byte, dst *vfs.File, replaces bool) (orphan metadata.Orphaned, landed bool, _ error) {
+func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.File, from vfs.Handle, fromName []byte, to vfs.Handle, toName []byte, dst *vfs.File, replaces bool, g *entity.OpenGrant) (orphan metadata.Orphaned, landed bool, _ error) {
 	var open []entity.OpenRecord
 	if replaces {
 		recs, commit, err := fs.opens.Durable(ctx, keyOf(*dst))
@@ -766,7 +799,7 @@ func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.Fi
 	var moved atomic.Bool
 	err := fs.opens.Renamed(ctx, keyOf(src), fileOf(from), fromName, fileOf(to), toName, a.share.Fold, &openstate.RenameTx{
 		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
-			orphan, stored = fs.meta.Namespace().Rename(ctx, a.caller.Identity, from, fromName, to, toName, append(recs, open...)...)
+			orphan, stored = fs.meta.Namespace().Rename(ctx, a.caller.Identity, from, fromName, to, toName, g, append(recs, open...)...)
 			moved.Store(stored == nil)
 			return stored
 		},

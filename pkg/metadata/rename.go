@@ -20,24 +20,28 @@ import (
 // reading each, so two renames that would each put a directory under the
 // other conflict and the second is refused, in either commit order.
 //
+// through, when set, is the open the rename comes through: its grant decides in
+// place of the moved file's and its directory's rights, as for Unlink. What the
+// rename adds to and what it replaces are still decided by the caller's own.
+//
 // recs is the open records written with it: those of the moved file and its
 // named streams, which already carry the entry's new name, so a crash leaves
 // the entry and the records under one name; and those of the file a rename
 // replaces, as for Unlink, made durable when the rename takes that file's
 // last entry.
-func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, recs ...entity.OpenRecord) (_ Orphaned, err error) {
+func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, through *entity.OpenGrant, recs ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "rename", from, fromName)
 	var out Orphaned
 	n.s.beginDirWrite(from, to)
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
-		out, err = n.rename(tx, id, from, fromName, to, toName, recs)
+		out, err = n.rename(tx, id, from, fromName, to, toName, through, recs)
 		return err
 	})
 	n.s.endDirWrite(from, to)
 	return out, err
 }
 
-func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, recs []entity.OpenRecord) (Orphaned, error) {
+func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, through *entity.OpenGrant, recs []entity.OpenRecord) (Orphaned, error) {
 	share, sd, err := dirIn(tx, from)
 	if err != nil {
 		return Orphaned{}, err
@@ -76,7 +80,7 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 	if err != nil {
 		return Orphaned{}, err
 	}
-	if err := mayRemove(tx, id, sd, child); err != nil {
+	if err := mayUnlink(tx, id, sd, child, through); err != nil {
 		return Orphaned{}, err
 	}
 	own, open, err := splitRecords(tx, child, recs)
@@ -142,6 +146,13 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 	moved := child.IsDir() && sd.ID != dd.ID
 	if moved {
 		// Its ".." changes, which is a write of the directory itself.
+		//
+		// decision: the caller's own right is asked for it, through an open too.
+		// A client opens a directory for delete alone to move it, so its grant
+		// never holds the write, and Linux's rename(2) asks it of the mover. The
+		// cost: a directory that an open's grant alone lets a client rename stays
+		// in its parent, where MS-FSA 2.1.5.15.12 has it move. Overturned by a
+		// client seen to be refused a move it could make on Windows.
 		if err := authorize(tx, id, child, entity.WriteData); err != nil {
 			return Orphaned{}, err
 		}
