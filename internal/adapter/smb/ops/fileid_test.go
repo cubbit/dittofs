@@ -62,6 +62,11 @@ func TestAMembersFileIDNamesItsOpen(t *testing.T) {
 		{"all ones, not related", nil, func(i ids) wire.FileID { return i.ones }, 0, statusFileClosed},
 		{"related, and no member had a file", func(*testing.T, *protocol.State, ids) {}, func(i ids) wire.FileID { return i.ones }, 0, statusInvalidHandle},
 		{"related, sending a FileId where no member had a file", func(*testing.T, *protocol.State, ids) {}, func(i ids) wire.FileID { return i.a }, 0, statusInvalidHandle},
+		{"related, after a member whose FileId named nothing", func(t *testing.T, s *protocol.State, i ids) {
+			if _, err := openOf(s, i.other); statusOf(err) != statusFileClosed {
+				t.Fatalf("a member that sends another tree's FileId: %v", err)
+			}
+		}, func(i ids) wire.FileID { return i.a }, 0, statusFileClosed},
 		{"related, after a member that sent a FileId", func(t *testing.T, s *protocol.State, i ids) {
 			mustOpenOf(t, s, i.a)
 		}, func(i ids) wire.FileID { return i.ones }, 10, statusOK},
