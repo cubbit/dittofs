@@ -48,7 +48,7 @@ also live in the [NFS guide](nfs.md#glossary) and the [SMB guide](smb.md#glossar
 
 | Term | Definition |
 |------|------------|
-| **Kerberos** | A ticket-based network authentication protocol. The released DittoFS server supports it for SMB (via SPNEGO); Kerberos for NFS (via RPCSEC_GSS) is not served yet. [RFC 4120](https://www.rfc-editor.org/rfc/rfc4120) |
+| **Kerberos** | A ticket-based network authentication protocol. DittoFS serves it for NFS (via RPCSEC_GSS) over TCP; the released server also supports it for SMB (via SPNEGO). [RFC 4120](https://www.rfc-editor.org/rfc/rfc4120) |
 | **Active Directory (AD)** | Microsoft's directory service. DittoFS authenticates AD domain users directly — Kerberos service tickets from a keytab, or NTLM passed through to a Domain Controller by a machine account. |
 | **idmap** | The mapping from an authenticated principal or SID to a Unix UID/GID. DittoFS reads the directory's `uidNumber`/`gidNumber` attributes; a later build adds SSSD's algorithmic mapping from the SID (`identity.id_source`). Winbind's `idmap_rid` is not supported. See [identity.md](identity.md). |
 | **GSS-API** | A standard programming interface that lets applications use security mechanisms like Kerberos without hard-coding them. [RFC 2743](https://www.rfc-editor.org/rfc/rfc2743) |
@@ -66,7 +66,7 @@ The words this documentation uses for DittoFS's own parts.
 | Term | Definition |
 |------|------------|
 | **Installation** | Everything one `dfs init` creates: the metadata store, the journals, the key files and the `admin` account. One installation is served by one node today. |
-| **Node** | A running `dfs start` process. It serves the management API and, once they are served, the NFS and SMB adapters. |
+| **Node** | A running `dfs start` process. It serves the management API and the protocol adapters that are enabled. |
 | **Config file** | The YAML file a node reads at start (`~/.config/dittofs/config.yaml` by default): its ID, paths, keys and listen addresses. See [Configuration](configuration.md). |
 | **Management API** | The HTTP API through which shares, users, grants and settings are managed. `dfsctl` is its client. |
 | **Context** | A named `dfsctl` sign-in: a server, an account and its session, kept in `~/.config/dfsctl/config.json` (or under `$XDG_CONFIG_HOME/dfsctl`). |

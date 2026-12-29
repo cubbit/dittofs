@@ -7,18 +7,9 @@ know which option matters.
 
 > Implementing or debugging the protocol? See [NFS protocol internals](../internals/nfs-protocol.md).
 
-> **Not available yet on this version.** This version does not serve NFS. You
-> cannot mount a share from it today:
->
-> - The NFS adapter cannot be turned on: `dfsctl adapter set nfs --enabled` is
->   refused with `unknown_key`, because the node does not declare the adapter
->   settings yet.
-> - Once it can be turned on, it still answers no NFS operation until its
->   request handlers are built.
->
-> The rest of this page describes NFS as the **released server** serves it, and
-> uses this version's `dfsctl` commands. Each section that differs on this
-> version says so at its top.
+> **On this version:** NFS is served once its adapter is enabled
+> (`dfsctl adapter set nfs --enabled`). This page uses this version's `dfsctl`
+> commands. Where the **released server** differs, the section says so.
 
 ## Table of Contents
 
@@ -43,13 +34,13 @@ know which option matters.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving NFS at all | Yes | **No**: the adapter cannot be enabled, and answers no operation yet |
-| NFSv3, v4.0, v4.1, v4.2 | Yes | All four by default; the `adapters.nfs.versions` setting will narrow them (not settable yet) |
+| Serving NFS at all | Yes | Yes, once the adapter is enabled |
+| NFSv3, v4.0, v4.1, v4.2 | Yes | All four by default; the `adapters.nfs.versions` setting narrows them |
 | Default port | 12049 | 12049 (`adapters.nfs.port`) |
-| Kerberos (`sec=krb5`, `krb5i`, `krb5p`) | Yes | **No**: every Kerberos (RPCSEC_GSS) request is answered `AUTH_BADCRED` |
+| Kerberos (`sec=krb5`, `krb5i`, `krb5p`) | Yes | Yes, over TCP |
 | NFS over TLS | Yes | Yes, an adapter setting, off by default ([NFS over TLS](#nfs-over-tls)) |
-| Embedded portmapper | Yes, off by default | **No** |
-| UDP (for NFSv3 lock callbacks) | Yes, off by default | **No**: NFS, MOUNT, NLM and NSM share one TCP port |
+| Embedded portmapper | Yes, off by default | **No**: the node registers with the host's `rpcbind` instead, when one runs |
+| UDP (for NFSv3 locks) | Yes, off by default | NLM and NSM only, on the adapter's own port number; NFS and MOUNT are TCP only |
 
 ---
 
@@ -66,7 +57,8 @@ command instead of running it. The dry run still contacts the server, to read
 the share's path and the port.
 
 The examples below assume you signed in to a server at `192.0.2.10` and the
-share is `archive`, with NFS path `/archive`.
+share is `archive`, with NFS path `/archive`. A Linux client mounts as root, so the share
+must [grant everyone read](access-control.md#grant-everyone) first.
 
 ### Linux
 
@@ -128,8 +120,7 @@ To serve Windows NFS clients, run the adapter on 2049:
 dfsctl adapter set nfs --enabled --setting port=2049
 ```
 
-(On this version that command is refused with `unknown_key`, as noted at the
-top.) With the adapter on 2049, the dry run prints:
+With the adapter on 2049, the dry run prints:
 
 ```console
 > dfsctl share mount archive Z: --protocol nfs --dry-run
@@ -161,15 +152,14 @@ umount Z:
 DittoFS implements **NFSv3**, **NFSv4.0**, **NFSv4.1** and **NFSv4.2**. The
 client picks the version at mount time with `vers=` (or `nfsvers=`). On this
 version, the `adapters.nfs.versions` setting limits the versions served; its
-default, `3` to `4.2`, serves them all. It cannot be changed yet
-(`unknown_key`).
+default, `3` to `4.2`, serves them all.
 
 | Version | What it adds |
 |---------|--------------|
 | NFSv3 | Works with every client. Locking needs a separate protocol (NLM). |
 | NFSv4.0 | Locking and ACLs inside the protocol, one TCP port. |
-| NFSv4.1 | Sessions, callbacks over the same connection, directory delegations. |
-| NFSv4.2 | Sparse files (ALLOCATE, DEALLOCATE, SEEK, READ_PLUS), server-side clone (reflink), extended attributes. Copying between two servers (`OP_COPY`) is not implemented. |
+| NFSv4.1 | Sessions, callbacks over the same connection. |
+| NFSv4.2 | Sparse files (DEALLOCATE, SEEK, READ_PLUS), server-side clone (reflink), extended attributes. ALLOCATE is not served: `fallocate` without `--punch-hole` fails with `Operation not supported`. Copying between two servers (`OP_COPY`) is not implemented. |
 
 ### Which version should I use?
 
@@ -197,7 +187,7 @@ These are the options `dfsctl share mount` adds, and why:
 | `tcp` | Always | DittoFS serves NFS over TCP only. Never add `udp`. |
 | `port=12049` | Always | DittoFS does not listen on 2049 by default. |
 | `mountport=12049` | NFSv3 | NFSv3 looks up the share with a separate MOUNT protocol. DittoFS serves it on the same port. NFSv4 has no MOUNT step. |
-| `nolock` | NFSv3 on Linux | Keeps locks on the client. Without it, the client looks for a lock service through a portmapper on port 111 and the lock call hangs. |
+| `nolock` | NFSv3 on Linux | Keeps locks on the client. Without it, the client looks for a lock service through the server's `rpcbind` on port 111, and locks fail where none answers. |
 | `locallocks` | NFSv3 on macOS | The macOS spelling of the same thing. |
 | `actimeo=0` | Always | Turns off attribute caching, so a change made by one client shows at once on another. Raise it (for example `actimeo=3`) for speed when you can wait a few seconds. |
 | `resvport` | macOS | Sends from a port below 1024, which some setups require. |
@@ -206,10 +196,10 @@ These are the options `dfsctl share mount` adds, and why:
 
 ## NFSv3 File Locking (NLM/NSM)
 
-> **Not available yet on this version.** This version runs no portmapper and no
-> UDP listener, so NFSv3 locks cannot reach the server. Mount NFSv3 with
-> `nolock` (Linux) or `locallocks` (macOS), or use NFSv4, whose locking needs
-> none of this.
+> **On this version**, NFSv3 locks reach the server only when the host that runs
+> DittoFS also runs `rpcbind`: the node registers its lock service there by
+> itself, with no setting. Without `rpcbind`, mount NFSv3 with `nolock` (Linux)
+> or `locallocks` (macOS), or use NFSv4, whose locking needs none of this.
 
 NFSv3 mounts, reads and writes need none of this section. Only byte-range locks
 (`flock`, `fcntl`, `lockf`) do. NFSv3 sends locks over a separate protocol,
@@ -250,8 +240,9 @@ On the released server they are flags of its NFS adapter settings command:
 and BSD clients, or `--udp-enabled --portmapper-register-with-system` on a
 host that already runs `rpcbind`. See the released server's CLI reference.
 
-Restart the adapter after changing these settings. (This version has neither
-the settings nor that command.)
+Restart the adapter after changing these settings. This version has neither
+the settings nor that command: it always serves the lock protocols over UDP
+too, and registers with the host's `rpcbind` when one runs.
 
 > **Same-host clients:** if you mount an NFSv3 share on the machine that runs
 > DittoFS, the kernel's own lock service takes over the lock registration, and
@@ -329,11 +320,13 @@ The change applies to the next request, with no restart.
 - **AUTH_NULL** (no credentials) always becomes the anonymous user, whatever the
   mode.
 - **Kerberos** proves who the user is. The grant is checked against the proven
-  user, then the squash applies. (Kerberos is not served on this version; see
-  [Kerberos](#kerberos-seckrb5).)
+  user, then the squash applies.
 
-No mode keeps root's administrator rights on a share. Admin access comes only
-from a share grant ([access control](access-control.md)). A squashed caller acts
+With `none`, an AUTH_SYS client's root goes past file permissions, up to the widest
+grant the share gives everyone or any group whose gid the client sends: it reads any
+file with a `read` grant, and changes any file and its owner with a `read-write` one.
+With [`--manage-gids`](#groups-from-the-server-manage-gids) the gids it sends don't count. See
+[access control](access-control.md#map-users-to-an-anonymous-user-squash). A squashed caller acts
 as the installation's anonymous user; you cannot choose another.
 
 ### Groups from the server (manage-gids)
@@ -374,7 +367,8 @@ Two checks decide every request:
 
 1. **Share grants**: a grant per user or group (`dfsctl grant set`), checked on
    the server on every request. A user with no grant, directly or through a
-   group, is refused.
+   group, gets what the share [grants to everyone](access-control.md#grant-everyone),
+   and is refused when that is nothing.
 2. **File permissions**: the file's mode bits and, where the protocol carries
    one, its ACL.
 
@@ -392,19 +386,16 @@ carry the ACL, so an ACL can give alice write access the mode bits do not show.
 **Rule of thumb:** for per-user access, use NFSv4.
 
 A refused request shows as `Permission denied` (`EACCES`), never as an I/O
-error.
+error. A refused mount shows as `access denied by server` on NFSv3 and
+`Operation not permitted` on NFSv4.1.
 
 ---
 
 ## Kerberos (sec=krb5)
 
-> **Not available yet on this version.** Every Kerberos request (RPCSEC_GSS) is
-> answered `AUTH_BADCRED`, so a `sec=krb5`, `krb5i` or `krb5p` mount fails. For
-> now, mount with AUTH_SYS (the default) and, if you need encryption on the
-> wire, run NFS through a VPN or WireGuard tunnel.
-
 With Kerberos, the server checks the client's ticket against its keytab and
-maps the ticket's user to a DittoFS user. This works on NFSv4.0 and later.
+maps the ticket's user to a DittoFS user. It is served over TCP only. To set the
+keytab, see [Identity](identity.md).
 
 ```bash
 # DittoFS listens on 12049, so name the port
@@ -545,6 +536,10 @@ in [Testing DittoFS](../internals/testing.md#real-nfsv3-nlm-lock-testing-network
 
 - **`Connection refused` on mount.** DittoFS listens on **12049**, not 2049. Pass
   `port=12049` (and `mountport=12049` for NFSv3), or use `dfsctl share mount`.
+- **The mount fails with `access denied by server` or `Operation not permitted`.** The
+  client mounts as root, and the share usually grants everyone nothing. See
+  [Grant everyone](access-control.md#grant-everyone), then the other causes in
+  [Troubleshooting](troubleshooting.md#permission-denied-when-mounting).
 - **The mount or a lock call hangs on NFSv3.** The client is looking for the
   lock service on port 111. Add `nolock` (Linux) or `locallocks` (macOS), or
   use NFSv4.

@@ -53,8 +53,9 @@ DittoFS separates the two. A single server process:
 > v4.2) once the NFS adapter is enabled; SMB has no file operations yet, and no remote
 > (S3) store is wired, so file content stays in the node's journal. The protocol rows in
 > [Features](#features) describe the released server: on this version NFS has no
-> embedded portmapper, so a mount names `mountport=`, and offers no delegations. The
-> [Quick Start](#quick-start) shows what runs today.
+> embedded portmapper (an NFSv3 mount names `mountport=`), offers delegations on NFSv4.1
+> and v4.2 only, and does not serve ALLOCATE. The [Quick Start](#quick-start) shows what
+> runs today.
 
 Two programs drive it:
 
@@ -114,9 +115,10 @@ more at [dittofs.io/pro](https://dittofs.io/pro).
 
 ## Quick Start
 
-This gets a node running and `dfsctl` signed in, on macOS or Linux, without root.
+This gets a node running and a share mounted over NFS, on macOS or Linux. Only the mount
+needs root. The mount lines below are for Linux.
 [Getting Started](docs/guide/getting-started.md) is the same walk-through with every
-output and explanation.
+output and explanation, and has the macOS mount.
 
 ### 1. Build
 
@@ -147,11 +149,16 @@ metadata:
     path: $HOME/dittofs-data/metadata
 journals:
   - path: $HOME/dittofs-data/journal
+    streams: 2      # a small journal for a first try; leave it out for real use
 keys:
   storage:
     kind: local
     local:
       file: $HOME/dittofs-data/storage.key
+  protocol:
+    kind: local
+    local:
+      file: $HOME/dittofs-data/protocol.key
 EOF
 
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'   # pick your own
@@ -159,8 +166,8 @@ dfs init
 ```
 
 `dfs init` prints the `admin` account's generated password once. Copy it. It also
-creates `~/dittofs-data/storage.key`: keep a copy of that file and the passphrase, since
-losing either loses the installation.
+creates the key files `storage.key` and `protocol.key` in `~/dittofs-data`: keep a copy
+of both and the passphrase, since losing any of them loses what they protect.
 
 ### 3. Start the node
 
@@ -169,7 +176,12 @@ dfs start
 ```
 
 It runs in the foreground, prints nothing, and logs to
-`~/.local/state/dittofs/dittofs.log`. Stop it with Ctrl+C.
+`~/.local/state/dittofs/dittofs.log`. Stop it with Ctrl+C. The first start prepares the
+journal's spare segments, about 1.9 GB of disk with the config above and 9.4 GB without
+`streams: 2`, and a later start reads the journal back. Each can take minutes on a slow
+disk: wait until `curl http://127.0.0.1:8080/health/ready` answers `ready`. A journal's
+[`streams` and `spare_target`](docs/guide/configuration.md#the-keys) set how many segments
+it prepares.
 
 ### 4. Sign in
 
@@ -195,6 +207,7 @@ endpoint is never dialled and file content stays in the journal:
 dfsctl store create \
     --setting remote.endpoint=https://s3.example.com \
     --setting remote.bucket=dittofs-data \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --credential-file s3-credential.json                 # prints the store's ID
 dfsctl namespace create --store <store-id> --setting remote.prefix=archive/ --encrypts=false   # prints the namespace's ID
 dfsctl share create archive --namespace <namespace-id> --path /archive \
@@ -206,9 +219,13 @@ dfsctl adapter set nfs --enabled
 ```
 
 `s3-credential.json` holds the bucket's access key
-([Configuration](docs/guide/configuration.md#the-credential)). Then mount it, naming
-the MOUNT port, since this version has no portmapper, and `nolock`, since a client
-finds NLM through one:
+([Configuration](docs/guide/configuration.md#the-credential)). `remote.materials` is
+required on every store: it names the master key file that namespace keys are wrapped
+under. The namespace above does not encrypt, so that file is not read and need not exist.
+
+Then mount the share. The NFSv3 line names the MOUNT port, since this version has no
+portmapper of its own, and `nolock`, which keeps locks on the client: NFSv3 locks reach
+the server only when its host runs `rpcbind`:
 
 ```bash
 sudo mkdir -p /mnt/archive
@@ -230,7 +247,7 @@ SMB serves no file operation, and no remote store is read or written.
 | `8080`  | Management API and health checks, on `127.0.0.1` (`api.listen`) |
 | `9090`  | Prometheus metrics, on `127.0.0.1` (`metrics.listen`) |
 | `12049` | NFS, once the NFS adapter is enabled (`dfsctl adapter set nfs --enabled`) |
-| `12445` | SMB, once the SMB adapter is served |
+| `12445` | SMB, once the SMB adapter is enabled; it serves no file operation yet |
 
 The API also listens on a local socket, `dfs.sock` in the runtime directory
 (`api.socket`). The NFS and SMB ports are adapter settings, changed through the
@@ -258,7 +275,7 @@ Full docs live in [`docs/`](docs/), split by audience.
 
 **Start here**
 
-- [Getting Started](docs/guide/getting-started.md) — build, start a node and sign in
+- [Getting Started](docs/guide/getting-started.md): build, start a node, and mount a share over NFS
 - [Installation](docs/guide/install.md) — build from source, packages, Docker, systemd, FoundationDB, uninstalling
 - [Configuration](docs/guide/configuration.md) — every config key and environment variable, with defaults
 - [CLI Reference](docs/guide/cli.md) — every `dfs` and `dfsctl` command (generated)

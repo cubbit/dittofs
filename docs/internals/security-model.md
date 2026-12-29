@@ -60,8 +60,7 @@ surfaces:
 
 ## RPCSEC_GSS internals (NFS/Kerberos)
 
-DittoFS does not serve RPCSEC_GSS yet: the NFS adapter refuses it with `AUTH_BADCRED`, so the
-steps below describe the design. Kerberos itself lives in `internal/identity`.
+The NFS adapter serves RPCSEC_GSS over TCP only. Kerberos itself lives in `internal/identity`.
 The shared Kerberos layer also serves the SMB SPNEGO path (see below).
 
 **Security context establishment:**
@@ -72,7 +71,8 @@ The shared Kerberos layer also serves the SMB SPNEGO path (see below).
    hot-loaded and re-read on change — new contexts after a keytab rotation use the new key
    material immediately.
 3. Server returns an `RPCSEC_GSS_INIT` reply with a GSS token (AP-REP) proving its identity to
-   the client (mutual authentication). The context handle is stored per-connection.
+   the client (mutual authentication). The context handle is kept in one table that every
+   connection shares.
 4. Subsequent RPCs carry the context handle; the server maps the established principal to
    an identity, the `Identity` of the operation's `vfs.Call`.
 
@@ -82,12 +82,11 @@ The shared Kerberos layer also serves the SMB SPNEGO path (see below).
 - `krb5i` — authentication + per-message integrity (GSS MIC token on each RPC).
 - `krb5p` — authentication + per-message privacy (GSS wrap with encryption + integrity).
 
-**Clock skew:** the maximum allowed difference between client and server clocks is configurable
-(`max_clock_skew`, default `5m`). Kerberos tickets carry a validity window; requests outside the
-window are rejected.
+**Clock skew:** the maximum allowed difference between client and server clocks is 5 minutes.
+Kerberos tickets carry a validity window; requests outside the window are rejected.
 
-**Context TTL:** `context_ttl` (default `8h`) is the maximum lifetime of an RPCSEC_GSS security
-context. After expiry the client must re-authenticate.
+**Context end:** an RPCSEC_GSS security context ends with the client's ticket, or after 8 hours
+without a call. The client must then authenticate again.
 
 ---
 

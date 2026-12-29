@@ -277,7 +277,7 @@ func newRouter() *router {
 // level NeedsNothing, on the router's connection, with a State on the
 // router's Conn that holds no session, tree, table or open. A related member
 // comes after one whose request is at level NeedsTree, a level it does not
-// take. Each is a connection's first, since a second NEGOTIATE is refused.
+// take.
 func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 	for cmd := uint16(0); cmd <= 0x0012; cmd++ {
 		for _, flags := range []uint32{0, related} {
@@ -446,5 +446,34 @@ func TestTheRecordCapIsAMessagesCap(t *testing.T) {
 	const capBytes = 8<<20 + 4<<10
 	if n, frags := (framer{}).MaxRecord(); n != capBytes || frags != 1 {
 		t.Errorf("MaxRecord = %d bytes in %d fragments, want %d bytes in 1", n, frags, capBytes)
+	}
+}
+
+// A request is a chain's member only where it is flagged related and follows
+// another, and a request after it that shares its State is judged afresh.
+func TestRouteTellsAChainsMember(t *testing.T) {
+	hs, r := headerStage{&Conn{}}, &router{smb: &Conn{}}
+	var prev *core.Request
+	for i, c := range []struct {
+		flags uint32
+		after bool // routed with the request before it
+		want  bool
+	}{{0, false, false}, {related, true, true}, {0, true, false}, {related, false, false}} {
+		h, err := hs.Decode(&resources.Buf{B: request(cmdRead, c.flags, 0, uint64(i), 36, 0)}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := prev
+		if !c.after {
+			p = nil
+		}
+		_, req, err := r.Route(h, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := req.State.(*State).Chained; got != c.want {
+			t.Errorf("request %d of flags %#x, after another %t: Chained is %t, want %t", i, c.flags, c.after, got, c.want)
+		}
+		prev = req
 	}
 }

@@ -6,10 +6,10 @@ and that you have a DittoFS user with a grant on the share. For an Active
 Directory domain, follow the [Windows AD setup runbook](windows-ad-setup.md)
 first.
 
-> **Not available yet on this version.** This version serves neither SMB nor
-> NFS: the adapters cannot be turned on yet (`dfsctl adapter set` is refused
-> with `unknown_key`), and they answer no file operation yet.
-> The steps below describe Windows clients of the **released server**.
+> **SMB is not available yet on this version.** The SMB adapter can be turned on,
+> but it serves no file operation yet, signing in included. The SMB steps below
+> describe Windows clients of the **released server**. NFS is served once its
+> adapter is enabled.
 
 For the Windows test VM and the manual checklists contributors use, see
 [Testing on Windows](../internals/testing-windows.md).
@@ -188,8 +188,6 @@ DittoFS serves NFS on 12049 by default.
    ```bash
    dfsctl adapter set nfs --enabled --setting port=2049
    ```
-
-   (Refused with `unknown_key` on this version; see the note at the top.)
 3. **Mount the share.** `dfsctl` prints the command. Run it in Command Prompt:
    in PowerShell, `mount` means something else, so type `mount.exe` there.
 

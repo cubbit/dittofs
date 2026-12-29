@@ -59,9 +59,9 @@ for T in /src/test/scenarios/lib/tools/*; do
     case "$T" in *.c) tcc -o "/usr/local/bin/$(basename "$T" .c)" "$T" -lnfs -lsmb2 ;; *) install "$T" /usr/local/bin/ ;; esac
 done
 
-# DittoFS, built from this checkout, and scenario-keygen, which makes a key file: dfs init makes the
-# storage key but not the protocol key, and no command makes one. It joins the read-only checkout
-# through an overlay, so it builds against the checkout's go.mod.
+# DittoFS, built from this checkout, and scenario-keygen, which makes the node's two key files
+# before dfs init, which would otherwise create them. It joins the read-only checkout through an
+# overlay, so it builds against the checkout's go.mod.
 mkdir /tmp/keygen
 cat >/tmp/keygen/main.go <<'KEYGEN'
 package main

@@ -43,7 +43,7 @@ with a fixed backoff, is moved onto the removal source and deleted.
 **At the end of the epic:**
 
 - each open journal has one `*workqueue.Scheduler`, its watchdog loop taken through `Deps.Watch` and
-  closed once `Stop` has returned, every shard bound on the journal one tenant of each source;
+  closed once `Stop` has returned nil, every shard bound on the journal one tenant of each source;
 - a write posts `Dirty` without waiting; a timer per journal posts every due file oldest first; a
   `Pressure` state lowers the offload backoff cap of put-healthy shards;
 - the offload source rebuilds from the journal's dirty files and hands each batch to its `Run`, whose
@@ -121,7 +121,7 @@ cited by number and title and not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | over the first part's in-memory journal (`FakeJournal`, whose handle gains `DirtyFiles` with an "agrees with the journal" test, T14.2) or the real journal, `kvstore` over the in-memory `kv.KV`, the real scheduler and a real `*health.Watchdog`, both on the fixture's injected clock. No offload component is composed: nothing here carves or puts |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | over the first part's in-memory journal (`FakeJournal`, whose handle gains `DirtyFiles` with an "agrees with the journal" test, T14.2) or the real journal, `kvstore` over the in-memory `kv.KV`, the real scheduler and a real `*monitor.Watchdog`, both on the fixture's injected clock. No offload component is composed: nothing here carves or puts |
 | rule 2, fuzz the key and ref decoders the queue's rebuild reads | T14.8 | the unfinished-removal index key, the removal record and the ref record, each a target in `kvstore`, seeded with the undecodable ref of "§8.1 removal wedge" |
 | rule 3, observability follows RFC 25 | T14.1, T14.3, T14.5, T14.6 | `JournalStats.Work`, `WorkLimits` and `QueueEvents`, `ShareStats.RemovalsPending` and `OldestRemoval`, `Stats.WorkQueueLockWaits`, the first part's `RemovalRuns` and its `engine.removal_batch` span; the `engine_queue_*` and `engine_work_*` figures are the scheduler's own `Stats`, which the engine converts by shard and never labels per operation by share |
 | rule 4, profiling | T14.1, T14.6, T14.7, T14.10 | tests run under the fixture's `prof.Watch`, which fails a goroutine left by a stopped instance, an age tick or a rescan timer; no allocation assertion, since neither of the rule's two hot paths is touched |
@@ -194,7 +194,7 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R29 | Phase 2 runs from the work queue: batches within `K` from the removal's cursor until done, each under the metadata deadline | MUST | RFC 8 §8.1 step 5 | T14.5 |
-| R30 | A failed phase-2 run, a bounded `Resume` and the prune after it, returns `Retry` and is backed off between `offload.retry_min` and `offload.retry_max` for as long as the node is the shard's primary; a phase-2 batch or a prune failing at the metadata deadline backs off the same way | MUST | RFC 8 §8.1, §11.2 | T14.5, T14.6 |
+| R30 | A failed phase-2 run, a bounded `Resume` and the prune after it, returns `Retry` and is backed off between `offload.retry_min` and `offload.retry_max` for as long as the node is the shard's primary, or re-derived by the rescan if its tenant's reservation shrank; a phase-2 batch or a prune failing at the metadata deadline backs off the same way | MUST | RFC 8 §8.1, §11.2 | T14.5, T14.6 |
 | R31 | After five consecutive failed runs the removal is `removal_stalled`, naming the file and the removal's kind, cleared by its next run that advances or finishes; the count is kept by the removal; a clone's is unhealthy | MUST | RFC 8 §8.1 | T14.6 |
 | R32 | A pending release, and a truncate or deallocate whose phase 1 its call could not commit, retry phase 1 from the scheduler with no goroutine of their own, keeping the file's guard until phase 1 commits or the retry ends; a failed existence commit after a terminal failure is retried the same way | MUST | RFC 8 §8.1 | T14.6 |
 | R33 | A rebuilt clone's batches run only once `Holds.Served` returns for the source's shard, and that wait is itself a scheduled batch, whose context the scheduler's `Stop` cancels | MUST | RFC 8 §2.5 step 4 | T14.6 |
@@ -220,7 +220,7 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
 | R43 | starvation, its legs without puts: one share's single due file beside another's many is dispatched within the age bound, and a new file is dispatched within it while many released files run with the metadata store slowed and only `source="removal"` counts drops | test row | RFC 8 §6.1 Checks | T14.10 |
 | R44 | rebuild, the queue's half: after a crash with dirty files, files in backoff, removals between batches, done removals not pruned and a clone between phase-2 batches, every dirty file is dispatched, every removal resumes, every done one is pruned and the clone is answered | test row | RFC 8 §6.1 Checks | T14.10 |
 | R45 | pressure band, the queue's half: pressure set on many times in a row turns it on once | test row | RFC 8 §6.1 Checks | T14.4 |
-| R46 | §6.1.1 a stuck run, over the engine's instances: with two tenants holding work and a run of one ignoring its ctx in every slot it may hold, the scheduler's figures in `JournalStats.Work` name the source and tenant stalled within twice `RunTimeout` (the `work_queue_stalled` condition built on them is epic 20's T20.5), the overdue count rises, the other tenant's work runs, and with every slot of the source overdue liveness fails within the watchdog's 60 s | test row | RFC 8 §15.2 | T14.9 |
+| R46 | §6.1.1 a stuck run, over the engine's instances: with two tenants holding work and a run of one ignoring its ctx in every slot it may hold, the scheduler's figures in `JournalStats.Work` name the source and tenant stalled within twice `RunTimeout` (the `work_queue_stalled` condition built on them is epic 20's T20.5), the overdue count rises, the other tenant's work runs, and with every slot of the source overdue and an entry of it due whose key is in no run, liveness fails within the watchdog's 60 s; the leg with a second source dispatching throughout is epic 13's test | test row | RFC 8 §15.2 | T14.9 |
 | R47 | §8.1 removal wedge: a truncate over an undecodable ref record and a clone from an undecodable source record retry at the backoff cap, `removal_stalled` names each, other removals complete, and both finish once repaired | test row | RFC 8 §15.2 | T14.6, T14.9 |
 
 ## 4. Decisions this epic takes
@@ -231,8 +231,9 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
   content wiring passes `func(n string) engine.Loop { return wd.Loop(n) }`, which `*health.Loop`
   satisfies as it is. Each journal's instance takes `Watch("engine.sched." + dir)`, `dir` the
   journal's directory, and `Close` closes it once that instance's `Stop` has returned with every run
-  joined; a `Stop` that timed out leaves it open, since the overdue runs still report through it.
-  `New` refuses a nil `Watch`, as it does `Clock` and `Tracer`. **This pull request amends RFC 8
+  joined; a `Stop` that timed out leaves it open: a run that returns late still turns it, and with
+  none returning liveness fails within the watchdog's 60 s of the last report. `New` refuses a nil
+  `Watch`, as it does `Clock` and `Tracer`. **This pull request amends RFC 8
   §2.6's `Deps` sketch** to the declared member. Changing it later touches the node's wiring and the
   fixture only. No marker. Prior art: RFC 20's adapters take `Watch func(loop string) Loop` with the
   same three calls (`pkg/adapter/deps.go`).
@@ -433,14 +434,15 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `workqueue.New(e.d.Clock, loop)`, the two `SourceID`s, the `Limits` of D5 with their `decision:`,
   the retrying owner of D12, and `tenantOf(entity.ShardID) workqueue.TenantID` and its inverse
   (big-endian in the last four bytes, epic 11's D2). It is built where `groupCommitFor` builds the
-  journal's removal loop today, so `Start`, `Bind` and the reopens in `recover.go` and `loss.go` reach
+  journal's removal loop today, so `Start`, `Bind` and the reopens in `recover.go` reach
   it as they do now; each bound shard is added with `SetTenant` (weight 1, backoff from
   `OffloadRetryMin` and `OffloadRetryMax`) at start step 6 and at `Bind`, and `Start` is called at
   step 7, so nothing is dispatched before it. An instance built after step 7, at a runtime `Bind`
   that is the first share on its journal (a node that started with no share bound builds its first
-  one there) or at a reopen in `recover.go` or `loss.go`, has its `Start` called where it is built,
-  after its tenants are added: step 7 has passed, and an instance never started turns no loop, so
-  60 s later liveness fails and the node restarts. Neither runs under `e.mu`, which is never held across
+  one there) or at a reopen in `recover.go`, has its `Start` called where it is built,
+  after its tenants are added: step 7 has passed, and an instance never started dispatches nothing but
+  reports idle (epic 13, R23), so liveness does not catch it. The tests below do, through a truncate
+  that must reach done. Neither runs under `e.mu`, which is never held across
   I/O while `SetTenant` runs the source's `Rebuild` (the index read, `DirtyFiles`) synchronously:
   `Start` and a late attach each send them once `publishOpened` has returned and `mu` is released, as
   `attachLate` already runs its unwind, so a late-attached journal's removals run from this epic on,
@@ -456,7 +458,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `internal/node/node.go` builds its watchdog before `content.Compose`, and `content.Params` carries
   it into `Deps.Watch`; the fixture, `enginetest/unit.go`, `engine_test.go`'s `fullDeps`, the `Deps`
   literals of `start_test.go`, `close_bubble_test.go` and `internal/vfs/integration/benchcompose_test.go`,
-  and `internal/node/content/content_test.go`'s `Params` pass a real `*health.Watchdog`'s loops on
+  and `internal/node/content/content_test.go`'s `Params` pass a real `*monitor.Watchdog`'s loops on
   the injected clock. In `enginetest/work.go`, epic 12's `Liveness() error` made real: the
   watchdog's verdict over the fixture's scheduler loops on its clock, nil while each turns, else the
   error naming the loop (`engine.sched.` and the device); until then it refuses with `fixture: the

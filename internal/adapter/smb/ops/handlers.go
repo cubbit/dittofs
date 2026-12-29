@@ -5,11 +5,12 @@ package ops
 import (
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// Handlers is what SMB's handlers share: the service every command calls, and
-// what NEGOTIATE says of the node.
+// Handlers is what SMB's handlers share: the service every command calls,
+// what NEGOTIATE says of the node, and READ's buffers.
 type Handlers struct {
 	VFS vfs.Service
 	// Installation is the installation's ID, the same on every node, which
@@ -17,4 +18,6 @@ type Handlers struct {
 	Installation [16]byte
 	// Now is the node's time.
 	Now func() time.Time
+	// Reads is what READ draws its data's buffers from, protocol.NewReadPool's.
+	Reads *resources.BufPool
 }

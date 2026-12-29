@@ -7,10 +7,9 @@ or when the share itself must stay under a size.
 You manage quotas on a running node with `dfsctl quota` (or the management API). No
 config file key sets them.
 
-> **On this version:** this build serves no file protocol yet
-> (see [Getting Started](getting-started.md#5-stores-and-namespaces)). The commands below
-> are the ones to use once a share exists; the refusals of bad values in
-> [Values dfsctl refuses](#values-dfsctl-refuses) run today.
+> **On this version:** quotas act on what NFS clients write. SMB serves no file
+> operation yet. The commands below need a share
+> (see [Getting Started](getting-started.md#once-shares-can-be-created)).
 
 ## What a quota limits
 
@@ -110,19 +109,19 @@ later write that adds bytes or files is refused.
 
 ## What a client sees over a quota
 
-> **Not available yet on this version:** no file protocol is served, so no client sees a
-> quota refusal yet.
-
-The node refuses the write as "quota exceeded" and names which quota it hit. NFS and
-SMB are designed to report it like this:
+The node refuses the write as "quota exceeded" and names which quota it hit. The NFS
+column is what a client sees today; SMB serves no file operation yet, and is designed
+to report it like this:
 
 | Quota hit | NFS client | SMB client |
 | --- | --- | --- |
-| a user's or a group's | `Disk quota exceeded` (`EDQUOT`) | `STATUS_DISK_QUOTA_EXCEEDED` |
+| a user's or a group's | `Disk quota exceeded` (`EDQUOT`) | `STATUS_DISK_FULL` |
 | the share's own | `No space left on device` (`ENOSPC`) | `STATUS_DISK_FULL` |
 
 A share quota looks like a full disk to the client because, for the client, the share is
-the disk.
+the disk. Over SMB so does a user's or a group's, because Windows programs handle a full
+disk and not a quota's own error. So an SMB client is not told which quota it hit, and no
+command shows it yet.
 
 An advisory limit refuses nothing. Crossing it is recorded as a quota event, but no
 command or API route shows those events yet, so an advisory limit has no visible effect

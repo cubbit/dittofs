@@ -273,10 +273,10 @@ func (tm timed) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (_ 
 	return tm.fs.DeletePending(ctx, c, h)
 }
 
-func (tm timed) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
+func (tm timed) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, parts vfs.ACLParts) (_ vfs.ACLView, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpGetACL, tm.fs.clock.Elapsed(), &err)
-	return tm.fs.GetACL(ctx, c, h, parts)
+	return tm.fs.GetACL(ctx, c, t, parts)
 }
 
 func (tm timed) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (_ vfs.WCC, err error) {
@@ -447,10 +447,10 @@ func (tm timed) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, name []
 	return tm.fs.SecInfo(ctx, c, dir, name)
 }
 
-func (tm timed) ListShares(ctx context.Context, c vfs.Call) (_ []vfs.ShareInfo, err error) {
+func (tm timed) ListShares(ctx context.Context, c vfs.Call, name string) (_ []vfs.ShareInfo, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpListShares, tm.fs.clock.Elapsed(), &err)
-	return tm.fs.ListShares(ctx, c)
+	return tm.fs.ListShares(ctx, c, name)
 }
 
 func (tm timed) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (_ vfs.FilesystemInfo, err error) {

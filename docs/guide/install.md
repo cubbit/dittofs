@@ -15,8 +15,9 @@ management API.
 > version, [build it from source](#build-from-source), or
 > [build the Docker image yourself](#build-the-image).
 
-> **Not served on this version:** NFS and SMB. Steps that mount a share, and the NFS
-> and SMB ports below, describe the released server.
+> **On this version**, NFS is served once its adapter is enabled
+> (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so steps that
+> mount a share over SMB describe the released server.
 
 ## Build from source
 
@@ -201,12 +202,9 @@ both key files.
          file: /config/keys/storage.key
    ```
 
-3. Write the protocol key file with the program in
-   [Adding the protocol key](configuration.md#adding-the-protocol-key), run from your
-   clone: `(cd ~/dittofs && go run /tmp/dfs-keygen/main.go ~/dittofs-docker/keys/protocol.key)`. Then
-   hand `keys` and `tls` to the container's user, `65532`; `dfs init` writes
-   `keys/storage.key` itself. Write the first `admin` password to a file the container
-   mounts, and hand that file to `65532` too:
+3. Hand `keys` and `tls` to the container's user, `65532`: `dfs init` writes
+   `keys/storage.key` and `keys/protocol.key` itself. Write the first `admin` password
+   to a file the container mounts, and hand that file to `65532` too:
 
    ```bash
    cd ~/dittofs-docker
@@ -272,8 +270,8 @@ Things to know:
   `/data/cache`, `/data/state`, `/config`). An `init` without them writes to anonymous
   volumes that `--rm` deletes, and the `start` then refuses, since a start opens what
   exists and creates nothing.
-- `init` prints where it wrote `keys/storage.key`. Copy that file off the host and
-  keep the passphrase: losing either loses the data.
+- `init` prints where it wrote `keys/storage.key` and `keys/protocol.key`. Copy both
+  files off the host and keep the passphrase: losing any of them loses what they protect.
 - **Never keep the journal in the container's writable layer.** `dittofs-blocks`
   holds the journal, the only copy of every byte written. A volume only receives
   data if the config points inside it, not at its mount point: hence
@@ -375,9 +373,8 @@ keys:
       file: /config/keys/storage.key
 ```
 
-The journals stay on local disk: FoundationDB holds only the metadata. Write the
-protocol key file first ([how](configuration.md#adding-the-protocol-key)); `dfs init`
-creates the storage key file in a directory that must exist and be writable. Every
+The journals stay on local disk: FoundationDB holds only the metadata. `dfs init`
+creates the two key files, in a directory that must exist and be writable. Every
 key is in [Configuration](configuration.md#foundationdb-metadata).
 
 With the tarball's binary:
@@ -398,7 +395,6 @@ and hand them to user `65532`; a directory Docker creates for a missing path is 
 ```bash
 mkdir -p ./foundationdb ./keys
 cp /etc/foundationdb/fdb.cluster ./foundationdb/
-# write the protocol key file into ./keys here, as the single-container steps show
 sudo chown -R 65532:65532 ./foundationdb ./keys
 
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'
@@ -457,8 +453,8 @@ and Helm chart are in [`k8s/dittofs-operator/`](../../k8s/dittofs-operator/).
 
 | Port | Service |
 |------|---------|
-| `12049` | NFS, once served |
-| `12445` | SMB, once served |
+| `12049` | NFS, once its adapter is enabled |
+| `12445` | SMB, once its adapter is enabled; it serves no file operation yet |
 | `8080`  | Management API and health checks (`api.listen`, default `127.0.0.1:8080`) |
 | `9090`  | Prometheus metrics (`metrics.listen`, default `127.0.0.1:9090`) |
 
@@ -479,14 +475,11 @@ sudo mount -t nfs -o vers=4.1,tcp,port=12049 server:/export /mnt/point
 sudo mount -t nfs -o vers=4.1 server:/export /mnt/point
 ```
 
-> **Not available yet on this version:** setting the adapter ports. The commands in
-> step 2 are refused with `unknown_key` until the adapters' settings exist
-> ([why](configuration.md#the-management-api)).
-
 ### 1. Free the standard ports on the host
 
 The operating system's own NFS, SMB and rpcbind services usually hold `2049` and
-`445`. Stop them first:
+`445`. Stop them first. Leave `rpcbind` out of the command if clients need NFSv3 locks:
+the node registers its lock service there.
 
 ```bash
 # Linux (systemd)

@@ -193,8 +193,10 @@ type Attributes interface {
 	// SetAttr changes a's attributes, all or none, but that a size change
 	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
-	// GetACL is the parts named of h's ACL, and nothing else.
-	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
+	// GetACL is the parts named of t's ACL, no other part, and the owner and
+	// group its file held in the same read. Through an open t names by its ID,
+	// that open's grant decides it, and not the file's mode or ACL.
+	GetACL(ctx context.Context, c Call, t Target, parts ACLParts) (ACLView, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
@@ -290,7 +292,9 @@ type Shares interface {
 	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
-	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
+	// ListShares is the shares not hidden that would admit c; with a name,
+	// the one of them it names, or none.
+	ListShares(ctx context.Context, c Call, name string) ([]ShareInfo, error)
 	// StatFS is the share's, or the tighter of it and h's project.
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)
 	// Quota is p's own, else the share's default for its kind.
@@ -310,7 +314,8 @@ type Shares interface {
 type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)
-	// ServerNames is the names an NTLM CHALLENGE carries, read for each one.
+	// ServerNames is the names an NTLM CHALLENGE carries, and whether a
+	// NEGOTIATE names Kerberos, read for each one.
 	ServerNames(ctx context.Context) (ServerNames, error)
 	// Keyless records an SMB session setup that made no SignIn: a null or a
 	// guest session, or the refusal of one that is neither. It decides nothing.

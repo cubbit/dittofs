@@ -1,6 +1,9 @@
 package workqueue
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // PassWatch delivers the end of a scheduler's dispatcher passes. The
 // dispatcher's one wait has no duration a test could name to the clock, so a
@@ -10,6 +13,7 @@ type PassWatch struct {
 
 	mu      sync.Mutex
 	waiting []chan struct{}
+	until   chan struct{} // set by Hold: the next pass ends once it is closed
 }
 
 // WatchPasses sets s's dispatch-pass hook.
@@ -27,13 +31,17 @@ func WatchPasses(s *Scheduler) *PassWatch {
 // waiters this pass answers, and returns what closes them at its end.
 func (w *PassWatch) begin() func() {
 	w.mu.Lock()
-	taken := w.waiting
-	w.waiting = nil
+	taken, until := w.waiting, w.until
+	w.waiting, w.until = nil, nil
 	w.mu.Unlock()
 
 	return func() {
 		for _, ch := range taken {
 			close(ch)
+		}
+
+		if until != nil {
+			<-until
 		}
 	}
 }
@@ -43,6 +51,19 @@ func (w *PassWatch) begin() func() {
 // step of the clock made before it. It wakes under the scheduler's lock, as the
 // code does, so the pass that answers it leaves no wake behind.
 func (w *PassWatch) Next() <-chan struct{} {
+	return w.next(nil)
+}
+
+// Hold is Next, but no further pass begins until release is called. The held
+// dispatcher has set its wait on the clock and holds no lock, so the test may
+// step the clock and Post.
+func (w *PassWatch) Hold() (held <-chan struct{}, release func()) {
+	until := make(chan struct{})
+
+	return w.next(until), func() { close(until) }
+}
+
+func (w *PassWatch) next(until chan struct{}) <-chan struct{} {
 	ch := make(chan struct{})
 
 	w.s.mu.Lock()
@@ -50,6 +71,7 @@ func (w *PassWatch) Next() <-chan struct{} {
 
 	w.mu.Lock()
 	w.waiting = append(w.waiting, ch)
+	w.until = until
 	w.mu.Unlock()
 
 	w.s.wakeUp()
@@ -60,4 +82,60 @@ func (w *PassWatch) Next() <-chan struct{} {
 // Exited returns a channel closed once s's dispatcher has returned.
 func Exited(s *Scheduler) <-chan struct{} {
 	return s.exited
+}
+
+// Launch is one batch the dispatcher launched.
+type Launch struct {
+	Source SourceID
+	Tenant TenantID
+	Items  int
+}
+
+// LaunchLog records the order the dispatcher launches batches in, which the
+// batches a workload receives do not show: each comes from its own goroutine.
+type LaunchLog struct {
+	mu  sync.Mutex
+	log []Launch
+}
+
+// WatchLaunches sets s's launch hook.
+func WatchLaunches(s *Scheduler) *LaunchLog {
+	l := &LaunchLog{}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.onLaunch = func(so *source, batch []*entry) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		l.log = append(l.log, Launch{
+			Source: SourceID(slices.Index(s.sources, so)),
+			Tenant: batch[0].item.Key.Tenant,
+			Items:  len(batch),
+		})
+	}
+
+	return l
+}
+
+// Launches returns the launches so far, in order.
+func (l *LaunchLog) Launches() []Launch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.log)
+}
+
+// BackoffDelay is the wait after a key's n-th consecutive failure, for failure
+// counts whose waits add up to more than a clock can hold.
+var BackoffDelay = backoffDelay
+
+// SetFailures sets how many times in a row k, which must have an entry, has
+// failed, for counts too high to reach one run at a time.
+func SetFailures(s *Scheduler, src SourceID, k Key, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sources[src].tenants[k.Tenant].entries[k].failures = n
 }

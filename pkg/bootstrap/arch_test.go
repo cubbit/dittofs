@@ -25,6 +25,7 @@ var frozenExports = []string{
 	"func InitialNodeID(b *Bootstrap) (entity.NodeID, error)",
 	"func MakeRuntimeDir(environ []string) (string, error)",
 	"func (*Bootstrap).Validate(ctx context.Context, environ []string) error",
+	"func (*Bootstrap).ValidateKeys(allowMissing bool) error",
 	"func NodeID(b *Bootstrap) (entity.NodeID, error)",
 	"func WriteMissingNodeIDs(ctx context.Context, b *Bootstrap, id entity.NodeID, " +
 		"journalID func(ctx context.Context, node entity.NodeID, device entity.JournalDir) " +

@@ -2553,8 +2553,8 @@ not yet committed. The answer is advisory: [§7.2](#7.2%20Adoption%20is%20condit
 
 ### 8.3 A file's refs and the version floor
 
-    Inspect.Refs(file)   → refs in offset order
-    VersionFloor(shares) → version
+    Inspect.Refs(share, file, from) → refs in offset order
+    VersionFloor(shares)            → version
 
 `Refs` is [RFC 16 §3.1](rfc-16-metadata-store.md#3.1%20Lookups%20by%20ID%2C%20listings%2C%20and%20who%20may%20use%20them)'s `Inspect.Refs`, its one home; the engine's restart
 check holds `Inspect` for it. It lets the engine check the journal's offloaded bits against the refs after

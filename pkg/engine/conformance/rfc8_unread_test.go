@@ -628,6 +628,12 @@ func restartWithUnreadClone(t *testing.T) (*unread, []byte) {
 		t.Fatalf("CommitExistence of the source: %v", err)
 	}
 
+	// The write's roll took a spare the pool makes back in real time; the
+	// clone's reservation is refused unless it finds all it holds at once.
+	const cloneSpares = (unreadChunk+enginetest.SegmentCap-1)/enginetest.SegmentCap + 1
+
+	f.AwaitSpares(cloneSpares)
+
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 
@@ -708,7 +714,9 @@ func TestRFC8A_AReRunLeavesABacklogCloneMarkerToTheNextStart(t *testing.T) {
 
 	got := make([]byte, unreadChunk)
 
-	eventually(t, "the rebuilt clone finishing", func() bool {
+	// The rebuilt clone's hold on its source is refused until the start serves
+	// the source's shard, and is asked again a backoff later on the test clock.
+	advanceUntil(t, u.f, "the rebuilt clone finishing", func() bool {
 		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, got)
 		return err == nil
 	})

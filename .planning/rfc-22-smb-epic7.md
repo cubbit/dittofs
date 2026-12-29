@@ -37,11 +37,10 @@ T7.2a ([#9047](https://github.com/cubbit/dittofs/pull/9047)), T7.5a
 ([#8852](https://github.com/cubbit/dittofs/pull/8852)), for the directory rows, are merged. The
 stream rows wait for the store's named streams, which no epic owns yet (the SMB plan's §6.5). E3's
 T3.8, the error table, for the subtasks whose tests assert its statuses: T7.2b, T7.5b, T7.6b and
-T7.7. The four `OpenRequest` fields of RFC 17 §5.3 that `pkg/vfs` does not have yet:
-`DirectoryOnly`, `NonDirectory` and `RefuseSymlink`
-([#9071](https://github.com/cubbit/dittofs/pull/9071), open) for T7.4 and T7.5b, and
+T7.7. The four `OpenRequest` fields of RFC 17 §5.3, merged: `DirectoryOnly`, `NonDirectory` and
+`RefuseSymlink` ([#9071](https://github.com/cubbit/dittofs/pull/9071)) for T7.4 and T7.5b, and
 `OverwriteMarkers` with the markers a create stores
-([#9072](https://github.com/cubbit/dittofs/pull/9072), open, stacked on it) for T7.5b. They are no
+([#9072](https://github.com/cubbit/dittofs/pull/9072)) for T7.5b. They are no
 part of this estimate. E1's state types and open table are used where they have landed.
 
 **Blocks:** E8; partly E6, E9, E11, E12 and E13.
@@ -142,7 +141,7 @@ cited by number and title and not copied.
 | R14 | `FILE_DELETE_ON_CLOSE` on a stream `CREATE` that asks `DELETE`, by its bit or by `GENERIC_ALL` (R4), is `STATUS_NOT_SUPPORTED`, decided from the request before any open state changes. | invariant | RFC 22 §12.1 | T7.5b |
 | R15 | A missing last component is `STATUS_OBJECT_NAME_NOT_FOUND` and a missing earlier one `STATUS_OBJECT_PATH_NOT_FOUND`. An earlier component that is a symlink is `STATUS_STOPPED_ON_SYMLINK` with that link's target in a `CREATE`'s path, with or without `FILE_OPEN_REPARSE_POINT`, and `STATUS_OBJECT_PATH_NOT_FOUND` in a rename target's. Any other earlier component that is no directory is `STATUS_OBJECT_PATH_NOT_FOUND`. | invariant | RFC 22 §12.4, §16.5 | T7.3 |
 | R16 | An allocation size above the end of file succeeds, reserves nothing and changes neither the end of file nor the reported allocation, so on an empty file the reply's `AllocationSize` is 0; an `AlSi` never truncates. | invariant | RFC 22 §9.3 | T7.5b |
-| R33 | `ExtA` is `CreateArgs.Xattrs`: set on a file the `Open` creates, in its transaction and in the list's order, with no right asked on the new file. Names match without case by `ChangeXattrs`'s rule: a later value replaces the earlier one and keeps the first spelling, and an empty value removes. A refused name, value or count creates nothing, and an existing file keeps its attributes. A value past the share's value bound, or a list whose values together pass it, a repeated name counting each time, is `STATUS_EA_TOO_LARGE`. `FILE_NO_EA_KNOWLEDGE` beside `ExtA` is `STATUS_ACCESS_DENIED`. | invariant | RFC 17 §3.1, RFC 7 §2.7, RFC 22 §9.5, §16.5, Appendix D | T7.1, T7.5a, T7.5b |
+| R33 | `ExtA` is `CreateArgs.Xattrs`: set on a file the `Open` creates, in its transaction and in the list's order, with no right asked on the new file. Names match without case by `ChangeXattrs`'s rule: a later value replaces the earlier one and keeps the first spelling, and an empty value removes. A refused name, value or count creates nothing. On a file the `Open` overwrites or supersedes the list goes over its own attributes, asks `FILE_WRITE_EA` and is judged before the content goes; a file only opened keeps its attributes. A value past the share's value bound, or a list whose values together pass it, a repeated name counting each time, is `STATUS_EA_TOO_LARGE`. `FILE_NO_EA_KNOWLEDGE` beside `ExtA` is `STATUS_ACCESS_DENIED`. | invariant | RFC 17 §3.1, §5.3, RFC 7 §2.7, RFC 22 §9.5, §16.5, Appendix D | T7.1, T7.5a, T7.5b |
 | R34 | An unknown create context is ignored. `DHnQ` beside `DHnC` is ignored; `DH2Q` beside `DHnQ`, `DHnC` or `DH2C`, `DH2C` beside `DHnQ` or `DHnC`, and a listed context carried twice are `STATUS_INVALID_PARAMETER`. | invariant | RFC 22 Appendix D, §16 | T7.1, T7.5b |
 | R37 | The reply's `CreateAction` is `FILE_CREATED` when `OpenResult.Created` is set, and otherwise `FILE_SUPERSEDED`, `FILE_OVERWRITTEN` or `FILE_OPENED` by the disposition. Its times, `AllocationSize`, `EndOfFile` and `FileAttributes` are those of `OpenResult.File`, mapped as RFC 22 §16.3 maps them. | MUST | MS-SMB2 2.2.14, RFC 22 §9.3, §16.3 | T7.4, T7.5b |
 | R38 | A field value nothing maps, in a `CREATE` of a file, is refused before `Open`: a `CreateDisposition` above 5, a `ShareAccess` bit above 7 or an option bit of `0xFF000000` is `STATUS_INVALID_PARAMETER`, `FILE_RESERVE_OPFILTER` or the bit `0x80` `STATUS_NOT_SUPPORTED`, and an `ImpersonationLevel` above 3 `STATUS_BAD_IMPERSONATION_LEVEL`. Every other option bit Appendix D omits is a hint, accepted and ignored, except beside `FILE_DIRECTORY_FILE` (R42). | MUST | RFC 22 §16, MS-SMB2 2.2.13, MS-FSA 2.1.5.1; smbtorture's `smb2.create.gentest` and `smb2.create.impersonation` | T7.4, T7.5b |
@@ -168,8 +167,8 @@ cited by number and title and not copied.
 |---|-------------|------|--------|----------|
 | R23 | A `WRITE` is unstable unless it carries `SMB2_WRITEFLAG_WRITE_THROUGH`, the open has `FILE_WRITE_THROUGH`, or the open is persistent or its share continuously available. | invariant | RFC 22 §9.4 | T7.6b |
 | R24 | A stable write and a `FLUSH` are answered once the journal has synced every covered byte, the existence commit of every pending overwrite of committed content has committed and, where the range covers committed content, a recorded sync mark covers the sync. An append or hole fill waits for no existence commit. | MUST | RFC 22 §9.4 | T7.6b, T7.7 |
-| R25 | A `FLUSH` through an open whose loss sequence is behind the file's is `STATUS_UNEXPECTED_IO_ERROR`, once per open, except as RFC 8 §5.1 says for a device re-initialisation. | invariant | RFC 22 §9.4, §16.5 | T7.7 |
-| R26 | A read that reaches `MinimumCount` with at least one byte is answered with the bytes read. One that meets `ErrUnavailable` below it, or with no byte read, is never answered short or empty: E9's T9.5 holds it, `STATUS_UNEXPECTED_IO_ERROR` past the pending timeout, and until T9.5 it is that status at once. One that meets `ErrIO` there is `STATUS_UNEXPECTED_IO_ERROR` at once, never held, and one that meets `ErrCorrupt` or `ErrLost` is answered at once with the status E3's O6 settles for it. | invariant | RFC 22 §9.4, §16.5, RFC 17 §5.2 | T7.6b |
+| R25 | A `FLUSH` through an open whose loss sequence is behind the file's is `STATUS_IO_DEVICE_ERROR`, once per open, except as RFC 8 §5.1 says for a device re-initialisation. | invariant | RFC 22 §9.4, §16.5 | T7.7 |
+| R26 | A read that reaches `MinimumCount` with at least one byte is answered with the bytes read. One that meets `ErrUnavailable` below it, or with no byte read, is never answered short or empty: E9's T9.5 holds it, `STATUS_IO_DEVICE_ERROR` past the pending timeout, and until T9.5 it is that status at once. One that meets `ErrIO` there is `STATUS_IO_DEVICE_ERROR` at once, never held, and one that meets `ErrCorrupt` or `ErrLost` is answered at once with the status E3's O6 settles for it. | invariant | RFC 22 §9.4, §16.5, RFC 17 §5.2 | T7.6b |
 | R27 | A reply is never padded with zeros for bytes that were not read. | invariant | RFC 17 §5.2 | T7.6b |
 | R28 | `READ` and `WRITE` payloads are not copied by the adapter: the data is a slice of the receive buffer or the buffer the service filled, sent in one gathered write. A reply inside a compound is the exception: `core` copies it once into the joined record (RFC 20 §4.7). So are signing and encryption, as RFC 20 §5.5 says. | invariant | RFC 20 §5.3, §5.5 | T7.6a, T7.6b |
 | R29 | A `WRITE`'s buffer is kept until the request has its final answer and every borrower has released it, and a create-context value kept past its request is copied. | invariant | RFC 20 §5.3 | T7.5b, T7.6b |
@@ -187,8 +186,9 @@ cited by number and title and not copied.
 - **D1, one table per session, keyed by the volatile half.** The entry holds the persistent half,
   the tree, the `OpenRef` and write-through. Lookup compares both halves and the tree.
   `Get` answers a copy of the entry, so T7.2a has a method that changes an entry under the table's
-  lock, for E8's `Position` and `Mode` rows (T8.4b). E8 also adds to the entry an `Access` field
-  (T8.3d) and `Position` and `Mode` fields (T8.4b), which this document allows. RFC 22 §9.4 keeps
+  lock, for E8's `Position` and `Mode` rows (T8.4b). `CREATE` keeps the granted access in the entry's
+  `Access` (T7.5b), which `FLUSH` reads (T7.7) and E8's queries and sets do. E8 also adds to the entry
+  `Position` and `Mode` fields (T8.4b), which this document allows. RFC 22 §9.4 keeps
   write-through with the service's open, set by `OpenRequest.WriteThrough`, which E10's T10.2a builds.
   Until then this field holds the mark; after it the field stays, and only answers queries of the
   mode ([epic 10](rfc-22-smb-epic10.md) §9). Marker: `decision:` at the table.
@@ -212,7 +212,7 @@ cited by number and title and not copied.
 
   | Form | `CREATE` | Rename target |
   |------|----------|---------------|
-  | starts with `\`, as in `\dir` | `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9), before any other refusal | `STATUS_OBJECT_NAME_INVALID` |
+  | starts with `\`, as in `\dir` | `STATUS_INVALID_PARAMETER` (MS-SMB2 3.3.5.9), before any other refusal | `STATUS_INVALID_PARAMETER` (MS-FSA 2.1.5.15.12) |
   | starts with `:`, as in `:s` | `STATUS_OBJECT_NAME_INVALID` | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
   | names a stream, as in `b:s` | the stream | `STATUS_NOT_SUPPORTED` (RFC 22 §12.1) |
   | `b::$DATA` | the file `b` | the name `b` |
@@ -225,7 +225,7 @@ cited by number and title and not copied.
   for each caller.
 
   A name that starts with `:` takes that row whatever follows. An empty `CREATE` name is the root,
-  and an empty rename target is `STATUS_OBJECT_NAME_INVALID`. `.` and `..` are refused by the parser
+  and an empty rename target is `STATUS_INVALID_PARAMETER`. `.` and `..` are refused by the parser
   because `Lookup` would resolve them. An empty component, `.` and `..` are names
   [RFC 7 §3.2](../docs/internals/rfcs/rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)
   refuses (RFC 22 §16.5). Refusing `dir\` is stricter than MS-FSA 2.1.5.1, which strips a trailing
@@ -262,7 +262,7 @@ internal/adapter/smb/
     close.go         CLOSE: structs, handler                   [T7.1, T7.7]
     read.go          READ: structs, handler                    [T7.6b]
     write.go         WRITE: structs, handler                   [T7.6b]
-    flush.go         FLUSH: structs, handler                   [T7.6b, T7.7]
+    flush.go         FLUSH: structs, handler                   [T7.7]
     codec_gen.go     generated from those structs              [T7.1, T7.6b]
     table.go         the rows added to the command table       [T7.5b to T7.7]
     handlers.go      the read pool's field                     [T7.6b]
@@ -366,32 +366,33 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Track:** C. **Depends on:** T7.2a, E3's T3.8.
 - **Covers:** R21, R22.
 - **Deliverables:**
-  - One function that turns a request's `FileId` into an open: the all-ones `FileId` of a related
-    member takes the chain's current open, which is checked against the member's tree and
-    refused `STATUS_FILE_CLOSED` when it is of another.
-  - A removal by a member of the chain clears the chain's current open when that open is the one
-    removed, and leaves it otherwise.
-  - A related member whose current open is a pipe looks it up again with `Get`, since another
-    request can close it in the middle of the chain ([epic 1](rfc-22-smb-epic1.md)). It lands with
-    E6's endpoint field (D5).
+  - One function that turns a request's `FileId` into an open. A related member is on the chain's
+    current open whatever `FileId` it sends (MS-SMB2 3.3.5.2.7.2), and is refused
+    `STATUS_INVALID_HANDLE` when the members before it used and made none; one with no `FileId`, as
+    an `ECHO`, leaves the current open as it was, where that section refuses what follows it. The all-ones `FileId` in
+    any other request names no open, `STATUS_FILE_CLOSED`.
+  - `State.Chained`, which the router sets for a related member that follows another.
+  - The current open looked up in the table again for each related member, on the member's tree. One
+    that a member of the chain, another request or its tree's disconnect closed is
+    `STATUS_FILE_CLOSED`, a pipe's included ([epic 1](rfc-22-smb-epic1.md)), with nothing to clear.
   - For a service call on an open answered `ErrState` (`BadState`, `StaleState` or `StaleClient`):
-    the reply `STATUS_FILE_CLOSED`, the entry removed and, when that open is the chain's current
-    one, the current open cleared.
-  - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry and the current open left
-    (R22).
+    the reply `STATUS_FILE_CLOSED` and the entry removed.
+  - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry left (R22).
 - **Acceptance criteria:**
   - A related member after a failed `CREATE`, or after its own chain's `CLOSE`, is refused.
   - An open the service answers gone is `STATUS_FILE_CLOSED` and leaves the table; a later request
     with the same `FileId` finds no entry and calls nothing.
 - **Tests:**
-  - A table over the resolution function, with the chain's current open set, cleared by a removal
-    and of another tree: catches a current open that outlives its close.
+  - A table over the resolution function, with the chain's current open set, removed and of another
+    tree: catches a current open that outlives its close.
+  - A related member that sends another open's `FileId`, and one that sends a `FileId` that names
+    nothing: each is served on the current open. Catches a member that acts on the file it names.
   - A `vfstest.Faults` wrapper answering a service call on an open with `ErrState` `BadState`,
     `StaleState` and `StaleClient`, each in turn, then the same `FileId` sent again: catches an
     error answered with another status and an entry left behind. The same with `NotYours`, whose
     entry is still in the table: catches a live open dropped.
-  - A member whose own `FileId` names a gone open that is not the chain's current one, then a related
-    member: it is served on the current open. Catches a current open cleared by another's removal.
+  - An open that is not the chain's current one removed, then a related member: it is served on the
+    current open. Catches a current open lost to another's removal.
   - A pipe removed between two members of a related chain, once E6's field exists: catches a
     member served from a closed pipe.
 - **Rules:** rule 1; rule 10.
@@ -445,7 +446,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 - **Track:** C. **Depends on:** S2; T7.1, for the `CREATE` structs of its golden file
   and the option constants its bits are compared with; the three `OpenRequest` fields of
-  [#9071](https://github.com/cubbit/dittofs/pull/9071), open.
+  [#9071](https://github.com/cubbit/dittofs/pull/9071).
 - **Covers:** R4, R5, R6, R7, R37, R38, R42, R43, R44, R45.
 - **Deliverables:**
   - In `internal/adapter/translate`, next to `AccessRights`: the file generic mapping,
@@ -516,7 +517,7 @@ pkg/vfs, internal/vfs, pkg/metadata
   - A create whose list holds `Foo`, then `foo` with another value, and one whose list sets `Bar`,
     then `bar` with an empty value: the first file has one attribute, `Foo` with the second value,
     the second has none. Catches names compared by bytes and an empty value stored.
-  - An open of an existing file carrying a list: catches attributes written over an existing file.
+  - An open of an existing file carrying a list, which does not overwrite it: catches attributes written over an existing file.
 - **Rules:** rule 1; rule 8.
 
 ### T7.5b The `CREATE` row
@@ -525,7 +526,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 - **Track:** C. **Depends on:** T7.1, T7.2a, T7.2b, T7.4, T7.3, T7.5a, E3's T3.8; the four
   `OpenRequest` fields of [#9071](https://github.com/cubbit/dittofs/pull/9071) and
-  [#9072](https://github.com/cubbit/dittofs/pull/9072), both open; the store's named streams (the
+  [#9072](https://github.com/cubbit/dittofs/pull/9072); the store's named streams (the
   SMB plan's §6.5) for its stream rows.
 - **Covers:** R1, R2, R3, R5, R8, R9, R10, R11, R12, R14, R16, R29, R33, R34, R37, R38, R42, R43,
   R44, R45.
@@ -557,7 +558,7 @@ pkg/vfs, internal/vfs, pkg/metadata
   - `Create.Attrs` and `OverwriteMarkers` from the request's `FileAttributes` (R44).
   - After `Add`, the entry copied into `State.Slot` and `State.Current` pointed at it, the chain's
     current open that [epic 1](rfc-22-smb-epic1.md) gives this epic to set.
-  - If this subtask merges after E8's T8.3d, `OpenResult.Granted` kept as the entry's `Access`.
+  - `OpenResult.Granted` kept as the entry's `Access`.
   - A refused `Add` answered with its status: a disconnected tree's as
     `STATUS_NETWORK_NAME_DELETED`, its open closed as D3 says; any other with no second call.
 - **Acceptance criteria:**
@@ -697,8 +698,7 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Track:** C. **Depends on:** T7.1, T7.2b, T7.5b, T7.6a, E3's T3.8.
 - **Covers:** R9, R23, R24, R26, R27, R28, R29, R30, R31, R36, R39, R40.
 - **Deliverables:**
-  - The `READ`, `WRITE` and `FLUSH` structs in `ops/read.go`, `ops/write.go` and `ops/flush.go`,
-    and the `READ` and `WRITE` rows, with dispatch to a pipe or a file.
+  - The `READ` and `WRITE` structs in `ops/read.go` and `ops/write.go`, and their rows, with dispatch to a pipe or a file.
   - A `Bound` hook on `READ`'s row that sizes the reply by the request's count, so `core` does not
     reserve the 8 MiB maximum for every `READ`. A count up to 8 MiB is lowered to what fits the room
     `core` hands the hook, never below one byte, as `Invocation.Bound` asks. The hook only lowers:
@@ -726,12 +726,13 @@ pkg/vfs, internal/vfs, pkg/metadata
     available stability is the service's (RFC 17 V19).
 - **Acceptance criteria:**
   - A read that meets `ErrUnavailable` below `MinimumCount`, or with no byte read, is
-    `STATUS_UNEXPECTED_IO_ERROR` at once, with no bytes; one that reaches `MinimumCount` with at least
+    `STATUS_IO_DEVICE_ERROR` at once, with no bytes; one that reaches `MinimumCount` with at least
     one byte is answered with the bytes read. E9's T9.5 adds the table's `Hold`, and with it §18's
     `STATUS_PENDING`.
   - Decode and encode allocate nothing.
 - **Tests:**
-  - Golden vectors of `READ`, `WRITE` and `FLUSH` in the SMB codec's suite, and their fuzz:
+  - T7.7's tests that send a `READ` or a `WRITE`: a closed `FileId` in a `READ`, and its two chains.
+  - Golden vectors of `READ` and `WRITE` in the SMB codec's suite, and their fuzz:
     catches a field at the wrong offset.
   - A `WRITE` in the harness, without a socket, with a wrapper recording the service's `Write`,
     asserting that its data is a slice of the request bytes handed in: catches a copy made in the
@@ -762,7 +763,7 @@ pkg/vfs, internal/vfs, pkg/metadata
   - `testing.AllocsPerRun` on each codec, registered in the `unit/adapter-allocs` cell: catches an
     escape on the data path; the slice tests above catch copies.
   - A read ended by `ErrUnavailable` from `vfstest.Faults`, with a `MinimumCount` of 0 and no byte
-    read, below `MinimumCount` and at it: `STATUS_UNEXPECTED_IO_ERROR` with no bytes twice, then the
+    read, below `MinimumCount` and at it: `STATUS_IO_DEVICE_ERROR` with no bytes twice, then the
     bytes. The same with `ErrIO`, and with `ErrCorrupt` and `ErrLost`, each with the
     status of its row in T3.8's table, which E3's O6 settles. Catches a short, empty or
     zero-padded reply. §18's remote-outage row, with its `STATUS_PENDING`, is T9.5's.
@@ -789,10 +790,12 @@ pkg/vfs, internal/vfs, pkg/metadata
 
 **Subtask T7.7 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** T7.2b, T7.5b, T7.6b, E3's T3.8.
+- **Track:** C. **Depends on:** T7.2b, T7.5b, E3's T3.8.
 - **Covers:** R24, R25, R41.
 - **Deliverables:**
-  - `FLUSH` as `Commit`.
+  - `FLUSH` as `Commit` of the whole file, `STATUS_ACCESS_DENIED` through an open that may neither
+    write nor append (MS-SMB2 3.3.5.11), and success on a file with no content, a directory or a
+    symlink.
   - `CLOSE` as `Close`. When the request asks for the post-query attributes, one `GetAttr` comes
     before it, since `Close` answers no `File` and can delete the file, mapped by T7.4's functions; a
     `GetAttr` that fails clears the reply's flag and the `Close` still runs (R41). The entry is removed
@@ -803,7 +806,8 @@ pkg/vfs, internal/vfs, pkg/metadata
 - **Acceptance criteria:**
   - A loss is reported to each open once; a second `FLUSH` on the same open succeeds.
   - A closed `FileId` names nothing.
-- **Tests:**
+- **Tests:** those that send a `READ` or a `WRITE` are written with T7.6b, and the pipe's with T6.3.
+  - Golden vectors of `FLUSH` in the SMB codec's suite, and its fuzz.
   - A `CLOSE` with the flag and one without, on a file written since its `CREATE`; one with the flag
     on a delete-on-close file, which has the attributes and leaves no name; and one whose `GetAttr` a
     fault wrapper fails, the flag 0, the fields 0 and the open closed. Catches stale attributes, a
@@ -878,7 +882,6 @@ flowchart LR
   T3 --> T8
   T6 --> T7["T7.6b READ and WRITE"]
   T6 --> T8["T7.7 FLUSH and CLOSE"]
-  T7 --> T8
   classDef sync fill:none,stroke:#888,stroke-width:2px
   class S2 sync
 ```
@@ -920,8 +923,7 @@ A suggestion only: one pull request per subtask works as well.
     volume serial `FsVolume` reports as `VolumeId` (R12). E8 takes T7.5b's function for the serial.
   - **O8, the type options.** RFC 22 §6.1 maps both (R42) and adds the refusal of a symlink (R43). SMB
     sets `DirectoryOnly`, `NonDirectory` and `RefuseSymlink`, and not `RegularOnly` (RFC 17 §3.0), so
-    `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` no longer opens a directory. E8's T8.4b waits
-    for the fields, as T7.4 and T7.5b do.
+    `FILE_NON_DIRECTORY_FILE` with `FILE_OPEN_REPARSE_POINT` no longer opens a directory.
   - **O9, a `READ` with no byte to answer.** RFC 22 §16.5 has the end-of-file row (R26, R36).
   - **O10, `CREATE`'s `FileAttributes`.** RFC 22 §16.3 maps them (R44). `smb2.create.gentest` is a known
     failure of §18, since `TEMPORARY` and `OFFLINE` are not stored.

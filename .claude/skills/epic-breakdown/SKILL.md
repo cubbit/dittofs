@@ -414,8 +414,8 @@ Compute each pull request's man-days from the subtask lines, for example
 pull requests' man-days add up to the epic total. Each pull request's description names the
 RFC and every subtask it delivers, one id per mention (`RFC 1, T4.1, T4.2`), and closes
 the issue of each subtask it finishes with its own `Closes #<N>` line: that line is what
-maps the pull request to the subtask. A subtask it finishes only in part is named, not
-closed.
+maps the pull request to the subtask. A subtask it finishes only in part is
+named with `Part of #<N>` at the start of a line of its own, not closed.
 
 ## Step 6 — GitHub issues: at each merge
 

@@ -56,6 +56,18 @@ func sambaReply(dialect uint16, capabilities uint32, at uint64, cs ...negotiateC
 	}
 }
 
+// capturedFile is the file the reference server's client wrote and read back.
+var capturedFile = []byte("[libdefaults]\n" +
+	"    default_realm = DITTOFS.AD\n" +
+	"    dns_lookup_realm = false\n" +
+	"    dns_lookup_kdc = false\n" +
+	"[realms]\n" +
+	"    DITTOFS.AD = {\n" +
+	"        kdc = 10.89.78.10\n" +
+	"    }\n" +
+	"[domain_realm]\n" +
+	"    .dittofs.ad = DITTOFS.AD\n")
+
 // vectors is the codec's golden suite: the reference server's captured
 // messages, and one more of each kind for every row Table gains.
 var vectors = []vector{
@@ -145,6 +157,26 @@ var vectors = []vector{
 		Flags: 1, CreationTime: 0x0807060504030201, LastAccessTime: 0x1817161514131211, LastWriteTime: 0x2827262524232221, ChangeTime: 0x3837363534333231,
 		AllocationSize: 0x4847464544434241, EndOfFile: 0x5857565554535251, FileAttributes: 0x64636261,
 	}},
+	{"FLUSH", false, "flush-request", 0x0311, &flushRequest{FileIDPersistent: 0x0807060504030201, FileIDVolatile: 0x1817161514131211}},
+	{"FLUSH", true, "flush-reply", 0x0311, &flushResponse{}},
+	{"READ", false, "samba-io-read-request", 0x0311, &readRequest{readMessage: readMessage{
+		Length: 0xcd, FileIDPersistent: 0xa07838a2, FileIDVolatile: 0xbcf877bc,
+	}, Sent: 0xcd}},
+	{"READ", false, "read-fields-request", 0x0210, &readRequest{readMessage: readMessage{
+		Length: 0x00030201, Offset: 0x1817161514131211, FileIDPersistent: 0x2827262524232221, FileIDVolatile: 0x3837363534333231,
+		MinimumCount: 0x44434241, Channel: 0x54535251,
+	}, Sent: 0x00030201}},
+	{"READ", true, "samba-io-read-reply", 0x0311, &readResponse{Data: &resources.Buf{B: capturedFile}}},
+	{"READ", true, "read-empty-reply", 0x0311, &readResponse{Data: &resources.Buf{}}},
+	{"WRITE", false, "samba-io-write-request", 0x0311, &writeRequest{writeMessage{
+		FileIDPersistent: 0x56043216, FileIDVolatile: 0x617f4504, Data: capturedFile,
+	}}},
+	{"WRITE", false, "write-fields-request", 0x0210, &writeRequest{writeMessage{
+		Offset: 0x1817161514131211, FileIDPersistent: 0x2827262524232221, FileIDVolatile: 0x3837363534333231,
+		Channel: 0x54535251, Flags: 0x64636261, Data: []byte("qrs"),
+	}}},
+	{"WRITE", true, "samba-io-write-reply", 0x0311, &writeResponse{Count: 0xcd}},
+	{"WRITE", true, "write-count-reply", 0x0311, &writeResponse{Count: 0x04030201}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},
@@ -191,6 +223,11 @@ var vectors = []vector{
 	{"TREE_CONNECT", true, "samba-tree-treeconnect-ipc-reply", 0x0311, &treeConnectResponse{ShareType: 2, MaximalAccess: 0x001F00A9}},
 	{"TREE_DISCONNECT", false, "samba-tree-treedisconnect-request", 0x0311, &treeDisconnectRequest{}},
 	{"TREE_DISCONNECT", true, "samba-tree-treedisconnect-reply", 0x0311, &treeDisconnectResponse{}},
+	{"LOCK", false, "samba-lock-lock-list-refused-request", 0x0311, &wire.LockRequest{
+		FileIDPersistent: 0x55978c3c, FileIDVolatile: 0xcb4a4306,
+		Locks: []wire.LockElement{{Offset: 9999, Length: 1, Flags: 0x11}, {Offset: 9999, Length: 1, Flags: 0x01}},
+	}},
+	{"LOCK", true, "samba-lock-lock-reply", 0x0311, &wire.LockResponse{}},
 }
 
 // golden reads one of wire's golden messages.
@@ -212,8 +249,8 @@ func golden(t testing.TB, name string) []byte {
 	return b
 }
 
-// A tag's max that a named size bounds is that size: an IOCTL carries as much
-// as NEGOTIATE says it may, and a NEGOTIATE and the validation of it take the
+// A tag's max that a named size bounds is that size: an IOCTL, a READ and a
+// WRITE carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
 // same dialects.
 func TestTheTagsMaxima(t *testing.T) {
 	for _, c := range []struct {
@@ -223,6 +260,8 @@ func TestTheTagsMaxima(t *testing.T) {
 	}{
 		{reflect.TypeFor[ioctlRequest](), "Input", maxTransfer},
 		{reflect.TypeFor[ioctlResponse](), "Output", maxTransfer},
+		{reflect.TypeFor[readResponse](), "Data", maxTransfer},
+		{reflect.TypeFor[writeMessage](), "Data", maxTransfer},
 		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
 	} {
 		f, ok := c.of.FieldByName(c.field)
@@ -231,6 +270,14 @@ func TestTheTagsMaxima(t *testing.T) {
 			t.Errorf("%s.%s tag = %q, want %s", c.of.Name(), c.field, tag, want)
 		}
 	}
+}
+
+// joined is the bytes of a reply, the data lent to it included, which it gives
+// back: a value that still lends its data differs from one read back.
+func joined(out *resources.Buf) []byte {
+	b := bytes.Join(out.AppendBuffers(nil), nil)
+	out.Release()
+	return b
 }
 
 // fresh is a zero value of c's struct.
@@ -246,8 +293,9 @@ func TestGoldenVectors(t *testing.T) {
 			t.Errorf("%s decodes to\n%+v (%d of %d bytes, %v)\nwant\n%+v", v.file, got, n, len(body), err, v.want)
 		}
 		var out resources.Buf
-		if err := v.want.EncodeWire(v.dialect, &out); err != nil || !bytes.Equal(out.B, body) {
-			t.Errorf("%s: its fields encode to\n%x (%v)\nwant\n%x", v.file, out.B, err, body)
+		err := v.want.EncodeWire(v.dialect, &out)
+		if b := joined(&out); err != nil || !bytes.Equal(b, body) {
+			t.Errorf("%s: its fields encode to\n%x (%v)\nwant\n%x", v.file, b, err, body)
 		}
 	}
 }
@@ -346,9 +394,9 @@ func FuzzCodec(f *testing.F) {
 		if err := got.EncodeWire(v, out); err != nil {
 			t.Fatalf("%T: a decoded value does not encode: %v", got, err)
 		}
-		again := fresh(pick)
-		if m, err := again.DecodeWire(out.B, v); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
-			t.Fatalf("%T: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, got, out.B, again, m, len(out.B), err)
+		again, sent := fresh(pick), joined(out)
+		if m, err := again.DecodeWire(sent, v); err != nil || m != len(sent) || !reflect.DeepEqual(again, got) {
+			t.Fatalf("%T: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, got, sent, again, m, len(sent), err)
 		}
 	})
 }

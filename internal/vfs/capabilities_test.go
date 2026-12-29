@@ -78,7 +78,7 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 				return err
 			},
 			"ListShares": func(c vfs.Call) error {
-				shares, err := s.ListShares(ctx, c)
+				shares, err := s.ListShares(ctx, c, "")
 				if err == nil && len(shares) == 0 {
 					return vfs.ErrWrongSecurity // left out, as its minimums refuse it
 				}
@@ -243,7 +243,7 @@ func TestPrivilegeOnEveryCallDecidesWherePrivilegeCounts(t *testing.T) {
 		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		// bob owns f, so the admin has no owner's right to its mode.
 		bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
-		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
+		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil, nil)
 		n.must(t, err)
 		deny := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 		for _, f := range []vfs.Handle{h, n.fs.Root} {
@@ -513,7 +513,7 @@ func TestHostCallsMeetTheRulesAndAZeroProfileMeetsTheMinimums(t *testing.T) {
 		t.Errorf("a host's Root of a share its rules refuse: %v, want ErrAccess (handle %v)", err, h)
 	}
 	// A host's ListShares leaves the share out.
-	list, err := s.ListShares(ctx, host)
+	list, err := s.ListShares(ctx, host, "")
 	s.must(t, err)
 	for _, i := range list {
 		if i.Name == "data" {

@@ -3,10 +3,12 @@ package durability_test
 import (
 	"context"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // TestTheLossRingLivesPerInstanceAndItsDedupPerDirectory catches a reopen
@@ -583,5 +585,80 @@ func TestAGapRestartsTheServedWindow(t *testing.T) {
 	}
 	if !slices.Equal(counters, want) {
 		t.Fatalf("the re-placed events carry the write counters %v, want exactly %v: the four events no read carried and event 100's, which the gap restart re-reports — a counter the window did not want names a loss the second read served and the restart hid", counters, want)
+	}
+}
+
+// TestPlaceSuppressesASplitRemainderCoveredByAnEarlierReadLoss pins the
+// reopen dedup across a split settlement: a remainder extent already covered
+// by an earlier read loss of the same dropped record and offloaded bit is not
+// republished, while a corrected part at a different bit is.
+func TestPlaceSuppressesASplitRemainderCoveredByAnEarlierReadLoss(t *testing.T) {
+	e := newEnv(t)
+	v := core.Version{Counter: 3}
+	full := core.LossEvent{File: file(2), Extent: core.Extent{Off: 0, Len: 16}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: true, Synced: true}
+	e.d.Place(full, 9)
+	if got := e.d.Losses(); len(got) != 1 {
+		t.Fatalf("the first instance's ring = %+v, want the placed loss read once", got)
+	}
+
+	reopen := e.newDurability()
+	remainder := core.LossEvent{File: file(2), Extent: core.Extent{Off: 8, Len: 8}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: true, Synced: true}
+	reopen.Place(remainder, 9)
+	if got := reopen.Stats().Losses; len(got) != 0 {
+		t.Fatalf("the reopen's ring = %+v, want the covered remainder suppressed", got)
+	}
+
+	corrected := core.LossEvent{File: file(2), Extent: core.Extent{Off: 0, Len: 8}, Version: v,
+		Reason: core.LossAcknowledged, Offloaded: false, Synced: true}
+	reopen.Place(corrected, 9)
+	got := reopen.Stats().Losses
+	if len(got) != 1 || got[0].Extent != corrected.Extent || got[0].Offloaded {
+		t.Fatalf("the reopen's ring = %+v, want the corrected bit part reported", got)
+	}
+}
+
+// TestNamedCountsAcknowledgedFragmentsCoveringThePiece pins the planner's
+// named answer over an acknowledged loss split into covering fragments.
+func TestNamedCountsAcknowledgedFragmentsCoveringThePiece(t *testing.T) {
+	e := newEnv(t)
+	v := core.Version{Counter: 3}
+	for _, off := range []int64{0, 8} {
+		e.d.Place(core.LossEvent{File: file(2), Extent: core.Extent{Off: off, Len: 8}, Version: v,
+			Reason: core.LossAcknowledged, Synced: true}, 9)
+	}
+	if !e.d.Named(9, core.Extent{Off: 0, Len: 16}) {
+		t.Fatal("Named over the covered extent = false, want true from the two fragments")
+	}
+	if e.d.Named(9, core.Extent{Off: 0, Len: 17}) {
+		t.Fatal("Named over an extent the fragments do not cover = true, want false")
+	}
+}
+
+// TestNamedDoesNotCountUnsyncedFragmentsAsCoveringAPiece pins that union
+// coverage ignores fragments whose record was placed but never synced, so a
+// full extent over them is not named and the open's planner still owes its
+// durable loss record.
+func TestNamedDoesNotCountUnsyncedFragmentsAsCoveringAPiece(t *testing.T) {
+	e := newEnv(t)
+	if err := e.seam.Schedule(kit.FailingFrom(kit.OpSync, "*.seg", 1, 0, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	v := core.Version{Counter: 3}
+	for _, off := range []int64{0, 8} {
+		l := loss(10)
+		l.Extent = core.Extent{Off: off, Len: 8}
+		l.Version = v
+		l.Reason, l.Synced = core.LossAcknowledged, true
+		if _, err := e.d.Lose(context.Background(), l); err == nil {
+			t.Fatalf("Lose of fragment [%d,%d) = nil, want its failed sync", off, off+8)
+		}
+		if !e.d.PlacedUnsynced(l.Seq, l.Extent) {
+			t.Fatalf("PlacedUnsynced of fragment [%d,%d) = false, want true", off, off+8)
+		}
+	}
+	if e.d.Named(10, core.Extent{Off: 0, Len: 16}) {
+		t.Fatal("Named over two unsynced fragments = true, want false: no durable record covers the piece")
 	}
 }

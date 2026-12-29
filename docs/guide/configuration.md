@@ -47,9 +47,15 @@ keys:
     kind: local
     local:
       file: /var/lib/dittofs/storage.key     # dfs init creates it
+  protocol:
+    kind: local
+    local:
+      file: /var/lib/dittofs/protocol.key    # dfs init creates it
 ```
 
-A fuller file adds the protocol key, logging, and the API and metrics addresses:
+Both keys are required, and they must be two different keys. The directory of each
+key file must exist before `dfs init`, which creates the file but not the directory.
+A fuller file adds logging, and the API and metrics addresses:
 
 ```yaml
 node:
@@ -118,14 +124,11 @@ Rules that catch people out:
 
 ## Not working as documented yet
 
-> **Not working as documented yet.** Two keys behave differently from
-> [the table below](#the-keys) on this version:
+> **Not working as documented yet.** `api.listen` behaves differently from
+> [the table below](#the-keys) on this version: it takes one address, and the node
+> refuses to start with a second.
 >
-> - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
->   and `dfs start` run without it.
-> - `api.listen` takes one address: the node refuses to start with a second.
->
-> `dfs config validate` passes the second of these, and also passes overlapping
+> `dfs config validate` passes a second address, and also passes overlapping
 > `adapters.listen` entries: only `dfs start` refuses them. So a clean `validate`
 > does not yet promise a clean start.
 
@@ -161,7 +164,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `logging.rotation.max_backups` | integer | `5` | Rotated files kept; `0` keeps all. |
 | `logging.rotation.max_age` | duration in whole days, or `0s` | `"720h"` | How long rotated files are kept; `0s` keeps all. Less than a day is refused, since it would mean never. |
 | `logging.rotation.compress` | boolean | `false` | Whether rotated files are compressed. |
-| `keys.<role>.kind` | `local` or `kmip` | required for `storage`; for `protocol` see [above](#not-working-as-documented-yet) | Where the role's key is held. Only the block `kind` names is read. The two roles must use two different keys. |
+| `keys.<role>.kind` | `local` or `kmip` | required | Where the role's key is held. Only the block `kind` names is read. The two roles must use two different keys. |
 | `keys.<role>.local.file` | path | required with `local` | The key file that seals new secrets. |
 | `keys.<role>.local.retired_files` | list of paths | none | Older key files that still open what they sealed, during a rotation. |
 | `keys.<role>.kmip.endpoint` | string | none | The KMIP server that holds the role's key. |
@@ -177,10 +180,10 @@ What the two keys protect:
 | Key | Protects | Needed by |
 |-----|----------|-----------|
 | `keys.storage` | the administrator's password hash and the API's signing key | `dfs init` and `dfs start` |
-| `keys.protocol` | users' NT hashes for SMB passwords, and directory bind credentials | `dfsctl user set-password`, binding to a directory, `dfs reset-admin` for an account with a uid |
+| `keys.protocol` | users' NT hashes for SMB passwords, and directory bind credentials | `dfs init` and `dfs start` |
 
-`dfs init` creates the storage key file. Nothing creates the protocol key file for
-you; the next section shows how.
+On a new installation `dfs init` creates both key files. For an installation made
+without a protocol key, the next section shows how to add one.
 
 A journal's stock is a host fact, since it depends on the device, so it is set
 in the file rather than through the management API:
@@ -197,21 +200,28 @@ and one spare per stream.
 
 ## Adding the protocol key
 
-You need `keys.protocol` before you set any user's password with
-`dfsctl user set-password` or bind to a directory. Without it, `set-password`
-answers `409 no_protocol_key`, and a directory bind credential write answers
-`409 no_role_key`.
+A new installation needs none of this: `dfs init` creates the key file. An
+installation made by an earlier build may name only `keys.storage`. `dfs start` now
+refuses it, and changes nothing:
+
+```text
+Error: /home/alice/.config/dittofs/config.yaml: keys.protocol.kind: required
+```
+
+If `keys.protocol` is there but its file was lost, put your copy of the file back
+instead: a new key does not open what the lost one sealed.
 
 > **Not available yet on this version:** a `dfs` command that writes a key file.
 > Use the short Go program below, run from your DittoFS clone (see
 > [Getting started](getting-started.md#1-build-from-source)).
 
-1. Write the key file, with the same passphrase as the storage key:
+1. Write the key file, with the same passphrase as the storage key, under a name that
+   is not in use. The program refuses a path where a file or a link already is:
 
    ```bash
    cd ~/dittofs                                   # your clone
-   mkdir -p /tmp/dfs-keygen
-   cat > /tmp/dfs-keygen/main.go <<'EOF'
+   mkdir -p ~/dittofs-data/keygen
+   cat > ~/dittofs-data/keygen/main.go <<'EOF'
    package main
 
    import (
@@ -221,29 +231,33 @@ answers `409 no_protocol_key`, and a directory bind credential write answers
    )
 
    func main() {
-   	b, err := keyprovider.GenerateKeyFile(os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"))
+   	created, err := keyprovider.CreateKeyFile(os.Args[1], os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"))
    	if err != nil {
    		panic(err)
    	}
-   	if err := os.WriteFile(os.Args[1], b, 0o600); err != nil {
-   		panic(err)
+   	if !created {
+   		panic(os.Args[1] + ": file exists")
    	}
    }
    EOF
-   go run /tmp/dfs-keygen/main.go ~/dittofs-data/protocol.key
+   go run ~/dittofs-data/keygen/main.go ~/dittofs-data/protocol.key
    ```
 
-2. Name it in the config file, under `keys`:
+2. Name it in the config file, under `keys`, beside `storage`:
 
    ```yaml
    keys:
+     storage:
+       kind: local
+       local:
+         file: /home/alice/dittofs-data/storage.key
      protocol:
        kind: local
        local:
          file: /home/alice/dittofs-data/protocol.key
    ```
 
-3. Check the file, then restart the node:
+3. Check the file, then start the node with `dfs start`:
 
    ```console
    $ dfs config validate
@@ -253,6 +267,107 @@ answers `409 no_protocol_key`, and a directory bind credential write answers
 
 Copy the key file off the host, as you did the storage key. More on key files,
 KMIP and rotation is in [Encryption](encryption.md#local-key-files).
+
+### When both roles named one key
+
+An earlier build also started with one key file in both roles, or a copy of it.
+`dfs start` now refuses that:
+
+```text
+Error: /home/alice/.config/dittofs/config.yaml: keys.storage.kind: names the same key as keys.protocol
+```
+
+Write a new key file with the program of step 1 above, under a name that is not in
+use: `protocol.key` may be the shared key itself, or a link to it.
+
+```bash
+go run ~/dittofs-data/keygen/main.go ~/dittofs-data/protocol-new.key
+```
+
+Make it the protocol key, and list the old file, the one `keys.storage` still names,
+as a retired protocol key:
+
+```yaml
+keys:
+  storage:
+    kind: local
+    local:
+      file: /home/alice/dittofs-data/storage.key
+  protocol:
+    kind: local
+    local:
+      file: /home/alice/dittofs-data/protocol-new.key
+      retired_files:
+        - /home/alice/dittofs-data/storage.key
+```
+
+Then check the file and start the node, as in step 3, and copy the new key file off the
+host. Keep the old one: the storage role still uses it.
+
+> **Do not leave out `retired_files`.** The users' SMB password hashes and the
+> directory's credentials are still sealed under the old key. Without the entry,
+> `dfs config validate` answers OK and the node starts, but it can no longer open
+> any of them. Nothing is lost: add the entry and restart the node.
+
+### In the Docker Compose stack
+
+The stack runs `dfs init` once, so a stack created before its config file named a
+protocol key has no such file, and the `dittofs` service stops with
+`the protocol key: keyprovider: read key file: open /data/state/protocol.key`.
+These steps write a new key. If the stack had a protocol key and lost it, put your
+copy of the file back instead: a new key does not open what the lost one sealed.
+
+The passphrase is not kept in the volumes: compose takes it from your shell or `.env`
+each time. If you created the stack with your own `COMPOSE_ENCRYPTION_PASSPHRASE`,
+export it or put it in `.env` first, or the new key is written under the default one.
+Then, from your clone, with the program of step 1, write the key under that
+passphrase, which the first command reads as compose gives it to the stack (the last
+line, after any image build log), put it in the state volume for the container's user,
+and start again:
+
+```bash
+export DITTOFS_ENCRYPTION_PASSPHRASE="$(docker compose run --rm --no-deps -T \
+  --entrypoint sh init -c 'printf "\n%s" "$DITTOFS_ENCRYPTION_PASSPHRASE"' </dev/null |
+  tail -n 1)"
+go run ~/dittofs-data/keygen/main.go /tmp/protocol.key &&
+docker compose run --rm --no-deps -T --user 0 -v /tmp/protocol.key:/new.key:ro \
+  --entrypoint sh init -c \
+  'set -e; umask 077; cd /data/state; trap "rm -f protocol.key.new" EXIT
+   cp /new.key protocol.key.new; chown 65532:65532 protocol.key.new
+   ln protocol.key.new protocol.key' </dev/null &&
+docker compose up -d
+```
+
+If the block stops at a file that exists, it has not changed that file:
+
+- `panic: /tmp/protocol.key: file exists`: an earlier try left it. Delete it and run the
+  block again. If that key reached the stack, the state volume has it.
+- `ln: protocol.key: File exists`: the stack already has a protocol key. Run
+  `docker compose up -d`.
+
+If the node stops at `unwrap failed`, compose may not have had your passphrase. Export
+`COMPOSE_ENCRYPTION_PASSPHRASE`, or put it in `.env`, and run `docker compose up -d`
+before you touch any key:
+
+- The node starts: the key in the stack is the right one. Keep it.
+- It stops at `the protocol key: keyprovider: unwrap failed`: the storage key opens and
+  this one does not, so the block wrote it without your passphrase. Move it aside,
+  delete `/tmp/protocol.key`, and run the whole block again. Do not delete the moved
+  file until the node is up and its users can sign in.
+
+```bash
+docker compose run --rm --no-deps -T --user 0 --entrypoint mv \
+  init -n /data/state/protocol.key /data/state/protocol.key.unused </dev/null
+```
+
+Once the node is up, take the copy to keep from the state volume, because the file in
+`/tmp` may be from a try that did not reach it:
+
+```bash
+docker compose cp dittofs:/data/state/protocol.key /tmp/protocol.key
+```
+
+Copy `/tmp/protocol.key` off the host, then delete it from `/tmp`.
 
 ## The state and runtime directories
 
@@ -392,12 +507,12 @@ Four `dfs config` commands read the same file `dfs start` would.
 ### `dfs config validate`
 
 Checks the file and the host without starting anything, and creates no directory.
-Beyond what a start checks, it reads the ID each key file records, without the
-passphrase, to refuse two roles sharing one key, and checks the roles, the
-journals, the API certificate off loopback, the socket path and the two
-directories. So it can refuse a host that `dfs start` would still run on. It
-unwraps no key and calls no key server, so a wrong passphrase is refused only by
-`dfs start`. It also misses a few things a start refuses; see
+As a start does, it checks that both wrapping keys are named and are two different
+keys, by the ID each key file records, without the passphrase. Beyond what a start
+checks, it checks the roles, the journals, the API certificate off loopback, the
+socket path and the two directories. So it can refuse a host that `dfs start` would
+still run on. It unwraps no key and calls no key server, so a wrong passphrase is
+refused only by `dfs start`. It also misses a few things a start refuses; see
 [Not working as documented yet](#not-working-as-documented-yet).
 
 ```console
@@ -533,8 +648,8 @@ These settings exist today at the `installation` scope:
 | `open_state` | `lease`: the NFSv4 client lease, and the grace after a restart (default `90s`, whole seconds from `10s` to `1h`); a change takes effect when the node restarts, as clients read the lease only when they mount; `proposals_per_source`: the most NFSv4 clients one address may leave unconfirmed before another `EXCHANGE_ID` or `SETCLIENTID` from it is answered `NFS4ERR_DELAY` (default `16`, from `1` to `4096`), taken when the node restarts | `operator` |
 
 The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
-too, through `dfsctl adapter set`, though the adapters answer no file operation on
-this version. A set of a key the node does not declare is refused with `unknown_key`, which names
+too, through `dfsctl adapter set`. The SMB adapter answers no file operation on this
+version yet. A set of a key the node does not declare is refused with `unknown_key`, which names
 the closest key of its section, when that section exists:
 
 ```console

@@ -146,18 +146,18 @@ func TestAVersion1ACLRecordReadsAndIsSetByParts(t *testing.T) {
 	files, h := f.s.Files(), entity.NewHandle(f.share, file)
 	id := entity.Identity{Privileged: true, Admin: true, Access: entity.AccessAdmin}
 	const whole = entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags
-	got, err := files.ACL(ctx, id, h, whole)
-	if err != nil || !reflect.DeepEqual(got, oldACL) {
-		t.Fatalf("a version 1 ACL record read %+v, %v; want %+v", got, err, oldACL)
+	got, err := files.ACL(ctx, id, h, whole, nil)
+	if err != nil || !reflect.DeepEqual(got.ACL, oldACL) {
+		t.Fatalf("a version 1 ACL record read %+v, %v; want %+v", got.ACL, err, oldACL)
 	}
 	set := &entity.ACLSet{ACL: entity.ACL{Audit: oldACL.Audit, AuditFlags: entity.ACLDefaulted}, Parts: entity.ACLAudit | entity.ACLListFlags}
-	if _, err := files.SetAttrs(ctx, id, h, entity.Attrs{}, nil, set); err != nil {
+	if _, err := files.SetAttrs(ctx, id, h, entity.Attrs{}, nil, set, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := oldACL
 	want.AuditFlags = entity.ACLDefaulted
-	if got, err := files.ACL(ctx, id, h, whole); err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("the record after a set of its audit list's flags: %+v, %v; want %+v", got, err, want)
+	if got, err := files.ACL(ctx, id, h, whole, nil); err != nil || !reflect.DeepEqual(got.ACL, want) {
+		t.Errorf("the record after a set of its audit list's flags: %+v, %v; want %+v", got.ACL, err, want)
 	}
 }
 

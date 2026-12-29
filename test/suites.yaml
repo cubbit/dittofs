@@ -111,7 +111,7 @@ suites:
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
       # its package drops out of this list without a word: rename it here too.
-      - go test -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestDocsCommandReferences|TestPagesNameNoDeletedPath|TestGuideDocumentsEveryKey|TestSettingKeysMatchAppendixB|TestRetiredKeysMatchAppendixC|TestNoTableRowForTypedRefusals|TestRepositoryNamesNoRefusedVariable|TestAppendixBMatchesTheTable|TestAppendixBSyncerSections|TestAppendixBMatchesTheRemoteSections|TestAppendixBRFC23Rows|TestAppendixBScopeForms|TestAppendixBDriftFails|TestKindRolesMatchRFC|TestSchemaPropertiesAreAppendixC|TestReferenceBoxMatchesRFC)$ ./cmd/gendocs/ ./pkg/bootstrap/ ./internal/node/ ./pkg/secrets/ ./cmd/dfs/commands/config/ ./pkg/carver/internal/carvetest/ratios/
+      - go test -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestDocsCommandReferences|TestPagesNameNoDeletedPath|TestGuideDocumentsEveryKey|TestSettingKeysMatchAppendixB|TestRetiredKeysMatchAppendixC|TestNoTableRowForTypedRefusals|TestRepositoryNamesNoRefusedVariable|TestAppendixBMatchesTheTable|TestAppendixBSyncerSections|TestAppendixBMatchesTheRemoteSections|TestDocumentedStoreCreatesNameEveryRequiredSetting|TestAppendixBRFC23Rows|TestAppendixBScopeForms|TestAppendixBDriftFails|TestKindRolesMatchRFC|TestSchemaPropertiesAreAppendixC|TestReferenceBoxMatchesRFC)$ ./cmd/gendocs/ ./pkg/bootstrap/ ./internal/node/ ./pkg/secrets/ ./cmd/dfs/commands/config/ ./pkg/carver/internal/carvetest/ratios/
       - test/go-cache-push-only.sh             # only a push run saves to the Actions cache
       # Plans moved to .planning/; a change cut before the move would recreate the old folder.
       - { sh: 'f=$(git ls-files docs/internals/planning | grep -vxF docs/internals/planning/README.md); test -z "$f" || { echo "move to .planning/: $f"; exit 1; }; git ls-files --error-unmatch docs/internals/planning/README.md >/dev/null' }
@@ -235,7 +235,7 @@ suites:
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.
@@ -306,10 +306,10 @@ suites:
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
   # decision: the removal rebuild's three decoders, the index key, the removal record and the
-  # ref, SMB1's NEGOTIATE, the codecs of SMB's commands and control codes, SMB's names and NTLM's
-  # messages fuzz two minutes each: each reads a few fixed-width fields, short lists or one name,
-  # and fuzz-weekly gives them their hour. The shard record, as short, fuzzes one minute. That
-  # brings the cell to about 118 of the 125 minutes.
+  # ref, SMB1's NEGOTIATE, the codecs of SMB's commands and control codes, SMB's names, NTLM's
+  # messages and SPNEGO's tokens fuzz two minutes each: each reads a few fixed-width fields, short
+  # lists or one name, and fuzz-weekly gives them their hour. The shard record, as short, fuzzes one
+  # minute. That brings the cell to about 120 of the 125 minutes.
   # ponytail: one five-minute target more fits the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
@@ -363,6 +363,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzSMBNames$ -fuzztime=2m ./internal/adapter/translate/
       # Minimization is off for a sign-in's: it stalls their run and they find less.
       - go test -run=^$ -fuzz=^FuzzNTLMMessage$ -fuzztime=2m -fuzzminimizetime=0 ./internal/adapter/gss/
+      - go test -run=^$ -fuzz=^FuzzSPNEGOToken$ -fuzztime=2m -fuzzminimizetime=0 ./internal/adapter/gss/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 125m, cell: 130m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
@@ -383,8 +384,9 @@ suites:
       - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
-  # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec, DCE/RPC and a CREATE's
-  # contexts for an hour, the NFSv4 codec for two, one cell per owner and shard. Its tests are
+  # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec, DCE/RPC, a CREATE's
+  # contexts and SMB's paths, masks and security descriptors for an hour, the NFSv4 codec for two, one cell per owner and
+  # shard. Its tests are
   # test/fuzz-weekly/tests.txt, a line per target: its package directory and name, owner= for who
   # triages what it finds, a limit of its own where it runs longer, and after -- its own go test
   # flags, which come after the -fuzztime here and so win.

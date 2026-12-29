@@ -3,6 +3,7 @@ package metadata
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -161,8 +162,9 @@ func FuzzRemovalRecord(f *testing.F) {
 
 // FuzzRef decodes any bytes as a ref record's value. Nothing panics; a
 // refusal is an undecodable file record; what it accepts is a live ref with
-// the file and offset its key named and versions with no epoch, written back
-// as the very bytes it read, so those bytes decode to the same ref.
+// the file and offset its key named, bytes to cover inside its chunk and
+// versions with no epoch, written back as the very bytes it read, so those
+// bytes decode to the same ref.
 func FuzzRef(f *testing.F) {
 	valid := encodeRef(fuzzRef)
 	f.Add(int64(0), valid)
@@ -177,6 +179,14 @@ func FuzzRef(f *testing.F) {
 	f.Add(int64(0), encodeRef(epochRef))
 	epochRef.Oldest, epochRef.Newest = fuzzRef.Oldest, entity.JournalVersion{0: 1}
 	f.Add(int64(0), encodeRef(epochRef))
+	for _, length := range []int64{0, -1, math.MaxInt64} {
+		damaged := fuzzRef
+		damaged.Length = length
+		f.Add(int64(1<<20), encodeRef(damaged))
+	}
+	damaged := fuzzRef
+	damaged.Skip = -1
+	f.Add(int64(0), encodeRef(damaged))
 
 	f.Fuzz(func(t *testing.T, offset int64, value []byte) {
 		c, err := decodeRef(fuzzFile, offset, value)
@@ -191,6 +201,9 @@ func FuzzRef(f *testing.F) {
 		}
 		if c.Oldest.Epoch() != 0 || c.Newest.Epoch() != 0 {
 			t.Fatalf("value %x: accepted versions %x and %x, want any with an epoch refused", value, c.Oldest, c.Newest)
+		}
+		if c.Skip < 0 || c.Length <= 0 || c.Offset < 0 || c.Length > math.MaxInt64-c.Offset {
+			t.Fatalf("value %x: accepted skip %d and length %d at %d", value, c.Skip, c.Length, c.Offset)
 		}
 		if again := encodeRef(c); !bytes.Equal(again, value) {
 			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, c, again, value)

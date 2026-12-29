@@ -2,14 +2,17 @@ package ops
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // validating is a connection that negotiated what the captured
@@ -37,21 +40,29 @@ func TestACapturedValidateIsAnswered(t *testing.T) {
 	}
 }
 
+// The offsets of an IOCTL's fields, from MS-SMB2 2.2.1.2 and 2.2.31.
+const (
+	creditCharge = 6
+	ctlCode      = wire.HeaderLen + 4
+	fileID       = wire.HeaderLen + 8
+	inputOffset  = wire.HeaderLen + 24
+	inputCount   = wire.HeaderLen + 28
+	maxInput     = wire.HeaderLen + 32
+	outputOffset = wire.HeaderLen + 36
+	outputCount  = wire.HeaderLen + 40
+	maxOutput    = wire.HeaderLen + 44
+	flags        = wire.HeaderLen + 48
+	inputAt      = wire.HeaderLen + 56 // where the input lies
+
+	oneCredit = 65536 // the bytes a credit pays for (MS-SMB2 3.3.5.2.5)
+)
+
 // What every control code is held to before its own handler: each request is
 // refused, one that breaks two rules as the first has it, and none closes the
 // connection, which a request run here has none of (MS-SMB2 3.3.5.15,
 // 3.3.5.2.5).
 func TestAnIoctlIsCheckedBeforeItsControlCode(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
-	const ( // the fields' offsets, from MS-SMB2 2.2.1.2 and 2.2.31
-		creditCharge = 6
-		ctlCode      = wire.HeaderLen + 4
-		fileID       = wire.HeaderLen + 8
-		maxInput     = wire.HeaderLen + 32
-		outputCount  = wire.HeaderLen + 40
-		maxOutput    = wire.HeaderLen + 44
-		flags        = wire.HeaderLen + 48
-	)
 	type field struct {
 		at int
 		v  uint32
@@ -76,6 +87,17 @@ func TestAnIoctlIsCheckedBeforeItsControlCode(t *testing.T) {
 		{"carrying 64 KiB and a byte for one credit", 1, []field{{outputCount, 65536 + 1 - 28}}, statusInvalidParameter},
 		{"asking and carrying 64 KiB for one credit", 1, []field{{maxOutput, 65536}, {outputCount, 65536 - 28}}, 0},
 		{"asking 128 KiB for two", 2, []field{{maxInput, 65536}, {maxOutput, 65536}}, 0},
+		{"asking 128 KiB and a byte for two", 2, []field{{maxInput, 65536}, {maxOutput, 65537}}, statusInvalidParameter},
+		{"asking 64 KiB for a charge of zero", 0, []field{{maxOutput, 65536}}, 0},
+		{"asking 64 KiB and a byte for a charge of zero", 0, []field{{maxOutput, 65537}}, statusInvalidParameter},
+		{"carrying the most a count says", 1, []field{{outputCount, 0xFFFFFFFF}}, statusInvalidParameter},
+		{"asking 8 MiB of output", 128, []field{{maxOutput, 8 << 20}}, 0},
+		{"asking 8 MiB of input", 128, []field{{maxInput, 8 << 20}, {maxOutput, 0}, {ctlCode, 0x001401FC}}, statusNotSupported},
+		{"whose input starts in the header", 1, []field{{inputOffset, 64}}, statusInvalidParameter},
+		{"whose input starts off a boundary", 1, []field{{inputOffset, inputAt + 4}, {inputCount, 24}}, statusInvalidParameter},
+		{"whose input starts past the message", 1, []field{{inputOffset, 4096}}, statusInvalidParameter},
+		{"whose input ends past the message", 1, []field{{inputOffset, inputAt + 8}}, statusInvalidParameter},
+		{"whose output is said to start anywhere", 1, []field{{outputOffset, 0xFFFFFFF1}}, 0},
 	} {
 		state, msg := validating(t)
 		binary.LittleEndian.PutUint16(msg[creditCharge:], c.charge)
@@ -103,6 +125,172 @@ func TestAnIoctlWithNoInputDecodes(t *testing.T) {
 			if _, err := a.DecodeWire(b[:n:n], 0x0302); err != nil || a.CtlCode != 0x001401FC || a.MaxOutputResponse != 65536 || len(a.Input) != 0 {
 				t.Errorf("%d bytes with InputOffset %#x decode to %+v, %v", n, offset, a, err)
 			}
+		}
+	}
+}
+
+const (
+	cmdIoctl = 0x000B
+
+	statusFsDriverRequired core.Status = 0xC000019C
+)
+
+// ioctlMessage is an IOCTL of code on id with input, that takes 64 KiB and is
+// charged what it carries (MS-SMB2 2.2.31).
+func ioctlMessage(code uint32, id wire.FileID, input []byte) []byte {
+	b := binary.LittleEndian.AppendUint32(nil, 57) // StructureSize, Reserved
+	b = binary.LittleEndian.AppendUint32(b, code)
+	b = binary.LittleEndian.AppendUint64(b, id.Persistent)
+	b = binary.LittleEndian.AppendUint64(b, id.Volatile)
+	for _, v := range []uint32{inputAt, uint32(len(input)), 0, 0, 0, oneCredit, 1, 0} { // the input's offset and count to Flags and Reserved2
+		b = binary.LittleEndian.AppendUint32(b, v)
+	}
+	msg := command(cmdIoctl, append(b, input...)...)
+	binary.LittleEndian.PutUint16(msg[creditCharge:], uint16((len(input)+oneCredit-1)/oneCredit))
+	return msg
+}
+
+// Every control code is answered by what its FileId names before what the code
+// itself is: the five about no open take all ones and no other, and any other
+// an open of the request's tree, one refused or unknown included (MS-SMB2
+// 3.3.5.15).
+func TestAControlCodesFileID(t *testing.T) {
+	f := newOpened(t, 0)
+	id := f.open(t, "file.txt", readData|writeData, 0)
+	f.state.Files.AddTree(f.state.Tree.ID + 1)
+	other := enter(t, f.state, f.state.Tree.ID+1, 12)
+	const none = 0 // what a code that takes an open is answered as below
+	for code, noOpen := range map[uint32]core.Status{
+		0x00060194: statusFsDriverRequired, // DFS_GET_REFERRALS
+		0x000601B0: statusFsDriverRequired, // DFS_GET_REFERRALS_EX
+		0x001401FC: statusNotSupported,     // QUERY_NETWORK_INTERFACE_INFO
+		0x00110018: statusNotSupported,     // PIPE_WAIT
+
+		0x000980C8: none, 0x000940CF: none, // SET_ZERO_DATA, QUERY_ALLOCATED_RANGES
+		0x00140078: none, 0x001440F2: none, 0x001480F2: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
+		0x00098344: none, 0x000983E8: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
+		getReparsePoint: none, setReparsePoint: none, deleteReparsePoint: none,
+		0x000900C0: none, 0x0009009C: none, // CREATE_OR_GET_OBJECT_ID, GET_OBJECT_ID
+		0x00090098: none, 0x000900BC: none, 0x000900A0: none, // SET_OBJECT_ID, SET_OBJECT_ID_EXTENDED, DELETE_OBJECT_ID
+		0x000900C4: none, 0x00144064: none, // SET_SPARSE, SRV_ENUMERATE_SNAPSHOTS
+		0x0011C017: none, 0x0011400C: none, // PIPE_TRANSCEIVE, PIPE_PEEK
+		0x00094264: none, 0x00098268: none, // OFFLOAD_READ, OFFLOAD_WRITE
+		0x001401D4: none, 0x0009C040: none, 0x00098208: none, // LMR_REQUEST_RESILIENCY, SET_COMPRESSION, FILE_LEVEL_TRIM
+		0x0009027C: none, 0x0009C280: none, 0x00090380: none, // GET, SET_INTEGRITY_INFORMATION, _EX
+		0x00090300: none, 0x00090304: none, 0x00090364: none, // QUERY_SHARED_VIRTUAL_DISK_SUPPORT, SVHDX_SYNC, _ASYNC_TUNNEL_REQUEST
+		0x00149999: none, // no control code
+	} {
+		for _, c := range []struct {
+			name          string
+			id            wire.FileID
+			open, nothing core.Status // of a code that takes an open, and of one that takes none
+		}{
+			{"an open", id, statusNotSupported, statusInvalidParameter},
+			{"another tree's open", other, statusFileClosed, statusInvalidParameter},
+			{"no open", wire.FileID{Persistent: 1 << 40, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
+			{"half all ones", wire.FileID{Persistent: relatedID.Persistent, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
+			{"all ones", relatedID, statusFileClosed, noOpen},
+		} {
+			want := c.nothing
+			if noOpen == none {
+				want = c.open
+			}
+			if code == getReparsePoint && c.id == id {
+				want = statusNotAReparsePoint // it is served, and the file is no link
+			}
+			f.state.Current = nil
+			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state})
+			if rep.Status != want {
+				t.Errorf("control code %#x on %s is answered %#x, want %#x", code, c.name, uint32(rep.Status), uint32(want))
+			}
+		}
+	}
+}
+
+// An IOCTL's input is 8 MiB at most, and it names its open before that is
+// asked of what it takes.
+func TestAnIoctlsInputIsBounded(t *testing.T) {
+	f := newOpened(t, 0)
+	id := f.open(t, "file.txt", readData, 0)
+	for _, c := range []struct {
+		n    int
+		want core.Status
+	}{{8 << 20, statusNotSupported}, {8<<20 + 1, statusInvalidParameter}} {
+		rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(0x00149999, id, make([]byte, c.n)), Version: 0x0311, Call: f.call, State: f.state})
+		if rep.Status != c.want {
+			t.Errorf("an IOCTL with %d bytes of input is answered %#x, want %#x", c.n, uint32(rep.Status), uint32(c.want))
+		}
+	}
+	msg := ioctlMessage(0x00149999, wire.FileID{Persistent: 1, Volatile: 1 << 40}, nil)
+	binary.LittleEndian.PutUint32(msg[maxOutput:], 8<<20+1)
+	if rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: f.call, State: f.state}); rep.Status != statusFileClosed {
+		t.Errorf("an IOCTL on no open that asks too much is answered %#x, want %#x", uint32(rep.Status), uint32(statusFileClosed))
+	}
+}
+
+// A control code runs with the open its FileId names, one of a file never on a
+// named pipe, and an open the service answers gone leaves the table.
+func TestAControlCodeRunsOnItsOpen(t *testing.T) {
+	const code = 0x00149999
+	for _, c := range []struct {
+		name  string
+		names ioctl.Names
+		pipe  bool
+		err   error // what the code answers
+		runs  bool
+		want  core.Status
+		stays bool
+	}{
+		{"a file's, on a file", ioctl.File, false, nil, true, statusOK, true},
+		{"a file's, on a pipe", ioctl.File, true, nil, false, statusNotSupported, true},
+		{"any open's, on a pipe", ioctl.Any, true, nil, true, statusOK, true},
+		{"a file's that is gone", ioctl.File, false, &vfs.StateError{Kind: vfs.StateBadState}, true, statusFileClosed, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newChain()
+			s.Tree.Pipe = c.pipe
+			id := enter(t, s, onTree, 10)
+			var ran []vfs.OpenID
+			codes := ioctls{code: {Names: c.names, Run: func(_ context.Context, _ *core.Request, call ioctl.Call) ([]byte, error) {
+				ran = append(ran, call.Open.Ref.Open)
+				return nil, c.err
+			}}}
+			_, err := codes.run(t.Context(), &core.Request{State: s}, ioctlRequest{CtlCode: code, Persistent: id.Persistent, Volatile: id.Volatile, Flags: 1})
+			if got := statusOf(err); got != c.want {
+				t.Errorf("answered %#x (%v), want %#x", uint32(got), err, uint32(c.want))
+			}
+			if (len(ran) == 1 && ran[0] == 10) != c.runs || len(ran) > 1 {
+				t.Errorf("the code ran on opens %v, want it run on open 10: %t", ran, c.runs)
+			}
+			if _, ok := s.Files.Get(onTree, id); ok != c.stays {
+				t.Errorf("the open is in the table: %t, want %t", ok, c.stays)
+			}
+		})
+	}
+}
+
+// A control code's error has its reply's body written by the IOCTL's encoder
+// only where there is one to write, and otherwise by the header stage. Catches
+// a reply of no body, and one of two.
+func TestWhoWritesAFailedControlCodesBody(t *testing.T) {
+	const code = 0x00149999
+	for name, c := range map[string]struct {
+		out []byte
+		err error
+		own bool
+	}{
+		"cut data":            {[]byte{1}, ioctl.ErrPipeCut, true},
+		"cut data of no byte": {nil, ioctl.ErrPipeCut, false},
+		"the room it needs":   {nil, ioctl.TooSmall(8), true},
+		"no room, unsaid":     {nil, ioctl.ErrBufferTooSmall, false},
+		"a plain refusal":     {nil, core.ErrNotSupported, false},
+	} {
+		s := newChain()
+		id := enter(t, s, onTree, 10)
+		codes := ioctls{code: {Names: ioctl.File, Run: func(context.Context, *core.Request, ioctl.Call) ([]byte, error) { return c.out, c.err }}}
+		rep, err := codes.run(t.Context(), &core.Request{State: s}, ioctlRequest{CtlCode: code, Persistent: id.Persistent, Volatile: id.Volatile, Flags: 1})
+		if err == nil || s.OwnBody != c.own || rep.IsZero() == c.own {
+			t.Errorf("%s: %v, a reply of none %t, its body its encoder's %t; want %t and %t", name, err, rep.IsZero(), s.OwnBody, !c.own, c.own)
 		}
 	}
 }

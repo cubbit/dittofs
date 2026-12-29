@@ -26,10 +26,10 @@ import (
 
 // errSnapshotOpen answers an open naming a snapshot.
 //
-// decision: an open of a snapshot is ErrInvalid, as no snapshot can be named
+// decision: an open of a snapshot is ErrNotFound, as no snapshot can be named
 // before RFC 12's store view exists, so every token is one the service never
 // issued. Open it read-only through that view once it lands.
-var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvalid)
+var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrNotFound)
 
 // errStreamOpen answers an open naming a stream, which is never answered
 // with the file itself.
@@ -119,7 +119,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 		// Only an admin reads or writes the audit list, as SetACL guards it,
 		// so a creating open, which decides nothing on the new file, cannot
 		// hand it to another caller either.
-		return vfs.OpenResult{}, vfs.ErrAccess
+		return vfs.OpenResult{}, &vfs.AccessError{Cause: vfs.AccessSystemSecurity}
 	case len(req.Name) == 0:
 		return fs.openHandle(ctx, a, c, req)
 	}
@@ -212,6 +212,10 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 		r, after, err := fs.grant(ctx, a, c, req, entity.NewHandle(a.share.ID, f.ID), *f, false)
 		undone = after
 		return r, false, err
+	case overwrites(req.Disposition) && !creates(req.Disposition) && a.caller.ReadOnly != entity.NotNarrowed:
+		// As on a file that is there: a read-only volume refuses an
+		// overwrite before it looks for the file (MS-FSA 2.1.5.1).
+		return vfs.OpenResult{}, false, vfs.ErrReadOnly
 	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
 	}
@@ -410,6 +414,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 			if req.OverwriteMarkers {
 				need |= entity.WriteAttributes
 			}
+			if len(req.Create.Xattrs) != 0 {
+				need |= entity.WriteNamedAttrs
+			}
 		}
 		// Asking delete on close is decided as the unlink it defers too, so a
 		// sticky directory refuses the open, not the close, which could tell no
@@ -518,15 +525,15 @@ func markers(req vfs.OpenRequest) entity.FileFlags {
 	return req.Create.Attrs.Flags & entity.Markers
 }
 
-// overwrite truncates f, which h names, for an open recorded, and replaces its
-// markers where req asks: hidden, system and archive before the truncate, the
-// read-only one after it committed, as set before it would refuse the
-// truncate's clear of setuid and setgid, and the same open run again. what is
-// what committed, a failure's part included.
+// overwrite truncates f, which h names, for an open recorded, applies the
+// xattrs req carries first, so a refused list leaves the file as it was, and
+// replaces its markers where req asks: hidden, system and archive before the truncate, the
+// read-only one after it committed, as set before it would refuse the same open
+// run again. what is what committed, a failure's part included.
 //
-// decision: a truncate that fails leaves the markers set before it (RFC 17
-// §5.3): putting the old ones back is a change of its own that can fail as
-// well. Overturned if the store can commit the markers with the truncate.
+// decision: a step that fails leaves the xattrs and the markers set before it
+// (RFC 17 §5.3): putting the old ones back is a change of its own that can
+// fail as well. Overturned if the store can commit them with the truncate.
 func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRequest, h vfs.Handle, f vfs.File) (what openstate.ChangeMask, _ error) {
 	const first = entity.Markers &^ entity.FlagReadOnly
 	was, set := f.Flags, f.Flags
@@ -542,6 +549,12 @@ func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRe
 			what |= openstate.ChangeAttrs
 		}
 		return storeErr(err)
+	}
+	if xs := req.Create.Xattrs; len(xs) != 0 {
+		if err := fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, h, xs); err != nil {
+			return what, storeErr(err)
+		}
+		what |= openstate.ChangeAttrs
 	}
 	if err := mark(first); err != nil {
 		return what, err

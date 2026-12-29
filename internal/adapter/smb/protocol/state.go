@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,20 @@ type State struct {
 	Current *Open
 	Slot    Open
 
+	// Chained is whether the request the State is with is a related member
+	// after another, whose FileId is the chain's and not the one it sends. The
+	// router sets it for each member that shares the State.
+	Chained bool
+
 	// Charge is the CreditCharge of the request the State is with, which the
 	// router sets for each member of a chain that shares the State.
 	Charge uint16
+
+	// OwnBody is whether the command's encoder writes the body of a reply whose
+	// status is not success: its own response, or an ERROR response with data.
+	// The handler sets it, and the header stage takes it as it encodes that
+	// reply, to which it then adds no ERROR response.
+	OwnBody bool
 
 	// TreeMade is set with a Tree that a TREE_CONNECT earlier in the chain
 	// made, which tells a related member naming that tree from one whose tree
@@ -57,8 +69,28 @@ type Conn struct {
 	// on a goroutine of its own, read it without a lock.
 	Negotiated atomic.Pointer[Negotiated]
 
+	// Sessions finds the sessions the connection holds: nil holds none. It is
+	// set, if at all, before the connection reads a request.
+	Sessions Sessions
+
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
+
+	// negotiating is set by the connection's first SMB2 NEGOTIATE, whatever
+	// becomes of it. It is atomic since records are read at once, each chain on
+	// a goroutine of its own. An SMB1 NEGOTIATE needs no mark: its message ID is
+	// 0, which the window grants once, so it is the connection's first message
+	// or closes it.
+	//
+	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
+	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
+	// RFC 22 §4.1 closes on any second one, and which of two runs first would
+	// otherwise be a race. A client refused a dialect connects again. The close
+	// also drops the replies a chain still holds, so a chain of two is answered
+	// nothing, its first included. Overturned if a client is seen to send its
+	// second offer on the connection, or in the chain, of the first.
+	negotiating atomic.Bool
+	chained     chained
 
 	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
 	// about to be sent, and never changes after.
@@ -82,6 +114,15 @@ func (c *Conn) dialect() uint16 {
 		return n.dialect
 	}
 	return 0
+}
+
+// held is what the connection holds of session: nil where it holds no such
+// session.
+func (c *Conn) held(session uint64) *Held {
+	if c.Sessions == nil {
+		return nil
+	}
+	return c.Sessions.Held(session)
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a
@@ -160,27 +201,38 @@ type Session struct {
 // RFC 22 §5.1). On IPC$ all but ID and Pipe are zero. A Tree never changes
 // once a State holds it.
 type Tree struct {
-	ID         uint32
-	Share      vfs.ShareID
-	Root       vfs.Handle
-	Pipe       bool         // the IPC$ endpoint of named pipes
-	Encrypt    bool         // every later request on it must be encrypted
-	Available  bool         // its share is continuously available
-	FileIDHigh uint64       // the high half of the 128-bit ID of every file of the share
-	Fold       vfs.FoldRule // how the share compares file names
-	Names      vfs.NameRule // how SMB spells the share's file names
+	ID           uint32
+	Share        vfs.ShareID
+	Root         vfs.Handle
+	Pipe         bool         // the IPC$ endpoint of named pipes
+	Encrypt      bool         // every later request on it must be encrypted
+	Available    bool         // its share is continuously available
+	FileIDHigh   uint64       // the high half of the 128-bit ID of every file of the share
+	Fold         vfs.FoldRule // how the share compares file names
+	Names        vfs.NameRule // how SMB spells the share's file names
+	MaxNameBytes int          // the longest file name the share stores
 }
 
 // Open is one entry of a session's table of opens: the FileId it was
 // answered, the ID of the tree it was made or reconnected on, the service's
-// open and whether it was made with FILE_WRITE_THROUGH, which makes every
-// WRITE on it stable (RFC 22 §9.4). A named pipe has no service open: its Ref
-// is zero.
+// open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
+// rights resolved, whether it was made with FILE_WRITE_THROUGH, which makes every
+// WRITE on it stable (RFC 22 §9.4), and whether its LOCKs are told from their
+// replays, as those of a durable v2 or persistent open are (RFC 22 §6.5). A named
+// pipe has no service open: its Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
 	Ref          vfs.OpenRef
+	Access       vfs.Access
 	WriteThrough bool
+	LockReplay   bool
+}
+
+// LockOwner is the owner of the byte-range locks client takes through o: the
+// open, named by its OpenID, whose locks stack and are mandatory (RFC 22 §7).
+func (o Open) LockOwner(client vfs.ClientID) vfs.LockOwner {
+	return vfs.LockOwner{Client: client, Name: binary.BigEndian.AppendUint64(nil, uint64(o.Ref.Open)), Stack: true}
 }
 
 // FileIDs is one session's table of opens, keyed by a FileId's volatile half

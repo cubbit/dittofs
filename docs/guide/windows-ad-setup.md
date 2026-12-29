@@ -10,12 +10,11 @@ Each step gives the exact command, PowerShell on a domain controller or an
 admin workstation with RSAT, or `dfsctl`, and what success looks like.
 [Identity](identity.md) has the full reference for every setting used here.
 
-> **Not available yet on this version.** This version does not serve SMB or
-> NFS, so the client-side steps (step 10 onward) cannot run yet. Steps 1 to 7
-> (the directory and the domain join) run today and are kept for when SMB is
-> served. Step 8 (grants) needs a share ([Getting Started](getting-started.md#once-shares-can-be-created)),
-> and step 9 needs the SMB adapter, which cannot be
-> turned on yet (`unknown_key`). NFS with Kerberos is not served on this version either.
+> **SMB is not available yet on this version.** The SMB adapter serves no file
+> operation yet, signing in included, so the client-side steps (step 10 onward)
+> cannot run yet. Steps 1 to 9 (the directory, the domain join, the grants and
+> the adapter) run today and are kept for when SMB is served. Step 8 needs a
+> share ([Getting Started](getting-started.md#once-shares-can-be-created)).
 
 > DittoFS is **not production ready**. See the [FAQ](faq.md).
 
@@ -57,9 +56,8 @@ just connect.
 - A DittoFS host the domain controllers can reach, with a fixed IP address.
 - The DittoFS host's **protocol key** (`keys.protocol` in its config file).
   DittoFS seals the directory password and the machine password under it.
-  Without it, step 5 fails with `409 no_role_key`. No `dfs`
-  command creates this key file yet: write it with the helper shown in
-  [Encryption: local key files](encryption.md#local-key-files).
+  `dfs init` creates its key file. A node installed without one gets it as
+  [Adding the protocol key](configuration.md#adding-the-protocol-key) shows.
 
 ---
 
@@ -331,8 +329,7 @@ to port 445, so in an AD domain run the SMB adapter there:
 dfsctl adapter set smb --enabled --setting port=445
 ```
 
-On this version that command is refused with `unknown_key` (see the note at
-the top). Binding 445 needs root or `CAP_NET_BIND_SERVICE` on Linux; see
+Binding 445 needs root or `CAP_NET_BIND_SERVICE` on Linux; see
 [Running on standard ports](install.md#running-on-standard-ports-production).
 If you keep the default 12445 instead, open 12445 below, and map drives with
 `net use … /TCPPORT:12445` (Windows 11 24H2 or later) rather than Group Policy.
@@ -447,7 +444,7 @@ users only.
 
 The join covers the computer account's own names, such as
 `cifs/files.corp.example.com`. Any other name, such as `nfs/files.corp.example.com`
-for NFS with Kerberos (not served on this version), needs a keytab from a
+for NFS with Kerberos, needs a keytab from a
 service account. Do **not** put the computer account's names in it: DittoFS
 refuses a keytab that holds them.
 
@@ -505,7 +502,7 @@ refuses a keytab that holds them.
 | Access denied despite a grant | Check the grant with `dfsctl grant list archive`. For a group grant, check the user is in the group: `Get-ADPrincipalGroupMembership alice`. Group changes reach the user's ticket at the next logon. |
 | A domain user fails when connecting by IP | NTLM needs the join (step 6). |
 | `ldaps://` certificate error | Set `identity.directory.trust_roots` to your CA's PEM (step 4). |
-| `409 no_role_key` when setting the bind password | The DittoFS host has no protocol key (`keys.protocol`). See [Before you begin](#what-you-need). |
+| `409 no_role_key` when setting the bind password | The DittoFS host has no protocol key (`keys.protocol`), so it runs a build that started without one. See [Before you begin](#what-you-need). |
 | A Windows client logs `LOGON_FAILURE` on a second connection but keeps working | SMB multichannel session binding is not supported for NTLM pass-through users. The spare connection fails; the main one keeps working. Browsing and mounting are not affected. |
 
 ---

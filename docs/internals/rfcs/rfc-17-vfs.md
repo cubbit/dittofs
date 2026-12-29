@@ -948,7 +948,7 @@ type GrantKind uint8  // None, Read, ReadWrite, ReadHandle, ReadWriteHandle, an 
 type CreateKind uint8 // Dir, Symlink, Fifo, Socket, Char, Block, Regular
 
 type Owners struct { Owner, Group *Spelling } // a new owner or group by a protocol's spelling, a uid, gid or owner string, found as Find finds it once the call is admitted; one set takes the place of the owner or group Attrs names
-type CreateArgs struct { Kind CreateKind; Attrs Attrs; Owners Owners; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool; Umask uint32; ACL *ACLSet; Xattrs []Xattr } // Owners: as AttrChange's; Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10); Umask: a umask the protocol carries apart from the mode; ACL: the new file's ACL set; Xattrs: the new file's extended attributes; all three applied in the create's transaction (§3.1)
+type CreateArgs struct { Kind CreateKind; Attrs Attrs; Owners Owners; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool; Umask uint32; ACL *ACLSet; Xattrs []Xattr } // Owners: as AttrChange's; Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10); Umask: a umask the protocol carries apart from the mode; ACL: the new file's ACL set; Xattrs: the new file's extended attributes; all three applied in the create's transaction (§3.1), Xattrs also over a file an Open overwrites (§5.3)
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
@@ -1057,7 +1057,7 @@ type Locking interface {
 type Shares interface {
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root, ErrNotFound to a host call
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
-	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
+	ListShares(ctx context.Context, c Call, name string) ([]ShareInfo, error)             // every share it lists, or with a name the one of them so named, or none
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)                // the share's, or the tighter of it and h's project
 	Quota(ctx context.Context, c Call, h Handle, p Principal) (Usage, Quota, error)      // p's own, else the share's default for its kind; a zero p: the caller's, as the share maps it (§5.6)
 	Snapshots(ctx context.Context, c Call, h Handle) ([]SnapshotInfo, error)             // the snapshots visible at h's path (RFC 12 §2.5)
@@ -1074,7 +1074,7 @@ type Principals interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)           // one verification round: a ticket or an NTLM response in, the Identity, the session keys and the reply token out
 	Keyless(ctx context.Context, k KeylessSetup)                                 // records an SMB session setup that reached no SignIn (RFC 18 §3.6); passed through as SignIn is
 	Spell(ctx context.Context, p Principal, as Scheme) (Spelling, error)         // owner string, SID, uid: RFC 18's spelling of p
-	ServerNames(ctx context.Context) (ServerNames, error)                        // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+	ServerNames(ctx context.Context) (ServerNames, error)                        // the names an NTLM CHALLENGE carries, and whether a NEGOTIATE names Kerberos (RFC 22 §4.1)
 	Find(ctx context.Context, c Call, s Spelling) (Principal, error)       // the principal holding s; mints a directory principal only for a proven identity
 }
 ```
@@ -1145,9 +1145,8 @@ create's transaction; the new file's permission bits are then the list's, as
 audit list stays the inherited one unless the set names the audit list, which
 needs the system-security right: without it the create is `ErrAccess` with
 cause `SystemSecurity`, as an `Open` asking that right is, and nothing is
-created. The code answers a plain `ErrAccess` today: the cause comes with
-RFC 22's security descriptors. `CreateArgs.Umask` is applied to the mode only
-when the new file inherits no entry and the set names no access list, and is
+created. `CreateArgs.Umask` is applied to the mode only when the new file
+inherits no effective access entry and the set names no access list, and is
 ignored otherwise
 ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
 parts a protocol's attribute names is that protocol's RFC's
@@ -1159,8 +1158,9 @@ with no right asked on the new file; a list `ChangeXattrs` refuses (§4.3)
 refuses the create with the same error and nothing is created. A
 list whose values together pass the share's value bound, a repeated name counted
 each time, is refused `ErrInvalid` with `TooBig`, since one transaction must hold
-it whole. An `Open` that finds the file, overwriting it or not, leaves its
-extended attributes as they are.
+it whole. An `Open` that overwrites the file it finds applies them over that
+file's own by the same rule (§5.3). Any other `Open`, and a `Create`, that finds
+the file leaves its extended attributes as they are.
 
 > decision: the total reuses the bound of one value rather than a setting of its
 > own, which keeps the create well inside a store transaction. A client seen to
@@ -1660,11 +1660,11 @@ Every method first calls `Opens.Channel` when the call's `Channel` names an open
 | `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed`, with the share's fold rule, which runs a rename's `Namespace.Rename` within its step, and again after an unlink or a rename over a file or directory to clear its opens' entry and end a directory's watches ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)) | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
-| `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
-| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the target's open, which `GetACL` first checks with `Opens.Entry` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
+| `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Opens.OpenGrant` for a change of security through an open (§4.6); `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
+| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the grant of the target's open, from `Opens.OpenGrant` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
-| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
+| `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, `Files.ChangeXattrs` for the extended attributes it carries, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
 | `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -1765,14 +1765,14 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrNotFound`, `ErrExist`, `ErrNotEmpty` | the name or entry is not as the call needs | — |
 | `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, or the file an `Open` opens, below; absent for any other entry met by name |
 | `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or a caller without `admin` needs the system-security right ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)); or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)); or an open with `OverwriteMarkers` does not say a hidden or system file is one (§5.3); or a replayed create comes from another principal or its lease key fails the match of [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens), or a reconnect that nothing else refuses comes from another principal ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; `SystemSecurity` when an `Open` asking the system-security right, or a create naming the audit list, was refused that right; absent otherwise |
-| `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
+| `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group, mode or markers the caller may not make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved), [§7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
 | `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
 | `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, an entry, of any kind, naming a well-known principal [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table lacks ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)), an extended attribute's value, or one list's values together, past the value bound (below; a create's list, §3.1), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket; a reconnect under a lease that names another file ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value, or one list's values together, past the value bound; `BadName` for a name the store refuses; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
 | `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is `ErrInvalid` (a `TypeError` for that one, as above) | — |
 | `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
-| `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
+| `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though NFS maps only two classes and SMB one, because the metric label and the refusal's message name the scope |
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
 | `ErrRangeNotLocked` | an `Unlock` named a range the owner does not hold | — |
 | `ErrShareViolation` | a deny mode others hold conflicts, decided after handle caching is broken ([§5.3](#5.3%20Open%20and%20close)); or, when an owner opens a file it already holds open, the request's whole access or deny meets that open's own deny or access, decided before any break, since none can lift it ([RFC 14 §6](rfc-14-open-state.md#6.%20A%20deny%20mode%20is%20checked%20at%20open)) | — |
@@ -2020,12 +2020,17 @@ wt, err = open.CheckIO(ctx, keyOf(f), ref, r, want) // wt: the open is write-thr
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
   states; `MaximalAccess` is still computed without the privilege.
-- **A read of the ACL checks its open with `Opens.Entry`.** No `CheckIO` or
-  `CheckChange` follows it: `CheckIO` takes only data rights, and `CheckChange`
-  recalls grants. So the service asks `Opens.Entry`
-  ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)), which refuses an open
+- **`Opens.OpenGrant` checks the open a read of the ACL names.** No `CheckIO`
+  or `CheckChange` follows it: `CheckIO` takes only data rights, and
+  `CheckChange` recalls grants. `Opens.OpenGrant`, which answers the grant
+  itself ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)), refuses an open
   that is gone, disconnected or of another file, recalls nothing and changes
   nothing.
+- **An open's grant decides a file's security only where the call names the
+  open by its ID**, as SMB's calls do. The stateid of an NFSv4 `SETATTR` names
+  the open its size goes through and nothing else (RFC 8881 §18.30), and its
+  access is read and write alone, so an ACL, an owner or a group beside the
+  size is decided against the file.
 - **Deny modes.** A granted open's deny mode is evaluated once, at open
   ([RFC 14 §6](rfc-14-open-state.md#6.%20A%20deny%20mode%20is%20checked%20at%20open)).
   An anonymous open has no open to evaluate at, so each of its reads and writes
@@ -2242,7 +2247,9 @@ as a share does.
 **Share enumeration** — SMB `NetShareEnumAll` and `NetShareGetInfo`, NFS
 `showmount -e` — is `ListShares`: the shares whose policy is not hidden and to
 which the caller would be admitted; `NetShareGetInfo` is that list filtered by
-name.
+name. The filter is `ListShares`' own: given a name, it finds the share in the
+name index, under the share-name fold, admits the call to that share alone, and
+answers it, or no share where the full list would leave it out.
 
 ## 5. Orchestration
 
@@ -2620,9 +2627,26 @@ and by the overwrite's right
 ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)).
 Hidden, system and archive are set before the truncate is staged, as a
 `SetAttr`'s attributes are (§5.5). A read-only marker is set alone, once the
-truncate has committed: set before it, it would refuse the truncate's clear of
-setuid and setgid (§5.1 step 5) and every later run of the same open. The
-rights the open is granted are those decided before either change.
+truncate has committed: set before it, it would refuse every later run of the
+same open. The rights the open is granted are those decided before either change.
+
+**An overwrite's extended attributes are applied before its content goes.** An
+open that overwrites a file and carries `Create.Xattrs` is decided with write
+named attributes beside the overwrite's write data, held by the open only if it
+asked them. It applies the list over the file's own as `ChangeXattrs` does, in a
+transaction of its own before the markers and the truncate, so a list refused
+leaves the file as it was: a name already stored takes the new value and the
+others stay. With no list, no right is asked and nothing changes. Only SMB
+sends one ([RFC 22 §9.5](rfc-22-smb.md#9.5%20Extended%20attributes)).
+
+> decision: the old attributes stay on the new content, a supersede included, as
+> Samba 4.25 has it. MS-FSA 2.1.5.1.2 does not say what becomes of them, and asks
+> the right to write them on every overwrite, where this asks it only when there
+> is something to write, again as Samba does. If the markers or the truncate then
+> fail, the attributes stay changed. MS-SMB2 3.3.5.9.1 has the server ignore the
+> list on a request "to open an existing file", read here as one that keeps the
+> file's content. Overturned by a Windows server shown to drop the old ones, or
+> to ignore the list on an overwrite.
 
 `MaximalAccess` answers for the file as the open leaves it: without write data
 and append data when a create or an overwrite left a file read-only, though the

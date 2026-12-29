@@ -14,22 +14,49 @@ import (
 // NEGOTIATE comes before there is one. A command the table lacks is answered
 // STATUS_NOT_SUPPORTED. CANCEL has no row, since none reaches the table.
 func Table(h *Handlers) *core.OpTable {
-	codes := ioctls(ioctl.Table(&ioctl.Handlers{Installation: h.Installation}))
+	codes := ioctls(ioctl.Table(&ioctl.Handlers{Installation: h.Installation, VFS: h.VFS}))
 	rows := []*core.Op{
 		core.Row(wire.CommandTreeConnect, "TREE_CONNECT", core.NeedsSession, h.treeConnect),
 		core.Row(wire.CommandTreeDisconnect, "TREE_DISCONNECT", core.NeedsTree, h.treeDisconnect),
+		core.Row(wire.CommandCreate, "CREATE", core.NeedsTree, h.create),
+		core.Row(wire.CommandClose, "CLOSE", core.NeedsTree, h.close),
+		core.Row(wire.CommandFlush, "FLUSH", core.NeedsTree, h.flush),
+		core.Row(wire.CommandRead, "READ", core.NeedsTree, h.read, core.Hooks[readRequest]{Bound: readBound}),
+		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write),
+		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 	}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.Dialect210, Last: wire.Dialect311}
 	}
-	t := core.NewOpTable(errorTable(), true, append(rows,
+	t := table(append(rows,
 		core.Row(wire.CommandNegotiate, "NEGOTIATE", core.NeedsNothing, h.negotiate, core.Hooks[negotiateRequest]{Bound: negotiateBound}),
 		core.Row(protocol.OpMultiProtocol, "MULTI_PROTOCOL_NEGOTIATE", core.NeedsNothing, h.multiProtocol),
 	)...)
-	t.Protocol = "smb"
 	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandTreeConnect} {
 		t.Ops[setup].Unannounced = true
 	}
+	return t
+}
+
+// roles is what a command always does to state the service waits on, which
+// decides what runs while the adapter drains (RFC 22 §16.5); one not named is
+// refused then. A LOCK that unlocks and a WRITE through an open under a break
+// are told apart per request, by their rows' own hook.
+var roles = map[uint32]core.Role{
+	wire.CommandLogoff:      core.RoleRelease,
+	wire.CommandClose:       core.RoleRelease,
+	wire.CommandOplockBreak: core.RoleRelease,
+	wire.CommandFlush:       core.RoleFlush,
+}
+
+// table is SMB's table over rows, each at its command's role in place of any
+// its row set.
+func table(rows ...*core.Op) *core.OpTable {
+	for _, op := range rows {
+		op.Role = roles[op.Code]
+	}
+	t := core.NewOpTable(errorTable(), true, rows...)
+	t.Protocol = "smb"
 	return t
 }

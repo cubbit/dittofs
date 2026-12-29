@@ -30,25 +30,26 @@ var now = time.Unix(0, 0)
 // nfsStep is the step an NFS adapter hands the mechanism.
 var nfsStep = vfs.SignInStep{Service: vfs.ServiceNFS, Transport: vfs.TransportNFS, Client: netip.MustParseAddr("192.0.2.9")}
 
-// fixture is memory's service holding a test realm's keytab for nfs/.
+// fixture is memory's service holding a test realm's keytab for service.
 type fixture struct {
-	svc   *memory.Service
-	realm *identitytest.Realm
-	cusec int
+	svc     *memory.Service
+	realm   *identitytest.Realm
+	service string
+	cusec   int
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	realm := identitytest.NewRealm(realmName, service)
-	return &fixture{svc: memory.WithKeytab(t, realm.Keytab()), realm: realm}
+	return &fixture{svc: memory.WithKeytab(t, realm.Keytab()), realm: realm, service: service}
 }
 
-// initiator is gsstest's initiator of a fresh AP-REQ for nfs/ under o, its
+// initiator is gsstest's initiator of a fresh AP-REQ for f's service under o, its
 // authenticator's microseconds new to the replay cache.
 func (f *fixture) initiator(t *testing.T, o identitytest.TicketOpts) (*gsstest.KerberosInitiator, types.EncryptionKey) {
 	t.Helper()
 	f.cusec++
-	o.Service, o.Now, o.Cusec = service, now, f.cusec
+	o.Service, o.Now, o.Cusec = f.service, now, f.cusec
 	if o.Session.KeyType == 0 {
 		o.Session = identitytest.NewKey(etypeID.AES256_CTS_HMAC_SHA1_96)
 	}

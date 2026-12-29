@@ -269,7 +269,7 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	if p.clients > 0 {
 		// The clients share the root, as an export the administrator opened
 		// to every user would be.
-		if _, err := meta.Files().SetAttrs(ctx, c.store.Admin, c.store.Root, entity.Attrs{}.WithMode(sharedRootMode), nil, nil); err != nil {
+		if _, err := meta.Files().SetAttrs(ctx, c.store.Admin, c.store.Root, entity.Attrs{}.WithMode(sharedRootMode), nil, nil, nil); err != nil {
 			tb.Fatalf("compose: the root's mode: %v", err)
 		}
 	}

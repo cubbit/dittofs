@@ -2041,8 +2041,8 @@ type Context struct {
 	Proof   vfs.ProofKind   // how the exchange proved it: Ticket by Kerberos, Secret by NTLM, None for a null or guest session; Identity answers it, so an NTLM context is never reported as a ticket
 	Guest   string          // a guest session's user name as presented, empty in every other context, a null one's too, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1), and reports it (RFC 18 §3.6); never in an Identity
 	Keys    vfs.Keys        // RFC 18 §3.1's Session, Subkey and APRep; Session is NTLM's exported session key, or RFC 4121 §2's context key (the authenticator's subkey when present, since the acceptor sends none); never in an Identity
-	MIC     func(msg []byte) ([]byte, error)            // RFC 4121: krb5i, the RPCSEC_GSS verifier
-	VerifyMIC func(msg, tok []byte) error               // RFC 4121: a peer's MIC token, the RPCSEC_GSS verifier and krb5i
+	MIC     func(msg []byte) ([]byte, error)            // RFC 4121 under Kerberos: krb5i, the RPCSEC_GSS verifier, the mechanism list's MIC; MS-NLMP 3.4.4.2's signature under NTLM: that list's MIC alone
+	VerifyMIC func(msg, tok []byte) error               // a peer's own such token, for the same uses
 	Wrap    func(msg []byte) ([]byte, error)            // RFC 4121 §4.2.6.2's sealed Wrap token, krb5p's: built in msg's array, the message after WrapHeadroom reserved bytes and WrapTailroom more within msg's capacity
 	Unwrap  func(tok []byte) ([]byte, error)            // RFC 4121: krb5p, a peer's Wrap token unsealed in place; the message is a slice of tok
 }
@@ -2086,9 +2086,9 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | --- | --- | --- | --- | --- |
 | Kerberos mechanism: AP-REQ through `Service.SignIn`, AP-REP, subkey | `gss` | `RPCSEC_GSS` `INIT` / `CONTINUE_INIT` | inside SPNEGO in `SESSION_SETUP` | wire format, no secret |
 | NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO, or bare | wire format, no secret |
-| SPNEGO, which composes the two | `gss` | — | `SESSION_SETUP` | wire format, no secret |
+| SPNEGO, which composes the two, and the list of them a server names first | `gss` | — | `SESSION_SETUP`; the list in `NEGOTIATE` | wire format, no secret |
 | `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | one per connection, keyed by session ID | one exchange machine for both |
-| RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
+| per-message tokens: RFC 4121's MIC and wrap, and NTLM's signature | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC` and `VerifyMIC`, inside SPNEGO for the mechanism-list MIC over either; its own keys from `Keys.Session` | RFC 4121 and MS-NLMP 3.4.4, each its mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
 | failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses, or one past the count a connection holds in setup ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)): `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
@@ -2346,7 +2346,8 @@ adapter alone counts what it holds, and the service counts nothing about holds:
   held, checked as any hold that starts on an error the service returned, with
   no second interim. A drain's refusal, answered by an interim that no final
   follows (§4.7), holds nothing and counts toward neither the ceiling nor the
-  floor.
+  floor. A `Park` the drain refuses once its request's interim went out, the
+  timer's or its hold's, is sent nothing more, as a park the drain ends is (§4.7).
 
 > decision: a held request's bound follows the adapter's live settings, not
 > its connection's snapshot. A hold outlives the settings change it straddles,
@@ -2828,7 +2829,7 @@ func Bind[Req, Rep any](
 // whose arguments did not decode carries the same arm, a void one writing
 // nothing; SMB2 answers a failure with its
 // ERROR body, which the header codec writes, not Rep, but for RFC 22 §16.5's
-// exceptions, which it tells from the command and the status. Rep is the
+// exceptions, whose handler marks the request's State. Rep is the
 // operation's result past the status, its zero value its fail arm: an arm its
 // status selects is an arm field, a pointer the encoder writes whole when set
 // and skips when nil, with no discriminant, since the status before it is
@@ -2837,7 +2838,7 @@ func Bind[Req, Rep any](
 // encoder writes nothing from nil. A CREATE
 // returns its reply beside STATUS_STOPPED_ON_SYMLINK, as an NFSv3 failure
 // returns its WCC data (Invocation.Encode), and its encoder writes the whole
-// ERROR body with the symlink data, or the generic one from a nil reply. A
+// ERROR body with the symlink data. A
 // security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
 // size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The
 // columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced —
@@ -2950,7 +2951,7 @@ type ErrorRow struct {
 	Err      error    // matched with errors.Is: a sentinel matches its whole class, a typed value its own kind only (RFC 17 §4.3)
 	Ops      []uint32 // nil: every operation
 	Versions *Range   // nil: every version
-	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits; Status unused
+	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits, unless the request already had one; Status unused
 	// CloseAfter closes the connection once Status is sent, after the records
 	// already handed to the writer have gone out; Conn.Close, which drops
 	// them, is not used for it. Once such a refusal is mapped the connection
@@ -3058,7 +3059,7 @@ if err == nil && expired(r) && !op.Expired && role != RoleRelease { err = ErrExp
 if err == nil && draining && role == RoleNone { err = drainErr(ctx, r, inv) } // §3.1: ErrMoved if MoveTarget names a gateway for inv.Handle's share, else ErrDraining; never per operation in a single-reply compound (below)
 if err == nil { err = chain(inv.Call)(ctx, r) } // middleware; held and re-driven from Resolve until the Hold of the row err maps to passes (§4.6)
 st, send, _, notFailure := tbl.Errors.Map(err, op, h.Version())
-if !send { if tbl.Holds { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) an interim grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
+if !send { if tbl.Holds && !interimSent { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) and the request had no interim yet, one grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
 failed := st != 0 && !notFailure
 runner.after(h, failed) // the compound runner stops a compound, and fails a chain's related members, only after a failed member (§4.3)
 reply := encode(stages.Header, h, st, inv)
@@ -3138,8 +3139,8 @@ ran is handed to `Store` whatever its later members answered, a
 8881 §2.10.6.1.3). A compound whose `SEQUENCE` did not run changed no slot,
 and `Drop` is its end. A chain encodes each member's reply, joins them with
 `HeaderCodec.Chain`, which `core` calls between members only, and calls `Wrap`
-once on the joined record: SMB's `Wrap` pads the chain's last reply to 8
-(MS-SMB2 3.3.4.1.3, a SHOULD), signs each member over its own bytes,
+once on the joined record: SMB's `Wrap` pads the chain's last reply to 8, but for
+one that is alone in its record (MS-SMB2 3.3.4.1.3, a SHOULD), signs each member over its own bytes,
 `NextCommand` and padding included, and encrypts the record once. The joined record is one buffer, RFC 24 §2.5's
 `Join` of the members' reply buffers, which takes over their reservations: the
 runner appends each reply to it, `Chain` pointing the one before at it, and the
@@ -3483,7 +3484,7 @@ type HoldCodec interface {
 	// with the hold pool full, §4.6), only what keeps the client's balance at
 	// one. The chain members answered before it are granted theirs by their own
 	// replies, sent with it. For a NoReply row (a drain's
-	// refusal) it grants the request's credits and those of the chain
+	// refusal), of a request that had no interim yet, it grants the request's credits and those of the chain
 	// members after it, which do not run: the runner hands it their headers,
 	// the only part of them it decodes, and the codec reads their credits and
 	// sums them, saturating at the connection's credit target (RFC 22 §3.3)
@@ -3563,6 +3564,18 @@ var ErrParked = errors.New("core: parked")
 // RFC 22 §7). A closed connection calls cancel, and done's reply is dropped.
 // core calls cancel at most once, whichever of these comes first.
 func (r *Request) Park(cancel func()) (done func(err error), err error)
+
+// Outlast is the context of §4.3's Close calls: ctx's values, without its end.
+// It ends 30 s from now, or 30 s after the connection's close where it closed
+// already, and at the drain's deadline. cancel frees it.
+func (r *Request) Outlast(ctx context.Context) (out context.Context, cancel func())
+
+// The backoff of a held request's re-drives and of §4.3's repeated Close calls:
+// RedriveFirst, doubling to RedriveMax (RFC 22 §6.3).
+const (
+	RedriveFirst = 10 * time.Millisecond
+	RedriveMax   = time.Second
+)
 
 // core's own refusals. Each table maps every one its domain holds, and §7.3's totality test
 // takes them from Errors() beside vfs.Errors().
@@ -4182,7 +4195,8 @@ encrypted SMB message, the inner one. A connection with no transform has no
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2
     3.3.5.2.4 fails it, and 3.3.4.1.1 zeroes the signature of the response to
-    a request the client did not sign.
+    a request the client did not sign. An interim is not signed either
+    (3.3.4.1.1): the final reply is, under the same message ID.
   - `RPCSEC_GSS`'s failed integrity or privacy check is `GARBAGE_ARGS`, an
     accepted reply whose verifier is the checksum of the request's sequence
     number under the context its header verifier proved (RFC 2203 §5.3.3.2),
@@ -4207,20 +4221,23 @@ encrypted SMB message, the inner one. A connection with no transform has no
   further one.
   A reply with lent segments (§5.3) is signed in its first part, where its
   header lies, moving only the reply's own bytes after it (`GrowHead`); a
-  checksum reads each part where it lies; a seal first joins the segments
-  into the reply's own buffer (`Join`), in the room its reservation already
-  counts for them, and seals there: the one copy, since sealing a segment
-  where it lies would encrypt a buffer the reply only borrows.
+  checksum reads each part where it lies, but SMB's; a seal first joins the
+  segments into the reply's own buffer (`Join`), in the room its reservation
+  already counts for them, and seals there: the one copy, since sealing a
+  segment where it lies would encrypt a buffer the reply only borrows. SMB
+  signs a joined reply too: Go's AES-GCM, which computes AES-GMAC, takes what
+  it authenticates in one piece.
 - Each transform is tested on its own with published test vectors (RFC 3961's,
-  and Microsoft's for SMB, or a Windows client's captures where none is
-  published), and the pipeline's tests run every
-  message kind through each transform and back.
+  and Microsoft's for SMB, or a Samba capture's where none is published; the
+  tests with a Windows client cover Windows itself), and the pipeline's tests
+  run every message kind through each transform and back.
 
 > ponytail: unwrap on the reader. One connection's receive rate is capped by
-> one core's decryption, about 2 GB/s for AES-GCM; multichannel and NFS
-> `nconnect` spread a client over several readers. Move decryption to the
-> worker, with admission re-checked after it, when a single-connection
-> encrypted write benchmark (§6.10) shows the reader CPU-bound.
+> what one core decrypts or checks the signatures of, about 2 GB/s for AES-GCM
+> and less for AES-CMAC; multichannel and NFS `nconnect` spread a client over
+> several readers. Move both to the worker, with admission re-checked after
+> them, when a single-connection write benchmark (§6.10), encrypted or signed,
+> shows the reader CPU-bound.
 
 **What is not here.** Compression and encryption of stored content are
 [RFC 5](rfc-5-transforms.md)'s transforms, below the service: an adapter

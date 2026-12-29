@@ -762,8 +762,8 @@ its auto-inherited flag. NFSv4 does not name it: it folds its own literal pairs
 - A new file gets the entries it inherits from its parent, or the access list
   its create carries in their place, and the `Mode` that list implies, in the
   create's transaction. A umask the create carries apart from the mode is
-  applied to the mode only when the new file inherits no entry and the create
-  carries no access list
+  applied to the mode only when the new file inherits no effective access entry
+  and the create carries no access list
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
 - `Mode` lives on the File, so `GetAttr` never reads the ACL.
 - **Rights arrive mapped.** A requested mask, and an entry's mask a client sets,
@@ -2062,12 +2062,31 @@ already needs, and not ownership. A mode's write bit grants both
 covers those four markers and nothing else, and every other change of a flag
 keeps its rule.
 
+**Setting markers.** Changing a file's stored markers ([§2.1](#2.1%20File)) needs ownership,
+**write attributes** granted by an ACL entry, or privilege — or a set made
+**through an open whose grant holds write attributes**, a mode bit's grant included
+([RFC 19 §4.1](rfc-19-authorization.md#4.1%20The%20ACL%20a%20mode%20implies)), as for the times below. Neither
+route reaches immutable and append-only, which only a privileged caller changes
+([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)).
+
+> decision: a caller who is not the owner changes the markers through an open,
+> since SMB asks no more than write attributes on the open (MS-SMB2 3.3.5.21.1),
+> and its Linux client marks a file hidden before it deletes one that is still
+> open, so a refusal fails a group member's `unlink`. The cost is more than an
+> overwrite's, which the read-only marker refuses
+> ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)):
+> such a caller can also clear a read-only marker the owner set, and then write
+> or delete the file. It can also leave the file hidden or read-only: the owner
+> can undo both over SMB, but has no way to clear read-only over NFS. Ask
+> ownership instead if either is reported as harm.
+
 > decision: a writer who is not the owner replaces the markers by overwriting
 > the file, since the overwrite makes the content theirs. MS-FSA 2.1.5.1.2 asks
 > no ownership either: it asks write attributes and write extended attributes
 > beside write data, or beside delete for a supersede. This asks write
-> attributes and write data for both, since an overwrite changes no extended
-> attribute and removes no name. The cost: such a writer can leave another user's
+> attributes and write data for both, since an overwrite removes no name, and
+> asks to write extended attributes only when it carries some
+> ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). The cost: such a writer can leave another user's
 > file hidden or read-only, which the owner can undo. Ask ownership instead if
 > that is reported as harm; a group member's save by overwrite would then be
 > refused, or keep the old markers.
@@ -2588,6 +2607,8 @@ checks append-only before it clears the bits: a write the flags refuse clears
 nothing, and a write they allow — an unprivileged append to an append-only
 setuid file — clears the bits even though [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) refuses any other mode change
 on that file. Without the exemption the append fails on its own clearing.
+The read-only marker is not asked at the clearing either: the change was decided
+against it ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)).
 
 ## 10. Invariants
 
@@ -2844,7 +2865,7 @@ here. Each adapter maps every row through its one error table
 | `ErrNotEmpty` | removing a directory, or renaming over one, that holds an entry; `SetProject` on a directory that holds one |
 | `ErrNotDir`, `ErrIsDir` | a directory operation on a non-directory, or the reverse; a rename pairing a directory with a non-directory ([§5.4](#5.4%20Rename%20over%20an%20existing%20entry)) |
 | `ErrAccess` | the share grant, the mode or the ACL refuses the caller ([§7](#7.%20Permissions)); the read-only marker refuses a write or a delete ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), with its cause `ReadOnly` on a delete |
-| `ErrPerm` | refused whatever the caller's access: the flags of [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint); an owner, group, mode-bit or marker change only the owner or a privileged caller may make ([§7.4](#7.4%20The%20identity%20arrives%20resolved)); `SetProject` by an unprivileged caller |
+| `ErrPerm` | refused whatever the caller's access: the flags of [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint); an owner, group or mode-bit change only the owner or a privileged caller may make ([§7.4](#7.4%20The%20identity%20arrives%20resolved)), and a marker change on no open by another caller no ACL entry grants write attributes ([§7.7](#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)); `SetProject` by an unprivileged caller |
 | `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld`, a read naming neither list or `ACLFoldOwner`, or a set naming `ACLFoldOwner` with neither list ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project; an xattr's name that is empty or holds a NUL, or its value, or one list's values together, past the share's bound ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)), the value as `ErrXattrTooBig`, which the filesystem service surfaces as its `ErrInvalid` with cause `TooBig` |
 | `ErrNameTooLong` | a name past the share's `MaxNameBytes` ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)); an xattr's name past the store's bound for one ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)) |
 | `ErrNoSpace` | a set of an xattr the file does not hold, on a file holding as many as the share's bound allows ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)); a replaced value is no new xattr |

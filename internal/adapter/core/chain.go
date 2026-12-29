@@ -602,7 +602,8 @@ func (c *chain) answered(tr *track, h Header, reply *resources.Buf, key uint64, 
 // unanswered ends the chain at a member a NoReply row answered: the members
 // after it do not run, and the replies before it go out with its interim,
 // where its table holds, which grants its credits and those of the members
-// after it, whose headers alone are decoded (§4.7).
+// after it, whose headers alone are decoded (§4.7). tb is nil for a member
+// whose interim is out, which is sent nothing more.
 func (c *chain) unanswered(tr *track, h Header, tb *OpTable, reply *resources.Buf, err error, release func()) {
 	p := c.p
 	release()

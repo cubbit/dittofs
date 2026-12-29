@@ -780,7 +780,8 @@ pkg/syncer/
 
   Consumed by S3 and by RFC 8 offload plan epic 21, which runs them over the S3 store.
 - **Acceptance criteria:** each row as RFC 3 §7.1 states it, passing over E3's in-memory opener; a
-  row whose fault the opener cannot give is reported skipped, naming it.
+  row whose fault the opener cannot give is reported skipped, naming it. The re-get's "no budget
+  token taken" is T6.7's pool test, since `Stats` does not show the bucket.
 - **Tests:** the rows are the tests, at `Syncer` and `Flow` over `codec.Store`. Each verified by
   breaking the rule it guards: a fetch yielding a chunk before the codec's check, one that never
   re-gets, one that re-gets a past-the-end range, one that reads chunk 2 before yielding chunk 1.

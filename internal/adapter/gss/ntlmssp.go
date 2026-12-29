@@ -58,8 +58,12 @@ const (
 	avNbDomainName    uint16 = 2
 	avDNSComputerName uint16 = 3
 	avDNSDomainName   uint16 = 4
+	avFlags           uint16 = 6 // the client's alone
 	avTimestamp       uint16 = 7
 )
+
+// avFlagMIC marks, in MsvAvFlags, that the client sends a MIC.
+const avFlagMIC uint32 = 0x00000002
 
 // The widths of the messages' fixed fields (MS-NLMP 2.2.1).
 const (
@@ -138,6 +142,37 @@ func decodeNegotiate(msg []byte) (flags uint32, err error) {
 		}
 	}
 	return flags, nil
+}
+
+// marksMIC reports whether an NTLMv2 response marks a MIC in the AV pairs its
+// client sent back, which follow the proof and the client challenge's fixed
+// fields (MS-NLMP 2.2.2.1, 2.2.2.7, 2.2.2.8).
+func marksMIC(response []byte) bool {
+	const (
+		proof     = 16
+		versions  = 1 + 1 + 2 + 4 // RespType, HiRespType, Reserved1, Reserved2
+		timestamp = 8
+		challenge = 8 // ChallengeFromClient
+		reserved  = 4 // Reserved3
+		pairs     = proof + versions + timestamp + challenge + reserved
+
+		avID   = 2 // AvId, then AvLen
+		avHead = avID + 2
+	)
+	if len(response) < pairs {
+		return false
+	}
+	for b := response[pairs:]; len(b) >= avHead; {
+		id, n := binary.LittleEndian.Uint16(b), int(binary.LittleEndian.Uint16(b[avID:]))
+		if b = b[avHead:]; id == avEOL || n > len(b) {
+			return false
+		}
+		if id == avFlags && n == 4 && binary.LittleEndian.Uint32(b)&avFlagMIC != 0 {
+			return true
+		}
+		b = b[n:]
+	}
+	return false
 }
 
 // encodeChallenge is the CHALLENGE that answers a NEGOTIATE of flags asked:

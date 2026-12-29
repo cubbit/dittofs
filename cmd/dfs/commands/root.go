@@ -22,7 +22,8 @@ func NewRoot() *cobra.Command {
 		Short: "DittoFS - Modular virtual filesystem",
 		Long: `DittoFS is an experimental modular virtual filesystem that decouples
 file interfaces from storage backends, with pluggable metadata and content
-stores. This build serves no file protocol.
+stores. This build serves NFS once its adapter is enabled; SMB serves no file
+operation yet.
 
 Use "dfs [command] --help" for more information about a command.`,
 		SilenceUsage:  true,

@@ -1,6 +1,9 @@
 package workqueue
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // Start begins dispatch.
 func (s *Scheduler) Start() {
@@ -23,8 +26,8 @@ func (s *Scheduler) wakeUp() {
 }
 
 // dispatch is the instance's one dispatcher. Each pass dispatches every entry
-// due, then it waits for a wake, for the earliest entry not yet due, or for
-// Stop.
+// due that the bounds let run, then it waits for a wake, for the next entry to
+// come due, or for Stop.
 func (s *Scheduler) dispatch() {
 	defer close(s.exited)
 
@@ -56,9 +59,9 @@ func (s *Scheduler) dispatch() {
 	}
 }
 
-// pass dispatches every entry due, in batches of one tenant, and returns how
-// long until the earliest entry not yet due, 0 for none. It reports false once
-// Stop has run.
+// pass dispatches the entries due, in batches of one tenant, until none is left
+// or the bounds hold back the rest, and returns how long until the next entry
+// comes due, 0 for none. It reports false once Stop has run.
 func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,19 +86,161 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 	now := s.clk.Elapsed()
 
 	for _, so := range s.sources {
+		so.countWork(now)
+		so.turn.see(so.hasDue(now), s.floor)
+	}
+
+	for so, t := s.next(now); t != nil; so, t = s.next(now) {
+		batch := t.take(now, so.limits.Batch)
+		so.turn.serve(&s.floor, len(batch), so.limits.Weight)
+		t.turn.serve(&so.floor, len(batch), t.conf.Weight)
+
+		// Seen here too: an entry posted before the next pass would hide from it
+		// that this batch emptied the queue.
+		t.turn.see(t.ready(now), so.floor)
+		so.turn.see(so.hasDue(now), s.floor)
+
+		s.launch(so, t, batch)
+	}
+
+	return s.wait(now), end, true
+}
+
+// wait returns how long until the next entry comes due, 0 for none. A tenant
+// still holding an entry due is skipped: the bounds hold it back, so the return
+// of a run serves it, and its later entries with it.
+func (s *Scheduler) wait(now time.Duration) time.Duration {
+	var wait time.Duration
+
+	for _, so := range s.sources {
 		for _, t := range so.tenants {
-			for batch := t.take(now, so.limits.Batch); len(batch) > 0; batch = t.take(
-				now,
-				so.limits.Batch,
-			) {
-				s.launch(so, t, batch)
+			if t.ready(now) {
+				continue
 			}
 
-			if len(t.due) > 0 && (wait == 0 || t.due[0].due-now < wait) {
-				wait = t.due[0].due - now
+			if d := t.nextDue(now); d > 0 && (wait == 0 || d < wait) {
+				wait = d
 			}
 		}
 	}
 
-	return wait, end, true
+	return wait
+}
+
+// next picks the batch to launch: the source with the lowest pass among those
+// that can launch, and its tenant with the lowest pass among those that can. So
+// weights only order the launches: no source with a run free waits for another.
+// It returns a nil tenant once the bounds, or the entries due, allow no more.
+//
+// ponytail: it scans a source's tenants, O(tenants) per launch, and each pass
+// scans them all again for the weights with work and the next due time, so a
+// post or a done that launches nothing costs O(tenants) too. It counts items,
+// not Cost, so a source whose items are heavier gets more work per share.
+// Upgrade to a heap of passes and a kept sum of the weights when a profile at
+// the engine's 10⁴ shards shows the scans, and to Cost once a positive Rate is
+// paced.
+func (s *Scheduler) next(now time.Duration) (so *source, t *tenant) {
+	for _, c := range s.sources {
+		if so != nil && c.turn.pass >= so.turn.pass {
+			continue
+		}
+
+		if n := c.next(now); n != nil {
+			so, t = c, n
+		}
+	}
+
+	return so, t
+}
+
+// next returns the tenant with the lowest pass among those with an entry due
+// and a run free under both bounds, or nil.
+func (so *source) next(now time.Duration) *tenant {
+	if len(so.runs) >= so.limits.Concurrency {
+		return nil
+	}
+
+	var low *tenant
+
+	for _, t := range so.tenants {
+		if !t.ready(now) || t.runs >= so.bound(t) {
+			continue
+		}
+
+		if low == nil || t.turn.pass < low.turn.pass {
+			low = t
+		}
+	}
+
+	return low
+}
+
+// bound is the most runs t, a tenant with work, may have when one starts: its
+// share by weight of the source's Concurrency among the tenants with work,
+// rounded up (RFC 8 §6.1.1). The ceiling of a positive share is at least 1, so
+// every tenant with work can run. A run in flight when the bound falls below it
+// finishes.
+func (so *source) bound(t *tenant) int {
+	share := float64(so.limits.Concurrency) * float64(t.conf.Weight) / so.working
+
+	// Rounding can leave share just above its exact value: past a whole number,
+	// the ceiling gives a run too many, and past math.MaxInt the conversion can
+	// give a negative bound. Taking off more than that error prevents both, while
+	// the weights with work add up to 2⁵³ at most. The bound can come out low only
+	// once Concurrency × weight passes 2⁵⁰.
+	return int(math.Ceil(share * (1 - 0x1p-51)))
+}
+
+// hasDue reports whether any of so's tenants has an entry to dispatch now.
+func (so *source) hasDue(now time.Duration) bool {
+	for _, t := range so.tenants {
+		if t.ready(now) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// countWork sums the weights of so's tenants with work, and shows each tenant's
+// turn whether it has an entry due. The sum holds for a whole pass: an entry a
+// pass takes becomes a run, so no tenant gains or loses work inside it.
+func (so *source) countWork(now time.Duration) {
+	so.working = 0
+
+	for _, t := range so.tenants {
+		t.turn.see(t.ready(now), so.floor)
+
+		if t.withWork(now) {
+			so.working += float64(t.conf.Weight)
+		}
+	}
+}
+
+// turn is the place of a source in the instance's order of dispatch, or of a
+// tenant in its source's: the lowest pass goes next (stride scheduling).
+type turn struct {
+	pass   float64 // items given, each over the weight it was given at
+	active bool    // had an entry due when last seen
+}
+
+// see records whether the turn's owner has an entry due, one the bounds hold
+// back included. A run alone does not count: with nothing to dispatch, its owner
+// is idle. One that gains an entry due joins at floor, the highest pass its
+// level has picked, so idle time earns no credit; it keeps a higher pass of its
+// own, so emptying its queue clears no debt.
+func (u *turn) see(due bool, floor float64) {
+	if due && !u.active {
+		u.pass = max(u.pass, floor)
+	}
+
+	u.active = due
+}
+
+// serve charges n items at weight, and raises floor to the pass they were
+// picked at. The floor never goes down: an owner long held at its bound is
+// served from an old pass, and one that joins then must not start from there.
+func (u *turn) serve(floor *float64, n, weight int) {
+	*floor = max(*floor, u.pass)
+	u.pass += float64(n) / float64(weight)
 }

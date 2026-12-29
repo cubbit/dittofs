@@ -544,7 +544,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	_, err := s.Write(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Anonymous(h), 0, []byte("old"), vfs.Unstable)
 	s.must(t, err)
 	files := s.fs.Store.Files()
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil)
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil, nil)
 	s.must(t, err)
 	// An open taken before the flag is set holds write data, so the flags
 	// alone refuse its write below the size; one holding append data alone
@@ -552,7 +552,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	bob := s.smb(t, "bob-pc", s.bob.Principal)
 	rw := s.opener(t, bob, "log", entity.WriteData|entity.AppendData)
 	ref := s.opener(t, bob, "log", entity.AppendData)
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil, nil)
 	s.must(t, err)
 	for _, c := range []struct {
 		ref  vfs.OpenRef
@@ -712,7 +712,7 @@ func TestAnAppendDataOpenOnlyAppends(t *testing.T) {
 	alice := proven(s.alice.Principal, inLab)
 	_, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable)
 	s.must(t, err)
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600), nil, nil)
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600), nil, nil, nil)
 	s.must(t, err)
 	acl := entity.ACLFromMode(0o600, false)
 	acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
@@ -763,7 +763,7 @@ func TestAnAnonymousAppendAsksAppendData(t *testing.T) {
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
 		_, err = files.SetACL(ctx, s.fs.Admin, h, acl)
 		s.must(t, err)
-		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
+		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil, nil)
 		s.must(t, err)
 		if _, err := s.Write(ctx, bob, vfs.Anonymous(h), 5, []byte("!"), vfs.Unstable); err != nil {
 			t.Errorf("%s: an anonymous append by a caller holding append data alone: %v", c.name, err)
@@ -859,7 +859,7 @@ func TestADelegatedWriteIsDecided(t *testing.T) {
 	if _, err := s.Write(ctx, c, ref, 0, []byte("x"), vfs.Unstable); err != nil {
 		t.Fatalf("a write through the delegation: %v", err)
 	}
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil)
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil, nil)
 	s.must(t, err)
 	if _, err := s.Write(ctx, c, ref, 0, []byte("y"), vfs.Unstable); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a write through the delegation once the file is 0644: %v, want ErrAccess", err)
@@ -874,7 +874,7 @@ func TestAnImmutableFileRefusesAWriteThroughAnOpen(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "f", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil, nil)
 	s.must(t, err)
 	s.on(contenttest.OpWrite, func(entity.FileID) { t.Error("a write to an immutable file was staged") })
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrPerm) {
@@ -902,7 +902,7 @@ func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
 	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", metadata.Dir(0o777))
 	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", metadata.Regular(0o666))
 	for _, m := range []vfs.Handle{opened, h} {
-		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
+		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)
 		s.must(t, err)
 	}
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); err != nil {
@@ -972,6 +972,65 @@ func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
 	plain("a rename over a marked file", err)
 	if _, err := s.Unlink(ctx, alice, vfs.Target{H: pub}, []byte("f")); !errors.Is(err, cause) {
 		t.Errorf("unlink of a marked file: %v, want %v", err, cause)
+	}
+}
+
+// RFC 7 §7.9 with §9.6: a change of content through an open granted write data
+// before the read-only marker was set goes on, and clears setuid and setgid as
+// any other does, leaving the marker. The same change on no open is refused
+// ErrAccess and clears nothing.
+func TestAChangeThroughAnOpenBeforeTheMarkerClearsSetID(t *testing.T) {
+	const old = "0123"
+	s := newAttrs(t)
+	ctx := t.Context()
+	src := s.file(t, "src", s.alice.Principal, 0o644)
+	_, err := s.Write(ctx, proven(s.alice.Principal, inLab), vfs.Anonymous(src), 0, []byte("ab"), vfs.Unstable)
+	s.must(t, err)
+	bob := s.smb(t, "bob-pc", s.bob.Principal)
+	into := func(dst vfs.OpenRef) vfs.CopyArgs {
+		return vfs.CopyArgs{Src: vfs.Anonymous(src), Dst: dst, Extents: []vfs.Extent{{Len: 2}}}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(vfs.OpenRef) error
+		want   string
+	}{
+		{"write", func(ref vfs.OpenRef) error {
+			_, err := s.Write(ctx, bob, ref, 0, []byte("ab"), vfs.Unstable)
+			return err
+		}, "ab23"},
+		{"append", func(ref vfs.OpenRef) error {
+			_, err := s.Write(ctx, bob, ref, int64(len(old)), []byte("ab"), vfs.Unstable)
+			return err
+		}, "0123ab"},
+		{"deallocate", func(ref vfs.OpenRef) error { _, err := s.Deallocate(ctx, bob, ref, 0, 2); return err }, "\x00\x0023"},
+		{"copy", func(ref vfs.OpenRef) error { _, err := s.Copy(ctx, bob, into(ref)); return err }, "ab23"},
+		{"clone", func(ref vfs.OpenRef) error { _, err := s.Clone(ctx, bob, into(ref)); return err }, "ab23"},
+	} {
+		h := s.file(t, c.name, s.alice.Principal, 0o6777)
+		admin := proven(s.fs.Admin.Principal, inLab)
+		_, err := s.Write(ctx, admin, vfs.Anonymous(h), 0, []byte(old), vfs.Unstable)
+		s.must(t, err)
+		ref := s.opener(t, bob, c.name, entity.WriteData)
+		_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)
+		s.must(t, err)
+		check := func(how, content string, mode uint32) {
+			t.Helper()
+			buf := make([]byte, len(old)+len("ab"))
+			rd, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, buf)
+			s.must(t, err)
+			if f := s.record(t, h); string(buf[:rd.N]) != content || f.Mode != mode || !f.IsReadOnly() {
+				t.Errorf("after a %s %s the file reads %q, mode %o, read-only %t; want %q, mode %o, read-only", c.name, how, buf[:rd.N], f.Mode, f.IsReadOnly(), content, mode)
+			}
+		}
+		if err := c.change(vfs.Anonymous(h)); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a %s on no open to a marked setuid file: %v, want ErrAccess", c.name, err)
+		}
+		check("on no open", old, 0o6777)
+		if err := c.change(ref); err != nil {
+			t.Errorf("a %s through an open taken before the marker on a setuid file: %v, want it done", c.name, err)
+		}
+		check("through the open", c.want, 0o0777)
 	}
 }
 

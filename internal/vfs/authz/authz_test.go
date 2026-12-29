@@ -147,4 +147,29 @@ func TestAnOpensGrantDecidesInPlaceOfTheCallersRights(t *testing.T) {
 			t.Errorf("%s: %d refusals audited, want refused %v", c.name, len(got), !c.allowed)
 		}
 	}
+	for _, c := range []struct {
+		name    string
+		caller  Caller
+		grant   entity.OpenGrant
+		allowed bool
+	}{
+		{"a caller with no right, both granted", plain, entity.OpenGrant{File: f.ID, Granted: entity.ReadACL | entity.WriteACL}, true},
+		{"a privileged caller, one granted", admin, entity.OpenGrant{File: f.ID, Granted: entity.ReadACL}, false},
+		{"a privileged grant of neither", plain, entity.OpenGrant{File: f.ID, Granted: entity.ReadData, Privileged: true}, false},
+		{"a grant on another file", admin, entity.OpenGrant{File: entity.NewFileID(), Granted: entity.ReadACL | entity.WriteACL}, false},
+	} {
+		var got []vfs.AccessEvent
+		a := Authz{
+			Files:  fs.Store.Files(),
+			Policy: func(vfs.ShareID) Policy { return AuditDenials },
+			Emit:   func(_ context.Context, e vfs.AccessEvent) { got = append(got, e) },
+		}
+		const want = entity.ReadACL | entity.WriteACL
+		if err := a.DecideSecurity(ctx, c.caller, vfs.OpSetAttr, c.grant, h, want); c.allowed && err != nil || !c.allowed && !Refused(err) {
+			t.Errorf("security, %s: %v, want allowed %v", c.name, err, c.allowed)
+		}
+		if refused := len(got) == 1 && got[0].Op == vfs.OpSetAttr && got[0].Want == want; refused == c.allowed {
+			t.Errorf("security, %s: %+v audited, want refused %v", c.name, got, !c.allowed)
+		}
+	}
 }

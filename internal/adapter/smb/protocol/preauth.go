@@ -33,6 +33,14 @@ func (p Preauth) Add(msg []byte) Preauth {
 	return Preauth{next}
 }
 
+// bytes is the hash, 64 zeros before any message.
+func (p Preauth) bytes() []byte {
+	if p.sum == nil {
+		return make([]byte, sha512.Size)
+	}
+	return p.sum[:]
+}
+
 const redacted = "[redacted]"
 
 // Format prints p as redacted, whatever the verb.

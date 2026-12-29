@@ -27,6 +27,10 @@ refusing to start: <found> at <path> is from v1; upgrading from v1 is not suppor
 | a pre-journal block layout | a `shares/<name>/` holding a populated `journal`, `blobs` or `logs` directory, under a journal device or under `blockstore.journal.path` |
 | a metadata store | `metadata.badger.path`, at `dfs start` and at `dfs init` |
 
+Name both wrapping keys, `keys.storage` and `keys.protocol`, to get that sentence for
+a metadata store or a block layout: without both, `dfs init` and `dfs start` refuse the
+file before they look there.
+
 `dfs start` may prefix the sentence with the step that found it (`the start check: `
 or `building the node: `). Nothing v1 wrote is changed, but opening a v1 metadata
 store's directory writes one record of this release's own into it, so do not point
@@ -38,9 +42,10 @@ Leave the v1 data where it is, or move it out of the paths this release reads. W
 new config file in this release's keys, pointing `metadata.badger.path` and each
 `journals` device at empty directories, then run `dfs init` and `dfs start`.
 
-This build serves no file protocol yet (see
-[Data path](../internals/architecture.md#data-path)), so there is nothing yet to copy a
-v1 share's files into. Block layouts are covered in the
+Nothing converts a v1 share. To bring its files over, create a share on this release,
+mount both over NFS, and copy the files from a client (see
+[Getting Started](getting-started.md#once-shares-can-be-created)). This release serves
+no SMB file operation yet. Block layouts are covered in the
 [block store migration guide](block-store-migration.md).
 
 ## v1 releases stay available

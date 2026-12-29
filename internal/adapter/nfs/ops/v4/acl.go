@@ -135,13 +135,13 @@ func aclParts(mask [3]uint32) vfs.ACLParts {
 // fh naming the parts they read, each spelled through translate's
 // NFSv4FromACL with the call's Names (RFC 21 section 11.3).
 func (h *Handlers) acls(ctx context.Context, c vfs.Call, fh vfs.Handle, a *fattr) error {
-	acl, err := h.VFS.GetACL(ctx, c, fh, aclParts(a.Mask))
+	view, err := h.VFS.GetACL(ctx, c, vfs.Target{H: fh}, aclParts(a.Mask))
 	if err != nil {
 		return err
 	}
 	n := newNames(h.VFS, c)
 	spell := func(attr translate.Attr) ([]nfsace4, uint32, error) {
-		v, flags, _, err := translate.NFSv4FromACL(ctx, acl, attr, n)
+		v, flags, _, err := translate.NFSv4FromACL(ctx, view.ACL, attr, n)
 		if err != nil {
 			return nil, 0, err
 		}

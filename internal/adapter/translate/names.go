@@ -7,7 +7,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// Names resolves principals for the translation: RFC 18's mapping, reached
+// Names resolves principals for NFSv4's spelling: RFC 18's mapping, reached
 // through vfs.Service's Spell and Find and bound to one call's caller, so a
 // who is spelled for that call's proof kind (RFC 19 §5.1). The translation
 // spells the names that need no lookup itself, asks Names for every other,
@@ -19,6 +19,18 @@ type Names interface {
 	// PrincipalByWho is the principal who names, among groups when group,
 	// else among users; vfs.ErrUnknownPrincipal for a who no principal holds.
 	PrincipalByWho(ctx context.Context, who string, group bool) (vfs.Principal, error)
+}
+
+// SIDNames is Names for a security descriptor's spelling. The well-known
+// principals are looked up as every other is; the null SID alone is the
+// translation's. Every error but vfs.ErrUnknownPrincipal is passed through.
+type SIDNames interface {
+	// SID is p's SID; vfs.ErrUnknownPrincipal for one that has none, a
+	// deleted principal or a bare number, which is shown as the null SID.
+	SID(ctx context.Context, p vfs.Principal) (vfs.SID, error)
+	// PrincipalBySID is the principal s names; vfs.ErrUnknownPrincipal for a
+	// SID no principal holds.
+	PrincipalBySID(ctx context.Context, s vfs.SID) (vfs.Principal, error)
 }
 
 // specialWhos are the principals NFSv4 spells with a special name, each

@@ -137,6 +137,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | R22 | A `mechListMIC` that is present verifies, required or not, over the list's DER as the client sent it, and the server answers with its own | MUST | RFC 22 §4.1 | T4.4 |
 | R23 | An anonymous or guest sign-in exchanges no `mechListMIC` | invariant | RFC 22 §4.1 | T4.4 |
 | R24 | Kerberos's two OIDs count as one mechanism | invariant | RFC 22 §4.1 | T4.4 |
+| R32 | Every `NEGOTIATE` response names the server's mechanisms: Kerberos, under both OIDs and first, only while a key is held for a `cifs` name, and NTLM always; which is read through `ServerNames` for each one | MUST | RFC 22 §4.1 | T4.4 |
 | R25 | When Kerberos needs one more leg for the `mechListMIC`, the session stays in setup until it verifies | invariant | RFC 22 §4.1 | T4.4 |
 
 **Tests the RFC asks for**
@@ -171,6 +172,19 @@ test files, and the rest is a review rule.
   name off the identity server. A `decision:` marker goes on `ServerNames`: the names are read
   for each `CHALLENGE` and never kept. Prior art in the repository: `Server.ComputerName`, the
   read-only answer it replaces.
+- **D4, when NTLM takes Kerberos's place.** A server with no key for a `cifs` name does not have
+  Kerberos, which `ServerNames` tells before the first answer: it chooses NTLM if the client offered
+  it, with the list's MIC required. No answer of `SignIn` is followed by another mechanism. RFC 22
+  §4.1 states it, and a `decision:` marker goes on `SPNEGO`. Prior art: Samba's
+  acceptor goes on to the client's next mechanism when one has no domain information to work with
+  ([`auth/gensec/spnego.c`](https://github.com/samba-team/samba/blob/master/auth/gensec/spnego.c),
+  `gensec_spnego_server_negTokenInit_step`).
+- **D5, what `NEGOTIATE` names.** The mechanisms the server has at that moment, which
+  `ServerNames` tells: it gains `Kerberos`, true while identity holds a key for a `cifs` name, so
+  one read serves the `CHALLENGE` and the list and no call is added to the service. A `decision:`
+  marker goes on `negotiateReply`. Prior art: Samba names Kerberos only with a keytab, and with
+  one its list is this one byte for byte
+  (`internal/adapter/smb/wire/testdata/golden/samba-session-negotiate210-reply.hex`).
 
 ## 5. Target tree
 
@@ -182,10 +196,11 @@ internal/adapter/gss/
   gss.go            T4.2  Context.Proof; T4.5 Context.Guest
   krb5.go           T4.2  Proof of a Kerberos context; T4.3 what SMB needs beyond the NFS use
   identity.go       T4.2  answers the context's proof; T4.5 the anonymous cases
-  spnego.go         T4.4  negotiation, fallback, mechListMIC
+  spnego.go         T4.4  the server's list, negotiation, fallback, mechListMIC
   ntlmsign.go       T4.4  NTLMSSP signature
   gsstest/          T4.2  NTLM initiator, T4.4 SPNEGO initiator
-pkg/identity/       T4.2  ServerNames
+internal/adapter/smb/ops/  T4.4  the list in NEGOTIATE's reply
+pkg/identity/       T4.2  ServerNames; T4.4 ServerNames.Kerberos
 pkg/vfs/            T4.2  Principals.ServerNames
 pkg/vfs/vfstest/    T4.2  ServerNames in the three wrappers
 internal/vfs/       T4.2  delegation
@@ -315,9 +330,9 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   response, `guest` with a wrong password, another name with an empty response and an empty name
   with a response, only the first two keyless (catches a mistyped password turned guest), and another name with an empty
   response reaches `SignIn` (catches a refusal the adapter makes itself, neither logged nor throttled); the
-  first two again with NTLM off; `GUEST` with an empty response under another domain is a guest,
-  and `gueſt` (with the long s) with the empty password's response goes to `SignIn` (catches a
-  Unicode case fold); a null and a guest context differ in `Guest` (catches a guest given a null
+  first two make no call of the service, so turning NTLM off can't change either; `GUEST` with an
+  empty response under another domain is a guest, and `gueſt` (with the long s) with the empty
+  password's response goes to `SignIn` (catches a Unicode case fold); a null and a guest context differ in `Guest` (catches a guest given a null
   session's reach, or the reverse); `SignIn` answering `ErrUnavailable` and `ErrInvalid` through
   `vfstest.Faults` yields no context (catches an outage turned into a guest session); the
   adapter's own refusal reported once and nothing else reported (catches a refusal left unrecorded,
@@ -329,17 +344,21 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
 **Subtask T4.4 estimate: 5 man-days.**
 
 - **Track:** B. **Depends on:** T4.1, T4.2, T4.5.
-- **Covers:** R1, R4, R19, R20, R21, R22, R23, R24, R25, R26, R28.
+- **Covers:** R1, R4, R19, R20, R21, R22, R23, R24, R25, R26, R28, R32.
 - **Deliverables:** `SPNEGO(...) Mechanism`, offering Kerberos first and NTLM as fallback,
   accepting a bare NTLMSSP token; the `NegTokenInit` and `NegTokenResp` codec, fuzzed;
   `mechListMIC` verified and produced, over Kerberos with `Context.VerifyMIC` and `MIC`, over
   NTLM with the NTLMSSP signature of MS-NLMP 3.4.4 keyed from `Keys.Session`, the client's
   checked under the client-to-server keys and the server's made under the server-to-client ones;
   Microsoft's Kerberos OID answered with the OID the client offered; `gsstest.SPNEGO(...)`, able
-  to corrupt the `mechListMIC` and the mechanism list.
+  to corrupt the `mechListMIC` and the mechanism list; `Mechanisms(kerberos bool) []byte`, the
+  `NegTokenInit2` SMB's `NEGOTIATE` answers in its security buffer, and `ServerNames.Kerberos`,
+  which says whether it names Kerberos.
 - **Acceptance criteria:**
-  - A token longer than 65,535 bytes is refused before it is decoded (MS-SMB2 2.2.5), and the
-    fuzz target asserts that no allocation passes that bound.
+  - A token longer than 65,535 bytes is refused before it is decoded (MS-SMB2 2.2.5). The decoder
+    copies nothing: every field is a slice of the token, which the fuzz target holds together to
+    the token's length.
+  - An exchange that waits for the client's MIC is charged its context too.
   - A Kerberos exchange that needs one more leg for the MIC is not done until it verifies.
   - The NTLM signature's key state is left as MS-SPNG 3.2.5.1 says.
 - **Tests:** a token of 65,536 bytes is refused (catches a bound never checked);
@@ -352,10 +371,17 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   keyless sign-in refused); Kerberos under Microsoft's OID offered first asks for none
   (catches it read as not first); a Kerberos sign-in with a MIC is not done before the leg that
   verifies it (catches success sent early); Kerberos with no KDC
-  and fallback to NTLM, end to end (catches two halves that drifted apart); the token fuzz
+  and fallback to NTLM, end to end (catches two halves that drifted apart), the ticket in the
+  client's first token and in none yet; a ticket `SignIn` answers `ErrUnavailable` ends the sign-in
+  (catches a second mechanism after a ticket); the token fuzz
   target (catches a panic or an over-allocation). Over Kerberos, an altered
   `mechListMIC` and a list rewritten under a genuine one are both refused (catches a MIC accepted
-  unverified).
+  unverified). The server's own list equals Samba's captured one, with a keytab and with none
+  (catches a mechanism left out or out of order); `ServerNames` says Kerberos with an imported and
+  with a derived `cifs` key, and not with an `nfs` one, a machine account with no `cifs` name or
+  one whose password is not held (catches Kerberos named with nothing to check a ticket with); a
+  `NEGOTIATE` while `ServerNames` fails is served and names NTLM, and the next names Kerberos
+  (catches a client refused for it, and a list kept).
 
 ## 7. Order of work
 

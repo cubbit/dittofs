@@ -61,7 +61,23 @@ type rig struct {
 	passes *workqueue.PassWatch
 }
 
+// newRig's source has a run free for every batch these tests hold at once;
+// newLimitedRig is for the tests of the bounds.
 func newRig(t *testing.T, w *workload, batchSize int) *rig {
+	t.Helper()
+
+	l := validLimits()
+	l.Batch, l.Concurrency = batchSize, 64
+	l.Total = 1024 // room for every post of these tests, which are not about it
+
+	r := newLimitedRig(t, w, l)
+	r.addTenant(tenantA)
+
+	return r
+}
+
+// newLimitedRig is a rig whose source has l's limits and no tenant.
+func newLimitedRig(t *testing.T, w *workload, l workqueue.Limits) *rig {
 	t.Helper()
 
 	clk := sim.NewTestClock(epoch)
@@ -73,11 +89,7 @@ func newRig(t *testing.T, w *workload, batchSize int) *rig {
 	t.Cleanup(func() { stopWithin(t, s, context.Background()) })
 
 	r := &rig{t: t, clk: clk, s: s, w: w, passes: workqueue.WatchPasses(s)}
-
-	l := validLimits()
-	l.Batch = batchSize
 	r.src = s.Register(w, l)
-	r.addTenant(tenantA)
 
 	return r
 }
@@ -94,12 +106,7 @@ func (r *rig) addTenant(id workqueue.TenantID) {
 func (r *rig) post(k workqueue.Key, nb time.Duration) {
 	r.t.Helper()
 
-	it := workqueue.Item{Key: k}
-	if nb != 0 {
-		it.NotBefore = epoch.Add(nb)
-	}
-
-	if !r.s.Post(r.src, it) {
+	if !r.s.Post(r.src, itemAt(k, nb)) {
 		r.t.Fatalf("Post(%v) = false, want true", k)
 	}
 }

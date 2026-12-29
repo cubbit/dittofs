@@ -143,19 +143,20 @@ func runDfs(t *testing.T, args ...string) (string, string, error) {
 }
 
 // install is one test's installation directory: a bootstrap naming its
-// metadata store, its journal entries and its storage key, none of which
+// metadata store, its journal entries and its two wrapping keys, none of which
 // exists unless the test creates it, so each test drives what the stack
 // meets.
 type install struct {
-	config   string
-	keyFile  string
-	metadata string
-	password string
+	config      string
+	keyFile     string
+	protocolKey string
+	metadata    string
+	password    string
 }
 
 // newInstall writes a bootstrap file over dir and returns the paths it
 // names: a metadata directory, one journal entry per journals argument and
-// a local storage key, each created only when the test asks. Log output is
+// two local wrapping keys, each created only when the test asks. Log output is
 // discarded; newInstallLogging writes the same file with the log on stdout,
 // the form the compose stack ships, whose info lines land in the output the
 // helper reads for the finished-installation refusal.
@@ -174,10 +175,11 @@ func newInstallLogging(t *testing.T, dir string, journals ...string) install {
 
 func newInstallPaths(dir string) install {
 	return install{
-		config:   filepath.Join(dir, "config.yaml"),
-		keyFile:  filepath.Join(dir, "storage.key"),
-		metadata: filepath.Join(dir, "metadata"),
-		password: filepath.Join(dir, "admin-password"),
+		config:      filepath.Join(dir, "config.yaml"),
+		keyFile:     filepath.Join(dir, "storage.key"),
+		protocolKey: filepath.Join(dir, "protocol.key"),
+		metadata:    filepath.Join(dir, "metadata"),
+		password:    filepath.Join(dir, "admin-password"),
 	}
 }
 
@@ -192,10 +194,12 @@ func writeInstall(t *testing.T, i install, logOut string, journals ...string) in
 	body := fmt.Sprintf(`logging: { output: %s }
 metadata: { badger: { path: %q } }
 journals: [%s]
-keys: { storage: { kind: local, local: { file: %q } } }
+keys:
+  storage: { kind: local, local: { file: %q } }
+  protocol: { kind: local, local: { file: %q } }
 api: { listen: ['127.0.0.1:0'] }
 sidecars: { rpcbind: { socket: %q } }
-`, logOut, i.metadata, strings.Join(entries, ", "), i.keyFile, noRPCBind)
+`, logOut, i.metadata, strings.Join(entries, ", "), i.keyFile, i.protocolKey, noRPCBind)
 	if err := os.WriteFile(i.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

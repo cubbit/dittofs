@@ -204,10 +204,10 @@ type NewFile struct {
 	Mode uint32
 	// Umask is the client's umask where the protocol carries it apart from
 	// the mode, as NFSv4.2's mode_umask does: applied to Mode when the new
-	// file inherits no entry, and ignored when it inherits any, an audit
-	// entry alone included, so an inherited grant is not cut by a umask
-	// meant for a parent without one (RFC 19 §4.4). An access list ACL
-	// names gives the permission bits in its place, umask or not.
+	// file inherits no effective access entry, and ignored when it inherits
+	// one, so an inherited grant is not cut by a umask meant for a parent
+	// without one (RFC 19 §4.4). An access list ACL names gives the
+	// permission bits in its place, umask or not.
 	Umask uint32
 	// ACL, when set, is the new file's ACL set, applied in the create's
 	// transaction. An access list it names takes the inherited one's place,
@@ -316,22 +316,25 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err != nil {
 			return err
 		}
-		// The umask applies only where no entry is inherited, an audit
-		// entry counting (RFC 19 §4.4); an access list sent gives the
-		// permission bits below in place of the mode's, umasked or not.
+		// The umask applies where the mode decides the access, so where no
+		// effective access entry is inherited (RFC 19 §4.4); an access list
+		// sent gives the permission bits below in place of the mode's,
+		// umasked or not.
 		//
-		// decision: a new file inheriting only an audit entry ignores its
-		// umask, so 0666 under umask 022 stays 0666, as RFC 8275 §5 says
-		// a server SHOULD for a file inheriting any entry and RFC 19 §4.4
-		// keys it. Overturned if RFC 19 keys the umask on inherited access
-		// entries alone.
-		if !inherited {
+		// decision: a new file inheriting only audit entries, or a new
+		// directory only inherit-only ones, takes its umask, where RFC 8275
+		// §5 says a server SHOULD ignore it for a file inheriting any entry:
+		// neither grants anything on the new file, which would else take
+		// the mode uncut. Overturned if a client is found to rely on the
+		// umask being ignored there.
+		governs := !slices.ContainsFunc(acl.Entries, entity.ACE.Effective)
+		if governs {
 			f.Mode &^= nf.Umask & entity.ModeRWX
 		}
 		if inherited || nf.ACL != nil {
 			// A list holding no effective access entry gets the ones the
 			// mode implies, beside the inherit-only entries it keeps for its
-			// children, so the new file takes the mode sent and not one
+			// children, so the new file takes that mode and not one
 			// granting nothing (RFC 19 §4.4); an access list sent replaces
 			// it. One holding nothing else is the list RFC 19 §4.1 gives a
 			// file with no stored ACL, defaulted, unless the set names the
@@ -348,21 +351,27 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 			// computed, not a default (RFC 19 §2.6), and RFC 8881 §6.4.3.2
 			// has a client replace a defaulted list whole, which would drop
 			// them. Overturned if RFC 19 §4.1 gives such a list the flag.
-			if !slices.ContainsFunc(acl.Entries, entity.ACE.Effective) {
+			if governs {
 				if len(acl.Entries) == 0 && (nf.ACL == nil || nf.ACL.Parts&entity.ACLAccess == 0) {
 					acl.Flags |= entity.ACLDefaulted
 				}
 				acl.Entries = append(entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir()).Entries, acl.Entries...)
 			}
 			if nf.ACL != nil {
-				if nf.ACL.Parts&entity.ACLAudit != 0 {
-					if err := authorize(tx, id, f, entity.SystemSecurity); err != nil {
-						return err
-					}
+				if nf.ACL.Parts&entity.ACLAudit != 0 && !id.Admin {
+					return &merrs.StoreError{Code: merrs.ErrAccessDenied, Message: "the create names the audit list", Cause: entity.ErrSystemSecurity}
 				}
 				set, err := folded(tx, *nf.ACL, f)
 				if err != nil {
 					return err
+				}
+				// A list sent takes the inherited one's place whole, so what
+				// the parent's flags said of that one goes with it.
+				if set.Parts&entity.ACLAccess != 0 {
+					acl.Flags = 0
+				}
+				if set.Parts&entity.ACLAudit != 0 {
+					acl.AuditFlags = 0
 				}
 				acl = set.Over(acl)
 			}

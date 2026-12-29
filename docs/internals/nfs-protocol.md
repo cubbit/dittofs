@@ -2,7 +2,14 @@
 
 For operators and end users mounting NFS shares, see [NFS guide](../guide/nfs.md).
 
-This document covers the wire-level protocol details, procedure dispatch, error-code mapping, write coordination, buffer pooling, code structure, and NFSv4 directory-delegation internals that contributors need when reading or modifying the NFS adapter.
+This document covers the wire-level protocol details, procedure dispatch, error-code mapping, buffer pooling, code structure, and NFSv4 directory-delegation internals that contributors need when reading or modifying the NFS adapter.
+
+> **On this version** the adapter lives in `internal/adapter/nfs`, with one package of
+> operations per program under `ops/` ([RFC 21](rfcs/rfc-21-nfs.md)).
+> [Data path](#data-path) and [RPC Flow](#rpc-flow) describe this version. The rest of
+> [Implementation Details](#implementation-details) and
+> [NFSv4 Directory Delegations](#nfsv4-directory-delegations) still describe the released
+> server's code, which is deleted here.
 
 ## Table of Contents
 
@@ -19,11 +26,11 @@ This document covers the wire-level protocol details, procedure dispatch, error-
   - [NFSv4.0 Status](#nfsv40-status)
   - [NFSv4.1 Status](#nfsv41-status)
   - [NFSv4.2 Status](#nfsv42-status)
+- [Data path](#data-path)
 - [Implementation Details](#implementation-details)
   - [Code Structure](#code-structure)
   - [RPC Flow](#rpc-flow)
   - [Critical Procedures](#critical-procedures)
-  - [Write Coordination Pattern](#write-coordination-pattern)
   - [Buffer Pooling](#buffer-pooling)
   - [Dispatch and Handler Pattern](#dispatch-and-handler-pattern)
 - [NFSv4 Directory Delegations](#nfsv4-directory-delegations)
@@ -250,11 +257,12 @@ and the adapter core's own refusals (`core.Errors()`), through a
 with `errors.Is`, optionally narrowed to operations and versions, and a status;
 an error no row matches gets the table's fault status. `tables()` in
 `internal/adapter/nfs/nfs.go` builds the five program tables, NFSv3, NFSv4,
-MOUNT, NLM and NSM. Their operation tables are still empty, so the only rows
-today are core's refusals: a procedure the table lacks is `PROC_UNAVAIL`,
-arguments that do not decode are `GARBAGE_ARGS`, and NFSv4 answers a minor
-version it does not serve `NFS4ERR_MINOR_VERS_MISMATCH`. The rows mapping the
-service's errors land with the operations ([RFC 20 §4.5](rfcs/rfc-20-adapters.md)).
+MOUNT, NLM and NSM. Each program's `errors.go` under `internal/adapter/nfs/ops`
+(`table.go` for NSM) maps the service's errors to its own statuses, `vfs.ErrNotFound` to
+`NFS3ERR_NOENT` for example. Core's refusals have rows too: a procedure the
+table lacks is `PROC_UNAVAIL`, arguments that do not decode are `GARBAGE_ARGS`,
+and NFSv4 answers a minor version it does not serve
+`NFS4ERR_MINOR_VERS_MISMATCH` ([RFC 20 §4.5](rfcs/rfc-20-adapters.md)).
 
 ---
 
@@ -358,7 +366,7 @@ NFSv4.1 extends v4.0 with session-based operation, backchannel callbacks, and ad
 | DESTROY_SESSION | Implemented | |
 | EXCHANGE_ID | Implemented | |
 | FREE_STATEID | Implemented | |
-| GET_DIR_DELEGATION | Implemented | Directory delegation with CB_NOTIFY |
+| GET_DIR_DELEGATION | Answered, never granted | Replies `GDD4_UNAVAIL`; no `CB_NOTIFY` is sent |
 | RECLAIM_COMPLETE | Implemented | |
 | SECINFO_NO_NAME | Implemented | Both styles; PARENT applies LOOKUPP's rules |
 | SEQUENCE | Implemented | |
@@ -372,7 +380,7 @@ NFSv4.2 extends v4.1 with sparse file operations (RFC 7862: ALLOCATE, DEALLOCATE
 
 | Operation | Status | Notes |
 | ----------- | -------- | ------- |
-| ALLOCATE | Implemented | Space pre-allocation via block store |
+| ALLOCATE | Not served | Returns `NFS4ERR_NOTSUPP`: nothing below the adapter reserves space |
 | DEALLOCATE | Implemented | Punch holes via the engine (`pkg/engine`) |
 | SEEK | Implemented | SEEK_HOLE and SEEK_DATA ([#1303](https://github.com/cubbit/dittofs/issues/1303)) — returns `NFS4_CONTENT_HOLE` for unwritten regions ([#1304](https://github.com/cubbit/dittofs/issues/1304)) |
 | READ_PLUS | Implemented | Returns data segments and hole descriptors; integrates with block storage ([#1305](https://github.com/cubbit/dittofs/issues/1305)) |
@@ -414,6 +422,11 @@ setfattr -x user.comment /mnt/dittofs/file
 ```
 
 ---
+
+## Data path
+
+NFS operations reach the engine through `vfs.Service`; see
+[Data path](architecture.md#data-path).
 
 ## Implementation Details
 
@@ -499,9 +512,9 @@ dittofs/
 ### RPC Flow
 
 1. TCP connection accepted
-2. RPC message parsed (`rpc/message.go`)
-3. Program/version/procedure validated
-4. Credentials copied into a handler context (`middleware.ExtractHandlerContext` for v3, `ExtractV4HandlerContext` for v4)
+2. RPC message parsed
+3. Caller's credentials checked
+4. Program, version and procedure validated
 5. Procedure handler dispatched
 6. Handler calls `vfs.Service` with the operation's `vfs.Call`, whose `Identity` is the caller the adapter authenticated ([RFC 20 §4.4](rfcs/rfc-20-adapters.md))
 7. Response encoded and sent
@@ -518,8 +531,8 @@ dittofs/
 - `LOOKUP`: Resolve name in directory to file handle
 - `GETATTR`: Get file attributes
 - `SETATTR`: Update attributes (size, mode, times)
-- `READ`: Read file content (answers I/O until the data path is wired; see below)
-- `WRITE`: Write file content (validated against metadata; answers I/O until the data path is wired)
+- `READ`: Read file content
+- `WRITE`: Write file content
 - `CREATE`: Create file
 - `MKDIR`: Create directory
 - `REMOVE`: Delete file
@@ -540,11 +553,6 @@ dittofs/
 - `SEQUENCE`: Per-request slot and sequence management
 - `GET_DIR_DELEGATION`: Request directory delegation with CB_NOTIFY
 - `BACKCHANNEL_CTL`: Configure backchannel for server-initiated callbacks
-
-### Data path
-
-The NFS adapter has no file operations yet; see
-[Data path](architecture.md#data-path).
 
 ### Buffer Pooling
 

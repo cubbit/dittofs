@@ -22,6 +22,11 @@ func (d *Durability) SetReadOnly(f func() error) { d.refuse = f }
 // syncing the stream.
 func (d *Durability) SetBeforeSync(f func()) { d.beforeSync = f }
 
+// SetBeforeTake installs a hook Lose and Withhold run after their placement
+// check and before they take the piece, so a test can land another call in
+// that window.
+func (d *Durability) SetBeforeTake(f func()) { d.beforeTake = f }
+
 // BindStreams makes the streams the ones Lose appends through, as Start does,
 // for a layer that is not started over them.
 func (d *Durability) BindStreams(s *segment.Streams) { d.streams.Store(s) }

@@ -270,6 +270,47 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 	return authorizeAs(r, id, f, want, false)
 }
 
+// authorizeThrough is authorize for a call that may come through an open: the
+// open's grant then stands for the file's mode or ACL, whatever either says
+// since (RFC 7 §7.2). It stands only for the file it was made on, and only for
+// the rights it holds, privileged or not. The share grant, the file's flags and,
+// for a change made here, its read-only marker still refuse. A nil through is a
+// call through none.
+func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, through *entity.OpenGrant) error {
+	if through == nil {
+		return authorize(r, id, f, want)
+	}
+	if err := grantAllows(r, id, f.Share, want); err != nil {
+		return err
+	}
+	if err := flagsAllow(f, want); err != nil {
+		return err
+	}
+	if err := markerAllows(f, want); err != nil {
+		return err
+	}
+	if through.File != f.ID || through.Granted&want != want {
+		return merrs.NewAccessDeniedError("the open was not granted the access asked")
+	}
+	return nil
+}
+
+// AuthorizeThrough decides want of the file h through an open whose grant is
+// g, as ACL and SetAttrs decide it.
+func (f Files) AuthorizeThrough(ctx context.Context, id entity.Identity, h entity.Handle, g entity.OpenGrant, want entity.AccessMask) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		return authorizeThrough(r, id, file, want, &g)
+	})
+}
+
 // authorizeAs is authorize, its mode or ACL check granting the file's owner
 // its data rights when opened is set, as AuthorizeOpened says.
 func authorizeAs(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) error {
@@ -357,11 +398,12 @@ func flagsDenied(f entity.File) entity.AccessMask {
 // markerAllows enforces the read-only marker for every caller, privileged
 // or not: a file holding it is refused write data and append, so an open for
 // writing or overwriting it, and a write or truncate decided on its own call,
-// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So are
-// a truncate through an open granted write before the marker, and the setuid
-// and setgid clear of a write through one, as the filesystem decides both
-// against the file, not the open's grant. On a directory those rights add
-// entries, and the marker leaves them. Delete is not taken away here, since
+// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So is
+// a truncate through an open granted write before the marker, as the
+// filesystem decides it against the file, not the open's grant. A change
+// already decided is not asked again at its clear of setuid and setgid (see
+// ClearSetIDOpened). On a directory those rights add entries, and the marker
+// leaves them. Delete is not taken away here, since
 // an open asking delete to rename the file is allowed: the marker's refusal
 // of a delete is the delete's own, markedDelete's (RFC 19 §3.1, step 8).
 func markerAllows(f entity.File, want entity.AccessMask) error {
@@ -432,9 +474,10 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 	// cannot tie to the open, is the owner's still whatever the mode or a
 	// stored ACL says after it, as knfsd's NFSD_MAY_OWNER_OVERRIDE: a chmod
 	// or ACL change must not lose an open descriptor. Only data is granted
-	// here; the share, the flags and the read-only marker were judged before
-	// this, as knfsd judges a read-only export and an immutable file before
-	// its owner override.
+	// here; the share, the flags and, but for the clear of setuid and setgid
+	// (see ClearSetIDOpened), the read-only marker were judged before this, as
+	// knfsd judges a read-only export and an immutable file before its owner
+	// override.
 	if opened && owner {
 		data := entity.ReadData | entity.WriteData | entity.AppendData
 		got |= want & data

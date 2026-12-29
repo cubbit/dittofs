@@ -16,7 +16,7 @@ is sealed under one of two wrapping keys, configured per role under `keys`:
 | Role | Seals | Required |
 |------|-------|----------|
 | `keys.storage` | the administrator's password hash and the API's signing key | by `dfs init` and `dfs start` |
-| `keys.protocol` | an account's NT hash, for NTLM | to keep NT hashes: `dfs reset-admin` refuses an account with a uid without it |
+| `keys.protocol` | an account's NT hash, for NTLM, and the directory's credentials | by `dfs init` and `dfs start` |
 
 A role's key is held either in a local key file or by a KMIP server:
 
@@ -53,24 +53,19 @@ A key file is protected by a passphrase, read **only** from the
 the node. The file's key is derived from it with Argon2id (m = 64 MiB, t = 3,
 p = 4).
 
-`dfs init` creates the storage key file: when `keys.storage.local.file` names a
-file that does not exist and the metadata store is not yet initialised, it
-writes a new master key there, wrapped under the
-passphrase, with mode 0600, and prints once where the file is. **Copy the file
-off the host and keep the passphrase**: losing either loses every key it wraps,
-and with them the data, and nothing recovers it. An existing file is used and
-never overwritten. With `DITTOFS_ENCRYPTION_PASSPHRASE` unset, `dfs init`
+`dfs init` creates both key files: when `keys.storage.local.file` or
+`keys.protocol.local.file` names a file that does not exist and the metadata
+store is not yet initialised, it writes a new master key there, wrapped under the
+passphrase, with mode 0600, and prints once where the file is. The two roles need
+two different keys. **Copy the files off the host and keep the passphrase**:
+losing the storage key or the passphrase loses the data, losing the protocol key
+loses every secret sealed under it, and nothing recovers them. An existing file is
+used and never overwritten. With `DITTOFS_ENCRYPTION_PASSPHRASE` unset, `dfs init`
 refuses.
 
-Any other key file, such as the next key of a rotation, is written with the Go
-helper:
-
-```go
-import "github.com/cubbit/dittofs/pkg/keyprovider"
-
-bytes, _ := keyprovider.GenerateKeyFile("your-strong-passphrase")
-os.WriteFile("/etc/dittofs/keys/storage.key", bytes, 0o600)
-```
+Any other key file, such as the next key of a rotation, is written with the short Go
+program in [Adding the protocol key](configuration.md#adding-the-protocol-key), under a
+name of its own: the program refuses a path that is in use.
 
 ### Rotation
 

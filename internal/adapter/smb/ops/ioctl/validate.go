@@ -50,9 +50,6 @@ var ErrValidate = errors.New("smb: a VALIDATE_NEGOTIATE_INFO refused")
 // rule, judged before any handler runs, and no session can be set up until
 // it is served. Ask it here if a session is ever set up that signs neither.
 func (h *Handlers) validate(_ context.Context, r *core.Request, c Call) ([]byte, error) {
-	if !c.File.AllOnes() {
-		return nil, fmt.Errorf("%w: a VALIDATE_NEGOTIATE_INFO that names a file", core.ErrDecode) // MS-SMB2 3.3.5.15
-	}
 	n := r.State.(*protocol.State).Conn.Negotiated.Load()
 	if err := refuses(r.Version, n, c); err != nil {
 		r.Conn.Close(err)

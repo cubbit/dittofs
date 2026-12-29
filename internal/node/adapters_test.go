@@ -450,7 +450,7 @@ func TestStopSyncsTheEmptySetThenStopsEveryAdapter(t *testing.T) {
 	during := states{b.last("nfs").Health().State, b.last("smb").Health().State}
 	readiness := get(t, api, "/health/ready")
 	close(side.release)
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
@@ -499,10 +499,10 @@ func TestADrainPastItsBoundLeavesTheFilesystemOpen(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(t, s.waits, "adapters")
+	waitFor(t, s.waits, stopped, "adapters")
 	hears(t, stoppedSMB, "the adapters' part")
 	h.Clock().Advance(130 * time.Second)
-	err := answered(t, stopped)
+	err := answered(stopped)
 	for _, want := range []string{"stop adapters: not stopped within 2m10s", "stop filesystem: left open", "stop engine: left open", "stop store: left open"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Stop with SMB's drain held: got %v, want it to say %q", err, want)
@@ -553,7 +553,7 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(t, s.waits, "adapters") // the deadline is set as the step starts
+	waitFor(t, s.waits, stopped, "adapters") // the deadline is set as the step starts
 	hears(t, stoppedSMB, "the adapters' part")
 	start := h.Clock().Elapsed()
 	for _, d := range []time.Duration{31 * time.Second, 68 * time.Second} {
@@ -575,7 +575,7 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 	if got := endedAt(t, ended, start); got != 100*time.Second {
 		t.Errorf("SMB's drain ended %v into the step, want at the deadline, 100 s", got)
 	}
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop with SMB draining until the deadline: got %v, want nil", err)
 	}
 	want := []string{"stop reconcile", "stop adapters", "stop api", "stop runner", "stop filesystem", "stop budgets", "stop identity", "stop engine", "stop listeners", "stop store"}
@@ -674,7 +674,7 @@ func TestAStopJoinsTheDrainOfARebuild(t *testing.T) {
 	hears(t, stoppedSMB, "the rebuild")
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(t, s.waits, "adapters")
+	waitFor(t, s.waits, stopped, "adapters")
 	hears(t, stoppedSMB, "the adapters' part")
 	start := h.Clock().Elapsed()
 	for _, d := range []time.Duration{31 * time.Second, 58 * time.Second, time.Second} {
@@ -685,7 +685,7 @@ func TestAStopJoinsTheDrainOfARebuild(t *testing.T) {
 			t.Errorf("a Stop of the rebuild's old adapter ended its drain %v into stop step 2, want at its deadline, 90 s", got)
 		}
 	}
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop during the rebuild: got %v, want nil", err)
 	}
 }
@@ -716,9 +716,9 @@ func TestARebuildsSyncEndsByTheDrainDeadline(t *testing.T) {
 	}
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(t, s.waits, "adapters") // the deadline is set as the step starts
+	waitFor(t, s.waits, stopped, "adapters") // the deadline is set as the step starts
 	h.Clock().Advance(90 * time.Second)
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop with the rebuild's Sync held: got %v, want nil", err)
 	}
 	for _, p := range []struct {
@@ -754,9 +754,9 @@ func TestAPassHeldPastItsBoundLeavesTheAdaptersOpen(t *testing.T) {
 	side.held(t, "the live change")
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(t, s.waits, "reconcile")
+	waitFor(t, s.waits, stopped, "reconcile")
 	h.Clock().Advance(30 * time.Second) // reconcile's bound
-	err := answered(t, stopped)
+	err := answered(stopped)
 	for _, want := range []string{"stop reconcile: not stopped within 30s", "stop adapters: left open", "stop filesystem: left open", "stop store: left open"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Stop with a pass held in a Sync: got %v, want it to say %q", err, want)

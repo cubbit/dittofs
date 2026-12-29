@@ -505,6 +505,9 @@ in the pull request that finishes the work, never by an agent unasked. A deferra
 - Reviewing a PR — what may block, delta-only rounds, follow-ups — follows `REVIEW.md` at
   the repo root. It binds every reviewer, human or agent.
 - Never mention Claude Code, AI tools, or add `Co-Authored-By` lines for AI.
+- Don't touch `CHANGELOG.md` in a feature or fix PR, not even under `[Unreleased]`. It is
+  written as a whole at release time, in its own `docs(changelog)` PR (see Releases); only
+  a hotfix branch carries its own section.
 - Keep commit messages concise.
 - Sign commits (`git commit -S`) when possible.
 

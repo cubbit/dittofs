@@ -166,8 +166,8 @@ can cite them. Behaviour behind the stubs is listed in §1.2 with its epic.
   a `pkg/workqueue` importing `*health.Loop` would carry it into GC and, once #5775 cuts the engine's
   own `pkg/health` import, back into the engine. `pkg/workqueue` declares `Loop` (`Turn`, `Idle`) and `Clock` (`Now`, `Elapsed`, `After`, RFC 8
   §2.1's signatures) itself; RFC 25's `*health.Loop` and the node's clock satisfy them unchanged.
-  `Loop` has no `Close`: whoever took the loop from the watchdog closes it after `Stop`, as RFC 25
-  §3.5 asks, the node for GC's instance and the engine for each journal's (epic 14).
+  `Loop` has no `Close`: whoever took the loop from the watchdog closes it once `Stop` has returned
+  nil, as RFC 25 §3.5 asks, the node for GC's instance and the engine for each journal's (epic 14).
   RFC 8 §6.1.1's sketch read `*health.Loop`, and **this pull request amends it** to the declared
   `Loop`; RFC 23 §2.1's `workqueue.New(cfg.Clock, n.wd.Loop("gc.sched"))` still compiles against it.
   Changing it after S1 would rewrite every instance's construction, the engine's and GC's. No
@@ -490,7 +490,7 @@ internal/node/
   }
   // RFC 16 §3.1: the reseed's read (epic 19).
   type Refs interface {
-  	Refs(ctx context.Context, file entity.FileID, from int64) iter.Seq2[entity.ChunkRef, error]
+  	Refs(ctx context.Context, share entity.ShareID, file entity.FileID, from int64) iter.Seq2[entity.ChunkRef, error]
   }
   // Handle gains, in the journal's types as feat/storage-v2 has them (RFC 1 §3.3), each only
   // once called (R17), so Offload joins only if epic 15's Capture calls it beside OffloadMany:

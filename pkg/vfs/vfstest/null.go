@@ -140,8 +140,8 @@ func (Null) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bool, 
 	return false, nil
 }
 
-func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
-	return vfs.ACL{}, nil
+func (Null) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, parts vfs.ACLParts) (vfs.ACLView, error) {
+	return vfs.ACLView{}, nil
 }
 
 func (Null) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {
@@ -256,7 +256,7 @@ func (Null) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte
 	return nil, nil
 }
 
-func (Null) ListShares(ctx context.Context, c vfs.Call) ([]vfs.ShareInfo, error) {
+func (Null) ListShares(ctx context.Context, c vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	return nil, nil
 }
 

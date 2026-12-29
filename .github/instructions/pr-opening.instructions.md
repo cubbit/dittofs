@@ -25,7 +25,7 @@ the body carries `Closes #<N>`. That keyword fires only on `develop`, the defaul
 branch: on any other target, close the issue by hand after the PR merges. A PR that finishes a subtask
 of an epic closes that subtask's issue the same way, one `Closes #<N>` line per subtask, on
 any target: that line is what credits the PR to the subtask on the burn-up. A subtask
-finished only in part is named, not closed. On every target, also link the PR to each issue
+finished only in part is named with `Part of #<N>`, not closed. On every target, also link the PR to each issue
 it closes from the issue's or the PR's sidebar ("Development"), so the issue shows the PR:
 on `develop` the keyword creates that link itself, so check it is there; on any other target
 the sidebar or the API creates it. From a script or an agent:
@@ -59,33 +59,24 @@ A defect that never reached `develop`, such as one in a PR still open, needs no 
 such a PR still takes `fix(...)`, as a fix of a lower PR in a stack does, give it the
 `no-bug-issue` label and say why in the body.
 
-### Subtasks with no issue
+### Name the issue
 
-Many subtasks have no GitHub issue yet. A PR that finishes one names it instead, by RFC and
-subtask id, on one line of its own in the body, so the burn-up can credit it and give the PR
-an estimate. A PR that does not name the subtasks it works on counts as work with no
-estimate.
+The burn-up reads GitHub's issues alone. It credits a PR to the issues its body names, each on
+a line of its own, and gives it their `Estimate`; a PR that names no issue counts as work with
+no estimate.
 
 ```text
-Closes: RFC 8 T3.4, T3.5, RFC 23 T3.6
-Part of: RFC 1 T7.2
+Closes #<N>
+Part of #<M>
 ```
 
-- `Closes:`, with the colon, at the start of the line: the subtasks this PR finishes.
-  `Part of:` the same way names a subtask it finishes only in part. Each keyword appears
-  at most once.
-- `RFC <n>` opens a group; every id after it, up to the next `RFC`, belongs to that RFC.
-- An id is `T<epic>.<n>` exactly as its document writes it: `T3.4`, a split row
-  `T4.2a`, or `T7.2` for epic 7a, since an epic split into parts numbers its
-  subtasks once across them. Never the bare `3.4` or `E3-4`.
-- If an RFC ever has more than one plan, the plan's slug, from its file name
-  `rfc-<n>-<slug>-plan.md`, follows the number: `RFC 8 journal-only-engine T3.4`. With one
-  plan, leave it out.
-- One PR may carry both `Closes #<N>` lines and one `Closes:` line.
-- A subtask with an issue that this PR finishes only in part is named `Part of #<N>`, on a
-  line of its own, never on the `Part of:` line.
-- No keyword fires on these lines and nothing links them: GitHub ignores them, only the
-  burn-up reads them.
+- `Closes #<N>`: an issue this PR finishes.
+- `Part of #<N>`, at the start of the line: an issue it finishes only in part.
+- For a subtask, name the subtask's own issue: its epic's gives the PR no estimate once the
+  epic is sized by its subtasks.
+- A subtask id alone (`RFC 8 T3.4`) credits nothing. When the subtask has no issue yet, ask for
+  all the subtask issues of its epic to be created (the `epic-breakdown` skill, Step 6) and name
+  this subtask's.
 
 ### Out of scope
 
@@ -108,7 +99,7 @@ it does not, and the reason it was left out:
 - The reason says why it is not here: too big for this PR, needs a decision first,
   blocked on another PR, belongs to another RFC or epic, judged not worth doing. "Later"
   alone is not a reason.
-- A subtask finished only in part (`Part of #<N>`, `Part of:`) names its remainder here.
+- A subtask finished only in part (`Part of #<N>`) names its remainder here.
 - Nothing left out: delete the section rather than leave it empty.
 
 ### Verification evidence

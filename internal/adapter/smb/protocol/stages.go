@@ -6,7 +6,6 @@ package protocol
 
 import (
 	"errors"
-	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -50,6 +49,19 @@ type header struct {
 	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
 	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
+
+	session uint64  // the session it runs under: a related member's is that of the member before it
+	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
+}
+
+// message is h's message in its record, from its header to the next member or
+// the record's end, its padding included.
+func (v *header) message(rec *resources.Buf) []byte {
+	end := v.next
+	if end == 0 || end > len(rec.B) {
+		end = len(rec.B)
+	}
+	return rec.B[v.off:end]
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -116,8 +128,9 @@ func (s headerStage) Decode(rec *resources.Buf, off int) (core.Header, error) {
 // Encode appends the reply's header for s and, for a status other than
 // success, the ERROR response's body, which a refusal answered with a status
 // alone needs (RFC 22 §16.5, MS-SMB2 3.3.4.4). A success's body is its
-// command's. A TREE_CONNECT's success names the tree it made, which its
-// request could not (MS-SMB2 3.3.5.7).
+// command's, and so is that of a reply whose handler set State.OwnBody. A
+// TREE_CONNECT's success names the tree it made, which its request could not
+// (MS-SMB2 3.3.5.7).
 func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) error {
 	v, ok := h.(*header)
 	if !ok {
@@ -147,13 +160,15 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	if s == 0 && v.h.Command() == wire.CommandTreeConnect && v.state != nil && v.state.Tree != nil {
 		(*wire.Header)(out.B[at:]).SetTreeID(v.state.Tree.ID)
 	}
-	// decision: every status but success gets the ERROR body here, though RFC
-	// 22 §16.5 leaves its exceptions to the command's encoder: the (command,
-	// status) pairs MS-SMB2 3.3.4.4 does not count as failures, such as
-	// STATUS_MORE_PROCESSING_REQUIRED on SESSION_SETUP, and an error response
-	// carrying the command's error data, as STATUS_STOPPED_ON_SYMLINK's on
-	// CREATE. No command served here answers one. Overturned by the first that
-	// does: this codec then leaves that pair's body to the command's encoder.
+	// decision: whose body it is comes from the handler and not from the command
+	// and status, which do not tell a copy past the server's limits, answered
+	// with them, from one that does not decode. It is taken once, so a member
+	// after it in the chain, or a second reply with a status alone, has the
+	// ERROR body. Overturned if core comes to hand this stage the reply.
+	if v.state != nil && v.state.OwnBody {
+		v.state.OwnBody = false
+		return nil
+	}
 	if s != 0 {
 		out.B = wire.AppendError(out.B)
 	}
@@ -166,10 +181,6 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 // member's pad (MS-SMB2 3.3.4.1.3, a SHOULD) is this stage's own once the
 // record is complete, written by SMB's Wrap before it signs, as RFC 20
 // section 4.7 calls Wrap once on the joined record.
-//
-// ponytail: a chain's last reply goes out unpadded, since no reply is signed
-// yet. The Wrap that signs pads it first, with wire.Chain's more false, before
-// it hashes a NEGOTIATE's reply, whose hash covers the bytes as sent.
 func (headerStage) Chain(out *resources.Buf, prev int) error {
 	var err error
 	out.B, err = wire.Chain(out.B, prev, true)
@@ -184,11 +195,7 @@ func (headerStage) Args(rec *resources.Buf, h core.Header) []byte {
 	if !ok || v.h == &multiProtocol {
 		return nil
 	}
-	end := v.next
-	if end == 0 || end > len(rec.B) {
-		end = len(rec.B)
-	}
-	return rec.B[v.off+wire.HeaderLen : end]
+	return v.message(rec)[wire.HeaderLen:]
 }
 
 // HasResult is true: a row's reply follows every SMB2 header, its error
@@ -201,7 +208,7 @@ func (headerStage) HasResult(core.Status) bool { return true }
 const replyLen = wire.HeaderLen + wire.ErrorLen + 7
 
 // ReplyLen is the most Encode writes for any header, with Chain's padding
-// (RFC 20 §4.7). No transform is added in place: none is served yet.
+// (RFC 20 §4.7). A signature adds nothing to it, since the header has the room.
 func (headerStage) ReplyLen(core.Header) int { return replyLen }
 
 // router is SMB's core.Router for one connection: SMB has one table for every
@@ -211,19 +218,6 @@ type router struct {
 	table *core.OpTable
 	conn  *core.Conn
 	smb   *Conn
-	// negotiated is set by the connection's first SMB2 NEGOTIATE. Requests are
-	// routed each on a goroutine of its own, and core routes each once. An SMB1
-	// NEGOTIATE needs no mark: its message ID is 0, which the window grants
-	// once, so it is the connection's first message or closes it.
-	//
-	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
-	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
-	// RFC 22 §4.1 closes on any second one, and which of two runs first would
-	// otherwise be a race. A client refused a dialect connects again. The close
-	// also drops the replies a chain still holds, so a chain of two is answered
-	// nothing, its first included. Overturned if a client is seen to send its
-	// second offer on the connection, or in the chain, of the first.
-	negotiated atomic.Bool
 }
 
 // routed is a request and its State, allocated together, so routing a request
@@ -246,21 +240,19 @@ type routed struct {
 // session or a tree is refused before its handler runs, core.ErrNoSession.
 // Withdrawn once a request's session and tree are resolved here.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	if h.Op() == wire.CommandNegotiate && r.negotiated.Swap(true) {
-		r.conn.Close(ErrNegotiated)
-		return r.table, nil, ErrNegotiated
-	}
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
 	if q.req.Version != 0 {
 		q.req.Level = core.NeedsNegotiated
 	}
 	s := stateOf(prev)
-	if s == nil {
+	shared := s != nil
+	if !shared {
 		s = &q.state
 		s.Conn = r.smb
 	}
 	if v, ok := h.(*header); ok {
 		s.Charge = v.h.CreditCharge()
+		s.Chained = shared && v.Related()
 		v.state = s
 	}
 	q.req.State = s

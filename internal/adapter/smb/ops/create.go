@@ -3,6 +3,10 @@ package ops
 import (
 	"errors"
 	"fmt"
+
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // createRequest is a CREATE's arguments: its message, and what the message's
@@ -63,6 +67,36 @@ type createMessage struct {
 	Name                 string          `smb2:"offset=NameOffset,len=NameLength,max=65534,align=8,utf16"`
 	Contexts             []createContext `smb2:"offset=CreateContextsOffset,len=CreateContextsLength,max=1048576,align=8,chain=Next,most=64"`
 }
+
+// createAnswer is what a CREATE is answered: its response, or the symbolic link
+// that stopped it, which its status goes out with.
+type createAnswer struct {
+	createResponse
+	Stopped *wire.Symlink
+}
+
+// EncodeWire appends the one x holds.
+func (x *createAnswer) EncodeWire(v uint32, out *resources.Buf) error {
+	switch {
+	case x == nil:
+		return nil
+	case x.Stopped != nil:
+		return x.Stopped.EncodeError(v, out)
+	}
+	return x.createResponse.EncodeWire(v, out)
+}
+
+// MaxWire is the longer one's, since a reply's is asked before it is made.
+//
+// ponytail: the longest target's, so every CREATE reserves a buffer of the
+// class past the small one. Reserve the small one and grow it for a link when
+// the reply pool is shown to queue behind CREATEs.
+func (*createAnswer) MaxWire(v uint32) int {
+	return max((*createResponse)(nil).MaxWire(v), wire.SymlinkErrorLen+wire.SymlinkCodeUnitLen*translate.MaxTarget)
+}
+
+// IsZero reports whether x holds neither.
+func (x *createAnswer) IsZero() bool { return x.Stopped == nil && x.createResponse.IsZero() }
 
 // The names of the create contexts RFC 22 Appendix D lists (MS-SMB2 2.2.13.2).
 // A struct tag spells its own out again.

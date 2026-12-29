@@ -28,7 +28,23 @@ const (
 // reach a share.
 type calls struct {
 	vfs.Service
-	made []vfs.Op
+	made    []vfs.Op
+	opens   []vfs.OpenRequest
+	caps    vfs.Caps // of the last Open's call
+	commits []commit
+
+	// farOpen has an Open answer an ID no FileId has room for, a fault the
+	// service reaches only after 2^40 opens.
+	farOpen bool
+}
+
+func (c *calls) Open(ctx context.Context, call vfs.Call, r vfs.OpenRequest) (vfs.OpenResult, error) {
+	c.opens, c.caps = append(c.opens, r), call.Caps
+	res, err := c.Service.Open(ctx, call, r)
+	if c.farOpen {
+		res.Ref.Open |= 1 << 40
+	}
+	return res, err
 }
 
 func (c *calls) Root(ctx context.Context, call vfs.Call, s vfs.ShareRef) (vfs.Handle, vfs.ShareInfo, error) {
@@ -41,9 +57,9 @@ func (c *calls) StatFS(ctx context.Context, call vfs.Call, h vfs.Handle) (vfs.Fi
 	return c.Service.StatFS(ctx, call, h)
 }
 
-func (c *calls) ListShares(ctx context.Context, call vfs.Call) ([]vfs.ShareInfo, error) {
+func (c *calls) ListShares(ctx context.Context, call vfs.Call, name string) ([]vfs.ShareInfo, error) {
 	c.made = append(c.made, vfs.OpListShares)
-	return c.Service.ListShares(ctx, call)
+	return c.Service.ListShares(ctx, call, name)
 }
 
 func (c *calls) GetAttr(ctx context.Context, call vfs.Call, h vfs.Handle) (vfs.File, error) {

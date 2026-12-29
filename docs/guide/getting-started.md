@@ -1,14 +1,12 @@
 # Getting Started
 
 This guide takes you from nothing to a running DittoFS node that you manage with
-`dfsctl`. It takes about ten minutes on macOS or Linux, needs no root, and keeps
-everything under your home directory. Follow it top to bottom.
+`dfsctl`, with a share mounted over NFS. It works on macOS or Linux and keeps the node's
+data under your home directory. Only the mount needs root. Follow it top to bottom.
 
-> **Where this guide stops today.** This version of DittoFS serves no NFS or SMB,
-> so no share can be mounted yet. You will end with the node running, signed in
-> as the administrator, with a user created. [Step 7](#7-where-you-stop-today)
-> shows why, and [after that](#once-shares-can-be-created) shows the commands
-> that create a share and will mount it.
+> **What this version serves.** It serves NFS once its adapter is enabled, which
+> [step 8](#once-shares-can-be-created) does. SMB serves no file operation yet, and
+> nothing is copied to the remote store: file content stays in the node's journal.
 
 > ⚠️ **Experimental, pre-1.0.** Not production ready, no security audit. Don't use it
 > for data you can't afford to lose. See the [FAQ](faq.md) for known limitations.
@@ -59,11 +57,16 @@ metadata:
     path: $HOME/dittofs-data/metadata
 journals:
   - path: $HOME/dittofs-data/journal
+    streams: 2      # a small journal for a first try; leave it out for real use
 keys:
   storage:
     kind: local
     local:
       file: $HOME/dittofs-data/storage.key
+  protocol:
+    kind: local
+    local:
+      file: $HOME/dittofs-data/protocol.key
 EOF
 ```
 
@@ -73,8 +76,9 @@ What each part is for:
 |-----|---------|
 | `node.id` | A UUID that names this node. Generate it once and never change it. |
 | `metadata.badger.path` | Where the node keeps file metadata, users, shares and settings. |
-| `journals` | Where the node keeps file content. The directory must exist before `dfs init`. |
-| `keys.storage` | A key file that protects the secrets in the metadata store. `dfs init` creates it. |
+| `journals` | Where the node keeps file content. The directory must exist before `dfs init`. `streams: 2` makes the first start prepare fewer spare segments; without it the journal uses its default of 16 streams. |
+| `keys.storage` | A key file that protects the `admin` password's hash and the API's signing key. `dfs init` creates it. |
+| `keys.protocol` | A second key file, which protects the users' SMB password hashes and the directory's credentials. `dfs init` creates it. The two must be different keys. |
 
 Paths must be absolute: `~` is not expanded inside the file, which is why the
 block above lets the shell write `$HOME` out. If your shell sets `XDG_CONFIG_HOME`,
@@ -87,9 +91,9 @@ there. Likewise, with `XDG_STATE_HOME` set, the log below is under
 
 ## 3. Create the installation
 
-`dfs init` creates the metadata store, prepares the journal, writes the storage
-key file and creates the `admin` account. It needs a passphrase, which protects the
-key file. `dfs start` needs the same passphrase every time it runs.
+`dfs init` creates the metadata store, prepares the journal, writes the two
+key files and creates the `admin` account. It needs a passphrase, which protects both
+key files. `dfs start` needs the same passphrase every time it runs.
 
 ```bash
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'   # pick your own
@@ -99,13 +103,15 @@ dfs init
 ```console
 created the storage key file /home/alice/dittofs-data/storage.key
 Copy it off this host now and keep its passphrase: losing either loses the data, and nothing recovers it.
+created the protocol key file /home/alice/dittofs-data/protocol.key
+Copy it off this host now and keep its passphrase: losing either loses every secret sealed under it, and nothing recovers it.
 The administrator "admin"'s generated password, shown once; it must be changed at the first sign-in:
 ueDzOVgh8ObDp0kAxMJc-UsgMX3K_cfL
 ```
 
 Copy the password now: it is printed only here, never to the log. Take the
-warning seriously too. The key file and the passphrase together unlock the
-node's secrets. Lose either one and the installation cannot be opened again.
+warnings seriously too. The key files and the passphrase together unlock the
+node's secrets. Lose the passphrase or a key file and the node does not start again.
 
 You can choose the first password yourself instead, with
 `--admin-password-file` or `--admin-password-env`. See
@@ -121,7 +127,12 @@ dfs start
 
 It runs in the foreground and prints nothing to the terminal. It writes its log to
 `~/.local/state/dittofs/dittofs.log`. Leave it running and open a second terminal.
-The node answers `starting` for the first few seconds, then `ready`:
+The node answers `starting`, then `ready`. The first start prepares the journal's spare
+segments, about 1.9 GB of disk with this config and 9.4 GB without `streams: 2`, and
+client writes wait until enough of them are ready. A later start reads the journal back,
+and `dfsctl` is refused until then. Each can take minutes on a slow disk. How many
+segments it prepares is set by the journal's
+[`streams` and `spare_target`](configuration.md#the-keys). Wait for `ready`:
 
 ```console
 $ curl http://127.0.0.1:8080/health/ready
@@ -191,15 +202,15 @@ alice  c763989b-76b9-4204-ac7e-a7e2a066d128  1000               no
 ```
 
 <a id="5-stores-and-namespaces"></a>
+<a id="7-where-you-stop-today"></a>
 
-## 7. Where you stop today
+## 7. Create a store and a namespace
 
 A share keeps its files in a **namespace**, and a namespace lives on a **remote
-store**, an S3 bucket. You can create the store, with the bucket's endpoint, its
+store**, an S3 bucket. Create the store, with the bucket's endpoint, its
 name and its access key in a file
 ([the credential](configuration.md#the-credential)), then a namespace on it. The
-node does not read or write the bucket yet and serves no NFS or SMB, so no share
-can be mounted:
+node does not read or write the bucket yet, so the endpoint is never dialled:
 
 ```console
 $ dfsctl store create \
@@ -213,22 +224,89 @@ a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b
 $ dfsctl namespace create --store a657a552-ee39-4455-9d20-1455ea309791 --setting remote.prefix=archive/ --encrypts=false
 ID                                    STORE                                 SETTINGS
 66a58d28-15e8-43f1-95c2-a0403c34e293  a657a552-ee39-4455-9d20-1455ea309791  encrypts,remote.prefix
-
-$ dfsctl adapter list
-PROTOCOL  ENABLED  SETTINGS  NODE                                  STATE
-nfs       no                 0ab994b4-617e-40d4-a181-f46f66728314  stopped
-smb       no                 0ab994b4-617e-40d4-a181-f46f66728314  stopped
 ```
 
-Everything up to here works and is kept: users, groups, grants, stores,
-namespaces and settings you create now stay in the metadata store. To read about stores and namespaces, see
+`remote.materials` is required on every store: it names the master key file that
+namespace keys are wrapped under. The namespace above does not encrypt, so that file is
+not read and need not exist. To read about stores and namespaces, see
 [Choosing stores](choosing-stores.md).
 
-## 8. Stop and clean up
+<a id="once-shares-can-be-created"></a>
 
-In the second terminal, sign out while the node still runs:
+## 8. Create a share and mount it
+
+Create a share named `archive` in that namespace, with the namespace ID the step above
+printed. Open it to every client address, and make `alice` the owner of its top
+directory, so she can create files in it:
 
 ```bash
+dfsctl share create archive --path /archive \
+  --namespace 66a58d28-15e8-43f1-95c2-a0403c34e293 \
+  --flavor sys --client 0.0.0.0/0=read-write --client ::/0=read-write --owner alice
+```
+
+A new share admits nobody until a grant names them. Give `alice` read-write access, and
+everyone read access, since the kernel mounts as root, which holds no account. The ID
+below stands for everyone:
+
+```bash
+dfsctl grant set archive --user alice --access read-write
+dfsctl grant set archive --principal-id 00000000-0000-0000-0000-000000000003 --access read
+```
+
+Turn on NFS:
+
+```bash
+dfsctl adapter set nfs --enabled
+```
+
+Mount the share. The NFS port is `12049` by default, so the mount names it:
+
+```bash
+# Linux (install nfs-common or nfs-utils first)
+sudo mkdir -p /mnt/archive
+sudo mount -t nfs -o vers=3,tcp,port=12049,mountport=12049,nolock 127.0.0.1:/archive /mnt/archive
+
+# macOS
+mkdir -p /tmp/archive
+sudo mount -t nfs -o tcp,port=12049,mountport=12049,resvport,locallocks 127.0.0.1:/archive /tmp/archive
+```
+
+Instead of the `mount` line, you can let `dfsctl` build the command and run it for you:
+
+```bash
+dfsctl share mount archive /mnt/archive --protocol nfs
+```
+
+Write a file and read it back, as the user whose ID you gave `alice` (on macOS, under
+`/tmp/archive`):
+
+```console
+$ echo hello > /mnt/archive/hello.txt
+$ cat /mnt/archive/hello.txt
+hello
+```
+
+The [NFS guide](nfs.md) covers the NFS versions, locks and the other mount options.
+
+**SMB does not mount yet on this version.** These commands are for when it does. SMB always
+needs a password, and the SMB port is `12445` by default. The node stores the password's
+NT hash under the protocol key (see [Encryption](encryption.md#local-key-files)):
+
+```bash
+dfsctl user set-password alice              # prompts for the password
+dfsctl share mount archive /mnt/archive --protocol smb --username alice
+```
+
+Connecting from Windows? See [Windows clients](windows.md).
+
+## 9. Stop and clean up
+
+In the second terminal, unmount the share and sign out while the node still runs (on
+macOS the mount is `/tmp/archive`):
+
+```bash
+sudo umount /mnt/archive
 dfsctl logout
 ```
 
@@ -242,56 +320,6 @@ To remove everything this guide created:
 rm -rf ~/dittofs-data ~/.config/dittofs ~/.local/state/dittofs ~/.config/dfsctl
 rm -rf ~/dittofs     # the clone and the binaries, if you are done with them
 ```
-
-<a id="once-shares-can-be-created"></a>
-
-## Create a share, and mount it once it can be
-
-> **Mounting is not available yet on this version.** Creating the share and the
-> grant below works today; the mount commands show how it will be mounted once NFS
-> and SMB are served, and describe the released server's behaviour; see the [NFS guide](nfs.md) and
-> the [SMB guide](smb.md).
-
-Create a share named `archive` in a namespace, open it to every client address,
-and give `alice` read-write access. A new share admits nobody until a grant names
-them:
-
-```bash
-dfsctl namespace list        # prints each namespace's ID
-dfsctl share create archive --path /archive \
-  --namespace 3f6d2b1a-7c4e-4e2a-9b8d-1a2b3c4d5e6f \
-  --flavor sys --client 0.0.0.0/0=read-write --client ::/0=read-write
-dfsctl grant set archive --user alice --access read-write
-```
-
-Mount it over NFS. The NFS port is `12049` by default, so the mount names it:
-
-```bash
-# Linux (install nfs-common or nfs-utils first)
-sudo mkdir -p /mnt/archive
-sudo mount -t nfs -o tcp,port=12049,mountport=12049 127.0.0.1:/archive /mnt/archive
-
-# macOS
-mkdir -p /tmp/archive
-sudo mount -t nfs -o tcp,port=12049,mountport=12049,resvport,nolock 127.0.0.1:/archive /tmp/archive
-```
-
-Or let `dfsctl` build the mount command for you:
-
-```bash
-dfsctl share mount archive /mnt/archive --protocol nfs
-```
-
-SMB always needs a password, and the SMB port is `12445` by default. Setting a
-password needs `keys.protocol` in the config file, because the node stores the
-password's NT hash under that key (see [Encryption](encryption.md#local-key-files)):
-
-```bash
-dfsctl user set-password alice              # prompts for the password
-dfsctl share mount archive /mnt/archive --protocol smb --username alice
-```
-
-Connecting from Windows? See [Windows clients](windows.md).
 
 ## Next steps
 

@@ -56,17 +56,17 @@ const maxThrottledRetries = 7
 // a measured plan across them, so the bound is twenty).
 const maxSrcReads = 20
 
-// storeStats is the upload half's counters of the store registered as id.
-func storeStats(t *testing.T, s syncer.Syncer, id syncer.StoreID) syncer.StoreStats {
+// storeStats is h's counters of the store registered as id.
+func storeStats(t *testing.T, h syncer.Half, id syncer.StoreID) syncer.StoreStats {
 	t.Helper()
 
-	for _, ss := range s.Stats().Upload.Stores {
+	for _, ss := range h.Stores {
 		if ss.Store == id {
 			return ss
 		}
 	}
 
-	t.Fatalf("store %d is not in the upload half's Stats", id)
+	t.Fatalf("store %d is not in the half's Stats", id)
 
 	return syncer.StoreStats{}
 }
@@ -217,7 +217,7 @@ func unknownIsFailure(t *testing.T, e Env) {
 		t.Errorf("calls of attempt = %d, want 2: the lost reply's and its retry", got)
 	}
 
-	if st := storeStats(t, e.Syncer, id); st.Retries.Transient != 1 {
+	if st := storeStats(t, e.Syncer.Stats().Upload, id); st.Retries.Transient != 1 {
 		t.Errorf("transient retries = %d, want 1: the lost reply reported a failure", st.Retries.Transient)
 	}
 
@@ -272,7 +272,7 @@ func partialPut(t *testing.T, e Env) {
 
 	// Its last try moved bytes before the cut, so the transfer is unknown,
 	// never failed or stored (RFC 3 §2.5).
-	if st := storeStats(t, e.Syncer, id); st.Transfers.Unknown != 1 || st.Transfers.Failed != 0 || st.Transfers.OK != 0 {
+	if st := storeStats(t, e.Syncer.Stats().Upload, id); st.Transfers.Unknown != 1 || st.Transfers.Failed != 0 || st.Transfers.OK != 0 {
 		t.Errorf("transfers of a put cut on every try = %+v, want 1 unknown, none failed or ok", st.Transfers)
 	}
 }
@@ -479,7 +479,7 @@ func slowTailBesideRetry(t *testing.T, e Env) {
 		t.Errorf("calls of attempt = %d, want 2: the cancelled one and its retry", got)
 	}
 
-	if st := storeStats(t, e.Syncer, id); st.Retries.SlowTail != 1 {
+	if st := storeStats(t, e.Syncer.Stats().Upload, id); st.Retries.SlowTail != 1 {
 		t.Errorf("slow-tail retries = %d, want 1: the held attempt was cut by the slow-tail rule", st.Retries.SlowTail)
 	}
 

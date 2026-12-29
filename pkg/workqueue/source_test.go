@@ -10,11 +10,13 @@ import (
 
 // workload is the tests' one Source (RFC 8 §6.1.1). Each Run hands its batch to
 // the test on batches and returns once the test releases it, or once its ctx
-// ends unless ignoreCancel is set. It counts a key entering a run while it is
+// ends unless ignoreCancel is set, when only closing ended frees the Runs the
+// test did not release. It counts a key entering a run while it is
 // in another, from the Run's start to the item's done or the Run's return.
 type workload struct {
 	batches      chan *batch
 	ignoreCancel bool
+	ended        chan struct{} // nil: never
 	rebuild      func(ctx context.Context, t workqueue.TenantID, post func(workqueue.Item)) error
 
 	mu      sync.Mutex
@@ -85,10 +87,16 @@ func (w *workload) Run(
 		},
 		release: make(chan struct{}),
 	}
-	w.batches <- b
+	select {
+	case w.batches <- b:
+	case <-w.ended:
+	}
 
 	if w.ignoreCancel {
-		<-b.release
+		select {
+		case <-b.release:
+		case <-w.ended:
+		}
 	} else {
 		select {
 		case <-b.release:

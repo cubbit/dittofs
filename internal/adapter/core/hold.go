@@ -36,8 +36,8 @@ type HoldCodec interface {
 	// Interim encodes STATUS_PENDING: it grants the request's credits if
 	// grant, else only what keeps the client's balance at one. Chain members
 	// answered before it are granted theirs by their own replies, sent with
-	// it. For a drain's refusal it is handed the headers of the members
-	// after, and grants theirs too.
+	// it. For a drain's refusal, of a request that had no interim yet, it is
+	// handed the headers of the members after, and grants theirs too.
 	//
 	// decision: the credits of the members after a refused one are granted
 	// from headers no Security stage verified, since those members are never
@@ -79,14 +79,15 @@ var ErrParked = errors.New("core: parked")
 const interimAfter = time.Second
 
 // A held request is re-driven on a backoff of 10 ms doubling to 1 s, never
-// past its hold's deadline (RFC 22 §6.3).
+// past its hold's deadline (RFC 22 §6.3). SMB's Close calls are repeated on it too
+// (§4.3).
 //
 // ponytail: the service signals nothing when a delay's cause ends, so a held
 // request is re-driven on a backoff. Re-drive on that signal once the
 // service gives one.
 const (
-	redriveFirst = 10 * time.Millisecond
-	redriveMax   = time.Second
+	RedriveFirst = 10 * time.Millisecond
+	RedriveMax   = time.Second
 )
 
 // cloneWait is the error a call waiting behind a clone is answered with,
@@ -370,7 +371,7 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 			}
 		}
 		pd.rec.Retain()
-		pd.held, pd.backoff = true, redriveFirst
+		pd.held, pd.backoff = true, RedriveFirst
 		p.add()
 		if pd.tr.span != nil {
 			_, span := p.sh.tracer.Start(pd.tr.ctx, pd.ts.names[pd.op.Code], trace.WithTimestamp(pd.callAt))
@@ -381,7 +382,7 @@ func (p *pipeline) after(pd *pending, err error, reply *resources.Buf, release f
 	}
 	pd.last, pd.bound = err, bound
 	wait := min(pd.backoff, at.Sub(now))
-	pd.backoff = min(2*pd.backoff, redriveMax)
+	pd.backoff = min(2*pd.backoff, RedriveMax)
 	t := &p.pend
 	t.mu.Lock()
 	closed := t.closed

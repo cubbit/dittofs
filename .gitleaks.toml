@@ -24,6 +24,12 @@ regexes = [
   '''cdedb5281bb2f801565a1122b2563515(0ad1f7a04bb9f3a333ecc0e2e1f70837)?''',
   '''42263c6e89f4fc28b8df68ee09799f15''',
   '''fe697b52bc0d3ce14432ba036a92e65bbb52280990a2fa27883998d72af30161''',
+  # The session keys of Microsoft's published SMB 3.0 and 3.1.1 key derivation
+  # examples, in internal/adapter/smb/protocol's signing tests.
+  '''7CD451825D0450D235424E44BA6E78CC''',
+  '''4E01A2B313BCF660CC250BEF021AEDE6''',
+  '''270E1BA896585EEB7AF3472D3B4C75A7''',
+  '''84B9DBB730116A8FA6E9889555C265F9''',
   # The session key of gss's captured tickets, from the throwaway test realm
   # whose keytab is committed in test/pcap-corpus/nfs-gss.
   '''67ddc03452028ad534877bc7ba17287d21c81acce7f4c00497c0187ed7aca84a''',

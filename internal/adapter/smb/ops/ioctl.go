@@ -2,12 +2,14 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // ioctlRequest is MS-SMB2 2.2.31's IOCTL request. Its FileId is Persistent and
@@ -59,42 +61,91 @@ const ioctlLen = 48
 // flagFSCTL is SMB2_0_IOCTL_IS_FSCTL, the one Flags an IOCTL is served with.
 const flagFSCTL = 0x00000001
 
+// ioctlAnswer is what an IOCTL is answered: its response, or how much room the
+// one the client gave is short of, which its status goes out with.
+type ioctlAnswer struct {
+	ioctlResponse
+	Need wire.TooSmall
+}
+
+// EncodeWire appends the one x holds.
+func (x *ioctlAnswer) EncodeWire(v uint32, out *resources.Buf) error {
+	switch {
+	case x == nil:
+		return nil
+	case x.Need != 0:
+		x.Need.EncodeError(v, out)
+		return nil
+	}
+	return x.ioctlResponse.EncodeWire(v, out)
+}
+
+// IsZero reports whether x holds neither.
+func (x *ioctlAnswer) IsZero() bool { return x.Need == 0 && x.ioctlResponse.IsZero() }
+
 // ioctls is IOCTL's row: the control codes it runs, by number.
 type ioctls map[uint32]ioctl.Row
 
 // run hands an IOCTL to its control code, once the checks MS-SMB2 3.3.5.15 has
-// of every code pass. Flags comes first, before the FileId and before a
-// control code's own checks, one of which closes the connection (RFC 22 §10).
-func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctlResponse, error) {
+// of every code pass, in its order: Flags, the FileId, the sizes, the credits.
+// An input that does not lie in the message, or is past 8 MiB, never decodes.
+// A control code's own checks come after them, one of which closes the
+// connection (RFC 22 §10).
+//
+// decision: a file's control code on a named pipe is STATUS_NOT_SUPPORTED,
+// refused here so that none reaches the service with a pipe's open, which has
+// no file. Overturned for a code MS-SMB2 answers otherwise there, whose row
+// says Any and whose handler looks.
+func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctlAnswer, error) {
 	if a.Flags != flagFSCTL {
-		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
-	}
-	if max(a.MaxInputResponse, a.MaxOutputResponse) > maxTransfer {
-		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL that asks more than MaxTransactSize", core.ErrDecode)
-	}
-	sent, asked := uint64(len(a.Input))+uint64(a.OutputCount), uint64(a.MaxInputResponse)+uint64(a.MaxOutputResponse)
-	if !r.State.(*protocol.State).Pays(max(sent, asked)) {
-		return ioctlResponse{}, fmt.Errorf("%w: an IOCTL whose CreditCharge does not cover it", core.ErrDecode)
+		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
 	}
 	code, ok := t[a.CtlCode]
 	if !ok {
-		return ioctlResponse{}, fmt.Errorf("%w: control code %#x", core.ErrNotSupported, a.CtlCode)
+		code = ioctl.Refused
 	}
-	out, err := code.Run(ctx, r, ioctl.Call{
-		File:  wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile},
-		Input: a.Input,
-		Room:  a.MaxOutputResponse,
-	})
+	s := r.State.(*protocol.State)
+	open, err := openNamed(s, code.Names, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if err != nil {
-		return ioctlResponse{}, err
+		return ioctlAnswer{}, fmt.Errorf("control code %#x: %w", a.CtlCode, err)
 	}
-	return ioctlResponse{
+	if max(a.MaxInputResponse, a.MaxOutputResponse) > maxTransfer {
+		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL that asks more than MaxTransactSize", core.ErrDecode)
+	}
+	sent, asked := uint64(len(a.Input))+uint64(a.OutputCount), uint64(a.MaxInputResponse)+uint64(a.MaxOutputResponse)
+	if !s.Pays(max(sent, asked)) {
+		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL whose CreditCharge does not cover it", core.ErrDecode)
+	}
+	if code.Names == ioctl.File && s.Tree.Pipe {
+		return ioctlAnswer{}, fmt.Errorf("%w: a file's control code %#x on a named pipe", core.ErrNotSupported, a.CtlCode)
+	}
+	out, err := code.Run(ctx, r, ioctl.Call{Open: open, Input: a.Input, Room: a.MaxOutputResponse})
+	if err != nil {
+		err = fmt.Errorf("control code %#x: %w", a.CtlCode, afterCall(s, open, err))
+		small, short := errors.AsType[ioctl.TooSmall](err)
+		if s.OwnBody = short || out != nil; out == nil {
+			return ioctlAnswer{Need: wire.TooSmall(small)}, err
+		}
+	}
+	return ioctlAnswer{ioctlResponse: ioctlResponse{
 		CtlCode:     a.CtlCode,
 		Persistent:  a.Persistent,
 		Volatile:    a.Volatile,
 		InputOffset: wire.HeaderLen + ioctlLen,
 		Output:      out,
-	}, nil
+	}}, err
+}
+
+// openNamed is the open id names, as n has it: none, from an id of all ones alone,
+// or one of the request's tree.
+func openNamed(s *protocol.State, n ioctl.Names, id wire.FileID) (protocol.Open, error) {
+	if n != ioctl.Nothing {
+		return openOf(s, id)
+	}
+	if !id.AllOnes() {
+		return protocol.Open{}, fmt.Errorf("%w: it is about no open and names one", core.ErrDecode)
+	}
+	return protocol.Open{}, nil
 }
 
 // bound is the most an IOCTL's reply takes: what its control code answers, up

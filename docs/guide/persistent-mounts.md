@@ -1,8 +1,8 @@
 # Mount at Boot
 
-> **Not served on this branch.** This build serves no file protocol; the NFS and
-> SMB adapters are being rebuilt (RFC 20, RFC 21, RFC 22). This page describes
-> mounts of the released server.
+> **On this version:** NFS is served once its adapter is enabled
+> (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so the
+> SMB entries are for the released server.
 
 Mounts made with `mount` don't survive a reboot. To mount a DittoFS share
 automatically, add it to `/etc/fstab`. This page covers Linux clients.
@@ -25,10 +25,14 @@ Each entry below is one line to add to `/etc/fstab` (edit it with
 
 ## NFS
 
+The machine mounts as root, so the share must
+[grant everyone read](access-control.md#grant-everyone) first. With `nofail` a refused
+mount does not stop the boot, so check the mount once after adding the entry.
+
 Recommended entry, mounted on first access:
 
 ```
-localhost:/export  /mnt/nfs  nfs  tcp,port=12049,mountport=12049,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=600  0  0
+localhost:/export  /mnt/nfs  nfs  vers=4.1,tcp,port=12049,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=600  0  0
 ```
 
 ## SMB

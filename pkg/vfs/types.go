@@ -20,9 +20,11 @@ type (
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
 	AttrMask   = entity.AttrMask
+	FileFlags  = entity.FileFlags
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet
+	ACLView    = entity.ACLView
 	ACLFlags   = entity.ACLFlags
 	ACE        = entity.ACE
 	ACEType    = entity.ACEType
@@ -112,6 +114,9 @@ const (
 	WriteNamedAttrs = entity.WriteNamedAttrs
 	ReadAttributes  = entity.ReadAttributes
 	WriteAttributes = entity.WriteAttributes
+	Delete          = entity.Delete
+	ReadACL         = entity.ReadACL
+	Synchronize     = entity.Synchronize
 )
 
 // The parts of an ACL a GetACL reads or an ACLSet changes, each the store's.
@@ -265,6 +270,7 @@ type (
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
+	SID              = identity.SID
 )
 
 // The values of identity's enumerations, so an adapter names them from here.
@@ -582,17 +588,19 @@ const (
 // file, its size set to Attrs' where Attrs names one, and a name holding any
 // other type is still ErrExist; with any other kind, or with Verifier, it is
 // ErrInvalid. Umask is a umask the protocol carries apart from the mode,
-// applied to it only when the new file inherits no entry, an audit entry
-// counting; a file inheriting only audit entries takes the mode as sent,
-// with the access list it implies. ACL, when set, is the new file's ACL set,
+// applied to it only when the new file inherits no effective access entry,
+// so also to one inheriting only audit entries or a directory inheriting only
+// inherit-only ones, each given the access list the mode implies. ACL, when set, is the new file's ACL set,
 // applied in the create's transaction: an access list it names takes the
 // inherited one's place and gives the file its permission bits, umask or
 // not, and naming the audit list asks the system-security right, ErrAccess
 // without it. Xattrs are the new file's xattrs, applied in order in the
 // create's transaction as ChangeXattrs applies a list, with no right asked on
-// the new file: a list it refuses creates nothing, with the same error, and a
-// create or an open that finds the file, overwriting it or not, leaves that
-// file's xattrs as they are.
+// the new file: a list it refuses creates nothing, with the same error. An open
+// that overwrites the file it finds applies them over that file's own, asking
+// write named attributes beside write data when there are any, and a list
+// refused leaves the file as it was. Any other create or open that finds the
+// file leaves its xattrs as they are.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs

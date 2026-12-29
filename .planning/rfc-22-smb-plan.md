@@ -846,7 +846,7 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   HMAC-SHA256, AES-CMAC and AES-GMAC; an unsigned request after setup and a bad signature each
   `STATUS_ACCESS_DENIED` on its message ID with the connection kept, but a `CANCEL` with a bad
   signature closing it unanswered; the AES-GMAC cancel bit; keyless sessions exempt; Microsoft's
-  published test vectors, or a Windows client's captures where none is published; the session
+  published test vectors, or a Samba capture where none is published; the session
   key's first 16 bytes for signing, the whole key only for AES-256 encryption (MS-SMB2
   3.3.5.5.3), with a 32-byte Kerberos key's vector run under both AES-128 and AES-256 (catching
   the whole key used under 128 and a cut key under 256), and on 2.x its first 16 bytes signing
@@ -1089,7 +1089,7 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the only open where privilege counts, since T5.3's `Call` leaves `PrivilegeOnEveryCall` unset (amendment A3; the refusals are T2.4's tests); masks total
   and round-tripping.
 - T7.5 `CREATE`: one `Open` with disposition, access, deny mode, directory, name and the options of
-  Appendix D; `ExtA` as `CreateArgs.Xattrs`, with the field and its apply in `Namespace.Create`; open by file ID and shared virtual disks refused; tests of
+  Appendix D; `ExtA` as `CreateArgs.Xattrs`, with the field and its apply in `Namespace.Create` and, on an overwrite, in `Open`; open by file ID and shared virtual disks refused; tests of
   a `CREATE` carrying `AAPL` and an unknown 16-byte tag, of each refused context pair, and of `ExtA`
   applied and refused, a list past the total bound and `FILE_NO_EA_KNOWLEDGE` beside it included; a named stream opened through
   T2.5's field as plan gap 25 settles (deferred, §6.5); a stream's delete refused before the call,
@@ -1272,7 +1272,7 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
   `CancelLock`; `adaptertest`'s one-call check
   exempts the calls RFC 20 §4.3 names, T11.4's `Unwatch` before a close among them.
 - T11.4 `CHANGE_NOTIFY`: one watch per open, its filter and recursion; changes buffered per open up
-  to the request's buffer, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
+  to the request's buffer, or the first request's if smaller, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
   leaves the watch; `Change.Dir`, set by the service, and `ChangeDeletePending`, by which open state
   ends a marked or removed directory's watches (RFC 14 §2.5).
@@ -1309,7 +1309,7 @@ classes; RFC 19 §2, §3.4, §3.5, §4.4, §5.1, §5.2; RFC 18 §4.4.
   changed with them, and the SMB harness's row of a `Find` per SID before one `SetACL`, which
   becomes one `SetAttr` (T2.1); a security set through an open is decided by its grant, and
   `Files.SetAttrs` takes RFC 7 §2.6's `ACLFoldOwner`, the owner and group fold, and
-  `GetACL` through an open checks it with `Opens.Entry` (RFC 17 §4.6).
+  `GetACL` through an open is decided by the grant `Opens.OpenGrant` answers (RFC 17 §4.6).
 - T12.5 The quota class by SID through `Quota`, and `FsControl`; §18's §11 rows on
   `memory.New`.
 

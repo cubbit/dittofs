@@ -163,7 +163,7 @@ func TestSMBShareFlagsReachTheService(t *testing.T) {
 		if err != nil || info.SMB != want || info.Hidden != hidden {
 			t.Errorf("Root of a share with %s: flags %#02x, hidden %v, %v; want %#02x and %v", what, info.SMB, info.Hidden, err, want, hidden)
 		}
-		list, err := fs.ListShares(t.Context(), call)
+		list, err := fs.ListShares(t.Context(), call, "")
 		if err != nil {
 			t.Fatalf("ListShares with a share with %s: %v", what, err)
 		}

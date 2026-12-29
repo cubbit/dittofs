@@ -118,12 +118,11 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	}
 	up := remoteDown(t, f.Remote())
 
-	// The pool refills the content spares those writes' rolls took in real
-	// time, and the clone's sizing takes one at once: started before the
-	// refill lands, it is parked on a backoff no clock here advances. The
-	// pool works in real time and no clock can be injected there, so the
-	// wait polls the real condition.
-	settled(t, "a content spare for the clone", func() bool { return f.E.Stats().Journals[f.Dir].Stats.Spares >= 1 })
+	// The clone's reservation holds its spares at once, one per segment cap its
+	// bytes cross plus one, and the pool makes back in real time those the
+	// writes' rolls took: reserved before they land, it is refused at once.
+	const cloneSpares = (n+mebi-1)/mebi + 1
+	f.AwaitSpares(cloneSpares)
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 	go func() { cloned <- f.E.Clone(bounded(t), f.Second.ID, src, f.Second.ID, dst, vfserr.Extent{Len: n}) }()

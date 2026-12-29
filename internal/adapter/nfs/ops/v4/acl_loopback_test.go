@@ -131,11 +131,11 @@ func (l *aclLoop) set(t *testing.T, h vfs.Handle, s vfs.ACLSet) {
 // stored is h's whole ACL as the service holds it.
 func (l *aclLoop) stored(t *testing.T, h vfs.Handle) vfs.ACL {
 	t.Helper()
-	a, err := l.mem.GetACL(t.Context(), l.mem.Admin(), h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
+	a, err := l.mem.GetACL(t.Context(), l.mem.Admin(), vfs.Target{H: h}, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
 	if err != nil {
 		t.Fatalf("GetACL: %v", err)
 	}
-	return a
+	return a.ACL
 }
 
 // mode is h's mode as the service holds it.
@@ -266,16 +266,18 @@ func TestLoopbackTheACLAttributesRow(t *testing.T) {
 // execute, the umask is ignored, the group bits read write, and its list
 // holds the inherited entry alone; under a parent holding only a
 // directory-inherit entry, a FIFO made with 0666 and 022 inherits none and
-// is 0644; under a parent holding only an inheritable audit entry, which a
-// FIFO inherits, the umask is ignored and it is 0666 (RFC 8275 section 5,
-// RFC 21 section 11.3).
+// is 0644, as is one under a parent holding only an inheritable audit entry,
+// which grants nothing on the FIFO that inherits it (RFC 21 section 11.3);
+// under a parent holding only a file-inherit entry, a directory made with
+// 0777 and 022 keeps it inherit-only and is 0755.
 func TestLoopbackTheModeUmaskRow(t *testing.T) {
 	l := newACLLoop(t)
 	ownerAll := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.EntryRights, Who: vfs.Owner}
 	groupRWX := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.ReadData | vfs.WriteData | vfs.Execute, Who: vfs.OwnerGroup}
-	inheritable, dirOnly := groupRWX, groupRWX
+	inheritable, dirOnly, fileOnly := groupRWX, groupRWX, groupRWX
 	inheritable.Flags = vfs.ACEFileInherit | vfs.ACEDirInherit
 	dirOnly.Flags = vfs.ACEDirInherit
+	fileOnly.Flags = vfs.ACEFileInherit
 	inheritableAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
 	dirWith := func(name string, entries ...vfs.ACE) vfs.Handle {
 		t.Helper()
@@ -311,8 +313,11 @@ func TestLoopbackTheModeUmaskRow(t *testing.T) {
 
 	audited := dirWith("audited", ownerAll)
 	l.set(t, audited, vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})
-	if _, got := create(audited, typeFifo, "p", 0o666); got != 0o666 {
-		t.Errorf("a FIFO made with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 666, the umask ignored", got)
+	if _, got := create(audited, typeFifo, "p", 0o666); got != 0o644 {
+		t.Errorf("a FIFO made with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 644", got)
+	}
+	if _, got := create(dirWith("file-only", ownerAll, fileOnly), typeDir, "d", 0o777); got != 0o755 {
+		t.Errorf("a directory made with mode_umask {0777, 022} under a file-inherit entry alone has mode %o, want 755", got)
 	}
 }
 

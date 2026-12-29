@@ -28,7 +28,8 @@ DittoFS - Modular virtual filesystem
 
 DittoFS is an experimental modular virtual filesystem that decouples
 file interfaces from storage backends, with pluggable metadata and content
-stores. This build serves no file protocol.
+stores. This build serves NFS once its adapter is enabled; SMB serves no file
+operation yet.
 
 Use "dfs [command] --help" for more information about a command.
 
@@ -273,12 +274,15 @@ The administrator's first password is read from a file or an environment
 variable. With neither, a password is generated and printed once to standard
 output, never to the log, and must be changed at the first sign-in.
 
-When keys.storage.local.file names a file that does not exist and the
-metadata store is not yet initialised, init creates it, a master key
-wrapped under DITTOFS_ENCRYPTION_PASSPHRASE, and prints once where it is:
-copy it off the host, since losing it or the passphrase loses the data. An
-existing file is used, never overwritten. With the passphrase unset, init
-refuses.
+The configuration must name both wrapping keys, keys.storage and
+keys.protocol, and they must be two different keys. When either's local.file
+names a file that does not exist and the metadata store is not yet
+initialised, init creates it, a master key wrapped under
+DITTOFS_ENCRYPTION_PASSPHRASE, and prints once where it is: copy it off the
+host, since losing the storage key or the passphrase loses the data, and
+losing the protocol key loses every secret sealed under it. An existing file
+is used, never overwritten. With the passphrase unset, init refuses to
+create one.
 
 Run again after an interruption, init finishes what the interrupted run left;
 over a finished installation it refuses and changes nothing.

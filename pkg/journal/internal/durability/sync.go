@@ -404,6 +404,12 @@ type Durability struct {
 	beforeFail     func(*window)
 	afterFail      func()
 	beforeSync     func()
+	// beforeTake and beforeClaimWait are test hooks, nil in production:
+	// beforeTake runs in Lose and Withhold after the placement check and
+	// before the piece is taken, and beforeClaimWait runs as a call waits on
+	// a claim already in flight before it blocks on that claim's channel.
+	beforeTake      func()
+	beforeClaimWait func()
 
 	// afterCorruptDrop is a test hook, nil in production: Corrupt runs it
 	// under the file's domain on what the index dropped, before it reads the

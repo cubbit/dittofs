@@ -11,11 +11,11 @@ data that matters without your own review. For how the mechanisms work inside, s
 
 Know these gaps before you plan a deployment:
 
-- **No file protocol is served.** This build serves neither NFS nor SMB yet (see
-  [Getting Started](getting-started.md#5-stores-and-namespaces)). The NFS and SMB items
-  below describe how to set the share up for when they are.
-- **No NFS Kerberos.** A `sec=krb5`, `krb5i` or `krb5p` mount fails: the server answers
-  every Kerberos (RPCSEC_GSS) request with `AUTH_BADCRED`. Kerberos works for SMB.
+- **No SMB file access.** NFS is served once its adapter is enabled, but the SMB adapter
+  serves no file operation yet, signing in included. The SMB items below describe how to
+  set the share up for when it does.
+- **No Kerberos on NFSv3 lock calls sent over UDP.** NFS itself is served over TCP, where
+  `sec=krb5`, `krb5i` and `krb5p` work.
 - **No mutual TLS on the management API.** The API does not ask `dfsctl` for a client
   certificate. `dfsctl` signs in with a password or an API token.
 - **No SMB signing or encryption settings.** The server-wide SMB signing and encryption
@@ -259,9 +259,7 @@ See [Encryption](encryption.md) for KMIP and key rotation.
 
 Open the file-protocol ports only to the clients that use them, and the API port only to
 the machines that manage the node. The defaults are NFS `12049`, SMB `12445` and API
-`8080`.
-
-> NFS Kerberos is not served yet: every RPCSEC_GSS call is answered `AUTH_BADCRED`, so a `sec=krb5` mount fails. The mount below is the intended procedure once it is.
+`8080`. NFSv3 locks also use UDP on the NFS port: repeat the NFS rules for `udp`.
 
 ```bash
 # Linux (iptables): NFS from the office network only

@@ -229,7 +229,7 @@ func testWriteWithoutSearch(t *testing.T, kvo Opener) {
 	f.create(alice, d, "mv", regular(0o644))
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	other, _ := f.create(alice, pub, "other", regular(0o644))
-	must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, d, entity.Attrs{}.WithMode(0o772), nil, nil))) // others: w, no x
+	must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, d, entity.Attrs{}.WithMode(0o772), nil, nil, nil))) // others: w, no x
 
 	if _, _, err := ns.Lookup(ctx, alice, d, []byte("victim")); !isDenied(err) {
 		t.Fatalf("lookup without x: %v; scenario invalid", err)
@@ -253,7 +253,7 @@ func testWriteWithoutSearch(t *testing.T, kvo Opener) {
 		t.Errorf("rename into a directory with w but no x: %v", err)
 	}
 	// With x back, each goes through.
-	must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, d, entity.Attrs{}.WithMode(0o773), nil, nil)))
+	must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, d, entity.Attrs{}.WithMode(0o773), nil, nil, nil)))
 	if _, _, err := ns.Create(ctx, alice, d, []byte("new"), regular(0o644)); err != nil {
 		t.Errorf("create with w and x: %v", err)
 	}
@@ -302,13 +302,13 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "a marked file, the marker ignored", who: bob, flags: entity.FlagReadOnly, grant: func(g *entity.OpenGrant) { g.IgnoreReadOnly = true }},
 	} {
 		h, file := f.create(f.admin, dir, "x", regular(0o600))
-		_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
+		_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil, nil)
 		must(t, err)
 		mode := uint32(0o700)
 		if c.sticky {
 			mode |= entity.ModeSticky
 		}
-		_, err = files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(mode), nil, nil)
+		_, err = files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(mode), nil, nil, nil)
 		must(t, err)
 		g := entity.OpenGrant{File: file.ID, Granted: entity.Delete, Via: dir}
 		if c.grant != nil {
@@ -325,7 +325,7 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 		if !c.refused(err) || gone != nil {
 			t.Errorf("%s: %v, then the lookup %v; want it refused and the name kept", c.name, err, gone)
 		}
-		_, err = files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil)
+		_, err = files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)
 		must(t, err)
 		_, err = ns.Unlink(ctx, f.admin, dir, []byte("x"), nil)
 		must(t, err)

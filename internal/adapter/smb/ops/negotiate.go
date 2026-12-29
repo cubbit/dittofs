@@ -1,6 +1,6 @@
 package ops
 
-//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go ioctl.go create.go close.go
+//go:generate go run ../wire/gen -o codec_gen.go negotiate.go tree_connect.go tree_disconnect.go ioctl.go create.go close.go flush.go read.go write.go
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
@@ -125,7 +126,7 @@ var errNoPreauthOverlap = errors.New("smb: a NEGOTIATE that does not offer SHA-5
 // negotiate chooses the connection's dialect, capabilities and algorithms,
 // keeps them on it and answers them (MS-SMB2 3.3.5.4). The router lets one
 // NEGOTIATE a connection through, so what it stores is never replaced.
-func (h *Handlers) negotiate(_ context.Context, r *core.Request, a negotiateRequest) (negotiateResponse, error) {
+func (h *Handlers) negotiate(ctx context.Context, r *core.Request, a negotiateRequest) (negotiateResponse, error) {
 	c := r.State.(*protocol.State).Conn
 	if len(a.Dialects) == 0 {
 		return negotiateResponse{}, fmt.Errorf("%w: a NEGOTIATE that offers no dialect", core.ErrDecode)
@@ -143,7 +144,7 @@ func (h *Handlers) negotiate(_ context.Context, r *core.Request, a negotiateRequ
 	}
 	client := protocol.Client{GUID: a.ClientGUID, SecurityMode: a.SecurityMode, Capabilities: a.Capabilities, Dialects: a.Dialects}
 	n := protocol.NewNegotiated(dialect, client, o.ciphers, o.signing)
-	res := h.negotiateReply(dialect, n.Capabilities())
+	res := h.negotiateReply(ctx, dialect, n.Capabilities())
 	if dialect == wire.Dialect311 {
 		res.Contexts = o.answer(n.Caps)
 	}
@@ -161,8 +162,8 @@ func (*multiProtocolRequest) DecodeWire([]byte, uint32) (int, error) { return 0,
 // multiProtocol answers an SMB1 NEGOTIATE naming "SMB 2.???" the wildcard
 // revision, which has the client send its SMB2 NEGOTIATE on the same
 // connection (MS-SMB2 3.3.5.3.1). It settles nothing.
-func (h *Handlers) multiProtocol(context.Context, *core.Request, multiProtocolRequest) (negotiateResponse, error) {
-	return h.negotiateReply(wire.DialectWildcard, protocol.MultiProtocolCapabilities), nil
+func (h *Handlers) multiProtocol(ctx context.Context, _ *core.Request, _ multiProtocolRequest) (negotiateResponse, error) {
+	return h.negotiateReply(ctx, wire.DialectWildcard, protocol.MultiProtocolCapabilities), nil
 }
 
 // negotiateReply is what every NEGOTIATE is answered, whatever its dialect.
@@ -174,10 +175,13 @@ func (h *Handlers) multiProtocol(context.Context, *core.Request, multiProtocolRe
 // the same name (RFC 22 §3.1). Overturned if a capture shows that Windows
 // clients reconnect cleanly once the GUID changes.
 //
-// ponytail: the security buffer is empty, which has the client open the
-// authentication with a mechanism of its own choice (MS-SMB2 3.3.5.4). Send
-// the SPNEGO hint naming the server's mechanisms once a session can be set up.
-func (h *Handlers) negotiateReply(dialect uint16, capabilities uint32) negotiateResponse {
+// decision: its security buffer names the server's mechanisms, as MS-SMB2
+// 3.3.5.4 has it. An empty one is legal and leaves the choice to the client, but
+// macOS's then sends NTLM alone and never offers Kerberos (RFC 22 §4.1). While
+// the service cannot say whether it holds a key, NTLM is named alone. Overturned
+// if a client is found that signs in only when nothing is named.
+func (h *Handlers) negotiateReply(ctx context.Context, dialect uint16, capabilities uint32) negotiateResponse {
+	names, err := h.VFS.ServerNames(ctx)
 	return negotiateResponse{
 		SecurityMode:    protocol.SecurityMode,
 		DialectRevision: dialect,
@@ -187,6 +191,7 @@ func (h *Handlers) negotiateReply(dialect uint16, capabilities uint32) negotiate
 		MaxReadSize:     maxTransfer,
 		MaxWriteSize:    maxTransfer,
 		SystemTime:      translate.Filetime(h.Now()),
+		SecurityBuffer:  gss.Mechanisms(err == nil && names.Kerberos),
 	}
 }
 

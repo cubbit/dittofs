@@ -20,10 +20,10 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	alice := f.member("alice", entity.Principal{})
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	h, _ := f.create(alice, pub, "x", regular(0o644))
-	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil, nil)))
 
 	for name, e := range map[string]error{
-		"chmod":  errOf(files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o600), nil, nil)),
+		"chmod":  errOf(files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o600), nil, nil, nil)),
 		"write":  files.Authorize(ctx, alice, h, nil, nil, entity.WriteData),
 		"append": files.Authorize(ctx, alice, h, nil, nil, entity.AppendData),
 		"xattr":  files.SetXattr(ctx, alice, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
@@ -42,14 +42,14 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 			t.Errorf("rename by the %s: %v", name, e)
 		}
 	}
-	if _, e := files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithFlags(0), nil, nil); !isCode(e, merrs.ErrPrivilegeRequired) {
+	if _, e := files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithFlags(0), nil, nil, nil); !isCode(e, merrs.ErrPrivilegeRequired) {
 		t.Errorf("the owner cleared immutable: %v", e)
 	}
 	// Clearing it is the one change accepted, and only that change.
-	if _, e := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagHidden), nil, nil); !isPerm(e) {
+	if _, e := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagHidden), nil, nil, nil); !isPerm(e) {
 		t.Errorf("another flag changed with immutable set: %v", e)
 	}
-	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil, nil)))
 
 	// Append-only: appends, no overwrite, no removal.
 	if e := files.Authorize(ctx, alice, h, nil, nil, entity.AppendData); e != nil {
@@ -65,13 +65,13 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	// Directories: nothing enters an immutable one; an append-only one takes
 	// entries and loses none.
 	locked, _ := f.create(f.admin, f.root, "locked", directory(0o777))
-	must(t, errOf(files.SetAttrs(ctx, f.admin, locked, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, locked, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil, nil)))
 	if _, _, e := ns.Create(ctx, alice, locked, []byte("n"), regular(0o644)); !isPerm(e) {
 		t.Errorf("create in an immutable directory: %v", e)
 	}
 	logs, _ := f.create(f.admin, f.root, "logs", directory(0o777))
 	f.create(alice, logs, "l1", regular(0o644))
-	must(t, errOf(files.SetAttrs(ctx, f.admin, logs, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, logs, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil, nil)))
 	f.create(alice, logs, "l2", regular(0o644))
 	if _, e := ns.Unlink(ctx, alice, logs, []byte("l1"), nil); !isPerm(e) {
 		t.Errorf("unlink out of an append-only directory: %v", e)
@@ -100,7 +100,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	mark := func(h entity.Handle, flags entity.FileFlags) {
 		t.Helper()
-		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flags), nil, nil)))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flags), nil, nil, nil)))
 	}
 	granted := func(who entity.Identity, h, via entity.Handle, want entity.AccessMask) entity.AccessMask {
 		t.Helper()
@@ -155,9 +155,9 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 		}
 		for name, e := range map[string]error{
 			"xattr": files.SetXattr(ctx, who, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
-			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664), nil, nil)),
+			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664), nil, nil, nil)),
 			"acl":   errOf(files.SetACL(ctx, who, h, entity.ACLFromMode(0o644, false))),
-			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0), nil, nil)),
+			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)),
 		} {
 			if e != nil {
 				t.Errorf("%s: %s of a marked file: %v", c.name, name, e)
@@ -311,10 +311,10 @@ func testModeMinorRights(t *testing.T, kvo Opener) {
 	for _, mode := range modes {
 		nf := metadata.NewFile{Type: entity.Regular, Mode: mode, Attrs: entity.Attrs{}.WithGroup(staff)}
 		h, _ := f.create(alice, pub, fmt.Sprintf("%03o", mode), nf)
-		shown, err := files.ACL(ctx, f.admin, h, entity.ACLAccess|entity.ACLListFlags)
+		shown, err := files.ACL(ctx, f.admin, h, entity.ACLAccess|entity.ACLListFlags, nil)
 		must(t, err)
 		stored, _ := f.create(alice, pub, fmt.Sprintf("%03o-acl", mode), nf)
-		must(t, errOf(files.SetACL(ctx, alice, stored, shown)))
+		must(t, errOf(files.SetACL(ctx, alice, stored, shown.ACL)))
 		for _, c := range callers {
 			want := entity.ReadAttributes
 			if mode>>c.shift&7 != 0 {
@@ -360,10 +360,10 @@ func testModeGrantsWhatItShows(t *testing.T, kvo Opener) {
 			nf := metadata.NewFile{Type: typ, Mode: mode, Attrs: entity.Attrs{}.WithGroup(staff)}
 			name := fmt.Sprintf("%03o-%v", mode, typ)
 			h, _ := f.create(alice, pub, name, nf)
-			shown, err := files.ACL(ctx, f.admin, h, entity.ACLAccess|entity.ACLListFlags)
+			shown, err := files.ACL(ctx, f.admin, h, entity.ACLAccess|entity.ACLListFlags, nil)
 			must(t, err)
 			stored, _ := f.create(alice, pub, name+"-acl", nf)
-			must(t, errOf(files.SetACL(ctx, alice, stored, shown)))
+			must(t, errOf(files.SetACL(ctx, alice, stored, shown.ACL)))
 			for _, c := range callers {
 				want := entity.ModeRights(mode>>c.shift&7, dir) | entity.ReadAttributes
 				if c.shift == 6 {
@@ -545,10 +545,10 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 
 	must(t, set(entity.ACE{Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: read, Who: entity.CreatorOwner},
 		entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Owner}))
-	acl, err := files.ACL(ctx, alice, h, entity.ACLAccess|entity.ACLListFlags)
+	acl, err := files.ACL(ctx, alice, h, entity.ACLAccess|entity.ACLListFlags, nil)
 	must(t, err)
-	if len(acl.Entries) == 0 || acl.Entries[0].Effective() {
-		t.Errorf("an inheritable CREATOR OWNER deny was stored effective: %+v", acl.Entries)
+	if len(acl.ACL.Entries) == 0 || acl.ACL.Entries[0].Effective() {
+		t.Errorf("an inheritable CREATOR OWNER deny was stored effective: %+v", acl.ACL.Entries)
 	}
 
 	// The owner reads and writes the ACL whatever its entries say, unless an
@@ -587,7 +587,7 @@ func testDenyOnlyPrincipals(t *testing.T, kvo Opener) {
 	read := entity.ReadData
 	file := func(name string, mode uint32, es ...entity.ACE) entity.Handle {
 		h, _ := f.create(f.admin, pub, name, regular(mode))
-		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(finance), nil, nil)))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(finance), nil, nil, nil)))
 		if len(es) > 0 {
 			must(t, errOf(files.SetACL(ctx, f.admin, h, entity.ACL{Entries: es})))
 		}
@@ -668,7 +668,7 @@ func testInheritance(t *testing.T, kvo Opener) {
 	inherits := entity.ACEFileInherit | entity.ACEDirInherit
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	top, _ := f.create(alice, pub, "projects", directory(0o755))
-	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: []entity.ACE{
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Flags: entity.ACLAutoInherited, Entries: []entity.ACE{
 		{Type: entity.ACEAllow, Mask: full, Who: entity.Owner}, // alice's own, not inherited
 		{Type: entity.ACEAllow, Flags: inherits, Mask: full, Who: entity.CreatorOwner},
 		{Type: entity.ACEAllow, Flags: inherits, Mask: modify, Who: finance},
@@ -677,20 +677,20 @@ func testInheritance(t *testing.T, kvo Opener) {
 	sub, _ := f.create(bob, top, "bobs", metadata.NewFile{Type: entity.Directory, Mode: 0o777, Umask: 0o022})
 	doc, _ := f.create(bob, sub, "doc", metadata.NewFile{Type: entity.Regular, Mode: 0o777, Umask: 0o022})
 	holds := func(acl entity.ACL, flags entity.ACEFlags) bool {
-		return slices.Equal(acl.Entries, []entity.ACE{
+		return acl.Flags == entity.ACLAutoInherited && slices.Equal(acl.Entries, []entity.ACE{
 			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: full, Who: entity.Owner},
 			{Type: entity.ACEAllow, Flags: flags | entity.ACEInherited, Mask: modify, Who: finance},
 		})
 	}
-	subACL, err := files.ACL(ctx, f.admin, sub, entity.ACLAccess|entity.ACLListFlags)
+	subACL, err := files.ACL(ctx, f.admin, sub, entity.ACLAccess|entity.ACLListFlags, nil)
 	must(t, err)
-	if !holds(subACL, inherits) {
-		t.Errorf("the subdirectory should hold OWNER@ full and finance modify, each in effect and inheritable: %+v", subACL.Entries)
+	if !holds(subACL.ACL, inherits) {
+		t.Errorf("the subdirectory should hold OWNER@ full and finance modify, each in effect, inheritable and inherited, in an auto-inherited list: %+v", subACL.ACL)
 	}
-	docACL, err := files.ACL(ctx, f.admin, doc, entity.ACLAccess|entity.ACLListFlags)
+	docACL, err := files.ACL(ctx, f.admin, doc, entity.ACLAccess|entity.ACLListFlags, nil)
 	must(t, err)
-	if !holds(docACL, 0) {
-		t.Errorf("the file should hold OWNER@ full and finance modify: %+v", docACL.Entries)
+	if !holds(docACL.ACL, 0) {
+		t.Errorf("the file should hold OWNER@ full and finance modify, each inherited, in an auto-inherited list: %+v", docACL.ACL)
 	}
 	if err := files.Authorize(ctx, bob, doc, nil, nil, entity.WriteData|entity.Delete); err != nil {
 		t.Errorf("bob cannot write or delete his own file: %v", err)
@@ -700,12 +700,12 @@ func testInheritance(t *testing.T, kvo Opener) {
 	// bob's, not alice's.
 	shared, _ := f.create(alice, top, "shared", directory(0o777))
 	bobs, _ := f.create(bob, shared, "notes", regular(0o777))
-	bobsACL, err := files.ACL(ctx, f.admin, bobs, entity.ACLAccess|entity.ACLListFlags)
+	bobsACL, err := files.ACL(ctx, f.admin, bobs, entity.ACLAccess|entity.ACLListFlags, nil)
 	must(t, err)
-	if !holds(bobsACL, 0) {
-		t.Errorf("bob's file in alice's subfolder should hold OWNER@ full and finance modify: %+v", bobsACL.Entries)
+	if !holds(bobsACL.ACL, 0) {
+		t.Errorf("bob's file in alice's subfolder should hold OWNER@ full and finance modify, each inherited, in an auto-inherited list: %+v", bobsACL.ACL)
 	}
-	must(t, errOf(files.SetAttrs(ctx, f.admin, bobs, entity.Attrs{}.WithOwner(carol.Principal), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, bobs, entity.Attrs{}.WithOwner(carol.Principal), nil, nil, nil)))
 	if err := files.Authorize(ctx, carol, bobs, nil, nil, entity.WriteData|entity.Delete); err != nil {
 		t.Errorf("the file's new owner cannot write or delete it: %v", err)
 	}
@@ -774,7 +774,7 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 		t.Errorf("Granted to a narrowed caller through the directory holding it: %#x, %v", got, err)
 	}
 
-	must(t, errOf(files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(0o1775), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(0o1775), nil, nil, nil)))
 	if err := files.Authorize(ctx, carol, doc, dir, []byte("report.txt"), entity.Delete); !isDenied(err) {
 		t.Errorf("carol deletes bob's file through a sticky directory: %v", err)
 	}

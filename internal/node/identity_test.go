@@ -271,7 +271,7 @@ func TestAWalkTheSettingsMovedUnderIsReadAgain(t *testing.T) {
 	wait(t, "the settings walk to be held", func() bool { return held.Pending() == 1 })
 	putSetting(t, h, "identity.netbios_name", `"OTHER"`)
 	held.Advance(time.Hour)
-	if err := answered(t, started); err != nil {
+	if err := answered(started); err != nil {
 		t.Fatalf("Start with a setting written during the walk: %v", err)
 	}
 	t.Cleanup(func() { h.Stop(t) })

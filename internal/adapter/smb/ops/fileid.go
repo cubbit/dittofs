@@ -1,0 +1,65 @@
+package ops
+
+import (
+	"errors"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// errFileClosed is a FileId that names no open of the request's tree.
+var errFileClosed = errors.New("smb: a FileId that names no open")
+
+// openOf is the open a request that sends id is on, one of its tree, and makes
+// it the chain's current one. A related member is on the last open a member
+// before it used or made, whatever FileId it sends itself, and is core.ErrNoFH
+// where none did (MS-SMB2 3.3.5.2.7.2). An id that names no open is errFileClosed, as
+// all ones is in any other request, and leaves the current open as it was. A
+// row that calls it needs a tree, so s has one and the session's table.
+//
+// decision: a member with no FileId, such as an ECHO, leaves the current open as
+// it was, where MS-SMB2 3.3.5.2.7.2 has the members after it refused.
+// Overturned if a client is seen to count on the refusal.
+//
+// decision: the current open is looked up in the table again and never taken
+// from the chain's copy, so one closed by a member of the chain, by another
+// request or with its tree is gone without anything clearing it, a named
+// pipe's included. The cost is one hold of the table's lock for each related
+// member. Overturned if a mutex profile shows that lock.
+func openOf(s *protocol.State, id wire.FileID) (protocol.Open, error) {
+	if s.Chained {
+		if s.Current == nil {
+			return protocol.Open{}, core.ErrNoFH
+		}
+		id = s.Current.ID
+	}
+	open, ok := s.Files.Get(s.Tree.ID, id)
+	if !ok {
+		return protocol.Open{}, errFileClosed
+	}
+	setCurrent(s, open)
+	return open, nil
+}
+
+// setCurrent makes open the chain's current open.
+func setCurrent(s *protocol.State, open protocol.Open) {
+	s.Slot = open
+	s.Current = &s.Slot
+}
+
+// afterCall is err, what a service call on open was answered, having dropped
+// the open's entry when err says the service no longer has it, so a later
+// request with its FileId reaches no service call. An open of another client or
+// principal is live, and its entry stays.
+func afterCall(s *protocol.State, open protocol.Open, err error) error {
+	var state *vfs.StateError
+	if errors.As(err, &state) {
+		switch state.Kind {
+		case vfs.StateBadState, vfs.StateStaleState, vfs.StateStaleClient:
+			s.Files.Remove(open.ID)
+		}
+	}
+	return err
+}

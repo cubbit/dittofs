@@ -194,6 +194,10 @@ keys:
     kind: local
     local:
       file: /data/state/storage.key
+  protocol:
+    kind: local
+    local:
+      file: /data/state/protocol.key
 api:
   listen: ['127.0.0.1:$port']
 metrics:

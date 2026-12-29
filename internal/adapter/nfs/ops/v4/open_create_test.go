@@ -553,10 +553,10 @@ func TestACreateNamingNoFileIsInval(t *testing.T) {
 }
 
 // inheritedByFile is e, inheritable by files, as a new file inherits it: the
-// entry in effect, its inheritance flags dropped, marked inherited (RFC 8881
-// section 6.4.3).
+// entry in effect, its inheritance flags dropped, and not marked inherited,
+// since the parent's list is not auto-inherited (RFC 19 section 4.4).
 func inheritedByFile(e vfs.ACE) vfs.ACE {
-	e.Flags = e.Flags&^(vfs.ACEFileInherit|vfs.ACEDirInherit) | vfs.ACEInherited
+	e.Flags &^= vfs.ACEFileInherit | vfs.ACEDirInherit
 	return e
 }
 
@@ -576,9 +576,9 @@ func (f *aclFixture) onAliceSession(t *testing.T, s uint64) vfs.Call {
 // inheritable by files granting GROUP@ read and write, the umask is
 // ignored, the file's group bits read write and its list holds the inherited
 // entry alone; under a parent holding only a directory-inherit entry, which a
-// file does not inherit, the file is 0644; under a parent holding only an
-// inheritable audit entry, which a file inherits, the umask is ignored and
-// it is 0666. Each is one Open, answering mode_umask in attrset.
+// file does not inherit, the file is 0644, as it is under a parent holding
+// only an inheritable audit entry, which grants nothing on the file that
+// inherits it. Each is one Open, answering mode_umask in attrset.
 func TestTheModeUmaskRowOnAnOpen(t *testing.T) {
 	f := newACLFixture(t)
 	c := onSession(t, f.rn, "c", 1)
@@ -619,8 +619,8 @@ func TestTheModeUmaskRowOnAnOpen(t *testing.T) {
 	if _, got := open(f.dirWith(t, "dir-only", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{dirOnly}}, Parts: vfs.ACLAccess})); got.Mode&0o7777 != 0o644 {
 		t.Errorf("a file opened with mode_umask {0666, 022} under a directory-inherit entry alone has mode %o, want 644", got.Mode&0o7777)
 	}
-	if _, got := open(f.dirWith(t, "audited", vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})); got.Mode&0o7777 != 0o666 {
-		t.Errorf("a file opened with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 666, the umask ignored", got.Mode&0o7777)
+	if _, got := open(f.dirWith(t, "audited", vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})); got.Mode&0o7777 != 0o644 {
+		t.Errorf("a file opened with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 644", got.Mode&0o7777)
 	}
 }
 

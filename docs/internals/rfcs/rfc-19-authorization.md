@@ -486,9 +486,13 @@ Five kinds of call take a different path through the sequence:
   than the file's owner asks change the owner; a `chgrp` asks change the owner,
   or write the ACL when the caller owns the file; setting the times to a
   client-given value, or any other attribute, asks write attributes, and
-  setting them to the server's time asks write data. A privileged caller's
-  change of the immutable and append-only flags alone, on a file holding either,
-  asks write attributes and skips step 8, as
+  setting them to the server's time asks write data. One change that names
+  several asks each its own, so a truncate that also sets the modify time to
+  the server's, as `ftruncate(2)` does over NFS, asks write data alone. The
+  file's owner is the exception: its change of mode, owner or group beside the
+  server's time asks write attributes for the time, which the owner holds unless
+  an entry names owner rights. A privileged caller's change of the immutable and append-only flags alone, on a
+  file holding either, asks write attributes and skips step 8, as
   [RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) allows.
   The owner's `chown` asks no right of the service's decision, so no access
   event records a change of the owner alone. The store's own check still runs
@@ -797,9 +801,9 @@ subdirectory and delete a child; an execute bit grants execute. A group member's
 request for the read and write sets on a 0664 file is therefore granted, and so
 is a request for the write set alone on a 0220 file or the execute set on a 0110
 one. Write attributes granted by a mode bit is granted at open, so through that
-open a non-owner may set the times, client-given ones included
-([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)),
-while a set of the stored markers, the mode or the owner by a non-owner is refused
+open a non-owner may set the times, client-given ones included, and the stored
+markers ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)),
+while a set of the mode or the owner by a non-owner is refused
 `ErrPerm` at the set ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)).
 
 `ACLFromMode(m)` is the ACL a file with no stored ACL is evaluated against and
@@ -931,7 +935,7 @@ marked to pass down, in the create's transaction, and takes the `Mode` the new
 list implies. An inherited list holding no effective access entry, as a parent
 passing down only audit entries gives, or only file-inherit entries to a new
 directory, gets the access list the create's mode implies beside the entries it
-keeps, so the new file takes that mode, its umask ignored, and not one granting
+keeps, so the new file takes that mode, its umask applied, and not one granting
 nothing. A parent with no inheritable entry gives the new file no stored
 ACL, and its `Mode` governs. The inherited list is computed from the parent's
 lists, each entry in stored order, as [RFC 8881 §6.4.3](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3)
@@ -954,20 +958,48 @@ and MS-DTYP 2.5.3.4 compute it:
   would give it. RFC 22 spells the one entry as two on the wire ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 - **The inherited flag.** A copy carries the inherited flag when the parent's
   list carries the auto-inherited flag, and the new list carries the
-  auto-inherited flag when the parent's does. A parent's protected flag does not
-  pass to children; a list with the protected flag set inherits nothing.
+  auto-inherited flag when the parent's does. A list with no copy in it, or one
+  the create's set names, does not take the flag from the parent. A parent's
+  protected flag does not pass to children; a list with the protected flag set
+  inherits nothing.
+
+  > decision: [RFC 8881 §6.4.3.2](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3.2)
+  > says a server SHOULD set the inherited flag on every copy, whatever the
+  > parent's list says, and that a new object's lists should take the parent's
+  > auto-inherited flag, copy or no copy. This follows Windows instead
+  > (MS-DTYP 2.5.3.4.2), so a file reads the same over both protocols. The
+  > cost: a new directory that inherits no audit entry shows no auto-inherited
+  > flag on its audit list, so an NFSv4.1 client that propagates by that
+  > section takes a new audit entry no further down than that directory.
+  > Overturned if a client is found to propagate audit entries that way.
+
 - **The create's mode is an *and*.** It limits the inherited effective entries
   as a `chmod` merge would limit them, and never adds an entry or a right the
   inherited ACL did not hold, but to a list inheriting no effective access
   entry, which gets the entries the create's mode implies (above). A umask the create carries apart from the mode
   ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)) is ignored when the new file
-  inherits an entry and applied to the mode when it inherits none. As
-  [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys it,
-  what counts is what the table above gives the new file, not whether the
+  inherits an effective access entry and applied to the mode when it inherits
+  none. What counts is what the table above gives the new file, not whether the
   parent holds inheritable entries: a file created under a parent whose only
   inheritable entries are directory inherit gets none, and its umask applies.
   So an inherited "Finance: modify" is not cut to read and execute by a umask
   the client applied for a parent without them.
+
+  > decision: the umask also applies to a new file that inherits only audit
+  > entries, and to a new directory that inherits only inherit-only ones,
+  > where [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)
+  > says a server SHOULD ignore it when any entry is inherited. Neither entry
+  > grants anything on the new file itself, so the create's mode alone decides
+  > its access, and a umask ignored there would leave a mode of 0777 writable
+  > by everyone. [RFC 8275 §6](https://www.rfc-editor.org/rfc/rfc8275.html#section-6)
+  > calls ignoring the umask a relaxation, allowed for inherited permissions;
+  > here no inherited permission reaches the new file. The cost: an NFSv4.2
+  > client that counts on §5's wording gets a narrower mode there than §5
+  > would give it, and has to `chmod` the file. A new directory still passes
+  > its inherit-only entries on to its files, but a umask that removes search,
+  > such as 027, can keep the people they name from opening those files by
+  > path until the directory's owner runs a `chmod`.
+  > Overturned if a client is found to rely on the umask being ignored there.
 - **A create whose set names the access list** sets the new file's access list
   in place of the inherited one, and takes the `Mode` that list implies with only setuid,
   setgid and sticky from the create's mode, as a set of the ACL and the mode
@@ -1012,15 +1044,20 @@ of stateless functions over neutral types that both adapters import
 the two spellings cannot drift apart:
 
 ```go
-// Names resolves principals for the translation: RFC 18's mapping, reached
-// through vfs.Service's Spell and Find and bound to one call's caller, so a who
-// is spelled for that call's proof kind (RFC 18 §4.5). The translation does no
-// lookup of its own, and passes every error the name source returns through.
+// Names and SIDNames resolve principals for the translation, one interface per
+// spelling, so an adapter carries no lookup it never makes: RFC 18's mapping,
+// reached through vfs.Service's Spell and Find and bound to one call's caller,
+// so a who is spelled for that call's proof kind (RFC 18 §4.5). The translation
+// does no lookup of its own, and passes every error the name source returns
+// through.
 type Names interface {
-	SID(ctx context.Context, p metadata.Principal) (SID, error)            // every principal an entry can name has one
-	PrincipalBySID(ctx context.Context, s SID) (metadata.Principal, error) // ErrUnknownPrincipal for a SID no principal holds
 	Who(ctx context.Context, p metadata.Principal) (string, error)         // NFSv4 who: OWNER@…, the owner string for the proof kind, or SID@domain
 	PrincipalByWho(ctx context.Context, who string, group bool) (metadata.Principal, error) // ErrUnknownPrincipal for a who no principal holds
+}
+
+type SIDNames interface {
+	SID(ctx context.Context, p metadata.Principal) (SID, error)            // ErrUnknownPrincipal for one that has none, shown as the null SID
+	PrincipalBySID(ctx context.Context, s SID) (metadata.Principal, error) // ErrUnknownPrincipal for a SID no principal holds
 }
 
 type Attr uint8 // the NFSv4 attribute: acl, dacl or sacl (RFC 21 §11.3)
@@ -1066,8 +1103,8 @@ type DescriptorSet struct {
 // a holds only the lists the caller may read (§3.5).
 // p: the parts the request's security-information bits name; for a CREATE's descriptor, the parts it holds (RFC 22 §11).
 // flags: the list's aclflag4 for dacl and sacl; zero for acl, which carries none (RFC 21 §11.3).
-func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n Names) ([]byte, error)
-func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n Names) (DescriptorSet, Normalised, error)
+func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n SIDNames) ([]byte, error)
+func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDNames) (DescriptorSet, Normalised, error)
 func NFSv4FromACL(ctx context.Context, a metadata.ACL, attr Attr, n Names) (v []NFSv4ACE, flags uint32, sidWhos int, err error)
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (metadata.ACLSet, Normalised, error)
 ```
@@ -1302,7 +1339,7 @@ server.
 | §2.3 well-known matching | Store an ACL granting Administrators full and Authenticated Users read, with no other entry. As the share's `admin`, authenticated and not privileged: assert full access through the walk; as another authenticated user: read only; as that user with an asserted identity: nothing, and with a named entry for its principal added: what the entry grants. Store a deny, an allow and an audit entry, each naming an unmodelled well-known principal: assert `ErrInvalid` for each; a deny for NETWORK: assert it refuses every caller. A squashed caller matches `EVERYONE@` and ANONYMOUS LOGON, not Authenticated Users, and `OWNER@` only on its own file. |
 | §2.3 deny-only | An allow naming a group the caller holds deny-only grants nothing; a deny naming it refuses. |
 | §2.4 generic rights | Call `Authorize` with a mask holding a generic bit, on a file whose mode grants every right to the caller: assert refused. Set an entry whose mask holds a generic bit: assert `ErrInvalid`. The mapping itself is RFC 22's. |
-| §4.1 what a mode bit grants | On a 0664 file owned by alice of group `staff`, as bob, a `staff` member, open asking the read and write sets with their minor rights: assert granted. Through that open set the times to the server's time and to a client time: assert both allowed and the client time stored as given; set a stored marker, the mode or the owner: assert `ErrPerm`. As bob on no open, set `Modify` to a client time: assert refused. As a user outside `staff`, the same open: assert refused. |
+| §4.1 what a mode bit grants | On a 0664 file owned by alice of group `staff`, as bob, a `staff` member, open asking the read and write sets with their minor rights: assert granted. Through that open set the times to the server's time and to a client time: assert both allowed and the client time stored as given; set a stored marker: assert it stored; set immutable, the mode or the owner: assert `ErrPerm`. As bob on no open, set `Modify` to a client time, then a stored marker: assert each refused. As a user outside `staff`, the same open: assert refused. |
 | §4.2 the two identities | **Unit**, on the functions: for every nine-bit `m` and both file types `d`, assert `ACLFromMode(m, d).Mode(o) == m`. For a generated corpus of ACLs — named users and groups, entries naming the owner, denies before and after allows, inherit-only and both-flag entries, owner rights, several allows for one special principal around an inherited deny, partial-write directory masks such as list and add a file only, and allows naming Authenticated Users and NETWORK — and each of two owners `o`, assert `a.WithMode(a.Mode(o), o, d)` grants every caller of a fixed population exactly what `a` grants. **Through both adapters**: on a 0750 directory alice owns with an allow for `builders`, run `chmod $(stat -c %a d) d` over NFS, then read the descriptor over SMB: assert the ACL unchanged and `builders` still granted. |
 | §4.2, §4.3 the group bits are a mask | On a file owned by alice, group `staff`, set the ACL `allow bob READ_DATA`: assert `Mode` is 0040. `chmod` it to its own mode over NFS: assert a member of `staff` other than bob is still refused read, and the stored ACL unchanged. Set the same ACL on a file bob owns: assert `Mode` is 0400. |
 | §4.3 the merge raises no allow a deny follows | (a) Explicit `allow EVERYONE@ read`, inherited `deny bob write`, inherited `allow EVERYONE@ write`: `chmod` to the file's own mode over NFS; assert bob still refused write over both protocols and the ACL unchanged. Repeat with `GROUP@` and a member's deny. (b) A directory with `allow EVERYONE@` list and add a file: `chmod` to its own mode; assert the mask unchanged and a non-owner refused delete of another's file. (c) Inherited `deny bob read` and no `EVERYONE@` allow: `chmod o+r`; assert bob still refused, the new allow last. (d) An ACL holding a named-user allow granting write, an inherit-only entry, and an entry both effective and inheritable: `chmod 600`; assert the named user granted nothing, the inherit-only entry unchanged, the other split, and `Mode` the ACL's own. |
@@ -1328,7 +1365,7 @@ server.
 | §3.5 system security | As a file's owner without `admin`: an SMB open asking `ACCESS_SYSTEM_SECURITY` is `STATUS_PRIVILEGE_NOT_HELD`, an SMB query of the SACL through an open made without it is `STATUS_ACCESS_DENIED`, and NFS `sacl` is refused. As an `admin` over `AUTH_SYS`, where `admin` is never set: refused. As an authenticated `admin`: both succeed, and an SMB open asking `ACCESS_SYSTEM_SECURITY` is granted with the right in its grant; a maximal request alone does not include it. Under an admission narrowed to read-only, as that `admin`: the open asking it is granted, a SACL query and a `sacl` `GETATTR` succeed, and a SACL set and a `sacl` `SETATTR` are refused. An open made before the narrowing cannot set the SACL after it. |
 | §3.7 access-based enumeration | On a share asking it, a directory holding alice's folder and bob's, as bob over SMB: assert only bob's listed; over NFS: both listed. A privileged caller: both. A file whose ACL grants bob all four rights: listed. One whose ACL lacks any one of them, or a directory of mode 0711, though he may list its parent: hidden, and `LookupEntry` of its name answers `ErrNotFound` as for a missing one. |
 | §3.8 locks outside an open | Over NFSv3's lock manager, as bob on alice's 0600 file: a read lock and a write lock refused. On a 0644 file: both allowed. As alice on her own 0200 file: a write lock allowed, by ownership. |
-| §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
+| §4.4 inheritance | Each row of §4.4's table, over both protocols and against a Windows server. In alice's directory holding an inheritable "CREATOR OWNER: full" and "Finance: modify", bob creates a subdirectory and, in it, a file with mode 0777 and a umask of 022 carried apart from the mode: assert the subdirectory holds one effective and inheritable `OWNER@` full (spelled over SMB as bob's SID and CREATOR OWNER inherit-only), the file holds `OWNER@` full and nothing for alice, and Finance keeps modify on both. In a parent with no inheritable entry: the umask is applied. Create a file with mode 0666 and a umask of 022 in a parent whose only inheritable entries are audit entries, and a directory with mode 0777 and a umask of 022 in one whose only inheritable entries are file inherit: assert the umask applied to each, 0644 and 0755, and the inherited entries kept. A parent without the auto-inherited flag: copies carry no inherited flag. A parent's protected flag is not passed down. |
 | §4.4 create-time ACL | Put an inheritable failed-write audit entry on the root. As bob, `OPEN(CREATE)` with an `acl` attribute, and over SMB a `CREATE` with a `SecD` without a SACL: assert the inherited audit entry kept, and another caller's refused write emits one event. A `SecD` carrying a SACL from a non-admin: refused. |
 | §2.3 kinds | A user entry for a principal whose UID equals a group's GID: assert a member of that group is not matched. |
 | §2.7 stored order | Over SMB set `allow EVERYONE@ write data`, then `deny bob write data`: assert bob granted write over both protocols, and both reads return that order. A build that canonicalises fails. |

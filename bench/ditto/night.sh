@@ -316,12 +316,10 @@ build() {
     git -C "$REPO" rev-parse "${DEVELOP:-origin/develop}" >"$NIGHT/commit"
     git -C "$REPO" archive "$(cat "$NIGHT/commit")" | tar -x -C "$src"
     cd "$src"
-    # The protocol key seals a user's password and NT hash: dfs init makes the
-    # storage key but not the protocol one, and no command makes one, so the
-    # night builds its own keygen from the same checkout the way the scenarios'
-    # setup compiles one (test/scenarios/setup.sh). Without it every
-    # user set-password answers 503, the seal's "this node holds no key of the
-    # role: protocol".
+    # The protocol key seals a user's NT hash. dfs init creates its key file, but
+    # DEVELOP may name an older commit whose init does not, so the night makes the
+    # file itself, with a keygen built from the same checkout the way the
+    # scenarios' setup compiles one (test/scenarios/setup.sh).
     mkdir -p cmd/benchkeygen
     cat >cmd/benchkeygen/main.go <<'KEYGEN'
 package main
@@ -431,10 +429,10 @@ setup_boot() {
     # needs the same node id and passphrase exported both times.
     test -s "$data/state/admin-password" || printf '%s\n' "$(secret)" >"$data/state/admin-password"
     dfs_install_init "$data/init/dfs-initialised" "$data/state/admin-password" "$RUN/config.yaml"
-    # The protocol key the config above names: the build step's keygen writes it under the
-    # same passphrase and umask 077 as the storage key init makes, before the first start
-    # opens it. A night never reuses a data directory, so the key is as fresh as the node id.
-    "$WORK/build/bin/benchkeygen" "$data/state/protocol.key"
+    # The protocol key the config above names, when the measured commit's init did not make it:
+    # the build step's keygen writes it under the same passphrase and umask 077, before the
+    # first start opens it.
+    test -s "$data/state/protocol.key" || "$WORK/build/bin/benchkeygen" "$data/state/protocol.key"
     # Every remote store names its material provider, whether or not it encrypts; the key
     # file is generated under the same passphrase as the store's other keys.
     "$WORK/build/bin/benchkeygen" "$data/state/materials.key"

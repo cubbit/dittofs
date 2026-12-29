@@ -22,7 +22,7 @@ import (
 // when path exists, so a file another run created meanwhile is kept and
 // used, never replaced, and a crash leaves at most the temporary, never a
 // half-written key file at path. A filesystem without hard links refuses
-// the creation; the operator then writes the file with the Go helper.
+// the creation; the operator then writes GenerateKeyFile's bytes there.
 // Overturned if dfs must create the key on a filesystem without hard links:
 // then an O_EXCL write and a sync of the file itself.
 func CreateKeyFile(path, passphrase string) (bool, error) {

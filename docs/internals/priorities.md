@@ -42,8 +42,9 @@ item, but its actual priority is agreed among the people doing the work, who are
 the one triage set.
 
 **Pick the section first.** Each section below matches one roadmap epic of the release: Bugfixing,
-Testing, Architecture, Tech debt, CI, Infra and packaging, User documentation, Features,
-enhancements and performance, Metrics and tracing, UI. Read the body, not the labels: a label says
+Testing, Architecture, Tech debt, CI, Infra, packaging and process-related tools (the epic's title
+is "CI, Infra and packaging"), User documentation, Features, enhancements and performance, Metrics
+and tracing, UI. Read the body, not the labels: a label says
 where a problem shows, not what it is. Ask what the issue wants changed, and take the **first**
 match:
 
@@ -54,10 +55,11 @@ match:
    `documentation` or `tech-debt`, and even when the cause is a missing lock or a slow path. An
    audit tracker is a list of findings, so it is Bugs too. Two exceptions: when the code does what
    a design RFC says and the RFC is what is wrong, it is **Architecture**; when the defect is in
-   the package or the install, it is **CI, Infra and packaging**.
+   the package or the install, it is **CI, Infra, packaging and process-related tools**.
 3. A test, a suite, a fixture or the harness → **Testing**.
-4. A shared pipeline, the release, packaging, or running DittoFS as a service → **CI, Infra and
-   packaging**.
+4. A shared pipeline, the release, packaging, running DittoFS as a service, or a tool of the team's
+   own process, such as a notice, a bot or a helper script → **CI, Infra, packaging and
+   process-related tools**. A request for a new one goes here too: Features is for the product.
 5. A design RFC that is silent, wrong or contradicts another, or a spike to settle one →
    **Architecture**.
 6. Operator documentation → **User documentation**.
@@ -88,8 +90,8 @@ possible, ask a person.
   meaning "drop everything".
 
 Each section ends with examples: anchors to check a borderline call against, each linked to the
-rule that places it. Replace an anchor once its issue is closed. A section with no open issue to
-anchor it has no examples yet.
+rule that places it. An anchor stays when its issue is closed: it still shows how the rule applies.
+A section with no issue to anchor it has no examples yet.
 
 ## The first use case
 
@@ -162,7 +164,7 @@ Any one of these:
    disappeared and is reopened empty, and one that turns read-only while its health stays green.
    Once data is actually lost, Bugs P0.1 or P1.2 places it.
 4. **First start**: the server does not come up, or its share cannot be mounted, on its first
-   start. A documented install path that fails is CI, Infra and packaging P1.
+   start. A documented install path that fails is CI P1.
 5. **Breaking configuration changes**: a config key, environment variable, CLI flag or default
    that is renamed, removed or changes meaning between releases, so an existing setup stops working
    or silently runs with different settings.
@@ -288,23 +290,37 @@ Code that works but costs more than it should: shortcuts and missing structure.
 Place an item as if the code it names stays. Whether a rewrite has made it moot is checked when
 someone picks the issue up, not at triage.
 
-## CI, Infra and packaging
+## CI, Infra, packaging and process-related tools
 
-The shared pipelines, the release, and how DittoFS is installed and run as a service.
+The shared pipelines, the release, how DittoFS is installed and run as a service, and the tools of
+the team's own process: the notices, bots and helper scripts that are not part of the product and
+whose verdict no gate relies on. Rules are cited as `CI P1`.
 
 - **P0:** a shared gate cannot run, or reports a pass without testing anything (a false green).
   A false green that comes from a test or the harness is Testing P0; this rule covers the pipeline
   itself, such as a job that runs no test at all.
-- **P1:** a documented install path (package, Docker image, build from source) fails, or the
-  installed service does not start or stay up.
-- **P2:** a pipeline that gives the right verdict but is slow, wasteful or noisy, and packaging
-  gaps on a platform outside the first use case.
-- **P3:** tidiness: workflow refactors, version pins, cosmetic output.
+- **P1:** any one of these:
+  - a documented install path (package, Docker image, build from source) fails, or the installed
+    service does not start or stay up;
+  - a process tool fails silently: it does not do its job and nothing reports it, such as a run
+    that ends green without sending its notice;
+  - a report is significantly inaccurate. As a rule of thumb, a figure that monitors a process is
+    off by more than 20% of its true value; for critical events, such as crashes or data loss, any
+    error counts.
+- **P2:** any one of these:
+  - a pipeline gives the right verdict but is slow, wasteful or noisy;
+  - a process tool does not do its job, visibly, and no gate is affected;
+  - a report is inaccurate, but not significantly;
+  - a packaging gap on a platform outside the first use case;
+  - a request for a new pipeline, package or process tool that is planned for a release.
+- **P3:** tidiness (workflow refactors, version pins, cosmetic output), and requests for a new
+  pipeline, package or process tool that nobody has planned.
 
 | Issue | Tier | Rule |
 | --- | --- | --- |
 | #2977: pjdfstest cells hang until the 60 minute timeout | P0 | CI P0, a shared gate cannot run, even when the cause is a flaky mirror |
 | #2946: the packaged service crash-loops on first start | P1 | CI P1, a documented install path fails |
+| #9138: the Slack notice for outside pull requests never sees one, and its runs are green | P1 | CI P1, a process tool that fails silently |
 | #3864: merge queue runs fill the Actions cache with entries nothing reads | P2 | CI P2, the verdict is right but the pipeline is wasteful |
 
 ## User documentation

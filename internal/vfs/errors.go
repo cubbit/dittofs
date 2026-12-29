@@ -85,6 +85,8 @@ func storeErr(err error) error {
 		return fmt.Errorf("%w: %v", vfs.ErrNoSpace, err)
 	case errors.Is(err, entity.ErrReadOnlyMarker): // the marker's refusal of a delete keeps its cause (RFC 7 §7.9)
 		return fmt.Errorf("%w: %v", &vfs.AccessError{Cause: vfs.AccessReadOnly}, err)
+	case errors.Is(err, entity.ErrSystemSecurity): // so does a create's, naming the audit list (RFC 17 §4.3)
+		return fmt.Errorf("%w: %v", &vfs.AccessError{Cause: vfs.AccessSystemSecurity}, err)
 	case errors.As(err, &se) && storeCodes[se.Code] != nil:
 		return fmt.Errorf("%w: %v", storeCodes[se.Code], err)
 	}
