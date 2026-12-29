@@ -286,8 +286,9 @@ func TestACopyFromAnotherTree(t *testing.T) {
 	f.holds(t, "a copy refused", "dst", []byte("content"))
 }
 
-// A copy needs read data on its source and write data on its destination, and
-// FSCTL_SRV_COPYCHUNK read data there too, as each open was granted them.
+// A copy needs read data or execute on its source and write data on its
+// destination, and FSCTL_SRV_COPYCHUNK read data there too, as each open was
+// granted them.
 func TestACopysAccess(t *testing.T) {
 	f := newOpened(t, 0)
 	f.put(t, "src", []byte("content"))
@@ -299,10 +300,10 @@ func TestACopysAccess(t *testing.T) {
 		called   bool
 		want     core.Status
 	}{
-		{"no read of the source", copychunk, readAttributes, readData | writeData, false, statusAccessDenied},
-		{"no read of the source, for writing", copychunkWrite, readAttributes, readData | writeData, false, statusAccessDenied},
-		{"execute alone on the source", copychunk, execute, readData | writeData, false, statusAccessDenied},
-		{"execute alone on the source, for writing", copychunkWrite, execute, readData | writeData, false, statusAccessDenied},
+		{"no read of the source", copychunk, readAttributes, readData | writeData, true, statusAccessDenied},
+		{"no read of the source, for writing", copychunkWrite, readAttributes, readData | writeData, true, statusAccessDenied},
+		{"execute alone on the source", copychunk, execute, readData | writeData, true, statusOK},
+		{"execute alone on the source, for writing", copychunkWrite, execute, readData | writeData, true, statusOK},
 		{"no write", copychunk, readData, readData, true, statusAccessDenied},
 		{"no write, for writing", copychunkWrite, readData, readData, true, statusAccessDenied},
 		{"append alone, for writing", copychunkWrite, readData, appendData, true, statusAccessDenied},

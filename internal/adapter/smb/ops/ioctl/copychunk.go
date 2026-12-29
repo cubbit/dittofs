@@ -102,15 +102,20 @@ func source(s *protocol.State, a *copyHead) (protocol.Open, error) {
 }
 
 // copyWith is a copy's control code: its chunks are one Copy, in the order
-// sent, whose source has to have been granted read data, and whose destination,
-// the request's open, needs. The checks are in MS-SMB2 3.3.5.15.6's order: the key, the output
+// sent, whose destination is the request's open and has to have been granted
+// needs. The checks are in MS-SMB2 3.3.5.15.6's order: the key, the output
 // buffer, the limits, the access. A copy cut short is a success that counts
 // what it wrote.
 //
-// decision: the rights MS-SMB2 names are judged here, from the access each open
-// was granted: the service sees one Copy for both control codes and cannot tell
-// them apart, and it judges what an open may do by class, not by the right SMB
-// asks. Overturned if the service comes to take what a copy needs.
+// decision: needs is judged here, from the access the open was granted, since
+// the service sees one Copy for both control codes and cannot tell them apart.
+// It judges the source's read data and the destination's write data itself.
+// Overturned if the service comes to take what a copy needs.
+//
+// decision: a source opened with execute alone is read, as the service judges
+// it, though MS-SMB2 3.3.5.15.6 asks for FILE_READ_DATA: Windows and Samba
+// serve one, and smbtorture's smb2.ioctl.copy_chunk_bad_access asks it.
+// Overturned if Windows comes to refuse one.
 //
 // decision: a copy of no chunk reaches the service, which judges both opens,
 // and succeeds with zeros: MS-SMB2 sets no least count. Overturned if a client
@@ -140,8 +145,8 @@ func (h *Handlers) copyWith(needs vfs.Access) func(context.Context, *core.Reques
 		if !ok {
 			return limits(r.Version)
 		}
-		if src.Access&vfs.ReadData == 0 || c.Open.Access&needs != needs {
-			return nil, fmt.Errorf("%w: a copy from an open granted %#x onto one granted %#x, which needs %#x", vfs.ErrAccess, src.Access, c.Open.Access, needs)
+		if c.Open.Access&needs != needs {
+			return nil, fmt.Errorf("%w: a copy onto an open granted %#x, which needs %#x", vfs.ErrAccess, c.Open.Access, needs)
 		}
 		res, err := h.VFS.Copy(ctx, r.Call, vfs.CopyArgs{Src: src.Ref, Dst: c.Open.Ref, Extents: xs})
 		if err != nil {

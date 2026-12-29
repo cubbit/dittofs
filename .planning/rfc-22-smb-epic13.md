@@ -105,7 +105,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 5, Known failures shrink | T13.5 | The suites are off until E15, which rewrites their `known.yaml`; T13.5 hands it the tests of O2 that fail. |
 | rule 6, v2 ignores v1 | all | Behaviour comes from RFC 22, RFC 17, MS-SMB2, MS-FSCC and MS-FSA. |
 | rule 7, Real dependencies for properties of those dependencies | T13.1, T13.2b, T13.3a | Vectors from T2.2's Samba captures; the marker runs on every store the conformance suite runs on. |
-| rule 8, Translate, never decide | all | The service judges rights, locks, overlap and namespaces. The rights the adapter checks are D4's. |
+| rule 8, Translate, never decide | all | The service judges rights, locks, overlap and namespaces. The one right the adapter checks is D4's. |
 | rule 9, Code comment conventions | all | Every marker of §4 sits at its code site. |
 | rule 10, A test must be able to fail | all | Every test in §6 names the bug it catches. |
 | rule 11, A symbol is exported only if an interface uses it | all | One exported handler per code, called by the table. |
@@ -192,11 +192,12 @@ Sources are RFC 22 sections unless they name another document.
   MS-SMB2 leaves out of the limits) is a plain failure. The Linux client
   lowers its limits for the whole mount to what the body says, so the body never carries anything
   else. Marker: `decision:`.
-- **D4. The adapter checks read data on a copy's source, and on the destination of
-  `FSCTL_SRV_COPYCHUNK`.** The service sees one `Copy` for both codes and cannot tell them apart, and
-  it judges what an open may do by class, not by the right SMB asks. The check reads the open's
-  `Access`, as E8 checks a class's right. Marker: `decision:`. Prior art: Samba,
-  `source3/modules/offload_token.c`.
+- **D4. The adapter checks read data on the destination of `FSCTL_SRV_COPYCHUNK`.** The service sees
+  one `Copy` for both codes and cannot tell them apart. The check reads the open's `Access`, as E8
+  checks a class's right. Marker: `decision:`. Prior art: Samba,
+  `source3/modules/offload_token.c`. The service judges
+  the source, and takes one opened with execute alone, as Windows and Samba do (smbtorture's
+  `smb2.ioctl.copy_chunk_bad_access`).
 - **D5. An allocated range query stops at 4096 ranges, 64 KiB of reply.** Each range costs two
   admitted `Seek` calls, and 8 MiB of output would ask a million. A client
   continues from the last range, as it must after any overflow. The Linux client asks 1024 at most. At the deadline
