@@ -54,13 +54,17 @@ var errorBody = []byte{9, 0, 0, 0, 0, 0, 0, 0, 0}
 // budgets, the receive budget wide enough for a record past the cap, so the
 // framer alone refuses one.
 func newDeps(t *testing.T) adapter.Deps {
-	return adapter.Deps{VFS: memory.New(t), Budgets: &resources.Budgets{
+	return adapter.Deps{VFS: memory.New(t), Budgets: newBudgets()}
+}
+
+func newBudgets() *resources.Budgets {
+	return &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 16<<20),
 		Reply:      resources.NewWaitBudget("reply", 8<<20),
 		Connection: resources.NewBudget("connection", 1<<20),
 		Hold:       resources.NewBudget("hold", 1<<20),
 		Conns:      resources.NewConnLimit(1024),
-	}}
+	}
 }
 
 // loopback is SMB's default settings on 127.0.0.1, at a port the system
