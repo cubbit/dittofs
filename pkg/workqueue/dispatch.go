@@ -1,9 +1,18 @@
 package workqueue
 
 import (
+	"bytes"
 	"math"
 	"time"
 )
+
+// stallAfter is how long a source's entries may be due with none of them
+// dispatched before it is stalled (RFC 8 §6.1.1).
+const stallAfter = 5 * time.Minute
+
+// heartbeat is the longest the dispatcher waits before it reports on its loop
+// again: the watchdog's bound is 60 seconds (RFC 25 §3.5).
+const heartbeat = 30 * time.Second
 
 // Start begins dispatch.
 func (s *Scheduler) Start() {
@@ -25,26 +34,27 @@ func (s *Scheduler) wakeUp() {
 	}
 }
 
-// dispatch is the instance's one dispatcher. Each pass dispatches every entry
-// due that the bounds let run, then it waits for a wake, for the next entry to
-// come due, or for Stop.
+// dispatch is the instance's one dispatcher. Each pass reports on the loop and,
+// if it was woken or an entry's time came, dispatches every entry due that the
+// bounds let run. Then it waits for a wake or for the next time a pass has
+// something to do. After Stop it dispatches nothing, and goes on until the last
+// run has returned.
 func (s *Scheduler) dispatch() {
 	defer close(s.exited)
 
+	woken := true
+
 	for {
-		wait, end, ok := s.pass()
+		wait, end, ok := s.pass(woken)
 		if !ok {
 			return
 		}
 
-		var timer <-chan struct{}
-		if wait > 0 {
-			// ponytail: Clock.After has no stop, so a wait a later pass
-			// supersedes stays armed until its time passes, one per pass at
-			// most. Upgrade to a clock with a stoppable timer if a profile
-			// shows them.
-			timer = s.clk.After(wait)
-		}
+		// ponytail: Clock.After has no stop, so a wait a later pass supersedes
+		// stays armed until its time passes: one per pass, for a heartbeat at
+		// most. Upgrade to a clock with a stoppable timer if a profile shows
+		// them.
+		timer := s.clk.After(wait)
 
 		if end != nil {
 			end()
@@ -52,26 +62,49 @@ func (s *Scheduler) dispatch() {
 
 		select {
 		case <-s.wake:
+			woken = true
 		case <-timer:
-		case <-s.quit:
-			return
+			woken = false
 		}
 	}
 }
 
-// pass dispatches the entries due, in batches of one tenant, until none is left
-// or the bounds hold back the rest, and returns how long until the next entry
-// comes due, 0 for none. It reports false once Stop has run.
-func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
+// pass checks the runs in flight, dispatches the entries due if it was woken or
+// their time came, reports on the loop, and returns how long until the next pass
+// has something to do. It reports false once Stop has run and no run is in
+// flight.
+//
+// decision: a pass made only for the heartbeat, a run's timeout or a stall
+// dispatches nothing. An entry it would find is one whose own wakeup was lost,
+// and starting it would turn that defect into a hidden delay of up to 30
+// seconds. It withholds idle instead, and liveness fails: RFC 25 §3.5 makes this
+// the one loop whose lost wakeup must. Withdraw this if that section gives the
+// lost wakeup another answer.
+func (s *Scheduler) pass(woken bool) (wait time.Duration, end func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.stopped {
+	now := s.clk.Elapsed()
+	inFlight := s.checkRuns(now)
+
+	// It holds for the whole pass: no dispatch gives a full source a run.
+	wedged := s.wedged(now)
+
+	if s.returned {
+		s.returned = false
+
+		if !wedged {
+			s.loop.Turn()
+		}
+	}
+
+	if s.stopped && !inFlight {
 		return 0, nil, false
 	}
 
 	select {
 	case <-s.wake:
+		woken = true
 	default:
 	}
 
@@ -79,17 +112,96 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 		end = s.onPass()
 	}
 
-	if !s.started {
-		return 0, end, true
-	}
+	if s.stopped || !s.started {
+		if !s.gaveUp {
+			s.loop.Idle()
+		}
 
-	now := s.clk.Elapsed()
+		return s.wait(now), end, true
+	}
 
 	for _, so := range s.sources {
 		so.countWork(now)
 		so.turn.see(so.hasDue(now), s.floor)
 	}
 
+	if woken || (s.dueAt > 0 && now >= s.dueAt) {
+		s.launchDue(now, wedged)
+	}
+
+	for _, so := range s.sources {
+		so.checkStall(now)
+	}
+
+	// An entry the bounds still let run is one whose wakeup was lost.
+	if _, t := s.next(now); t == nil && !wedged {
+		s.loop.Idle()
+	}
+
+	return s.wait(now), end, true
+}
+
+// checkRuns checks every run in flight, and reports whether there is any.
+func (s *Scheduler) checkRuns(now time.Duration) (inFlight bool) {
+	for _, so := range s.sources {
+		for r := range so.runs {
+			inFlight = true
+
+			r.check(now)
+		}
+	}
+
+	return inFlight
+}
+
+// wedged reports whether an entry waits for a slot of a source whose every slot
+// an overdue run holds. Nothing is reported on the loop meanwhile, whatever the
+// other sources do. After Stop no entry waits for a slot.
+//
+// decision: the loop is one for the instance, so another source's turns would
+// hide a source that is dead for the life of the process: its slots are held by
+// goroutines nothing can reclaim, and only a restart frees them. The ceiling: a
+// dependency that hangs calls which ignore their ctx restarts the node in a
+// loop. Withdraw this if, once work_queue_stalled is raised, such restarts are
+// seen to cost clients more than the stalled source does.
+//
+// decision: idle is withheld for an entry that waits for its source's slots,
+// not for its own tenant's bound, so one tenant whose runs all hang is an alarm
+// and does not restart the node. This holds only while another tenant has work:
+// the bound is shared among those that do, so once the others drain the hung
+// tenant's grows to the whole Concurrency, its next runs may hang too, and
+// liveness fails. An entry whose key a run still has waits for that run, not for
+// a slot, and a paused one for its consumer: neither withholds idle. Withdraw
+// this if one tenant's hung runs are shown to need a restart.
+func (s *Scheduler) wedged(now time.Duration) bool {
+	if s.stopped || !s.started {
+		return false
+	}
+
+	for _, so := range s.sources {
+		if so.jammed() && so.hasDue(now) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// jammed reports whether overdue runs hold every slot of so.
+func (so *source) jammed() bool {
+	for r := range so.runs {
+		if !r.overdue {
+			return false
+		}
+	}
+
+	return len(so.runs) >= so.limits.Concurrency
+}
+
+// launchDue dispatches the entries due, in batches of one tenant, until none is
+// left or the bounds hold back the rest. Each turns the loop unless a source is
+// wedged.
+func (s *Scheduler) launchDue(now time.Duration, wedged bool) {
 	for so, t := s.next(now); t != nil; so, t = s.next(now) {
 		batch := t.take(now, so.limits.Batch)
 		so.turn.serve(&s.floor, len(batch), so.limits.Weight)
@@ -101,15 +213,93 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 		so.turn.see(so.hasDue(now), s.floor)
 
 		s.launch(so, t, batch)
-	}
+		so.lastLaunch = now
 
-	return s.wait(now), end, true
+		if !wedged {
+			s.loop.Turn()
+		}
+	}
 }
 
-// wait returns how long until the next entry comes due, 0 for none. A tenant
+// checkStall finds the entry of so that has waited longest to be dispatched, and
+// whether it and so's last dispatch are both stallAfter ago: then so is stalled,
+// on that entry's tenant. Time in a pause or in the tenant's Rebuild does not count
+// as waiting, and an entry whose key a cancelled tenant's run still has does.
+func (so *source) checkStall(now time.Duration) {
+	var (
+		first *tenant
+		since time.Duration
+	)
+
+	for _, t := range so.tenants {
+		if t.conf.Paused {
+			continue
+		}
+
+		t.promote(now)
+
+		for _, h := range []dueHeap{t.due, t.held} {
+			if len(h) == 0 {
+				continue
+			}
+
+			from := max(h[0].due, t.resumedAt)
+			if first == nil || from < since ||
+				(from == since && bytes.Compare(t.id[:], first.id[:]) < 0) {
+				first, since = t, from
+			}
+		}
+	}
+
+	so.stalled, so.stallAt = nil, 0
+
+	if first == nil {
+		return
+	}
+
+	so.stallAt = after(max(since, so.lastLaunch), stallAfter)
+
+	if now >= so.stallAt {
+		so.stalled = first
+	}
+}
+
+// wait returns how long until the next heartbeat, or until an entry comes due, a
+// run's timeout or a stall if that is sooner, and records in dueAt when the next
+// entry is due. A time already passed is not waited for again. Before Start and
+// after Stop no entry is waited for, since none is dispatched.
+func (s *Scheduler) wait(now time.Duration) time.Duration {
+	wait := heartbeat
+
+	sooner := func(at time.Duration) {
+		if d := at - now; d > 0 && d < wait {
+			wait = d
+		}
+	}
+
+	s.dueAt = 0
+
+	if d := s.nextDue(now); d > 0 && s.started && !s.stopped {
+		s.dueAt = after(now, d)
+		sooner(s.dueAt)
+	}
+
+	for _, so := range s.sources {
+		sooner(so.stallAt)
+
+		for r := range so.runs {
+			sooner(r.timeoutAt)
+			sooner(r.overdueAt)
+		}
+	}
+
+	return wait
+}
+
+// nextDue returns how long until the next entry comes due, 0 for none. A tenant
 // still holding an entry due is skipped: the bounds hold it back, so the return
 // of a run serves it, and its later entries with it.
-func (s *Scheduler) wait(now time.Duration) time.Duration {
+func (s *Scheduler) nextDue(now time.Duration) time.Duration {
 	var wait time.Duration
 
 	for _, so := range s.sources {
@@ -133,12 +323,13 @@ func (s *Scheduler) wait(now time.Duration) time.Duration {
 // It returns a nil tenant once the bounds, or the entries due, allow no more.
 //
 // ponytail: it scans a source's tenants, O(tenants) per launch, and each pass
-// scans them all again for the weights with work and the next due time, so a
-// post or a done that launches nothing costs O(tenants) too. It counts items,
-// not Cost, so a source whose items are heavier gets more work per share.
-// Upgrade to a heap of passes and a kept sum of the weights when a profile at
-// the engine's 10⁴ shards shows the scans, and to Cost once a positive Rate is
-// paced.
+// scans them all again for the weights with work, the next due time and the
+// longest wait (checkStall), and once more for a source whose every slot is
+// overdue (wedged), so a post or a done that launches nothing costs O(tenants)
+// too. It counts items, not Cost, so a source whose items are heavier gets more
+// work per share. Upgrade to a heap of passes, a kept sum of the weights and a
+// heap of the longest waits when a profile at the engine's 10⁴ shards shows the
+// scans, and to Cost once a positive Rate is paced.
 func (s *Scheduler) next(now time.Duration) (so *source, t *tenant) {
 	for _, c := range s.sources {
 		if so != nil && c.turn.pass >= so.turn.pass {

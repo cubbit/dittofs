@@ -1,8 +1,10 @@
 package workqueue
 
 import (
+	"context"
 	"slices"
 	"sync"
+	"time"
 )
 
 // PassWatch delivers the end of a scheduler's dispatcher passes. The
@@ -14,6 +16,9 @@ type PassWatch struct {
 	mu      sync.Mutex
 	waiting []chan struct{}
 	until   chan struct{} // set by Hold: the next pass ends once it is closed
+	passes  int
+	most    int           // set by Cap: a pass past it does not end
+	parked  chan struct{} // closed by Uncap
 }
 
 // WatchPasses sets s's dispatch-pass hook.
@@ -33,6 +38,12 @@ func (w *PassWatch) begin() func() {
 	w.mu.Lock()
 	taken, until := w.waiting, w.until
 	w.waiting, w.until = nil, nil
+
+	w.passes++
+
+	if w.most > 0 && w.passes > w.most {
+		until = w.parked
+	}
 	w.mu.Unlock()
 
 	return func() {
@@ -61,6 +72,64 @@ func (w *PassWatch) Hold() (held <-chan struct{}, release func()) {
 	until := make(chan struct{})
 
 	return w.next(until), func() { close(until) }
+}
+
+// Passes returns how many passes have begun.
+func (w *PassWatch) Passes() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.passes
+}
+
+// Cap lets n more passes end and holds the dispatcher in the one after, until
+// uncap, so a dispatcher that never waits is seen and does not hang the test.
+func (w *PassWatch) Cap(n int) (uncap func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.most, w.parked = w.passes+n, make(chan struct{})
+
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+
+		w.most = 0
+		close(w.parked)
+	}
+}
+
+// LoseWake takes the request out of the dispatcher's slot, as a wake that never
+// came, and reports whether there was one.
+func LoseWake(s *Scheduler) bool {
+	select {
+	case <-s.wake:
+		return true
+	default:
+		return false
+	}
+}
+
+// RunTag returns the context a Run's ctx hangs from its tenant's by.
+func RunTag(ctx context.Context) context.Context {
+	r, ok := ctx.(*runContext)
+	if !ok {
+		return ctx
+	}
+
+	return r.tag
+}
+
+// EndingRunContext returns a Run's ctx whose timeout has ended its tag and not
+// yet its Done, and what closes Done. The standard package does both in one
+// call, so no test can stop between them.
+func EndingRunContext() (ctx context.Context, closeDone func()) {
+	tag, cancel := context.WithCancelCause(context.Background())
+	inner, closeDone := context.WithCancel(context.Background())
+
+	cancel(context.DeadlineExceeded)
+
+	return &runContext{inner: inner, tag: tag, deadline: time.Time{}}, closeDone
 }
 
 func (w *PassWatch) next(until chan struct{}) <-chan struct{} {
@@ -94,26 +163,31 @@ type Launch struct {
 // LaunchLog records the order the dispatcher launches batches in, which the
 // batches a workload receives do not show: each comes from its own goroutine.
 type LaunchLog struct {
-	mu  sync.Mutex
-	log []Launch
+	mu    sync.Mutex
+	log   []Launch
+	lives map[Key]*tenant
 }
 
 // WatchLaunches sets s's launch hook.
 func WatchLaunches(s *Scheduler) *LaunchLog {
-	l := &LaunchLog{}
+	l := &LaunchLog{lives: map[Key]*tenant{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.onLaunch = func(so *source, batch []*entry) {
+	s.onLaunch = func(r *run) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
 		l.log = append(l.log, Launch{
-			Source: SourceID(slices.Index(s.sources, so)),
-			Tenant: batch[0].item.Key.Tenant,
-			Items:  len(batch),
+			Source: SourceID(slices.Index(s.sources, r.so)),
+			Tenant: r.t.id,
+			Items:  len(r.entries),
 		})
+
+		for _, e := range r.entries {
+			l.lives[e.item.Key] = r.t
+		}
 	}
 
 	return l
@@ -125,6 +199,15 @@ func (l *LaunchLog) Launches() []Launch {
 	defer l.mu.Unlock()
 
 	return slices.Clone(l.log)
+}
+
+// Life identifies the tenant k was last launched for: a tenant cancelled and
+// added back is another one.
+func (l *LaunchLog) Life(k Key) any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.lives[k]
 }
 
 // BackoffDelay is the wait after a key's n-th consecutive failure, for failure

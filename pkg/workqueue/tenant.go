@@ -22,6 +22,10 @@ type source struct {
 	turn    turn                 // among the instance's sources
 	floor   float64              // the highest pass picked among its tenants
 	working float64              // the weights of its tenants with work, as of this pass
+
+	lastLaunch time.Duration // on the clock's Elapsed
+	stallAt    time.Duration // when its entries waiting now make it stalled; 0: none waits
+	stalled    *tenant       // while it is stalled, the tenant whose entry has waited longest
 }
 
 // tenant returns id's tenant, or nil for one absent or cancelled, and whether
@@ -185,6 +189,10 @@ func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c T
 
 		live.change(c, now)
 
+		if old.Paused && !c.Paused {
+			live.resumedAt = now
+		}
+
 		// A new weight, the end of a pause or a lower BackoffMax may let an entry
 		// run now.
 		s.wakeUp()
@@ -258,6 +266,7 @@ func (s *Scheduler) rebuild(
 			return
 		}
 
+		staged.resumedAt = s.clk.Elapsed()
 		so.tenants[staged.id] = staged
 		s.wakeUp()
 	}()
@@ -295,6 +304,9 @@ func (s *Scheduler) CancelTenant(src SourceID, t TenantID) {
 
 	if so := s.source(src); so != nil {
 		so.cancelTenant(t, s.clk.Elapsed())
+
+		// The tenants left share the source's runs, so one of them may run now.
+		s.wakeUp()
 	}
 }
 

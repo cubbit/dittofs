@@ -1708,6 +1708,58 @@ func TestStopTenantCancelsItsTenant(t *testing.T) {
 	})
 }
 
+// A cancel raises the bounds of the tenants left, at once: nothing else wakes
+// the dispatcher here, since A's run goes on.
+func TestCancelRaisesTheBoundOfTheOthers(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, stop := range []bool{false, true} {
+		name := "CancelTenant"
+		if stop {
+			name = "StopTenant"
+		}
+
+		bubble(t, name, 24, 1, func(t *testing.T, r *lifecycle) {
+			r.w.ignoreCancel = true
+			r.mustWeigh(tenantA, 1)
+			r.mustWeigh(tenantB, 1)
+			r.post(key(tenantA, 1), 0)
+
+			for i := range byte(10) {
+				r.post(key(tenantB, 1+i), 0)
+			}
+
+			r.s.Start()
+
+			var old *batch
+
+			for range 5 {
+				if b := r.next("one of A and four of B"); b.items[0].Key.Tenant == tenantA {
+					old = b
+				}
+			}
+
+			r.none("both at their bounds")
+
+			if old == nil {
+				t.Fatal("no run of A among the first five")
+			}
+
+			if stop {
+				old.done(0, workqueue.Result{Outcome: workqueue.StopTenant})
+			} else {
+				r.cancel(tenantA)
+			}
+
+			for range 3 {
+				r.next("B takes the slots left")
+			}
+
+			r.none("every slot taken")
+		})
+	}
+}
+
 // A tenant that goes gives its room back, unless the rooms recomputed without
 // it would pass the total: then they stay as they were.
 func TestCancelFreesItsReservation(t *testing.T) {

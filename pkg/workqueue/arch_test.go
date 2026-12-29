@@ -41,7 +41,8 @@ var frozenExports = []string{
 		"RunTimeout time.Duration; Deadline time.Duration}",
 	"type Tenant struct{Weight int; BackoffMin time.Duration; BackoffMax time.Duration; Paused bool}",
 	"type Stats struct{Pending int; Backoff int; Running int; Runs int; Overdue int; " +
-		"OldestPending time.Duration; Dropped uint64; Expired uint64; LastDone time.Time}",
+		"OldestPending time.Duration; Dropped uint64; Expired uint64; OverdueRuns uint64; " +
+		"Stalled bool; LastDone time.Time}",
 	"type TenantID [16]byte",
 	"type SourceID int",
 	"type Clock interface{After(d time.Duration) <-chan struct{}; Elapsed() time.Duration; Now() time.Time}",

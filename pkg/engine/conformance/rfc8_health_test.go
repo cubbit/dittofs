@@ -516,10 +516,11 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 // loop. The lost-dispatch-wakeup leg is the scheduler's own single-instance
 // test, which no engine row can reach.
 //
-// Overdue is a gauge of the runs overdue now; engine_work_runs_overdue_total
-// has no Stats field yet, so the row reads the gauge until it does. Each
-// blocked run takes one truncate's removal: the row truncates one file per
-// blocked slot and waits for its run before the next, so no run batches two.
+// Overdue is a gauge of the runs overdue now, which the row reads;
+// engine_work_runs_overdue_total is OverdueRuns, which counts each run once, as
+// it goes overdue. Each blocked run takes one truncate's removal: the row
+// truncates one file per blocked slot and waits for its run before the next, so
+// no run batches two.
 func TestRFC8B_AStuckRun(t *testing.T) {
 	f := enginetest.New(t)
 	one, other := f.Share.Shard, f.Second.Shard
