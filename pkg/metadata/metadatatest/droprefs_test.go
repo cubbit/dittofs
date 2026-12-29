@@ -339,6 +339,65 @@ func TestDropRefsDropsZeroRefs(t *testing.T) {
 	}
 }
 
+// A zero ref a truncate still pending hides is dropped: it is not replaced
+// again, which the store would refuse to do whole.
+func TestDropRefsDropsAHiddenZeroRef(t *testing.T) {
+	f := newDropFix(t)
+	a := f.written("a", chunkLen)
+	f.offload(chunkOf{a, 0, 1})
+
+	stuck := errors.New("the store is stuck")
+
+	err := f.dropRaced(a, func() error {
+		return stuck
+	})
+	if !errors.Is(err, stuck) {
+		t.Fatalf("drop with the keys' deletion failing: %v, want %v", err, stuck)
+	}
+
+	f.must(f.Store.Existence().Remove(t.Context(), f.Share.ID, a, 0, metadata.RemoveOp{
+		Version: entity.VersionOf(20),
+		Kind:    entity.RemoveTruncate,
+	}, nil, nil))
+	f.must(f.drop(a))
+
+	if got := f.refs(a); len(got) != 0 {
+		t.Errorf("%d refs left after the drop of a hidden zero ref: %+v", len(got), got)
+	}
+}
+
+// A history ref written between the zero refs and the deletion of their keys
+// makes the drop fail, and no key is deleted.
+func TestDropRefsRefusesAHistoryRefMeanwhile(t *testing.T) {
+	f := newDropFix(t)
+	a := f.written("a", chunkLen)
+	f.offload(chunkOf{a, 0, 1})
+	history := f.refKey(a, 0, 4)
+
+	err := f.dropRaced(a, func() error {
+		return f.db.Update(t.Context(), func(tx kv.Txn) error {
+			b, err := tx.Get(f.refKey(a, 0, 0))
+			if err != nil {
+				return err
+			}
+
+			return tx.Set(history, b)
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "got a ref during the drop") {
+		t.Errorf("drop with a history ref in between: %v, want it refused by name", err)
+	}
+
+	if got := f.refs(a); len(got) != 2 {
+		t.Errorf("%d refs after the refused drop, want 2", len(got))
+	}
+
+	// The planted key is no snapshot's, so it goes before the store's Check.
+	f.must(f.db.Update(t.Context(), func(tx kv.Txn) error {
+		return tx.Delete(history)
+	}))
+}
+
 func TestDropRefsRefusesAFileWithNoRef(t *testing.T) {
 	f := newDropFix(t)
 	a := f.written("a", chunkLen)

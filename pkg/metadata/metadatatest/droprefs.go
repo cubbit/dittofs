@@ -25,10 +25,14 @@ const refRecordV1 = 1
 // It refuses a file with no ref or with a history ref, before it changes
 // anything, a ref committed to the file meanwhile, and a ref the store does
 // not replace whole, such as one a removal two or more versions newer, still
-// pending, hides. A zero ref committed meanwhile at a dropped ref's offset
-// goes with the others. So does a commit meanwhile over a dropped ref, one
-// version newer than it: the store finds the zero ref already there at that
-// version, and reports the commit done without writing its ref.
+// pending, hides. A ref that is a zero ref already is not replaced, so it is
+// dropped even when a pending removal hides it.
+//
+// A zero ref committed meanwhile at a dropped ref's offset goes with the
+// others. So does a commit meanwhile over a dropped ref, one version newer
+// than it: the store finds the zero ref already there at that version, and
+// reports the commit done without writing its ref.
+//
 // After an error some refs may already be zero refs, which name no chunk, one
 // hidden in part only over what is left in sight, and after a failed last
 // transaction their keys may be gone. The counts are right in each case.
@@ -36,9 +40,10 @@ const refRecordV1 = 1
 // decision: no store call deletes a ref and keeps the file's content, so
 // each ref is first replaced by a zero ref through a commit, which gives its
 // chunk's count back, and the zero refs' keys are then deleted raw. That
-// spells the store's layout here: refKey's key, and encodeRef's record as
-// far as the chunk's hash. A change to either changes this file too.
-// Deleting the keys alone would leave counts the store's Check refuses.
+// spells the store's layout here: refKey's key, historyRefsPrefix, and
+// encodeRef's record as far as the chunk's hash. A change to any of them
+// changes this file too. Deleting the keys alone would leave counts the
+// store's Check refuses.
 func DropRefs(
 	ctx context.Context,
 	db kv.KV,
@@ -78,7 +83,9 @@ func DropRefs(
 		}
 	}
 
-	prefix := append(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), file[:]), keys.FRef)
+	fileKey := keys.ID(keys.ID([]byte{keys.KindF}, share[:]), file[:])
+	prefix := append(slices.Clone(fileKey), keys.FRef)
+	history := append(slices.Clone(fileKey), keys.FHis, keys.FRef)
 
 	return db.Update(ctx, func(tx kv.Txn) error {
 		for _, c := range refs {
@@ -87,7 +94,11 @@ func DropRefs(
 			}
 		}
 
-		return noKeyLeft(tx, prefix, file)
+		if err := noKeyLeft(tx, prefix, file); err != nil {
+			return err
+		}
+
+		return noKeyLeft(tx, history, file)
 	})
 }
 
@@ -159,8 +170,8 @@ func deleteZeroRef(tx kv.Txn, prefix []byte, c entity.ChunkRef) error {
 	return tx.Delete(k)
 }
 
-// noKeyLeft fails when a live ref of file is left under prefix, which a commit
-// in between wrote, and makes tx fail if one is written before it commits.
+// noKeyLeft fails when a ref of file is left under prefix, which a commit in
+// between wrote, and makes tx fail if one is written before it commits.
 func noKeyLeft(tx kv.Txn, prefix []byte, file entity.FileID) error {
 	if err := tx.GuardRange(prefix); err != nil {
 		return err
