@@ -80,6 +80,25 @@ func installationRows() []row {
 				t.Errorf("audit list --actor %s: got %d records, want one of group %s's create", s.User, len(got), mine.ID)
 			}
 		}},
+		{name: "audit list --target takes the target audit list prints", harnessOnly: true, run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			mustRun(t, run, "adapter", "set", "smb", "--setting", "port=23445")
+			if out := mustRun(t, run, "audit", "list"); !strings.Contains(out, " adapter:smb ") {
+				t.Errorf("audit list after adapter set smb: printed %q, want a row of adapter:smb", out)
+			}
+			var got []apiv1.AuditRecord
+			decodeJSON(t, mustRun(t, run, "audit", "list", "--target", "adapter:smb", "-o", "json"), &got)
+			if len(got) == 0 {
+				t.Error("audit list --target adapter:smb after adapter set smb: no record, want one at least")
+			}
+			for _, r := range got {
+				if r.Target != (apiv1.Ref{Kind: "adapter", ID: "smb"}) {
+					t.Errorf("audit list --target adapter:smb: got a record of %s:%s", r.Target.Kind, r.Target.ID)
+				}
+			}
+			if _, errOut, status := run(t.Context(), "audit", "list", "--target", "adapter:ftp"); status == 0 || !strings.Contains(errOut, "not adapter:nfs or adapter:smb") {
+				t.Errorf("audit list --target adapter:ftp: status %d, stderr %q, want non-zero and the form of an adapter's target", status, errOut)
+			}
+		}},
 		{name: "installation remap-ids --check prints the report and its ETag, and a run given that ETag ends succeeded", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
 			awaited := func(args ...string) string {
 				t.Helper()

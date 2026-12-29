@@ -467,6 +467,93 @@ func TestAuditRead(t *testing.T) {
 	}
 }
 
+// A record's target reads in its kind's own form, and that text as the
+// target filter answers that record and no other: for a request that named
+// its resource, a listing refused before it named one below its share, and a
+// request that named none.
+func TestAuditTargets(t *testing.T) {
+	var caller atomic.Pointer[auth.Caller]
+	s := serve(t, func(*http.Request) (auth.Caller, error) {
+		return *caller.Load(), nil
+	})
+	admin := auth.Caller{
+		Principal: entity.Principal{Kind: entity.PrincipalUser, ID: entity.NewPrincipalID()},
+		Role:      entity.RoleAdmin,
+	}
+	locked := admin
+	locked.MustChange = true
+	share, sub := uuid.NewString(), uuid.NewString()
+
+	// Each is refused, for its missing If-Match or its caller, so each leaves
+	// its one record with no resource made first.
+	calls := []struct {
+		caller             auth.Caller
+		method, path, want string
+	}{
+		{admin, http.MethodPut, "/adapters/nfs", "adapter:nfs"},
+		{admin, http.MethodPut, "/adapters/smb", "adapter:smb"},
+		{admin, http.MethodPut, "/adapters/bogus", "adapter:"},
+		{admin, http.MethodPut, "/netgroups/render-farm-0001", "netgroup:render-farm-0001"},
+		{admin, http.MethodPut, "/shares/" + share + "/grants/" + sub, "grant:" + share + "/" + sub},
+		{locked, http.MethodGet, "/shares/" + share + "/grants", "grant:" + share},
+		{admin, http.MethodPut, "/shares/" + share + "/quotas/" + sub, "quota:" + share + "/" + sub},
+		{admin, http.MethodPut, "/groups/" + share + "/members/" + sub, "membership:" + share + "/" + sub},
+		{admin, http.MethodPut, "/settings/a%1B%20%20b", "setting:installation/a%1B %20b"},
+		{admin, http.MethodPut, "/shares/" + share + "/settings/a%20b", "setting:share/" + share + "/a b"},
+		{admin, http.MethodPut, "/stores/" + share + "/settings/a%20b", "setting:store/" + share + "/a b"},
+		{admin, http.MethodPost, "/shares", "share:"},
+		{admin, http.MethodPatch, "/shares/" + share, "share:" + share},
+	}
+
+	want := make([]string, 0, len(calls))
+	for _, c := range calls {
+		caller.Store(&c.caller)
+
+		if r := s.do(t, c.method, "/api/v1"+c.path, "{}"); r.status < http.StatusBadRequest {
+			t.Fatalf("%s %s: answered %d %s, want it refused", c.method, c.path, r.status, r.body)
+		}
+
+		want = append(want, c.want)
+	}
+
+	slices.Sort(want)
+	caller.Store(&admin)
+
+	// Sorted: records of one store time read in no order of their calls.
+	read := func(q string) (targets []string) {
+		t.Helper()
+
+		r := s.do(t, http.MethodGet, "/api/v1/audit"+q, "")
+
+		var p apiv1.Page[apiv1.AuditRecord]
+		if err := json.Unmarshal(r.body, &p); err != nil || r.status != http.StatusOK {
+			t.Errorf("GET /api/v1/audit%s: answered %d %s", q, r.status, r.body)
+		}
+
+		for _, a := range p.Items {
+			targets = append(targets, a.Target.Kind+":"+a.Target.ID)
+		}
+
+		slices.Sort(targets)
+
+		return targets
+	}
+
+	if got := read(""); !slices.Equal(got, want) {
+		t.Errorf("GET /api/v1/audit: targets %q, want %q", got, want)
+	}
+
+	for _, target := range want {
+		if got := read("?target=" + url.QueryEscape(target)); !slices.Equal(got, []string{target}) {
+			t.Errorf("GET /api/v1/audit?target=%s: targets %q, want its one record", target, got)
+		}
+	}
+
+	if got := read("?target=share:" + uuid.NewString()); len(got) != 0 {
+		t.Errorf("GET /api/v1/audit?target= of a share no record names: targets %q, want none", got)
+	}
+}
+
 // A node reads as a resource, through the listing and by its ID: its epoch
 // as its generation, its binary version and registration as its status, and
 // the positions its status reports once it reports any; a node that never
