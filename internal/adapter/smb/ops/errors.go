@@ -173,6 +173,7 @@ func errorTable() *core.ErrorTable {
 		// The stages' and the handlers' own.
 		{Err: errNoPreauthOverlap, Status: wire.StatusNoPreauthOverlap},
 		{Err: errNotAdmitted, Status: wire.StatusAccessDenied},
+		{Err: errEndOfFile, Status: wire.StatusEndOfFile},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
@@ -209,7 +210,7 @@ func errorTable() *core.ErrorTable {
 // each has a row on its one command alone, and Gaps asks one on every command.
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
-		errNoPreauthOverlap, errNotAdmitted, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,

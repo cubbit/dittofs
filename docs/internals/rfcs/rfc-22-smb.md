@@ -1363,6 +1363,15 @@ up its cache, and how a reconnect finds its open.
   `DesiredAccess`, so they keep the `DELETE` the parent grants (§11).
   Without it, in a 0775 directory a group member can delete over NFS a file
   she cannot delete or rename from Explorer.
+- **Execute reads.** A `READ` goes through an open whose grant holds
+  `FILE_READ_DATA` or `FILE_EXECUTE`, and so does the source of a server-side
+  copy. Through one that holds neither it is `STATUS_ACCESS_DENIED`.
+
+  > decision: MS-SMB2 3.3.5.12 names `FILE_READ_DATA` alone, but a Windows
+  > server takes execute for it, and smbtorture's `smb2.read.access` and
+  > `smb2.ioctl.copy_chunk_bad_access` hold a server to that. A client that runs
+  > a program from a share may open it with execute alone. Overturned if a
+  > Windows server is found to refuse it.
 
 ### 6.2 Oplocks are leases
 

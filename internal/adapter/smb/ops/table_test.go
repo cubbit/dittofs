@@ -14,8 +14,10 @@ import (
 // The statuses, written from MS-ERREF 2.3, not from wire.
 const (
 	statusInvalidParameter      core.Status = 0xC000000D
+	statusEndOfFile             core.Status = 0xC0000011
 	statusAccessDenied          core.Status = 0xC0000022
 	statusInsufficientResources core.Status = 0xC000009A
+	statusMediaWriteProtected   core.Status = 0xC00000A2
 	statusNotSupported          core.Status = 0xC00000BB
 	statusNetworkNameDeleted    core.Status = 0xC00000C9
 	statusBadNetworkName        core.Status = 0xC00000CC
