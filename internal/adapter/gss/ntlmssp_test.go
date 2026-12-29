@@ -59,20 +59,21 @@ func TestDecodeAuthenticate(t *testing.T) {
 }
 
 // Samba's client's NEGOTIATE is answered with the flags Samba's server gave
-// it, joined to a domain as that server was, and no more when it asks for
-// sealing too, the datagram style and the LAN Manager key. Catches a flag a
-// client needs left out, and one answered that nobody asked for or that nothing
-// here does.
+// it, joined to a domain as that server was, with sealing when it asks for that
+// too, and with no more when it asks for the datagram style and the LAN Manager
+// key. Catches a flag a client needs left out, and one answered that nobody asked
+// for or that nothing here does.
 func TestChallengeFlagsAreSambas(t *testing.T) {
 	asked, err := decodeNegotiate(capturedNTLM(t, "ntlmnegotiate-request", 40))
 	if err != nil {
 		t.Fatal(err)
 	}
 	theirs := capturedNTLM(t, "ntlmnegotiate-reply", 128)
-	for _, more := range []uint32{0, 0x20 | 0x40 | 0x80} {
+	const seal = 0x20
+	for _, more := range []uint32{0, seal, 0x40 | 0x80} {
 		ours := encodeChallenge(asked|more, [8]byte{}, vfs.ServerNames{Joined: true}, time.Unix(0, 0))
-		if got, want := binary.LittleEndian.Uint32(ours[20:]), binary.LittleEndian.Uint32(theirs[20:]); got != want {
-			t.Errorf("the CHALLENGE's flags to a client that asks %#x more = %#08x, want Samba's %#08x", more, got, want)
+		if got, want := binary.LittleEndian.Uint32(ours[20:]), binary.LittleEndian.Uint32(theirs[20:])|more&seal; got != want {
+			t.Errorf("the CHALLENGE's flags to a client that asks %#x more = %#08x, want %#08x", more, got, want)
 		}
 	}
 }
