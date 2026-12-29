@@ -632,9 +632,10 @@ func (t *Table) lapse(ctx context.Context, e *entry, out *outbox) {
 			t.closeUncached(ctx, e, g, out)
 			continue
 		}
-		t.idx.Lock()
 		k := refKey{g.id.Shard, g.id.Token}
-		t.revoked[k] = revokedRef{client: g.client, typ: StateGrant, cause: RevokedGrant, sessioned: t.refs[k].sessioned}
+		was, _ := t.refs.get(k)
+		t.idx.Lock()
+		t.revoked[k] = revokedRef{client: g.client, typ: StateGrant, cause: RevokedGrant, sessioned: was.sessioned}
 		t.idx.Unlock()
 		t.dropGrant(e, g)
 		out.revoked = append(out.revoked, Revocation{Client: g.client, Grant: g.id, Reason: RevokedGrant})

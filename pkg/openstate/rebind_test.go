@@ -87,7 +87,7 @@ func TestRebindWithoutAnIDIsInvalid(t *testing.T) {
 func TestRebindWithoutAnIDReadsNoRecord(t *testing.T) {
 	f0 := newFixture(t)
 	f := unstarted(t, f0.fs, f0.clock)
-	f.Table.sink = f.sink // no lease timer: only the Connect could expire the record
+	f.serveWith(f.sink) // no lease timer: only the Connect could expire the record
 	c := nfs("a", 5, entity.NewUser())
 	id := f.connect(t, c)
 	f.clock.advance(leasePeriod + time.Second)
@@ -125,7 +125,7 @@ func TestRebindOfAnUnknownNameIsStaleAndWritesNothing(t *testing.T) {
 func TestRebindOfALapsedRecordExpiresItAndIsStale(t *testing.T) {
 	f0 := newFixture(t)
 	f := unstarted(t, f0.fs, f0.clock)
-	f.Table.sink = f.sink // no lease timer: only the Connect could expire the record
+	f.serveWith(f.sink) // no lease timer: only the Connect could expire the record
 	c := nfs("a", 5, entity.NewUser())
 	id := f.connect(t, c)
 	f.clock.advance(leasePeriod + time.Second)

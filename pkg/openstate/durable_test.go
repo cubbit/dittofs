@@ -127,11 +127,11 @@ func TestLogoffClosesTheSessionsOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, o := range map[string]Open{"durable": od, "persistent": op} {
-		if _, held := f.byID[o.ID]; held {
+		if _, held := f.byID.get(o.ID); held {
 			t.Errorf("the %s open of the logged-off session is still held", name)
 		}
 	}
-	if _, held := f.byID[oo.ID]; !held {
+	if _, held := f.byID.get(oo.ID); !held {
 		t.Error("another session's open was closed by the logoff")
 	}
 }
@@ -177,7 +177,7 @@ func TestDurableOpenTimesOut(t *testing.T) {
 	f.disconnect(t, a, s1) // the session's end, told again, restarts nothing
 
 	f.idle(30*time.Second - time.Second)
-	if _, held := f.byID[o.ID]; !held || len(f.sink.closed) != 0 {
+	if _, held := f.byID.get(o.ID); !held || len(f.sink.closed) != 0 {
 		t.Errorf("inside its Timeout: held %v, closed %+v; want it held", held, f.sink.closed)
 	}
 	f.clock.mu.Lock()
@@ -670,7 +670,7 @@ func TestFailedInstallLeavesNothing(t *testing.T) {
 			t.Fatalf("the retry: %v", err)
 		}
 		opens := 0
-		for _, h := range g.refs {
+		for _, h := range g.refs.all() {
 			if h.typ == StateOpen {
 				opens++
 			}

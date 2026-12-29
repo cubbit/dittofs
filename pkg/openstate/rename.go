@@ -232,10 +232,10 @@ func (e *entry) unlinkDue() *entity.DeleteRecord {
 func (t *Table) closedLater(f entity.FileID, unlink *entity.DeleteRecord) {
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	sink := t.sink
+	sink := t.sink.Load()
 	if sink == nil {
 		t.d.Logger.Warn("openstate: delete on close dropped: the table stopped before a rename of the file was settled", "file", f)
 		return
 	}
-	t.later.Go(func() { sink.Closed(f, CloseResult{Unlink: unlink}) })
+	t.later.Go(func() { (*sink).Closed(f, CloseResult{Unlink: unlink}) })
 }

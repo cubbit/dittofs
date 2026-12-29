@@ -38,13 +38,19 @@ type Table struct {
 	// is held only to find, add or free an entry, never while a step runs.
 	files [256]fileStripe
 
-	// idx guards the state references, the open IDs, the counts per Via,
-	// the files holding a poll waiter, the revoked set and what the grants
-	// count. It is taken after a file's step, never before one, and only to
-	// add, remove or look up one of them.
+	// refs is the state references, split by their tokens, and byID the
+	// opens' IDs. An I/O through an open looks it up here under no mutex
+	// the whole node shares. A reference is added and removed under idx
+	// too, so a walk of refs under idx misses none, and its sequence
+	// changes under its file's step.
+	refs striped[refKey, holder]
+	byID striped[entity.OpenID, refKey]
+
+	// idx guards the counts per Via, the files holding a poll waiter, the
+	// revoked set and what the grants count. It is taken after a file's
+	// step, never before one, and only to add, remove or look up one of
+	// them.
 	idx       sync.Mutex
-	refs      map[refKey]holder
-	byID      map[entity.OpenID]refKey
 	creates   map[createKey]refKey            // the open each client's create ID names
 	via       map[entity.FileID]int           // the opens made through each directory
 	polls     map[entity.FileID]struct{}      // the files holding a poll waiter, which the timer lapses
@@ -104,9 +110,9 @@ type Table struct {
 	fenced   map[entity.ClientID]time.Duration // the Elapsed reading until which each client is offered no grant
 	adopted  map[entity.ClientID]struct{}      // the clients install made known here, until they come back or hold nothing
 	shards   map[ShardID]*served
-	shardUp  chan struct{} // closed, then cleared, as ServeShard installs a shard; nil while no Served waits
-	sink     Sink          // nil before Start and after Stop
-	epoch    uint64        // the node epoch Start raised: a Reach.Sessions entry under an earlier one counts as absent
+	shardUp  chan struct{}        // closed, then cleared, as ServeShard installs a shard; nil while no Served waits
+	sink     atomic.Pointer[Sink] // nil before Start and after Stop; set under cmu
+	epoch    uint64               // the node epoch Start raised: a Reach.Sessions entry under an earlier one counts as absent
 	stopped  bool
 	starting bool // set by Start before it raises the epoch, so a second Start changes nothing
 	stop     func()
@@ -257,7 +263,10 @@ func New(d Deps) (*Table, error) {
 		d.Logger = slog.Default()
 	}
 	t := &Table{
-		d: d, refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, creates: map[createKey]refKey{}, via: map[entity.FileID]int{}, polls: map[entity.FileID]struct{}{},
+		d:       d,
+		refs:    striped[refKey, holder]{part: func(k refKey) uint8 { return uint8(k.token) }},           //nolint:gosec // the low byte, on purpose
+		byID:    striped[entity.OpenID, refKey]{part: func(id entity.OpenID) uint8 { return uint8(id) }}, //nolint:gosec // the low byte, on purpose
+		creates: map[createKey]refKey{}, via: map[entity.FileID]int{}, polls: map[entity.FileID]struct{}{},
 		revoked: map[refKey]revokedRef{}, granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, recalling: map[entity.FileID]struct{}{}, recalled: map[entity.FileID]time.Duration{}, parked: map[entity.FileID]struct{}{}, watched: map[entity.FileID]struct{}{}, ended: map[sessionKey]time.Duration{}, unparked: map[entity.ClientID]struct{}{},
 		adopted: map[entity.ClientID]struct{}{}, held: map[heldKey]int{}, owners: map[ownerKey]int{},
 		seqs: sequence.Book{}, inflight: map[sequence.Owner]struct{}{},
@@ -440,7 +449,7 @@ func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 	if sink == nil || order == nil {
 		return errors.New("openstate: Start needs a Sink and an Order")
 	}
-	started := func() bool { return t.sink != nil || t.stopped || t.starting }
+	started := func() bool { return t.sink.Load() != nil || t.stopped || t.starting }
 	t.cmu.Lock()
 	if started() {
 		t.cmu.Unlock()
@@ -476,7 +485,8 @@ func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 			}
 		}
 	})
-	t.sink, t.stop = sink, func() { cancel(); t.timer.Wait(); t.later.Wait() }
+	t.sink.Store(&sink)
+	t.stop = func() { cancel(); t.timer.Wait(); t.later.Wait() }
 	return nil
 }
 
@@ -492,7 +502,8 @@ func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 func (t *Table) Stop() {
 	t.cmu.Lock()
 	stop := t.stop
-	t.sink, t.stop, t.stopped = nil, nil, true
+	t.sink.Store(nil)
+	t.stop, t.stopped = nil, true
 	t.cmu.Unlock()
 	if stop != nil {
 		stop()
@@ -511,10 +522,8 @@ func (t *Table) current(c entity.ClientID) bool {
 
 // running is the Sink, or ErrStopped before Start and after Stop.
 func (t *Table) running() (Sink, error) {
-	t.cmu.Lock()
-	defer t.cmu.Unlock()
-	if t.sink == nil {
-		return nil, ErrStopped
+	if s := t.sink.Load(); s != nil {
+		return *s, nil
 	}
-	return t.sink, nil
+	return nil, ErrStopped
 }

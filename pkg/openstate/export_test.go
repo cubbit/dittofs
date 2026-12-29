@@ -55,10 +55,10 @@ func newIndexes() indexes {
 func (t *Table) kept() indexes {
 	x := newIndexes()
 	t.idx.Lock()
-	for k, v := range t.refs {
+	for k, v := range t.refs.all() {
 		x.refs[k] = v
 	}
-	for k, v := range t.byID {
+	for k, v := range t.byID.all() {
 		x.byID[k] = v
 	}
 	for k, v := range t.creates {
@@ -218,7 +218,7 @@ func (t *Table) check() error {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	for k := range t.revoked {
-		if _, held := t.refs[k]; held {
+		if _, held := t.refs.get(k); held {
 			return fmt.Errorf("revoked reference %+v names state still held", k)
 		}
 	}

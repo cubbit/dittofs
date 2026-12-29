@@ -349,6 +349,9 @@ var (
 	instances  atomic.Uint64
 )
 
+// serveWith makes s the table's Sink, as Start does, with no timer.
+func (f *fixture) serveWith(s Sink) { f.Table.sink.Store(&s) }
+
 func unstarted(t *testing.T, fs *metadatatest.FS, clock *fakeClock) *fixture {
 	t.Helper()
 	entries := &failingEntries{Entries: fs.Store.Namespace()}

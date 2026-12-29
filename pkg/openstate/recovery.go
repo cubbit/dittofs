@@ -277,7 +277,7 @@ func (t *Table) lose(in func(ShardID) bool, ask bool) map[entity.ClientID]struct
 	t.idx.Lock()
 	files := map[entity.FileID]struct{}{}
 	holders := map[entity.ClientID]struct{}{}
-	for k, h := range t.refs {
+	for k, h := range t.refs.all() {
 		if in(k.shard) {
 			files[h.file] = struct{}{}
 			if h.client != 0 {
@@ -602,15 +602,17 @@ func (v recovery) FreeState(ctx context.Context, who Caller, s StateRef) error {
 	if err != nil {
 		return err
 	}
-	k := refKey{s.Shard, s.Token}
-	t.idx.Lock()
-	h, err := t.resolveLocked(who, entity.FileID{}, s)
+	h, err := t.resolve(who, entity.FileID{}, s)
 	if _, ok := err.(*RevokedError); ok {
+		k := refKey{s.Shard, s.Token}
+		t.idx.Lock()
+		defer t.idx.Unlock()
+		if _, held := t.revoked[k]; !held {
+			return ErrBadState // freed meanwhile
+		}
 		delete(t.revoked, k)
-		t.idx.Unlock()
 		return nil
 	}
-	t.idx.Unlock()
 	switch {
 	case err != nil:
 		return err

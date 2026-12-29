@@ -431,7 +431,7 @@ func (t *Table) holders() map[entity.ClientID]bool {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	holds := make(map[entity.ClientID]bool)
-	for _, h := range t.refs {
+	for _, h := range t.refs.all() {
 		holds[h.client] = true
 	}
 	return holds
@@ -488,10 +488,7 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 	if _, err := t.running(); err != nil {
 		return OpenResult{}, err
 	}
-	t.idx.Lock()
-	k, ok := t.byID[id]
-	f := t.refs[k].file
-	t.idx.Unlock()
+	k, h, ok := t.opened(id)
 	if !ok {
 		return OpenResult{}, ErrNoReclaim
 	}
@@ -499,7 +496,7 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 		return OpenResult{}, &DelayError{DelayFrozen} // its shard is being installed
 	}
 	var res OpenResult
-	err := t.step(f, func(e *entry) error {
+	err := t.step(h.file, func(e *entry) error {
 		o := e.opens[k.token]
 		t.idx.Lock()
 		ended := t.endedLocked(who.Client, s)
@@ -1035,10 +1032,7 @@ func (t *Table) closeShardRecords(ctx context.Context, sink Sink, s ShardID, sh 
 			if !t.serves(s, sh) {
 				return errServedAgain
 			}
-			t.idx.Lock()
-			_, held := t.byID[d.Open]
-			t.idx.Unlock()
-			if held {
+			if _, held := t.byID.get(d.Open); held {
 				return nil
 			}
 			o, err := ops.Delete(ctx, share, d.File, d.Open)
@@ -1065,10 +1059,7 @@ func (t *Table) closeShardRecords(ctx context.Context, sink Sink, s ShardID, sh 
 // chargeLocked skips.
 func (t *Table) holdClone(share entity.ShareID, s ShardID, rec entity.OpenRecord) (entity.OpenID, error) {
 	return rec.ID, t.step(rec.File, func(e *entry) error {
-		t.idx.Lock()
-		_, held := t.byID[rec.ID]
-		t.idx.Unlock()
-		if held {
+		if _, held := t.byID.get(rec.ID); held {
 			return nil
 		}
 		o := &open{share: share, durable: true, Open: Open{ID: rec.ID, File: rec.File, Clone: &CloneSource{rec.CloneDst, rec.CloneVersion}}}
@@ -1112,29 +1103,26 @@ func (v opens) CloneClose(ctx context.Context, id entity.OpenID) error {
 	if err != nil {
 		return err
 	}
-	t.idx.Lock()
-	k, ok := t.byID[id]
-	f := t.refs[k].file
-	t.idx.Unlock()
+	k, h, ok := t.opened(id)
 	if !ok {
 		return ErrBadState
 	}
 	out := outbox{timer: true} // the engine holds no admission lock: the file's waiters are served under it, after the clone is answered
-	err = t.step(f, func(e *entry) error {
+	err = t.step(h.file, func(e *entry) error {
 		o := e.opens[k.token]
 		if o == nil || o.ID != id || o.Clone == nil {
 			return ErrBadState
 		}
 		r := CloseResult{Unlink: t.closeOpen(ctx, e, o, nil, &out)}
 		r.Orphan = e.unlinked && len(e.opens) == 0
-		out.close(f, r)
+		out.close(h.file, r)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 	out.raise(t, sink)
-	t.serveLater(ctx, f)
+	t.serveLater(ctx, h.file)
 	return nil
 }
 
@@ -1148,8 +1136,8 @@ func (t *Table) serveLater(ctx context.Context, f entity.FileID) {
 	ctx = context.WithoutCancel(ctx)
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	sink := t.sink
-	if sink == nil {
+	sink, err := t.running()
+	if err != nil {
 		return
 	}
 	t.later.Go(func() { t.serveFiles(ctx, sink, []entity.FileID{f}) })
@@ -1204,15 +1192,11 @@ func (v opens) Channel(ctx context.Context, who Caller, id entity.OpenID, seq ui
 // its open is disconnected is uncounted too, and never takes a count below
 // zero.
 func (t *Table) leaveChannel(id entity.OpenID, seq uint16) {
-	t.idx.Lock()
-	k, ok := t.byID[id]
+	k, h, ok := t.opened(id)
 	if !ok {
-		t.idx.Unlock()
 		return
 	}
-	f := t.refs[k].file
-	t.idx.Unlock()
-	_ = t.step(f, func(e *entry) error {
+	_ = t.step(h.file, func(e *entry) error {
 		o := e.opens[k.token]
 		if o == nil || o.ID != id {
 			return nil

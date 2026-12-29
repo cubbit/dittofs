@@ -133,7 +133,7 @@ func TestDeleteOnCloseOfADirectory(t *testing.T) {
 				e.end(t, f, c, o)
 				f.entries.fail.Store(false)
 
-				if _, held := f.byID[o.ID]; held {
+				if _, held := f.byID.get(o.ID); held {
 					t.Fatal("the open is still held")
 				}
 				unlinks := 0
