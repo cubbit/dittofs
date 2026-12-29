@@ -64,7 +64,12 @@ func (f Files) AuthorizeOpened(ctx context.Context, id entity.Identity, h entity
 // caller may make it on a file holding either (RFC 7 §7.8), where the share
 // grant allows a write. Any other caller is decided as Authorize decides it, so
 // a file holding neither may grant it here; SetAttrs refuses it the change.
-func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h entity.Handle) error {
+// through is the grant of the open the change comes through, nil for none: its
+// privilege and its rights are the ones asked, as SetAttrs asks them.
+func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h entity.Handle, through *entity.OpenGrant) error {
+	if through != nil {
+		id.Privileged = through.Privileged
+	}
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -74,10 +79,13 @@ func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h ent
 		if err != nil {
 			return err
 		}
-		if id.Privileged {
-			return grantAllows(r, id, file.Share, entity.WriteAttributes)
+		if !id.Privileged {
+			return authorizeThrough(r, id, file, entity.WriteAttributes, through)
 		}
-		return authorize(r, id, file, entity.WriteAttributes)
+		if err := grantAllows(r, id, file.Share, entity.WriteAttributes); err != nil {
+			return err
+		}
+		return givenBy(through, file, entity.WriteAttributes)
 	})
 }
 
@@ -273,9 +281,10 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 // authorizeThrough is authorize for a call that may come through an open: the
 // open's grant then stands for the file's mode or ACL, whatever either says
 // since (RFC 7 §7.2). It stands only for the file it was made on, and only for
-// the rights it holds, privileged or not. The share grant, the file's flags and,
-// for a change made here, its read-only marker still refuse. A nil through is a
-// call through none.
+// the rights it holds, privileged or not. The share grant and the file's flags
+// still refuse. Its read-only marker does not: it was judged when the open was
+// granted, which goes on writing (RFC 7 §7.9). A nil through is a call through
+// none.
 func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, through *entity.OpenGrant) error {
 	if through == nil {
 		return authorize(r, id, f, want)
@@ -286,10 +295,13 @@ func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entit
 	if err := flagsAllow(f, want); err != nil {
 		return err
 	}
-	if err := markerAllows(f, want); err != nil {
-		return err
-	}
-	if through.File != f.ID || through.Granted&want != want {
+	return givenBy(through, f, want)
+}
+
+// givenBy refuses want of f that the grant through does not hold, or holds of
+// another file; nil, a call through no open, is refused nothing here.
+func givenBy(through *entity.OpenGrant, f entity.File, want entity.AccessMask) error {
+	if through != nil && (through.File != f.ID || through.Granted&want != want) {
 		return merrs.NewAccessDeniedError("the open was not granted the access asked")
 	}
 	return nil
@@ -398,14 +410,13 @@ func flagsDenied(f entity.File) entity.AccessMask {
 // markerAllows enforces the read-only marker for every caller, privileged
 // or not: a file holding it is refused write data and append, so an open for
 // writing or overwriting it, and a write or truncate decided on its own call,
-// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So is
-// a truncate through an open granted write before the marker, as the
-// filesystem decides it against the file, not the open's grant. A change
+// are access denied, and Granted leaves both rights out (RFC 7 §7.9). An open
+// granted either before the marker keeps it, in authorizeThrough, and a change
 // already decided is not asked again at its clear of setuid and setgid (see
 // ClearSetIDOpened). On a directory those rights add entries, and the marker
-// leaves them. Delete is not taken away here, since
-// an open asking delete to rename the file is allowed: the marker's refusal
-// of a delete is the delete's own, markedDelete's (RFC 19 §3.1, step 8).
+// leaves them. Delete is not taken away here, since an open asking delete to
+// rename the file is allowed: the marker's refusal of a delete is the delete's
+// own, markedDelete's (RFC 19 §3.1, step 8).
 func markerAllows(f entity.File, want entity.AccessMask) error {
 	if f.IsReadOnly() && !f.IsDir() && want&(entity.WriteData|entity.AppendData) != 0 {
 		return merrs.NewAccessDeniedError("the read-only marker refuses writing " + f.ID.String())

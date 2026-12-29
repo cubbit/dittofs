@@ -292,15 +292,15 @@ func testWriteACLAndClearSetID(t *testing.T, kvo Opener) {
 	if err := files.AuthorizeOpened(ctx, alice, marked, entity.WriteData); !isDenied(err) {
 		t.Errorf("AuthorizeOpened of write data on a read-only file: %v, want it denied", err)
 	}
-	if _, err := files.ClearSetIDOpened(ctx, bob, marked, false); !isDenied(err) {
+	if _, err := files.ClearSetIDOpened(ctx, bob, marked, false, nil); !isDenied(err) {
 		t.Errorf("ClearSetIDOpened of a read-only file by a caller without write data: %v, want it denied", err)
 	}
 	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly|entity.FlagImmutable), nil, nil, nil)))
-	if _, err := files.ClearSetIDOpened(ctx, alice, marked, false); !isPerm(err) {
+	if _, err := files.ClearSetIDOpened(ctx, alice, marked, false, nil); !isPerm(err) {
 		t.Errorf("ClearSetIDOpened of an immutable, read-only file: %v, want permission denied", err)
 	}
 	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)))
-	if got, err := files.ClearSetIDOpened(ctx, alice, marked, false); err != nil || got.Mode&0o7777 != 0o644 || !got.IsReadOnly() {
+	if got, err := files.ClearSetIDOpened(ctx, alice, marked, false, nil); err != nil || got.Mode&0o7777 != 0o644 || !got.IsReadOnly() {
 		t.Errorf("ClearSetIDOpened of a read-only file by its owner: mode %o, read-only %t, %v; want 644, read-only", got.Mode, got.IsReadOnly(), err)
 	}
 	// Append data alone clears them for an append already judged, and for no
@@ -309,10 +309,10 @@ func testWriteACLAndClearSetID(t *testing.T, kvo Opener) {
 	must(t, errOf(files.SetAttrs(ctx, alice, late, entity.Attrs{}.WithMode(0o4600), nil, nil, nil)))
 	must(t, errOf(files.SetACL(ctx, alice, late, sacl)))
 	must(t, errOf(files.SetAttrs(ctx, alice, late, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)))
-	if _, err := files.ClearSetIDOpened(ctx, erin, late, false); !isDenied(err) {
+	if _, err := files.ClearSetIDOpened(ctx, erin, late, false, nil); !isDenied(err) {
 		t.Errorf("ClearSetIDOpened of a read-only file for an overwrite by a caller holding append data alone: %v, want it denied", err)
 	}
-	if got, err := files.ClearSetIDOpened(ctx, erin, late, true); err != nil || got.Mode&0o7777 != 0o640 || !got.IsReadOnly() {
+	if got, err := files.ClearSetIDOpened(ctx, erin, late, true, nil); err != nil || got.Mode&0o7777 != 0o640 || !got.IsReadOnly() {
 		t.Errorf("ClearSetIDOpened of a read-only file for an append by a caller holding append data alone: mode %o, read-only %t, %v; want 640, read-only", got.Mode, got.IsReadOnly(), err)
 	}
 }
@@ -581,9 +581,9 @@ func testXattrs(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
 	h, made := f.create(f.admin, f.root, "x", regular(0o644))
-	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.b"), Value: []byte("2")}))
-	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.a"), Value: []byte("1")}))
-	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.a"), Value: []byte("one")}))
+	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.b"), Value: []byte("2")}, nil))
+	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.a"), Value: []byte("1")}, nil))
+	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("user.a"), Value: []byte("one")}, nil))
 	var got []string
 	for x, e := range files.Xattrs(ctx, f.admin, h) {
 		must(t, e)
@@ -595,8 +595,8 @@ func testXattrs(t *testing.T, kvo Opener) {
 	if after, _ := files.Get(ctx, f.admin, h); !made.Version.Less(after.Version) {
 		t.Error("an xattr change did not advance Version")
 	}
-	must(t, files.RemoveXattr(ctx, f.admin, h, []byte("user.a")))
-	if e := files.RemoveXattr(ctx, f.admin, h, []byte("user.a")); !merrs.IsNotFoundError(e) {
+	must(t, files.RemoveXattr(ctx, f.admin, h, []byte("user.a"), nil))
+	if e := files.RemoveXattr(ctx, f.admin, h, []byte("user.a"), nil); !merrs.IsNotFoundError(e) {
 		t.Errorf("removing a missing xattr: %v", e)
 	}
 }
@@ -614,7 +614,7 @@ func testXattrBounds(t *testing.T, kvo Opener) {
 	files := f.s.Files()
 	h, _ := f.create(f.admin, f.root, "x", regular(0o644))
 	set := func(name string, size int) error {
-		return files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte(name), Value: make([]byte, size)})
+		return files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte(name), Value: make([]byte, size)}, nil)
 	}
 	long := strings.Repeat("n", 255)
 	if err := set(long, 0); err != nil {
@@ -682,13 +682,13 @@ func testXattrsOfAGoneFile(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
 	h, file := f.create(f.admin, f.root, "x", regular(0o644))
-	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}))
+	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}, nil))
 	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"), nil)))
 	must(t, f.release(file.ID, 1))
 	for name, err := range map[string]error{
-		"SetXattr":     files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),
-		"RemoveXattr":  files.RemoveXattr(ctx, f.admin, h, []byte("k")),
-		"ChangeXattrs": files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("w")}}),
+		"SetXattr":     files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}, nil),
+		"RemoveXattr":  files.RemoveXattr(ctx, f.admin, h, []byte("k"), nil),
+		"ChangeXattrs": files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("w")}}, nil),
 	} {
 		if !errors.Is(err, entity.ErrStale) || merrs.IsNotFoundError(err) {
 			t.Errorf("%s on a released file: %v, want stale, never not found", name, err)
@@ -742,7 +742,7 @@ func testChangeXattrs(t *testing.T, kvo Opener) {
 		h, _ := f.create(f.admin, f.root, c.what, regular(0o644))
 		for _, x := range c.stored {
 			name, value, _ := strings.Cut(x, "=")
-			must(t, files.SetXattr(ctx, f.admin, h, attr(name, value)))
+			must(t, files.SetXattr(ctx, f.admin, h, attr(name, value), nil))
 		}
 		var list []entity.Xattr
 		for _, x := range c.list {
@@ -752,7 +752,7 @@ func testChangeXattrs(t *testing.T, kvo Opener) {
 		before, err := files.Get(ctx, f.admin, h)
 		must(t, err)
 		counts.TakeUpdates()
-		if err := files.ChangeXattrs(ctx, f.admin, h, list); err != nil {
+		if err := files.ChangeXattrs(ctx, f.admin, h, list, nil); err != nil {
 			t.Errorf("%s: %v", c.what, err)
 		}
 		if n := counts.TakeUpdates().Updates; n != 1 {
@@ -778,7 +778,7 @@ func testChangeXattrsBounds(t *testing.T, kvo Opener) {
 	h, _ := f.create(f.admin, f.root, "x", regular(0o644))
 	const valueMax = 64 << 10
 	half := strings.Repeat("v", valueMax/2)
-	must(t, files.SetXattr(ctx, f.admin, h, attr("held", "1")))
+	must(t, files.SetXattr(ctx, f.admin, h, attr("held", "1"), nil))
 	version := func() entity.JournalVersion {
 		t.Helper()
 		file, err := files.Get(ctx, f.admin, h)
@@ -788,7 +788,7 @@ func testChangeXattrsBounds(t *testing.T, kvo Opener) {
 	refused := func(what string, list []entity.Xattr, want string, is func(error) bool) {
 		t.Helper()
 		held, before := f.heldXattrs(h), version()
-		if err := files.ChangeXattrs(ctx, f.admin, h, list); !is(err) {
+		if err := files.ChangeXattrs(ctx, f.admin, h, list, nil); !is(err) {
 			t.Errorf("%s: %v, want %s", what, err, want)
 		}
 		if got := f.heldXattrs(h); !slices.Equal(got, held) {
@@ -807,7 +807,7 @@ func testChangeXattrsBounds(t *testing.T, kvo Opener) {
 	refused("a name of 256 bytes last", []entity.Xattr{first, attr(strings.Repeat("n", 256), "v")}, "ErrNameTooLong", being(entity.ErrNameTooLong))
 	refused("a value past the bound last", []entity.Xattr{first, attr("b", half+half+"v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig))
 	refused("values past the bound together, one name repeated", []entity.Xattr{attr("b", half), attr("B", half), attr("c", "v")}, "ErrXattrTooBig", being(entity.ErrXattrTooBig))
-	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("b", half), attr("B", half)}); err != nil {
+	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("b", half), attr("B", half)}, nil); err != nil {
 		t.Errorf("values at the bound together: %v", err)
 	}
 
@@ -816,11 +816,11 @@ func testChangeXattrsBounds(t *testing.T, kvo Opener) {
 	for i := 2; i < xattrsPerFile; i++ {
 		fill = append(fill, attr(fmt.Sprintf("k%04d", i), "v"))
 	}
-	if err := files.ChangeXattrs(ctx, f.admin, h, fill); err != nil {
+	if err := files.ChangeXattrs(ctx, f.admin, h, fill, nil); err != nil {
 		t.Fatalf("a list filling the file to %d xattrs: %v", xattrsPerFile, err)
 	}
 	refused("an xattr past the count last", []entity.Xattr{first, attr("past", "v")}, "no space", func(err error) bool { return isCode(err, merrs.ErrNoSpace) })
-	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("past", "v"), attr("K0002", "")}); err != nil {
+	if err := files.ChangeXattrs(ctx, f.admin, h, []entity.Xattr{attr("past", "v"), attr("K0002", "")}, nil); err != nil {
 		t.Errorf("one added and one removed on a full file: %v", err)
 	}
 	if got := f.heldXattrs(h); len(got) != xattrsPerFile || !slices.Contains(got, "past=v") {

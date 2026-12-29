@@ -164,7 +164,7 @@ func (fs *Filesystem) write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, of
 		// calls, so that one is released here.
 		Done: res.Release,
 	}
-	wr.WCC, err = fs.stage(ctx, c, a, ref.Handle, f, off, true, func() (err error) {
+	wr.WCC, err = fs.stage(ctx, c, a, ref, f, off, true, func() (err error) {
 		wr.Verifier, err = fs.engine.Write(ctx, f.Share, f.ID, off, src, opts)
 		return err
 	})
@@ -324,7 +324,7 @@ func (fs *Filesystem) deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRe
 		unlock()
 		return vfs.WCC{}, err
 	}
-	w, err := fs.stage(ctx, c, a, ref.Handle, f, off, false, func() error {
+	w, err := fs.stage(ctx, c, a, ref, f, off, false, func() error {
 		return fs.engine.Deallocate(engine.WithSuspended(ctx, suspended), f.Share, f.ID, off, length)
 	})
 	unlock()
@@ -517,15 +517,15 @@ func content(f vfs.File) error {
 	return nil
 }
 
-// stage runs do, a change of the content of f, which h names, at off, which
+// stage runs do, a change of the content of f, which ref names, at off, which
 // may append only when appendable: an immutable file, or an append-only one
 // for a change below its size or one that may not append, is ErrPerm before
 // anything changes; then an unprivileged caller's change clears setuid and
 // setgid in a committed change; then, under f's accept lock, the flags are
 // checked again against the size the overlay leaves, the WCC's Before is
 // read, do stages the change, and the After is read, all in that one hold.
-func (fs *Filesystem) stage(ctx context.Context, c vfs.Call, a *admitted, h vfs.Handle, f vfs.File, off int64, appendable bool, do func() error) (vfs.WCC, error) {
-	before, unlock, err := fs.staging(ctx, a, h, f, off, appendable)
+func (fs *Filesystem) stage(ctx context.Context, c vfs.Call, a *admitted, ref vfs.OpenRef, f vfs.File, off int64, appendable bool, do func() error) (vfs.WCC, error) {
+	before, unlock, err := fs.staging(ctx, a, ref, f, off, appendable)
 	if err != nil {
 		return vfs.WCC{}, err
 	}
@@ -533,24 +533,24 @@ func (fs *Filesystem) stage(ctx context.Context, c vfs.Call, a *admitted, h vfs.
 	if err := do(); err != nil {
 		return vfs.WCC{}, storeErr(err)
 	}
-	return fs.wcc(ctx, a, h, before), nil
+	return fs.wcc(ctx, a, ref.Handle, before), nil
 }
 
 // staging is stage's steps before the change: the flags, the clear, then
 // under f's accept lock the flags again and the WCC's Before. It answers the
 // Before and the accept lock's release.
-func (fs *Filesystem) staging(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, off int64, appendable bool) (vfs.File, func(), error) {
+func (fs *Filesystem) staging(ctx context.Context, a *admitted, ref vfs.OpenRef, f vfs.File, off int64, appendable bool) (vfs.File, func(), error) {
 	if flagsRefuse(f, off, appendable) {
 		return vfs.File{}, nil, vfs.ErrPerm
 	}
-	if _, err := fs.clearSetID(ctx, a, h, f, off >= f.Size); err != nil {
+	if _, err := fs.clearSetID(ctx, a, vfs.Target{H: ref.Handle, Open: &ref}, f, off >= f.Size); err != nil {
 		return vfs.File{}, nil, err
 	}
 	unlock, err := fs.locks.Take(ctx, lockorder.Set{Accept: []lockorder.Key{lockorder.Key(f.ID)}})
 	if err != nil {
 		return vfs.File{}, nil, errContended
 	}
-	before, err := fs.file(ctx, a, h)
+	before, err := fs.file(ctx, a, ref.Handle)
 	if err == nil && flagsRefuse(before, off, appendable) {
 		err = vfs.ErrPerm
 	}
@@ -568,26 +568,35 @@ func flagsRefuse(f vfs.File, off int64, appendable bool) bool {
 	return f.IsImmutable() || f.IsAppendOnly() && (!appendable || off < f.Size)
 }
 
-// clearSetID clears setuid and setgid on f, which h names, for an
+// clearSetID clears setuid and setgid on f, which t names, for an
 // unprivileged caller, the owner included, changing its content, in a change
 // committed before the content's change is staged; it reports whether it
 // cleared either. appends says the change starts at or past the size, which
 // append data admits as well as write data.
 //
-// decision: the clear takes the change's own access, as the write or truncate
-// that clears the bits does: ClearSetIDOpened judges it on the file as it is
-// now, so a file's owner clears setid after a chmod as the change itself is
-// allowed, and any other caller that has since lost write data is refused, a
-// write its open's grant allows included. The share and the flags still
-// decide. The read-only marker does not: it was asked when the change was
-// decided, and a write through an open that precedes it goes on (RFC 7 §7.9).
-// Overturned once the store judges a write through an open by the open's
-// stored grant.
-func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, appends bool) (bool, error) {
+// The clear takes the change's own access: through an open t names by its ID,
+// that open's grant, whose privilege leaves the bits as a privileged caller's
+// own does (RFC 19 §3.5).
+//
+// decision: any other is judged by ClearSetIDOpened on the file as it is now, so
+// a file's owner clears setid after a chmod as the change itself is allowed, and
+// any other caller that has since lost write data is refused, a write its open's
+// grant allows included. The share and the flags still decide. The read-only
+// marker does not: it was asked when the change was decided, and a write through
+// an open that precedes it goes on (RFC 7 §7.9). Overturned once a write through
+// an open named otherwise is judged by the open's stored grant.
+func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, t vfs.Target, f vfs.File, appends bool) (bool, error) {
 	if a.caller.Privileged || f.ClearSetID() == f.Mode {
 		return false, nil
 	}
-	if _, err := fs.meta.Files().ClearSetIDOpened(ctx, a.caller.Identity, h, appends); err != nil {
+	grant, err := fs.grantOf(ctx, a, t)
+	if err != nil {
+		return false, err
+	}
+	if grant != nil && grant.Privileged { // whatever its caller has lost since
+		return false, nil
+	}
+	if _, err := fs.meta.Files().ClearSetIDOpened(ctx, a.caller.Identity, t.H, appends, grant); err != nil {
 		return false, storeErr(err)
 	}
 	return true, nil

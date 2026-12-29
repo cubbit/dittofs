@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -34,6 +35,7 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 	)
 	sent := entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ReadData)}, Audit: []entity.ACE{audit(entity.Everyone, 0)}}
 	to := func(p entity.Principal) entity.Attrs { return entity.Attrs{}.WithOwner(p) }
+	past := time.Unix(1_000_000_000, 0)
 	for i, c := range []struct {
 		name       string
 		id         entity.Identity
@@ -82,8 +84,16 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "a mode, the open granted write attributes", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithMode(0o640), want: denied},
 		{name: "a flag, the open granted write the ACL", id: alice, granted: entity.WriteACL, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: denied},
 		{name: "the owner's flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden)},
-		{name: "another caller's flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: merrs.ErrPermissionDenied},
+		{name: "another caller's flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden)},
+		{name: "another caller's flag, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: denied},
+		{name: "a time, the open granted write attributes", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithModify(past)},
+		{name: "the owner's time, the open granted write data", id: alice, granted: entity.WriteData, a: entity.Attrs{}.WithModify(past), want: denied},
+		{name: "the server's time, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow()},
+		{name: "the server's time, the open granted write attributes", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithModifyNow()},
+		{name: "the server's time beside one given, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow().WithAccess(past), want: denied},
+		{name: "the owner's touch, the open granted read data", id: alice, granted: entity.ReadData, a: entity.Attrs{}.WithModifyNow(), want: denied},
 		{name: "the owner's immutable flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagImmutable), want: merrs.ErrPrivilegeRequired},
+		{name: "another caller's append-only flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagAppendOnly), want: merrs.ErrPrivilegeRequired},
 	} {
 		h, file := f.create(alice, pub, fmt.Sprintf("doc-%d", i), regular(0o600))
 		must(t, errOf(files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Audit: sent.Audit}, Parts: audits}, nil)))
@@ -131,6 +141,134 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		got, err := files.ACL(ctx, sec, h, access|entity.ACLAuditIfHeld, &entity.OpenGrant{File: file.ID, Granted: granted})
 		if held := granted&entity.SystemSecurity != 0; err != nil || (len(got.ACL.Audit) == 1) != held || len(got.ACL.Entries) != 1 {
 			t.Errorf("the audit list where held, through an open granted %#x: %+v, %v; want it shown %v", granted, got.ACL, err, held)
+		}
+	}
+}
+
+// RFC 17 §4.6: a change of xattrs, and the clear of setuid a write brings, are
+// decided through an open by its grant: whoever holds it, on a file the
+// read-only marker was set on since, and no wider than the grant. Catches one of
+// them judged by the caller's own rights on the file.
+func testChangesThroughAnOpen(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	eng := f.group("eng")
+	alice, bob := f.member("alice", eng, eng), f.member("bob", eng, eng)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, file := f.create(alice, pub, "doc", regular(0o600))
+	mark := entity.Attrs{}.WithMode(0o4600).WithFlags(entity.FlagReadOnly)
+	name, value := []byte("k"), []byte("v")
+	for _, c := range []struct {
+		name string
+		asks entity.AccessMask
+		do   func(id entity.Identity, g *entity.OpenGrant) error
+	}{
+		{"SetXattr", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.SetXattr(ctx, id, h, entity.Xattr{Name: name, Value: value}, g)
+		}},
+		{"RemoveXattr", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.RemoveXattr(ctx, id, h, name, g)
+		}},
+		{"ChangeXattrs", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.ChangeXattrs(ctx, id, h, []entity.Xattr{{Name: name, Value: value}}, g)
+		}},
+		{"a write's clear of setuid", entity.WriteData, func(id entity.Identity, g *entity.OpenGrant) error {
+			return errOf(files.ClearSetIDOpened(ctx, id, h, false, g))
+		}},
+		{"an append's clear of setuid", entity.AppendData, func(id entity.Identity, g *entity.OpenGrant) error {
+			return errOf(files.ClearSetIDOpened(ctx, id, h, true, g))
+		}},
+	} {
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, mark, nil, nil, nil)))
+		if err := c.do(bob, nil); !isDenied(err) {
+			t.Errorf("%s through no open, by one the file grants nothing: %v, want it denied", c.name, err)
+		}
+		if err := c.do(alice, &entity.OpenGrant{File: file.ID, Granted: entity.EntryRights &^ (c.asks | entity.WriteData)}); !isDenied(err) {
+			t.Errorf("%s by the owner through an open without the right: %v, want it denied", c.name, err)
+		}
+		if err := c.do(alice, &entity.OpenGrant{File: entity.NewFileID(), Granted: entity.EntryRights}); !isDenied(err) {
+			t.Errorf("%s through another file's open: %v, want it denied", c.name, err)
+		}
+		if err := c.do(bob, &entity.OpenGrant{File: file.ID, Granted: c.asks}); err != nil {
+			t.Errorf("%s through an open granted it: %v", c.name, err)
+		}
+	}
+}
+
+// RFC 7 §7.8, RFC 19 §3.5: an open's privilege, not its caller's, lets it set and
+// clear its file's immutable and append-only flags, with write attributes in its
+// grant and a share its caller may still write. Catches the flag refusing the
+// change that clears it, and one of the three left out.
+func testLockFlagsThroughAnOpen(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	eng := f.group("eng")
+	alice, reader := f.member("alice", eng, eng), f.member("reader", eng, eng)
+	must(t, errOf(f.s.ControlPlane().SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: reader.Principal, Access: entity.AccessRead},
+		grantVersion(t, f.s.ControlPlane(), f.share.ID, reader.Principal))))
+	h, file := f.create(f.admin, f.root, "doc", regular(0o600))
+	to := func(flags entity.FileFlags) entity.Attrs { return entity.Attrs{}.WithFlags(flags) }
+	for _, flag := range []entity.FileFlags{entity.FlagImmutable, entity.FlagAppendOnly} {
+		for _, c := range []struct {
+			name string
+			id   entity.Identity
+			g    entity.OpenGrant
+			want merrs.ErrorCode // 0: allowed
+		}{
+			{"a privileged open", alice, entity.OpenGrant{File: file.ID, Granted: entity.WriteAttributes, Privileged: true}, 0},
+			{"an admin's open that is not privileged", f.admin, entity.OpenGrant{File: file.ID, Granted: entity.EntryRights}, merrs.ErrPrivilegeRequired},
+			{"a privileged open without write attributes", f.admin, entity.OpenGrant{File: file.ID, Granted: entity.EntryRights &^ entity.WriteAttributes, Privileged: true}, merrs.ErrAccessDenied},
+			{"another file's privileged open", f.admin, entity.OpenGrant{File: entity.NewFileID(), Granted: entity.EntryRights, Privileged: true}, merrs.ErrAccessDenied},
+			{"a privileged open of a reader of the share", reader, entity.OpenGrant{File: file.ID, Granted: entity.EntryRights, Privileged: true}, merrs.ErrAccessDenied},
+		} {
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, to(flag), nil, nil, nil)))
+			if err := files.AuthorizeLockFlags(ctx, c.id, h, &c.g); (err == nil) != (c.want == 0) {
+				t.Errorf("%s asking to clear %#x: %v, want it allowed %v", c.name, flag, err, c.want == 0)
+			}
+			for _, turned := range []entity.FileFlags{0, flag} {
+				must(t, errOf(files.SetAttrs(ctx, f.admin, h, to(flag&^turned), nil, nil, nil)))
+				_, err := files.SetAttrs(ctx, c.id, h, to(turned), nil, nil, &c.g)
+				if c.want == 0 && err != nil || c.want != 0 && !isCode(err, c.want) {
+					t.Errorf("%s turning the flags from %#x to %#x: %v, want code %v (0: allowed)", c.name, flag&^turned, turned, err, c.want)
+				}
+			}
+		}
+	}
+}
+
+// RFC 7 §9.6, RFC 14 §2.2: an append through an open granted write data clears the
+// setuid of an append-only file, which refuses that write data for any other write.
+// Catches the append asking append data of the grant, and the flags or the grant
+// left out for it.
+func testAppendThroughAnOpenClearsSetID(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	eng := f.group("eng")
+	alice := f.member("alice", eng, eng)
+	h, file := f.create(f.admin, f.root, "log", regular(0o600))
+	for _, c := range []struct {
+		name    string
+		flag    entity.FileFlags
+		granted entity.AccessMask
+		appends bool
+		want    merrs.ErrorCode // 0: allowed
+	}{
+		{"an append with write data", entity.FlagAppendOnly, entity.WriteData, true, 0},
+		{"an append with append data", entity.FlagAppendOnly, entity.AppendData, true, 0},
+		{"an append with read data", entity.FlagAppendOnly, entity.ReadData, true, merrs.ErrAccessDenied},
+		{"a write below the size", entity.FlagAppendOnly, entity.WriteData | entity.AppendData, false, merrs.ErrPermissionDenied},
+		{"an append to an immutable file", entity.FlagImmutable, entity.WriteData | entity.AppendData, true, merrs.ErrPermissionDenied},
+	} {
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o4600).WithFlags(c.flag), nil, nil, nil)))
+		_, err := files.ClearSetIDOpened(ctx, alice, h, c.appends, &entity.OpenGrant{File: file.ID, Granted: c.granted})
+		if c.want == 0 && err != nil || c.want != 0 && !isCode(err, c.want) {
+			t.Errorf("%s: %v, want code %v (0: allowed)", c.name, err, c.want)
+		}
+		after, e := files.Get(ctx, f.admin, h)
+		must(t, e)
+		if kept := after.Mode&entity.ModeSetuid != 0; kept != (c.want != 0) {
+			t.Errorf("%s: setuid kept %v, want %v", c.name, kept, c.want != 0)
 		}
 	}
 }

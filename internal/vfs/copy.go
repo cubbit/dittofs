@@ -174,7 +174,7 @@ func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.Cop
 		if before != nil { // a copy's later chunk: the first one's hook ran
 			return nil
 		}
-		b, unlockAccept, err := fs.staging(ctx, da, a.Dst.Handle, df, dst.Offset, true)
+		b, unlockAccept, err := fs.staging(ctx, da, a.Dst, df, dst.Offset, true)
 		if err != nil {
 			return err
 		}

@@ -252,7 +252,7 @@ func TestPrivilegeOnEveryCallDecidesWherePrivilegeCounts(t *testing.T) {
 		}
 		c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 		c.Caps = caps
-		req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}
+		req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteACL}
 		if _, err := n.Open(ctx, c, req); set != (err == nil) || !set && !errors.Is(err, vfs.ErrAccess) {
 			t.Errorf("under %q: an admin's open without intent: %v, want ErrAccess %v", caps, err, !set)
 		}

@@ -455,7 +455,7 @@ func TestAPartialSetAttrReportsWhatItApplied(t *testing.T) {
 	ctx := t.Context()
 	alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
 	s.file(t, "f", s.alice.Principal, 0o644)
-	o := s.opener(t, alice, "f", entity.ReadData|entity.WriteData|entity.WriteAttributes)
+	o := s.opener(t, alice, "f", entity.ReadData|entity.WriteData|entity.WriteACL)
 	_, err := s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: openstate.ChangeAttrs})
 	s.must(t, err)
 	s.fail(contenttest.OpTruncate, vfs.ErrIO)

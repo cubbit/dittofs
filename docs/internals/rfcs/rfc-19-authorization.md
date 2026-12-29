@@ -453,7 +453,7 @@ Five kinds of call take a different path through the sequence:
 
 - **A call through an open** replaces steps 3–7 with the open's stored grant
   (§3.4), step 7's sticky rule aside, which an open asking delete on close is held to as well: `G` is that grant, less what step 8's
-  flags refuse, within the `C` of this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
+  flags refuse, its read-only marker aside, within the `C` of this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
   the open, or a narrowing to read-only, takes effect at the next call.
 - **A data access the client checked at its open, which the server cannot tie
   to one** — NFSv3's `READ`, `WRITE` and a size `SETATTR`, I/O through a

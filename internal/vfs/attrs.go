@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -269,18 +270,19 @@ func later(a, b time.Time) time.Time {
 // the store then refuses. Overturned once the store's rules can be judged
 // before the apply, or a staged truncate can be withdrawn.
 //
-// decision: a change through an open is decided against the file, not by the
-// open's grant, unless it changes the file's security: an ACL, an owner or a
-// group is decided by that grant (security), with whatever is sent beside it.
-// So a truncate through an open whose caller has since lost write on the file,
-// or whose file has since taken the read-only marker, is refused; the marker
-// refuses it beside a change of security too. A time set through an open
-// by a caller the owner rule refuses, which RFC 7 §7.7 lets an open holding
-// write attributes make whoever owns the file, is decided the same way,
-// admitted by open state only when the open's grant holds write attributes,
-// then written as privileged, since the store's owner rule cannot see the
-// open; a change setting anything beside times keeps that rule. Overturned
-// once every change through an open is decided by its grant.
+// A change through an open t names by its ID is decided by that open's grant
+// (named), whatever the file's mode or ACL says since, and whether or not it
+// has since taken the read-only marker (RFC 17 §4.6, RFC 7 §7.9).
+//
+// decision: one through an open named otherwise, as an NFSv4 stateid names it,
+// is decided against the file. So a truncate through one whose caller has since
+// lost write on the file, or whose file has since taken the read-only marker,
+// is refused. A time set through one by a caller the owner rule refuses, which
+// RFC 7 §7.7 lets an open holding write attributes make whoever owns the file,
+// is decided the same way, admitted by open state only when the open's grant
+// holds write attributes, then written as privileged, since the store's owner
+// rule cannot see the open; a change setting anything beside times keeps that
+// rule. Overturned once every change through an open is decided by its grant.
 func (fs *Filesystem) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch vfs.AttrChange) (w vfs.WCC, err error) {
 	if (ch.IgnoreReadOnly || ch.DeleteNow) && (ch.DeleteOnClose == nil || !*ch.DeleteOnClose) {
 		return vfs.WCC{}, vfs.ErrInvalid
@@ -359,39 +361,44 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}
-	var grant *entity.OpenGrant // of the open that decides a change of security
-	if ch.ACL != nil || ch.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 {
-		if grant, err = fs.security(ctx, a, t); err != nil {
+	var grant *entity.OpenGrant // of the open that decides a change of the file
+	if ch.ACL != nil || ch.Mask != 0 {
+		if grant, err = fs.grantOf(ctx, a, t); err != nil {
 			return vfs.WCC{}, err
 		}
 	}
 	asked := rightsOf(grant == nil && a.caller.Principal == f.Owner, ch.Attrs)
 	want, touch := asked, false
 	// beside is ch without the parts that ask a right of their own: the ACL, the
-	// size, and of a caller other than the owner the mode, the owner and the
-	// group, as the store judges them.
+	// size, and of a caller other than the owner, or through an open whose grant
+	// decides, the mode, the owner and the group, as the store judges them.
 	beside := ch.Attrs
 	beside.Mask &^= entity.AttrSize
-	if a.caller.Principal != f.Owner {
+	if grant != nil || a.caller.Principal != f.Owner {
 		beside.Mask &^= entity.AttrMode | entity.AttrOwner | entity.AttrGroup
 	}
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
 	}
-	if grant == nil && beside.OnlyServerTimes() {
+	if beside.OnlyServerTimes() {
 		// A writer sets the access and modify times to the server's on
 		// write data alone (RFC 7 §7.7), as the store judges it: a caller
-		// holding it is decided on it, one without on write attributes. So
-		// is every time set through an open whose grant decides.
+		// holding it is decided on it, one without on write attributes.
 		//
 		// ponytail: a touch, and a truncate that sets the server's time as
-		// well, reads the file's rights twice, Rights then Decide. Decide once on either right when the chokepoint takes a
-		// want any of whose rights grants, if SETATTR shows in a profile.
-		got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
-		if err != nil {
-			return vfs.WCC{}, storeErr(err)
+		// well, reads the file's rights twice, Rights then Decide. Decide
+		// once on either right when the chokepoint takes a want any of whose
+		// rights grants, if SETATTR shows in a profile.
+		if grant != nil {
+			touch = authz.Holds(*grant, entity.WriteData)
+		} else {
+			got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
+			if err != nil {
+				return vfs.WCC{}, storeErr(err)
+			}
+			touch = got != 0
 		}
-		if touch = got&entity.WriteData != 0; touch {
+		if touch {
 			want = want&^entity.WriteAttributes | entity.WriteData
 		}
 	}
@@ -406,16 +413,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if want != 0 {
 		var err error
-		if grant != nil {
-			err = fs.authz.DecideSecurity(ctx, a.caller, vfs.OpSetAttr, *grant, t.H, want)
-		} else if !viaOpen && turnsLockFlags(f, ch) {
-			err = fs.authz.DecideLockFlags(ctx, a.caller, t.H)
+		if !viaOpen && turnsLockFlags(f, ch) {
+			err = storeErr(fs.authz.DecideLockFlags(ctx, a.caller, t.H, grant))
 		} else {
-			err = fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want)
+			err = fs.decide(ctx, a, vfs.OpSetAttr, t.H, want, grant)
 		}
 		if err != nil {
-			err = storeErr(err)
-			if ownerOnly(a.caller.Identity, f, ch, asked) && errors.Is(err, vfs.ErrAccess) {
+			if grant == nil && ownerOnly(a.caller.Identity, f, ch, asked) && errors.Is(err, vfs.ErrAccess) {
 				err = vfs.ErrPerm
 			}
 			return vfs.WCC{}, err
@@ -427,11 +431,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
 	}
 	who, key := a.who(), keyOf(f)
-	// onOpen: times set by a caller other than the owner, through an open or
-	// a lock state taken under one, which open state admits only on a grant
-	// holding write attributes; any other change, a writer's touch and one
-	// through a delegation, which lends no access, included, keeps the
-	// caller's own rights (RFC 17 §3.1).
+	// onOpen: times set by a caller other than the owner, through an open not
+	// named by its ID or a lock state taken under one, which open state admits
+	// only on a grant holding write attributes; any other change such an open
+	// carries, a writer's touch and one through a delegation, which lends no
+	// access, included, keeps the caller's own rights (RFC 17 §3.1).
 	//
 	// decision: a non-owner whose ACL entry grants write attributes is judged
 	// on the open too, so its time set through an open lacking them is refused
@@ -443,7 +447,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if grant != nil {
 		id.Privileged = grant.Privileged // as the store judges it
 	}
-	onOpen := t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
+	onOpen := grant == nil && t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
 	// before the store's ownership rules judge the change's values, so a
@@ -560,7 +564,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		applied = true
 	}
 	if size {
-		if err := fs.truncate(ctx, a, t.H, f, ch.Attrs, suspended); err != nil {
+		if err := fs.truncate(ctx, a, t, f, ch.Attrs, suspended); err != nil {
 			if applied {
 				// What the store committed is reported, as a full change is.
 				part := ch
@@ -576,18 +580,18 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	return w, nil
 }
 
-// security is the grant of the open t names, which decides a read or a change
-// of its file's security made through it (RFC 17 §4.6); nil for a call through
-// none, which is decided afresh. An open that is gone or disconnected, another
-// caller's, or one of another file is refused. A named stream has no security
-// of its own: its open's grant is on its file's.
+// grantOf is the grant of the open t names by its ID, which decides what is
+// changed of its file through it, or read of its security (RFC 17 §4.6); nil for
+// a call through none, which is decided afresh. An open that is gone or
+// disconnected, another caller's, or one of another file is refused. A named
+// stream has no security of its own: its open's grant is on its file's.
 //
 // decision: only an open named by its ID decides one. An NFSv4 SETATTR's
 // stateid names the open its size goes through (RFC 8881 §18.30), whose access
 // is read and write alone, so deciding an ACL or an owner beside the size by it
 // would refuse what the same request without the size is allowed. Overturned by
 // a protocol that changes security through an open it names otherwise.
-func (fs *Filesystem) security(ctx context.Context, a *admitted, t vfs.Target) (*entity.OpenGrant, error) {
+func (fs *Filesystem) grantOf(ctx context.Context, a *admitted, t vfs.Target) (*entity.OpenGrant, error) {
 	if t.Open == nil || t.Open.Open == 0 {
 		return nil, nil
 	}
@@ -597,6 +601,15 @@ func (fs *Filesystem) security(ctx context.Context, a *admitted, t vfs.Target) (
 	}
 	g.File = fileOf(t.H)
 	return &g, nil
+}
+
+// decide decides want of the file h for op: by grant, the one of the open the
+// call names by its ID, or afresh for nil.
+func (fs *Filesystem) decide(ctx context.Context, a *admitted, op vfs.Op, h vfs.Handle, want vfs.Access, grant *entity.OpenGrant) error {
+	if grant != nil {
+		return storeErr(fs.authz.DecideByGrant(ctx, a.caller, op, *grant, h, want))
+	}
+	return storeErr(fs.authz.Decide(ctx, a.caller, op, h, nil, nil, want))
 }
 
 // turnsLockFlags reports whether ch changes no more of f than its immutable and
@@ -667,9 +680,9 @@ func moved(f vfs.File, ch vfs.Attrs) (c quota.Charge, scopes []vfs.QuotaScope) {
 // caller's change has cleared setuid and setgid in a committed change, as a
 // write's does, which changes the mode alone; a change naming the mode sets
 // it explicitly instead. It leaves alone the times suspended names.
-func (fs *Filesystem) truncate(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, ch vfs.Attrs, suspended entity.TimeMask) error {
+func (fs *Filesystem) truncate(ctx context.Context, a *admitted, t vfs.Target, f vfs.File, ch vfs.Attrs, suspended entity.TimeMask) error {
 	if !ch.Changes(entity.AttrMode) {
-		if _, err := fs.clearSetID(ctx, a, h, f, false); err != nil {
+		if _, err := fs.clearSetID(ctx, a, t, f, false); err != nil {
 			return err
 		}
 	}
@@ -801,18 +814,13 @@ func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, part
 		}
 		return vfs.ACLView{ACL: acl}, nil
 	}
-	grant, err := fs.security(ctx, a, t)
+	grant, err := fs.grantOf(ctx, a, t)
 	if err != nil {
 		return vfs.ACLView{}, err
 	}
 	if want := partRights(parts, entity.ReadACL); want != 0 {
-		if grant != nil {
-			err = fs.authz.DecideSecurity(ctx, a.caller, vfs.OpGetACL, *grant, t.H, want)
-		} else {
-			err = fs.authz.Decide(ctx, a.caller, vfs.OpGetACL, t.H, nil, nil, want)
-		}
-		if err != nil {
-			return vfs.ACLView{}, storeErr(err)
+		if err := fs.decide(ctx, a, vfs.OpGetACL, t.H, want, grant); err != nil {
+			return vfs.ACLView{}, err
 		}
 	}
 	view, err := fs.meta.Files().ACL(ctx, a.caller.Identity, t.H, parts, grant)
@@ -821,8 +829,7 @@ func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, part
 
 // SetACL stores acl on t's file, and the mode it implies, as SetAttr's set
 // of the access list and its flags, with the audit list and its flags when
-// acl carries audit entries: their rights are partRights', decided against the
-// file whether or not t names an open, a set naming no
+// acl carries audit entries: their rights are partRights', a set naming no
 // audit list keeps the stored one for every caller, and one the store
 // cannot store as given is ErrInvalid before anything is held or recalled.
 func (fs *Filesystem) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {
@@ -832,8 +839,8 @@ func (fs *Filesystem) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl 
 	}
 	check := func() error { return storeErr(set.Check()) }
 	return fs.change(ctx, c, t, vfs.OpSetACL, partRights(set.Parts, entity.WriteACL), openstate.ChangeAttrs|openstate.ChangeSecurity, check,
-		func(a *admitted, _ vfs.File) error {
-			_, err := fs.meta.Files().SetAttrs(ctx, a.caller.Identity, t.H, entity.Attrs{}, nil, &set, nil)
+		func(a *admitted, grant *entity.OpenGrant) error {
+			_, err := fs.meta.Files().SetAttrs(ctx, a.caller.Identity, t.H, entity.Attrs{}, nil, &set, grant)
 			return storeErr(err)
 		})
 }
@@ -874,7 +881,7 @@ func (fs *Filesystem) xattrs(ctx context.Context, a *admitted, h vfs.Handle) ([]
 // every change of its xattrs holds.
 func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpSetXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
-		func(a *admitted, _ vfs.File) error {
+		func(a *admitted, grant *entity.OpenGrant) error {
 			if err := metadata.CheckXattr(x); err != nil {
 				return storeErr(err)
 			}
@@ -894,7 +901,7 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 					return vfs.ErrNotFound
 				}
 			}
-			return storeErr(fs.meta.Files().SetXattr(ctx, a.caller.Identity, t.H, x))
+			return storeErr(fs.meta.Files().SetXattr(ctx, a.caller.Identity, t.H, x, grant))
 		})
 }
 
@@ -902,8 +909,8 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 // store's Files.ChangeXattrs matches and bounds them.
 func (fs *Filesystem) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target, xs []vfs.Xattr) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpChangeXattrs, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
-		func(a *admitted, _ vfs.File) error {
-			return storeErr(fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, t.H, xs))
+		func(a *admitted, grant *entity.OpenGrant) error {
+			return storeErr(fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, t.H, xs, grant))
 		})
 }
 
@@ -912,11 +919,11 @@ func (fs *Filesystem) ChangeXattrs(ctx context.Context, c vfs.Call, t vfs.Target
 // such name is stored; one not there is ErrNotFound.
 func (fs *Filesystem) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpRemoveXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
-		func(a *admitted, _ vfs.File) error {
+		func(a *admitted, grant *entity.OpenGrant) error {
 			if err := metadata.CheckXattr(vfs.Xattr{Name: name}); err != nil {
 				return storeErr(err)
 			}
-			return storeErr(fs.meta.Files().RemoveXattr(ctx, a.caller.Identity, t.H, name))
+			return storeErr(fs.meta.Files().RemoveXattr(ctx, a.caller.Identity, t.H, name, grant))
 		})
 }
 
@@ -965,9 +972,10 @@ func (fs *Filesystem) Access(ctx context.Context, c vfs.Call, h, parent vfs.Hand
 
 // change is one change to t's file other than SetAttr's: check, when set,
 // refusing its arguments before anything is held, then held as hold holds
-// it, want decided for op, what admitted by open state, then do, answered
-// with the file's WCC.
-func (fs *Filesystem) change(ctx context.Context, c vfs.Call, t vfs.Target, op vfs.Op, want vfs.Access, what openstate.ChangeMask, check func() error, do func(*admitted, vfs.File) error) (vfs.WCC, error) {
+// it, want decided for op, by the grant of the open t names by its ID where it
+// names one, what admitted by open state, then do, handed that grant or nil,
+// answered with the file's WCC.
+func (fs *Filesystem) change(ctx context.Context, c vfs.Call, t vfs.Target, op vfs.Op, want vfs.Access, what openstate.ChangeMask, check func() error, do func(*admitted, *entity.OpenGrant) error) (vfs.WCC, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.WCC{}, err
@@ -983,13 +991,17 @@ func (fs *Filesystem) change(ctx context.Context, c vfs.Call, t vfs.Target, op v
 		return vfs.WCC{}, err
 	}
 	defer release()
-	if err := fs.authz.Decide(ctx, a.caller, op, t.H, nil, nil, want); err != nil {
-		return vfs.WCC{}, storeErr(err)
+	grant, err := fs.grantOf(ctx, a, t)
+	if err != nil {
+		return vfs.WCC{}, err
+	}
+	if err := fs.decide(ctx, a, op, t.H, want, grant); err != nil {
+		return vfs.WCC{}, err
 	}
 	if err := fs.checks.CheckChange(ctx, a.who(), keyOf(f), t.Open, what); err != nil {
 		return vfs.WCC{}, openErr(err)
 	}
-	if err := do(a, f); err != nil {
+	if err := do(a, grant); err != nil {
 		return vfs.WCC{}, err
 	}
 	w := fs.wcc(ctx, a, t.H, f)

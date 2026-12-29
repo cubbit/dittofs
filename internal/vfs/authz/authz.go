@@ -101,10 +101,10 @@ func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.
 	return err
 }
 
-// DecideSecurity decides want of the file h through an open whose grant is g,
-// for a read or a change of its security: g stands for the walk Decide would
-// make, and the share grant and the file's flags are still decided.
-func (a Authz) DecideSecurity(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h vfs.Handle, want vfs.Access) error {
+// DecideByGrant decides want of the file h through an open whose grant is g:
+// g stands for the walk Decide would make, and the share grant and the file's
+// flags are still decided.
+func (a Authz) DecideByGrant(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h vfs.Handle, want vfs.Access) error {
 	err := a.Files.AuthorizeThrough(ctx, c.Identity, h, g, want)
 	a.audit(ctx, c, op, h, nil, want, err)
 	return err
@@ -112,9 +112,10 @@ func (a Authz) DecideSecurity(ctx context.Context, c Caller, op vfs.Op, g entity
 
 // DecideLockFlags is Decide on a change that turns the immutable and
 // append-only flags of the file h names and nothing else, which a privileged
-// caller may make on a file holding either.
-func (a Authz) DecideLockFlags(ctx context.Context, c Caller, h vfs.Handle) error {
-	err := a.Files.AuthorizeLockFlags(ctx, c.Identity, h)
+// caller may make on a file holding either; through the open whose grant is g,
+// nil for none, which then says who is privileged and what it may change.
+func (a Authz) DecideLockFlags(ctx context.Context, c Caller, h vfs.Handle, g *entity.OpenGrant) error {
+	err := a.Files.AuthorizeLockFlags(ctx, c.Identity, h, g)
 	a.audit(ctx, c, vfs.OpSetAttr, h, nil, entity.WriteAttributes, err)
 	return err
 }
