@@ -642,7 +642,7 @@ func TestLockReplayOnAPlainOpen(t *testing.T) {
 // An SMB request's I/O check, with its entry into its open's channel sequence and its
 // leaving it, goes on while the index's mutex, the client area's and the owner
 // sequences' are all held, as a client's end holds the index for its walk. Catches a
-// mutex the whole node shares taken on every read and write.
+// mutex the whole node shares taken on every read and write in a session.
 func TestIOTakesNoSharedMutex(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, smbMachine("pc-a"))
