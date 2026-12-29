@@ -9,11 +9,12 @@ ports and uninstalling. For a first run on your own machine, follow
 DittoFS ships two programs: `dfs`, the server, and `dfsctl`, the client of its
 management API.
 
-> **No release ships this version yet.** The packages, the install script, Homebrew,
-> Scoop and the published Docker images install the released server, which uses a
-> different config file and does not have `dfs init` as described here. To run this
-> version, [build it from source](#build-from-source), or
-> [build the Docker image yourself](#build-the-image).
+> **This version is a release candidate, `v1.0.0-rc1`.** Its archives and packages are on
+> the [releases page](https://github.com/cubbit/dittofs/releases), and its Docker image is
+> `marmos91c/dittofs:v1.0.0-rc1`. Homebrew, Scoop, the install script, the APT and YUM
+> repositories and the Docker image's `latest` tag still install the released server,
+> v0.37.0, which uses a different config file and does not have `dfs init` as described
+> here. You can also [build this version from source](#build-from-source).
 
 > **On this version**, NFS is served once its adapter is enabled
 > (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so steps that
@@ -35,7 +36,9 @@ Then continue with [Getting started](getting-started.md#2-write-the-config-file)
 
 ## Package managers
 
-These install the released server today (see the note above).
+These install the released server, v0.37.0, today. For the release candidate, download
+its package or archive from the [releases page](https://github.com/cubbit/dittofs/releases)
+(see the note above).
 
 | System | Install |
 |--------|---------|
@@ -143,18 +146,21 @@ sudo dfsctl login --server /run/dittofs/dfs.sock --username admin
 ## Docker
 
 Multi-architecture images (`linux/amd64`, `linux/arm64`) are published on Docker Hub
-as `marmos91c/dittofs`. They hold the released server today.
+as `marmos91c/dittofs`. This version is `marmos91c/dittofs:v1.0.0-rc1`; `latest` holds the
+released server, v0.37.0, today.
 
 ### Build the image
 
-To run this version, build the image from your clone:
+To run this version, pull `marmos91c/dittofs:v1.0.0-rc1`, or build the image from your
+clone:
 
 ```bash
 cd dittofs
 docker build -t dittofs:dev .
 ```
 
-Use `dittofs:dev` in place of `marmos91c/dittofs:latest` below.
+Use `marmos91c/dittofs:v1.0.0-rc1` or `dittofs:dev` in place of `marmos91c/dittofs:latest`
+below.
 
 ### Single container
 

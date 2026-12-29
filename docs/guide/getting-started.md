@@ -20,9 +20,12 @@ DittoFS has two programs:
 
 ## 1. Build from source
 
-This guide describes the new node (v2), which no release ships yet. Homebrew, the
-install script, the packages and the Docker image all install the released server,
-which works differently. So build both programs from the `develop` branch.
+This guide describes the new node (v2), first released as the release candidate
+`v1.0.0-rc1`. Homebrew, the install script, the package repositories and the Docker
+image's `latest` tag still install v0.37.0, which works differently. So build both
+programs from the `develop` branch, or install the release candidate from the
+[releases page](https://github.com/cubbit/dittofs/releases) and go to
+[step 2](#2-write-the-config-file).
 You need [Go](https://go.dev/dl/) 1.26 or later and `git`.
 
 ```bash
