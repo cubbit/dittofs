@@ -32,13 +32,14 @@ func (x *writeRequest) DecodeWire(b []byte, v uint32) (int, error) {
 	if _, err := p.DecodeWire(b, v); err != nil {
 		return n, err
 	}
-	if p.DataOffset > maxDataOffset {
+	// The codec holds only data to its message, and an empty WRITE has none.
+	if p.DataOffset > maxDataOffset || int(p.DataOffset) > wire.HeaderLen+len(b) {
 		return n, errDataOffset
 	}
 	return n, checkChannel(x.Channel, v)
 }
 
-var errDataOffset = errors.New("smb: a WRITE whose data starts past 256 bytes")
+var errDataOffset = errors.New("smb: a WRITE whose data starts past 256 bytes or its message")
 
 // writeMessage is MS-SMB2 2.2.21's WRITE request.
 type writeMessage struct {

@@ -47,7 +47,8 @@ func TestAWriteOnAShareMadeReadOnly(t *testing.T) {
 }
 
 // A WRITE's data starts at most 256 bytes from its header (MS-SMB2 3.3.5.13),
-// wherever before that the client put it.
+// wherever before that the client put it, and no further than its message ends,
+// though it holds no byte.
 func TestWhereAWritesDataMayStart(t *testing.T) {
 	const place, at = wire.HeaderLen + 2, 0x70
 	f := newOpenFile(t, nil)
@@ -65,6 +66,19 @@ func TestWhereAWritesDataMayStart(t *testing.T) {
 		}
 		if rep := f.sends(t, 0x0311, msg, due...); rep.Status != c.want {
 			t.Errorf("data at %#x: status %#x, want %#x", c.start, uint32(rep.Status), uint32(c.want))
+		}
+	}
+	for _, c := range []struct {
+		start int
+		want  core.Status
+		due   []vfs.Op
+	}{
+		{at, 0, []vfs.Op{vfs.OpWrite}}, {at + 1, statusInvalidParameter, nil}, {0x100, statusInvalidParameter, nil},
+	} {
+		msg := writeOf(f.id, 0, 0, nil)
+		binary.LittleEndian.PutUint16(msg[place:], uint16(c.start))
+		if rep := f.sends(t, 0x0311, msg, c.due...); rep.Status != c.want {
+			t.Errorf("no data, at %#x of %#x bytes: status %#x, want %#x", c.start, len(msg), uint32(rep.Status), uint32(c.want))
 		}
 	}
 }

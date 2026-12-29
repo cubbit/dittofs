@@ -92,7 +92,18 @@ func newOpenFile(t *testing.T, content []byte) *openFile {
 // opens opens the file for reading and writing, as a CREATE does.
 func (f *openFile) opens(t *testing.T, writeThrough bool) wire.FileID {
 	t.Helper()
-	res, err := f.Mem.Open(t.Context(), f.call, vfs.OpenRequest{H: f.file, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData})
+	return f.adds(t, vfs.ReadData|vfs.WriteData, writeThrough)
+}
+
+// grants opens the file with access and nothing more.
+func (f *openFile) grants(t *testing.T, access vfs.Access) wire.FileID {
+	t.Helper()
+	return f.adds(t, access, false)
+}
+
+func (f *openFile) adds(t *testing.T, access vfs.Access, writeThrough bool) wire.FileID {
+	t.Helper()
+	res, err := f.Mem.Open(t.Context(), f.call, vfs.OpenRequest{H: f.file, Disposition: vfs.OpenExisting, Access: access})
 	if err != nil {
 		t.Fatal(err)
 	}

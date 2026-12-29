@@ -38,12 +38,23 @@ func TestLendOfNoByteReleasesTheBuffer(t *testing.T) {
 	}
 }
 
-// A pool that refuses the charge leaves a READ a buffer of its own.
-func TestAReadPastThePoolHasItsOwnBuffer(t *testing.T) {
-	budget := resources.NewWaitBudget("read", 1)
-	buf := ReadBuffer(resources.NewBufPool(budget), 4096)
-	if len(buf.B) != 4096 || budget.Reserved() != 0 {
-		t.Errorf("a buffer of %d bytes, %d charged; want 4096 and none", len(buf.B), budget.Reserved())
+// A READ has a buffer of its own where the pool refuses the charge, where there is
+// no pool, and where it asks no byte, which would keep one from another READ.
+func TestAReadOutsideThePoolHasItsOwnBuffer(t *testing.T) {
+	small, large := resources.NewWaitBudget("read", 1), resources.NewWaitBudget("read", 1<<20)
+	for _, c := range []struct {
+		name string
+		pool *resources.BufPool
+		n    int
+	}{
+		{"past the pool", resources.NewBufPool(small), 4096},
+		{"with no pool", nil, 4096},
+		{"of no byte", resources.NewBufPool(large), 0},
+	} {
+		buf := ReadBuffer(c.pool, c.n)
+		if held := small.Reserved() + large.Reserved(); len(buf.B) != c.n || held != 0 {
+			t.Errorf("%s: a buffer of %d bytes, %d charged; want %d and none", c.name, len(buf.B), held, c.n)
+		}
+		Lend(buf, 0)
 	}
-	Lend(buf, 0)
 }

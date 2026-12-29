@@ -18,13 +18,15 @@ func NewReadPool() *resources.BufPool {
 	return resources.NewBufPool(resources.NewWaitBudget("read", math.MaxInt64))
 }
 
-// ReadBuffer is a buffer of n bytes for a READ's data, from pool or, where
-// pool's budget refuses the charge, a fresh one. Whoever draws it hands it to
-// Lend or releases it.
+// ReadBuffer is a buffer of n bytes for a READ's data, from pool or, where pool
+// is nil, n is 0 or pool's budget refuses the charge, a fresh one. Whoever draws
+// it hands it to Lend or releases it.
 func ReadBuffer(pool *resources.BufPool, n int) *resources.Buf {
-	if b, ok := pool.TryGet(netip.Addr{}, n); ok {
-		b.B = b.B[:n]
-		return b
+	if pool != nil && n > 0 {
+		if b, ok := pool.TryGet(netip.Addr{}, n); ok {
+			b.B = b.B[:n]
+			return b
+		}
 	}
 	return &resources.Buf{B: make([]byte, n)}
 }

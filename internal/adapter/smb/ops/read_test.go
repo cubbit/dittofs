@@ -49,6 +49,31 @@ func TestAReadAtTheEndOfTheFile(t *testing.T) {
 	}
 }
 
+// A READ goes through an open granted read data or execute, as a Windows server
+// takes it, and through one granted neither is STATUS_ACCESS_DENIED.
+func TestTheRightAReadNeeds(t *testing.T) {
+	content := pattern(5)
+	f := newOpenFile(t, content)
+	if _, err := f.Mem.SetAttr(t.Context(), f.Mem.Admin(), vfs.Target{H: f.file}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o777)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		access vfs.Access
+		status core.Status
+	}{
+		{"read data", vfs.ReadData, 0},
+		{"execute", vfs.Execute | vfs.ReadAttributes, 0},
+		{"read attributes", vfs.ReadAttributes, statusAccessDenied},
+		{"write data", vfs.WriteData, statusAccessDenied},
+	} {
+		rep := f.sends(t, 0x0311, readOf(f.grants(t, c.access), 0, 5, 0))
+		if rep.Status != c.status || (c.status == 0 && !bytes.Equal(rep.Msg[wire.HeaderLen:], readBody(content))) {
+			t.Errorf("%s: status %#x and % x; want %#x", c.name, uint32(rep.Status), rep.Msg[wire.HeaderLen:], uint32(c.status))
+		}
+	}
+}
+
 // A Read that fails after some bytes answers them where they reach MinimumCount,
 // and its own error otherwise, with no byte: never the end of the file.
 func TestAReadThatFailsPartWay(t *testing.T) {

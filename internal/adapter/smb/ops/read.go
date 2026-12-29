@@ -74,7 +74,8 @@ func (x *readResponse) Release() {
 const readFixed = 16
 
 // errEndOfFile is a READ that ends at the file's end short of what its client
-// takes for a success.
+// takes for a success, or one whose MinimumCount is above its Length, which no
+// read reaches wherever in the file it is.
 var errEndOfFile = errors.New("smb: a read past the end of the file")
 
 // checkChannel refuses a READ or a WRITE at dialect v whose data travels by
