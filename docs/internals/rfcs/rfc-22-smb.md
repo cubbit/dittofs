@@ -1179,12 +1179,12 @@ Its response carries the share's `ExportPolicy.SMB`:
   > connect would refuse every client that signs in without session encryption
   > and expects the share flag to switch it on, which is how Windows clients
   > reach an encrypting share. The server sends nothing in clear but the tree
-  > connect reply and three refusals: of a request that is unsigned or whose
-  > signature is wrong ([§4.1](#4.1%20Signing%20in)), of a plain request in one
-  > chain with the tree connect, and of one whose session has ended. A client's
-  > plain `CANCEL` is taken. None of these carries file data. Revisit if a
-  > deployment must refuse any session that does not encrypt from its first
-  > message; that is a session-level setting, not this share flag.
+  > connect reply and refusals that carry no file data, such as of a request that
+  > is malformed, unsigned or whose signature is wrong
+  > ([§4.1](#4.1%20Signing%20in)), of a plain request in one chain with the tree
+  > connect, and of one whose session has ended. A client's plain `CANCEL` is
+  > taken. Revisit if a deployment must refuse any session that does not encrypt
+  > from its first message; that is a session-level setting, not this share flag.
 - **Guest.** A guest session may connect to the share (§4.1); off by
   default, and of no effect on a share that encrypts. Nothing on the wire.
 - **Continuously available.** The share is marked continuously available and

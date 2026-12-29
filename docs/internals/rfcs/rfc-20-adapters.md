@@ -4162,8 +4162,8 @@ encrypted SMB message, the inner one. A connection with no transform has no
   one in it is encrypted under the transform's session, as 3.3.4.1.4 encrypts
   every response to an encrypted request; one MS-SMB2 disconnects for, or lets
   the server disconnect for (too short to be a header, misaligned, naming a
-  command code no request carries, or naming another session, or its own once a
-  `LOGOFF` before it in the record has ended it), closes the
+  command code no request carries, or naming another session, or, unrelated, its
+  own once a `LOGOFF` before it in the record has ended it), closes the
   connection (3.3.5.2.1.1, 3.3.5.2.6; RFC 22 §16.5). A
   message `Unwrap` refused is answered under the header `Unwrap` returns with
   its refusal, which carries two facts for `Wrap`: the key to sign the answer
