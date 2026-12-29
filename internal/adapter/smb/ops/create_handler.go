@@ -104,6 +104,8 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	}
 	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
 	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
+	open.SequentialOnly = a.CreateOptions&wire.FileSequentialOnly != 0
+	open.Directory, open.Symlink = res.File.IsDir(), res.File.Type == vfs.TypeSymlink
 	if open.ID, err = s.Files.Add(open); err != nil {
 		open.Release()
 		if errors.Is(err, core.ErrNoTree) {
@@ -193,9 +195,7 @@ func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, 
 	}
 	// name::$DATA names a file's data, which a directory has none of.
 	req.NonDirectory = req.NonDirectory || form == pathData
-	for _, ea := range a.Asked.EAs {
-		req.Create.Xattrs = append(req.Create.Xattrs, vfs.Xattr{Name: bytes.Clone(ea.Name), Value: bytes.Clone(ea.Value)})
-	}
+	req.Create.Xattrs = xattrs(a.Asked.EAs)
 	if w := a.Asked.TimeWarp; w != nil {
 		req.Snapshot = translate.SnapshotToken(w.Timestamp)
 	}
@@ -260,6 +260,17 @@ func descriptorError(err error) error {
 		refused = errDescriptorGroup
 	}
 	return fmt.Errorf("%w: %v", refused, err)
+}
+
+// xattrs is the attributes that eas, a CREATE's or a SET_INFO's list, names, each a
+// copy, since the request's bytes go back to their pool. An entry's Flags are
+// dropped: the store keeps none.
+func xattrs(eas []createEA) []vfs.Xattr {
+	var xs []vfs.Xattr
+	for _, ea := range eas {
+		xs = append(xs, vfs.Xattr{Name: bytes.Clone(ea.Name), Value: bytes.Clone(ea.Value)})
+	}
+	return xs
 }
 
 // unservedContexts refuses the contexts of a CREATE that may not stand
