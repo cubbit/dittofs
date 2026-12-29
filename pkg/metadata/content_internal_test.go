@@ -649,11 +649,42 @@ func TestCommitRefusals(t *testing.T) {
 		}
 		return nil
 	})
+	// A ref every read would refuse is never written.
+	epoch := entity.JournalVersion{7: 1, 15: 2}
+	for _, tc := range []struct {
+		name string
+		harm func(*entity.ChunkRef)
+	}{
+		{"a negative skip", func(c *entity.ChunkRef) { c.Skip = -1 }},
+		{"a skip past the largest offset", func(c *entity.ChunkRef) { c.Skip = entity.EndOfFile - mib + 1 }},
+		{"a negative offset", func(c *entity.ChunkRef) { c.Offset = -1 }},
+		{"an end past the largest offset", func(c *entity.ChunkRef) { c.Offset, c.Length = 500, entity.EndOfFile-499 }},
+		{"an oldest version with an epoch", func(c *entity.ChunkRef) { c.Oldest = epoch }},
+		{"a newest version with an epoch", func(c *entity.ChunkRef) { c.Newest = epoch }},
+	} {
+		bad := ref(0, mib, chunk(3), 2, 2)
+		tc.harm(&bad)
+		if _, err := f.tryCommit(f.name(), file, carry(chunk(3)), bad); !errors.Is(err, ErrInconsistent) || !strings.Contains(err.Error(), "a commit's ref at") {
+			t.Errorf("a ref with %s: %v, want ErrInconsistent naming the ref", tc.name, err)
+		}
+	}
 	other := entity.NamespaceID{1}
 	if err := f.s.Content().Intend(ctx, other, f.name(), Intent{}); err != nil {
 		t.Fatal(err)
 	}
 	f.checkCounts()
+}
+
+// A ref whose skip and end reach the largest offset, and no further, commits
+// and reads back.
+func TestCommitRefAtLargestOffset(t *testing.T) {
+	f := newContentFix(t, nil)
+	last := ref(entity.EndOfFile-mib, mib, chunk(1), 1, 1)
+	last.Skip = entity.EndOfFile - mib
+	f.commit(f.file(entity.EndOfFile), carry(chunk(1)), last)
+	if err := f.s.Check(context.Background()); err != nil {
+		t.Error(err)
+	}
 }
 
 // RFC 6 §3.5: an all-zero chunk is a zero ref, never stored or counted.

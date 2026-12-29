@@ -162,9 +162,10 @@ func FuzzRemovalRecord(f *testing.F) {
 
 // FuzzRef decodes any bytes as a ref record's value. Nothing panics; a
 // refusal is an undecodable file record; what it accepts is a live ref with
-// the file and offset its key named, bytes to cover inside its chunk and
-// versions with no epoch, written back as the very bytes it read, so those
-// bytes decode to the same ref.
+// the file and offset its key named, a skip of zero or more, a length above
+// zero that runs past the largest offset neither from the offset nor from the
+// skip, and versions with no epoch, written back as the very bytes it read, so
+// those bytes decode to the same ref.
 func FuzzRef(f *testing.F) {
 	valid := encodeRef(fuzzRef)
 	f.Add(int64(0), valid)
@@ -184,9 +185,11 @@ func FuzzRef(f *testing.F) {
 		damaged.Length = length
 		f.Add(int64(1<<20), encodeRef(damaged))
 	}
-	damaged := fuzzRef
-	damaged.Skip = -1
-	f.Add(int64(0), encodeRef(damaged))
+	for _, skip := range []int64{-1, math.MaxInt64} {
+		damaged := fuzzRef
+		damaged.Skip = skip
+		f.Add(int64(0), encodeRef(damaged))
+	}
 
 	f.Fuzz(func(t *testing.T, offset int64, value []byte) {
 		c, err := decodeRef(fuzzFile, offset, value)
@@ -202,7 +205,7 @@ func FuzzRef(f *testing.F) {
 		if c.Oldest.Epoch() != 0 || c.Newest.Epoch() != 0 {
 			t.Fatalf("value %x: accepted versions %x and %x, want any with an epoch refused", value, c.Oldest, c.Newest)
 		}
-		if c.Skip < 0 || c.Length <= 0 || c.Offset < 0 || c.Length > math.MaxInt64-c.Offset {
+		if c.Skip < 0 || c.Length <= 0 || c.Offset < 0 || c.Length > math.MaxInt64-c.Offset || c.Skip > math.MaxInt64-c.Length {
 			t.Fatalf("value %x: accepted skip %d and length %d at %d", value, c.Skip, c.Length, c.Offset)
 		}
 		if again := encodeRef(c); !bytes.Equal(again, value) {

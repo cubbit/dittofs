@@ -59,9 +59,10 @@ func decodeRef(file entity.FileID, offset int64, b []byte) (entity.ChunkRef, err
 	if err := checkEpochs(r, c.Oldest, c.Newest); err != nil {
 		return entity.ChunkRef{}, fileRecord(err)
 	}
-	// A commit refuses an empty ref, and a negative skip starts before the
-	// chunk. An end past EndOfFile wraps below the start.
-	if c.Length == 0 || c.Skip < 0 {
+	// A commit refuses an empty ref, a negative skip starts before the chunk,
+	// and a skip that wraps past its length would turn negative in a cut. An
+	// end past EndOfFile wraps below the start.
+	if c.Length == 0 || c.Skip < 0 || c.Skip+c.Length < c.Skip {
 		return entity.ChunkRef{}, fileRecord(fmt.Errorf("%w: ref at %d with skip %d and length %d", errMalformed, offset, c.Skip, c.Length))
 	}
 	if err := checkExtent("ref", offset, c.End()); err != nil {
