@@ -400,7 +400,9 @@ func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 // io admits I/O of n bytes from off to the file ref names for op, takes the
 // file's admission lock and reads it, then judges the caller. A write is
 // ErrReadOnly while the share or the client holds the caller to read-only,
-// whatever it comes through. Through an open or a lock state open state alone
+// whatever it comes through. Through an open that may write it is ErrAccess while
+// the caller's grant on the share is read-only now, whatever it was at the open
+// (RFC 19 §3.1). Otherwise, through an open or a lock state, open state alone
 // judges it, refusing any principal but the opener, NotYours, and any access
 // the open was not granted: a write starting below the file's size wants
 // write data, and one starting at or past it append data, so one holding
@@ -476,7 +478,10 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 	if err := fs.checks.CheckMode(ctx, a.who(), keyOf(f), ref, want); err != nil {
 		return fail(openErr(err))
 	}
-	if ref.Kind == openstate.RefAnonymous || ref.Kind == openstate.RefDelegated {
+	// The chokepoint refuses, and audits, any write under a read-only grant, so
+	// one through an open is put to it only then, and costs no read otherwise.
+	underReadGrant := write && a.caller.Access == entity.AccessRead
+	if ref.Kind == openstate.RefAnonymous || ref.Kind == openstate.RefDelegated || underReadGrant {
 		ask := want
 		if write && off >= f.Size {
 			// Either right admits an append. Asking Rights, which audits
