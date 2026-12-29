@@ -61,7 +61,9 @@ experimental.
   client. A provisioning file can declare most of the same records: settings,
   users, groups, shares, grants and quotas among them.
 
-- **More metrics, and Grafana dashboards** in `scripts/monitoring/`.
+- **New metrics, and Grafana dashboards** in `scripts/monitoring/`. The metrics
+  of 0.37.0 are gone, except `dittofs_build_info`, so dashboards and alerts built
+  on them need rewriting.
 
 ### Changed
 
@@ -92,12 +94,16 @@ These worked in 0.37.0 and are not in this release, among others:
 - The SQLite and PostgreSQL control-plane database: those records now live in
   the metadata store.
 - A metadata store and a block store per share, and the in-memory stores.
-- Uids and gids derived from the RID of an Active Directory user
-  (`idmap: rid`).
+- The RID of an Active Directory user as its uid (`idmap: rid`, and any user
+  without both `uidNumber` and `gidNumber`). A user with no `uidNumber` now gets
+  an allocated uid. With `identity.id_source` set to `sssd`, every directory user
+  gets the uid SSSD computes instead.
 - Mutual TLS between `dfsctl` and the API (`--client-cert`, `--client-key`).
 - Seeing or ending the NFSv4 grace period by hand (`dfsctl grace`).
-- In NFS, the embedded portmapper (the node registers with the host's `rpcbind`
-  instead), delegations on NFSv4.0, directory delegations and `ALLOCATE`.
+- In NFS, the embedded portmapper, delegations on NFSv4.0, directory delegations
+  and `ALLOCATE`. The node registers its mount and lock services with the host's
+  `rpcbind`, but not NFS itself, so name the port when you mount.
+- Network discovery over mDNS and WS-Discovery.
 
 ### Known limitations
 
