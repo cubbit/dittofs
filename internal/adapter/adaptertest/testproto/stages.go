@@ -102,7 +102,7 @@ func (security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (cor
 // sealing a segment where it lies would change a buffer the reply only
 // borrows.
 func (security) Wrap(_ core.Header, reply *resources.Buf) error {
-	if !reply.Join() {
+	if !reply.Join(0) {
 		return errNoRoom
 	}
 	for off := 0; ; {

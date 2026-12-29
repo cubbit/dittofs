@@ -404,17 +404,17 @@ func (b *Buf) GrowHead(n int) bool {
 	return true
 }
 
-// Join makes b one part, b.B: every lent segment, and each of b's own parts,
-// copied after its first part in its array, in send order. The segments stay
-// retained until b's last Release. It reports false, changing nothing, when
-// the array's capacity cannot hold the whole, or b's own bytes no longer lie
-// in one array.
-func (b *Buf) Join() bool {
-	if len(b.ended) == 0 {
+// Join makes b one part, b.B: front bytes for the caller to write, and then
+// each of b's own parts and every lent segment, in send order, in b's own
+// array. The segments stay retained until b's last Release. It reports false,
+// changing nothing, when the array's capacity cannot hold the whole, or b's own
+// bytes no longer lie in one array.
+func (b *Buf) Join(front int) bool {
+	if len(b.ended) == 0 && front == 0 {
 		return true
 	}
-	head := b.ended[0]
-	total := len(b.B)
+	head := b.Head()
+	total := front + len(b.B)
 	for _, part := range b.ended {
 		total += len(part)
 	}
@@ -425,7 +425,7 @@ func (b *Buf) Join() bool {
 	// From the back: each own part lands at or past where it lies, so one
 	// moved never overwrites one not yet moved.
 	end := total - copy(all[total-len(b.B):], b.B)
-	for i := len(b.ended) - 1; i > 0; i-- {
+	for i := len(b.ended) - 1; i >= 0; i-- {
 		end -= copy(all[end-len(b.ended[i]):], b.ended[i])
 	}
 	b.B = all

@@ -3544,11 +3544,12 @@ var ErrParked = errors.New("core: parked")
 // needs, core releases the record's Buf with its receive reservation (§4.6).
 // The reply keeps a small-class reply reservation: the request's own when it
 // is of that class, else one taken before the request's own is released
-// (RFC 24 §3.3); a reply that would not fit is answered as its protocol
-// answers an overflow (RFC 22 §3.3): its encoder returns the protocol's
-// error, which the table maps, and the status goes out alone; an encoder that
-// writes past the buffer with no error is answered the fault status and
-// logged at error. A request already pending past its
+// (RFC 24 §3.3); a reply that would not fit with its header's ReplyLen beside
+// it, which counts what Wrap adds, is answered as its protocol answers an
+// overflow (RFC 22 §3.3): its encoder returns the protocol's error, which the
+// table maps, and the status goes out alone; an encoder that writes past that
+// room with no error is answered the fault status and logged at error. A
+// request already pending past its
 // interim (a LOCK re-driven after a hold, then blocked) gets no second
 // interim: its slot moves from held to parked. A parked request holds no
 // worker and no record and is not counted against the hold floor (§4.6):
@@ -4161,7 +4162,8 @@ encrypted SMB message, the inner one. A connection with no transform has no
   one in it is encrypted under the transform's session, as 3.3.4.1.4 encrypts
   every response to an encrypted request; one MS-SMB2 disconnects for, or lets
   the server disconnect for (too short to be a header, misaligned, naming a
-  command code no request carries, or naming another session), closes the
+  command code no request carries, or naming another session, or, unrelated, its
+  own once a `LOGOFF` before it in the record has ended it), closes the
   connection (3.3.5.2.1.1, 3.3.5.2.6; RFC 22 §16.5). A
   message `Unwrap` refused is answered under the header `Unwrap` returns with
   its refusal, which carries two facts for `Wrap`: the key to sign the answer
@@ -4606,7 +4608,7 @@ func (b *Buf) Attach(seg *Buf)                               // §5.3: ends b's 
 func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers     // §6.2: b's bytes in order, its own and every segment Attach lent, appended to dst with no copy: what the writer gathers into its one net.Buffers write, the framing aside
 func (b *Buf) Head() []byte                                  // §5.5: b's first part, the bytes before its first Attach, or B when it never attached: where a reply's header lies
 func (b *Buf) GrowHead(n int) bool                           // §5.5: the first part n bytes longer, b's own bytes after it moved n along its array, no segment moved; false, nothing changed, without the room
-func (b *Buf) Join() bool                                    // §5.5: b one part, B, its segments copied into its own array in send order, still retained to its release; false, nothing changed, without the room
+func (b *Buf) Join(front int) bool                           // §5.5: b one part, B, its segments copied into its own array in send order behind front bytes for the caller, a transform header's, still retained to its release; false, nothing changed, without the room
 ```
 
 - **Each `Server` builds its own.** `core` builds a `BufPool` over each budget

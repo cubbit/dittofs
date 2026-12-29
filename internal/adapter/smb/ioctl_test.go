@@ -223,6 +223,10 @@ type inTreeRouter struct {
 }
 
 func (r inTreeRouter) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
+	if prev != nil { // so the router judges a related member by what it resolved itself
+		s := prev.State.(*protocol.State)
+		s.Session, s.Tree, s.Files = nil, nil, nil
+	}
 	t, q, err := r.Router.Route(h, prev)
 	if q != nil {
 		s := q.State.(*protocol.State)

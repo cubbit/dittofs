@@ -895,13 +895,13 @@ one gateway node's memory; a client that loses the node signs in again.
 > that browse shares keep working. A guest reaches data only where an operator
 > chose to publish it unsigned, as with `guest ok` on a Samba share; Windows
 > Server and the common NAS products ship with guest access off, as this default
-> is. An encrypting share is excluded because its promise is that nothing
-> travels in clear but the tree connect reply and a plain `CANCEL`, and a
-> keyless session cannot keep it. The confinement is this RFC's, not RFC 18's,
-> so no admission rule elsewhere can widen it. Refuse keyless sessions outright
-> if §5.2's services are shown to leak what an unauthenticated caller must not
-> see; withdraw the guest flag if guest shares are shown to be reached by
-> sessions that meant to sign.
+> is. An encrypting share is excluded because its promise is that no file data
+> travels in clear ([§5.1](#5.1%20Share%20flags)), and a keyless session cannot
+> keep it. The confinement is this RFC's, not RFC 18's, so no admission rule
+> elsewhere can widen it. Refuse keyless sessions outright if §5.2's services
+> are shown to leak what an unauthenticated caller must not see; withdraw the
+> guest flag if guest shares are shown to be reached by sessions that meant to
+> sign.
 
 ### 4.2 Multichannel only within one node
 
@@ -1178,11 +1178,13 @@ Its response carries the share's `ExportPolicy.SMB`:
   > servers do (MS-SMB2 3.3.5.7). Refusing an unencrypted session at tree
   > connect would refuse every client that signs in without session encryption
   > and expects the share flag to switch it on, which is how Windows clients
-  > reach an encrypting share. Nothing travels in clear but the tree connect
-  > reply itself and a plain `CANCEL` ([§4.1](#4.1%20Signing%20in)), and
-  > neither carries file data. Revisit if a deployment must refuse any session
-  > that does not encrypt from its first message; that is a session-level
-  > setting, not this share flag.
+  > reach an encrypting share. The server sends nothing in clear but the tree
+  > connect reply and refusals that carry no file data, such as of a request that
+  > is malformed, unsigned or whose signature is wrong
+  > ([§4.1](#4.1%20Signing%20in)), of a plain request in one chain with the tree
+  > connect, and of one whose session has ended. A client's plain `CANCEL` is
+  > taken. Revisit if a deployment must refuse any session that does not encrypt
+  > from its first message; that is a session-level setting, not this share flag.
 - **Guest.** A guest session may connect to the share (§4.1); off by
   default, and of no effect on a share that encrypts. Nothing on the wire.
 - **Continuously available.** The share is marked continuously available and

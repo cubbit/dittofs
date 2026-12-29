@@ -369,7 +369,7 @@ func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 		// buffer of its own: a row that lends counts the data in its Bound,
 		// as NFSv3's READ does, so its reply's reservation holds it.
 		// Overturned by a row that lends bytes its Bound does not count.
-		if !reply.Join() {
+		if !reply.Join(0) {
 			return errors.New("nfs: RPCSEC_GSS: a reply whose lent segments its own room cannot hold to seal")
 		}
 	}

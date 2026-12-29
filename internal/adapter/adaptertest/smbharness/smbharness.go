@@ -37,7 +37,8 @@ type Reply struct {
 
 // Row runs q on the row of tab its header's command names. The header stage
 // a connection is served with reads the header and writes the reply's, from
-// the state its router gives the request, q's, so both are the server's own.
+// the State its router gives the request, so both are the server's own. The
+// row finds there what q's State holds, and what it does to it is in q's after.
 // It fails t as adaptertest's Run does, and stops it on a malformed header,
 // which reaches no row, and on a chain,
 // whose members a test runs one by one.
@@ -56,16 +57,31 @@ func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Rep
 	if h.Next() != 0 {
 		t.Fatalf("smbharness: the message is a chain, its next member at %d", h.Next())
 	}
-	if _, _, err := stages.Router.Route(h, &core.Request{State: q.State}); err != nil {
+	_, r, err := stages.Router.Route(h, nil)
+	if err != nil {
 		t.Fatalf("smbharness: the request's route: %v", err)
 	}
-	r := &core.Request{Call: q.Call, Version: q.Version, State: q.State}
+	r = &core.Request{Call: q.Call, Version: q.Version, State: r.State}
+	if q.State != nil {
+		s := r.State.(*protocol.State)
+		move(s, q.State)
+		s.Chained = h.Related() // the member before it is the one q.State is left by
+		defer move(q.State, s)
+	}
 	rep := rn.Run(t, tab, h.Op(), r, header.Args(rec, h), q.Expect)
 	var out resources.Buf
 	if err := header.Encode(h, rep.Status, &out); err != nil {
 		t.Fatalf("smbharness: the reply's header: %v", err)
 	}
 	return Reply{Status: rep.Status, Role: rep.Role, Msg: append(out.B, rep.Body...)}
+}
+
+// move gives to what the stages resolved into from: its connection, session,
+// tree and opens. The rest of a State is the router's.
+func move(to, from *protocol.State) {
+	to.Conn, to.Session, to.Files = from.Conn, from.Session, from.Files
+	to.Tree, to.TreeMade = from.Tree, from.TreeMade
+	to.Current, to.Slot = from.Current, from.Slot
 }
 
 // Field is bytes of a reply that Diff leaves out: a value the in-memory
