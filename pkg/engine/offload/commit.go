@@ -56,12 +56,13 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// decision: the store's commit refuses a block under destroyed material,
 	// reading the key records its encodings name and those of the blocks its
 	// refs adopt or keep (RFC 8 §10.4), and the refusal fails the commit, so
-	// the attempt is abandoned and its extents stay Dirty for a pass under
-	// current material, its files Retry with the refusal as any failed
-	// commit's are. The refusal so counts toward each file's failures, as a
-	// store fault does, though no fault of the file's caused it; withdraw
-	// this if files are seen reaching their failure cap on these refusals
-	// alone, answering them without a count. The mark does not yet check the materials the result names:
+	// the attempt is abandoned, its extents stay Dirty for a pass under
+	// current material and its files Retry, as an over-K or intent-missing
+	// commit's are. Retry counts toward each file's failures, though no fault
+	// of the file's caused the refusal, because the work queue has no outcome
+	// that offers a key again without counting a failure. Answer the refusal
+	// with one once the queue has an outcome that queues a key again without
+	// counting it. The mark does not yet check the materials the result names:
 	// nothing evicts what a pass reported until it does, so no read depends
 	// on a block whose material a destroy reported after the commit.
 	unlock, err := p.Guard(ctx, ids)

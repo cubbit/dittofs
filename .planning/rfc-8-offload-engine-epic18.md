@@ -162,7 +162,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T18.4, T18.5, T18.6 | the commit's conflict with a destroy and `Materials` run on `kvstore` over Badger, and FoundationDB where it runs, beside the in-memory `kv.KV`; rows over the real journal on a real directory |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T18.2, T18.3, T18.4, T18.5, T18.7, T18.8, T18.9 | RFC 8 §10.1's eviction `ponytail:` and D2's and D8's markers at `evict` (T18.2); the loop's fixed-tick `ponytail:` and D13's `decision:` (T18.3); D9's, D10's and D11's markers (T18.4); §10.4's undeclared-loss `decision:`, D15's and D17's (T18.5); §10.2.1's fixed-constants `decision:` and D3's, D4's and D5's markers (T18.7); §10's concurrent-refusal `ponytail:` and D6's `decision:` at the refusal path, the first part's repack-at-refusal `ponytail:` deleted (T18.8); §10.2's two-rows `decision:` kept at the table, D7's added and the first part's dirty-bytes `decision:` deleted (T18.9) |
 | rule 10, a test must be able to fail | all | each test names the break it catches |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T18.3, T18.4, T18.5 | the exported engine additions are `Deps.Destroyed` and the declared journal calls with `Inspector`; `kvstore` exports `Content.Materials`, `MaterialSpan` and `ErrCommitUnderDestroyedMaterial` for the engine; the policy functions, the loop and the lock are unexported |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T18.3, T18.4, T18.5 | the exported engine additions are `Deps.Destroyed` and the declared journal calls with `Inspector`; `kvstore` exports `Content.Materials`, `MaterialSpan` and `ErrCommitUnderDestroyedMaterial`, the last for the store's tests and callers, since the engine answers it as any failed commit (D12); the policy functions, the loop and the lock are unexported |
 | rule 12, each subtask creates only what it declares | all | `Release` and `Inspect` join the declared journal with their first caller (T18.3), `Unmark` with its (T18.4); `Content.Materials` and `unmarkCovered` with the notice (T18.4), which epic 19's reseed reuses; `startEviction` lands with the loop, which the fixture's start calls until epic 19's step 7 does (D16); the reseed's gate on eviction is epic 19's, built with the reseed |
 
 ## 3. Requirements and invariants
@@ -419,11 +419,14 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   profile. Prior art: none found.
 - **D12, a refused commit is abandoned like an over-`K` one.** The pipeline answers
   `ErrCommitUnderDestroyedMaterial` as epic 15 answers an over-`K` or intent-missing commit:
-  `Abandon`, the extents left Dirty and the file's offload key posted again, so the next pass pins
-  current material; it is not counted toward O6's failing file, since the file did nothing wrong. A
-  missing key record's `ErrInconsistent` is abandoned the same way but counted toward O6, so a store
-  whose records are missing surfaces as `file_offload_failing` rather than re-offering silently for
-  ever. No marker. Prior art: none found.
+  `Abandon`, the extents left Dirty and the file `Retry`, so the queue offers it again from backoff
+  and the next pass pins current material. A missing key record's `ErrInconsistent` is answered the
+  same way. As built, all three refusals count toward the file's failures, since the work queue has
+  no outcome that offers a key again without counting a failure, and the engine cannot tell the
+  refusal apart: `ErrCommitUnderDestroyedMaterial` stays in `kvstore`, which the engine does not
+  import. An outcome that does not count, for the destroyed refusal and for the over-`K` and
+  intent-missing ones, is deferred to #9288, which moves the sentinel to `entity` then. A
+  `decision:` at the commit's answer names the count and its trigger. Prior art: none found.
 - **D13, RFC 8 §10.4's two MAYs are not adopted.** No setting or record names an operator's
   retention pin, so there is nothing to honour; this pull request adds the pin to the offload plan's
   §6.1 deferral ledger and amends its epic 18 outline to match, and §10.2's second row keeps naming
@@ -487,7 +490,7 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   §4.4's middle row and §5.4's key-record row, in this document's pull request, since the RFC's
   text forbids the replacement. A `decision:` at the replacement names both, and a `ponytail:` its
   ceiling: a kept ref spanning versions whose re-cut chunk holds only older ones is refused on every
-  re-offer, its extent Dirty and counted toward O6 (D12), until a version per byte range lets the
+  re-offer, its extent Dirty and the file's failures counted (D12), until a version per byte range lets the
   commit tell a re-offer from a stale pass. Prior art: none found.
 
 ## 5. Target tree
