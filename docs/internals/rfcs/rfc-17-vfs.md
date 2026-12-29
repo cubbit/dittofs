@@ -2030,7 +2030,9 @@ wt, err = open.CheckIO(ctx, keyOf(f), ref, r, want) // wt: the open is write-thr
   ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface),
   [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) — and are evaluated against
   it, not re-checked against the directory or the file afresh, the sticky rule
-  aside, so a rename
+  aside, and the write of a directory that moves to another parent
+  ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)),
+  which the caller needs itself. So a rename
   through a handle opened with `DELETE` needs no new delete-child decision. A
   privileged grant makes every request through it privileged — owner, group
   and DACL set included — as [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
