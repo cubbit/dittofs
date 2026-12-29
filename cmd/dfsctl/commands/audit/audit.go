@@ -43,15 +43,32 @@ and whether the action was applied, refused or started an operation.
 
 --actor names a user by name, or any account as kind:id, or the schedule as
 schedule. A user named schedule, or whose name holds ':', is named as
-user:<id>. --target names a resource as kind:id; --from and --to are RFC 3339
-times.
+user:<id>. --from and --to are RFC 3339 times.
+
+--target names a resource as kind:id, the text the TARGET column shows:
+
+  share:<id>                         and most other kinds
+  adapter:nfs                        or adapter:smb
+  netgroup:<name>
+  grant:<share id>/<principal id>    and quota, for a principal's
+  grant:<share id>                   a refused listing of its grants
+  membership:<group id>/<member id>
+  setting:installation/<key>
+  setting:<scope>/<id>/<key>         scope: node, namespace, store or share
+
+A kind with nothing after its ':', such as share:, names the requests refused
+before they named a resource. In a name or a key, a character that does not
+print, a percent sign and a space that would not show are written as %XX.
 
 Examples:
   # What alice changed today
   dfsctl audit list --actor alice --from 2026-11-24T00:00:00Z
 
   # Every action on one share
-  dfsctl audit list --target share:0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b`,
+  dfsctl audit list --target share:0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b
+
+  # Every change to the NFS adapter
+  dfsctl audit list --target adapter:nfs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, _, err := cmdutil.NewClient(env)
@@ -84,7 +101,11 @@ Examples:
 		},
 	}
 	list.Flags().String("actor", "", "Only the records of this account: a user's name, kind:id or schedule (a user named schedule or with ':' in its name as user:<id>)")
-	list.Flags().String("target", "", "Only the records of this resource, as kind:id")
+	list.Flags().String(
+		"target",
+		"",
+		"Only the records of this resource, as the TARGET column shows it, such as adapter:nfs",
+	)
 	list.Flags().String("from", "", "Only the records at or after this RFC 3339 time")
 	list.Flags().String("to", "", "Only the records before this RFC 3339 time")
 	cmd.AddCommand(list)
