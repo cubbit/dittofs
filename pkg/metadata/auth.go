@@ -398,11 +398,12 @@ func flagsDenied(f entity.File) entity.AccessMask {
 // markerAllows enforces the read-only marker for every caller, privileged
 // or not: a file holding it is refused write data and append, so an open for
 // writing or overwriting it, and a write or truncate decided on its own call,
-// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So are
-// a truncate through an open granted write before the marker, and the setuid
-// and setgid clear of a write through one, as the filesystem decides both
-// against the file, not the open's grant. On a directory those rights add
-// entries, and the marker leaves them. Delete is not taken away here, since
+// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So is
+// a truncate through an open granted write before the marker, as the
+// filesystem decides it against the file, not the open's grant. A change
+// already decided is not asked again at its clear of setuid and setgid (see
+// ClearSetIDOpened). On a directory those rights add entries, and the marker
+// leaves them. Delete is not taken away here, since
 // an open asking delete to rename the file is allowed: the marker's refusal
 // of a delete is the delete's own, markedDelete's (RFC 19 §3.1, step 8).
 func markerAllows(f entity.File, want entity.AccessMask) error {
@@ -473,9 +474,10 @@ func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessM
 	// cannot tie to the open, is the owner's still whatever the mode or a
 	// stored ACL says after it, as knfsd's NFSD_MAY_OWNER_OVERRIDE: a chmod
 	// or ACL change must not lose an open descriptor. Only data is granted
-	// here; the share, the flags and the read-only marker were judged before
-	// this, as knfsd judges a read-only export and an immutable file before
-	// its owner override.
+	// here; the share, the flags and, but for the clear of setuid and setgid
+	// (see ClearSetIDOpened), the read-only marker were judged before this, as
+	// knfsd judges a read-only export and an immutable file before its owner
+	// override.
 	if opened && owner {
 		data := entity.ReadData | entity.WriteData | entity.AppendData
 		got |= want & data

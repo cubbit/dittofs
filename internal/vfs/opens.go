@@ -528,9 +528,8 @@ func markers(req vfs.OpenRequest) entity.FileFlags {
 // overwrite truncates f, which h names, for an open recorded, applies the
 // xattrs req carries first, so a refused list leaves the file as it was, and
 // replaces its markers where req asks: hidden, system and archive before the truncate, the
-// read-only one after it committed, as set before it would refuse the
-// truncate's clear of setuid and setgid, and the same open run again. what is
-// what committed, a failure's part included.
+// read-only one after it committed, as set before it would refuse the same open
+// run again. what is what committed, a failure's part included.
 //
 // decision: a step that fails leaves the xattrs and the markers set before it
 // (RFC 17 §5.3): putting the old ones back is a change of its own that can

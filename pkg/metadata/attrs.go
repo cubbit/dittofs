@@ -531,6 +531,13 @@ func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 // and setgid whatever the mode or a stored ACL says, since the write or
 // truncate that clears them was allowed on that same access, and a chmod after
 // the open must not turn it into a refusal.
+//
+// decision: unlike AuthorizeOpened it does not ask the read-only marker, which
+// is read when the access is decided (RFC 7 §7.9): the caller has decided the
+// change, on the open's grant or on the file, and a marker set since an open
+// does not refuse a write through it. It holds while every caller decides the
+// change first, the file locked against a change of its marker until the clear;
+// ask the marker here if one does not.
 func (f Files) ClearSetIDOpened(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
 	return f.clearSetID(ctx, id, h, appends, true)
 }
@@ -547,9 +554,13 @@ func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 		if err != nil {
 			return err
 		}
-		err = authorizeAs(tx, id, file, entity.WriteData, opened)
+		judged := file
+		if opened {
+			judged.Flags &^= entity.FlagReadOnly
+		}
+		err = authorizeAs(tx, id, judged, entity.WriteData, opened)
 		if appends && (merrs.IsAccessDeniedError(err) || denied(err)) {
-			err = authorizeAs(tx, id, file, entity.AppendData, opened)
+			err = authorizeAs(tx, id, judged, entity.AppendData, opened)
 		}
 		if err != nil {
 			return err
