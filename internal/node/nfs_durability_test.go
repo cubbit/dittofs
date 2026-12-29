@@ -565,11 +565,14 @@ func (v *v41Client) read(ctx context.Context, fh []byte, off uint64, n uint32) (
 	return st, bytes.Clone(data), err
 }
 
+// durBackstop is how long a call may go unanswered before its test fails.
+const durBackstop = 60 * time.Second
+
 // durWithin is the test's context bounded by a generous real-time backstop:
 // a reply that never comes fails the call rather than the test binary.
 func durWithin(t testing.TB) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), durBackstop)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -931,22 +934,31 @@ func TestStableAppendsAreAnsweredWithTheStoreStalled(t *testing.T) {
 	// Each version's client appends on a goroutine of its own, the two at
 	// once; each answers the first append that failed.
 	failed := make([]error, len(cs))
-	// One backstop for the whole append phase: a per-append context would leave
-	// every call's cleanup and timer live until the test ends, growing the heap
-	// the leak check sees by more than its slack.
-	ctx := durWithin(t)
 	var wg sync.WaitGroup
 	for i, c := range cs {
 		wg.Go(func() {
 			f := &files[i]
+			// The backstop bounds the wait for each answer, not the whole
+			// phase, whose length is the machine's speed. One context and one
+			// timer a client, set again at each answer: a durWithin per append
+			// would leave its cleanup and timer live until the test ends,
+			// growing the heap the leak check sees by more than its slack.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stuck := time.AfterFunc(durBackstop, cancel)
+			defer stuck.Stop()
 			for k := range appends {
 				p := pattern(fmt.Sprint(c.version(), k), appendLen)
 				st, _, err := c.write(ctx, f.fh, uint64(k*appendLen), p, fileSync)
+				if ctx.Err() != nil {
+					err = fmt.Errorf("no answer in %v: %w", durBackstop, ctx.Err())
+				}
 				if err != nil || st != nfsOK {
 					failed[i] = fmt.Errorf("FILE_SYNC append %d over %s with the store stalled: %s, %v; want OK", k, c.version(), statusName(st), err)
 					return
 				}
 				f.last = p
+				stuck.Reset(durBackstop)
 			}
 		})
 	}
