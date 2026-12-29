@@ -126,6 +126,13 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so a combination that changes the journal would fail its
+      # tests whatever the merge did.
+      - name: Mount a journal-grade temp directory
+        if: steps.select.outputs.any == 'true'
+        uses: ./.github/actions/journal-tmpdir
+
       - name: Build each combination
         if: steps.select.outputs.any == 'true'
         run: .github/scripts/combined-tree.sh run <"$RUNNER_TEMP/combos.jsonl"
