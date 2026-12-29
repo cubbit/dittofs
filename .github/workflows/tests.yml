@@ -728,10 +728,11 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.fixed), 'unit')) }}
     runs-on: ubuntu-latest
-    # go test caps the suite at 25m of test time, but the suite's wall time,
-    # with builds and the -race runs of every package, now reaches 32m, and
-    # unit/whole-tree and the report run after it. This catches a wedged setup.
-    timeout-minutes: 50
+    # go test caps each package at 25m of test time, but the suite's wall time,
+    # with builds and the -race runs of every package, now reaches 42m, and the
+    # setup, unit/whole-tree and the report add 7m. This catches a wedged setup,
+    # and stays under the 120m the merge queue waits.
+    timeout-minutes: 75
     steps:
       # A pull request's run compares with origin/<base>, which only a full
       # checkout has.
