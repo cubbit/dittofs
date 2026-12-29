@@ -2,6 +2,7 @@ package gss
 
 import (
 	"bytes"
+	"context"
 	"encoding/asn1"
 	"slices"
 	"testing"
@@ -9,6 +10,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
+
+// withKey is a server that holds a key for Kerberos.
+type withKey struct{ vfstest.Null }
+
+func (withKey) ServerNames(context.Context) (vfs.ServerNames, error) {
+	return vfs.ServerNames{Kerberos: true}, nil
+}
 
 // capturedToken is the security buffer of size bytes that ends the captured
 // SESSION_SETUP message name.
@@ -232,7 +240,9 @@ func FuzzSPNEGOToken(f *testing.F) {
 		if n := len(got.mechs) + len(got.token) + len(got.mic); n > len(msg) {
 			t.Fatalf("decodeNegToken(%x, %v) reads %d bytes of a message of %d", msg, first, n, len(msg))
 		}
-		_, _ = (&spnego{svc: vfstest.Null{}, list: got.mechs, step: vfs.SignInStep{}}).choose(t.Context())
+		for _, svc := range []vfs.Service{vfstest.Null{}, withKey{}} {
+			_, _ = (&spnego{svc: svc, list: got.mechs, step: vfs.SignInStep{}}).choose(t.Context())
+		}
 		again, err := decodeNegToken(encodeNegTokenResp(negIncomplete, nil, got.token, got.mic), false)
 		if err != nil || !bytes.Equal(again.token, got.token) || !bytes.Equal(again.mic, got.mic) {
 			t.Fatalf("%x encodes to a token that reads %x, %v", got, again, err)

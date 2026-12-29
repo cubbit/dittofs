@@ -7,6 +7,7 @@ package gss
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -57,6 +58,23 @@ type Context struct {
 	// Unwrap unseals a peer's Wrap token in place: the message is a slice
 	// of tok.
 	Unwrap func(tok []byte) ([]byte, error)
+}
+
+// Refused is the record of a setup refused to client after SignIn accepted c's
+// user (RFC 18 §3.6). Whoever refuses it reports it: SPNEGO a mechanism list
+// that was not proved, and the protocol what it refuses once the exchange is
+// over.
+//
+// decision: three setups that end after SignIn are not reported: one there is
+// no room to hold until its next leg, one whose client leaves before it is set
+// up, and one SignIn answered with no key it can use. The first two refuse
+// nothing of the user, who signs in again to have a session, and SignIn never
+// does the third. Overturned if an audit must pair each sign-in with a session.
+func (c *Context) Refused(client netip.Addr) vfs.KeylessSetup {
+	return vfs.KeylessSetup{
+		Outcome: vfs.KeylessRefused, Name: c.Evidence.Name, Client: client,
+		Principal: c.Evidence.Principal, Proof: c.Proof,
+	}
 }
 
 // What a context takes in memory: contextCost, itself with the key schedules of

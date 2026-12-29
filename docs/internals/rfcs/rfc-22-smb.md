@@ -701,7 +701,8 @@ one gateway node's memory; a client that loses the node signs in again.
   - on `IPC$` either reaches only §5.2's services.
 
   Either's setup, and one refused for an empty user name sent with a response,
-  makes no `SignIn` call; the adapter reports it through `Keyless`, and
+  makes no `SignIn` call; the adapter reports it through `Keyless`, as it does
+  one it refuses after `SignIn` accepted the user, and
   [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions)
   says what is recorded.
 
@@ -878,6 +879,9 @@ one gateway node's memory; a client that loses the node signs in again.
 > over a ticket, whatever `SignIn` says of it: which mechanism a client gets
 > depends on the server's keys alone. The ceiling: while the directory cannot be
 > asked, a client whose ticket needs it cannot sign in, though it has a password.
+> Another: Samba's client refuses a null or guest sign-in whose first answer asked
+> for a `mechListMIC`, since the last one brings none. Only a client that offers
+> another mechanism before NTLM for such a sign-in meets it, and none is known to.
 > Overturned if a server that lost its keytab must refuse NTLM to a client that
 > offered Kerberos.
 

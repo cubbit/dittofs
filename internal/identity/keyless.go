@@ -16,9 +16,15 @@ const (
 	keylessBound  = 1024
 )
 
-// Keyless counts a setup that made no SignIn and records its logon event,
-// folded with the others of its outcome and client. It asks and tells the
-// throttle nothing: no credential was checked, and none names an account.
+// Keyless counts a setup and records its logon event, folded with the others of
+// its outcome and client if it made no SignIn. It asks and tells the throttle
+// nothing: no credential was checked, and none names an account, or SignIn has
+// told it of the one it accepted.
+//
+// decision: the event of a setup refused after SignIn is not folded. It comes
+// after one of SignIn's, which is not either, so it at most doubles what one
+// client writes to the record, and it alone says whose session was refused.
+// Overturned if refused setups are seen pushing other sign-ins off the record.
 //
 // decision: with no Deps.Logons the setup is counted and its event lost, where
 // SignIn refuses: the adapter decided this setup itself, so nothing is left to
@@ -30,10 +36,22 @@ func (s *Server) Keyless(ctx context.Context, k identity.KeylessSetup) {
 		oc = outcomeAnonymous
 	case identity.KeylessGuest:
 		oc = outcomeGuest
+	case identity.KeylessRefused:
+		oc = outcomeRefused
 	}
-	ev := LogonEvent{Time: s.deps.Clock.Now(), Outcome: string(oc), Mechanism: "ntlm", Protocol: "smb", Name: k.Name, Client: k.Client}
+	ev := LogonEvent{
+		Time: s.deps.Clock.Now(), Outcome: string(oc), Mechanism: "ntlm", Protocol: "smb",
+		Name: k.Name, Principal: k.Principal.ID, Client: k.Client,
+	}
+	if k.Proof == identity.ProofTicket {
+		ev.Mechanism = "kerberos"
+	}
 	s.signIns.WithLabelValues(ev.Protocol, ev.Mechanism, ev.Outcome).Inc()
-	if s.deps.Logons != nil {
+	switch {
+	case s.deps.Logons == nil:
+	case oc == outcomeRefused:
+		s.deps.Logons.Logon(ctx, &ev)
+	default:
 		s.keyless.record(ctx, &ev)
 	}
 }

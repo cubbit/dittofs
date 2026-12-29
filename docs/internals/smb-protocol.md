@@ -251,10 +251,10 @@ error, matched with `errors.Is`, optionally narrowed to commands, and an
 `NTSTATUS`; an error no row matches is `STATUS_INTERNAL_ERROR`. A row may name
 the commands it applies to, which is how one error can answer differently in a
 LOCK than in a READ or WRITE. `New` in `internal/adapter/smb/smb.go` builds the
-table. It serves `NEGOTIATE`, an SMB1 client's offer of SMB2 included,
-`TREE_CONNECT`, `TREE_DISCONNECT` and `IOCTL`, and no session can be set up yet,
-so the last three are answered `STATUS_USER_SESSION_DELETED` on every
-negotiated connection. Its error rows, in `internal/adapter/smb/ops/errors.go`,
+table. The commands it serves are the rows of `internal/adapter/smb/ops/table.go`.
+`NEGOTIATE`, an SMB1 client's offer of SMB2 included, `SESSION_SETUP` and `ECHO`
+need no session. Any other on a session the connection doesn't hold is answered
+`STATUS_USER_SESSION_DELETED`. Its error rows, in `internal/adapter/smb/ops/errors.go`,
 are [RFC 22 §16.5](rfcs/rfc-22-smb.md)'s: an unserved command is
 `STATUS_NOT_SUPPORTED`, a request that does not decode
 `STATUS_INVALID_PARAMETER`, and a 3.1.1 client
@@ -795,8 +795,9 @@ Client                              Server
   |<-- SESSION_SETUP (SUCCESS) --------|
 ```
 
-The SPNEGO wrapper advertises both Kerberos and NTLM mechanism OIDs. Clients with valid
-Kerberos tickets choose Kerberos for single round-trip authentication.
+The server names Kerberos first, while it holds a key for a `cifs` service name, and NTLM
+always. Clients with valid Kerberos tickets choose Kerberos for single round-trip
+authentication.
 
 ### Kerberos Session Setup
 
@@ -817,8 +818,9 @@ SP800-108 KDF. This key is then used to derive:
 
 ### NTLM Fallback
 
-When Kerberos is not available (no keytab configured, client has no valid TGT, or DNS
-resolution fails), the server falls back to NTLM authentication:
+NTLM is used when the client offers no Kerberos (it has no valid TGT, or DNS resolution
+fails), or when the server holds no key for a `cifs` service name. A server that holds one
+never turns to NTLM once a ticket was sent, whatever became of the ticket:
 
 1. Client sends NTLM Negotiate message
 2. Server responds with NTLM Challenge
