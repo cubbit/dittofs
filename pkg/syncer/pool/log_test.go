@@ -261,6 +261,8 @@ func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		h := &heldLines{hold: "store healthy", release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(h.release) })
+		defer release()
 		e := newCodec(t, envMax, remote.ChecksumNone)
 		startEnv(t, e, 1, 1, slog.New(h))
 		r := &probeRig{env: e, log: &probeLog{clock: e.clock}}
@@ -279,9 +281,9 @@ func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
 		select {
 		case err = <-errc:
 			t.Errorf("Upload returned %v while the re-admission's line was held, want it held behind that line by its turn", err)
-			close(h.release)
+			release()
 		default:
-			close(h.release)
+			release()
 			err = <-errc
 		}
 		if !errors.Is(err, remote.ErrDenied) {

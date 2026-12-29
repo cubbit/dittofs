@@ -1759,7 +1759,7 @@ func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 		r.healedAt(t, e, remote.DirPut, start+20*interval)
 		// a's rounds are the instants a is probed at: count the throttled
 		// checks beside each, and e's probes.
-		moved := false
+		var movedAt time.Duration = -1 // a's first round with two throttled checks
 		var last time.Duration = -1
 		for _, x := range r.log.of(a.name, remote.DirPut) {
 			if x.in < start || x.in == last {
@@ -1778,10 +1778,17 @@ func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 			if n := r.log.countAt(e.name, remote.DirPut, x.in); k == 2 && n != 0 {
 				t.Errorf("e had %d put probes at %v beside two throttled checks, want none: the second hands the shared probe on", n, x.in)
 			}
-			moved = moved || k == 2
+			if k == 2 && movedAt < 0 {
+				movedAt = x.in
+			}
 		}
-		if !moved {
-			t.Errorf("no round of a after the outage had two throttled put checks, want the first moved to a second throttled store")
+		if movedAt < 0 {
+			t.Fatalf("no round of a after the outage had two throttled put checks, want the first moved to a second throttled store")
+		}
+		for _, x := range r.log.of(a.name, remote.DirPut) {
+			if x.in > movedAt && x.in <= movedAt+interval {
+				t.Errorf("a put-probed at %v, the round after its two throttled checks at %v, want the shared probe handed on past a", x.in, movedAt)
+			}
 		}
 		r.log.noOverlap(t)
 	})
@@ -1855,6 +1862,83 @@ func TestStoresInStepDoNotHoldThePause(t *testing.T) {
 		undoX()
 		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+10*time.Minute)
 		r.log.noOverlap(t)
+	})
+}
+
+// Seven stores under one key, own probes not paused: a and b unhealthy and
+// throttled, c unhealthy and failing, x unhealthy from an outage and sound
+// again, y and z healthy and throttled, h healthy and failing. Each failure
+// of h is checked on the next sound stores, y and z, whose throttled answers
+// hand the probe on and back to h. Were such a check to set the rotation's
+// place back to the store after h each time, the rotation would never get
+// past a and b to x, which the shared probe and its checks are then the only
+// way to re-admit (RFC 3 §2.8).
+func TestThrottledChecksOfAHealthyStoreDoNotHoldTheRotation(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 2)
+		ms, undo := map[string]member{}, map[string]func(){}
+		for _, n := range []string{"a", "b", "c", "x"} {
+			ms[n] = r.join(t, n, "g", sharedKey, nil)
+			undo[n] = failHealth(ms[n], remote.DirPut, remote.ErrTransient)
+		}
+		x := ms["x"]
+		r.turnedAt(t, x, remote.DirPut, r.clock.Elapsed()+3*interval)
+		for n, until := len(r.log.of("x", remote.DirPut)), r.clock.Elapsed()+time.Minute; len(r.log.of("x", remote.DirPut)) == n; {
+			if r.clock.Elapsed() >= until {
+				t.Fatalf("no check called x by %v, want one while it still fails", until)
+			}
+			r.sleepTo(r.clock.Elapsed() + time.Second) // until a check calls x, failing still
+		}
+		for _, n := range []string{"y", "z", "h"} {
+			ms[n] = r.join(t, n, "g", sharedKey, nil)
+		}
+		for _, n := range []string{"a", "b", "x"} {
+			undo[n]()
+		}
+		for _, n := range []string{"a", "b", "y", "z"} {
+			failHealth(ms[n], remote.DirPut, remote.ErrThrottled)
+		}
+		failHealth(ms["h"], remote.DirPut, remote.ErrTransient)
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+10*time.Minute)
+		r.log.noOverlap(t)
+	})
+}
+
+// After a key-wide outage pauses own probes, a, the called store, answers
+// pass, fail, pass, while c keeps failing and x, tripped by its window, fails
+// too. The failure between the passes is checked on x, whose failure is its
+// own prefix's, so the round is dropped; the failure still ends a's run of
+// passes, so the pass after it does not pair with the one before, and no
+// store shared evidence turned is re-admitted on one pass (RFC 3 §2.8).
+func TestPassFailPassReadmitsNoStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		failHealth(c, remote.DirPut, remote.ErrTransient)
+		failHealth(x, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval)
+		undoA()
+		var n atomic.Int64
+		passFirstAndThird := func(memory.Match) bool { k := n.Add(1); return k != 1 && k != 3 }
+		a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: passFirstAndThird}, memory.Fail(remote.ErrTransient))
+		start := r.clock.Elapsed()
+		for r.clock.Elapsed() < start+2*time.Minute {
+			r.sleepTo(r.clock.Elapsed() + time.Second)
+			for _, m := range []member{a, c} {
+				if m.f.Healthy(remote.DirPut) {
+					t.Fatalf("store %q re-admitted at +%v after a's put probes answered pass, fail, pass (%d so far), want two consecutive passes first", m.name, r.clock.Elapsed()-start, n.Load())
+				}
+			}
+		}
+		if got := n.Load(); got < 3 {
+			t.Errorf("a had %d put probes in two minutes, want at least 3: the row needs its pass, fail, pass", got)
+		}
 	})
 }
 

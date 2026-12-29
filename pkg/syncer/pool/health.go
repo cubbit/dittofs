@@ -45,6 +45,7 @@ const (
 	probeShared                         // a result of its group's shared probe, or of a check probe
 	transferOK                          // a try that succeeded
 	transferFailed                      // a try that failed
+	probeDropped                        // a shared failure a round neither confirms nor clears
 )
 
 // event is one input to next: a probe's result, nil for a pass, or a try's
@@ -194,6 +195,13 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		}
 
 		return s, s.ownDue(s.turned + s.backoff())
+
+	case probeDropped:
+		if !s.byWindow {
+			s.run = min(s.run, 0) // the pass before it cannot pair with the pass after it
+		}
+
+		return s, effect{}
 
 	case transferOK:
 		if !s.unhealthy && e.start >= s.readmitted {

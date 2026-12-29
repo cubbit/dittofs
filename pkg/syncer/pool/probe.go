@@ -56,7 +56,7 @@ type group struct {
 	thrFrom time.Duration
 	// picked is whether the last check of an unhealthy called store was a
 	// healthy pick. It carries across outages and membership changes, which
-	// at worst runs one rotation's round early.
+	// at worst runs one rotation's round early (checkOf).
 	picked bool
 	rot    *store // the rotation's place among the members, used while the called store is unhealthy
 
@@ -132,8 +132,9 @@ func (g *group) ask() {
 // the shared probe, the called store's own evidence included, since the
 // service answered, or a check pair passing, resumes them, the check rotating
 // while the called store is unhealthy (checkOf); with no sound store left to
-// check, or none to suspect, the next failure lifts the pause, so it cannot
-// latch.
+// check, or none to suspect, the next failure lifts the pause. It can still
+// last for as long as stores keep turning healthy and failing again in step
+// (the decision: in checkOf).
 // While paused, a store its window tripped, other than the called one,
 // ignores the shared result and gets no own probe until a pass of the shared
 // probe or of a check pair lifts the pause, after which its own probes
@@ -157,7 +158,7 @@ func (g *group) ask() {
 // failing every transfer brings the shared probe forward at most once per
 // interval, not once per failure; a request within it waits unread until the
 // interval ends, so it neither wakes the slot nor is lost, at the cost of one
-// wake per honoured request, and is honoured then even if the store was
+// wake at the interval's end per honoured request, and is honoured then even if the store was
 // re-admitted meanwhile. A round so brought forward yields to an own probe
 // already due, one per request and so at most one bound later, so rounds an
 // interval long with a request pending at each end do not starve own probes.
@@ -402,6 +403,7 @@ func (g *group) round() time.Duration {
 	for retried := false; len(checks) < probesToTurn; {
 		kept, cerr := g.call(chk)
 		if !kept {
+			g.dropped(to)
 			return 0 // the checked store left, or the loop is stopping: drop the round
 		}
 		if errors.Is(cerr, remote.ErrThrottled) {
@@ -424,6 +426,7 @@ func (g *group) round() time.Duration {
 			// Revisit if refused stores are seen re-admitted this way and
 			// taking transfers for long before the failure window trips them.
 			g.handOn(rep, chk)
+			g.dropped(to)
 			return probeInterval // inconclusive: drop the round, as a throttled shared probe counts for nothing
 		}
 		if cerr != nil && chk.state(g.i).byWindow {
@@ -441,6 +444,7 @@ func (g *group) round() time.Duration {
 			if none {
 				return g.unconfirmed(rep, err, skip, to)
 			}
+			g.dropped(to)
 			return probeInterval
 		}
 		checks = append(checks, cerr)
@@ -659,6 +663,21 @@ func (g *group) call(st *store) (kept bool, err error) {
 	return g.has(st), err
 }
 
+// dropped ends the runs of passes of the members in to that are still
+// members, for a failure a round neither confirms nor clears, so a pass
+// before it and one after it never re-admit a store (RFC 3 §2.8: two
+// consecutive successes).
+func (g *group) dropped(to map[*store]bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.clock.Elapsed()
+	for _, m := range g.members {
+		if to[m] {
+			m.step(g.i, event{kind: probeDropped}, now)
+		}
+	}
+}
+
 // has reports whether st is still a member.
 func (g *group) has(st *store) bool {
 	g.mu.Lock()
@@ -692,26 +711,28 @@ func (g *group) offWindow() {
 // state the failure decides, and the member after the rotation's place,
 // wrapping, other than rep, own-evidence or not, take turns, the rotation
 // alone with no healthy member; otherwise, or once that place has left,
-// sound(rep). The rotation and sound(rep) move the rotation's place, a
-// healthy pick does not, and the turns are the group's, not one called
+// sound(rep). The rotation moves its place and sound(rep) sets it when there
+// is none and own probes are not paused, a healthy pick does neither, and the turns are the group's, not one called
 // store's, so no answer of the healthy picks holds the rotation past every
 // other such round.
 // The rotation runs paused or not, so a called store whose passes lift the
 // pause between failures cannot have each failure checked on one failing
-// store, which would pause own probes again at once. While paused, a healthy rep,
-// whose own state the failure decides, is checked on sound(rep), whose failure
-// counts, and leaves the rotation's place where it was: so the rotation drops
-// no round a healthy store's refusal waits on. The caller holds mu.
+// store, which would pause own probes again at once. A healthy rep, whose own
+// state the failure decides, is checked on sound(rep), whose failure counts,
+// and leaves the rotation's place where it was: so the rotation drops no round
+// a healthy store's refusal waits on, and checks of healthy stores whose next
+// sound stores throttle cannot hold it on them. The caller holds mu.
 //
 // ponytail: the rotation checks one member per round, an interval each, so
 // with K prefixes refused under one key a sound store turned with them waits
 // about one interval per refused store before a check reaches it, 45 s at
 // K = 10, twice that while a healthy member takes every other round; and a
 // key-wide outage that comes while the called store is unhealthy is
-// confirmed up to an interval and that round's probes late, a rotation's
-// round landing on a refused store dropped and the next the healthy pick's.
-// Check more than one member per round when keys are seen with several
-// prefixes refused at once.
+// confirmed late: by up to two intervals and those rounds' probes while a
+// healthy member is left, a rotation's round landing on a refused store
+// dropped and the next the healthy pick's; with none left, by as much for
+// each refused store, own probes failing meanwhile. Check more than one
+// member per round when keys are seen with several prefixes refused at once.
 func (g *group) checkOf(rep *store) *store {
 	switch {
 	case rep.state(g.i).unhealthy:
@@ -724,7 +745,13 @@ func (g *group) checkOf(rep *store) *store {
 			g.rot = m
 			return m
 		}
-	case !g.sharedOK:
+	case !g.sharedOK, slices.Contains(g.members, g.rot):
+		// decision: a healthy rep's check goes to sound(rep), not the
+		// rotation, since its own state is what the failure decides. So
+		// stores that turn healthy and fail again in step, each checked on
+		// the other, can hold the pause for as long as they do, a store
+		// tripped by its window getting no check. Rotate for healthy reps too if keys are seen
+		// paused by stores flapping in step.
 		return g.sound(rep)
 	}
 	g.rot = g.sound(rep)

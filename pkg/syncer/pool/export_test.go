@@ -313,9 +313,10 @@ func VerifyBackoff(id syncer.StoreID, name remote.Name, attempt int) time.Durati
 	return backoff(id, name, verifyRetry, attempt)
 }
 
-// AskProbe requests store id's probe in half i at once, as a transfer that
-// failed with an error counting toward health does. The store must still be
-// registered.
+// AskProbe requests store id's probe in half i, as a transfer that failed
+// with an error counting toward health does; the group honours it at once or,
+// within an interval of the last honoured request, once that interval ends.
+// The store must still be registered.
 func AskProbe(s syncer.Syncer, id syncer.StoreID, i int) {
 	p := s.(*pool)
 	p.mu.Lock()
