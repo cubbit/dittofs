@@ -58,9 +58,12 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// refs adopt or keep (RFC 8 §10.4), and the refusal fails the commit, so
 	// the attempt is abandoned and its extents stay Dirty for a pass under
 	// current material, its files Retry with the refusal as any failed
-	// commit's are. The mark does not yet check the materials the result
-	// names: nothing evicts what a pass reported until it does, so no read
-	// depends on a block whose material a destroy reported after the commit.
+	// commit's are. The refusal so counts toward each file's failures, as a
+	// store fault does, though no fault of the file's caused it; withdraw
+	// this once the engine can tell the refusal apart and answer it without
+	// a count. The mark does not yet check the materials the result names:
+	// nothing evicts what a pass reported until it does, so no read depends
+	// on a block whose material a destroy reported after the commit.
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)

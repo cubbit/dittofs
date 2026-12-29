@@ -3940,7 +3940,8 @@ then abandons a refused attempt and offers its extents again under current
 material. The commit reads the same way the key records of the older blocks its
 refs would read: a carried chunk whose record names a live block whose
 `encodings` name a record marked destroyed or missing is repointed to the new
-block, and a ref it would keep as already committed whose block reads so is
+block, a ref of a chunk it does not carry whose block reads so is refused whole,
+and a ref it would keep as already committed whose block reads so is
 replaced at the ref's own `newest` and refused below it
 ([RFC 6 §4.4](rfc-6-block-metadata.md#4.4%20Commits%20for%20one%20file%20apply%20in%20order)), so a re-offer never lands
 refs that read a body no key can decrypt. Its result names the materials of

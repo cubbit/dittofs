@@ -446,7 +446,10 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   so a destroy of an adopted block's material reported between the commit and Mark leaves the
   extents Dirty too. RFC 8 §10.4 and RFC 6 §5.4 name only the block's own `encodings`; this document
   decides the rest, and the implementing pull request amends both sections to name the adopted
-  blocks'. A `decision:` at the repoint. Prior art: none found.
+  blocks'. A `decision:` at the repoint. Prior art: none found. As built, a ref of a chunk the
+  commit does not carry, whose record names such a block, is refused whole rather than repointed,
+  since the commit has no copy to repoint it to; the engine's plans carry every chunk their refs
+  name, so only another caller of the store meets it. A `decision:` at the refusal.
 - **D16, `startEviction` is the loop's one start, and epic 19 calls it.** Start step 7 is
   epic 19's, so T18.3 provides the unexported `startEviction(j, reseedGates bool)` and its join,
   the flag saying whether the reseed gates each file's eviction (D9); until epic 19's

@@ -33,8 +33,9 @@ func underKey(id string) []entity.Encoding {
 	return []entity.Encoding{{Transform: sealed, Version: 1, Applied: true, Material: []entity.MaterialRef{{Kind: "data-key", ID: id}}}}
 }
 
-// dropRecord deletes data key id's record, as no provider does, so the
-// store is left naming material it has no record of.
+// dropRecord deletes data key id's record, as no provider does, bypassing
+// the key-record view's guard on purpose, so the store is left naming
+// material it has no record of.
 func (f *cfix) dropRecord(id string) {
 	f.t.Helper()
 	if err := f.s.kv.Update(context.Background(), func(tx kv.Txn) error {
@@ -389,10 +390,11 @@ func TestCommitReplacesAKeptRefWhoseKeyRecordIsMissing(t *testing.T) {
 // A ref of a chunk the block does not carry, whose record names block A
 // under destroyed k1, is refused whole: B lands its own ref alone, reports
 // only it, and the lookup over the refused ref's range finds no carved span.
-// With k1 live the ref adopts A's copy and the result names k1.
+// k1's record missing is judged the same. With k1 live the ref adopts A's
+// copy and the result names k1.
 func TestCommitRefusesARefOfAnUncarriedChunkUnderDestroyedMaterial(t *testing.T) {
 	forBackends(t, func(t *testing.T, open contentFixOpener) {
-		for _, destroyed := range []bool{true, false} {
+		for _, k1 := range []string{"destroyed", "missing", "live"} {
 			f := open(t, nil)
 			fa, fb, c1, c2 := f.file(mib), f.file(2*mib), chunk(1), chunk(2)
 			f.recordKeys(slices.Concat(underKey("k1"), underKey("k2")), "current")
@@ -401,35 +403,41 @@ func TestCommitRefusesARefOfAnUncarriedChunkUnderDestroyedMaterial(t *testing.T)
 			if _, err := f.commitUnder(a, fa, underKey("k1"), carry(c1), ref(0, mib, c1, 1, 1)); err != nil {
 				t.Fatalf("commit A: %v", err)
 			}
-			if destroyed {
+			switch k1 {
+			case "destroyed":
 				f.markDestroyed("k1")
+			case "missing":
+				f.dropRecord("k1")
 			}
 			f.intend(b)
 			res, err := f.commitUnder(b, fb, underKey("k2"), carry(c2), ref(0, mib, c2, 1, 1), ref(mib, mib, c1, 1, 1))
 			if err != nil {
-				t.Fatalf("commit B, k1 destroyed %v: %v", destroyed, err)
+				t.Fatalf("commit B, k1 %s: %v", k1, err)
 			}
 			wantFiles, wantMaterials, wantCarved := []entity.Extent{entity.ExtentOf(0, 2*mib)}, []string{"k1", "k2"}, true
-			if destroyed {
+			if k1 != "live" {
 				wantFiles, wantMaterials, wantCarved = []entity.Extent{entity.ExtentOf(0, mib)}, []string{"k2"}, false
 			}
 			if got := res.Files[fb]; !slices.Equal(got, wantFiles) {
-				t.Errorf("k1 destroyed %v: reported %v, want %v", destroyed, got, wantFiles)
+				t.Errorf("k1 %s: reported %v, want %v", k1, got, wantFiles)
 			}
 			var got []string
 			for _, m := range res.Materials {
 				got = append(got, m.ID)
 			}
 			if !slices.Equal(got, wantMaterials) {
-				t.Errorf("k1 destroyed %v: CommitResult.Materials %v, want %v", destroyed, got, wantMaterials)
+				t.Errorf("k1 %s: CommitResult.Materials %v, want %v", k1, got, wantMaterials)
+			}
+			if s := f.spans(fb, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc.Block != b {
+				t.Errorf("k1 %s: lookup of B's own ref %+v, want one carved span resolving %s", k1, s, b)
 			}
 			spans := f.spans(fb, mib, mib)
 			if len(spans) == 0 {
-				t.Errorf("k1 destroyed %v: lookup over [1 MiB, 2 MiB) yields no span", destroyed)
+				t.Errorf("k1 %s: lookup over [1 MiB, 2 MiB) yields no span", k1)
 			}
 			for _, sp := range spans {
-				if (sp.Class == entity.Carved) != wantCarved {
-					t.Errorf("k1 destroyed %v: span %+v over [1 MiB, 2 MiB) class %v, want carved %v", destroyed, sp.Extent, sp.Class, wantCarved)
+				if carved := sp.Class == entity.Carved; carved != wantCarved || carved && sp.Loc.Block != a {
+					t.Errorf("k1 %s: span %+v over [1 MiB, 2 MiB) class %v resolving %s, want carved %v from %s", k1, sp.Extent, sp.Class, sp.Loc.Block, wantCarved, a)
 				}
 			}
 			f.checkCounts()

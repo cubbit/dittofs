@@ -417,15 +417,24 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int, m *materials) (int,
 			}
 			for _, e := range existing {
 				if !e.Newest.Less(nr.Newest) {
+					if e.Newest != nr.Newest {
+						n += refKeys
+						continue
+					}
 					// A ref kept under destroyed material at nr's newest is
-					// cut as an older one is (replaceRefs). Judged before the
-					// commit's repoints, a kept ref of a chunk the block
-					// repoints is charged a cut it does not make.
-					_, stale, _, err := m.judge(e)
+					// cut as an older one is (replaceRefs).
+					//
+					// ponytail: judged before the commit's repoints, a kept
+					// ref of a chunk the block repoints is charged a cut it
+					// does not make, and a ref source refuses is charged
+					// whole; both only refuse a file at K early. Judge after
+					// the repoint plan, and skip refused refs, if a commit
+					// is seen refused at K by these charges.
+					_, stale, err := m.judge(e)
 					if err != nil {
 						return 0, err
 					}
-					if e.Newest != nr.Newest || !stale {
+					if !stale {
 						n += refKeys
 						continue
 					}
@@ -661,7 +670,7 @@ func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr enti
 			return nil, err
 		}
 	}
-	if len(write) > 0 && m != nil {
+	if len(write) > 0 {
 		m.use(src.Encodings)
 	}
 	return entity.MergeExtents(append(write, committed...)), nil
@@ -833,11 +842,15 @@ func newStamp() uint64 {
 	return binary.BigEndian.Uint64(b[:])
 }
 
-// keyRecordState reads, tracked, the state byte of m's key record in ns,
-// never the provider's codec; ok is false when there is none. m's kind is
-// one RFC 5 names.
+// keyRecordState reads, tracked, the state of m's key record in ns through
+// the store's own record codec, never the provider's; ok is false when there
+// is none, a kind RFC 5 does not name included.
 func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (state byte, ok bool, err error) {
-	key := keyRecordKey(ns, keyRecordKinds[m.Kind], []byte(m.ID))
+	kind, named := keyRecordKinds[m.Kind]
+	if !named {
+		return 0, false, nil
+	}
+	key := keyRecordKey(ns, kind, []byte(m.ID))
 	v, ok, err := get(tx, key)
 	if err != nil || !ok {
 		return 0, false, err
@@ -846,22 +859,25 @@ func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (sta
 	return keyRecordStates[row.State], err == nil, err
 }
 
-// unreadable is the first material encs name whose key record is marked
-// destroyed or missing, a kind RFC 5 does not name counted missing, reading
-// each record tracked; found is false when every record reads otherwise.
+// unreadable is a material encs name whose key record is marked destroyed,
+// or failing that one with no record, reading every record tracked; found is
+// false when every record reads otherwise. A destroyed one is preferred so
+// the refusal names the destroy whatever order the encodings list.
 func unreadable(tx kv.Txn, ns entity.NamespaceID, encs []entity.Encoding) (m entity.MaterialRef, missing, found bool, err error) {
 	for _, e := range encs {
-		for _, m := range e.Material {
-			if _, named := keyRecordKinds[m.Kind]; !named {
-				return m, true, true, nil
-			}
-			state, ok, err := keyRecordState(tx, ns, m)
-			if err != nil || !ok || state == keyDestroyed {
-				return m, !ok, err == nil, err
+		for _, ref := range e.Material {
+			state, ok, err := keyRecordState(tx, ns, ref)
+			switch {
+			case err != nil:
+				return ref, false, false, err
+			case ok && state == keyDestroyed:
+				return ref, false, true, nil
+			case !ok && !found:
+				m, missing, found = ref, true, true
 			}
 		}
 	}
-	return entity.MaterialRef{}, false, false, nil
+	return m, missing, found, nil
 }
 
 // ownMaterials refuses the commit of block name if a material its encodings
@@ -886,13 +902,10 @@ func ownMaterials(tx kv.Txn, ns entity.NamespaceID, name entity.BlockName, encs 
 	switch {
 	case err != nil || !found:
 		return err
-	case !missing:
-		return fmt.Errorf("%w: block %s names %s %q", ErrCommitUnderDestroyedMaterial, name, m.Kind, m.ID)
+	case missing:
+		return fmt.Errorf("%w: block %s names %s %q, which has no key record", ErrInconsistent, name, m.Kind, m.ID)
 	}
-	if _, named := keyRecordKinds[m.Kind]; !named {
-		return fmt.Errorf("%w: block %s names material %q of kind %q, which RFC 5 does not name", ErrInconsistent, name, m.ID, m.Kind)
-	}
-	return fmt.Errorf("%w: block %s names %s %q, which has no key record", ErrInconsistent, name, m.Kind, m.ID)
+	return fmt.Errorf("%w: block %s names %s %q", ErrCommitUnderDestroyedMaterial, name, m.Kind, m.ID)
 }
 
 // What replaceRefs does with the part of an existing ref a new one overlaps.
@@ -904,7 +917,8 @@ const (
 	refReplace               // the existing part is cut and the new ref written over it
 )
 
-// materialID is a material as CommitResult names it once.
+// materialID is a material as CommitResult names it once: an ID names one
+// key of its kind in the namespace, so a fingerprint adds nothing to it.
 type materialID struct{ kind, id string }
 
 // materials judges, within one offload commit, the older blocks whose
@@ -937,6 +951,9 @@ func (m *materials) under(blk entity.Block) (bool, error) {
 
 // use records the materials encs name as read by the commit's refs.
 func (m *materials) use(encs []entity.Encoding) {
+	if m == nil {
+		return
+	}
 	for _, e := range encs {
 		for _, ref := range e.Material {
 			m.used[materialID{ref.Kind, ref.ID}] = ref
@@ -954,25 +971,26 @@ func (m *materials) read() []entity.MaterialRef {
 }
 
 // judge is the record of the block r's chunk record names, and whether it
-// is under destroyed material; found is false for a zero ref, when either
+// is under destroyed material; blk is zero for a zero ref, when either
 // record is missing, and when the block is the committing one.
-func (m *materials) judge(r entity.ChunkRef) (blk entity.Block, stale, found bool, err error) {
+func (m *materials) judge(r entity.ChunkRef) (blk entity.Block, stale bool, err error) {
 	if m == nil || r.IsZeroRef() {
-		return blk, false, false, nil
+		return blk, false, nil
 	}
 	b, ok, err := get(m.tx, chunkKey(m.ns, r.Chunk))
 	if err != nil || !ok {
-		return blk, false, false, err
+		return blk, false, err
 	}
 	rec, err := decodeChunk(r.Chunk, b)
 	if err != nil || rec.Block == m.self {
-		return blk, false, false, err
+		return blk, false, err
 	}
-	if blk, found, err = blockRecord(m.tx, m.ns, rec.Block); err != nil || !found {
-		return blk, false, false, err
+	blk, found, err := blockRecord(m.tx, m.ns, rec.Block)
+	if err != nil || !found {
+		return entity.Block{}, false, err
 	}
 	stale, err = m.under(blk)
-	return blk, stale, err == nil, err
+	return blk, stale, err
 }
 
 // source judges the block new ref nr's chunk record names, when another's:
@@ -981,11 +999,14 @@ func (m *materials) judge(r entity.ChunkRef) (blk entity.Block, stale, found boo
 // decision: a new ref of a chunk the block does not carry, whose record
 // names a block under destroyed material, is refused whole, nothing
 // written and nothing reported, so the commit never lands a ref reading a
-// body no key can read; the journal offers it again. The engine's plans
-// carry every chunk their refs name, so only another caller meets this.
-// Withdraw it if such a ref must land, which needs the chunk carried.
+// body no key can read; the journal offers it again, and every re-offer
+// that does not carry the chunk is refused the same way, its extent Dirty
+// with no reason the caller sees. The engine's plans carry every chunk
+// their refs name, so only another caller meets this. Withdraw it if such
+// a ref must land, which needs the chunk carried, or give the refusal a
+// reason in the result once a caller builds such refs.
 func (m *materials) source(nr entity.ChunkRef) (blk entity.Block, lands bool, err error) {
-	blk, stale, _, err := m.judge(nr)
+	blk, stale, err := m.judge(nr)
 	return blk, !stale, err
 }
 
@@ -1010,14 +1031,12 @@ func (m *materials) source(nr entity.ChunkRef) (blk entity.Block, lands bool, er
 // since the commit cannot tell a re-offer from a stale pass by one newest
 // per ref. Record a version per byte range when such a file is seen stuck.
 func (m *materials) kept(e, nr entity.ChunkRef) (refAct, error) {
-	blk, stale, found, err := m.judge(e)
+	blk, stale, err := m.judge(e)
 	switch {
 	case err != nil:
 		return refKeep, err
 	case !stale:
-		if found {
-			m.use(blk.Encodings)
-		}
+		m.use(blk.Encodings)
 		return refKeep, nil
 	case e.Newest == nr.Newest:
 		return refReplace, nil
