@@ -131,10 +131,10 @@ func (x *readAnswer) EncodeWire(v uint32, out *resources.Buf) error {
 // the reply lends its client (MS-SMB2 3.3.5.12).
 func (h *Handlers) read(ctx context.Context, r *core.Request, a readRequest) (readAnswer, error) {
 	s := r.State.(*protocol.State)
+	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if a.Sent > maxTransfer || !s.Pays(uint64(a.Sent)) {
 		return readAnswer{}, fmt.Errorf("%w: a READ of %d bytes, past MaxReadSize or its CreditCharge", core.ErrDecode, a.Sent)
 	}
-	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return readAnswer{}, err
 	}

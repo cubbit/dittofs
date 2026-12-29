@@ -97,15 +97,15 @@ type ioctls map[uint32]ioctl.Row
 // no file, and so is a pipe's on a file. Overturned for a code MS-SMB2 answers
 // otherwise there, whose row says Any and whose handler looks.
 func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctlAnswer, error) {
-	if a.Flags != flagFSCTL {
-		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
-	}
 	code, ok := t[a.CtlCode]
 	if !ok {
 		code = ioctl.Refused
 	}
 	s := r.State.(*protocol.State)
 	open, err := openNamed(s, code.Names, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	if a.Flags != flagFSCTL {
+		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
+	}
 	if err != nil {
 		return ioctlAnswer{}, fmt.Errorf("control code %#x: %w", a.CtlCode, err)
 	}

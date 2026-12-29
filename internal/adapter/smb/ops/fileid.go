@@ -14,10 +14,14 @@ var errFileClosed = errors.New("smb: a FileId that names no open")
 
 // openOf is the open a request that sends id is on, one of its tree, and makes
 // it the chain's current one. A related member is on the last open a member
-// before it used or made, whatever FileId it sends itself, and is core.ErrNoFH
+// before it named or made, whatever FileId it sends itself, and is core.ErrNoFH
 // where none did (MS-SMB2 3.3.5.2.7.2). An id that names no open is errFileClosed, as
-// all ones is in any other request, and leaves the current open as it was. A
-// row that calls it needs a tree, so s has one and the session's table.
+// all ones is in any other request, and the related members after it are
+// answered the same. A row that calls it needs a tree, so s has one and the
+// session's table.
+//
+// A handler calls it before it refuses the request for anything else, so that a
+// chain's CLOSE closes the file of a refused member (RFC 22 §16.5).
 //
 // decision: a member with no FileId, such as an ECHO, leaves the current open as
 // it was, where MS-SMB2 3.3.5.2.7.2 has the members after it refused.
@@ -37,6 +41,7 @@ func openOf(s *protocol.State, id wire.FileID) (protocol.Open, error) {
 	}
 	open, ok := s.Files.Get(s.Tree.ID, id)
 	if !ok {
+		setCurrent(s, protocol.Open{ID: id})
 		return protocol.Open{}, errFileClosed
 	}
 	setCurrent(s, open)
