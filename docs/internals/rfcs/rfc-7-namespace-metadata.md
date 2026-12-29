@@ -755,7 +755,8 @@ its auto-inherited flag. NFSv4 does not name it: it folds its own literal pairs
   carries the mode too stores the list as sent and takes only setuid, setgid
   and sticky from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
   and a mode applied under a mask changes only the bits the mask names, as a
-  `chmod` of those bits.
+  `chmod` of those bits, but for the setuid and setgid a truncate beside it
+  clears ([§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)).
 - `chmod` on a file with an ACL **merges** into it — it limits entries and never
   replaces the ACL ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL))
   — and stores the ACL and `Mode` in one transaction.
@@ -2589,7 +2590,11 @@ does the same:
 - a write, truncate, deallocate, clone or copy into a regular file by a caller
   that is not privileged ([§7.4](#7.4%20The%20identity%20arrives%20resolved)) — the file's owner included — **MUST** clear the
   set-user-ID bit, and the set-group-ID bit when group execute is set (without
-  group execute the bit marks mandatory locking, and stays);
+  group execute the bit marks mandatory locking, and stays). A truncate that
+  sets the mode too sets the bits it names; those a mode mask leaves out are
+  cleared by the same rule. Beside a mode or an access list the clearing is in
+  their own change, and group execute counts if the file had it or the change
+  leaves it, by an access list the change carries or the file stores;
 - a change of the owner or group of any file but a directory **MUST** clear the same
   bits, in the transaction that makes it, whoever makes it, as Linux does.
 

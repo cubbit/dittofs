@@ -547,8 +547,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, openErr(err)
 		}
 	}
+	set := fs.meta.Files().SetAttrs
+	if size && !a.caller.Privileged && !id.Privileged { // those clearSetID clears for
+		set = fs.meta.Files().SetAttrsTruncating
+	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
+	left := f // f as the rest of the change leaves it
 	if rest.Mask != 0 || ch.ACL != nil {
 		if onOpen {
 			id.Privileged = true
@@ -557,14 +562,14 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		if rest.Mask&(entity.AttrAccess|entity.AttrAccessNow) != 0 {
 			undo = fs.atimes.drop(accessKey{f.Share, f.ID})
 		}
-		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
+		if left, err = set(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
 			undo()
 			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true
 	}
 	if size {
-		if err := fs.truncate(ctx, a, t, f, ch.Attrs, suspended); err != nil {
+		if err := fs.truncate(ctx, a, t, left, ch.Attrs, suspended); err != nil {
 			if applied {
 				// What the store committed is reported, as a full change is.
 				part := ch
@@ -678,8 +683,9 @@ func moved(f vfs.File, ch vfs.Attrs) (c quota.Charge, scopes []vfs.QuotaScope) {
 
 // truncate stages f's size change in the engine, once an unprivileged
 // caller's change has cleared setuid and setgid in a committed change, as a
-// write's does, which changes the mode alone; a change naming the mode sets
-// it explicitly instead. It leaves alone the times suspended names.
+// write's does, which changes the mode alone; a change naming the mode has
+// set or cleared them itself. f is the file as the rest of the change left it.
+// It leaves alone the times suspended names.
 func (fs *Filesystem) truncate(ctx context.Context, a *admitted, t vfs.Target, f vfs.File, ch vfs.Attrs, suspended entity.TimeMask) error {
 	if !ch.Changes(entity.AttrMode) {
 		if _, err := fs.clearSetID(ctx, a, t, f, false); err != nil {

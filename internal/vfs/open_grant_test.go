@@ -269,9 +269,10 @@ func TestAPrivilegedOpenTurnsTheLockFlags(t *testing.T) {
 	}
 }
 
-// RFC 7 §9.6, RFC 19 §3.5: a write and a truncate through a privileged open leave
-// setuid, its holder an admin of the share no longer. Catches the caller's own
-// privilege asked alone, which clears the bit under a restore that goes on.
+// RFC 7 §9.6, RFC 19 §3.5: a write and a truncate, one under a mode mask
+// included, through a privileged open leave setuid, its holder an admin of the
+// share no longer. Catches the caller's own privilege asked alone, which clears
+// the bit under a restore that goes on.
 func TestAPrivilegedOpensWritesLeaveSetuid(t *testing.T) {
 	d := newDeleter(t)
 	ctx := t.Context()
@@ -279,11 +280,14 @@ func TestAPrivilegedOpensWritesLeaveSetuid(t *testing.T) {
 	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
 	d.set(t, h, entity.Attrs{}.WithMode(0o4600))
 	pc := d.smbClient(t, "carol-pc", carol.Principal)
-	ref := d.byAdmin(t, pc, entity.WriteData, true)
+	ref := d.byAdmin(t, pc, entity.WriteData|entity.WriteACL, true)
 	d.demote(t, carol.Principal)
+	masked, mask := size(0), uint32(entity.ModeRWX)
+	masked.Attrs, masked.ModeMask = masked.WithMode(0o640), &mask
 	for name, do := range map[string]func() error{
-		"a write":    func() error { return errOf(d.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable)) },
-		"a truncate": func() error { return errOf(d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, size(0))) },
+		"a write":                         func() error { return errOf(d.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable)) },
+		"a truncate":                      func() error { return errOf(d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, size(0))) },
+		"a truncate under a mask of bits": func() error { return errOf(d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, masked)) },
 	} {
 		if err := do(); err != nil {
 			t.Errorf("%s: %v", name, err)
