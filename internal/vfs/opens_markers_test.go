@@ -317,7 +317,7 @@ func TestAnOverwritesXattrsAreJudgedBeforeItsContent(t *testing.T) {
 			s := newAttrs(t)
 			ctx := t.Context()
 			h := s.marked(t, 0o666, 0)
-			s.must(t, s.fs.Store.Files().SetXattr(ctx, s.fs.Admin, h, tag("tag", "kept")))
+			s.must(t, s.fs.Store.Files().SetXattr(ctx, s.fs.Admin, h, tag("tag", "kept"), nil))
 			if c.noNA {
 				acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | writes | entity.ReadAttributes | entity.WriteAttributes, Who: entity.Everyone}}}
 				s.must(t, errOf(s.fs.Store.Files().SetACL(ctx, s.fs.Admin, h, acl)))

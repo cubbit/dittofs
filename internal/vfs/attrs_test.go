@@ -694,9 +694,8 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 	if got := s.record(t, g).Modify; !got.Equal(at) {
 		t.Errorf("the time set through the open left Modify %v, want %v", got, at)
 	}
-	// The open's grant, not the caller's rights on the file, decides: the
-	// same group writer's read-only open of g sets no time it gives, and the
-	// owner's read-only open sets one on the owner's own rights.
+	// The open's grant, not the caller's rights on the file, decides: a
+	// read-only open of g sets no time, the group writer's or the owner's.
 	ro, err := s.tab.Opens().Open(ctx, who, keyOf(s.record(t, g)), openstate.OpenRequest{Access: entity.ReadData})
 	s.must(t, err)
 	roRef := &openstate.OpenRef{Kind: openstate.RefOpened, State: ro.Open.Ref, Open: ro.Open.ID, Handle: g}
@@ -713,14 +712,14 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 	alice = smbCall(alice)
 	alice.Client = id
 	mineRef := &openstate.OpenRef{Kind: openstate.RefOpened, State: mine.Open.Ref, Open: mine.Open.ID, Handle: g}
-	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: g, Open: mineRef}, touch); err != nil {
-		t.Errorf("the owner's time set through her read-only open: %v, want it set on her own rights", err)
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: g, Open: mineRef}, touch); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("the owner's time set through her read-only open: %v, want ErrAccess", err)
 	}
 	res, err = s.tab.Opens().Open(ctx, who, keyOf(s.record(t, h)), openstate.OpenRequest{Access: entity.ReadData})
 	s.must(t, err)
 	ref = &openstate.OpenRef{Kind: openstate.RefOpened, State: res.Open.Ref, Open: res.Open.ID, Handle: h}
-	if _, err := s.SetAttr(ctx, viaOpen, vfs.Target{H: h, Open: ref}, touch); !errors.Is(err, vfs.ErrPerm) {
-		t.Errorf("a time set through an open by a caller the file grants no write attributes: %v, want ErrPerm", err)
+	if _, err := s.SetAttr(ctx, viaOpen, vfs.Target{H: h, Open: ref}, touch); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a time set through a read-only open by a caller the file grants no write attributes: %v, want ErrAccess", err)
 	}
 	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(s.bob.Principal)}); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a chown by a caller granted no change the owner: %v, want ErrAccess", err)
@@ -1514,9 +1513,9 @@ func TestAServerTimeBesideAnACL(t *testing.T) {
 	}
 }
 
-// A size and the server's time through an open are judged as each is alone: the size
-// on the open's grant, the time on the caller's own rights. Catches the time asking
-// write attributes of the open, and the size no longer asking write data of it.
+// A size and the server's time through an open both ask write data of its grant.
+// Catches the time asking write attributes of the open, and the size no longer
+// asking write data of it.
 func TestASizeAndTheServersTimeThroughAnOpen(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1622,13 +1621,12 @@ func TestChangeOfNamesWhatOpenStateJudges(t *testing.T) {
 }
 
 // A time set through an open asks write attributes in the open's grant,
-// write data being none of it; a mode set beside it keeps the store's owner
-// rule, so a write-ACL holder sets no setuid on another's file; an ACL set
+// write data being none of it; a mode set beside it asks write the ACL of the
+// grant, and a write-ACL holder sets no setuid on another's file; an ACL set
 // beside it is decided by the open's grant and the time with it, so an open
 // without write attributes refuses both, whatever the file's ACL grants its
-// caller; and an admin under SMB's profile sets times through a read-only
-// open on its own rights only when that open was granted privileged, a
-// backup-intent open.
+// caller; and an admin sets no time through a read-only open, one granted with
+// backup intent included.
 func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1676,8 +1674,13 @@ func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 			t.Errorf("an ACL set beside a time by a caller holding both rights, through an open granted %#x: %v, want %v", tc.held, err, tc.want)
 		}
 	}
+	chmod := vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4755).WithModify(at)}
 	wa := open(k, s.bob.Principal, entity.ReadData|entity.WriteData|entity.WriteAttributes)
-	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: k, Open: wa}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4755).WithModify(at)}); err != nil {
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: k, Open: wa}, chmod); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a write-ACL holder's chmod beside a time through an open without write the ACL: %v, want ErrAccess", err)
+	}
+	wa = open(k, s.bob.Principal, entity.ReadData|entity.WriteACL|entity.WriteAttributes)
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: k, Open: wa}, chmod); err != nil {
 		t.Errorf("a write-ACL holder's chmod beside a time through its open: %v", err)
 	}
 	if got := s.record(t, k).Mode & 0o7777; got != 0o755 {
@@ -1686,11 +1689,10 @@ func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	admin := adminCall
 	admin = smbCall(admin)
 	admin.Client = id
-	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); !errors.Is(err, vfs.ErrPerm) {
-		t.Errorf("an admin's time set through its read-only open without backup intent: %v, want ErrPerm", err)
-	}
-	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData, true)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); err != nil {
-		t.Errorf("an admin's time set through its read-only backup-intent open: %v, want it set on the admin's own rights", err)
+	for _, backup := range []bool{false, true} {
+		if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData, backup)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("an admin's time set through its read-only open, backup intent %v: %v, want ErrAccess", backup, err)
+		}
 	}
 }
 
@@ -1818,6 +1820,8 @@ func TestOnlyAnAdminTurnsTheLockFlags(t *testing.T) {
 			h := s.file(t, "f", s.alice.Principal, 0o644)
 			set := func(who vfs.Call, ch vfs.AttrChange) error { return errOf(s.SetAttr(ctx, who, vfs.Target{H: h}, ch)) }
 			s.must(t, set(admin, flags(held)))
+			pc := s.smb(t, "pc", s.fs.Admin.Principal)
+			ref := s.opener(t, pc, "f", entity.ReadData)
 
 			asked := &countingChecks{Checks: s.checks}
 			s.checks = asked
@@ -1838,8 +1842,7 @@ func TestOnlyAnAdminTurnsTheLockFlags(t *testing.T) {
 			}
 			yes := true
 			mark := vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(0), DeleteOnClose: &yes}
-			ref := &openstate.OpenRef{Kind: openstate.RefOpened, Open: 42, Handle: h}
-			if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h, Open: ref}, mark); !errors.Is(err, vfs.ErrPerm) {
+			if _, err := s.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, mark); !errors.Is(err, vfs.ErrPerm) {
 				t.Errorf("an admin clearing it with a delete on close: %v, want ErrPerm", err)
 			}
 			if n := asked.changes.Load(); n != 0 {

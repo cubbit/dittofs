@@ -438,9 +438,11 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, t
 
 // mayChangeThrough is mayChange's decision on a change made through an open:
 // its grant holds change the owner for an owner or a group, write the ACL for a
-// mode and write attributes for the rest. What a right does not give keeps its
-// rule: whom the owner and the group may be set to, and that only f's owner
-// changes its flags, of which only a privileged caller changes the locking two.
+// mode and write attributes for the rest, but for the times set to the server's
+// alone, which write data gives too (RFC 7 §7.7). What a right does not give
+// keeps its rule: whom the owner and the group may be set to, and that only f's
+// owner changes its flags, of which only a privileged caller changes the locking
+// two.
 func mayChangeThrough(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, through *entity.OpenGrant) error {
 	var want entity.AccessMask
 	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 {
@@ -449,7 +451,13 @@ func mayChangeThrough(r kv.Reader, id entity.Identity, f entity.File, a entity.A
 	if a.Changes(entity.AttrMode) {
 		want |= entity.WriteACL
 	}
-	if a.Mask&^(entity.AttrOwner|entity.AttrGroup|entity.AttrMode) != 0 {
+	rest := a
+	rest.Mask &^= entity.AttrOwner | entity.AttrGroup | entity.AttrMode
+	switch {
+	case rest.Mask == 0:
+	case rest.OnlyServerTimes() && through.Granted&entity.WriteData != 0:
+		want |= entity.WriteData
+	default:
 		want |= entity.WriteAttributes
 	}
 	if err := authorizeThrough(r, id, f, want, through); err != nil {
@@ -523,20 +531,29 @@ func moveAccess(tx kv.Txn, moves []AccessMove) error {
 // one that only appends, starting at or past the size, as appends says. A
 // file with neither bit is left as it is.
 func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
-	return f.clearSetID(ctx, id, h, appends, false)
+	return f.clearSetID(ctx, id, h, appends, func(tx kv.Reader, file entity.File, want entity.AccessMask) error {
+		return authorize(tx, id, file, want)
+	})
 }
 
 // ClearSetIDOpened is ClearSetID for a change the client checked at its open,
 // as AuthorizeOpened is for the access itself: the file's owner clears setuid
 // and setgid whatever the mode or a stored ACL says, since the write or
 // truncate that clears them was allowed on that same access, and a chmod after
-// the open must not turn it into a refusal.
-func (f Files) ClearSetIDOpened(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
-	return f.clearSetID(ctx, id, h, appends, true)
+// the open must not turn it into a refusal. Where the change comes through an
+// open whose grant is through, not nil, that grant decides instead, whoever
+// owns the file.
+func (f Files) ClearSetIDOpened(ctx context.Context, id entity.Identity, h entity.Handle, appends bool, through *entity.OpenGrant) (entity.File, error) {
+	return f.clearSetID(ctx, id, h, appends, func(tx kv.Reader, file entity.File, want entity.AccessMask) error {
+		if through != nil {
+			return authorizeThrough(tx, id, file, want, through)
+		}
+		return authorizeAs(tx, id, file, want, true)
+	})
 }
 
-// clearSetID is ClearSetID, or ClearSetIDOpened when opened is set.
-func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool, opened bool) (entity.File, error) {
+// clearSetID is ClearSetID with the access judged by may.
+func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool, may func(kv.Reader, entity.File, entity.AccessMask) error) (entity.File, error) {
 	var out entity.File
 	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, _, err := h.Parse()
@@ -547,9 +564,9 @@ func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 		if err != nil {
 			return err
 		}
-		err = authorizeAs(tx, id, file, entity.WriteData, opened)
+		err = may(tx, file, entity.WriteData)
 		if appends && (merrs.IsAccessDeniedError(err) || denied(err)) {
-			err = authorizeAs(tx, id, file, entity.AppendData, opened)
+			err = may(tx, file, entity.AppendData)
 		}
 		if err != nil {
 			return err
@@ -749,11 +766,11 @@ func CheckXattr(x entity.Xattr) error {
 // SetXattr sets one xattr: CheckXattr's refusals first, then a name the file
 // does not hold, on a file holding maxXattrs, no space; replacing a held name
 // adds no xattr.
-func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr) error {
+func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr, through *entity.OpenGrant) error {
 	if err := CheckXattr(x); err != nil {
 		return err
 	}
-	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+	return f.changeXattr(ctx, id, h, through, func(tx kv.Txn, file entity.File) error {
 		key := xattrKey(file.Share, file.ID, x.Name)
 		if _, ok, err := get(tx, key); err != nil {
 			return err
@@ -784,11 +801,11 @@ func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle
 // ponytail: reads every xattr of the file, its value too, to match names by
 // their folds. Read the names alone, or keep a folded index, when a file with
 // many large xattrs shows in a profile.
-func (f Files) ChangeXattrs(ctx context.Context, id entity.Identity, h entity.Handle, xs []entity.Xattr) error {
+func (f Files) ChangeXattrs(ctx context.Context, id entity.Identity, h entity.Handle, xs []entity.Xattr, through *entity.OpenGrant) error {
 	if err := checkXattrs(xs); err != nil {
 		return err
 	}
-	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+	return f.changeXattr(ctx, id, h, through, func(tx kv.Txn, file entity.File) error {
 		return applyXattrs(tx, file, xs)
 	})
 }
@@ -864,8 +881,8 @@ func errXattrsFull() error {
 
 // RemoveXattr removes one xattr; removing one that is not there is an
 // error, as both protocols report it.
-func (f Files) RemoveXattr(ctx context.Context, id entity.Identity, h entity.Handle, name []byte) error {
-	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+func (f Files) RemoveXattr(ctx context.Context, id entity.Identity, h entity.Handle, name []byte, through *entity.OpenGrant) error {
+	return f.changeXattr(ctx, id, h, through, func(tx kv.Txn, file entity.File) error {
 		key := xattrKey(file.Share, file.ID, name)
 		if _, ok, err := get(tx, key); err != nil {
 			return err
@@ -877,8 +894,9 @@ func (f Files) RemoveXattr(ctx context.Context, id entity.Identity, h entity.Han
 }
 
 // changeXattr runs one change of a file's xattrs and stamps the file's
-// Change and Version with it.
-func (f Files) changeXattr(ctx context.Context, id entity.Identity, h entity.Handle, change func(kv.Txn, entity.File) error) error {
+// Change and Version with it. It asks write named attributes, of the open's
+// grant where through is one.
+func (f Files) changeXattr(ctx context.Context, id entity.Identity, h entity.Handle, through *entity.OpenGrant, change func(kv.Txn, entity.File) error) error {
 	return f.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -888,7 +906,7 @@ func (f Files) changeXattr(ctx context.Context, id entity.Identity, h entity.Han
 		if err != nil {
 			return err
 		}
-		if err := authorize(tx, id, file, entity.WriteNamedAttrs); err != nil {
+		if err := authorizeThrough(tx, id, file, entity.WriteNamedAttrs, through); err != nil {
 			return err
 		}
 		if err := change(tx, file); err != nil {

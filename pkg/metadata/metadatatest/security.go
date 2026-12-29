@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -34,6 +35,7 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 	)
 	sent := entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ReadData)}, Audit: []entity.ACE{audit(entity.Everyone, 0)}}
 	to := func(p entity.Principal) entity.Attrs { return entity.Attrs{}.WithOwner(p) }
+	past := time.Unix(1_000_000_000, 0)
 	for i, c := range []struct {
 		name       string
 		id         entity.Identity
@@ -83,6 +85,12 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "a flag, the open granted write the ACL", id: alice, granted: entity.WriteACL, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: denied},
 		{name: "the owner's flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden)},
 		{name: "another caller's flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: merrs.ErrPermissionDenied},
+		{name: "a time, the open granted write attributes", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithModify(past)},
+		{name: "the owner's time, the open granted write data", id: alice, granted: entity.WriteData, a: entity.Attrs{}.WithModify(past), want: denied},
+		{name: "the server's time, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow()},
+		{name: "the server's time, the open granted write attributes", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithModifyNow()},
+		{name: "the server's time beside one given, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow().WithAccess(past), want: denied},
+		{name: "the owner's touch, the open granted read data", id: alice, granted: entity.ReadData, a: entity.Attrs{}.WithModifyNow(), want: denied},
 		{name: "the owner's immutable flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagImmutable), want: merrs.ErrPrivilegeRequired},
 	} {
 		h, file := f.create(alice, pub, fmt.Sprintf("doc-%d", i), regular(0o600))
@@ -131,6 +139,56 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		got, err := files.ACL(ctx, sec, h, access|entity.ACLAuditIfHeld, &entity.OpenGrant{File: file.ID, Granted: granted})
 		if held := granted&entity.SystemSecurity != 0; err != nil || (len(got.ACL.Audit) == 1) != held || len(got.ACL.Entries) != 1 {
 			t.Errorf("the audit list where held, through an open granted %#x: %+v, %v; want it shown %v", granted, got.ACL, err, held)
+		}
+	}
+}
+
+// RFC 17 §4.6: a change of xattrs, and the clear of setuid a write brings, are
+// decided through an open by its grant: whoever holds it, on a file the
+// read-only marker was set on since, and no wider than the grant. Catches one of
+// them judged by the caller's own rights on the file.
+func testChangesThroughAnOpen(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	eng := f.group("eng")
+	alice, bob := f.member("alice", eng, eng), f.member("bob", eng, eng)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, file := f.create(alice, pub, "doc", regular(0o600))
+	mark := entity.Attrs{}.WithMode(0o4600).WithFlags(entity.FlagReadOnly)
+	name, value := []byte("k"), []byte("v")
+	for _, c := range []struct {
+		name string
+		asks entity.AccessMask
+		do   func(id entity.Identity, g *entity.OpenGrant) error
+	}{
+		{"SetXattr", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.SetXattr(ctx, id, h, entity.Xattr{Name: name, Value: value}, g)
+		}},
+		{"RemoveXattr", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.RemoveXattr(ctx, id, h, name, g)
+		}},
+		{"ChangeXattrs", entity.WriteNamedAttrs, func(id entity.Identity, g *entity.OpenGrant) error {
+			return files.ChangeXattrs(ctx, id, h, []entity.Xattr{{Name: name, Value: value}}, g)
+		}},
+		{"a write's clear of setuid", entity.WriteData, func(id entity.Identity, g *entity.OpenGrant) error {
+			return errOf(files.ClearSetIDOpened(ctx, id, h, false, g))
+		}},
+		{"an append's clear of setuid", entity.AppendData, func(id entity.Identity, g *entity.OpenGrant) error {
+			return errOf(files.ClearSetIDOpened(ctx, id, h, true, g))
+		}},
+	} {
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, mark, nil, nil, nil)))
+		if err := c.do(bob, nil); !isDenied(err) {
+			t.Errorf("%s through no open, by one the file grants nothing: %v, want it denied", c.name, err)
+		}
+		if err := c.do(alice, &entity.OpenGrant{File: file.ID, Granted: entity.EntryRights &^ (c.asks | entity.WriteData)}); !isDenied(err) {
+			t.Errorf("%s by the owner through an open without the right: %v, want it denied", c.name, err)
+		}
+		if err := c.do(alice, &entity.OpenGrant{File: entity.NewFileID(), Granted: entity.EntryRights}); !isDenied(err) {
+			t.Errorf("%s through another file's open: %v, want it denied", c.name, err)
+		}
+		if err := c.do(bob, &entity.OpenGrant{File: file.ID, Granted: c.asks}); err != nil {
+			t.Errorf("%s through an open granted it: %v", c.name, err)
 		}
 	}
 }

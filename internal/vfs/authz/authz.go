@@ -101,10 +101,10 @@ func (a Authz) DecideThrough(ctx context.Context, c Caller, op vfs.Op, g entity.
 	return err
 }
 
-// DecideSecurity decides want of the file h through an open whose grant is g,
-// for a read or a change of its security: g stands for the walk Decide would
-// make, and the share grant and the file's flags are still decided.
-func (a Authz) DecideSecurity(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h vfs.Handle, want vfs.Access) error {
+// DecideByGrant decides want of the file h through an open whose grant is g:
+// g stands for the walk Decide would make, and the share grant and the file's
+// flags are still decided.
+func (a Authz) DecideByGrant(ctx context.Context, c Caller, op vfs.Op, g entity.OpenGrant, h vfs.Handle, want vfs.Access) error {
 	err := a.Files.AuthorizeThrough(ctx, c.Identity, h, g, want)
 	a.audit(ctx, c, op, h, nil, want, err)
 	return err

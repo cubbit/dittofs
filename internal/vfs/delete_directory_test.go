@@ -147,7 +147,8 @@ func TestSparseOnADirectoryMarksNothing(t *testing.T) {
 	n.writableRoot(t)
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	d := n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir)
-	r := n.openToDelete(t, c, "d", false)
+	r, err := n.Open(t.Context(), c, byName(n.fs.Root, "d", vfs.OpenExisting, entity.Delete|entity.WriteAttributes))
+	n.must(t, err)
 	yes := true
 	ch := vfs.AttrChange{Attrs: vfs.Attrs{}.WithFlagsIn(vfs.FlagSparse, vfs.FlagSparse), DeleteOnClose: &yes}
 	if _, err := n.SetAttr(t.Context(), c, vfs.Target{H: d.Handle, Open: &r.Ref}, ch); !errors.Is(err, vfs.ErrIsDir) {
