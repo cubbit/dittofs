@@ -26,6 +26,11 @@ var refused = map[uint32]Row{
 	0x001401FC: {Names: Nothing, Run: refuse}, // FSCTL_QUERY_NETWORK_INTERFACE_INFO
 	0x00110018: {Names: Nothing, Run: refuse}, // FSCTL_PIPE_WAIT
 
+	// No call turns a file into a symbolic link or back, and a delete and a
+	// create in its place would be another file.
+	0x000900A4: Refused, // FSCTL_SET_REPARSE_POINT
+	0x000900AC: Refused, // FSCTL_DELETE_REPARSE_POINT
+
 	0x00094264: Refused, // FSCTL_OFFLOAD_READ
 	0x00098268: Refused, // FSCTL_OFFLOAD_WRITE
 	0x001401D4: Refused, // FSCTL_LMR_REQUEST_RESILIENCY

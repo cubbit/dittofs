@@ -215,7 +215,7 @@ Sources are RFC 22 sections unless they name another document.
 | R45 | Every `Symlink` is shown with `IO_REPARSE_TAG_SYMLINK` and its reparse buffer, no junction is reported, and every other tag is refused. | MUST | §12.4, App. F | T8.7 |
 | R46 | Every `/` of a stored target is shown as `\`, each component spelled as §12.3 spells names, in the buffer and in the symlink error response. | MUST | §12.4 | T8.7 |
 | R47 | `SYMLINK_FLAG_RELATIVE` is set exactly when the stored target does not begin with `/`. | MUST | §12.4 | T8.7 |
-| R48 | A target with a component SMB hides is `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered. | MUST | §12.4 | T8.7 |
+| R48 | A target with a component SMB hides, or longer than a reparse buffer holds, is `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered. | MUST | §12.4 | T8.7 |
 | R49 | The server follows no link: a `CREATE` of one without `FILE_OPEN_REPARSE_POINT` is `STATUS_STOPPED_ON_SYMLINK` with the symlink error response, which stays a failure. | MUST | §12.4, §16.5 | T8.7 |
 | R50 | `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are `STATUS_NOT_SUPPORTED` and change nothing; no `Unlink` with a `Create` stands in. | MUST NOT | §12.4, App. F, G | T8.7 |
 | R53 | An `FSCTL_GET_REPARSE_POINT` with an output buffer under the reparse header is `STATUS_BUFFER_TOO_SMALL`, one that holds the header and not the whole reply `STATUS_BUFFER_OVERFLOW` with what fits, and a file that is no reparse point `STATUS_NOT_A_REPARSE_POINT`. | MUST | §12.4, §16.5, MS-FSA 2.1.5.10.14 | T8.7 |

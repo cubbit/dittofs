@@ -82,7 +82,8 @@ func fresh(c codec) codec { return reflect.New(reflect.TypeOf(c).Elem()).Interfa
 
 // Each vector's bytes decode, whole, to its fields, and its fields encode to
 // those bytes, no more of an answer than its row's Output (RFC 20 section 5.4).
-// Every control code served has a vector of its input and one of its output.
+// Every control code served whose structs are generated has a vector of its input
+// and one of its output.
 func TestGoldenVectors(t *testing.T) {
 	type kind struct {
 		code  uint32
@@ -103,11 +104,14 @@ func TestGoldenVectors(t *testing.T) {
 			t.Errorf("%s: an answer of %d bytes, past the %d its row states", v.file, len(b), most)
 		}
 	}
+	// GET_REPARSE_POINT takes no input and answers wire's Symlink, whose bytes
+	// wire's own vectors state.
+	noStruct := map[uint32]bool{0x000900A8: true}
 	for code, row := range table {
 		if row.Names == 0 {
 			t.Errorf("control code %#x does not say what it names", code)
 		}
-		if _, ok := refused[code]; ok {
+		if _, ok := refused[code]; ok || noStruct[code] {
 			continue
 		}
 		if !have[kind{code, false}] || !have[kind{code, true}] {

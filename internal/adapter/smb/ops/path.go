@@ -20,8 +20,12 @@ var (
 )
 
 // symlinkError is errSymlink with the target stored in the link met, which
-// the client resolves the path by.
-type symlinkError struct{ target []byte }
+// the client resolves the path by, and how many components are before the link
+// in it.
+type symlinkError struct {
+	target []byte
+	before int
+}
 
 func (*symlinkError) Error() string { return errSymlink.Error() }
 func (*symlinkError) Unwrap() error { return errSymlink }
@@ -175,7 +179,7 @@ func (h *Handlers) resolve(ctx context.Context, c vfs.Call, root vfs.Handle, p s
 			return pathTarget{}, err
 		}
 		if create && f.Type == vfs.TypeSymlink {
-			return pathTarget{}, &symlinkError{target: f.Target}
+			return pathTarget{}, &symlinkError{target: f.Target, before: i}
 		}
 		if f.Type != vfs.TypeDirectory {
 			return pathTarget{}, errPathNotFound

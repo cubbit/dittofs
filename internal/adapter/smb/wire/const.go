@@ -126,6 +126,7 @@ const (
 	StatusEndOfFile              = 0xC0000011
 	StatusMoreProcessingRequired = 0xC0000016
 	StatusAccessDenied           = 0xC0000022
+	StatusBufferTooSmall         = 0xC0000023
 	StatusObjectNameInvalid      = 0xC0000033
 	StatusObjectNameNotFound     = 0xC0000034
 	StatusObjectNameCollision    = 0xC0000035
@@ -161,6 +162,8 @@ const (
 	StatusInvalidLockRange       = 0xC00001A1
 	StatusUserSessionDeleted     = 0xC0000203
 	StatusDuplicateObjectID      = 0xC000022A
+	StatusNotAReparsePoint       = 0xC0000275
+	StatusIOReparseDataInvalid   = 0xC0000278
 	StatusNetworkSessionExpired  = 0xC000035C
 	StatusFileNotAvailable       = 0xC0000467
 	// StatusNoPreauthOverlap is STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP.

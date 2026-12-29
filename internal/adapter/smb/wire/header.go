@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // The SMB2 header's fields, by offset (MS-SMB2 2.2.1.1, 2.2.1.2).
@@ -239,6 +241,36 @@ func AppendError(out []byte) []byte {
 		0, 0, 0, 0, // ByteCount
 		0, // ErrorData
 	)
+}
+
+// AppendErrorData appends to out the SMB2 ERROR response's body with data as its
+// error data, and returns it: on 3.1.1 inside the one SMB2 ERROR Context that
+// says what a dialect before it says bare (MS-SMB2 2.2.2, 2.2.2.1, 3.3.4.4).
+func AppendErrorData(out []byte, v uint32, data []byte) []byte {
+	n := uint32(len(data)) //nolint:gosec // an error's data is a size or a link, whose own lengths are 16 bits
+	e := Encoder{B: out}
+	e.Uint16(errorSize)
+	if v >= Dialect311 {
+		e.Uint8(1) // ErrorContextCount
+		e.Zero(1)  // Reserved
+		e.Uint32(errorCountLen + errorIDLen + n)
+		e.Uint32(n) // ErrorDataLength
+		e.Uint32(errorIDDefault)
+	} else {
+		e.Zero(2) // ErrorContextCount, Reserved
+		e.Uint32(n)
+	}
+	e.Bytes(data)
+	return e.B
+}
+
+// TooSmall is the error data of STATUS_BUFFER_TOO_SMALL: the least buffer the
+// request has to give (MS-SMB2 2.2.2.2).
+type TooSmall uint32
+
+// EncodeError appends the ERROR response's body that says x.
+func (x TooSmall) EncodeError(v uint32, out *resources.Buf) {
+	out.B = AppendErrorData(out.B, v, binary.LittleEndian.AppendUint32(nil, uint32(x)))
 }
 
 // Chain pads the reply at prev in out to a multiple of 8 and, when more is

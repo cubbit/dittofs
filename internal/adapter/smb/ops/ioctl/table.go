@@ -8,6 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // Handlers is what the control codes' handlers share.
@@ -15,6 +16,7 @@ type Handlers struct {
 	// Installation is the installation's ID, which the server answers as its
 	// GUID.
 	Installation [16]byte
+	VFS          vfs.Service
 }
 
 // Call is an IOCTL as its control code's handler reads it.
@@ -37,7 +39,8 @@ const (
 )
 
 // Row is one control code: what it names, the most bytes it answers, and its
-// handler, which reads and answers bytes its own codec lays out.
+// handler, which reads and answers bytes its own codec lays out. An answer beside
+// an error is sent with the error's status, one the header codec leaves its body.
 type Row struct {
 	Names  Names
 	Output int
@@ -49,6 +52,7 @@ type Row struct {
 func Table(h *Handlers) map[uint32]Row {
 	t := map[uint32]Row{
 		0x00140204: {Nothing, validateLen, h.validate}, // FSCTL_VALIDATE_NEGOTIATE_INFO
+		0x000900A8: {File, reparseLen, h.getReparse},   // FSCTL_GET_REPARSE_POINT
 	}
 	maps.Copy(t, refused)
 	return t

@@ -187,6 +187,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errStreamTarget, Status: wire.StatusNotSupported},
 		{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
 		{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
+		{Err: translate.ErrTarget, Status: wire.StatusIOReparseDataInvalid},
 		{Err: translate.ErrShareAccess, Status: wire.StatusInvalidParameter},
 		{Err: translate.ErrDisposition, Status: wire.StatusInvalidParameter},
 		{Err: translate.ErrCreateOption, Status: wire.StatusInvalidParameter},
@@ -196,6 +197,8 @@ func errorTable() *core.ErrorTable {
 		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		// This server is not DFS capable (MS-SMB2 3.3.5.15.2).
 		{Err: ioctl.ErrNoReferral, Status: wire.StatusFsDriverRequired},
+		{Err: ioctl.ErrBufferTooSmall, Status: wire.StatusBufferTooSmall},
+		{Err: ioctl.ErrNotReparsePoint, Status: wire.StatusNotAReparsePoint},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -219,6 +222,6 @@ func receives() []error {
 		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
-		ioctl.ErrNoReferral,
+		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint,
 	})
 }

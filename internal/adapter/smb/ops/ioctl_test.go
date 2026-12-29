@@ -169,7 +169,7 @@ func TestAControlCodesFileID(t *testing.T) {
 		0x000980C8: none, 0x000940CF: none, // SET_ZERO_DATA, QUERY_ALLOCATED_RANGES
 		0x00140078: none, 0x001440F2: none, 0x001480F2: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
 		0x00098344: none, 0x000983E8: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
-		0x000900A8: none, 0x000900A4: none, 0x000900AC: none, // GET, SET, DELETE_REPARSE_POINT
+		getReparsePoint: none, setReparsePoint: none, deleteReparsePoint: none,
 		0x000900C0: none, 0x0009009C: none, // CREATE_OR_GET_OBJECT_ID, GET_OBJECT_ID
 		0x00090098: none, 0x000900BC: none, 0x000900A0: none, // SET_OBJECT_ID, SET_OBJECT_ID_EXTENDED, DELETE_OBJECT_ID
 		0x000900C4: none, 0x00144064: none, // SET_SPARSE, SRV_ENUMERATE_SNAPSHOTS
@@ -194,6 +194,9 @@ func TestAControlCodesFileID(t *testing.T) {
 			want := c.nothing
 			if noOpen == none {
 				want = c.open
+			}
+			if code == getReparsePoint && c.id == id {
+				want = statusNotAReparsePoint // it is served, and the file is no link
 			}
 			f.state.Current = nil
 			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state})
@@ -263,5 +266,31 @@ func TestAControlCodeRunsOnItsOpen(t *testing.T) {
 				t.Errorf("the open is in the table: %t, want %t", ok, c.stays)
 			}
 		})
+	}
+}
+
+// A control code's error has its reply's body written by the IOCTL's encoder
+// only where there is one to write, and otherwise by the header stage. Catches
+// a reply of no body, and one of two.
+func TestWhoWritesAFailedControlCodesBody(t *testing.T) {
+	const code = 0x00149999
+	for name, c := range map[string]struct {
+		out []byte
+		err error
+		own bool
+	}{
+		"cut data":            {[]byte{1}, ioctl.ErrPipeCut, true},
+		"cut data of no byte": {nil, ioctl.ErrPipeCut, false},
+		"the room it needs":   {nil, ioctl.TooSmall(8), true},
+		"no room, unsaid":     {nil, ioctl.ErrBufferTooSmall, false},
+		"a plain refusal":     {nil, core.ErrNotSupported, false},
+	} {
+		s := newChain()
+		id := enter(t, s, onTree, 10)
+		codes := ioctls{code: {Names: ioctl.File, Run: func(context.Context, *core.Request, ioctl.Call) ([]byte, error) { return c.out, c.err }}}
+		rep, err := codes.run(t.Context(), &core.Request{State: s}, ioctlRequest{CtlCode: code, Persistent: id.Persistent, Volatile: id.Volatile, Flags: 1})
+		if err == nil || s.OwnBody != c.own || rep.IsZero() == c.own {
+			t.Errorf("%s: %v, a reply of none %t, its body its encoder's %t; want %t and %t", name, err, rep.IsZero(), s.OwnBody, !c.own, c.own)
+		}
 	}
 }
