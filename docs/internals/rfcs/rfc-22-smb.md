@@ -3769,8 +3769,8 @@ gets no final response either, its interim having gone out when it parked: a wai
 granted is answered success. On a continuously available share the client
 replays the lock or the notification once it reconnects, so the application
 sees no `ERROR_OPERATION_ABORTED`. `ErrNotNegotiated` and `ErrTooLong` map to
-`STATUS_INTERNAL_ERROR`, and neither is met: a command before `NEGOTIATE` is
-refused `ErrVersion` first, and only a compound's row raises `ErrTooLong`.
+`STATUS_INTERNAL_ERROR`, and neither is met: a command before `NEGOTIATE` closes
+the connection unanswered, and only a compound's row raises `ErrTooLong`.
 `ErrNoFH` maps to `STATUS_INVALID_HANDLE`, the answer to a related member with
 no `FileId` to inherit (MS-SMB2 3.3.5.2.7.2).
 

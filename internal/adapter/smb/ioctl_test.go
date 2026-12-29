@@ -176,8 +176,9 @@ func TestARefusedIoctlKeepsTheConnection(t *testing.T) {
 	}
 }
 
-// No client signs in yet, so an IOCTL is answered that its session is gone,
-// and one before NEGOTIATE that it is not supported.
+// No client signs in yet, so an IOCTL is answered that its session is gone. One
+// before NEGOTIATE closes its connection, and nothing is answered (MS-SMB2
+// 3.3.5.2.2).
 func TestAnIoctlNeedsASession(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
@@ -191,7 +192,7 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 	}
 	conn = dial(t, a)
 	send(t, conn, request(cmdIoctl, 0, 0, 0, validate...))
-	if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusNotSupported {
-		t.Errorf("an IOCTL before NEGOTIATE was answered %+v, want STATUS_NOT_SUPPORTED", rs)
+	if err := closed(conn); err != nil {
+		t.Errorf("after an IOCTL before NEGOTIATE: %v", err)
 	}
 }

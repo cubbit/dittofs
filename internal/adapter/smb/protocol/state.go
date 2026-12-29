@@ -62,8 +62,28 @@ type Conn struct {
 	// on a goroutine of its own, read it without a lock.
 	Negotiated atomic.Pointer[Negotiated]
 
+	// Sessions finds the sessions the connection holds: nil holds none. It is
+	// set, if at all, before the connection reads a request.
+	Sessions Sessions
+
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
+
+	// negotiating is set by the connection's first SMB2 NEGOTIATE, whatever
+	// becomes of it. It is atomic since records are read at once, each chain on
+	// a goroutine of its own. An SMB1 NEGOTIATE needs no mark: its message ID is
+	// 0, which the window grants once, so it is the connection's first message
+	// or closes it.
+	//
+	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
+	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
+	// RFC 22 §4.1 closes on any second one, and which of two runs first would
+	// otherwise be a race. A client refused a dialect connects again. The close
+	// also drops the replies a chain still holds, so a chain of two is answered
+	// nothing, its first included. Overturned if a client is seen to send its
+	// second offer on the connection, or in the chain, of the first.
+	negotiating atomic.Bool
+	chained     chained
 
 	// preauth is nil until the reply to the NEGOTIATE that chose 3.1.1 is
 	// about to be sent, and never changes after.
@@ -87,6 +107,15 @@ func (c *Conn) dialect() uint16 {
 		return n.dialect
 	}
 	return 0
+}
+
+// held is what the connection holds of session: nil where it holds no such
+// session.
+func (c *Conn) held(session uint64) *Held {
+	if c.Sessions == nil {
+		return nil
+	}
+	return c.Sessions.Held(session)
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a

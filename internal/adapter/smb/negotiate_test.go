@@ -11,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
@@ -106,13 +107,17 @@ func TestNegotiateOverTheWire(t *testing.T) {
 
 // A second NEGOTIATE closes the connection with nothing sent, whatever became
 // of the first, and whatever the second is: SMB2, SMB1, or one whose body does
-// not decode (MS-SMB2 3.3.5.3, 3.3.5.4).
+// not decode (MS-SMB2 3.3.5.3, 3.3.5.4). Catches a first one that was refused
+// before the connection counted it.
 func TestASecondNegotiateClosesTheConnection(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
 	_, a := serve(t, d)
 	first := captured(t, "samba-session-negotiate311-request")
 	refused := request(cmdNegotiate, 0, 0, 0) // no body, so STATUS_INVALID_PARAMETER
+	signed, malformed := bytes.Clone(first), bytes.Clone(first)
+	signed[16] |= wire.FlagSigned
+	malformed[4]++ // its StructureSize
 	smb1 := captured(t, "multi-protocol-negotiate-request")
 	for _, c := range []struct {
 		name          string
@@ -124,6 +129,9 @@ func TestASecondNegotiateClosesTheConnection(t *testing.T) {
 		{"an SMB1 one", first, smb1},
 		{"after a refused one", refused, withID(first, 1)},
 		{"an SMB1 one after a refused one", refused, smb1},
+		{"after a signed one", signed, withID(first, 1)},
+		{"a signed one after a refused one", refused, withID(signed, 1)},
+		{"after one with a malformed header", malformed, withID(first, 1)},
 	} {
 		conn := dial(t, a)
 		send(t, conn, c.first)

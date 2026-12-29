@@ -8,10 +8,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
 
-// ErrNegotiated is a NEGOTIATE on a connection that has had one. It is not
-// answered and the connection closes (MS-SMB2 3.3.5.3, 3.3.5.4): the router
-// refuses it, and the stages' table maps this to a row with no reply.
-var ErrNegotiated = errors.New("smb: a second NEGOTIATE on the connection")
+// errNegotiated is a NEGOTIATE on a connection that has had one. It is not
+// answered and the connection closes (MS-SMB2 3.3.5.3, 3.3.5.4).
+var errNegotiated = errors.New("smb: a second NEGOTIATE on the connection")
 
 // OpMultiProtocol is the operation of an SMB1 NEGOTIATE naming "SMB 2.???",
 // which its reply answers as an SMB2 NEGOTIATE (MS-SMB2 3.3.5.3.1). SMB2's

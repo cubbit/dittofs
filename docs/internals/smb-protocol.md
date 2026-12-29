@@ -259,8 +259,8 @@ are [RFC 22 §16.5](rfcs/rfc-22-smb.md)'s: an unserved command is
 `STATUS_NOT_SUPPORTED`, a request that does not decode
 `STATUS_INVALID_PARAMETER`, and a 3.1.1 client
 without SHA-512 `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. A CANCEL gets no
-reply. A second `NEGOTIATE` or any other SMB1 message closes the connection, and
-so does a `VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE`, comes
+reply. A command before `NEGOTIATE`, a second `NEGOTIATE` or any other SMB1
+message closes the connection, and so does a `VALIDATE_NEGOTIATE_INFO` that does not repeat the `NEGOTIATE`, comes
 on 3.1.1, or leaves less room than its 24-byte answer. An answer that turns on
 more than the error and the command, such as an earlier component of a path, is
 the handler's own error.
@@ -577,15 +577,17 @@ SigningKey = KDF(SessionKey, Label, Context)
 Where:
   PRF = HMAC-SHA256
   Key = SessionKey (from authentication)
-  Label = "SMBSigningKey\0" (null-terminated)
-  Context = varies by dialect (see Key Derivation section)
+  Label, Context = vary by dialect (see Key Derivation section)
 ```
 
 ### When Signing Is Required vs Optional
 
 - **NEGOTIATE**: Never signed (no session key yet)
 - **SESSION_SETUP**: Final response can be signed (to prove server identity)
-- **After SESSION_SETUP**: All messages signed when signing is enabled for the session
+- **After SESSION_SETUP**: Every request on a session with a key is signed or encrypted, and
+  the reply to a signed request is signed. An anonymous or a guest session has no key and
+  signs nothing
+- **Interim responses** (`STATUS_PENDING`): Never signed; the final response is
 - **Encrypted messages**: Signing is redundant when encryption is active (AEAD provides
   integrity), but DittoFS still signs to match Windows Server behaviour
 
@@ -612,18 +614,18 @@ Where `||` denotes concatenation and `PRF` is HMAC-SHA256.
 
 Four keys are derived per session:
 
-| Key | Label (null-terminated) | Usage |
-| ----- | ------------------------ | ------- |
-| SigningKey | `"SMBSigningKey\0"` | Message signing (HMAC/CMAC/GMAC) |
-| EncryptionKey | `"SMBS2CCipherKey\0"` (3.0) / `"SMBServerEncryptionKey\0"` (3.1.1) | Server-to-client encryption |
-| DecryptionKey | `"SMBC2SCipherKey\0"` (3.0) / `"SMBClientEncryptionKey\0"` (3.1.1) | Client-to-server decryption |
-| ApplicationKey | `"SMBAppKey\0"` | Application-level use |
+| Key | Label, 3.0 and 3.0.2 | Label, 3.1.1 | Usage |
+| ----- | ---------------------- | -------------- | ------- |
+| SigningKey | `"SMB2AESCMAC\0"` | `"SMBSigningKey\0"` | Message signing (CMAC/GMAC) |
+| EncryptionKey | `"SMB2AESCCM\0"` | `"SMBS2CCipherKey\0"` | Server-to-client encryption |
+| DecryptionKey | `"SMB2AESCCM\0"` | `"SMBC2SCipherKey\0"` | Client-to-server decryption |
+| ApplicationKey | `"SMB2APP\0"` | `"SMBAppKey\0"` | Application-level use |
 
 ### Context by Dialect
 
 | Dialect | KDF Context |
 | --------- | ------------- |
-| SMB 3.0 | `"SmbSign\0"` / `"ServerIn \0"` / `"ServerOut\0"` (fixed strings) |
+| SMB 3.0 | `"SmbSign\0"` (signing), `"ServerOut\0"` (server to client), `"ServerIn \0"` (client to server), `"SmbRpc\0"` (application) |
 | SMB 3.0.2 | Same as 3.0 |
 | SMB 3.1.1 | Preauth integrity hash value (SHA-512 hash chain output) |
 
@@ -634,8 +636,9 @@ attacks where a MITM strips security capabilities.
 ### Key Length
 
 For 128-bit ciphers (AES-128-GCM, AES-128-CCM, AES-128-CMAC, AES-128-GMAC), the derived key
-is 16 bytes. For 256-bit ciphers (AES-256-GCM, AES-256-CCM), the derived key is 32 bytes; the
-session key is required to be at least 32 bytes (achieved by hashing with SHA-256 if needed).
+is 16 bytes and derives from the session key's first 16. For 256-bit ciphers (AES-256-GCM,
+AES-256-CCM), the derived key is 32 bytes and derives from the whole session key: 32 bytes with
+a Kerberos AES-256 ticket, 16 with NTLM.
 
 ---
 

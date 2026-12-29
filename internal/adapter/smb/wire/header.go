@@ -94,16 +94,28 @@ func (h *Header) SetTreeID(id uint32) { binary.LittleEndian.PutUint32(h[offTreeI
 // a signed reply up by (MS-SMB2 3.2.5.1.3).
 func (h *Header) SessionID() uint64 { return binary.LittleEndian.Uint64(h[offSessionID:]) }
 
+// Status is a reply's Status; in a request its offset is ChannelSequence's.
+func (h *Header) Status() uint32 { return binary.LittleEndian.Uint32(h[offStatus:]) }
+
+// Signature is the header's Signature, in place.
+func (h *Header) Signature() *[SignatureLen]byte { return (*[SignatureLen]byte)(h[offSignature:]) }
+
+// SetSigned sets SMB2_FLAGS_SIGNED, which a signature covers, so it is set
+// before one is computed (MS-SMB2 3.3.4.1.1).
+func (h *Header) SetSigned() {
+	binary.LittleEndian.PutUint32(h[offFlags:], h.Flags()|FlagSigned)
+}
+
 // DecodeHeader returns the SMB2 header at off in msg, as a view of msg's
 // bytes. SMB2's header alone is read here: a transform header is unwrapped
 // before it (RFC 22 section 4.1), and a message another protocol ID opens has
 // no header, an SMB1 NEGOTIATE the server answers included, which
 // IsMultiProtocolNegotiate tells (RFC 22 section 3.1). A header is a view into
-// msg: it stays valid while msg does, and nothing in this package writes
+// msg: it stays valid while msg does, and only SetSigned, a reply's, writes
 // into it. A related member runs under the session and tree the caller
 // carried from the member before it, whatever its own header holds
-// (MS-SMB2 3.3.5.2.7.2); the caller writes them into the reply, never into
-// msg, whose bytes the client signed.
+// (MS-SMB2 3.3.5.2.7.2), and its reply echoes what that header holds, as
+// Samba's does.
 // Its body ends where its NextCommand steps to, or at the record's end for a
 // last member, so a body decoder stops at the next header rather than reading
 // past the member.

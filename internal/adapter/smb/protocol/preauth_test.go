@@ -81,8 +81,7 @@ func through(t *testing.T, s core.Stages, off int, record, reply []byte, settle 
 
 // The published exchange's NEGOTIATE leaves its connection with the published
 // hash, and its session's messages go on from there to each hash the page
-// states. Another session's message, another command's, or a second NEGOTIATE's
-// moves neither.
+// states. Another session's message or another command's moves neither.
 func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 	legs := published(t)
 	conn := greeted(t)
@@ -104,10 +103,7 @@ func TestThePreauthHashIsThePublishedOne(t *testing.T) {
 			t.Errorf("after the %s the session's hash is %x, want %x", l.name, session.sum, l.hash)
 		}
 	}
-	const messageID, unused = 24, 4 // MS-SMB2 2.2.1.2; the exchange spends 1 to 3
-	again := bytes.Clone(legs[0].msg)
-	again[messageID] = unused
-	for _, request := range [][]byte{legs[2].msg, legs[4].msg, again} {
+	for _, request := range [][]byte{legs[2].msg, legs[4].msg} {
 		through(t, stages, 0, request, legs[3].msg, func() {})
 	}
 	if got := conn.Preauth(); !bytes.Equal(got.sum[:], legs[1].hash) {
@@ -132,7 +128,6 @@ func TestAConnectionWithNoPreauthHash(t *testing.T) {
 		{"on 3.0.2", 0, legs[0].msg, func(c *Conn) func() { return settled(c, 0x0302) }},
 		{"refused", 0, legs[0].msg, func(*Conn) func() { return func() {} }},
 		{"behind another message", 64, chained, func(c *Conn) func() { return settled(c, 0x0311) }},
-		{"behind another message, with that one's reply", 0, chained, func(c *Conn) func() { return settled(c, 0x0311) }},
 	} {
 		conn := greeted(t)
 		through(t, core.Stages{Header: headerStage{conn}, Security: security{conn}}, c.off, c.record, legs[1].msg, c.settle(conn))
@@ -142,41 +137,81 @@ func TestAConnectionWithNoPreauthHash(t *testing.T) {
 	}
 }
 
+// A NEGOTIATE that opens a chain is hashed with its record's replies as they are
+// sent, the last one's padding included, which is all that the client can hash.
+func TestAChainsPaddingIsHashed(t *testing.T) {
+	conn := greeted(t)
+	conn.credits.grant(1)
+	rec := &resources.Buf{B: append(request(cmdNegotiate, 0, 72, 1, 8, 0), request(cmdRead, 0, 0, 2, 0, 0)...)}
+	h, err := (headerStage{conn}).Decode(rec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err = (security{conn}).Unwrap(h, rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	conn.Negotiated.Store(NewNegotiated(0x0311, Client{}, nil, nil))
+	var out resources.Buf
+	for i := range 2 { // an ERROR reply is 73 bytes
+		if i > 0 {
+			if err := (headerStage{conn}).Chain(&out, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := (headerStage{conn}).Encode(h, 0xC0000022, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (security{conn}).Wrap(h, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := Preauth{}.Add(rec.B).Add(out.B)
+	if got := conn.Preauth(); len(out.B) != 160 || got.sum == nil || *got.sum != *want.sum {
+		t.Errorf("the hash of the %d bytes sent is %x, want %x", len(out.B), got.sum, want.sum)
+	}
+}
+
 // A hash prints and logs as redacted, and a connection printed whole shows
 // none of its bytes.
 func TestAPreauthHashIsNotPrinted(t *testing.T) {
 	p := Preauth{}.Add([]byte("a message"))
 	conn := &Conn{}
 	conn.preauth.Store(&p)
-	secret := []string{hex.EncodeToString(p.sum[:4]), strings.ToUpper(hex.EncodeToString(p.sum[:4])), strings.Trim(fmt.Sprintf("%d", p.sum[:4]), "[]"), string(p.sum[:4])}
+	isNotPrinted(t, p, p.sum[:], conn)
+}
+
+// isNotPrinted checks that v prints and logs as redacted, and that neither a
+// struct that holds it nor holder, printed whole, shows the start of its secret.
+func isNotPrinted(t *testing.T, v any, secret []byte, holder any) {
+	t.Helper()
+	start := secret[:4]
+	forms := []string{hex.EncodeToString(start), strings.ToUpper(hex.EncodeToString(start)), strings.Trim(fmt.Sprintf("%d", start), "[]"), string(start)}
 	shown := func(what, out string) {
-		for _, s := range secret {
+		t.Helper()
+		for _, s := range forms {
 			if strings.Contains(out, s) {
-				t.Errorf("%s shows the hash: %q", what, out)
+				t.Errorf("%s shows the secret: %q", what, out)
 			}
 		}
 	}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
-		if got := fmt.Sprintf(verb, p); got != "[redacted]" {
-			t.Errorf("%s prints %q, want [redacted]", verb, got)
+		if got := fmt.Sprintf(verb, v); got != "[redacted]" {
+			t.Errorf("%T under %s prints %q, want [redacted]", v, verb, got)
 		}
 	}
 	for _, verb := range []string{"%v", "%+v", "%#v"} {
-		shown("a session's struct under "+verb, fmt.Sprintf(verb, struct {
-			Hash Preauth
-			hash Preauth
-		}{p, p}))
-		shown("a connection under "+verb, fmt.Sprintf(verb, conn))
+		shown(fmt.Sprintf("a struct that holds a %T under %s", v, verb), fmt.Sprintf(verb, struct{ Secret, secret any }{v, v}))
+		shown("a connection under "+verb, fmt.Sprintf(verb, holder))
 	}
 	for _, l := range []struct {
 		name, want string
 		handler    func(io.Writer) slog.Handler
 	}{
-		{"text", ` hash=[redacted] `, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"JSON", `"hash":"[redacted]",`, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"text", ` secret=[redacted] `, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"JSON", `"secret":"[redacted]",`, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
 	} {
 		var out bytes.Buffer
-		slog.New(l.handler(&out)).Info("signed in", "hash", p, "session", struct{ Hash Preauth }{p})
+		slog.New(l.handler(&out)).Info("signed in", "secret", v, "session", struct{ Secret any }{v})
 		shown(l.name+" logging", out.String())
 		if !strings.Contains(out.String(), l.want) {
 			t.Errorf("%s logging writes %q, want it to hold %q", l.name, out.String(), l.want)

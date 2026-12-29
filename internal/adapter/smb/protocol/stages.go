@@ -6,7 +6,6 @@ package protocol
 
 import (
 	"errors"
-	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -50,6 +49,19 @@ type header struct {
 	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
 	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
+
+	session uint64  // the session it runs under: a related member's is that of the member before it
+	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
+}
+
+// message is h's message in its record, from its header to the next member or
+// the record's end, its padding included.
+func (v *header) message(rec *resources.Buf) []byte {
+	end := v.next
+	if end == 0 || end > len(rec.B) {
+		end = len(rec.B)
+	}
+	return rec.B[v.off:end]
 }
 
 // Op is the header's command, or OpMultiProtocol for an SMB1 NEGOTIATE's.
@@ -166,10 +178,6 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 // member's pad (MS-SMB2 3.3.4.1.3, a SHOULD) is this stage's own once the
 // record is complete, written by SMB's Wrap before it signs, as RFC 20
 // section 4.7 calls Wrap once on the joined record.
-//
-// ponytail: a chain's last reply goes out unpadded, since no reply is signed
-// yet. The Wrap that signs pads it first, with wire.Chain's more false, before
-// it hashes a NEGOTIATE's reply, whose hash covers the bytes as sent.
 func (headerStage) Chain(out *resources.Buf, prev int) error {
 	var err error
 	out.B, err = wire.Chain(out.B, prev, true)
@@ -184,11 +192,7 @@ func (headerStage) Args(rec *resources.Buf, h core.Header) []byte {
 	if !ok || v.h == &multiProtocol {
 		return nil
 	}
-	end := v.next
-	if end == 0 || end > len(rec.B) {
-		end = len(rec.B)
-	}
-	return rec.B[v.off+wire.HeaderLen : end]
+	return v.message(rec)[wire.HeaderLen:]
 }
 
 // HasResult is true: a row's reply follows every SMB2 header, its error
@@ -201,7 +205,7 @@ func (headerStage) HasResult(core.Status) bool { return true }
 const replyLen = wire.HeaderLen + wire.ErrorLen + 7
 
 // ReplyLen is the most Encode writes for any header, with Chain's padding
-// (RFC 20 §4.7). No transform is added in place: none is served yet.
+// (RFC 20 §4.7). A signature adds nothing to it, since the header has the room.
 func (headerStage) ReplyLen(core.Header) int { return replyLen }
 
 // router is SMB's core.Router for one connection: SMB has one table for every
@@ -211,19 +215,6 @@ type router struct {
 	table *core.OpTable
 	conn  *core.Conn
 	smb   *Conn
-	// negotiated is set by the connection's first SMB2 NEGOTIATE. Requests are
-	// routed each on a goroutine of its own, and core routes each once. An SMB1
-	// NEGOTIATE needs no mark: its message ID is 0, which the window grants
-	// once, so it is the connection's first message or closes it.
-	//
-	// decision: an SMB2 NEGOTIATE that was refused counts as the connection's
-	// one, where MS-SMB2 3.3.5.4 lets another follow until a dialect is chosen:
-	// RFC 22 §4.1 closes on any second one, and which of two runs first would
-	// otherwise be a race. A client refused a dialect connects again. The close
-	// also drops the replies a chain still holds, so a chain of two is answered
-	// nothing, its first included. Overturned if a client is seen to send its
-	// second offer on the connection, or in the chain, of the first.
-	negotiated atomic.Bool
 }
 
 // routed is a request and its State, allocated together, so routing a request
@@ -246,10 +237,6 @@ type routed struct {
 // session or a tree is refused before its handler runs, core.ErrNoSession.
 // Withdrawn once a request's session and tree are resolved here.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	if h.Op() == wire.CommandNegotiate && r.negotiated.Swap(true) {
-		r.conn.Close(ErrNegotiated)
-		return r.table, nil, ErrNegotiated
-	}
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
 	if q.req.Version != 0 {
 		q.req.Level = core.NeedsNegotiated
