@@ -2349,7 +2349,7 @@ type Stats struct { // per source and tenant
 	Pending, Backoff, Running, Runs, Overdue int // entries by state; Runs: runs in flight; Overdue: runs overdue now
 	OldestPending                            time.Duration
 	Dropped, Expired, OverdueRuns            uint64 // OverdueRuns: runs that passed twice RunTimeout, each counted once
-	Stalled                                  bool   // work_queue_stalled: a run of the tenant overdue, or the source's due entries undispatched for 5 minutes, the oldest the tenant's
+	Stalled                                  bool   // work_queue_stalled: a run of the tenant overdue, or the source's due entries undispatched for 5 minutes, the longest wait the tenant's
 	LastDone                                 time.Time
 }
 
@@ -2368,7 +2368,8 @@ type Clock interface {
 // Loop is the watchdog turn the scheduler reports (RFC 25 §3.5), declared here so
 // the package imports no implementation (RFC 0 §1.2); RFC 25's *health.Loop
 // satisfies it as it is. Whoever took the loop from the watchdog closes it once
-// Stop has returned.
+// Stop has returned nil, and leaves it open after a Stop that returned its ctx's
+// error: a run that returns late still turns it.
 type Loop interface {
 	Turn() // a dispatch or a run's return completed
 	Idle() // waiting, with nothing it could dispatch
@@ -2421,13 +2422,25 @@ The scheduler **MUST**:
   twice it is overdue: it raises `work_queue_stalled`, naming the source and the
   tenant, and keeps its slot, since the scheduler cannot reclaim a goroutine, only
   report it;
-- **turn its watchdog loop**: after each dispatch and each run's return. It reports
-  idle unless an entry is due, its key in no run, that its tenant's and its
-  source's concurrency bounds let it dispatch, or every slot of a source with entries due holds an
-  overdue run. So a lost wakeup, with entries due and a slot free, or a
-  source whose slots are all held by overdue runs, fails liveness within the
-  watchdog's bound ([RFC 25 §3.5](rfc-25-observability.md#3.5%20Liveness)), and `work_queue_stalled` is raised as
-  well once entries have been due with none dispatched for 5 minutes;
+- **turn its watchdog loop**: after each dispatch and each run's return, and report
+  idle at least every 30 s while it waits with nothing it could dispatch. A paused
+  tenant's entries are not due, for this rule or for `OldestPending`. While an
+  entry is due whose key is in no run, it does not report idle if its tenant's and
+  its source's concurrency bounds let it dispatch, and reports neither a turn nor
+  idle if every slot of its source holds an overdue run, whatever the instance's
+  other sources dispatch. So a source whose slots are all held by overdue runs with
+  such an entry waiting fails liveness within the watchdog's bound ([RFC 25 §3.5](rfc-25-observability.md#3.5%20Liveness)),
+  even beside a source that still runs, and so does a lost wakeup with entries due
+  and a slot free, unless another wakeup that dispatches, such as a return or a
+  post of any source, comes first, since one such pass serves them all. The wakeup
+  that repeats the idle report dispatches nothing. `work_queue_stalled` is raised
+  as well once entries have been due with none dispatched for 5 minutes, a
+  tenant's entries counting from its last resume and the end of its `Rebuild` at
+  the earliest. Once `Stop` is called it dispatches nothing, raises no new
+  5-minute stall and withholds no report for an entry due: it turns the loop at
+  each run's return, and reports idle until a `Stop` returns its ctx's error.
+  After that only a run that returns late turns the loop, so the loop, left open,
+  fails liveness within the watchdog's bound of the last report;
 - **retry per key**: `Retry` and `Throttled` back the key off with jitter,
   doubling from its tenant's `BackoffMin` to `BackoffMax`: the first delay is
   between `BackoffMin` and twice `BackoffMin`, each next range is twice the one
@@ -4403,7 +4416,7 @@ pipeline states, `count` for operations per commit.
 | dirty bytes, drain rate, time to drain ([§11.4](#11.4%20How%20far%20behind%20offload%20is%2C%20is%20observable)) | `engine_dirty_bytes`, `engine_drain_bytes_per_second`, `engine_drain_seconds` | gauge |
 | age of the oldest unoffloaded extent the journal holds; alert past the share's bound | `engine_unoffloaded_oldest_seconds` | gauge |
 | work-queue entries, labelled `journal`, `source` and `state`, and per share under the worst-n rule; each source's reservation of the instance's total, labelled `journal` and `source` (the instance's total is their sum); events posted, labelled `event` = `dirty`, `age_tick`, `pressure` or `removal_pending` ([§6.1](#6.1%20The%20work%20queue)) | `engine_queue_entries`, `engine_queue_entries_limit`, `engine_queue_events_total` | gauge, gauge, counter |
-| age of the oldest entry due and not dispatched, and the time of the last run that returned, labelled `journal` and `source` | `engine_queue_oldest_pending_seconds`, `engine_queue_last_done_timestamp_seconds` | gauge |
+| age of the oldest entry due and not dispatched, a paused tenant's not counted, and the time of the last run that returned, labelled `journal` and `source` | `engine_queue_oldest_pending_seconds`, `engine_queue_last_done_timestamp_seconds` | gauge |
 | runs in flight and their bound, labelled `journal` and `source`; runs past twice their run timeout ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)) | `engine_work_runs_inflight`, `engine_work_runs_inflight_limit`, `engine_work_runs_overdue_total` | gauge, gauge, counter |
 | removals not done, and the age of the oldest, per share under the worst-n rule; phase-2 runs, labelled `result` = `done`, `advanced`, `conflict` or `error`, a run being one bounded `Resume` and the prune after it, the `Resume` committing as many batches as its bound allows ([§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)) | `engine_removals_pending`, `engine_removals_oldest_seconds`, `engine_removal_runs_total` | gauge, gauge, counter |
 | held files the reseed has yet to visit, labelled `journal` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 7) | `engine_reseed_files_remaining` | gauge |
@@ -4569,7 +4582,7 @@ the work queue [§6.1](#6.1%20The%20work%20queue), the offload pipeline [§6.3](
 | [§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding) unbind and drop | Unbind a share with 10⁴ pending entries and a pass in flight. Assert no run for it starts after `Unbind` is called except hold-mark offloads and clone batches the join waits on, `Unbind` returns once the pass has returned, and no entry for its tag remains after `Drop`. |
 | [§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding) removal during a reconcile | Reopen a journal owing a reconcile over shares S and T, and hold the visit of one of S's files; remove S. Assert `Unbind` cancels and waits for S's visit, `Drop` closes S's handle only after it, no `DropOlder` runs on a closed handle, the reconcile finishes T's files and calls `Reconciled`, and `journal_unreconciled` clears. |
 | [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) **(cluster)** handover drains | Hand over a shard with 500 pending files and 3 passes in flight. Assert no pass for it starts after the drain begins, every pass returns and its intents are committed or abandoned before the record names the new primary, and none of its entries remains. |
-| [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler) a stuck run | With two tenants holding work, make a `Run` of one ignore its ctx and block, in every slot that tenant may hold. Assert `work_queue_stalled` names the source and tenant within twice `RunTimeout`, `engine_work_runs_overdue_total` rises, and another tenant's work still runs. Hold every slot of a source with overdue runs, then separately lose one dispatch wakeup with entries due and a slot free: assert liveness fails within the watchdog's 60 s each time. |
+| [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler) a stuck run | With two tenants holding work, make a `Run` of one ignore its ctx and block, in every slot that tenant may hold. Assert `work_queue_stalled` names the source and tenant within twice `RunTimeout`, `engine_work_runs_overdue_total` rises, and another tenant's work still runs. Hold every slot of a source with overdue runs, an entry of it due whose key is in no run, while a second source of the instance keeps dispatching, then separately lose one dispatch wakeup with entries due, a slot free and no other wakeup that dispatches: assert liveness fails within the watchdog's 60 s each time. |
 | [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches) removal wedge | Make one file's ref record undecodable, then truncate the file, and separately clone onto another file whose source's record is undecodable. Assert both retry at the backoff cap, `removal_stalled` names each, other removals complete, and both finish once the records are repaired. |
 | [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches) phase 1 past the journal step | Make a truncate's phase 1 conflict once its journal `Truncate` is done, and stage a synced write above it while it retries. Assert the call answers `ErrDelay` (`DelayConflict`) with the file's guard still held, no capture takes the file meanwhile, the file's `applied` and every `Settle` of it stay below the removal's version until the retry commits the removal, and the guard is released once it does. |
 | [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches) lost removal record | Stable-write a file and arm a fault that loses the removal's segment write, then truncate the file to a nonzero size, truncate it to zero, or deallocate a hole in it; crash before any later record lands, grow the truncated file back, and read the dropped range. Assert the open refuses the share (`DelayFrozen`), the journal owing the metadata reconcile, or reads the range as zeros or Lost, never the bytes the removal dropped. A release appends its record through the same path but deletes the file, leaving no range to read back, so this row does not exercise it. |

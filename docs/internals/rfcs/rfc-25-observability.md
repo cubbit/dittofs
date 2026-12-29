@@ -622,14 +622,20 @@ or the disk.
 > decision: an idle loop is live. The watchdog catches a loop stuck mid-turn, not one
 > that never wakes: a lost wakeup with work queued passes liveness and shows as a queue
 > that only grows. The work scheduler is the one loop that already reports more: it
-> is idle only with nothing it could dispatch ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)), so a lost wakeup there fails
-> liveness. Overturned by an incident where a lost wakeup needed a restart;
+> is idle only with nothing it could dispatch, and it counts no turn completed, whatever
+> its other sources dispatch, while every slot of a source holds an overdue run and an
+> entry of that source is due whose key is in no run ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)). So a lost wakeup
+> that nothing else repairs, or such a source, fails liveness there.
+> Overturned by an incident where a lost wakeup needed a restart;
 > then the loop reports its queue's oldest entry, and an old entry fails liveness.
 
 > decision: no dependency fails liveness. A liveness failure asks the
 > orchestrator to restart the process, and no dependency failure in this set is
 > fixed by a restart: the journal recovers, every NFS client waits out a grace
 > period, every SMB client reconnects, and the store is as unreachable as before.
+> A run that ignores its ctx is not a dependency failing, even when a hung store holds
+> it: its slot is lost until it returns, and if it never does only a restart frees
+> it. If the store still hangs such calls, the node restarts again and again.
 > Overturned by a failure a restart demonstrably clears, which is then a bug to
 > fix, not a probe to add.
 
