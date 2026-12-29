@@ -61,8 +61,8 @@ func TestDecodeAuthenticate(t *testing.T) {
 // Samba's client's NEGOTIATE is answered with the flags Samba's server gave
 // it, joined to a domain as that server was, with sealing when it asks for that
 // too, and with no more when it asks for the datagram style and the LAN Manager
-// key. Catches a flag a client needs left out, and one answered that nobody asked
-// for or that nothing here does.
+// key. Catches a flag a client needs left out, one answered that nobody asked for,
+// and the datagram style or the LAN Manager key answered at all.
 func TestChallengeFlagsAreSambas(t *testing.T) {
 	asked, err := decodeNegotiate(capturedNTLM(t, "ntlmnegotiate-request", 40))
 	if err != nil {
