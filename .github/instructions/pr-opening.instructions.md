@@ -72,8 +72,11 @@ Part of #<M>
 
 - `Closes #<N>`: an issue this PR finishes.
 - `Part of #<N>`, at the start of the line: an issue it finishes only in part.
+- For a subtask, name the subtask's own issue: its epic's gives the PR no estimate once the
+  epic is sized by its subtasks.
 - A subtask id alone (`RFC 8 T3.4`) credits nothing. When the subtask has no issue yet, ask for
-  it to be created (the `epic-breakdown` skill, Step 6) and name that issue.
+  all the subtask issues of its epic to be created (the `epic-breakdown` skill, Step 6) and name
+  this subtask's.
 
 ### Out of scope
 

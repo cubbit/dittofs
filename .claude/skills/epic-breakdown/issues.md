@@ -125,7 +125,7 @@ Do all of these first. Each one stops the step rather than letting it create hal
 A **roadmap epic** says what of one RFC ships in one milestone. It collects the RFC's epic
 issues for that release as sub-issues, with the deferral-ledger issues due in it (6.6), and it
 is the milestone's default for the RFC: a unit of the RFC with no epic issue of its own ships
-with it, and the burnup reads it that way. An RFC normally has one; an RFC split across
+with it. An RFC normally has one; an RFC split across
 releases has one per release. **It exists before any epic issue of the RFC**, because epic
 issues are created under it. Epic issues never choose a milestone: they copy their roadmap
 epic's, and their subtask issues copy the same one. No document names a release, except a
@@ -395,7 +395,7 @@ backticks, which a shell quote ends or runs.
   revision's different figure is reported, not written. An epic whose milestone is due
   before that of an epic it depends on is a conflict to report. Bodies need no change,
   because they say nothing the document can contradict. An older body's `**Depends on:**`
-  line is read only while its issue has no blocked-by links.
+  line counts for nothing until it is a blocked-by link: add the missing link.
 - An epic changes release only by moving under the other release's roadmap epic (the user
   creates it if the RFC has none there yet); then update the milestone copy on the epic
   issue and its open sub-issues. Closed ones keep the release they shipped in.
