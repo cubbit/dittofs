@@ -138,7 +138,6 @@ func TestAssembleHoldsAShortYoungBlock(t *testing.T) {
 	if len(*plans) != 0 {
 		t.Errorf("a young short block reached Intent as %d plans, want it held", len(*plans))
 	}
-	// Nothing reports before Commit; this holds the row once a pass does.
 	if got := f.Offloaded(id); len(got) != 0 {
 		t.Errorf("offloaded %v after a held block, want every extent still dirty", got)
 	}
@@ -284,8 +283,7 @@ func TestAssembleFoldsUnderTheFormatsCap(t *testing.T) {
 // target, so its block of several chunks closes before the second file's
 // and passes K; the second is one chunk of Max bytes, which fills a block by
 // itself, fits K, and is planned and put after the refusal, a block at the
-// store for each plan handed on. Nothing commits yet, so the second file ends Retry with no
-// error. A refusal handed to every file of the pass fails the second file's
+// store for each plan handed on, and the second file ends Done. A refusal handed to every file of the pass fails the second file's
 // check; one that stops the plans after it fails the plan check; a put built
 // for the refused plan fails the store's.
 func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
@@ -314,8 +312,8 @@ func TestAssembleRefusesOnlyThePlansFiles(t *testing.T) {
 	if rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || !strings.Contains(rs[0].Err.Error(), "keys, over K") {
 		t.Errorf("the file whose plans pass K: %v, %v; want Retry with the over-K refusal", rs[0].Outcome, rs[0].Err)
 	}
-	if rs[1].Outcome != workqueue.Retry || rs[1].Err != nil {
-		t.Errorf("the file whose plan fits K: %v, %v; want Retry with no refusal", rs[1].Outcome, rs[1].Err)
+	if rs[1].Outcome != workqueue.Done || rs[1].Err != nil {
+		t.Errorf("the file whose plan fits K: %v, %v; want Done with no refusal", rs[1].Outcome, rs[1].Err)
 	}
 	carrying := 0
 	for _, pl := range *plans {

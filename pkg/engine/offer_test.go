@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/carver/assembler"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -280,8 +281,8 @@ func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 }
 
 // RFC 8 §8.3: a pass whose offered content was wholly removed puts nothing
-// and ends each file Done; otherwise a file whose dirty content was offered
-// and not reported is Retry.
+// and ends each file Done; otherwise each file's offered content is carved,
+// committed and reported, and the file is Done too.
 func TestWhollyRemovedOfferedContentEndsEachFileDone(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -292,7 +293,7 @@ func TestWhollyRemovedOfferedContentEndsEachFileDone(t *testing.T) {
 		removed bool
 		want    workqueue.Outcome
 	}{
-		{false, workqueue.Retry},
+		{false, workqueue.Done},
 		{true, workqueue.Done},
 	} {
 		d, p := passOver(t, u, a, b)
@@ -463,7 +464,8 @@ func (refusedOffers) OffloadMany(context.Context, []journal.Capture, int64, int6
 
 // A file a start held out of service is left out of the capture, whose commit
 // would wait on it for ever and whose offer could not see a removal's unread
-// marker: the pass ends, offers only the other file, and releases the guards.
+// marker: the pass ends, offers only the other file, which it offloads, and
+// releases the guards; the file left out is Retry.
 func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -486,7 +488,7 @@ func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 			t.Errorf("file %d: %v, want the pass to end before its backstop", i, r.Err)
 		}
 	}
-	if got, want := outcomes(rs), []workqueue.Outcome{workqueue.Retry, workqueue.Retry}; !slices.Equal(got, want) {
+	if got, want := outcomes(rs), []workqueue.Outcome{workqueue.Retry, workqueue.Done}; !slices.Equal(got, want) {
 		t.Errorf("outcomes %v, want %v", got, want)
 	}
 	if !slices.Equal(offered, []journal.FileID{journal.NewFileID(b)}) {
@@ -494,5 +496,47 @@ func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 	}
 	if u.e.GuardTaken(a) {
 		t.Error("after the pass the unapplied file's guard is held, want it released")
+	}
+}
+
+// guardedCommits is the engine's content view keeping, at each Commit it
+// passes through, whether each of files' guards was held.
+type guardedCommits struct {
+	offload.Store
+	e     *engine.Engine
+	files []entity.FileID
+	held  [][]bool
+}
+
+func (s *guardedCommits) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
+	held := make([]bool, len(s.files))
+	for i, f := range s.files {
+		held[i] = s.e.GuardTaken(f)
+	}
+	s.held = append(s.held, held)
+	return s.Store.Commit(ctx, bc)
+}
+
+// RFC 8 §6.4: a block's commit runs under the engine's guards of every file
+// it names, and releases them once it lands; the capture released its own
+// before, or the commit would wait on them to the backstop. A commit outside
+// the guards, or guards left held, fails a check.
+func TestCommitRunsUnderItsFilesGuards(t *testing.T) {
+	u := newUnit(t)
+	a, b := u.create(t, "a"), u.create(t, "b")
+	u.write(t, a, 0, []byte("aaaa"))
+	u.write(t, b, 0, []byte("bbbb"))
+
+	d, p := passOver(t, u, b, a)
+	commits := &guardedCommits{Store: d.Store, e: u.e, files: []entity.FileID{a, b}}
+	d.Store = commits
+	if got, want := outcomes(offload.Run(backstop(t), d, p)), []workqueue.Outcome{workqueue.Done, workqueue.Done}; !slices.Equal(got, want) {
+		t.Fatalf("outcomes %v, want %v", got, want)
+	}
+	if len(commits.held) != 1 || !slices.Equal(commits.held[0], []bool{true, true}) {
+		t.Errorf("guards of both files at each commit %v, want one commit under both", commits.held)
+	}
+	if u.e.GuardTaken(a) || u.e.GuardTaken(b) {
+		t.Errorf("a guard still held after the pass: a %v, b %v", u.e.GuardTaken(a), u.e.GuardTaken(b))
 	}
 }

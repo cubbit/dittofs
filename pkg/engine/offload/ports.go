@@ -23,11 +23,14 @@ type Offers interface {
 }
 
 // Store is the metadata store's content view, as the pass calls it: what a
-// run's bytes cover now, the put intent recorded before each block's put, and
-// the key budget a commit is planned within.
+// run's bytes cover now, the put intent recorded before each block's put,
+// each block's commit and the abandonment of an attempt's intent, and the key
+// budget a commit is planned within.
 type Store interface {
 	CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error]
 	Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error
+	Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error)
+	Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error
 	Budget() entity.Budget
 }
 
@@ -70,9 +73,11 @@ type Puts interface {
 }
 
 // Put is one block's put across the syncer's tries: its Attempt is what the
-// flow's Upload runs.
+// flow's Upload runs, and once one has stored the block, Stored is each
+// chunk's range in it and the census its header carries (RFC 4 §4.3).
 type Put interface {
 	Attempt(ctx context.Context, m remote.Meter) error
+	Stored() (ranges []remote.ChunkRange, census []transform.Encoded)
 }
 
 // Flow is the share's syncer flow, as the pass calls it: one Upload per put
@@ -148,6 +153,11 @@ type Pass struct {
 	// version that commit covered, with the function that releases the
 	// guards. On an error it holds no guard.
 	Capture func(ctx context.Context, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error)
+	// Guard takes the guards of files, sorted by identity and distinct, in
+	// that order, for one block's commit, and answers the function that
+	// releases them; on an error it holds none. A self-fenced node refuses
+	// it, as it refuses the capture, so it commits nothing.
+	Guard func(ctx context.Context, files []entity.FileID) (unlock func(), err error)
 	// Register records the offers in the caller's pass registry. The pass
 	// calls it while it still holds the files' guards, and calls the release
 	// it answers once, when the pass returns.

@@ -224,7 +224,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R43 | A block's report waits for no other block, and a failed block holds back none | MUST NOT | RFC 8 §6.3 (O5), §6.8 | T15.9 |
 | R44 | A `report` error leaves the block's extents unmarked and **Dirty** | MUST | RFC 8 §6.3 (Mark) | T15.9 |
 | R45 | An attempt the pipeline gives up has its intent abandoned at once through the abandonment transaction | SHOULD | RFC 8 §6.3 (O4); RFC 6 §7.6 | T15.9 |
-| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9 |
+| R46 | A pass is done when every block is reported or abandoned; a file with anything unreported returns `Retry`, one with all reported `Done`, and one whose only unreported extents are in a held last plan, or in the tail held at its young end, `Done`, those extents left **Dirty** | MUST | RFC 8 §6.3, §6.1.1 (`Outcome`) | T15.9, T15.10 |
 
 **Deadlines and retries**
 
@@ -289,7 +289,9 @@ other row has a test here.
   are explicit, and called, in `offload/`, and the engine's interfaces keep their own explicit
   methods checked against the engine's calls, so an uncalled port method fails in its package. Rejected: declaring the pipeline's calls on the engine's
   interfaces, which the check would report as uncalled, since the calls are in `offload/`; and
-  function fields, which no check holds to their callers. These ports supersede epic 11's T11.5 proposals for the carver, the chain pin and the put
+  function fields, which no check holds to their callers (`Pass`'s per-pass engine callbacks,
+  `Capture`, `Guard`, `Register`, `Removed` and `WriteNamespace`, are fields by design: the engine's tests hand
+  its own through `OffloadPass`). These ports supersede epic 11's T11.5 proposals for the carver, the chain pin and the put
   builder (its engine-level `Chain` and its `Deps.Puts` function field), so neither is built.
   Prior art: the first part's `CloneHold`,
   which the root adapts from open state, an interface the consumer declares (checked).
@@ -1015,13 +1017,41 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   `offloadDue` offers it again when its bytes reach the target or its age the maximum age (catches
   a held tail read as a failure, R46, D11).
 - **Rules:** rule 9, D9's `decision:`.
+- **As built (2026-12-27):** `BlockCommit`, `ChunkAt`, `FileCommit` and `CommitResult` move to
+  `entity`, aliased in `pkg/metadata` as `Budget` and `Intent` are, so the `Store` port types
+  over them; `Put` regains `Stored`. `Pass` gains `Guard(ctx, files) (unlock, err)`, the files
+  sorted by identity, which the engine's `offerGuard` already matches; no production caller
+  hands it until epic 16. The conflict retry is `kv.Update`'s, so the commit is one call, and any
+  failure of it abandons the attempt through `Store.Abandon`, a lost reply's abandon finding
+  the intent consumed. Besides the held last plan, a tail Carve held at the file's young end
+  counts as held, so a young file is `Done`; a tail held at the limit keeps its file `Retry`
+  with no error, as a file the offer left out does (a `decision:` at the hold). The T15.6 rows
+  that ran two passes over one file now run
+  each pass on a fixture of its own, since the first commits; the 10⁴-run row takes
+  `enginetest.WithHeapSlack`, and the K row `enginetest.NewWithCountedBatches`. The failed,
+  lost-reply and refused commits are faults on the `Store` port, around the real store, rather
+  than in its `kv.KV`: the store's own conflict retry is `kvtest`'s and `metadatatest`'s. Born is
+  checked against hand-built offers in an internal test, since the journal stamps no cut until
+  snapshots do. The abandon runs past the pass's context, so an attempt its deadline ends still
+  gives up its intent at once, bounded by `abandonTimeout` (ten seconds) of its own so a store
+  that answers nothing cannot hold the pass. The engine's fenced content view records `Intend`,
+  `Commit` and `Abandon` as write transactions (RFC 8 §11.2). A pass that fails after some commits landed still ends `Done`
+  each file whose offered content was all reported or held; an offer the limit may have cut is
+  `Retry` however much of it was reported (a `decision:` at `limitCut`, relying on the order
+  `OffloadMany`'s contract now states); and a throttled file is `Retry` with the pass's failure
+  only when that failure stopped bytes of it before any plan took them. `Pass.Guard` is required, as
+  `Capture` is, and a self-fenced node refuses it: epic 16's source fills it with the engine's
+  `offerGuard` behind `fenceGate`, as `OffloadPass` in the engine's tests hands a pass today.
+  T16.3 names both, and the limit-cut file's outcome, `Done` and posted again. RFC 8 §6.3 now
+  says a file held by rule returns `Done` (amended 2026-12-28). The rows R46's spec names past the outcome itself
+  (not counted toward O6, offered again by `offloadDue`) are handed to T15.10 by this note.
 
 ### T15.10 Deadlines, outcomes and the checks
 
 **Subtask T15.10 estimate: 4.75 man-days.**
 
 - **Track:** B. **Depends on:** T15.9.
-- **Covers:** R5, R9 (the count), R47, R48, R51, R52, R53, R60, R63, R64.
+- **Covers:** R5, R9 (the count), R46 (the O6 and re-offer rows), R47, R48, R51, R52, R53, R60, R63, R64.
 - **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's and
   Commit's from the metadata deadline, Put's from `MaxAge` plus a transfer bound proportional to the
   block's size; a state past its deadline failing as one failure; the outcome per file (D11's count
@@ -1053,6 +1083,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   reached outside the file state's lock, R64); the crash legs above, whose fresh `Run` starts from no state of the first and
   offloads everything (R5); each series read from `offload.Stats`
   after a pass (R51); an unsampled pass's span allocating nothing (R52). O1's crash leg, red (R63).
+  A file whose only unreported extents are in a held last plan or a held young tail, or whose
+  offer the limit cut (once T16.3 answers it `Done`), is not counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
+  the maximum age (handed here by T15.9's as-built note, R46, D11).
 - **Rules:** rule 6, the new entry; rule 8, the crash leg's real journal.
 
 ## 7. Order of work

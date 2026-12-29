@@ -36,36 +36,17 @@ var (
 // settings reach the content path.
 const trashRetention = 48 * time.Hour
 
-// ChunkAt is one chunk a block carries: its hash, and its body's position
-// and encoded length in the block.
-type ChunkAt struct {
-	Hash             entity.ChunkHash
-	Position, Length int64
-}
+// ChunkAt is entity.ChunkAt, the metadata contract's.
+type ChunkAt = entity.ChunkAt
 
-// FileCommit is one file's share of a block commit: the refs the pass
-// carved for it, with the content versions it was offered at.
-type FileCommit struct {
-	Share entity.ShareID
-	File  entity.FileID
-	Epoch uint64 // the primary's epoch the pass ran under
-	Refs  []entity.ChunkRef
-}
+// FileCommit is entity.FileCommit, the metadata contract's.
+type FileCommit = entity.FileCommit
 
-// BlockCommit is everything one stored block's commit records.
-type BlockCommit struct {
-	Namespace entity.NamespaceID
-	Name      entity.BlockName // zero for a zero-ref commit, which carries no chunks
-	Size      int64            // the block's encoded bytes
-	Chunks    []ChunkAt
-	Files     []FileCommit
-	Encodings []entity.Encoding // the put's census, recorded on the block
-}
+// BlockCommit is entity.BlockCommit, the metadata contract's.
+type BlockCommit = entity.BlockCommit
 
-// CommitResult is, per file, the extents now offloaded: refs applied, and
-// refs found already committed. Refs dropped or refused are absent, and the
-// journal offers them again.
-type CommitResult map[entity.FileID][]entity.Extent
+// CommitResult is entity.CommitResult, the metadata contract's.
+type CommitResult = entity.CommitResult
 
 // Intend durably records a put intent for a freshly minted block name,
 // before any put of it. Recording the same intent again succeeds, so a
@@ -497,6 +478,8 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	if ok {
 		fv = fb
 	}
+	// Written even unchanged: the engine's self-fence counts a commit that
+	// reports an extent as one that wrote.
 	if err := tx.Set(fkey, fv); err != nil {
 		return nil, err
 	}
@@ -560,7 +543,9 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 // a commit on Badger in memory against the 5 ms p99 target, and fileCost
 // has already looked up the same refs once to charge the file. Read the refs
 // over the whole commit's extent once per file, charge and replace them
-// from that one view, when the offload benchmark is gated.
+// from that one view, when the offload benchmark is gated, or when writes
+// to a block's files are seen to wait on the guards the commit holds
+// meanwhile (about 130 ms at the 1024-chunk cap).
 func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks) ([]entity.Extent, error) {
 	existing, err := refsOver(tx, share, nr.File, nr.Extent())
 	if err != nil {

@@ -84,7 +84,7 @@ var allowed = map[string][]string{
 	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests, "offload_test"},
 	module + "pkg/remote/codec":             {unitTests, "enginetest"},
 	module + "pkg/syncer/pool":              {unitTests, "enginetest"},
-	module + "pkg/transform":                {unitTests, "enginetest", "offload"},
+	module + "pkg/transform":                {unitTests, "enginetest", "offload", "offload_test"},
 	module + "pkg/transform/chain":          {unitTests, "enginetest"},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
 	module + "pkg/transform/keys":           {".", "enginetest", unitTests, "offload", "offload_test"},

@@ -517,3 +517,49 @@ func TestOffload_LimitCutsTheLastExtentInOffsetOrder(t *testing.T) {
 		t.Fatalf("the limited offer served %q for the prefix, want the held extent's first bytes", held)
 	}
 }
+
+// TestOffloadMany_LimitFillsFilesInOrder checks that the limit is spent on
+// the files in the order they are named, each filled before the next, the
+// live content a write above Through superseded spending it too: a limit
+// inside the second file's bytes offers the first whole, a prefix of the
+// second, and the third nothing. A limit given to each file afresh offers
+// the third some.
+func TestOffloadMany_LimitFillsFilesInOrder(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	const size = 4 << 10
+	a, b, c := fileOf(1), fileOf(2), fileOf(3)
+	va := offloadWrite(t, h, a, 0, bytes.Repeat([]byte{'a'}, size))
+	offloadWrite(t, h, a, 0, bytes.Repeat([]byte{'A'}, size)) // supersedes va above its Through
+	vb := offloadWrite(t, h, b, 0, bytes.Repeat([]byte{'b'}, size))
+	vc := offloadWrite(t, h, c, 0, bytes.Repeat([]byte{'c'}, size))
+
+	const limit = size + size/2 // a's superseded version whole, half of b's
+	var got []Offer
+	caps := []Capture{{ID: a, Through: va}, {ID: b, Through: vb}, {ID: c, Through: vc}}
+	if err := h.OffloadMany(t.Context(), caps, limit, 0, func(_ context.Context, offers []Offer, _ func(FileID, []Extent) error) error {
+		got = offers
+		return nil
+	}); err != nil {
+		t.Fatalf("OffloadMany: %v", err)
+	}
+	if len(got) != len(caps) {
+		t.Fatalf("%d offers, want one per file, %d", len(got), len(caps))
+	}
+	var spent [3]int64
+	for i, o := range got {
+		if o.ID != caps[i].ID {
+			t.Fatalf("offer %d is file %v, want %v: offers follow the files' order", i, o.ID, caps[i].ID)
+		}
+		for _, x := range slices.Concat(o.Dirty, o.Superseded) {
+			spent[i] += x.Extent.Len
+		}
+	}
+	if want := [3]int64{size, size / 2, 0}; spent != want {
+		t.Fatalf("bytes offered per file %v, want %v: each file filled before the next", spent, want)
+	}
+}

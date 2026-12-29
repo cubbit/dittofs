@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 )
@@ -25,20 +26,27 @@ const maxBlockChunks = 1024
 var errOverK = errors.New("offload: a plan's commit passes K")
 
 // assembly is a pass's Assemble state (RFC 8 §6.3; RFC 2 §5): one fold, which
-// takes every chunk the pass carves, and the failures of the plans it took on.
+// takes every chunk the pass carves, and what became of the plans it took
+// on: each file's extents reported offloaded, those left Dirty by rule, a
+// held last plan's or a tail held at the file's young end, those of every
+// plan taken, whatever its end, and its first failure.
 type assembly struct {
-	fold    Fold
-	budget  entity.Budget
-	planned func(carver.BlockPlan) error
-	put     func(carver.BlockPlan) error // a carrying plan's put attempt; answers nil once stored
-	failed  failures
+	fold     Fold
+	budget   entity.Budget
+	planned  func(carver.BlockPlan) error
+	land     func(carver.BlockPlan) error // a plan's attempt, or its zero-ref commit; answers nil once committed
+	report   func(journal.FileID, []journal.Extent) error
+	reported map[entity.FileID][]entity.Extent
+	held     map[entity.FileID][]entity.Extent
+	taken    map[entity.FileID][]entity.Extent
+	failed   failures
 }
 
 // assemble starts the pass's fold over the store's key budget, the share's
 // block target and maximum age, and the block format's count cap. Each plan
-// the fold puts out within K is handed to p's planned hook, then, when it
-// carries a chunk, to put.
-func assemble(d Deps, p Pass, put func(carver.BlockPlan) error) (*assembly, error) {
+// the fold puts out within K is handed to p's planned hook, then to land,
+// which commits it and marks through report what committed.
+func assemble(d Deps, p Pass, report func(journal.FileID, []journal.Extent) error, land func(carver.BlockPlan) error) (*assembly, error) {
 	b := d.Store.Budget()
 	fold, err := d.Carver.NewFold(carver.AssemblerConfig{
 		BlockTarget: p.BlockTarget,
@@ -51,7 +59,9 @@ func assemble(d Deps, p Pass, put func(carver.BlockPlan) error) (*assembly, erro
 	if err != nil {
 		return nil, fmt.Errorf("offload: the pass's fold: %w", err)
 	}
-	return &assembly{fold: fold, budget: b, planned: p.planned, put: put, failed: failures{}}, nil
+	return &assembly{fold: fold, budget: b, planned: p.planned, land: land, report: report,
+		reported: map[entity.FileID][]entity.Extent{}, held: map[entity.FileID][]entity.Extent{},
+		taken: map[entity.FileID][]entity.Extent{}, failed: failures{}}, nil
 }
 
 // add folds in the next chunk, in file order, and takes on each plan it
@@ -72,7 +82,13 @@ func (a *assembly) add(c carver.ChunkInfo) error {
 // §5.4).
 func (a *assembly) finish(now time.Time) error {
 	last, held := a.fold.Finish(now)
-	if last == nil || held {
+	if last == nil {
+		return nil
+	}
+	if held {
+		for _, r := range last.Refs {
+			a.hold(r.File, entity.Extent{Offset: r.Offset, Length: int64(r.Length)})
+		}
 		return nil
 	}
 	return a.take(*last)
@@ -82,8 +98,9 @@ func (a *assembly) finish(now time.Time) error {
 // then each of its files is refused with the count, its extents left Dirty,
 // and the pass goes on with the plans after it, its files' included: a failed
 // block holds back no other block (RFC 8 §6.3 O5, §6.8). A plan that carries
-// a chunk is put, and a failed put fails its files alike; one that carries
-// none is the zero-ref commit, which records no intent and puts nothing.
+// a chunk is put and committed, and a failed attempt fails its files alike;
+// one that carries none is the zero-ref commit, which records no intent and
+// puts nothing.
 //
 // decision: Carve ends a stretch before any chunk whose commit could pass K,
 // so a plan over K is reachable only through a bug in Carve or the fold, which
@@ -93,6 +110,7 @@ func (a *assembly) finish(now time.Time) error {
 // such a chunk.
 func (a *assembly) take(pl carver.BlockPlan) error {
 	if n := planKeys(pl, a.budget); n > a.budget.K {
+		a.taking(pl)
 		a.failed.add(pl, fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K))
 		return nil
 	}
@@ -101,10 +119,21 @@ func (a *assembly) take(pl carver.BlockPlan) error {
 			return err
 		}
 	}
-	if len(pl.Carried) > 0 {
-		a.failed.add(pl, a.put(pl))
-	}
+	a.taking(pl)
+	a.failed.add(pl, a.land(pl))
 	return nil
+}
+
+// taking records pl's refs as taken, whatever its end.
+func (a *assembly) taking(pl carver.BlockPlan) {
+	for _, r := range pl.Refs {
+		a.taken[r.File] = append(a.taken[r.File], entity.Extent{Offset: r.Offset, Length: int64(r.Length)})
+	}
+}
+
+// hold records extent e of file f as left Dirty by rule, for a later pass.
+func (a *assembly) hold(f entity.FileID, e entity.Extent) {
+	a.held[f] = append(a.held[f], e)
 }
 
 // failures is each file's first failure in a pass, a throttled put's
@@ -119,13 +148,18 @@ type failures map[entity.FileID]error
 // throttled answer only if a full queue is seen to count against files that
 // failed for it alone.
 func (f failures) add(pl carver.BlockPlan, err error) {
+	for _, r := range pl.Refs {
+		f.set(r.File, err)
+	}
+}
+
+// set records err, when set, against file id.
+func (f failures) set(id entity.FileID, err error) {
 	if err == nil {
 		return
 	}
-	for _, r := range pl.Refs {
-		if prev, ok := f[r.File]; !ok || errors.Is(prev, remote.ErrThrottled) && !errors.Is(err, remote.ErrThrottled) {
-			f[r.File] = err
-		}
+	if prev, ok := f[id]; !ok || errors.Is(prev, remote.ErrThrottled) && !errors.Is(err, remote.ErrThrottled) {
+		f[id] = err
 	}
 }
 

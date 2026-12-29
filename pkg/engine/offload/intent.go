@@ -29,17 +29,12 @@ const intendTries = 3
 // share's write namespace.
 var errNamespaceMoved = errors.New("offload: the share's write namespace moved since the capture")
 
-// attempt is one plan's Intent and Put (RFC 8 §6.3, §6.6): every refusal
-// comes before the intent, then one Upload, whose retries are the syncer's
-// alone. A failed attempt leaves its content Dirty, and the next pass mints a
-// new name.
-//
-// ponytail: an abandoned attempt's intent, once recorded, is left for the
-// shard's epoch to supersede; and a stored block's attempt ends here too, its
-// pin released and its content left Dirty, since nothing commits it yet.
-// Abandon the intent at once through the store, and hold the pin to the
-// commit, once the pass commits its blocks.
-func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journal.Offer, pl carver.BlockPlan) error {
+// attempt is one plan's Intent, Put and Commit (RFC 8 §6.3, §6.6): every
+// refusal comes before the intent, then one Upload, whose retries are the
+// syncer's alone, then the block's commit, the chain pinned throughout. An
+// attempt that fails once its intent was tried is abandoned, its intent with
+// it, and its content left Dirty, and the next pass mints a new name.
+func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journal.Offer, a *assembly, pl carver.BlockPlan) error {
 	// decision: the captured namespace alone is compared, never its chunk-ID
 	// key, since a namespace's chunk-ID key is fixed for its life (RFC 5
 	// Appendix B.2): the namespace decides the key every chunk ID of the
@@ -73,15 +68,21 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 	if err != nil {
 		return fmt.Errorf("offload: the put of block %x: %w", name, err)
 	}
-	if err := intend(ctx, d, p, name); err != nil {
-		return err
+	err = intend(ctx, d, p, name)
+	if err == nil {
+		// A closure, not the method value put.Attempt: the declared-interfaces
+		// check counts only a call as a use of a port's method.
+		if err = p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
+			return put.Attempt(ctx, m)
+		}); err != nil {
+			err = fmt.Errorf("offload: put block %x: %w", name, err)
+		}
 	}
-	// A closure, not the method value put.Attempt: the declared-interfaces
-	// check counts only a call as a use of a port's method.
-	if err := p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
-		return put.Attempt(ctx, m)
-	}); err != nil {
-		return fmt.Errorf("offload: put block %x: %w", name, err)
+	if err == nil {
+		err = commit(ctx, d, p, offers, a, pl, name, put)
+	}
+	if err != nil {
+		return abandon(ctx, d, p, name, err)
 	}
 	return nil
 }

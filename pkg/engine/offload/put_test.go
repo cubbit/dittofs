@@ -160,8 +160,8 @@ func TestPutRetriesALostResponseUnderItsName(t *testing.T) {
 		c.puts.Remote.Inject(memory.Rule{Op: "put", Count: 1}, memory.Lose())
 		rs := offload.Run(t.Context(), c.d, c.p)
 
-		if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-			t.Fatalf("results %v, want the file Retry with no error: the put succeeded", rs)
+		if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+			t.Fatalf("results %v, want the file Done: the put succeeded", rs)
 		}
 		names := c.puts.Flow.Names()
 		if len(names) != 1 {
@@ -202,8 +202,8 @@ func TestPutFailingPastTheSyncersBoundIsNotRetried(t *testing.T) {
 		}
 
 		undo()
-		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-			t.Fatalf("second pass: results %v, want the file Retry with no error", rs)
+		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+			t.Fatalf("second pass: results %v, want the file Done", rs)
 		}
 		names := c.puts.Flow.Names()
 		if len(names) != 2 || names[1] == names[0] {
@@ -372,16 +372,18 @@ func TestIntentIsRecordedBeforeThePut(t *testing.T) {
 // RFC 8 §6.6, RFC 2 §4.2: each attempt's name is BlockName over the pass's
 // captured namespace, a fresh nonce from the pass's source, the pin's chain
 // ID and the carried chunks' IDs in block order; two attempts over the same
-// chunks draw two nonces and so two names. A reused nonce, or a name over
-// other inputs, fails a check.
+// chunks, the first failed at its Upload, draw two nonces and so two names. A
+// reused nonce, or a name over other inputs, fails a check.
 func TestEachAttemptMintsItsNameFromAFreshNonce(t *testing.T) {
 	const seed = 68
 	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, seed, shortFile)
 	c.d.Rand = rand.NewChaCha8([32]byte{seed})
 	plans := planning(c)
-	for range 2 {
-		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Err != nil {
-			t.Fatalf("results %v, want no error", rs)
+	failed := errors.New("an injected failed put")
+	c.puts.Flow.Fail(failed)
+	for pass, want := range []error{failed, nil} {
+		if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || !errors.Is(rs[0].Err, want) {
+			t.Fatalf("pass %d: results %v, want the error %v", pass, rs, want)
 		}
 	}
 	names := c.puts.Flow.Names()
@@ -528,8 +530,8 @@ func TestIntentIsTriedAgainInPlace(t *testing.T) {
 	c.d.Store = &faultyIntents{Store: in, fails: offload.IntendTries - 1}
 	rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-		t.Fatalf("results %v, want the file Retry with no error: the intent was recorded on its last try", rs)
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Fatalf("results %v, want the file Done: the intent was recorded on its last try", rs)
 	}
 	got := in.all()
 	if len(got) != 1 || got[0].err != nil {
@@ -591,6 +593,48 @@ func TestThrottledPutIsThrottled(t *testing.T) {
 			t.Fatalf("results %v, want the file Retry with its failed put", rs)
 		}
 	})
+	t.Run("throttled, then a pass failure stopped another file", func(t *testing.T) {
+		f := enginetest.New(t)
+		_, a := f.File("a")
+		_, b := f.File("b")
+		const size = 2 * carver.MinBlockTarget
+		write(t, f, a, 0, random(74, size))
+		write(t, f, b, 0, random(75, size))
+		c := newCarving(t, f, 0, a, b)
+		const tries = 8 // more than a's plans: every put of the pass throttled
+		c.puts.Flow.Fail(slices.Repeat([]error{throttled}, tries)...)
+		offload.OnPlanned(&c.p, func(pl carver.BlockPlan) error {
+			if !slices.ContainsFunc(pl.Refs, func(r carver.ChunkInfo) bool { return r.File == a }) {
+				return errPass // the first plan past a's last
+			}
+			return nil
+		})
+		f.Clock.Advance(maxAge)
+		rs := offload.Run(t.Context(), c.d, c.p)
+
+		if len(rs) != 2 || rs[0].Outcome != workqueue.Throttled || !errors.Is(rs[0].Err, remote.ErrThrottled) {
+			t.Fatalf("results %v, want file a Throttled: every plan of it was taken before the failure", rs)
+		}
+		if rs[1].Outcome != workqueue.Retry || !errors.Is(rs[1].Err, errPass) {
+			t.Errorf("file b: %v, %v; want Retry with the pass's failure", rs[1].Outcome, rs[1].Err)
+		}
+	})
+	t.Run("throttled, then the pass failed", func(t *testing.T) {
+		_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 73, 2*carver.MinBlockTarget+shortFile)
+		c.puts.Flow.Fail(throttled)
+		plans := 0
+		offload.OnPlanned(&c.p, func(carver.BlockPlan) error {
+			if plans++; plans == 2 {
+				return errPass
+			}
+			return nil
+		})
+		rs := offload.Run(t.Context(), c.d, c.p)
+
+		if plans < 2 || len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, errPass) {
+			t.Fatalf("%d plans, results %v; want the file Retry with the pass's failure", plans, rs)
+		}
+	})
 }
 
 // RFC 8 §6.3 (Intent), RFC 6 §7.6: an intent whose reply was lost was
@@ -603,8 +647,8 @@ func TestIntentWhoseReplyWasLostIsTriedAgainInPlace(t *testing.T) {
 	c.d.Store = &faultyIntents{Store: in, lost: true, fails: 1}
 	rs := offload.Run(t.Context(), c.d, c.p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err != nil {
-		t.Fatalf("results %v, want the file Retry with no error: the second try found its intent recorded", rs)
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Fatalf("results %v, want the file Done: the second try found its intent recorded", rs)
 	}
 	got := in.all()
 	if len(got) != 2 || got[0].err != nil || got[1].err != nil || got[0].name != got[1].name {
@@ -622,7 +666,7 @@ func TestIntentWhoseReplyWasLostIsTriedAgainInPlace(t *testing.T) {
 // RFC 3 §1.3: an Upload is charged the block's largest encoded length, the
 // format's header cap and each carried chunk's largest encoding under the
 // pinned chain. A charge of the header alone, or of the bodies alone, would
-// let the flow admit more than its window holds.
+// let the flow take more than its share of the workers.
 func TestPutChargesTheFlowTheBlocksLargestEncodedLength(t *testing.T) {
 	_, c, _, _ := agedPass(t, enginetest.PutsOptions{Encrypt: true}, 74, shortFile)
 	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Err != nil {

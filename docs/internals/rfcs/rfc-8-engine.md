@@ -2566,7 +2566,12 @@ file for the scheduler ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)).
 
 A pass is done when every block has been reported or abandoned. What was not
 reported stays **Dirty**, and the pass returns `Retry` for its file, which the
-scheduler backs off (O2).
+scheduler backs off (O2). A file whose only unreported extents are in the held
+last plan ([RFC 2 §5.4](rfc-2-carver.md#5.4%20The%20short%20last%20block)),
+or in the tail held at its young end, returns `Done` instead: they stay
+**Dirty**, and `offloadDue` offers them again
+([§6.2](#6.2%20When%20a%20file%20is%20offered)). A file whose offer the pass's
+limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
 
 **Rules.**
 

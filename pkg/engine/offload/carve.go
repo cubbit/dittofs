@@ -22,16 +22,17 @@ import (
 // it ends and how many refs each chunk's commit replaces. A run ends early,
 // as real, before the first chunk whose commit could pass K, and the rest of
 // it is cut as a run of its own. A failed lookup or Cut ends the pass with
-// its error; the chunks emitted before it stay emitted. It adds the pass's
+// its error; the chunks emitted before it stay emitted. A tail it holds at a
+// file's end, which is not yet settled, is handed to hold. It adds the pass's
 // carver_ series to p.Stats, an ended pass's included.
 //
 // decision: a superseded version the offer retains for a live hold mark is
 // not carved, and a run is not split at a hold mark, because no snapshot cut
 // exists to mark one: the journal offers none until snapshots land. Carve
 // them, in version order before the newer content, when snapshots do.
-func carve(ctx context.Context, d Deps, p Pass, offers []journal.Offer, emit func(carver.ChunkInfo) error) error {
+func carve(ctx context.Context, d Deps, p Pass, offers []journal.Offer, emit func(carver.ChunkInfo) error, hold func(entity.FileID, entity.Extent)) error {
 	b := d.Store.Budget()
-	c := &carveState{d: d, p: p, budget: b, emit: emit, buf: make([]byte, p.Settings.Max())}
+	c := &carveState{d: d, p: p, budget: b, emit: emit, hold: hold, buf: make([]byte, p.Settings.Max())}
 	defer func() { p.Stats.addCarver(p.Namespace, c.stats) }()
 	// Unreachable over the metadata store, whose floor holds one replaced
 	// ref; a Store below it would leave stops making no progress.
@@ -72,6 +73,7 @@ type carveState struct {
 	p      Pass
 	budget entity.Budget
 	emit   func(carver.ChunkInfo) error
+	hold   func(entity.FileID, entity.Extent) // a tail held at a file's young end
 	buf    []byte
 	most   int // the most refs one chunk's commit may replace, within K with its block's and file's keys
 	stats  CarverStats
@@ -155,8 +157,18 @@ func (c *carveState) run(ctx context.Context, f File, o journal.Offer, s journal
 	realEnd := aged || end == next || ok && sp.Class != entity.Uncarved
 	at := start
 	for _, stop := range append(ends, end) {
-		if err := c.cut(f, o, at, stop, stop != end || realEnd, pieces); err != nil {
+		consumed, err := c.cut(f, o, at, stop, stop != end || realEnd, pieces)
+		if err != nil {
 			return err
+		}
+		// decision: a tail held where no span holds the byte past it, at the
+		// file's end, is left Dirty by rule, as a held last plan is, so
+		// it fails no pass: it waits only for the file to age. One held at
+		// dirty bytes the offer left out, at the limit, is not, and keeps
+		// its file Retry, as a file the offer left out is. Count it as held
+		// too if files cut at the limit are seen backed off for it.
+		if stop == end && !realEnd && !ok {
+			c.hold(f.ID, entity.ExtentOf(at+consumed, end))
 		}
 		at = stop
 	}
@@ -186,8 +198,9 @@ func stops(pieces []entity.Extent, most int, limit int64) []int64 {
 
 // cut runs Cut over [start, stop) of o's offered bytes and emits each chunk
 // with its file, its keys from the ref pieces under it, its age and whether
-// its bytes are all zeros. pieces lie in offset order.
-func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd bool, pieces []entity.Extent) error {
+// its bytes are all zeros, and answers how many bytes it consumed. pieces lie
+// in offset order.
+func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd bool, pieces []entity.Extent) (int64, error) {
 	var emitErr error
 	var emitted time.Duration // spent in emit, folding and what follows: not carve time
 	set := c.p.Settings
@@ -228,14 +241,14 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 	switch {
 	case err != nil && emitErr != nil:
 		c.stats.EmitErrors++
-		return err
+		return 0, err
 	case err != nil:
 		c.stats.ReaderErrors++
-		return fmt.Errorf("offload: cut [%d, %d) of file %s: %w", start, stop, f.ID, err)
+		return 0, fmt.Errorf("offload: cut [%d, %d) of file %s: %w", start, stop, f.ID, err)
 	case !realEnd:
 		c.stats.HeldBytes += stop - start - consumed
 	}
-	return nil
+	return consumed, nil
 }
 
 // covering is the covering lookup of [off, off+n) of file id.

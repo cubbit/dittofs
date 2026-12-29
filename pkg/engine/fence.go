@@ -399,6 +399,49 @@ func (c fencedContent) PruneRemovals(ctx context.Context, share entity.ShareID, 
 	return err
 }
 
+// Intend, Commit and Abandon are offload's one-shot write transactions.
+//
+// decision: a success counts as a commit only when the call is known to
+// have written, so a store that refuses every write but answers an empty
+// transaction cannot lift the fence. An Intend or an Abandon success never
+// counts, since either may write nothing: an Intend finding its intent
+// recorded, an Abandon finding none. A named Commit always deletes its
+// intent, and a zero-ref Commit that committed an extent rewrote that
+// file's offload fence (commitFile); one that committed none may have
+// written nothing and does not count. Erring this way only leaves a fence
+// for the next counted commit to lift. Have the store report what a call
+// wrote if a node is seen held fenced by it.
+func (c fencedContent) Intend(ctx context.Context, ns entity.NamespaceID, name entity.BlockName, i entity.Intent) error {
+	c.f.begin()
+	err := c.Content.Intend(ctx, ns, name, i)
+	c.f.endUnlessWritten(ctx, err, false)
+	return err
+}
+
+func (c fencedContent) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
+	c.f.begin()
+	res, err := c.Content.Commit(ctx, bc)
+	c.f.endUnlessWritten(ctx, err, bc.Name != (entity.BlockName{}) || len(res) > 0)
+	return res, err
+}
+
+func (c fencedContent) Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error {
+	c.f.begin()
+	err := c.Content.Abandon(ctx, ns, names)
+	c.f.endUnlessWritten(ctx, err, false)
+	return err
+}
+
+// endUnlessWritten ends a call as end does, except a success that wrote
+// nothing known, which only leaves the outstanding count, as Resume's does.
+func (f *fence) endUnlessWritten(ctx context.Context, err error, wrote bool) {
+	if err == nil && !wrote {
+		f.outstanding.Add(-1)
+		return
+	}
+	f.end(ctx, err)
+}
+
 // fencedLifecycle is the lifecycle view with its write transactions recorded:
 // the open generation's raise, the version limits' raise and the
 // incarnations' raises.
