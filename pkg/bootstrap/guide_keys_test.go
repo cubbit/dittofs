@@ -43,8 +43,9 @@ func TestGuideDocumentsEveryKey(t *testing.T) {
 	}
 }
 
-// Every bootstrap the README and the guides show names both wrapping keys:
-// one that leaves a role out is a file dfs init and dfs start refuse.
+// Every bootstrap the README and the guides show with a keys block names both
+// wrapping keys in it: one that leaves a role out is a file dfs init and dfs
+// start refuse. An example with no keys block is not checked.
 func TestGuideBootstrapsNameBothKeys(t *testing.T) {
 	t.Parallel()
 

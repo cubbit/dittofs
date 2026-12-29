@@ -63,15 +63,9 @@ loses every secret sealed under it, and nothing recovers them. An existing file 
 used and never overwritten. With `DITTOFS_ENCRYPTION_PASSPHRASE` unset, `dfs init`
 refuses.
 
-Any other key file, such as the next key of a rotation, is written with the Go
-helper:
-
-```go
-import "github.com/cubbit/dittofs/pkg/keyprovider"
-
-bytes, _ := keyprovider.GenerateKeyFile("your-strong-passphrase")
-os.WriteFile("/etc/dittofs/keys/storage.key", bytes, 0o600)
-```
+Any other key file, such as the next key of a rotation, is written with the short Go
+program in [Adding the protocol key](configuration.md#adding-the-protocol-key), under a
+name of its own: the program refuses a path that is in use.
 
 ### Rotation
 

@@ -214,7 +214,8 @@ instead: a new key does not open what the lost one sealed.
 > Use the short Go program below, run from your DittoFS clone (see
 > [Getting started](getting-started.md#1-build-from-source)).
 
-1. Write the key file, with the same passphrase as the storage key:
+1. Write the key file, with the same passphrase as the storage key, under a name that
+   is not in use. The program refuses a path where a file or a link already is:
 
    ```bash
    cd ~/dittofs                                   # your clone
@@ -233,7 +234,14 @@ instead: a new key does not open what the lost one sealed.
    	if err != nil {
    		panic(err)
    	}
-   	if err := os.WriteFile(os.Args[1], b, 0o600); err != nil {
+   	f, err := os.OpenFile(os.Args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+   	if err != nil {
+   		panic(err)
+   	}
+   	if _, err := f.Write(b); err != nil {
+   		panic(err)
+   	}
+   	if err := f.Close(); err != nil {
    		panic(err)
    	}
    }
@@ -275,8 +283,15 @@ An earlier build also started with one key file in both roles, or a copy of it.
 Error: /home/alice/.config/dittofs/config.yaml: keys.storage.kind: names the same key as keys.protocol
 ```
 
-Write a new key file as in step 1 above. Make it the protocol key, and list the old
-file, the one `keys.storage` still names, as a retired protocol key:
+Write a new key file with the program of step 1 above, under a name that is not in
+use: `protocol.key` may be the shared key itself, or a link to it.
+
+```bash
+go run /tmp/dfs-keygen/main.go ~/dittofs-data/protocol-new.key
+```
+
+Make it the protocol key, and list the old file, the one `keys.storage` still names,
+as a retired protocol key:
 
 ```yaml
 keys:
@@ -287,12 +302,13 @@ keys:
   protocol:
     kind: local
     local:
-      file: /home/alice/dittofs-data/protocol.key
+      file: /home/alice/dittofs-data/protocol-new.key
       retired_files:
         - /home/alice/dittofs-data/storage.key
 ```
 
-Then check the file and start the node, as in step 3.
+Then check the file and start the node, as in step 3, and copy the new key file off the
+host. Keep the old one: the storage role still uses it.
 
 > **Do not leave out `retired_files`.** The users' SMB password hashes and the
 > directory's credentials are still sealed under the old key. Without the entry,
@@ -305,17 +321,30 @@ The stack runs `dfs init` once, so a stack created before its config file named 
 protocol key has no such file, and the `dittofs` service stops with
 `the protocol key: keyprovider: read key file: open /data/state/protocol.key`.
 From your clone, with the program of step 1, write the key under the stack's
-passphrase, put it in the state volume for the container's user, and start again:
+passphrase, which the first command reads from the stack itself, put it in the state
+volume for the container's user, and start again:
 
 ```bash
-export DITTOFS_ENCRYPTION_PASSPHRASE="${COMPOSE_ENCRYPTION_PASSPHRASE:-dittofs-compose-dev-passphrase}"
-go run /tmp/dfs-keygen/main.go /tmp/protocol.key
+export DITTOFS_ENCRYPTION_PASSPHRASE="$(docker compose run --rm --no-deps -T \
+  --entrypoint sh init -c 'printf %s "$DITTOFS_ENCRYPTION_PASSPHRASE"' </dev/null)"
+go run /tmp/dfs-keygen/main.go /tmp/protocol.key &&
 docker compose run --rm --no-deps -T --user 0 --entrypoint sh init -c \
-  'umask 077; cat > /data/state/protocol.key; chown 65532:65532 /data/state/protocol.key' \
-  < /tmp/protocol.key
-rm /tmp/protocol.key
+  'set -eC; umask 077; cat > /data/state/protocol.key; chown 65532:65532 /data/state/protocol.key' \
+  < /tmp/protocol.key &&
 docker compose up -d
 ```
+
+Once the node is up, copy `/tmp/protocol.key` off the host and delete it from `/tmp`. If
+the block stops at a file that exists, it has not changed that file:
+
+- `open /tmp/protocol.key: file exists`: an earlier try left it, and it may be the key
+  the stack has now. Do not delete it. Rename it to `/tmp/protocol-earlier.key` and run
+  the block again. If the block then runs to the end, nothing uses the earlier file:
+  delete it.
+- `can't create /data/state/protocol.key: File exists`: the stack already has a protocol
+  key, and nothing uses the new `/tmp/protocol.key`: delete that one. If you renamed an
+  earlier file, it may be the stack's key: copy it off the host before you delete it.
+  Then run `docker compose up -d`.
 
 ## The state and runtime directories
 
