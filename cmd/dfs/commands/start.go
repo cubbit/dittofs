@@ -205,6 +205,12 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	// Both wrapping keys are checked before anything opens. A missing key file
 	// passes: on a host not initialised yet the start check says to run dfs
 	// init, and on an installed one the node refuses the file by its path.
+	//
+	// decision: the rest of Bootstrap.Validate is left out on purpose: it would
+	// refuse hosts a start runs on today, which the two required keys do not
+	// ask for. The cost is that a start does not check the owner and mode of a
+	// RUNTIME_DIRECTORY it is given. Overturned when a start must refuse one
+	// that another user can write.
 	if err := cfg.ValidateKeys(true); err != nil {
 		return err
 	}

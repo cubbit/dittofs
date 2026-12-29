@@ -50,9 +50,9 @@ var (
 	// or a file longer than one may be.
 	ErrPassword = errors.New("install: the administrator's password reference gives no password")
 	// ErrConcurrentInit refuses a run whose store another run initialised
-	// after this one opened, and perhaps created, the storage key: that key
-	// may not be the installation's.
-	ErrConcurrentInit = errors.New("install: another run initialised the metadata store first; the storage key this run opened may not be its key")
+	// after this one's StorageKey call, which may have created key files:
+	// they may not be the installation's.
+	ErrConcurrentInit = errors.New("install: another run initialised the metadata store first; the keys this run opened may not be its keys")
 	// ErrNotEmpty refuses a FreshOnly run over a store that already holds an
 	// installation, finished or not.
 	ErrNotEmpty = errors.New("install: the metadata store already holds an installation; a start never finishes one")
@@ -70,7 +70,8 @@ type Deps struct {
 	// after the password is read and the store's state is known, before the
 	// run writes anything: fresh is true when the store is not yet initialised
 	// and no journal directory holds a journal, the one state in which dfs
-	// init may create the key. Run never closes what it returns.
+	// init may create the key files: its callback then creates the protocol
+	// key's too. Run never closes what it returns.
 	StorageKey func(ctx context.Context, fresh bool) (keyprovider.KeyProvider, error)
 	// FreshOnly makes Run install over an empty store only: a store that
 	// already holds an installation, even one an interrupted run left, is
