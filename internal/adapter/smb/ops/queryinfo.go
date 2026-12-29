@@ -45,6 +45,28 @@ type queryInfoResponse struct {
 // queryInfoLen is the length of a queryInfoResponse before its information.
 const queryInfoLen = 8
 
+// queryInfoAnswer is what a QUERY_INFO is answered: its response, or the size of
+// the buffer that would take it, which its status goes out with.
+type queryInfoAnswer struct {
+	queryInfoResponse
+	Need wire.TooSmall
+}
+
+// EncodeWire appends the one x holds.
+func (x *queryInfoAnswer) EncodeWire(v uint32, out *resources.Buf) error {
+	switch {
+	case x == nil:
+		return nil
+	case x.Need != 0:
+		x.Need.EncodeError(v, out)
+		return nil
+	}
+	return x.queryInfoResponse.EncodeWire(v, out)
+}
+
+// IsZero reports whether x holds neither.
+func (x *queryInfoAnswer) IsZero() bool { return x.Need == 0 && x.queryInfoResponse.IsZero() }
+
 // codeUnit is the length of a UTF-16 code unit, which no cut parts.
 const codeUnit = 2
 
@@ -73,6 +95,7 @@ type infoClass struct {
 	most  int        // the longest it answers, which bounds what the reply reserves
 	since uint32     // the first dialect that has it, 0 for every one
 	right vfs.Access // what the open must have been granted (MS-SMB2 3.3.5.20.1)
+	whole bool       // whether an answer the buffer does not take is refused with its size, and not cut
 	run   func(query, context.Context) (information, error)
 }
 
@@ -110,9 +133,12 @@ var infoTypes = map[uint8]classes{
 // MS-FSCC documents and this server does not answer is ErrNotSupported, and one
 // it does not is errInfoClass (MS-SMB2 3.3.5.20.1, 3.3.5.20.2).
 func classOf(kind, class uint8, v uint32) (infoClass, error) {
+	if kind == infoSecurity {
+		return securityQuery, nil
+	}
 	t, ok := infoTypes[kind]
 	if !ok {
-		if kind == infoSecurity || kind == infoQuota {
+		if kind == infoQuota {
 			return infoClass{}, fmt.Errorf("%w: QUERY_INFO of InfoType %d", core.ErrNotSupported, kind)
 		}
 		return infoClass{}, fmt.Errorf("%w: InfoType %d", core.ErrDecode, kind)
@@ -139,19 +165,20 @@ type query struct {
 }
 
 // queryInfoBound is the most a QUERY_INFO's reply takes: what its class answers,
-// up to what the client takes. A request the handler refuses reserves no
-// information.
+// up to what the client takes, or the ERROR response that says what it would
+// have to take. A request the handler refuses reserves no information.
 func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 	c, err := classOf(a.InfoType, a.Class, r.Version)
 	if err != nil {
 		return queryInfoLen, true
 	}
-	return queryInfoLen + int(min(int64(c.most), int64(a.OutputBufferLength))), true
+	return max(queryInfoLen+int(min(int64(c.most), int64(a.OutputBufferLength))), wire.TooSmallLen), true
 }
 
 // queryInfo answers QUERY_INFO (MS-SMB2 3.3.5.20): the information of one class
 // about an open's file or the volume that holds it, cut to the client's buffer
-// where that takes the fixed part and not the name after it.
+// where that takes the fixed part and not the name after it. A security
+// descriptor is never cut (MS-SMB2 3.3.5.20.3).
 //
 // ponytail: a buffer too short for the fixed part is answered with no error
 // data, where SMB 3.1.1 has an empty error context say so. Add it with the
@@ -160,37 +187,42 @@ func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 // ponytail: only the reply is charged to a budget, not what a class reads and
 // encodes to fill it. Encode into the reply's own buffer, and charge what is read
 // for it before it is read.
-func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoResponse, error) {
+func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoAnswer, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if err != nil {
-		return queryInfoResponse{}, err
+		return queryInfoAnswer{}, err
 	}
 	if a.OutputBufferLength > maxTransfer || !s.Pays(max(uint64(len(a.Input)), uint64(a.OutputBufferLength))) {
-		return queryInfoResponse{}, fmt.Errorf("%w: a QUERY_INFO of %d bytes, past MaxTransactSize or its CreditCharge", core.ErrDecode, a.OutputBufferLength)
+		return queryInfoAnswer{}, fmt.Errorf("%w: a QUERY_INFO of %d bytes, past MaxTransactSize or its CreditCharge", core.ErrDecode, a.OutputBufferLength)
 	}
 	c, err := classOf(a.InfoType, a.Class, r.Version)
 	if err != nil {
-		return queryInfoResponse{}, err
+		return queryInfoAnswer{}, err
 	}
 	if o.Access&c.right != c.right {
-		return queryInfoResponse{}, fmt.Errorf("%w: class %d through an open granted %#x", vfs.ErrAccess, a.Class, o.Access)
+		return queryInfoAnswer{}, fmt.Errorf("%w: class %d through an open granted %#x", vfs.ErrAccess, a.Class, o.Access)
 	}
 	room := int(a.OutputBufferLength)
 	if room < c.least {
-		return queryInfoResponse{}, fmt.Errorf("%w: %d bytes for class %d", errInfoRoom, room, a.Class)
+		return queryInfoAnswer{}, fmt.Errorf("%w: %d bytes for class %d", errInfoRoom, room, a.Class)
 	}
 	info, err := c.run(query{vfs: h.VFS, call: r.Call, s: s, open: o, req: &a, v: r.Version}, ctx)
 	if err != nil && !errors.Is(err, errInfoCut) {
-		return queryInfoResponse{}, afterCall(s, o, err)
+		return queryInfoAnswer{}, afterCall(s, o, err)
 	}
 	var out resources.Buf
 	if bad := info.EncodeWire(r.Version, &out); bad != nil {
-		return queryInfoResponse{}, bad
+		return queryInfoAnswer{}, bad
 	}
-	if len(out.B) > room {
+	need := len(out.B)
+	if need > room && c.whole {
+		s.OwnBody = true
+		return queryInfoAnswer{Need: wire.TooSmall(need)}, fmt.Errorf("%w: %d bytes for %d", errDescriptorRoom, room, need) //nolint:gosec // at most MaxDescriptor
+	}
+	if need > room {
 		out.B, err = out.B[:room-room%codeUnit], errInfoCut
 	}
 	s.OwnBody = err != nil && len(out.B) > 0 // cut, and with something to show
-	return queryInfoResponse{Info: out.B}, err
+	return queryInfoAnswer{queryInfoResponse: queryInfoResponse{Info: out.B}}, err
 }

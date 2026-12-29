@@ -20,6 +20,10 @@ type DescriptorParts struct {
 	ACL          vfs.ACLParts
 }
 
+// MaxDescriptor is the length of the longest descriptor a file has: its owner,
+// its group and both lists, each at ListLimit, with every SID the longest one.
+const MaxDescriptor = sdHeaderLen + 2*sidMaxLen + 2*(aclHeaderLen+ListLimit*(aceHeaderLen+aceMaskLen+sidMaxLen))
+
 // DescriptorSet is what a descriptor sets, carried by one call: Owner and
 // Group in its attributes, ACL as its ACL set. A part not set is nil.
 type DescriptorSet struct {

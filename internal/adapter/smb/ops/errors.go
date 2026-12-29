@@ -184,6 +184,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoMoreEAs, Status: wire.StatusNoMoreEAs},
 		{Err: errNoSuchEA, Status: wire.StatusNonexistentEaEntry},
 		{Err: errEARoom, Status: wire.StatusBufferTooSmall},
+		{Err: errDescriptorRoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
@@ -231,7 +232,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
