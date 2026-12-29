@@ -680,9 +680,9 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
   the NFS and SMB codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`,
   `nfs/ops/mount`, `nlm`, `nsm` and `cb`, and in `internal/adapter/smb/wire`, `smb/ops` and
   `smb/ops/ioctl`, the security descriptor's, `FuzzDescriptor` in `internal/adapter/translate`,
-  the reader of an SMB1 `NEGOTIATE`, and in `internal/adapter/gss` the messages of an NTLM
-  sign-in, `FuzzNTLMMessage`, and SPNEGO's tokens, `FuzzSPNEGOToken`. `fuzz-engine` runs
-  `FuzzEngine` for ten minutes beside it,
+  the readers of an SMB1 `NEGOTIATE` and of an encrypted SMB message's header, and in
+  `internal/adapter/gss` the messages of an NTLM sign-in, `FuzzNTLMMessage`, and SPNEGO's
+  tokens, `FuzzSPNEGOToken`. `fuzz-engine` runs `FuzzEngine` for ten minutes beside it,
   non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
   NFSv3 and NFSv4 codecs, DCE/RPC's `FuzzPDU`, `FuzzNDR` and `FuzzServices` in

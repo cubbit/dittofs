@@ -799,27 +799,49 @@ func TestGrowHeadClearsWhatItGrows(t *testing.T) {
 	}
 }
 
-// Join makes the reply one part, the parts in send order, in its own array,
-// and leaves the segments retained until its release. With no room for the
-// segments in the array, it reports false and the reply reads as it did.
-// Catches a part overwritten before it was moved, and a segment released at
-// the join.
+// Join makes the reply one part, behind the bytes asked for in front and with
+// the parts in send order, in its own array, and leaves the segments retained
+// until its release. With no room for the whole in the array, it reports false
+// and the reply reads as it did. A reply with no segment moves too. Catches a
+// part overwritten before it was moved, the head left in place, and a segment
+// released at the join.
 func TestJoinCopiesThePartsIntoTheReply(t *testing.T) {
-	b := segmented(4 + 3 + 4 + 1)
-	if b.Join() {
-		t.Errorf("Join with room for one of the two segments = true, want false")
-	}
-	if got := string(joined(b)); got != "headAmidBtail" {
-		t.Errorf("the reply after a refused Join reads %q, want it unchanged", got)
-	}
-	b = segmented(4 + 3 + 4 + 2)
-	if !b.Join() {
-		t.Fatal("Join with room for both segments = false, want true")
-	}
-	if parts := b.AppendBuffers(nil); len(parts) != 1 || string(parts[0]) != "headAmidBtail" || string(b.Head()) != "headAmidBtail" {
-		t.Errorf("the joined reply's parts = %q, head %q; want one part \"headAmidBtail\"", parts, b.Head())
-	}
-	if len(b.segs) != 2 {
-		t.Errorf("the joined reply holds %d segments, want both until its release", len(b.segs))
+	plain := func(c int) *Buf { return &Buf{B: append(make([]byte, 0, c), "reply"...)} }
+	for _, c := range []struct {
+		name string
+		of   func(c int) *Buf
+		all  string
+		own  int // the bytes of all in the reply's own array
+	}{
+		{"with two segments", segmented, "headAmidBtail", 11},
+		{"with none", plain, "reply", 5},
+	} {
+		for _, front := range []int{0, 1, 52} {
+			room := front + len(c.all)
+			if room > c.own { // else nothing is to move, and nothing can be refused
+				b := c.of(room - 1)
+				if b.Join(front) {
+					t.Errorf("%s: Join(%d) with a byte of room too few = true, want false", c.name, front)
+				}
+				if got := string(joined(b)); got != c.all {
+					t.Errorf("%s: the reply after a refused Join(%d) reads %q, want it unchanged", c.name, front, got)
+				}
+			}
+			b := c.of(room)
+			own := &b.Head()[0]
+			held := len(b.segs)
+			if !b.Join(front) {
+				t.Fatalf("%s: Join(%d) with room for the whole = false, want true", c.name, front)
+			}
+			if parts := b.AppendBuffers(nil); len(parts) != 1 || len(parts[0]) != room || string(parts[0][front:]) != c.all {
+				t.Errorf("%s: the parts after Join(%d) = %q, want one of %d bytes that ends in %q", c.name, front, parts, room, c.all)
+			}
+			if &b.B[0] != own || &b.Head()[0] != own {
+				t.Errorf("%s: the reply after Join(%d) lies in another array", c.name, front)
+			}
+			if len(b.segs) != held {
+				t.Errorf("%s: the joined reply holds %d segments, want all %d until its release", c.name, len(b.segs), held)
+			}
+		}
 	}
 }

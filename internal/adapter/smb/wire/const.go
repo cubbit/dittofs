@@ -10,8 +10,12 @@ const (
 	// HeaderLen is the SMB2 header's length, which its StructureSize states
 	// (MS-SMB2 2.2.1).
 	HeaderLen = 64
-	// SignatureLen is a message's signature's length (MS-SMB2 2.2.1.2).
+	// SignatureLen is a message's signature's length (MS-SMB2 2.2.1.2), and an
+	// encrypted one's authentication tag's (2.2.41).
 	SignatureLen = 16
+	// TransformLen is the length of the TRANSFORM_HEADER in front of an
+	// encrypted message (MS-SMB2 2.2.41).
+	TransformLen = 52
 	// ErrorLen is the length of the ERROR response's body AppendError
 	// writes: its StructureSize of 9 counts one byte of ErrorData (MS-SMB2
 	// 2.2.2).
@@ -25,11 +29,14 @@ const MaxDialects = 64
 
 // ProtocolSMB2 is the protocol ID that opens a server's own SMB2 message on
 // the Direct TCP stream, 0xFE 'S' 'M' 'B' read as the little-endian field it
-// is (MS-SMB2 2.2.1.2), the one header DecodeHeader decodes. A transform
-// header the reader unwraps (RFC 22 section 4.1) is told apart upstream, and
-// its ID arrives with the reader that reads it; an SMB1 NEGOTIATE the server
-// answers (RFC 22 section 3.1) is IsMultiProtocolNegotiate's.
+// is (MS-SMB2 2.2.1.2), the one header DecodeHeader decodes. An encrypted
+// message is IsTransform's, and an SMB1 NEGOTIATE the server answers (RFC 22
+// section 3.1) IsMultiProtocolNegotiate's.
 const ProtocolSMB2 = 0x424D53FE
+
+// protocolTransform is the protocol ID that opens an encrypted message, 0xFD
+// 'S' 'M' 'B' (MS-SMB2 2.2.41).
+const protocolTransform = 0x424D53FD
 
 // The commands the server tells from every other (MS-SMB2 2.2.1.2).
 const (
@@ -50,6 +57,7 @@ const (
 	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
 	CommandCancel       = 0x000C
+	CommandEcho         = 0x000D
 	CommandChangeNotify = 0x000F
 	CommandQueryInfo    = 0x0010
 	CommandOplockBreak  = 0x0012

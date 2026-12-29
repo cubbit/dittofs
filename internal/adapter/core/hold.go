@@ -825,7 +825,7 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 	own := buf.B[:0]
 	out := &resources.Buf{B: own}
 	encErr := p.encode(h, s, out, pd.inv)
-	if encErr == nil && (!out.Join() || len(out.B) > cap(own)) {
+	if encErr == nil && (!out.Join(0) || len(out.B) > cap(own)) {
 		encErr = errOutgrown
 	}
 	buf.B = out.B
