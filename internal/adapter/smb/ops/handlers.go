@@ -15,6 +15,8 @@ import (
 // what NEGOTIATE says of the node, and READ's buffers.
 type Handlers struct {
 	VFS vfs.Service
+	// Clients is the client records the sessions are of.
+	Clients *Clients
 	// Installation is the installation's ID, the same on every node, which
 	// NEGOTIATE answers as the server's GUID.
 	Installation [16]byte

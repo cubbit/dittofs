@@ -8,9 +8,10 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > [SMB protocol internals](../internals/smb-protocol.md).
 
 > **Not ready for use yet on this version.** `dfsctl adapter set smb --enabled`
-> turns the SMB adapter on, and a client can sign in and connect to a share, but
-> can't open a file yet. A share isn't usable over SMB until the remaining
-> commands are built.
+> turns the SMB adapter on, and a client can sign in and open, read and write
+> files. It can't list a directory, rename a file or change its attributes until
+> the remaining commands are built, so a share isn't usable from Windows or
+> `mount.cifs` yet.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is ready.
@@ -42,7 +43,7 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving SMB at all | Yes | **Not for use yet**: a client can sign in and connect to a share, but can't open a file |
+| Serving SMB at all | Yes | **Not for use yet**: a client can sign in and open, read and write files, but not list a directory, rename a file or change its attributes |
 | Default port | 12445 | 12445 (`adapters.smb.port`) |
 | Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting); SMB 2.0.2 is not offered |
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |

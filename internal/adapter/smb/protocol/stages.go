@@ -313,19 +313,21 @@ var errState = fmt.Errorf("smb: a related request under a session or a tree it w
 
 // settle gives s, where it has no session, the session and the tree v was
 // unwrapped under. For a related member it checks those the members before it
-// left there (RFC 20 §5.5). Another session than v's is refused. So is another
-// tree, unless the chain connected it, which Unwrap could not know: that one is
-// refused only where it requires encryption, v came plain and v needs a tree. A
-// tree disconnected since is no mismatch: s lets go of it, and a row that needs
-// one says so.
+// left there (RFC 20 §5.5). Another session than v's is refused, and one that has
+// ended since, by a LOGOFF of the chain among others. So is another tree, unless the
+// chain connected it, which Unwrap could not know: that one is refused only where it
+// requires encryption, v came plain and v needs a tree. A tree disconnected since is
+// no mismatch: s lets go of it, and a row that needs one says so.
 func (s *State) settle(v *header) error {
-	if s.Session == nil {
-		if v.held == nil {
-			return nil
-		}
+	switch {
+	case s.Session == nil && v.held == nil:
+		return nil
+	case s.Session == nil:
 		s.Session, s.Files, s.Tree, s.TreeMade = v.held.Session, v.held.Files, v.tree, false
-	} else if s.Session.ID != v.session {
+	case s.Session.ID != v.session:
 		return errState
+	case v.held == nil:
+		return core.ErrNoSession
 	}
 	if s.Tree == nil {
 		return nil
