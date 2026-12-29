@@ -2456,8 +2456,10 @@ them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
 and `STATUS_NO_EAS_ON_FILE` where the file has none. An entry counts at most
 65,535 bytes of value, so a longer one, which NFS may set, is left out of the
 list, and a query that names it is `STATUS_EA_TOO_LARGE`. `EaSize` is the length
-of the full query's answer, from the lengths alone. A query reads the values it
-answers and no other, with `XattrValues`, once the memory they take is charged
+of the full query's answer, from the lengths alone; a directory's listing, which
+would need a call for each entry to tell it, has 0 there, or a reparse point's
+tag in a class with no other field for it (MS-FSCC 2.4). A query reads the values
+it answers and no other, with `XattrValues`, once the memory they take is charged
 ([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
 The open keeps the last name it was answered, so an attribute set or removed
 between two queries moves no other. Two names
@@ -3006,7 +3008,9 @@ On the first query of an enumeration an empty pattern is `*`. A later query
 keeps the pattern the enumeration has, and takes a new one only when it
 restarts the scan (MS-FSA 2.1.5.6.3). `.` and `..`, which no directory stores, are answered
 as a scan answers them. On either path, a FileId whose granted access lacks
-`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`.
+`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`. A scan reads the directory a
+page at a time, and charges what a page's entries take before it reads them
+([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
 
 **A pattern with a wildcard** is matched by the adapter against each name as
 SMB shows it (§12.3), both folded by the share's rule, `Capabilities.Fold`
@@ -3021,9 +3025,27 @@ allows them. `..` is left out for a caller its `Lookup` refuses `ErrAccess`,
 one who may list the directory and not traverse it, as over NFSv3
 ([RFC 21 Appendix D](rfc-21-nfs.md#Appendix%20D%20%E2%80%94%20requests%20and%20the%20service%20calls%20they%20make)).
 
+A pattern with a wildcard matches either as `.` (MS-FSA 2.1.5.6.3).
+
 > decision: `ReadDir` does not return `.` and `..`. Returning them would give
 > every protocol two entries that have no cursor, and NFSv4 lists neither.
 > Overturned if the two reads show in a profile of small listings.
+
+**What a reply holds.** An enumeration belongs to its open, and queries of one
+open take turns, so each entry is answered once. `SMB2_RESTART_SCANS` and
+`SMB2_REOPEN` both start it over; `SMB2_INDEX_SPECIFIED` and `FileIndex` are
+ignored, as Windows ignores them. A reply holds as many whole entries as the
+client's buffer takes. A query that fails leaves the enumeration where it was.
+In a directory removed under its open there is no file to list, though the open
+still stands. An entry of a file whose attributes the caller may not read, one who
+may list the directory and not traverse it, has its name and number, no size and
+no time.
+
+> decision: a buffer that takes an entry's fixed part and not the whole of the
+> first entry is `STATUS_INFO_LENGTH_MISMATCH`, as Samba answers it. MS-FSA
+> 2.1.5.6.3 cuts the name and answers `STATUS_BUFFER_OVERFLOW`, which MS-SMB2
+> 3.3.4.4 sends as an error with no entry, so its client could not go on past
+> that entry. Overturned if a capture of Windows shows the cut name sent.
 
 ### 12.3 Names SMB cannot carry
 
@@ -3739,7 +3761,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrAccess` with cause `ReadOnly` — the read-only marker refused a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `STATUS_CANNOT_DELETE` |
 | `ErrAccess` with cause `SystemSecurity`: a `CREATE` was refused the system-security right (§11) | `STATUS_PRIVILEGE_NOT_HELD` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | as `ErrStale` (the rows below), which it cannot be told from |
-| `ErrStale` — a released file | `STATUS_OBJECT_NAME_NOT_FOUND`: an open holds its file, so only a durable reconnect meets it (§6.4) |
+| `ErrStale` — a released file | `STATUS_OBJECT_NAME_NOT_FOUND`: an open holds its file, so only a durable reconnect meets it (§6.4); a listing of a directory removed under its open finds no file (§12.2) |
 | `ErrCross` (`CrossShare`) | `STATUS_NOT_SAME_DEVICE`; it does not arise from a rename, whose target is resolved within the tree |
 | `ErrDelay` — a break or recall in progress, or a clone holding the range | held pending; re-run when it ends. A break that reaches its deadline is forced (§6.3) and the request proceeds with the re-run's own result; one still delayed by a further break or recall at `recall_timeout` is `STATUS_FILE_NOT_AVAILABLE`, the status a held freeze or grace ends with. I/O held by a running clone past its own deadline is `STATUS_FILE_LOCK_CONFLICT`, unless the `Delay` carries `DelayCommit` or `DelayCapacity`, or the call meets `ErrUnavailable` — the clone itself held up by a stalled store, by space it waits for (a clone resumed at start included) or by a remote outage — and the request is then held and answered as that cause's row says, so a clone slowed by a stalled store ends `STATUS_IO_DEVICE_ERROR` at `pending_timeout`, and one waiting for space `STATUS_DISK_FULL` there, never a lock conflict at `recall_timeout`. A `CREATE` of a clone's destination not yet served while its clone waits for space is answered the same way, as capacity ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) |
 | `ErrDelay` — a store conflict still unresolved at the service's deadline (`DelayConflict`) | held pending and re-run up to `pending_timeout`; still conflicting there, `STATUS_FILE_NOT_AVAILABLE` |
@@ -3756,7 +3778,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
 | no service error — a `LOCK` element, lock or unlock, that has a length and passes offset 2^64 − 1 (§7) | `STATUS_INVALID_LOCK_RANGE`, before the call for a lock; for an unlock, once the elements before it are unlocked |
 | no service error — a `LOCK` with no element, and a `CHANGE_NOTIFY` whose `OutputBufferLength` is over `MaxTransactSize` (§7, §8) | `STATUS_INVALID_PARAMETER`, before the call |
-| no service error — a `QUERY_INFO` whose class is not served or whose output buffer is short | a class MS-FSCC documents and [Appendix E.1](#E.1%20Supported) does not list: `STATUS_NOT_SUPPORTED`; any other: `STATUS_INVALID_INFO_CLASS`. A buffer below the class's fixed part: `STATUS_INFO_LENGTH_MISMATCH`; one that holds it but not all that follows: `STATUS_BUFFER_OVERFLOW`, which is no failure, with a name cut to what fits, and of a list of streams or extended attributes the entries that fit whole (MS-SMB2 3.3.5.20.1, 3.3.5.20.2). A scan of extended attributes: §9.5's |
+| no service error — a `QUERY_INFO` whose class is not served or whose output buffer is short | a class MS-FSCC documents and [Appendix E.1](#E.1%20Supported) does not list: `STATUS_NOT_SUPPORTED`; any other: `STATUS_INVALID_INFO_CLASS`. A buffer below the class's fixed part: `STATUS_INFO_LENGTH_MISMATCH`; one that holds it but not all that follows: `STATUS_BUFFER_OVERFLOW`, which is no failure, with a name cut to what fits, and of a list of streams or extended attributes the entries that fit whole (MS-SMB2 3.3.5.20.1, 3.3.5.20.2); a list of streams with no entry that fits is that status in an ERROR response, a failure. A scan of extended attributes: §9.5's |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
 | `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7); the table's own row, which a waiting lock never reaches, is the fault, `STATUS_INTERNAL_ERROR` |
@@ -4501,7 +4523,7 @@ A context the table does not list is ignored
 
 | Query | Classes |
 | --- | --- |
-| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
+| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All` (its name is the path the `CREATE` named from the share's root, which old clients read, where MS-SMB2 3.3.5.20.1 leaves it empty), `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (logical 512, physical 4096: a disk that writes 4096 bytes at a time and takes a smaller write) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |

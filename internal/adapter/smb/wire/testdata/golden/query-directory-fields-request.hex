@@ -1,0 +1,20 @@
+# A QUERY_DIRECTORY request of SMB 3.1.1 written by hand from MS-SMB2 2.2.33, each byte of a number another, so a
+# field read at another's place differs. Its FileIndex is 0: the server does not read it.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 14, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 0e 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+21 00                       # [64,66)    StructureSize 33
+3c                          # [66,67)    FileInformationClass 60, FileIdExtdDirectoryInformation
+13                          # [67,68)    Flags: SMB2_RESTART_SCANS, SMB2_RETURN_SINGLE_ENTRY and SMB2_REOPEN
+00 00 00 00                 # [68,72)    FileIndex 0
+31 32 33 34 35 36 37 38     # [72,80)    FileId.Persistent
+41 42 43 44 45 46 47 48     # [80,88)    FileId.Volatile
+60 00                       # [88,90)    FileNameOffset 96
+08 00                       # [90,92)    FileNameLength 8
+01 02 03 00                 # [92,96)    OutputBufferLength
+61 00 2a 00 3d d8 00 de     # [96,104)   Buffer: "a*" and U+1F600, a surrogate pair
