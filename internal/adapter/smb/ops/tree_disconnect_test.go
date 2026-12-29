@@ -52,11 +52,15 @@ func newOpened(t *testing.T, n int) *opened {
 	return f
 }
 
-// connectClient connects a client of f.call's caller, and f.call names it.
+// connectClient connects a client of f.call's caller, and f.call names it. One who
+// proved no account has a client of its own, which never recovers.
 func (f *opened) connectClient(t *testing.T) {
 	t.Helper()
-	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
-	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte("reconnect"))); err != nil {
+	info, recovers := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}, "reconnect"
+	if f.call.Identity.Proof < vfs.ProofSecret {
+		info.Name, recovers = []byte("guest"), "never"
+	}
+	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte(recovers))); err != nil {
 		t.Fatal(err)
 	}
 	var err error

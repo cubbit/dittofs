@@ -26,6 +26,7 @@ var volumeClasses = map[uint8]infoClass{
 	wire.FileFsSizeInfo:       fixed(&wire.FileFsSizeInformation{}, query.volumeSize),
 	wire.FileFsDeviceInfo:     fixed(&wire.FileFsDeviceInformation{}, query.device),
 	wire.FileFsAttributeInfo:  {least: attributeLeast, most: longest(&wire.FileFsAttributeInformation{}), run: query.volumeAttributes},
+	wire.FileFsControlInfo:    fixed(&wire.FileFsControlInformation{}, query.control),
 	wire.FileFsFullSizeInfo:   fixed(&wire.FileFsFullSizeInformation{}, query.volumeFullSize),
 	wire.FileFsObjectIDInfo:   fixed(&wire.FileFsObjectIDInformation{}, query.objectID),
 	wire.FileFsSectorSizeInfo: fixed(&wire.FileFsSectorSizeInformation{}, query.sectorSize),

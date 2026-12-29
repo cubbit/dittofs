@@ -4250,7 +4250,7 @@ name, a SID, a principal or a client address
 | §11 malformed descriptor | Set a DACL from a descriptor whose DACL offset is past the buffer, then from one whose owner SID is cut short: assert each `STATUS_INVALID_SECURITY_DESCR` and the descriptor unchanged. | a read past the end of the request, or a part of it applied |
 | §11 descriptor size | Query a file's owner, group and DACL with an output buffer of 0 bytes, then of one byte less than the descriptor: assert each `STATUS_BUFFER_TOO_SMALL` with the needed size as its error data, on 3.0.2 and on 3.1.1, and no descriptor bytes; with that size, assert the descriptor whole. | a truncated DACL answered as a warning, or no size for Explorer to retry with |
 | §11 query through the handle | As an `admin` a file's DACL excludes, query its descriptor through a handle opened with the intent: assert it returned. Through a handle opened without `READ_CONTROL`, as the file's owner, query the owner alone: assert `STATUS_ACCESS_DENIED`. Deny alice every right in the DACL of a file she does not own, after she opened it with `READ_CONTROL`: assert her handle still reads the descriptor. Through a handle opened with `FILE_READ_ATTRIBUTES` alone, query with no security-information bit: assert a descriptor holding no part. | a query decided on the caller's rights now, not the open's grant |
-| Appendix E quota by SID | As an `admin`, on a share with a quota for alice, its soft and hard limits apart, and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage, the soft limit as `QuotaThreshold` and the hard one as `QuotaLimit`, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, "no limit" sent as a limit of 0 bytes, or the two limits swapped |
+| Appendix E quota by SID | As an `admin`, on a share with a quota for alice, its soft and hard limits apart, and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage, the soft limit as `QuotaThreshold` and the hard one as `QuotaLimit`, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query Everyone's SID: assert no use and -1 as both limits. Query `FileFsControlInformation`: assert quotas enforced and -1 as both defaults. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Query as a guest: assert `STATUS_ACCESS_DENIED`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, "no limit" sent as a limit of 0 bytes, or the two limits swapped |
 
 **Release goal.** These suites are the end-to-end layer over §16.6's rows and
 this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
@@ -4485,22 +4485,27 @@ A context the table does not list is ignored
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
 | quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); `QuotaThreshold` is the soft limit and `QuotaLimit` the hard one; a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4); a SID list is answered in its order until the next entry does not fit the output buffer, or with `ReturnSingle` for its first SID only (MS-SMB2 2.2.37.1), and no SID past the answered ones is looked up; a query with no SID list is E.3's |
 
-> decision: a quota query's SID list has no fixed count, and its lookups ask the
-> store alone. MS-SMB2 3.3.5.20.4 has the server enumerate every SID in the list
-> and names no maximum. What bounds it is the request's size, 8 MiB
-> ([§3.3](#3.3%20Sizes%20and%20credits)), and the lookups stop at the first entry
-> the output buffer cannot take, since MS-SMB2 2.2.37.1 has the server return as
-> many entries as fit. The adapter makes each lookup with the request's call
-> without its identity, for which `Find` neither asks the directory nor mints
+> decision: a quota query names at most 1,024 principals, a longer list being
+> `STATUS_INVALID_PARAMETER`, and its lookups ask the store alone. MS-SMB2
+> 3.3.5.20.4 has the server enumerate every SID in the list and names no maximum,
+> but a request may hold 8 MiB ([§3.3](#3.3%20Sizes%20and%20credits)) and a client
+> asks for the principals it shows. The lookups stop at the first entry the output
+> buffer cannot take, since MS-SMB2 2.2.37.1 has the server return as many entries
+> as fit. The adapter makes each lookup with a call that carries no identity, for
+> which `Find` neither asks the directory nor mints
 > ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), so a list can neither send the
-> directory a query per SID nor evict the entries sign-ins use. `Quota` keeps the
-> caller's call, on which it decides who may ask. The cost: one
-> largest request, 128 credits, can still make about 175,000 lookups with the
-> shortest SIDs, about 116,000 with domain SIDs; a client whose answer does not fit
+> directory a query for each SID nor evict the entries sign-ins use, and its lookups
+> are none of those a session is held to (§16.3). `Quota` keeps the caller's call,
+> on which it decides who may ask. The cost: a client whose answer does not fit
 > gets the entries that do, with no status saying so; and a directory user with no
-> record yet is answered as a SID no principal holds, with zeros, where the share's
-> default user quota would limit them. Overturned if a client is seen to need the
-> rest, or an administrator to need that user's limit.
+> record yet is answered as a SID no principal holds, with zeros, where the
+> share's default user quota would limit them. Overturned if a client is seen to
+> name more, or an administrator to need that user's limit.
+
+> decision: a quota query of a guest's session or a null one is
+> `STATUS_ACCESS_DENIED`. The use and the limits of a principal are for a caller
+> that proved who it is. The cost: a guest cannot read the limit on its own
+> files. Overturned if a client that signs in as a guest is seen to need it.
 
 > decision: a quota query with no SID list is `STATUS_NO_MORE_ENTRIES`
 > ([E.3](#E.3%20Not%20supported)), where MS-SMB2 has the server
@@ -4508,6 +4513,13 @@ A context the table does not list is ignored
 > principal's, and nothing lists them. The cost: Explorer's quota entries window
 > is empty. Overturned if an operator is seen to need the list there, the management
 > API's not being enough.
+
+> decision: a SID of a principal no quota can be given to, such as root's or
+> Everyone's, is answered no use and no limit, as one that has no quota, where
+> MS-SMB2 3.3.5.20.4 has a SID with no entry answered zeros. A limit of 0 reads
+> as a full disk. The cost: a client cannot tell that a quota set there would be
+> refused, as every quota set is (E.3). Overturned if a client is seen to need
+> the two told apart.
 
 > decision: `QuotaThreshold`, which MS-FSCC 2.4.41 calls a warning, is the soft
 > limit, since it is the first one whose crossing can end in a refused write;
@@ -4604,7 +4616,7 @@ request that names an open and whose row makes no service call makes one
 | `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream` once files carry named streams, `GetAttr` alone until then; `XattrSizes` for `Ea`, `FullEa`, `All`, and `XattrValues` for `FullEa`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
 | `QUERY_INFO` file system classes | `StatFS` and `Quota` for `FsSize`, `FsFullSize`, the latter with a zero principal, the caller's own; none for the others, which the tree holds | the total is the lower of `StatFS`'s and the quota's limit, and the caller's free space the lower of `StatFS`'s and what the quota leaves, each decided on its own; `FsFullSize`'s actual free space is `StatFS`'s |
 | `QUERY_INFO` security | `GetACL` through the open | the owner and group come with it ([§11](#11.%20Security%20descriptors)) |
-| `QUERY_INFO` quota | `Quota` | |
+| `QUERY_INFO` quota | `Find` for each SID answered, then `Quota` for the principal it names | a list that names nobody makes no call ([Appendix E.3](#E.3%20Not%20supported)) |
 | `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation is a size that only shrinks, `AttrChange.ShrinkOnly` (§9.3); a `Basic` that names no time and no attribute makes no call |
 | `SET_INFO` `Mode` | `SetAttr` with `WriteThrough` through the open, when write-through changes; otherwise none | write-through applies to the open's later writes (§9.4); the other I/O flags are held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Position` | none | the byte position, held with the adapter's open and answered to its own queries |

@@ -482,10 +482,27 @@ func sidValue(s string) (vfs.SID, error) {
 	if err != nil {
 		return vfs.SID{}, err
 	}
+	return sidOf(b), nil
+}
+
+// SIDFromBytes is the SID b is, by which a client names a principal outside a
+// descriptor. Bytes that are none, or that hold more than one, are refused.
+func SIDFromBytes(b []byte) (vfs.SID, error) {
+	if _, err := decodeSID(b); err != nil {
+		return vfs.SID{}, err
+	}
+	if n := sidHeaderLen + int(b[sidCountAt])*sidSubLen; n != len(b) {
+		return vfs.SID{}, malformed("a SID of %d bytes in %d", n, len(b))
+	}
+	return sidOf(b), nil
+}
+
+// sidOf is the SID whose bytes b is, which decodeSID takes.
+func sidOf(b []byte) vfs.SID {
 	v := vfs.SID{Revision: b[sidRevisionAt], SubAuthorityCount: b[sidCountAt]}
 	copy(v.IdentifierAuthority[:], b[sidAuthorityAt:])
 	for at := sidHeaderLen; at < len(b); at += sidSubLen {
 		v.SubAuthorities = append(v.SubAuthorities, binary.LittleEndian.Uint32(b[at:]))
 	}
-	return v, nil
+	return v
 }

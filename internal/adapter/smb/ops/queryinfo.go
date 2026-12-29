@@ -13,7 +13,8 @@ import (
 )
 
 // queryInfoRequest is MS-SMB2 2.2.37's QUERY_INFO request. Its Input is the
-// names a query for extended attributes lists.
+// names a query for extended attributes lists, or the principals one for quotas
+// does.
 //
 // decision: an Input that lies outside the message is refused whatever the
 // class asked, as Samba refuses it, where MS-SMB2 3.3.5.20 has a server look at
@@ -129,7 +130,7 @@ type classes struct {
 	documented [][2]uint8
 }
 
-// infoTypes is the InfoTypes QUERY_INFO answers.
+// infoTypes is the InfoTypes QUERY_INFO answers by class.
 var infoTypes = map[uint8]classes{
 	infoFile:   {fileClasses, [][2]uint8{{1, 29}, {31, 40}, {44, 46}, {48, 48}, {50, 50}, {54, 54}, {59, 60}, {64, 65}, {78, 81}}},
 	infoVolume: {volumeClasses, [][2]uint8{{1, 11}}},
@@ -139,14 +140,14 @@ var infoTypes = map[uint8]classes{
 // MS-FSCC documents and this server does not answer is ErrNotSupported, and one
 // it does not is errInfoClass (MS-SMB2 3.3.5.20.1, 3.3.5.20.2).
 func classOf(kind, class uint8, v uint32) (infoClass, error) {
-	if kind == infoSecurity {
+	switch kind {
+	case infoSecurity:
 		return securityQuery, nil
+	case infoQuota:
+		return quotaQuery, nil
 	}
 	t, ok := infoTypes[kind]
 	if !ok {
-		if kind == infoQuota {
-			return infoClass{}, fmt.Errorf("%w: QUERY_INFO of InfoType %d", core.ErrNotSupported, kind)
-		}
 		return infoClass{}, fmt.Errorf("%w: InfoType %d", core.ErrDecode, kind)
 	}
 	if c, ok := t.served[class]; ok && v >= c.since {

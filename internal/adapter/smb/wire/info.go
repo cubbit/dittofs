@@ -1,11 +1,11 @@
 package wire
 
-//go:generate go run ./gen -o codec_gen.go info.go dirinfo.go lock.go notify.go break.go tree.go
+//go:generate go run ./gen -o codec_gen.go info.go dirinfo.go lock.go notify.go break.go tree.go quota.go
 
-// The file and file system information classes of RFC 22 Appendix E.1 but the
-// security, quota and FileFsControlInformation ones, each MS-FSCC 2.4's or
-// 2.5's layout field by field: what a QUERY_INFO reply's buffer holds and what
-// a SET_INFO request's does, a class both ways having one struct. Each lies at
+// The file and file system information classes of RFC 22 Appendix E.1, each
+// MS-FSCC 2.4's or 2.5's layout field by field: what a QUERY_INFO reply's buffer
+// holds and what a SET_INFO request's does, a class both ways having one struct.
+// A quota's are in quota.go, and a security descriptor is no struct. Each lies at
 // a multiple of 8 from its message's header, so a list's padding, counted from
 // the buffer's first byte, is the header's too.
 //
@@ -256,6 +256,16 @@ type FileFsAttributeInformation struct {
 	MaximumComponentNameLength uint32
 	_                          uint32 `smb2:"name=FileSystemNameLength"`
 	FileSystemName             string `smb2:"len=FileSystemNameLength,max=510,utf16"`
+}
+
+// FileFsControlInformation is file system class 6 (MS-FSCC 2.5.2). What it says
+// of a content index is neither read nor written, since there is none.
+type FileFsControlInformation struct {
+	_                      [24]byte
+	DefaultQuotaThreshold  uint64 `smb2:""`
+	DefaultQuotaLimit      uint64
+	FileSystemControlFlags uint32
+	_                      uint32
 }
 
 // FileFsFullSizeInformation is file system class 7 (MS-FSCC 2.5.4).

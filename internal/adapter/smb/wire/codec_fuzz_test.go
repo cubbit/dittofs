@@ -499,10 +499,10 @@ func readEndOfFile(r *sr, _ uint32) wire.FileEndOfFileInformation { // MS-FSCC 2
 	return wire.FileEndOfFileInformation{EndOfFile: r.u64()}
 }
 
-// eaEntries reads a list of extended attributes' entries that fills r's bytes
-// (MS-FSCC 2.4.16): each one's NextEntryOffset steps from its first byte to the
-// next one's, a multiple of 4 inside the list, and is 0 on the last, which
-// takes the list's rest.
+// eaEntries reads a list of extended attributes, or of the principals of a query
+// for quotas, that fills r's bytes (MS-FSCC 2.4.16, 2.4.41.1): each one's
+// NextEntryOffset steps from its first byte to the next one's, a multiple of 4
+// inside the list, and is 0 on the last, which takes the list's rest.
 func eaEntries[T any](r *sr, read func(*sr) T) []T {
 	var es []T
 	list := r.next(len(r.b) - r.at)
@@ -552,6 +552,31 @@ func readGetEa(r *sr, _ uint32) wire.FileGetEaInformation { // MS-FSCC 2.4.16.1
 	})
 	r.bad = r.bad || len(names) > 1024 // the most a file may hold
 	return wire.FileGetEaInformation{Names: names}
+}
+
+func readQueryQuota(r *sr, _ uint32) wire.QueryQuotaInfo { // MS-SMB2 2.2.37.1
+	q := wire.QueryQuotaInfo{ReturnSingle: r.u8()}
+	r.next(3)
+	n := int(r.u32())
+	r.next(8)
+	if n > 8<<20 {
+		r.bad = true
+	}
+	q.SIDs = r.next(n)
+	return q
+}
+
+func readGetQuota(r *sr, _ uint32) wire.FileGetQuotaInformation { // MS-FSCC 2.4.41.1
+	sids := eaEntries(r, func(r *sr) wire.GetQuota {
+		r.next(4)
+		n := int(r.u32())
+		if n > sidMax {
+			r.bad = true
+		}
+		return wire.GetQuota{SID: r.next(n)}
+	})
+	r.bad = r.bad || len(sids) > 1024 // the most one request may name
+	return wire.FileGetQuotaInformation{SIDs: sids}
 }
 
 // generated is what the generator writes for T.
@@ -643,6 +668,8 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[wire.LeaseBreakNotification](readLeaseBreakNotification),
 	against[wire.LeaseBreakAck](readLeaseBreakAck),
 	against[ReadResponse](readRead),
+	against[wire.QueryQuotaInfo](readQueryQuota),
+	against[wire.FileGetQuotaInformation](readGetQuota),
 }
 
 // dialects are the ones an input's second byte names.
@@ -662,7 +689,8 @@ func FuzzCodec(f *testing.F) {
 		wire.FileDispositionInformationEx{}, wire.FilePositionInformation{}, wire.FileModeInformation{}, wire.FileAllocationInformation{},
 		wire.FileEndOfFileInformation{}, wire.FileFullEaInformation{}, wire.FileGetEaInformation{},
 		wire.LockRequest{}, wire.LockResponse{}, wire.ChangeNotifyRequest{}, wire.ChangeNotifyResponse{},
-		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}, ReadResponse{}} {
+		wire.OplockBreak{}, wire.LeaseBreakNotification{}, wire.LeaseBreakAck{}, ReadResponse{},
+		wire.QueryQuotaInfo{}, wire.FileGetQuotaInformation{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range append(infoLayouts(), infoCaptures(f)...) {

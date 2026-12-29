@@ -257,6 +257,11 @@ func TestARefusedSecuritySetChangesNothing(t *testing.T) {
 	unheld, dacl := sidBytes(5, 21, 9, 9, 9, 1000), aclBytes(aceBytes(sdAllow, 0, readData, worldSID))
 	good := sdBytes(0, f.aliceSID, f.aliceSID, aclBytes(), dacl)
 	short := good[:sdHeader-1]
+	past := slices.Clone(good)
+	copy(past[16:], le(uint32(len(past)))) // OffsetDacl
+	cut := sdBytes(0, nil, nil, nil, dacl)
+	copy(cut[4:], le(uint32(len(cut)))) // OffsetOwner
+	cut = append(cut, f.aliceSID[:len(f.aliceSID)-4]...)
 	for _, c := range []struct {
 		name  string
 		named uint32
@@ -266,6 +271,8 @@ func TestARefusedSecuritySetChangesNothing(t *testing.T) {
 	}{
 		{"a descriptor cut short, naming nothing", 0, short, false, statusInvalidSecurityDescr},
 		{"a descriptor cut short, naming a backup", askBackup, short, false, statusInvalidSecurityDescr},
+		{"a DACL past the descriptor's end", askDACL, past, false, statusInvalidSecurityDescr},
+		{"a DACL beside an owner cut short", askDACL, cut, false, statusInvalidSecurityDescr},
 		{"a label beside the DACL", askLabel | askDACL, good, false, statusInvalidSecurityDescr},
 		{"an attribute beside the DACL", askAttribute | askDACL, good, false, statusInvalidSecurityDescr},
 		{"a scope beside the DACL", askScope | askDACL, good, false, statusInvalidSecurityDescr},
@@ -325,29 +332,125 @@ func TestASecuritySetWhoseLookupFails(t *testing.T) {
 	}
 }
 
-// A DACL set with the auto-inherit request, on a file whose directory has an
-// entry for it, is stored as it was sent, its inherited flag kept. Catches the
-// directory's entries added at a set, which the client has added already.
+// A DACL set on a file whose directory has an entry for it is stored as it was
+// sent, each entry's inherited flag kept, and changes neither the directory nor
+// the file beside it. The list is marked inherited where the set carries both the
+// mark and the request, and the request is never read back. Catches the
+// directory's entries added at a set, which the client has added already, and the
+// mark kept without the request.
 func TestASecuritySetInheritsNothing(t *testing.T) {
 	f := newSecured(t)
 	dir := f.inheriting(t, "d")
-	made, err := f.Mem.Create(t.Context(), f.Mem.Admin(), dir, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
-	if err != nil {
-		t.Fatal(err)
+	makes := func(name string) vfs.Handle {
+		t.Helper()
+		made, err := f.Mem.Create(t.Context(), f.Mem.Admin(), dir, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made.Handle
 	}
-	id := f.open(t, `d\f`, writeDACL, backupIntent)
+	file, beside := makes("f"), makes("g")
+	was := [...]guarded{f.guards(t, dir), f.guards(t, beside)}
+	id := f.open(t, `d\f`, readControl|writeDACL, backupIntent)
 	const inherited = 0x10
-	sd := sdBytes(sdDACLAutoInherited|sdDACLAutoInherit, nil, nil, nil,
-		aclBytes(aceBytes(sdAllow, 0, writeData, f.aliceSID), aceBytes(sdAllow, inherited, readData, f.sid(t, f.carol))))
-	if status := f.secures(t, id, askDACL, sd, true); status != 0 {
-		t.Fatalf("the set is answered %#x, want success", uint32(status))
-	}
+	list := aclBytes(aceBytes(sdAllow, 0, writeData, f.aliceSID), aceBytes(sdAllow, inherited, readData, f.sid(t, f.carol)))
 	want := []vfs.ACE{
 		{Type: vfs.ACEAllow, Mask: vfs.WriteData, Who: f.alice},
 		{Type: vfs.ACEAllow, Flags: vfs.ACEInherited, Mask: vfs.ReadData, Who: f.carol},
 	}
-	if got := f.stored(t, made.Handle); !slices.Equal(got.Entries, want) || got.Flags != vfs.ACLAutoInherited {
-		t.Errorf("the file has the entries %+v and the flags %#x, want %+v and %#x", got.Entries, got.Flags, want, vfs.ACLAutoInherited)
+	for _, c := range []struct {
+		name      string
+		sent, has uint16
+		flags     vfs.ACLFlags
+	}{
+		{"neither the mark nor the request", 0, 0, 0},
+		{"the request alone", sdDACLAutoInherit, 0, 0},
+		{"the mark and the request", sdDACLAutoInherited | sdDACLAutoInherit, sdDACLAutoInherited, vfs.ACLAutoInherited},
+		{"the mark alone", sdDACLAutoInherited, 0, 0},
+	} {
+		if status := f.secures(t, id, askDACL, sdBytes(c.sent, nil, nil, nil, list), true); status != 0 {
+			t.Errorf("a set with %s is answered %#x, want success", c.name, uint32(status))
+		}
+		if got := f.stored(t, file); !slices.Equal(got.Entries, want) || got.Flags != c.flags {
+			t.Errorf("a set with %s leaves the entries %+v and the flags %#x, want %+v and %#x", c.name, got.Entries, got.Flags, want, c.flags)
+		}
+		if got, want := f.descriptor(t, id, askDACL), sdBytes(c.has, nil, nil, nil, list); !bytes.Equal(got, want) {
+			t.Errorf("a set with %s reads back as\n  % x, want\n  % x", c.name, got, want)
+		}
+		if got := [...]guarded{f.guards(t, dir), f.guards(t, beside)}; !reflect.DeepEqual(got, was) {
+			t.Fatalf("a set with %s took the directory and the file beside from\n  %+v to\n  %+v", c.name, was, got)
+		}
+	}
+}
+
+// A set of no list lets everyone do everything, by the one entry a query then
+// answers, and an audit list that holds nothing is read as one that is there, so
+// that it can be written back. Catches no list stored as the empty one, which
+// lets nobody in, and a query whose answer a set refuses.
+func TestASetOfNoListLetsEveryoneIn(t *testing.T) {
+	f := newSecured(t)
+	f.lets(t, f.h) // nobody
+	f.change(t, f.h, vfs.AttrChange{ACL: &vfs.ACLSet{Parts: vfs.ACLAudit}})
+	carol := f.as(f.carol)
+	if got := f.may(t, carol, f.h); got&vfs.ReadData != 0 {
+		t.Fatalf("a file whose list is empty lets a user do %#x", got)
+	}
+	id := f.open(t, "secured", readControl|writeDACL|systemSecurity, backupIntent)
+	if status := f.secures(t, id, askDACL, sdBytes(sdDACLPresent, nil, nil, nil, nil), true); status != 0 {
+		t.Fatalf("a set of no list is answered %#x, want success", uint32(status))
+	}
+	const most = vfs.ReadData | vfs.WriteData | vfs.ReadACL
+	if got := f.may(t, carol, f.h); got&most != most {
+		t.Errorf("no list lets a user do %#x, want %#x among it", got, most)
+	}
+	if got, want := f.descriptor(t, id, askDACL), sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdAllow, 0, fullControl, worldSID))); !bytes.Equal(got, want) {
+		t.Errorf("no list reads back as\n  % x, want\n  % x", got, want)
+	}
+	if got, want := f.writesBack(t, id, askSACL), sdBytes(0, nil, nil, aclBytes(), nil); !bytes.Equal(got, want) {
+		t.Errorf("an empty audit list reads as\n  % x, want\n  % x", got, want)
+	}
+	if got := f.stored(t, f.h).Audit; len(got) != 0 {
+		t.Errorf("the write back of an empty audit list leaves %+v", got)
+	}
+}
+
+// An entry set by the SID of the file's owner is the owner's, through an open
+// that may do no more than write the DACL, and one for a directory's children too
+// stays the user's. One that names Administrators stays theirs on a file they
+// own, and lets an administrator in without the backup intent. Catches an owner
+// looked for through a read the open does not grant, and an entry nobody matches.
+func TestAnEntrySetByTheOwnersSID(t *testing.T) {
+	f := newSecured(t)
+	const forChildren = 0x3 // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+	admins := sidBytes(5, 32, 544)
+	dir := f.make(t, "d", vfs.CreateArgs{Kind: vfs.CreateDir})
+	f.change(t, dir, vfs.AttrChange{Attrs: vfs.Attrs{}.WithOwner(f.alice)})
+	allow := func(who vfs.Principal, flags vfs.ACEFlags) vfs.ACE {
+		return vfs.ACE{Type: vfs.ACEAllow, Flags: flags, Mask: vfs.ReadData, Who: who}
+	}
+	theirs := f.file(t, "theirs", vfs.Administrators, f.staff)
+	for _, c := range []struct {
+		name    string
+		h       vfs.Handle
+		options uint32
+		list    []byte
+		want    []vfs.ACE
+	}{
+		{"secured", f.h, 0, aclBytes(aceBytes(sdAllow, 0, readData, f.aliceSID)), []vfs.ACE{allow(vfs.Owner, 0)}},
+		{"d", dir, directoryFile, aclBytes(aceBytes(sdAllow, forChildren, readData, f.aliceSID)), []vfs.ACE{allow(f.alice, vfs.ACEFileInherit|vfs.ACEDirInherit)}},
+		{"theirs", theirs, 0, aclBytes(aceBytes(sdAllow, 0, readData, admins), aceBytes(sdAllow, 0, readData, f.sid(t, f.carol))),
+			[]vfs.ACE{allow(vfs.Administrators, 0), allow(f.carol, 0)}},
+	} {
+		id := f.open(t, c.name, writeDACL, c.options|backupIntent)
+		if status := f.secures(t, id, askDACL, sdBytes(0, nil, nil, nil, c.list), true); status != 0 {
+			t.Errorf("a set of the DACL of %q is answered %#x, want success", c.name, uint32(status))
+		}
+		if got := f.stored(t, c.h).Entries; !slices.Equal(got, c.want) {
+			t.Errorf("%q has the entries %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	if status, _ := f.create(t, createMessage{Name: "theirs", CreateDisposition: openOnly, DesiredAccess: readData}, true); status != 0 {
+		t.Errorf("an administrator's plain open of a file that lets Administrators read is answered %#x, want success", uint32(status))
 	}
 }
 

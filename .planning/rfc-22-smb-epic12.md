@@ -168,7 +168,7 @@ Sources are RFC 22 sections unless they name another document.
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
-| R37 | A quota query naming SIDs answers them in order until the next entry does not fit the output buffer, or with `ReturnSingle` the first alone, and looks up no SID past the answered ones. An entry gives the use and limits `Quota` gives. No limit is -1. A SID no principal holds has an entry whose times and sizes are zero. A buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data. | invariant | Appendix E, MS-SMB2 3.3.5.20.4 | T12.5 |
+| R37 | A quota query names at most 1,024 SIDs, and a longer list is `STATUS_INVALID_PARAMETER`. It answers them in order until the next entry does not fit the output buffer, or with `ReturnSingle` the first alone, and looks up no SID past the answered ones. Each lookup is made with a call that carries no identity, so it asks the store alone. A guest's session or a null one is `STATUS_ACCESS_DENIED`. An entry gives the use and limits `Quota` gives. No limit is -1. A SID no principal holds has an entry whose times and sizes are zero. One of a principal no quota can be given to has no use and no limit. A buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data. | invariant | Appendix E, MS-SMB2 3.3.5.20.4 | T12.5 |
 | R38 | A quota set and an `FsControl` set are `STATUS_ACCESS_DENIED`, with no service call. | invariant | Appendix E.3 | T12.5 |
 | R39 | `FileFsControlInformation` reports that quotas are enforced and no default limit. | invariant | Appendix E | T12.5 |
 
@@ -186,8 +186,8 @@ Sources are RFC 22 sections unless they name another document.
   the owner before a set: that read would ask a right the handle need not hold, and a `chown` could
   commit between it and the set (RFC 7 §2.6, #8836).
 - **D5. A quota query follows the service's rule on who may ask.** The code lets a caller who may
-  read the file's attributes read any principal's quota, as its `decision:` says. The adapter adds no
-  check (O1).
+  read the file's attributes read any principal's quota, as its `decision:` says. The adapter adds one
+  check (O1): a guest's session or a null one reads none (RFC 22 Appendix E.1).
 - **D6. A quota query with no SID list, a start SID given or not, answers no entry.** The service
   has no call that lists quotas, so `STATUS_NO_MORE_ENTRIES` is answered with the `decision:` of
   RFC 22 Appendix E.1, until O2 settles.
@@ -521,6 +521,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     `STATUS_INVALID_PARAMETER`. The list is fuzzed. Catches an endless loop.
   - No SID list, then a start SID in its place: `STATUS_NO_MORE_ENTRIES`. Catches an answer that
     says success with no entry.
+  - A guest that lists a user, nobody and no one: `STATUS_ACCESS_DENIED`, no lookup and no call.
+    Catches a guest answered as a user is.
   - A quota set and an `FsControl` set by an administrator: `STATUS_ACCESS_DENIED` and no call.
     Catches a set that reports success and stores nothing.
   - The SMB half of the §18 rows on `memory.New`; the NFS half and the real clients are T16.6's and
@@ -598,3 +600,7 @@ A suggestion only: one pull request per subtask works as well.
 - **O9.** Settled: a deny naming root is stored, as RFC 19 §2.8 has it, and the check matches root by
   the caller's principal, so what is read of a file of root's with a deny for `OWNER@` can be written
   back.
+- **O10.** An audit entry selects no access event: the service selects them by the share's policy
+  alone, by a `ponytail:` in `internal/vfs/authz/authz.go`, where RFC 19 §3.6 has the file's audit
+  entries select them too. So T12.5 asserts §18's SACL row up to the list stored, and not the event.
+  Owner: unowned.

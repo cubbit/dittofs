@@ -35,6 +35,7 @@ const (
 	ofFile     = 1 // InfoType
 	ofVolume   = 2
 	ofSecurity = 3
+	ofQuota    = 4
 
 	wholeRoom = 65536 // a buffer no answer here fills
 )
@@ -84,12 +85,21 @@ func infoBody(info []byte) []byte {
 }
 
 // asked passes each call through to the service, keeping the names of those a
-// QUERY_INFO makes, and how much it is answered of the extended attributes.
+// QUERY_INFO makes, and how much it is answered of the extended attributes, and
+// counting apart the principals it looks up, which a SET_INFO looks up too.
 type asked struct {
 	vfs.Service
 	calls         []string
 	listed, value int    // the attributes listed, and the bytes of the values read
 	before        func() // runs before values or an access list are read; nil for nothing
+	finds         int
+	proven        bool // a principal was looked up for a caller, which may ask the directory
+}
+
+func (s *asked) Find(ctx context.Context, c vfs.Call, sp vfs.Spelling) (vfs.Principal, error) {
+	s.finds++
+	s.proven = s.proven || c.Identity.Proof != vfs.ProofNone
+	return s.Service.Find(ctx, c, sp)
 }
 
 func (s *asked) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.File, error) {
@@ -135,7 +145,11 @@ func (s *asked) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.Files
 }
 
 func (s *asked) Quota(ctx context.Context, c vfs.Call, h vfs.Handle, p vfs.Principal) (vfs.Usage, vfs.Quota, error) {
-	s.calls = append(s.calls, "Quota")
+	name := "Quota"
+	if c.Identity.Proof == vfs.ProofNone {
+		name = "Quota for nobody"
+	}
+	s.calls = append(s.calls, name)
 	return s.Service.Quota(ctx, c, h, p)
 }
 
@@ -190,8 +204,9 @@ func (f *described) carries(t *testing.T, name, value string) {
 // asks sends a at dialect v and answers its status and what its reply holds.
 func (f *described) asks(t *testing.T, v core.Version, a ask) (core.Status, []byte) {
 	t.Helper()
-	f.asked.calls, f.asked.listed, f.asked.value = nil, 0, 0
-	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: a.of(f.id), Version: v, Call: f.call, State: f.s, Expect: adaptertest.Expect{}})
+	f.asked.calls, f.asked.listed, f.asked.value, f.asked.finds, f.asked.proven = nil, 0, 0, 0, false
+	e := adaptertest.Expect{NamesPrincipal: a.kind == ofQuota}
+	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: a.of(f.id), Version: v, Call: f.call, State: f.s, Expect: e})
 	return rep.Status, rep.Msg[wire.HeaderLen:]
 }
 
@@ -240,6 +255,7 @@ func (f *described) answers() []answer {
 		{"FsSize", ofVolume, 3, 24, 0, "StatFS Quota", le(uint64(256), uint64(254), uint32(8), uint32(512))},
 		{"FsDevice", ofVolume, 4, 8, 0, "", le(uint32(7), uint32(0x20))},
 		{"FsAttribute", ofVolume, 5, 16, 0, "", le(uint32(0x08C500CF), uint32(255), uint32(8), "NTFS")},
+		{"FsControl", ofVolume, 6, 48, 0, "", le(uint64(0), uint64(0), uint64(0), int64(-1), int64(-1), uint32(2), uint32(0))},
 		{"FsFullSize", ofVolume, 7, 32, 0, "StatFS Quota", le(uint64(256), uint64(254), uint64(254), uint32(8), uint32(512))},
 		{"FsObjectId", ofVolume, 8, 64, 0, "", le(id[:], make([]byte, 48))},
 		{"FsSectorSize", ofVolume, 11, 28, 0, "", le(uint32(512), uint32(4096), uint32(4096), uint32(4096), uint32(3), uint32(0), uint32(0))},
@@ -438,9 +454,7 @@ func TestTheClassesNotAnswered(t *testing.T) {
 		{"FileIdInformation at 2.1", ofFile, 59, 0x0210, notSupported},
 		{"FileNormalizedNameInformation at 3.0.2", ofFile, 48, 0x0302, notSupported},
 		{"FileFsLabelInformation", ofVolume, 2, 0x0311, notSupported},
-		{"FileFsControlInformation", ofVolume, 6, 0x0311, notSupported},
 		{"volume class 12", ofVolume, 12, 0x0311, invalidClass},
-		{"a quota", 4, 0, 0x0311, notSupported},
 		{"InfoType 0", 0, 4, 0x0311, invalidParameter},
 		{"InfoType 5", 5, 4, 0x0311, invalidParameter},
 	} {

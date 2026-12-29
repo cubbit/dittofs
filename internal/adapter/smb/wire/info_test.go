@@ -87,6 +87,8 @@ func infoLayouts() []infoVector {
 			unhex("01020304 05060708")},
 		{"MS-FSCC 2.5.1", &wire.FileFsAttributeInformation{FileSystemAttributes: 0x4030201, MaximumComponentNameLength: 0x8070605, FileSystemName: "\\d\\é"},
 			unhex("01020304 05060708 08000000 5c0064005c00e900")},
+		{"MS-FSCC 2.5.2", &wire.FileFsControlInformation{DefaultQuotaThreshold: 0x807060504030201, DefaultQuotaLimit: 0x100f0e0d0c0b0a09, FileSystemControlFlags: 0x14131211},
+			unhex("0000000000000000 0000000000000000 0000000000000000 0102030405060708 090a0b0c0d0e0f10 11121314 00000000")},
 		{"MS-FSCC 2.5.4", &wire.FileFsFullSizeInformation{TotalAllocationUnits: 0x807060504030201, CallerAvailableAllocationUnits: 0x100f0e0d0c0b0a09, ActualAvailableAllocationUnits: 0x1817161514131211, SectorsPerAllocationUnit: 0x1c1b1a19, BytesPerSector: 0x201f1e1d},
 			unhex("0102030405060708 090a0b0c0d0e0f10 1112131415161718 191a1b1c 1d1e1f20")},
 		{"MS-FSCC 2.5.6", &wire.FileFsObjectIDInformation{ObjectID: [16]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10}},
@@ -153,6 +155,16 @@ func infoLayouts() []infoVector {
 		}},
 			unhex("60000000 00000000 0102030405060708 090a0b0c0d0e0f10 1112131415161718 191a1b1c1d1e1f20 2122232425262728 292a2b2c2d2e2f30 31323334 02000000 35363738 393a3b3c 3d3e3f404142434445464748494a4b4c 6100 000000000000" +
 				"00000000 00000000 4d4e4f5051525354 55565758595a5b5c 5d5e5f6061626364 65666768696a6b6c 6d6e6f7071727374 75767778797a7b7c 7d7e7f80 04000000 81828384 85868788 898a8b8c8d8e8f909192939495969798 e9006200")},
+		{"MS-SMB2 2.2.37.1", &wire.QueryQuotaInfo{ReturnSingle: 1, SIDs: []byte{2, 3}},
+			unhex("01 00 0000 02000000 00000000 00000000 0203")},
+		{"MS-FSCC 2.4.41.1", &wire.FileGetQuotaInformation{SIDs: []wire.GetQuota{{SID: []byte{1, 2}}, {SID: []byte{3}}}},
+			unhex("0c000000 02000000 0102 0000 00000000 01000000 03")},
+		{"MS-FSCC 2.4.41", &wire.FileQuotaInformation{Quotas: []wire.QuotaEntry{
+			{QuotaUsed: 0x807060504030201, QuotaThreshold: 0x100f0e0d0c0b0a09, QuotaLimit: 0x1817161514131211, SID: []byte{0x19, 0x1a, 0x1b}},
+			{QuotaUsed: 0x201f1e1d1c1b1a19, SID: []byte{0x21}},
+		}},
+			unhex("30000000 03000000 0000000000000000 0102030405060708 090a0b0c0d0e0f10 1112131415161718 191a1b 0000000000" +
+				"00000000 01000000 0000000000000000 191a1b1c1d1e1f20 0000000000000000 0000000000000000 21")},
 	}
 }
 
@@ -270,15 +282,16 @@ func TestInfoGoldenVectors(t *testing.T) {
 	}
 }
 
-// Every class info.go and dirinfo.go declare has a layout vector, so one added
-// without a vector fails here. An entry of a list is held by the list's.
+// Every class info.go, dirinfo.go and quota.go declare has a layout vector, so
+// one added without a vector fails here. An entry of a list is held by the
+// list's.
 func TestEveryInfoStructHasAVector(t *testing.T) {
 	have := map[string]bool{}
 	for _, c := range infoLayouts() {
 		have[reflect.TypeOf(c.want).Elem().Name()] = true
 	}
 	declared := 0
-	for _, name := range []string{"info.go", "dirinfo.go"} {
+	for _, name := range []string{"info.go", "dirinfo.go", "quota.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -290,7 +303,7 @@ func TestEveryInfoStructHasAVector(t *testing.T) {
 			}
 			for _, spec := range gd.Specs {
 				name := spec.(*ast.TypeSpec).Name.Name
-				if !strings.HasPrefix(name, "File") || name == "FileStream" {
+				if name != "QueryQuotaInfo" && !strings.HasPrefix(name, "File") || name == "FileStream" {
 					continue
 				}
 				declared++
@@ -305,14 +318,15 @@ func TestEveryInfoStructHasAVector(t *testing.T) {
 	}
 }
 
-// The bounds info.go and dirinfo.go spell in their tags, which can name no
-// constant.
+// The bounds info.go, dirinfo.go and quota.go spell in their tags, which can name
+// no constant.
 const (
 	units255  = 2 * 255                              // a file name, in UTF-16LE
 	streamMax = 2 * (len(":") + 255 + len(":$DATA")) // a stream's name, as it is listed
 	pathMax   = 2 * 32767                            // the longest path Windows spells
 	eaNameMax = 1<<8 - 1                             // what EaNameLength counts
 	eaValMax  = 1<<16 - 1                            // what EaValueLength counts
+	sidMax    = 8 + 15*4                             // a SID of the most sub-authorities (MS-DTYP 2.4.2.2)
 	listMax   = 8 << 20                              // RFC 22 section 3.3's MaxTransactSize
 )
 
@@ -357,6 +371,7 @@ func infoSizes() []struct {
 		{&wire.FileFsSizeInformation{}, 24},
 		{&wire.FileFsDeviceInformation{}, 8},
 		{&wire.FileFsAttributeInformation{}, 12 + units255},
+		{&wire.FileFsControlInformation{}, 48},
 		{&wire.FileFsFullSizeInformation{}, 32},
 		{&wire.FileFsObjectIDInformation{}, 64},
 		{&wire.FileFsSectorSizeInformation{}, 28},
@@ -374,6 +389,11 @@ func infoSizes() []struct {
 		{&wire.IDFullDirectoryEntry{}, 80 + units255},
 		{&wire.FileIDExtdDirectoryInformation{}, list8},
 		{&wire.IDExtdDirectoryEntry{}, 88 + units255},
+		{&wire.QueryQuotaInfo{}, 16 + listMax},
+		{&wire.FileGetQuotaInformation{}, list4},
+		{&wire.GetQuota{}, 8 + sidMax},
+		{&wire.FileQuotaInformation{}, list8},
+		{&wire.QuotaEntry{}, 40 + sidMax},
 	}
 }
 
@@ -409,6 +429,10 @@ func TestInfoRefusals(t *testing.T) {
 		{"a new name past the request", &wire.FileRenameInformation{}, 16, 10},
 		{"a new name of an odd length", &wire.FileRenameInformation{}, 16, 7},
 		{"a link's name past the request", &wire.FileLinkInformation{}, 16, 10},
+		{"a query's principals past its bytes", &wire.QueryQuotaInfo{}, 4, 3},
+		{"a principal's step inside its fixed part", &wire.FileGetQuotaInformation{}, 0, 4},
+		{"a principal's step past the list", &wire.FileGetQuotaInformation{}, 0, 24},
+		{"a principal's SID past its entry", &wire.FileGetQuotaInformation{}, 4, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := bytes.Clone(layout[reflect.TypeOf(c.into).Elem().Name()])
@@ -434,6 +458,8 @@ func TestInfoStepsAreAligned(t *testing.T) {
 		{"an attribute at 12", &wire.FileFullEaInformation{}, "0c000000 00 01 0200 4100 0102 00000000 00 01 0000 4200", true},
 		{"a queried name at 7", &wire.FileGetEaInformation{}, "07000000 01 4100 00000000 01 4200", false},
 		{"a queried name at 8", &wire.FileGetEaInformation{}, "08000000 02 414100 00000000 01 4200", true},
+		{"a principal at 10", &wire.FileGetQuotaInformation{}, "0a000000 02000000 0102 00000000 02000000 0304", false},
+		{"a principal at 12", &wire.FileGetQuotaInformation{}, "0c000000 02000000 0102 0000 00000000 02000000 0304", true},
 		{"a stream at 28", &wire.FileStreamInformation{}, "1c000000 04000000 0000000000000000 0000000000000000 3a003a00 00000000 02000000 0000000000000000 0000000000000000 3a00", false},
 		{"a directory entry at 20", &wire.FileNamesInformation{}, "14000000 00000000 08000000 6100610061006100 00000000 00000000 02000000 6200", false},
 		{"a directory entry at 16", &wire.FileNamesInformation{}, "10000000 00000000 04000000 61006100 00000000 00000000 02000000 6200", true},
@@ -450,7 +476,8 @@ func TestInfoStepsAreAligned(t *testing.T) {
 func TestInfoPaddingIsIgnored(t *testing.T) {
 	for _, c := range append(infoLayouts(), infoCaptures(t)...) {
 		switch c.want.(type) {
-		case *wire.FileFullEaInformation, *wire.FileGetEaInformation, *wire.FileRenameInformation, *wire.FileLinkInformation:
+		case *wire.FileFullEaInformation, *wire.FileGetEaInformation, *wire.FileRenameInformation, *wire.FileLinkInformation,
+			*wire.QueryQuotaInfo, *wire.FileGetQuotaInformation:
 		default:
 			continue
 		}
@@ -492,7 +519,7 @@ func TestInfoShortStepsClaimNoMemory(t *testing.T) {
 		t.Skip("the allocation count says nothing under the detector")
 	}
 	b := bytes.Repeat([]byte{4, 0, 0, 0}, 1<<10)
-	for _, c := range []codec{&wire.FileFullEaInformation{}, &wire.FileGetEaInformation{}} {
+	for _, c := range []codec{&wire.FileFullEaInformation{}, &wire.FileGetEaInformation{}, &wire.FileGetQuotaInformation{}} {
 		if n := allocated(func() { _, _ = c.DecodeWire(b, 0x311) }); n > uint64(len(b)) {
 			t.Errorf("%T: refusing %d bytes of steps allocates %d", c, len(b), n)
 		}
@@ -502,7 +529,8 @@ func TestInfoShortStepsClaimNoMemory(t *testing.T) {
 // QUERY_INFO allocates nothing for its information: every class encodes into a
 // warm buffer, lists and names included, and a class of fixed fields decodes,
 // at 0 allocations (RFC 20 section 6.10). The names a FileFullEaInformation
-// query asks for take the one slice that holds them.
+// query asks for take the one slice that holds them, and so do the principals a
+// query for quotas does.
 func TestInfoAllocations(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the allocation count says nothing under the detector")
@@ -517,7 +545,7 @@ func TestInfoAllocations(t *testing.T) {
 		}
 		want := 0.0
 		switch typ := reflect.TypeOf(c.want).Elem(); {
-		case typ == reflect.TypeFor[wire.FileGetEaInformation]():
+		case typ == reflect.TypeFor[wire.FileGetEaInformation](), typ == reflect.TypeFor[wire.FileGetQuotaInformation]():
 			want = 1
 		case typ.NumField() == 1 && typ.Field(0).Type.Kind() == reflect.Slice || typ.Field(typ.NumField()-1).Type.Kind() == reflect.String:
 			continue // a name decoded to a string, which only a client reads or a set takes

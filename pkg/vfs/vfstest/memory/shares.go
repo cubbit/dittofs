@@ -172,10 +172,16 @@ func (s *Service) squash(t *testing.T, share vfs.ShareID, to entity.Squash) {
 // share: a hard limit in place of any quota it had there.
 func (s *Service) Limit(t *testing.T, share vfs.ShareID, p vfs.Principal, n int64) {
 	t.Helper()
+	s.Limits(t, share, p, 0, n)
+}
+
+// Limits is Limit with a soft limit too, 0 for none of either.
+func (s *Service) Limits(t *testing.T, share vfs.ShareID, p vfs.Principal, soft, hard int64) {
+	t.Helper()
 	cp := s.Store.Store.ControlPlane()
 	q, _, err := cp.Quota(t.Context(), share, p)
 	must(t, err)
-	_, err = cp.SetQuota(t.Context(), share, entity.Quota{Principal: p, Hard: entity.Limit{Bytes: n}}, q.Version)
+	_, err = cp.SetQuota(t.Context(), share, entity.Quota{Principal: p, Soft: entity.Limit{Bytes: soft}, Hard: entity.Limit{Bytes: hard}}, q.Version)
 	must(t, err)
 }
 

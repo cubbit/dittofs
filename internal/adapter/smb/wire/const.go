@@ -204,6 +204,7 @@ const (
 	StatusNoMoreEAs              = 0x80000012
 	StatusInvalidEaName          = 0x80000013
 	StatusEaListInconsistent     = 0x80000014
+	StatusNoMoreEntries          = 0x8000001A
 	StatusStoppedOnSymlink       = 0x8000002D
 	StatusInvalidInfoClass       = 0xC0000003
 	StatusInfoLengthMismatch     = 0xC0000004

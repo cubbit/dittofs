@@ -190,6 +190,8 @@ func errorTable() *core.ErrorTable {
 		{Err: errEAName, Status: wire.StatusInvalidEaName},
 		{Err: errEAsOfLink, Status: wire.StatusEAsNotSupported},
 		{Err: errDescriptorRoom, Status: wire.StatusBufferTooSmall},
+		{Err: errNoMoreQuotas, Status: wire.StatusNoMoreEntries},
+		{Err: errQuotaRoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: protocol.ErrTooManyLookups, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
@@ -244,7 +246,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		errEAList, errEAName, errEAsOfLink, errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
+		errEAList, errEAName, errEAsOfLink, errDescriptorRoom, errNoMoreQuotas, errQuotaRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
 		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,

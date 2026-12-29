@@ -434,3 +434,32 @@ func FuzzDescriptor(f *testing.F) {
 		}
 	})
 }
+
+// The bytes a client names one principal by are one SID whole, of no
+// sub-authority to the most, and its parts are the bytes'. Catches the bytes past
+// a SID taken for its own, and an authority read in the wrong order.
+func TestSIDFromBytes(t *testing.T) {
+	longest := append([]byte{1, 15, 0, 0, 0, 0, 0, 5}, bytes.Repeat([]byte{4, 3, 2, 1}, 15)...)
+	for _, c := range []struct {
+		name string
+		b    []byte
+		want vfs.SID
+		ok   bool
+	}{
+		{"alice's", unhex(t, "01 02 000000000105 15000000 e8030000"),
+			vfs.SID{Revision: 1, SubAuthorityCount: 2, IdentifierAuthority: [6]byte{4: 1, 5: 5}, SubAuthorities: []uint32{21, 1000}}, true},
+		{"an authority alone", unhex(t, "01 00 000000000005"), vfs.SID{Revision: 1, IdentifierAuthority: [6]byte{5: 5}}, true},
+		{"the longest", longest, vfs.SID{Revision: 1, SubAuthorityCount: 15, IdentifierAuthority: [6]byte{5: 5}, SubAuthorities: slices.Repeat([]uint32{0x01020304}, 15)}, true},
+		{"nothing", nil, vfs.SID{}, false},
+		{"a header cut short", unhex(t, "01 00 0000000000"), vfs.SID{}, false},
+		{"a sub-authority cut short", longest[:len(longest)-1], vfs.SID{}, false},
+		{"a byte past it", append(slices.Clone(longest), 0), vfs.SID{}, false},
+		{"sixteen sub-authorities", append([]byte{1, 16, 0, 0, 0, 0, 0, 5}, make([]byte, 64)...), vfs.SID{}, false},
+		{"another revision", unhex(t, "02 00 000000000005"), vfs.SID{}, false},
+	} {
+		got, err := SIDFromBytes(c.b)
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, vfs.ErrInvalid) || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v (%v), want %+v", c.name, got, err, c.want)
+		}
+	}
+}
