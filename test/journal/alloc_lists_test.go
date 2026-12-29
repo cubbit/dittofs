@@ -9,9 +9,9 @@ import (
 
 // The counted-allocation tests of RFC 1 §9.7 cannot pass with -race, so the
 // raced journal-conformance cell excludes them with -skip while the norace
-// cell of the unit suite runs them with -run. That cell's own later commands
-// take more tests out of its first the same way. The check here holds the
-// lists together in both directions: a name reaching only -run runs twice, or
+// cell of the unit suite runs them with -run. The raced cell's own later
+// commands take more tests out of its first the same way. The check here holds
+// the lists together in both directions: a name reaching only -run runs twice, or
 // under -race, where it cannot pass, and one reaching only -skip is never run.
 
 // cmdFlag returns the names in the list the command pins after flag, written

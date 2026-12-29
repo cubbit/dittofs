@@ -414,17 +414,18 @@ suites:
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
     format: go-json
-    # Three commands, each under a time limit of its own, so a slow runner has 30 minutes for each:
-    # everything but the two after it, the damage sweeps, and 10^5 removals made one after another,
-    # which -race makes some seven times longer and which has no second caller to race. What the
-    # later two run, the first skips: TestRacedCellRunsEachTestOnce holds the lists together.
+    # Three commands, each under a time limit of its own, so none uses up another's on a slow
+    # host: everything but the two after it, the damage sweeps, and 10^5 removals made one after
+    # another, which -race makes some seven times longer and which have no second caller to race.
+    # What the later two run, the first skips: TestRacedCellRunsEachTestOnce holds the lists
+    # together.
     cmd:
       - go test -race -tags=journal_conformance -skip=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock|TestDamage_|TestRFC1B_RemovalRecordsDroppedPerExtent$) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
       - go test -race -tags=journal_conformance -run=^(TestDamage_) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
       - go test -tags=journal_conformance -run=^(TestRFC1B_RemovalRecordsDroppedPerExtent$) -timeout=15m -artifacts -outputdir={out} ./pkg/journal/conformance/...
     known: test/journal/known.yaml
     tier: pr
-    # The three commands' limits and their builds.
+    # The three commands' limits, 75 minutes, and their builds.
     timeout: { test: 30m, cell: 80m }
   # The reference model over many seeds, each seed a fresh random timeline of the same
   # operations: the change runs its handful of seeds, and the rare timeline only many of
