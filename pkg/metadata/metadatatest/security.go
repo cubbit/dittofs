@@ -84,7 +84,8 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "a mode, the open granted write attributes", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithMode(0o640), want: denied},
 		{name: "a flag, the open granted write the ACL", id: alice, granted: entity.WriteACL, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: denied},
 		{name: "the owner's flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden)},
-		{name: "another caller's flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: merrs.ErrPermissionDenied},
+		{name: "another caller's flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagHidden)},
+		{name: "another caller's flag, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithFlags(entity.FlagHidden), want: denied},
 		{name: "a time, the open granted write attributes", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithModify(past)},
 		{name: "the owner's time, the open granted write data", id: alice, granted: entity.WriteData, a: entity.Attrs{}.WithModify(past), want: denied},
 		{name: "the server's time, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow()},
@@ -92,6 +93,7 @@ func testSecurityThroughAnOpen(t *testing.T, kvo Opener) {
 		{name: "the server's time beside one given, the open granted write data", id: bob, granted: entity.WriteData, a: entity.Attrs{}.WithModifyNow().WithAccess(past), want: denied},
 		{name: "the owner's touch, the open granted read data", id: alice, granted: entity.ReadData, a: entity.Attrs{}.WithModifyNow(), want: denied},
 		{name: "the owner's immutable flag", id: alice, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagImmutable), want: merrs.ErrPrivilegeRequired},
+		{name: "another caller's append-only flag", id: bob, granted: entity.WriteAttributes, a: entity.Attrs{}.WithFlags(entity.FlagAppendOnly), want: merrs.ErrPrivilegeRequired},
 	} {
 		h, file := f.create(alice, pub, fmt.Sprintf("doc-%d", i), regular(0o600))
 		must(t, errOf(files.SetAttrs(ctx, sec, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Audit: sent.Audit}, Parts: audits}, nil)))

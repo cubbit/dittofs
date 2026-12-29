@@ -183,34 +183,38 @@ func TestTheReadOnlyMarkerLeavesAnOpenItsWriting(t *testing.T) {
 	}
 }
 
-// An open granted with backup intent sets the attributes of a file whose ACL
-// leaves its administrator out, as a restore does, where one granted by the ACL
-// alone leaves its owner's flags to the owner. Catches the flags judged by the
-// file's owner rule whatever the open's privilege.
-func TestABackupIntentOpenSetsTheAttributes(t *testing.T) {
+// An open granted write attributes sets a flag and a time of a file its caller does
+// not own, whether the file's ACL granted it, as for a client that hides a file
+// still open before it deletes it, or backup intent did, as for a restore. Catches
+// the file's owner rule asked of either.
+func TestAnOpenSetsTheAttributesOfAnothersFile(t *testing.T) {
 	d := newDeleter(t)
 	ctx := t.Context()
 	carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
 	pc := d.smbClient(t, "carol-pc", carol.Principal)
 	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
 	d.set(t, h, entity.Attrs{}.WithOwner(d.alice.Principal))
-	restore := vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(entity.FlagHidden).WithModify(time.Unix(1, 0))}
+	past := time.Unix(1, 0)
 	for _, tc := range []struct {
 		name   string
 		who    entity.Principal // the file's one entry
 		backup bool
-		want   error
 	}{
-		{"granted by the file's ACL", carol.Principal, false, vfs.ErrPerm},
-		{"granted with backup intent", d.alice.Principal, true, nil},
+		{"granted by the file's ACL", carol.Principal, false},
+		{"granted with backup intent", d.alice.Principal, true},
 	} {
 		d.allow(t, h, tc.who, entity.WriteAttributes)
+		d.set(t, h, entity.Attrs{}.WithFlags(0).WithModifyNow())
 		req := byName(d.dir, "f", vfs.OpenExisting, entity.WriteAttributes)
 		req.Backup = tc.backup
 		r, err := d.Open(ctx, pc, req)
 		d.must(t, err)
-		if _, err := d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &r.Ref}, restore); !errors.Is(err, tc.want) {
-			t.Errorf("a flag and a time through an open %s: %v, want %v", tc.name, err, tc.want)
+		change := vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(entity.FlagHidden).WithModify(past)}
+		if _, err := d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &r.Ref}, change); err != nil {
+			t.Errorf("a flag and a time through an open %s: %v", tc.name, err)
+		}
+		if f, err := d.fs.Store.Files().Get(ctx, d.fs.Admin, h); err != nil || f.Flags != entity.FlagHidden || !f.Modify.Equal(past) {
+			t.Errorf("through an open %s: flags %v and a time of %v stored, %v; want hidden and %v", tc.name, f.Flags, f.Modify, err, past)
 		}
 	}
 }

@@ -440,9 +440,8 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, t
 // its grant holds change the owner for an owner or a group, write the ACL for a
 // mode and write attributes for the rest, but for the times set to the server's
 // alone, which write data gives too (RFC 7 §7.7). What a right does not give
-// keeps its rule: whom the owner and the group may be set to, and that only f's
-// owner changes its flags, of which only a privileged caller changes the locking
-// two.
+// keeps its rule: whom the owner and the group may be set to, and that only a
+// privileged caller changes the two locking flags.
 func mayChangeThrough(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, through *entity.OpenGrant) error {
 	var want entity.AccessMask
 	if a.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 {
@@ -469,8 +468,6 @@ func mayChangeThrough(r kv.Reader, id entity.Identity, f entity.File, a entity.A
 		return nil
 	case (a.FlagsOver(f.Flags)^f.Flags)&locked != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
-	case a.Changes(entity.AttrFlags) && id.Principal != f.Owner:
-		return merrs.NewPermissionDeniedError("only the owner changes the flags")
 	}
 	return JudgeOwnerChange(id, f, a)
 }
