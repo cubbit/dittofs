@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 
+	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -22,12 +23,14 @@ import (
 // shared range, an exclusive one or a test alike. Asking write data for an
 // exclusive range would refuse the lock-then-write of a file opened for read
 // and later reopened for write. Through an open or a lock state, open state's
-// opener check is the service's whole check, as the open was authorised for
-// its access when granted; an unlock or a cancel decides no right, as it only
-// gives up what the owner holds. The SMB adapter first asks read data or write
-// data of the open (RFC 22 §7). The no-open rule moves only with RFC 19
-// §3.8's; the rest is overturned if a second protocol is found to ask a right
-// of the open, which makes that check the service's.
+// opener check is the whole check, as the open was authorised for its access
+// when granted, but for an open named by its ID, an SMB client's, which locks
+// and unlocks only where it was granted read data or write data (RFC 22 §7):
+// it may have been granted neither, as no NFSv4 open is. An unlock or a cancel
+// decides no right of the caller's, as it only gives up what the owner holds.
+// The no-open rule moves only with RFC 19 §3.8's; the rest is overturned if a
+// client is seen locking through an open a range of access the open was not
+// granted.
 
 // Lock takes every range of r, or none, for r's owner on the file ref
 // names, or with r.StateOwner for the owner of the lock state ref names, and
@@ -124,6 +127,8 @@ func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 // no content, whose lock or test is refused ErrInvalid; each a TypeError.
 // Under no open, a lock or a test is decided as read data, or for the file's
 // owner as its share access alone; a cancel or an unlock decides nothing.
+// Through an open named by its ID, a lock or an unlock is ErrAccess where the
+// open was granted neither read data nor write data.
 //
 // decision: a cancel or an unlock reads the file as system, not as the
 // caller, so a caller whose share grant is gone still gives up its locks:
@@ -171,6 +176,15 @@ func (fs *Filesystem) lockable(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 		}
 		if err := fs.authz.Decide(ctx, a.caller, op, ref.Handle, nil, nil, want); err != nil {
 			return fail(storeErr(err))
+		}
+	}
+	if op == vfs.OpLock || op == vfs.OpUnlock {
+		grant, err := fs.grantOf(ctx, a, vfs.Target{H: ref.Handle, Open: &ref})
+		if err != nil {
+			return fail(err)
+		}
+		if grant != nil && !authz.Holds(*grant, entity.ReadData) && !authz.Holds(*grant, entity.WriteData) {
+			return fail(vfs.ErrAccess)
 		}
 	}
 	return a, keyOf(f), unlock, release, nil

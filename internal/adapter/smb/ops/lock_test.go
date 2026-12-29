@@ -2,7 +2,6 @@ package ops
 
 import (
 	"encoding/binary"
-	"fmt"
 	"math"
 	"testing"
 
@@ -135,29 +134,19 @@ func TestALockIsNotTheOtherSessions(t *testing.T) {
 	f.steps(t, lockStep{"its unlock", f.id, one(0, 10, unlock), 0})
 }
 
-// A LOCK asks read data or write data of its open, an unlock too, before its elements
-// are judged (RFC 22 §7). Catches a client that may do neither keeping others from the
-// file's bytes, one of the two asked alone, and execute taken for read data, as a READ
-// takes it.
+// A LOCK through an open granted neither read data nor write data is refused, an unlock
+// too (RFC 22 §7). Catches the service's refusal answered as anything but one of access.
 func TestALockNeedsAccessToTheFilesData(t *testing.T) {
-	f := newOpenFile(t, pattern(20))
-	for _, access := range []vfs.Access{vfs.ReadData, vfs.WriteData} {
-		id := f.grants(t, access)
-		f.steps(
-			t,
-			lockStep{fmt.Sprintf("a lock through an open granted %#x", access), id, one(0, 1, exclusive|failNow), 0},
-			lockStep{fmt.Sprintf("its unlock through an open granted %#x", access), id, one(0, 1, unlock), 0},
-		)
-	}
+	f := newOpenFile(t, nil)
 	if _, err := f.Mem.SetAttr(t.Context(), f.Mem.Admin(), vfs.Target{H: f.file}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o777)}); err != nil {
 		t.Fatal(err)
 	}
 	neither := f.grants(t, vfs.ReadAttributes|vfs.AppendData|vfs.Execute)
-	for name, els := range map[string][]element{"a lock": one(0, 1, shared|failNow), "an unlock": one(0, 1, unlock), "an element with no flag": one(0, 1, 0)} {
-		if got := f.sends(t, 0x0311, lockOf(neither, 0, els...)).Status; got != statusAccessDenied {
-			t.Errorf("%s through an open granted neither: status %#x, want %#x", name, uint32(got), uint32(statusAccessDenied))
-		}
-	}
+	f.steps(
+		t,
+		lockStep{"a lock", neither, one(0, 1, shared|failNow), statusAccessDenied},
+		lockStep{"an unlock", neither, one(0, 1, unlock), statusAccessDenied},
+	)
 }
 
 // A list of locks is taken whole or not at all, and a list of unlocks stops at
@@ -287,7 +276,7 @@ func TestALockOnADirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, Access: vfs.ReadData})
+	dir, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +313,7 @@ func (f *openFile) held(t *testing.T, id wire.FileID) int {
 func TestAReplayedLock(t *testing.T) {
 	f := newOpenFile(t, nil)
 	keeps := func(ref vfs.OpenRef) wire.FileID {
-		id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: ref, Access: vfs.ReadData | vfs.WriteData, LockReplay: true})
+		id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: ref, LockReplay: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -380,7 +369,7 @@ func TestAReplayedLock(t *testing.T) {
 // 1 to 64, however it would read cut to a byte: each LOCK is applied.
 func TestALockSequenceThatNamesNoPlace(t *testing.T) {
 	f := newOpenFile(t, nil)
-	keeps, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: f.ref, Access: vfs.ReadData | vfs.WriteData, LockReplay: true})
+	keeps, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: f.ref, LockReplay: true})
 	if err != nil {
 		t.Fatal(err)
 	}

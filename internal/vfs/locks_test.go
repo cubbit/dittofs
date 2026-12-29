@@ -711,6 +711,37 @@ func TestALockUnderNoOpenIsDecidedAsReadOrOwnership(t *testing.T) {
 	}
 }
 
+// A lock and an unlock through an open named by its ID ask read data or write
+// data of what the open was granted, either of the two, whatever its caller may
+// do to the file. Catches an open that can do neither keeping others from the
+// file's bytes, one of the two asked alone, and execute taken for read data, as
+// a read may take it.
+func TestALockAsksForTheDataOfItsOpen(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	s.file(t, "f", s.alice.Principal, 0o777)
+	pc := s.smb(t, "alice-pc", s.alice.Principal)
+	for name, tc := range map[string]struct {
+		access vfs.Access
+		want   error
+	}{
+		"read data":  {entity.ReadData, nil},
+		"write data": {entity.WriteData, nil},
+		"neither":    {entity.ReadAttributes | entity.AppendData | entity.Execute, vfs.ErrAccess},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := s.opener(t, pc, "f", tc.access)
+			o := vfs.LockOwner{Client: pc.Client, Name: []byte(name), Stack: true}
+			if _, err := s.Lock(ctx, pc, ref, vfs.LockReq{Owner: o, Ranges: span(0, 10, true)}); !errors.Is(err, tc.want) {
+				t.Errorf("a lock: %v, want %v", err, tc.want)
+			}
+			if _, err := s.Unlock(ctx, pc, ref, new(o), []vfs.ByteRange{{Length: 10}}, vfs.Seqs{}, nil); !errors.Is(err, tc.want) {
+				t.Errorf("an unlock: %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // An unlock resent under one lock sequence after a lost reply is answered
 // as the first was, not refused for the range it already released; and a
 // test under no open is decided as the caller's read of the file.

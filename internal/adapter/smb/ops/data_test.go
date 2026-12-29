@@ -119,7 +119,7 @@ func (f *openFile) adds(t *testing.T, access vfs.Access, writeThrough bool) wire
 		t.Fatal(err)
 	}
 	f.ref = res.Ref
-	id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, Access: access, WriteThrough: writeThrough})
+	id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, WriteThrough: writeThrough})
 	if err != nil {
 		t.Fatal(err)
 	}

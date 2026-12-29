@@ -51,16 +51,12 @@ func lockRole(_ *core.Request, a *wire.LockRequest) core.Role {
 // for the open its FileId names, which owns them (RFC 22 §7). The service takes
 // a list of locks whole or not at all, and stops a list of unlocks at the first
 // range not held. A bad element refuses a list of locks before the call; one of
-// unlocks has the ranges before it unlocked first, and is refused then. An open
-// granted neither read data nor write data locks nothing.
+// unlocks has the ranges before it unlocked first, and is refused then.
 func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest) (wire.LockResponse, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return wire.LockResponse{}, err
-	}
-	if o.Access&(vfs.ReadData|vfs.WriteData) == 0 {
-		return wire.LockResponse{}, vfs.ErrAccess // whatever it asks, an unlock included
 	}
 	release := unlocks(a.Locks)
 	locks, bad := lockRanges(a.Locks)

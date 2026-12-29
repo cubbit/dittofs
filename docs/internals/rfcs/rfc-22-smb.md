@@ -1963,10 +1963,11 @@ that against every protocol; this section maps the SMB request.
 
 - `LOCK` elements map onto RFC 14 locks under the open: shared or exclusive, a
   64-bit range.
-- **A `LOCK` asks read data or write data.** Through an open granted neither it is
-  `STATUS_ACCESS_DENIED`, an unlock included, before its elements are judged.
+- **A `LOCK` asks read data or write data.** Through an open granted neither the
+  service refuses it, an unlock included
+  ([RFC 17 §5.11](rfc-17-vfs.md#5.11%20Locks)), and it is `STATUS_ACCESS_DENIED`.
   MS-SMB2 3.3.5.14 and MS-FSA 2.1.5.8 name no right, but Samba asks for one of the
-  two first.
+  two.
 - **A `LOCK` is one service call, however many elements it carries.** Its
   elements are all locks or all unlocks, as the first element's flags say
   (MS-SMB2 3.3.5.14); the handler checks every element's flags before its

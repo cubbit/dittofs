@@ -169,7 +169,7 @@ A client that locks a range of a file is told yes, no, or to wait, and a client 
 | R8 | A conflicting lock with `FAIL_IMMEDIATELY` is `STATUS_LOCK_NOT_GRANTED`; `LockReq.Wait` is a callback wait exactly when the flag is clear | invariant | RFC 22 §7, §16.4, §16.5 | T11.2, T11.3 |
 | R9 | A zero-length lock is passed to the service as it is, which holds it | invariant | RFC 22 §7, RFC 14 §2.3 | T11.2 |
 | R42 | A list in which any element, lock or unlock, has a length other than zero and passes the last byte (offset + length - 1 wraps 64 bits) is `STATUS_INVALID_LOCK_RANGE`, a lock list before any range is touched, an unlock list once the elements before it are unlocked: the lock table would end the range at the last byte and grant it | MUST | RFC 22 §7, §16.5; MS-FSA 2.1.5.8, 2.1.5.9 | T11.2 |
-| R43 | A `LOCK`, an unlock included, through an open granted neither read data nor write data is `STATUS_ACCESS_DENIED`, before its elements are judged | invariant | RFC 22 §7 | T11.3 |
+| R43 | A `LOCK`, an unlock included, through an open granted neither read data nor write data is `STATUS_ACCESS_DENIED`, which the service decides | invariant | RFC 22 §7 | T11.3 |
 | R10 | A `LOCK` behind a recall of another client's caching grant waits pending, by the recall's hold, and by a waiter when the lock is a callback wait | invariant | RFC 22 §7, RFC 14 §2.10 | T11.3, T11.5 |
 | R11 | A `LOCK` whose elements unlock is a release: it runs under a drain and on an expired session | invariant | RFC 22 §4.1, §16.5 | T11.2, T11.5 |
 | R12 | A `LOCK` replay whose index already holds its sequence number succeeds without applying again, on 3.x for durable v2 and persistent opens | invariant | RFC 22 §6.5, RFC 14 §8.1 | T11.2, T11.5 |
