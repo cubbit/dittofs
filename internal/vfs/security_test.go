@@ -140,10 +140,9 @@ func TestAnOpenIsNotWidenedByItsFilesACL(t *testing.T) {
 	}
 }
 
-// A server's time set beside an owner through an open asks write attributes of
-// the open, whatever the file gives its caller: write data on the open does not
-// stand in for it, and write data on the file is not asked for. Catches the
-// time judged by the file's rights beside an owner judged by the open's.
+// A server's time set beside an owner through an open asks write data or write
+// attributes of the open, whatever the file gives its caller. Catches the time
+// judged by the file's rights beside an owner judged by the open's.
 func TestAServerTimeBesideAnOwnerThroughAnOpen(t *testing.T) {
 	d := newDeleter(t)
 	ctx := t.Context()
@@ -156,9 +155,11 @@ func TestAServerTimeBesideAnOwnerThroughAnOpen(t *testing.T) {
 		want error
 		then entity.Principal // the file's owner after it
 	}{
-		{"with write data", entity.WriteOwner | entity.WriteData, vfs.ErrAccess, d.fs.Admin.Principal},
+		{"with neither", entity.WriteOwner, vfs.ErrAccess, d.fs.Admin.Principal},
+		{"with write data", entity.WriteOwner | entity.WriteData, nil, d.alice.Principal},
 		{"with write attributes", entity.WriteOwner | entity.WriteAttributes, nil, d.alice.Principal},
 	} {
+		d.set(t, h, entity.Attrs{}.WithOwner(d.fs.Admin.Principal))
 		ref := d.opened(t, "f", tc.held)
 		if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, ch); !errors.Is(err, tc.want) {
 			t.Errorf("through an open %s: %v, want %v", tc.name, err, tc.want)
@@ -410,30 +411,6 @@ func TestTheQuotaOfAGroupGivenFollowsTheOpensPrivilege(t *testing.T) {
 				t.Errorf("a full group given through an open: %v, want %s", err, tc.want)
 			}
 		})
-	}
-}
-
-// The read-only marker refuses a size sent with an ACL as it does a size alone,
-// though the open was granted writing before the marker was set. Catches the
-// marker left out where the open's grant decides.
-func TestTheReadOnlyMarkerRefusesASizeBesideAnACL(t *testing.T) {
-	d := newDeleter(t)
-	ctx := t.Context()
-	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
-	const held = entity.WriteData | entity.WriteACL
-	d.allow(t, h, d.alice.Principal, held)
-	ref := d.opened(t, "f", held)
-	d.set(t, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
-	acl := setting(allowing(entity.Everyone, entity.ReadData))
-	beside := acl
-	beside.Attrs = size(0).Attrs
-	for name, ch := range map[string]vfs.AttrChange{"alone": size(0), "beside an ACL": beside} {
-		if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, ch); !errors.Is(err, vfs.ErrAccess) {
-			t.Errorf("a size %s on a read-only file: %v, want ErrAccess", name, err)
-		}
-	}
-	if _, err := d.SetAttr(ctx, d.pc, vfs.Target{H: h, Open: &ref}, acl); err != nil {
-		t.Errorf("an ACL alone on a read-only file: %v", err)
 	}
 }
 

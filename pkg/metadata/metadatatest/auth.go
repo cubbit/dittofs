@@ -26,8 +26,8 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 		"chmod":  errOf(files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o600), nil, nil, nil)),
 		"write":  files.Authorize(ctx, alice, h, nil, nil, entity.WriteData),
 		"append": files.Authorize(ctx, alice, h, nil, nil, entity.AppendData),
-		"xattr":  files.SetXattr(ctx, alice, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
-		"xattrs": files.ChangeXattrs(ctx, alice, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("v")}}),
+		"xattr":  files.SetXattr(ctx, alice, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}, nil),
+		"xattrs": files.ChangeXattrs(ctx, alice, h, []entity.Xattr{{Name: []byte("k"), Value: []byte("v")}}, nil),
 		"link":   ns.Link(ctx, alice, pub, []byte("y"), h),
 	} {
 		if !isPerm(e) {
@@ -154,7 +154,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 			t.Errorf("%s: link of a marked file: %v", c.name, e)
 		}
 		for name, e := range map[string]error{
-			"xattr": files.SetXattr(ctx, who, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
+			"xattr": files.SetXattr(ctx, who, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}, nil),
 			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664), nil, nil, nil)),
 			"acl":   errOf(files.SetACL(ctx, who, h, entity.ACLFromMode(0o644, false))),
 			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)),

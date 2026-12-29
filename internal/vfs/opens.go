@@ -551,7 +551,7 @@ func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRe
 		return storeErr(err)
 	}
 	if xs := req.Create.Xattrs; len(xs) != 0 {
-		if err := fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, h, xs); err != nil {
+		if err := fs.meta.Files().ChangeXattrs(ctx, a.caller.Identity, h, xs, nil); err != nil {
 			return what, storeErr(err)
 		}
 		what |= openstate.ChangeAttrs
@@ -559,7 +559,7 @@ func (fs *Filesystem) overwrite(ctx context.Context, a *admitted, req vfs.OpenRe
 	if err := mark(first); err != nil {
 		return what, err
 	}
-	if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
+	if err := fs.truncate(ctx, a, vfs.Target{H: h}, f, entity.Attrs{}.WithSize(0), 0); err != nil {
 		return what, err
 	}
 	what |= openstate.ChangeSize | openstate.ChangeTimes
@@ -585,7 +585,7 @@ func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle,
 		// The mode goes with the size, so the extension keeps the setuid and
 		// setgid bits the create just set rather than clearing them as a
 		// write's truncate does.
-		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(sized.Size).WithMode(f.Mode), kept); err != nil {
+		if err := fs.truncate(ctx, a, vfs.Target{H: h}, f, entity.Attrs{}.WithSize(sized.Size).WithMode(f.Mode), kept); err != nil {
 			return vfs.File{}, err
 		}
 	default:

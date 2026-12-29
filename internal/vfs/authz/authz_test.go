@@ -165,7 +165,7 @@ func TestAnOpensGrantDecidesInPlaceOfTheCallersRights(t *testing.T) {
 			Emit:   func(_ context.Context, e vfs.AccessEvent) { got = append(got, e) },
 		}
 		const want = entity.ReadACL | entity.WriteACL
-		if err := a.DecideSecurity(ctx, c.caller, vfs.OpSetAttr, c.grant, h, want); c.allowed && err != nil || !c.allowed && !Refused(err) {
+		if err := a.DecideByGrant(ctx, c.caller, vfs.OpSetAttr, c.grant, h, want); c.allowed && err != nil || !c.allowed && !Refused(err) {
 			t.Errorf("security, %s: %v, want allowed %v", c.name, err, c.allowed)
 		}
 		if refused := len(got) == 1 && got[0].Op == vfs.OpSetAttr && got[0].Want == want; refused == c.allowed {
