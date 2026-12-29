@@ -250,6 +250,31 @@ func TestACallIsJudgedByItsOpensChannel(t *testing.T) {
 	}
 }
 
+// A call admitted and then refused, for a range that is none or by what its file
+// is, no longer counts against its share. Catches a refusal that returns with the
+// call still counted, so the share never drains.
+func TestARefusedRangeLeavesItsShare(t *testing.T) {
+	c := newChannel(t)
+	ctx := t.Context()
+	ref, root := c.open.Ref, vfs.Anonymous(c.fs.Root)
+	for name, got := range map[string]struct{ err, want error }{
+		"Read":                {errOf(c.Read(ctx, c.at(1), ref, -1, nil)), vfs.ErrInvalid},
+		"Write":               {errOf(c.Write(ctx, c.refusing(1), ref, -1, nil, vfs.Unstable)), vfs.ErrInvalid},
+		"Deallocate":          {errOf(c.Deallocate(ctx, c.refusing(1), ref, 0, -1)), vfs.ErrInvalid},
+		"Commit":              {errOf(c.Commit(ctx, c.at(1), ref, -1, 0)), vfs.ErrInvalid},
+		"Read of a directory": {errOf(c.Read(ctx, c.pc, root, 0, make([]byte, 1))), vfs.ErrIsDir},
+	} {
+		if !errors.Is(got.err, got.want) {
+			t.Errorf("a refused %s: %v, want %v", name, got.err, got.want)
+		}
+	}
+	within, cancel := context.WithTimeout(ctx, backstop)
+	defer cancel()
+	if err := c.JoinShare(within, c.share); err != nil {
+		t.Errorf("a refused call is still counted against its share: %v", err)
+	}
+}
+
 // A call is counted in its open's channel until it returns and no longer,
 // whatever it answers. Catches a call left counted, which refuses every replay
 // after it.
