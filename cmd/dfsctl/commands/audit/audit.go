@@ -48,6 +48,7 @@ user:<id>. --from and --to are RFC 3339 times.
 --target names a resource as kind:id, the text the TARGET column shows:
 
   share:<id>                         and most other kinds
+  remote-store:<id>                  a store
   adapter:nfs                        or adapter:smb
   netgroup:<name>
   grant:<share id>/<principal id>    and quota, for a principal's
