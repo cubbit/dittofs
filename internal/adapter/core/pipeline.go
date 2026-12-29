@@ -1269,7 +1269,9 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	if _, alone := a.(alone); alone && tr.up != nil && err == nil {
 		tr.upSend = true
 	}
-	a.answered(tr, eh, reply, key, s, s != 0 && !notFailure, err)
+	// A member no row serves is taken as one the members after it depend on.
+	failed := s != 0 && !notFailure && (op == nil || op.FailsRelated)
+	a.answered(tr, eh, reply, key, s, failed, err)
 }
 
 // track is what the pipeline keeps of one request for its span, its log
