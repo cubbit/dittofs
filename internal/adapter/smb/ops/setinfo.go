@@ -60,6 +60,8 @@ type setClass struct {
 // setClasses is the file information classes SET_INFO serves (MS-FSCC 2.4).
 var setClasses = map[uint8]setClass{
 	wire.FileBasicInfo:         {40, vfs.WriteAttributes, setting.basic},
+	wire.FileRenameInfo:        {renameLeast, 0, setting.rename}, // asks delete once it has judged the target
+	wire.FileLinkInfo:          {renameLeast, 0, setting.link},
 	wire.FileDispositionInfo:   {1, vfs.Delete, setting.disposition},
 	wire.FilePositionInfo:      {8, 0, setting.position},
 	wire.FileFullEaInfo:        {0, vfs.WriteNamedAttrs, setting.fullEa},
@@ -81,8 +83,7 @@ func setClassOf(kind, class uint8) (setClass, error) {
 			return c, nil
 		}
 		switch class {
-		case wire.FileRenameInfo, wire.FileLinkInfo, wire.FilePipeInfo, wire.FileObjectIDInfo, wire.FileQuotaInfo,
-			wire.FileValidDataLenInfo, wire.FileShortNameInfo, wire.FileRenameInfoEx:
+		case wire.FilePipeInfo, wire.FileObjectIDInfo, wire.FileQuotaInfo, wire.FileValidDataLenInfo, wire.FileShortNameInfo, wire.FileRenameInfoEx:
 			refusal = core.ErrNotSupported
 		}
 	case infoVolume:
@@ -123,12 +124,12 @@ func (h *Handlers) setInfo(ctx context.Context, r *core.Request, a setInfoReques
 	if len(a.Info) < c.least {
 		return setInfoResponse{}, fmt.Errorf("%w: %d bytes for a set of class %d", errInfoRoom, len(a.Info), a.Class)
 	}
-	return setInfoResponse{}, afterCall(s, o, c.run(setting{vfs: h.VFS, call: r.Call, s: s, open: o, info: a.Info, v: r.Version}, ctx))
+	return setInfoResponse{}, afterCall(s, o, c.run(setting{h: h, call: r.Call, s: s, open: o, info: a.Info, v: r.Version}, ctx))
 }
 
 // setting is one SET_INFO as its class sees it.
 type setting struct {
-	vfs  vfs.Service
+	h    *Handlers
 	call vfs.Call
 	s    *protocol.State
 	open protocol.Open
@@ -148,7 +149,7 @@ func (c setting) decode(into interface {
 
 // change makes ch through the open, whose grant decides it (RFC 17 §4.6).
 func (c setting) change(ctx context.Context, ch vfs.AttrChange) error {
-	_, err := c.vfs.SetAttr(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, ch)
+	_, err := c.h.VFS.SetAttr(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, ch)
 	return err
 }
 
@@ -287,6 +288,6 @@ func (c setting) fullEa(ctx context.Context) error {
 	if err := decodeWhole(&list, c.info); err != nil {
 		return fmt.Errorf("%w: %v", errEAList, err)
 	}
-	_, err := c.vfs.ChangeXattrs(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, xattrs(list.EAs))
+	_, err := c.h.VFS.ChangeXattrs(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, xattrs(list.EAs))
 	return err
 }

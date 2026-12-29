@@ -335,8 +335,9 @@ type Open struct {
 	LockReplay   bool
 	Locks        *OpenLocks
 	Watch        *OpenWatch
-	// Path is the path the CREATE named, as its client spelled it: relative to
-	// the share, with no backslash before it, and empty for the share's root.
+	// Path is the path the CREATE, or a rename through the open since, named, as
+	// its client spelled it: relative to the share, with no backslash before it,
+	// and empty for the share's root.
 	Path string
 	// NextEA is how many of the file's extended attributes the open's scan of
 	// them has answered (MS-SMB2 3.3.5.20.1's CurrentEaIndex, from 0).
@@ -438,11 +439,12 @@ func (f *FileIDs) keep() {
 	}
 }
 
-// Reserve is the open a CREATE of path is about to make, of which only Path is
-// set, once the path is charged to the connection-state pool (RFC 24 §4.5): a
-// client chooses it, up to 64 KiB of UTF-16, which is up to 96 KiB of the UTF-8
-// it is kept and charged as. A pool with no room is a vfs.Delay of
-// DelayResources, so a CREATE is refused before it opens anything.
+// Reserve is the open a CREATE of path is about to make, or a rename to path to
+// change, of which only Path is set, once the path is charged to the
+// connection-state pool (RFC 24 §4.5): a client chooses it, up to 64 KiB of
+// UTF-16, which is up to 96 KiB of the UTF-8 it is kept and charged as. A pool
+// with no room is a vfs.Delay of DelayResources, so a CREATE is refused before
+// it opens anything.
 func (f *FileIDs) Reserve(path string) (Open, error) {
 	if f.pool == nil || path == "" {
 		return Open{Path: path}, nil
@@ -577,9 +579,9 @@ func (f *FileIDs) leased(key vfs.LeaseKey) bool {
 // one. change runs under the table's lock: it sets fields and calls nothing
 // that waits or reaches the table, and it leaves ID, Tree, Ref and Path alone.
 //
-// ponytail: Path keeps the name the open was made by, so a file renamed since
-// is queried under its old one. Charge the new path here once a rename through
-// the open sets it.
+// ponytail: only Renamed sets Path, for the open a rename came through, so a file
+// renamed through another open, over NFS or with a directory above it is queried
+// under its old name. Ask the service for a file's path once it answers one.
 func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -589,6 +591,23 @@ func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 		f.opens[id.Volatile] = o
 	}
 	return ok
+}
+
+// Renamed gives the open Get finds the path of moved, which Reserve answered for
+// the path a rename through that open took, and its charge in place of the old
+// one's, and reports whether it did. Where there is none, or the session has
+// ended and given back its charges, moved is the caller's to release.
+func (f *FileIDs) Renamed(tree uint32, id wire.FileID, moved Open) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.findOn(tree, id)
+	if !ok || f.trees == nil {
+		return false
+	}
+	o.Release()
+	o.Path, o.cost = moved.Path, moved.cost
+	f.opens[id.Volatile] = o
+	return true
 }
 
 // Remove drops id's open, comparing both halves of id. It takes no tree, so
