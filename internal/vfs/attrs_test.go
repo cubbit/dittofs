@@ -1560,8 +1560,10 @@ func TestATruncateSettingTheMarkerClearsSetID(t *testing.T) {
 	if err != nil || w.After.Size != 3 || w.After.Mode != 0o666 || !w.After.IsReadOnly() {
 		t.Errorf("a truncate to 3 setting the marker on a setuid file: size %d, mode %o, read-only %t, %v; want 3, 666, read-only", w.After.Size, w.After.Mode, w.After.IsReadOnly(), err)
 	}
-	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, size(0)); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("a truncate of the file once marked: %v, want ErrAccess", err)
+	for _, again := range []vfs.AttrChange{size(0), ch} {
+		if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, again); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a truncate of the file once marked: %v, want ErrAccess", err)
+		}
 	}
 }
 

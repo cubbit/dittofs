@@ -285,7 +285,7 @@ func testWriteACLAndClearSetID(t *testing.T, kvo Opener) {
 	// the write itself, but not the clear of a change already judged, which
 	// still asks write data and leaves the marker.
 	marked, _ := f.create(alice, pub, "marked", regular(0o644))
-	must(t, errOf(files.SetAttrs(ctx, alice, marked, entity.Attrs{}.WithMode(0o4644).WithFlags(entity.FlagReadOnly), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, alice, marked, entity.Attrs{}.WithMode(0o4644).WithFlags(entity.FlagReadOnly), nil, nil, nil)))
 	if _, err := files.ClearSetID(ctx, alice, marked, false); !isDenied(err) {
 		t.Errorf("ClearSetID of a read-only file: %v, want it denied", err)
 	}
@@ -295,13 +295,25 @@ func testWriteACLAndClearSetID(t *testing.T, kvo Opener) {
 	if _, err := files.ClearSetIDOpened(ctx, bob, marked, false); !isDenied(err) {
 		t.Errorf("ClearSetIDOpened of a read-only file by a caller without write data: %v, want it denied", err)
 	}
-	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly|entity.FlagImmutable), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly|entity.FlagImmutable), nil, nil, nil)))
 	if _, err := files.ClearSetIDOpened(ctx, alice, marked, false); !isPerm(err) {
 		t.Errorf("ClearSetIDOpened of an immutable, read-only file: %v, want permission denied", err)
 	}
-	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, marked, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)))
 	if got, err := files.ClearSetIDOpened(ctx, alice, marked, false); err != nil || got.Mode&0o7777 != 0o644 || !got.IsReadOnly() {
 		t.Errorf("ClearSetIDOpened of a read-only file by its owner: mode %o, read-only %t, %v; want 644, read-only", got.Mode, got.IsReadOnly(), err)
+	}
+	// Append data alone clears them for an append already judged, and for no
+	// other change.
+	late, _ := f.create(alice, pub, "late", regular(0o600))
+	must(t, errOf(files.SetAttrs(ctx, alice, late, entity.Attrs{}.WithMode(0o4600), nil, nil, nil)))
+	must(t, errOf(files.SetACL(ctx, alice, late, sacl)))
+	must(t, errOf(files.SetAttrs(ctx, alice, late, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)))
+	if _, err := files.ClearSetIDOpened(ctx, erin, late, false); !isDenied(err) {
+		t.Errorf("ClearSetIDOpened of a read-only file for an overwrite by a caller holding append data alone: %v, want it denied", err)
+	}
+	if got, err := files.ClearSetIDOpened(ctx, erin, late, true); err != nil || got.Mode&0o7777 != 0o640 || !got.IsReadOnly() {
+		t.Errorf("ClearSetIDOpened of a read-only file for an append by a caller holding append data alone: mode %o, read-only %t, %v; want 640, read-only", got.Mode, got.IsReadOnly(), err)
 	}
 }
 

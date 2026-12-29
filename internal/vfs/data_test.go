@@ -1012,7 +1012,7 @@ func TestAChangeThroughAnOpenBeforeTheMarkerClearsSetID(t *testing.T) {
 		_, err := s.Write(ctx, admin, vfs.Anonymous(h), 0, []byte(old), vfs.Unstable)
 		s.must(t, err)
 		ref := s.opener(t, bob, c.name, entity.WriteData)
-		_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
+		_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil, nil)
 		s.must(t, err)
 		check := func(how, content string, mode uint32) {
 			t.Helper()
