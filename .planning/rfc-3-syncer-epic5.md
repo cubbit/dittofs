@@ -279,7 +279,9 @@ the counters T5.5 keeps as E3's D11 does.
   interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
   round, as does a check whose store leaves, or whose loop stops; a dropped round still ends
   the run of passes of every member but one tripped by its own window (`probeDropped`), so a pass before it
-  and one after it never re-admit a store (RFC 3 S15); the next probe is then sent at
+  and one after it never re-admit a store (RFC 3 S15). The one exception is a round whose called
+  store leaves, from its failing probe through its check: it may return before the drop, so another member's passes
+  either side of it can still pair. The next probe is then sent at
   once, or an interval later after a throttled check. The first throttled check, after a pass
   too, moves, once, to the next sound member; a second throttled check hands the shared role to
   the next sound member after the throttled one, and a throttled shared probe hands it past the called store, so a

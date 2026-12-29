@@ -357,6 +357,13 @@ func (g *group) round() time.Duration {
 	}
 	kept, err := g.call(rep)
 	if !kept {
+		// decision: a round whose called store leaves, from its failing probe
+		// through its check, may return without dropped, here and at the
+		// returns below where rep has left, so another member's passes either
+		// side of that failure can still pair. The gap is open only while a
+		// store is being removed, and deliver would drop a departed
+		// store's failure. Send those rounds through dropped too if a store is
+		// seen re-admitted across such a failure.
 		return 0 // rep left during the call, its result dropped: probe the next at once
 	}
 	// Only the members in as the call returned take this round's results, so
@@ -666,7 +673,8 @@ func (g *group) call(st *store) (kept bool, err error) {
 // dropped ends the runs of passes of the members in to that are still
 // members, for a failure a round neither confirms nor clears, so a pass
 // before it and one after it never re-admit a store (RFC 3 §2.8: two
-// consecutive successes).
+// consecutive successes). A round whose called store left skips it (the
+// decision: in round).
 func (g *group) dropped(to map[*store]bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
