@@ -1274,10 +1274,14 @@ duplicate request cache and by SMB's replay are charged nowhere yet
 > while their slots sit idle.
 
 An SMB session is charged the same session cost at setup, beside its
-connection's, and, from the last leg of its sign-in, the bytes of who that says
-the client is: the user's name, and the SIDs of the user and its groups. Where the
-pool cannot charge them, that leg is answered `STATUS_INSUFFICIENT_RESOURCES` and
-leaves no session. Its credits cost nothing here, because what they let a client send is charged to
+connection's, and one with a client record 512 bytes more, also settled by M2, for
+what the adapter keeps of that client and of the session's end: these are released
+once the service has taken the `Disconnect` that ends it, which may be after the
+session has gone (§5.1). From the last leg of its sign-in it is charged the bytes
+of who that says the client is too: the user's name, and the SIDs of the user and
+its groups. Where the pool cannot charge them, that leg is answered
+`STATUS_INSUFFICIENT_RESOURCES` and leaves no session.
+Its credits cost nothing here, because what they let a client send is charged to
 the receive pool as it arrives. Each of its trees is charged a fixed **tree
 cost** to the same pool at its `TREE_CONNECT`, before it is made, and the charge
 is released however the tree ends: by its disconnect, with its share's removal
@@ -1420,7 +1424,7 @@ from here. The inventory, from the socket down:
 | changes buffered for SMB's next `CHANGE_NOTIFY` | 5% of *L* per node, with no share per client (§2.2) | [RFC 22 §8](rfc-22-smb.md#8.%20Change%20notification) | the open's buffer is emptied, and its next request is told to list the directory again |
 | recalls not yet sent (the open-state outbox) | 4,096 per primary | [RFC 14 §5.4](rfc-14-open-state.md#5.4%20How%20a%20grant%20is%20obtained%2C%20and%20where%20it%20pays) | a request that would start another recall `DelayResources`; no deadline runs while a recall waits |
 | callbacks to clients | the writer's queue, the callback deadline | [RFC 20 §3.3](rfc-20-adapters.md#3.3%20Callbacks%20are%20the%20adapter%27s%20to%20deliver) | the client is not answering |
-| a `Disconnect` the node's retrier repeats | one pending per client record per adapter | [RFC 20 §3.2](rfc-20-adapters.md#3.2%20A%20connection%27s%20lifecycle) | a newer one for the same client record and adapter replaces the pending one |
+| a `Disconnect` the node's retrier repeats | one pending call per client record per adapter; an SMB one holds the end of each session not yet taken, charged to the connection-state pool from its setup (§4.5) | [RFC 20 §3.2](rfc-20-adapters.md#3.2%20A%20connection%27s%20lifecycle) | an NFSv4 client's newer one replaces the pending one; for SMB a new session is refused `STATUS_INSUFFICIENT_RESOURCES` |
 | access-audit, quota and logon events | rings of 16,384, 4,096 and 4,096 entries of at most 1 KiB, allocated at start (§2.2) | [RFC 25 §4.4](rfc-25-observability.md#4.4%20Bounds%2C%20drops%20and%20gap%20records) | dropped, counted, a gap record written |
 | a write paced before capacity | the caller's deadline | [RFC 8 §10.2.1](rfc-8-engine.md#10.2.1%20Writes%20are%20paced%20before%20the%20limit%2C%20not%20stopped%20at%20it) | `ErrDelay` |
 | group commit | `G` files | [RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict) | the next group |

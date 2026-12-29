@@ -218,6 +218,11 @@ func (c *ConnSessions) Start() (*Session, error) {
 	return s, nil
 }
 
+// signInKey is the key of session's sign-in among the connection's.
+func signInKey(session uint64) gss.Key {
+	return gss.Key(binary.BigEndian.AppendUint64(nil, session))
+}
+
 // SignIn runs one leg of a sign-in, on the client's token in. For session 0 it
 // starts a session, whose mechanism newMech makes, and otherwise goes on with one
 // this connection is setting up. It returns the session, the server's token, and,
@@ -248,7 +253,7 @@ func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func(
 			_ = c.r.End(ctx, id, false) // one in setup has nothing at the service, so this waits for nothing
 		}
 	}()
-	out, done, err = c.signIns.Step(ctx, gss.Key(binary.BigEndian.AppendUint64(nil, id)), newMech, in)
+	out, done, err = c.signIns.Step(ctx, signInKey(id), newMech, in)
 	switch {
 	case !first && errors.Is(err, gss.ErrNoExchange):
 		ends = false
@@ -279,6 +284,31 @@ func (c *ConnSessions) charge(session uint64, n int64) error {
 	}
 	e.charge.Merge(&more)
 	return nil
+}
+
+// End ends a session the connection holds, in setup or set up, as Registry.End
+// does. It is core.ErrNoSession for one the connection does not hold.
+func (c *ConnSessions) End(ctx context.Context, session uint64, logoff bool) error {
+	if c.Held(session) == nil {
+		return core.ErrNoSession
+	}
+	c.signIns.Drop(signInKey(session))
+	return c.r.End(ctx, session, logoff)
+}
+
+// EndPrevious ends session previous, whatever connections hold it, as the loss of
+// them all does, if the user s signed in signed that one in too (MS-SMB2
+// 3.3.5.5.3), and returns once its cleanup is done. It leaves any other as it is
+// and says nothing of it, since a client may name a session it only guessed.
+func (c *ConnSessions) EndPrevious(ctx context.Context, previous uint64, s *Session) {
+	p, _ := c.r.Find(previous)
+	if p == nil || p.Kind != SessionAuthenticated || s.Kind != SessionAuthenticated {
+		return
+	}
+	if by := s.Proof.Evidence.Principal; by == (vfs.Principal{}) || by != p.Proof.Evidence.Principal {
+		return
+	}
+	_ = c.r.End(ctx, previous, false) // fails only as ctx ends, and the setup with it
 }
 
 // SetUp completes the setup of a session Start returned on this connection, held

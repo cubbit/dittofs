@@ -52,7 +52,7 @@ only block tier and it is not pluggable.
 The engine (`pkg/engine`, RFC 8) runs over the journal; the node builds it
 and `vfs.Service` over it, and the adapters reach it only through
 `vfs.Service`. The remote tier is not wired yet. NFS serves file operations;
-SMB has none yet (see [Data path](architecture.md#data-path)).
+SMB serves some of them (see [Data path](architecture.md#data-path)).
 
 ## Implementing Metadata Stores
 
