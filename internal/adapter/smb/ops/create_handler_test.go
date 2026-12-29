@@ -179,6 +179,7 @@ func TestCreateRefusedBeforeTheOpen(t *testing.T) {
 		{"an attribute no create takes", createMessage{Name: "f", FileAttributes: 0x40, CreateDisposition: openOnly}, statusInvalidParameter},
 		{"an attribute no create takes, and no right", createMessage{Name: "f", DesiredAccess: 4, CreateOptions: unbuffered, FileAttributes: 0x40, CreateDisposition: openOnly}, statusInvalidParameter},
 		{"a device's name for a new file", createMessage{Name: "CON", CreateDisposition: makeNew}, statusObjectNameInvalid},
+		{"a character no name holds", createMessage{Name: "a*b", CreateDisposition: openOnly}, statusObjectNameInvalid},
 		{"a directory's data", createMessage{Name: "d::$DATA", CreateOptions: directoryFile, CreateDisposition: openOnly}, statusNotADirectory},
 		{"a stream deleted on close", createMessage{Name: "f:s", DesiredAccess: deleteFile, CreateOptions: deleteOnClose, CreateDisposition: openOnly}, statusNotSupported},
 		{"a stream deleted on close, by GENERIC_ALL", createMessage{Name: "f:s", DesiredAccess: genericAll, CreateOptions: deleteOnClose, CreateDisposition: openOnly}, statusNotSupported},
@@ -783,6 +784,19 @@ func TestCreateDirectories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A name NFS gave a character SMB cannot carry opens by its private-use
+// spelling. Catches a CREATE that asks the service for the name as sent.
+func TestCreateOpensAMappedName(t *testing.T) {
+	f := newOpened(t, 0)
+	h := f.make(t, "a*b", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	if status, _ := f.create(t, createMessage{Name: "a\uf021b", CreateDisposition: openOnly}, true); status != 0 {
+		t.Fatalf("a file named a*b, opened by its private-use spelling, is answered %#x, want 0", uint32(status))
+	}
+	if got := f.state.Current.Ref.Handle; !bytes.Equal(got, h) {
+		t.Errorf("the open is of file %x, want a*b, %x", got, h)
 	}
 }
 
