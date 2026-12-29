@@ -1562,6 +1562,62 @@ func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
 	}
 }
 
+// A size that only shrinks cuts a longer file to it and changes nothing of one no
+// longer: neither its record nor a grant another client holds. It is judged as any
+// size, so a caller who may not write is refused though it would change nothing, and
+// one beside no size is ErrInvalid. Catches a caller that must read the size first,
+// whose set then undoes a cut made in between.
+func TestASizeThatOnlyShrinks(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
+	shrink := func(n int64) vfs.AttrChange {
+		ch := size(n)
+		ch.ShrinkOnly = true
+		return ch
+	}
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	s.must(t, errOf(s.SetAttr(ctx, admin, vfs.Target{H: h}, size(9))))
+	for _, row := range []struct {
+		name string
+		by   vfs.Call
+		set  vfs.AttrChange
+		want error
+		size int64
+	}{
+		{"to more", admin, shrink(100), nil, 9},
+		{"to its size", admin, shrink(9), nil, 9},
+		{"to less, by a caller who may not write", bob, shrink(4), vfs.ErrAccess, 9},
+		{"to more, by a caller who may not write", bob, shrink(100), vfs.ErrAccess, 9},
+		{"to less", admin, shrink(4), nil, 4},
+		{"back to more", admin, shrink(9), nil, 4},
+		{"below 0", admin, shrink(-1), vfs.ErrInvalid, 4},
+		{"beside no size", admin, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o600), ShrinkOnly: true}, vfs.ErrInvalid, 4},
+	} {
+		was := s.shown(t, h)
+		asked.changes.Store(0)
+		if _, err := s.SetAttr(ctx, row.by, vfs.Target{H: h}, row.set); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		now := s.shown(t, h)
+		if now.Size != row.size {
+			t.Errorf("%s: %d bytes, want %d", row.name, now.Size, row.size)
+		}
+		if n := asked.changes.Load(); was.Size == row.size && (n != 0 || !reflect.DeepEqual(now, was)) {
+			t.Errorf("%s: it asked open state %d times and left\n%+v, want never and\n%+v", row.name, n, now, was)
+		}
+	}
+
+	ch := shrink(100)
+	ch.Attrs = ch.WithMode(0o600)
+	s.must(t, errOf(s.SetAttr(ctx, admin, vfs.Target{H: h}, ch)))
+	if now := s.shown(t, h); now.Size != 4 || now.Mode&0o777 != 0o600 {
+		t.Errorf("beside a mode: %d bytes of mode %o, want 4 of 600", now.Size, now.Mode)
+	}
+}
+
 // Under an entry that names owner rights the file's owner asks for a size and the
 // server's time what a writer asks, write data alone, and beside a mode the time asks
 // write attributes of it (RFC 19 §3.1). Catches the owner's truncate refused as its
