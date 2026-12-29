@@ -18,7 +18,9 @@ type source struct {
 }
 
 // SetTenant adds t to src, running src's Rebuild for it, or changes its
-// settings.
+// settings: its queue stays, a lower BackoffMax pulls its keys in backoff in,
+// and lifting Paused dispatches what is due. It refuses settings a tenant cannot
+// run with, before any change, with an error naming the field.
 //
 // Rebuild runs without the lock, so posts to other tenants never wait on it.
 // The tenant's own posts meanwhile are staged as entries are held, merging
@@ -27,6 +29,10 @@ type source struct {
 // rebuilds it. A SetTenant for a tenant whose Rebuild still runs returns an
 // error and changes nothing, so the caller retries once the first returns.
 func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c Tenant) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 
 	so := s.source(src)
@@ -37,7 +43,8 @@ func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c T
 
 		return fmt.Errorf("workqueue: SetTenant: no source %d", src)
 	case so.tenants[t] != nil:
-		so.tenants[t].conf = c
+		so.tenants[t].change(c, s.clk.Elapsed())
+		s.wakeUp()
 		s.mu.Unlock()
 
 		return nil
@@ -47,7 +54,7 @@ func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c T
 		return errAdding
 	}
 
-	staged := newTenant(c)
+	staged := newTenant(c, so.limits.Deadline)
 	so.staging[t] = staged
 	s.mu.Unlock()
 

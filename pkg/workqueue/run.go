@@ -33,14 +33,12 @@ func (s *Scheduler) launch(so *source, t *tenant, batch []*entry) {
 // done moves item i's key at once, under the lock, so a slow item holds back
 // no other in its batch. A done the batch cannot take panics naming it.
 //
-// Retry, Throttled and StopTenant act as Done: the backoff and the tenant's
-// cancel are not built yet. So a failed item leaves until its source re-derives
-// it, and a prune is the one work no rebuild re-derives (RFC 8 §6.1).
+// StopTenant acts as Done: the tenant's cancel is not built yet.
 //
 // decision: res.Err is dropped. New takes no logger or sink, so the scheduler
 // reads only the outcome, and the source that set Err logs it. Withdraw this if
 // a consumer needs the scheduler to keep the last error per tenant.
-func (r *run) done(i int, _ Result) {
+func (r *run) done(i int, res Result) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
 
@@ -55,12 +53,12 @@ func (r *run) done(i int, _ Result) {
 
 	r.reported[i] = true
 	r.s.seq++
-	r.t.settle(r.entries[i], r.s.clk.Elapsed(), r.s.seq)
+	r.t.settle(r.entries[i], res.Outcome, r.s.clk.Elapsed(), r.s.seq)
 	r.s.wakeUp()
 }
 
 // finish records the Run's return. An item it returned without done is a
-// Retry, and acts as Done as every outcome does.
+// Retry.
 func (r *run) finish() {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
@@ -70,7 +68,7 @@ func (r *run) finish() {
 	for i, e := range r.entries {
 		if !r.reported[i] {
 			r.s.seq++
-			r.t.settle(e, r.s.clk.Elapsed(), r.s.seq)
+			r.t.settle(e, Retry, r.s.clk.Elapsed(), r.s.seq)
 		}
 	}
 

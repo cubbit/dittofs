@@ -10,16 +10,15 @@
 // reservations and cancellation apply to: a shard for the engine, a namespace
 // for GC.
 //
-// Dispatch runs, but backoff, the concurrency bounds, the reservations,
-// cancellation by tenant and the watchdog turns are not built yet: every
-// outcome acts as Done, and nothing turns or idles the loop.
+// Dispatch and backoff run, but the concurrency bounds, the reservations,
+// cancellation by tenant and the watchdog turns are not built yet: StopTenant
+// acts as Done, and nothing turns or idles the loop.
 package workqueue
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"sync"
 	"time"
 )
@@ -45,10 +44,11 @@ type Outcome uint8
 
 const (
 	// Done: the key leaves, or is pending again at once if a post marked it
-	// while it ran. Done resets the key's backoff.
+	// while it ran or was in backoff. Done resets the key's backoff.
 	Done Outcome = iota
 	// Retry: the key backs off, with jitter, doubling from its tenant's
-	// BackoffMin to BackoffMax.
+	// BackoffMin to BackoffMax. An Expired item does not back off: its key ends
+	// as after a Done.
 	Retry
 	// Throttled backs the key off as Retry does. Once Rate pacing lands, its
 	// tenant's pace also drops until the tenant's next Done.
@@ -133,12 +133,12 @@ type Scheduler struct {
 
 	mu      sync.Mutex
 	sources []*source
-	seq     uint64 // posts so far: orders entries of one due time
+	seq     uint64 // posts and reports so far: orders entries of one due time
 	started bool
 	stopped bool
 	onPass  func() func() // the tests' dispatch-pass hook; nil in production
 
-	wake   chan struct{} // one slot: a post or a done since the last pass
+	wake   chan struct{} // one slot: something to look at since the last pass
 	quit   chan struct{} // closed by Stop
 	exited chan struct{} // closed when the dispatcher returns
 
@@ -257,6 +257,9 @@ func (s *Scheduler) Post(src SourceID, it Item) bool {
 	}
 
 	s.seq++
+	// A key whose backoff has ended is pending, whether or not a pass has run
+	// since.
+	t.promote(s.clk.Elapsed())
 	t.post(it, s.due(it.NotBefore), s.seq)
 
 	if live {
@@ -286,9 +289,8 @@ func (s *Scheduler) due(notBefore time.Time) time.Duration {
 	}
 
 	wait := max(0, notBefore.Sub(s.clk.Now()))
-	now := s.clk.Elapsed()
 
-	return now + min(wait, math.MaxInt64-now)
+	return after(s.clk.Elapsed(), wait)
 }
 
 // CancelTenant drops t's entries in src and cancels its Runs; it refuses t's
@@ -316,13 +318,17 @@ func (s *Scheduler) Stats(src SourceID) map[TenantID]Stats {
 	out := make(map[TenantID]Stats, len(so.tenants))
 
 	for id, t := range so.tenants {
+		ready := t.ready(now)
+
 		st := Stats{
 			Pending:  len(t.due),
-			Running:  len(t.entries) - len(t.due),
+			Backoff:  len(t.backoff),
+			Running:  len(t.entries) - len(t.due) - len(t.backoff),
 			Runs:     t.runs,
+			Expired:  t.expired,
 			LastDone: t.lastDone,
 		}
-		if len(t.due) > 0 && t.due[0].due <= now {
+		if ready {
 			st.OldestPending = now - t.due[0].due
 		}
 
