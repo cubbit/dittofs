@@ -1,0 +1,25 @@
+# An FSCTL_DUPLICATE_EXTENTS_TO_FILE request written by hand from
+# MS-SMB2 2.2.31 and MS-FSCC 2.3.7.2. No capture holds one.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 11, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 0b 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+39 00 00 00                 # [64,68)    StructureSize 57, Reserved
+44 83 09 00                 # [68,72)    CtlCode
+21 22 23 24 25 26 27 28     # [72,88)    FileId of the destination: Persistent, then Volatile
+31 32 33 34 35 36 37 38
+78 00 00 00                 # [88,92)    InputOffset 120
+28 00 00 00                 # [92,96)    InputCount
+00 00 00 00 00 00 00 00     # [96,112)   MaxInputResponse, OutputOffset, OutputCount, MaxOutputResponse 0
+00 00 00 00 00 00 00 00
+01 00 00 00                 # [112,116)  Flags: an FSCTL
+00 00 00 00                 # [116,120)  Reserved2
+01 02 03 04 05 06 07 08     # [120,128)  SourceFileID.Persistent
+11 12 13 14 15 16 17 18     # [128,136)  SourceFileID.Volatile
+00 00 00 00 01 00 00 00     # [136,144)  SourceFileOffset 4 GiB
+00 00 00 00 02 00 00 00     # [144,152)  TargetFileOffset 8 GiB
+00 00 00 00 03 00 00 00     # [152,160)  ByteCount 12 GiB

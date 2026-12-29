@@ -342,7 +342,9 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
   - The status of a refused `Clone` is the error table's. The handler reads no length and no namespace.
   - The clone is atomic with and without the `_EX` flag that asks for it, so the flag changes nothing.
 - **Tests:**
-  - Each struct against a Samba capture. Catches the two halves of the source's `FileId` swapped.
+  - Each struct against a vector written by hand from MS-FSCC, since no Samba capture holds either
+    request, the first's fields checked against Samba's `fsctl_dup_extents_to_file`. Catches the two
+    halves of the source's `FileId` swapped.
   - A source closed, of another session, and of another tree: `STATUS_INVALID_HANDLE` twice, then
     cloned. The request's own open closed: `STATUS_FILE_CLOSED`. Catches one status for both ends.
   - A source without read data and a destination without write data: refused and unchanged.
@@ -532,7 +534,8 @@ A suggestion only: one pull request per subtask works as well.
   | copychunk past the source's end | `STATUS_INVALID_PARAMETER`, nothing copied | `STATUS_INVALID_VIEW_SIZE`, with the chunks before it copied |
   | copychunk meeting a lock | the error body | the same status with a 12-byte body of zeros (MS-SMB2 3.3.5.15.6.1) |
   | clone onto an overlapping range, or past the source's end | `STATUS_INVALID_PARAMETER` | `STATUS_NOT_SUPPORTED` (MS-FSCC 2.3.8, MS-FSA) |
-  | clone past the destination's end | grows the file | `STATUS_NOT_SUPPORTED`; the suite notes that Windows Server 2016 passes it |
+  | clone past the destination's end | grows the file | cut to the destination's size, which stays, as Samba does to match Windows; MS-FSCC 2.3.8 has `STATUS_NOT_SUPPORTED`; `dup_extents_len_beyond_dest` |
+  | clone meeting another open's lock, on either range | `STATUS_FILE_LOCK_CONFLICT`: RFC 17 §5.9 judges a clone's locks as a read's and a write's | success; `dup_extents_src_lock`, `dup_extents_dest_lock` |
   | clone from a sparse file to one that is not | cloned | `STATUS_NOT_SUPPORTED` (MS-FSA) |
   | ranges of a file that is not sparse, after a zero or a copy of a hole | the hole is no range: §9.3 lets every file have holes | one full range (MS-FSA); `sparse_punch`, `sparse_copy_chunk` |
   | clearing sparse on a file with holes | the holes stay | fully allocated (MS-FSA); `sparse_punch`, `sparse_hole_dealloc` |

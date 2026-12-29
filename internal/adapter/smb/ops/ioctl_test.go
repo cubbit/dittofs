@@ -161,7 +161,8 @@ func TestAControlCodesFileID(t *testing.T) {
 	other := enter(t, f.state, f.state.Tree.ID+1, 12)
 	const none = 0 // what a code that takes an open is answered as below
 	// What a code served answers on an open, with no input.
-	served := map[uint32]core.Status{requestResumeKey: statusOK, copychunk: statusInvalidParameter, copychunkWrite: statusInvalidParameter, getReparsePoint: statusNotAReparsePoint}
+	served := map[uint32]core.Status{requestResumeKey: statusOK, copychunk: statusInvalidParameter, copychunkWrite: statusInvalidParameter, getReparsePoint: statusNotAReparsePoint,
+		duplicateExtents: statusInvalidParameter, duplicateExtentsEx: statusInvalidParameter}
 	for code, noOpen := range map[uint32]core.Status{
 		0x00060194: statusFsDriverRequired, // DFS_GET_REFERRALS
 		0x000601B0: statusFsDriverRequired, // DFS_GET_REFERRALS_EX
@@ -170,7 +171,7 @@ func TestAControlCodesFileID(t *testing.T) {
 
 		0x000980C8: none, 0x000940CF: none, // SET_ZERO_DATA, QUERY_ALLOCATED_RANGES
 		requestResumeKey: none, copychunk: none, copychunkWrite: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
-		0x00098344: none, 0x000983E8: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
+		duplicateExtents: none, duplicateExtentsEx: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
 		getReparsePoint: none, setReparsePoint: none, deleteReparsePoint: none,
 		0x000900C0: none, 0x0009009C: none, // CREATE_OR_GET_OBJECT_ID, GET_OBJECT_ID
 		0x00090098: none, 0x000900BC: none, 0x000900A0: none, // SET_OBJECT_ID, SET_OBJECT_ID_EXTENDED, DELETE_OBJECT_ID

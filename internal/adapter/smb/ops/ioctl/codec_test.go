@@ -30,7 +30,8 @@ const (
 
 // vectors is the codec's golden suite, one of each kind for every row Table
 // gains: a captured IOCTL's input or output, and the struct its fields make,
-// read off its bytes by hand.
+// read off its bytes by hand. A clone's requests are written by hand from
+// MS-FSCC, since the reference server's captures hold none.
 var vectors = []struct {
 	code  uint32
 	reply bool
@@ -52,10 +53,19 @@ var vectors = []struct {
 	{0x001480F2, false, "samba-ioctl-copychunk-write-request", &copyHead{Persistent: 0x0828df7c, Volatile: 0x9f8526ce, Mark: [8]byte{0x78, 0, 0x14}, ChunkCount: 1}, 0, copyHeadLen},
 	{0x001480F2, false, "samba-ioctl-copychunk-write-request", &copyChunk{Length: 4096}, copyHeadLen, copyChunkLen},
 	{0x001480F2, true, "samba-ioctl-copychunk-write-reply", &copyResponse{ChunksWritten: 1, TotalBytesWritten: 4096}, 0, 0},
+	{0x00098344, false, "duplicate-extents-request", &cloneRange{
+		Persistent: 0x0807060504030201, Volatile: 0x1817161514131211, SourceOffset: 1 << 32, TargetOffset: 2 << 32, ByteCount: 3 << 32,
+	}, 0, 0},
+	{0x000983E8, false, "duplicate-extents-ex-request", &cloneRangeEx{
+		StructureSize: 48, Persistent: 0x0807060504030201, Volatile: 0x1817161514131211, SourceOffset: 1 << 32, TargetOffset: 2 << 32, ByteCount: 3 << 32,
+	}, 0, 0},
 }
 
 // noInput is the control codes whose request carries nothing of its own.
 var noInput = map[uint32]bool{0x00140078: true}
+
+// noOutput is the control codes whose answer carries nothing of its own.
+var noOutput = map[uint32]bool{0x00098344: true, 0x000983E8: true}
 
 // A validation takes as many dialects as the NEGOTIATE it repeats: were its
 // max lower, a client whose NEGOTIATE was taken would be disconnected here.
@@ -129,7 +139,7 @@ func TestGoldenVectors(t *testing.T) {
 		if _, ok := refused[code]; ok || noStruct[code] {
 			continue
 		}
-		if !have[kind{code, false}] && !noInput[code] || !have[kind{code, true}] {
+		if !have[kind{code, false}] && !noInput[code] || !have[kind{code, true}] && !noOutput[code] {
 			t.Errorf("control code %#x lacks a golden input or output in vectors", code)
 		}
 	}
