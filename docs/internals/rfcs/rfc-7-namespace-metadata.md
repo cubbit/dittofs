@@ -2591,7 +2591,9 @@ does the same:
   set-user-ID bit, and the set-group-ID bit when group execute is set (without
   group execute the bit marks mandatory locking, and stays). A truncate that
   sets the mode too sets the bits it names; those a mode mask leaves out are
-  cleared, in the mode's own change;
+  cleared by the same rule, in the mode's own change, group execute counting
+  if the file had it or the change gives it, by an access list if it carries
+  one;
 - a change of the owner or group of any file but a directory **MUST** clear the same
   bits, in the transaction that makes it, whoever makes it, as Linux does.
 

@@ -552,6 +552,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
+	left := f // f as the rest of the change leaves it
 	if rest.Mask != 0 || ch.ACL != nil {
 		if onOpen {
 			id.Privileged = true
@@ -560,14 +561,14 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		if rest.Mask&(entity.AttrAccess|entity.AttrAccessNow) != 0 {
 			undo = fs.atimes.drop(accessKey{f.Share, f.ID})
 		}
-		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
+		if left, err = fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
 			undo()
 			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true
 	}
 	if size {
-		if err := fs.truncate(ctx, a, t, f, ch.Attrs, suspended); err != nil {
+		if err := fs.truncate(ctx, a, t, left, ch.Attrs, suspended); err != nil {
 			if applied {
 				// What the store committed is reported, as a full change is.
 				part := ch
@@ -682,7 +683,9 @@ func moved(f vfs.File, ch vfs.Attrs) (c quota.Charge, scopes []vfs.QuotaScope) {
 // clearedUnderMask is ch, a truncate of f, with the setuid and setgid that a
 // truncate naming no mode clears cleared in its mode's own change, where its
 // mask leaves them out: those f has, and those that the group execute it gives
-// f makes count (RFC 7 §9.6). A bit the mask covers is as ch sets it.
+// f makes count (RFC 7 §9.6). A bit the mask covers is as ch sets it. An access
+// list in ch gives the permission bits in its mode's place, as the store sets
+// them.
 func clearedUnderMask(f vfs.File, ch vfs.AttrChange) vfs.AttrChange {
 	if ch.ModeMask == nil {
 		return ch
@@ -690,6 +693,13 @@ func clearedUnderMask(f vfs.File, ch vfs.AttrChange) vfs.AttrChange {
 	mask := *ch.ModeMask
 	clears := f.Mode &^ f.ClearSetID()
 	f.Mode = f.Mode&^mask | ch.Mode&mask
+	if ch.ACL != nil && ch.ACL.Parts&entity.ACLAccess != 0 {
+		owner := f.Owner
+		if ch.Changes(entity.AttrOwner) {
+			owner = ch.Owner
+		}
+		f.Mode = f.Mode&^entity.ModeRWX | ch.ACL.ACL.Mode(owner)
+	}
 	clears = (clears | f.Mode&^f.ClearSetID()) &^ mask
 	ch.Mode &^= clears
 	mask |= clears
@@ -700,7 +710,8 @@ func clearedUnderMask(f vfs.File, ch vfs.AttrChange) vfs.AttrChange {
 // truncate stages f's size change in the engine, once an unprivileged
 // caller's change has cleared setuid and setgid in a committed change, as a
 // write's does, which changes the mode alone; a change naming the mode has
-// set or cleared them itself. It leaves alone the times suspended names.
+// set or cleared them itself. f is the file as the rest of the change left it.
+// It leaves alone the times suspended names.
 func (fs *Filesystem) truncate(ctx context.Context, a *admitted, t vfs.Target, f vfs.File, ch vfs.Attrs, suspended entity.TimeMask) error {
 	if !ch.Changes(entity.AttrMode) {
 		if _, err := fs.clearSetID(ctx, a, t, f, false); err != nil {

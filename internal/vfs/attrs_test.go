@@ -120,26 +120,32 @@ func TestATruncateClearsSetIDBeforeItIsStaged(t *testing.T) {
 // V22: an unprivileged caller's truncate that sets part of the mode clears the
 // setuid and setgid its mask leaves out, before the engine stages it, and sets
 // those the mask covers. A bit counts by the group execute the file had or is
-// given. Catches one taken for a change that names the whole mode, and a chmod
-// under a mask that clears them with no truncate.
+// given, by an access list in the change where it carries one, with a mode or
+// with none. Catches one taken for a change that names the whole mode, group
+// execute read from the mode a list replaces, and a chmod under a mask that
+// clears them with no truncate.
 func TestATruncateUnderAModeMaskClearsSetID(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	const setid = entity.ModeSetuid | entity.ModeSetgid
 	for _, c := range []struct {
-		name                  string
-		who                   entity.Principal
-		was, mode, mask, want uint32
+		name            string
+		who             entity.Principal
+		was, mode, mask uint32
+		list            uint32 // the mode the change's access list implies; 0 for no list
+		want            uint32
 	}{
-		{"the owner", s.alice.Principal, 0o4755, 0o700, 0o777, 0},
-		{"another who may write the ACL", s.bob.Principal, 0o4777, 0o700, 0o777, 0},
-		{"no bit of the mode", s.alice.Principal, 0o6755, 0, 0, 0},
-		{"bits named past the mask", s.alice.Principal, 0o6755, 0o6700, 0o777, 0},
-		{"setuid", s.alice.Principal, 0o6755, 0o4755, 0o4777, entity.ModeSetuid},
-		{"group execute taken", s.alice.Principal, 0o2755, 0o700, 0o777, 0},
-		{"group execute given", s.alice.Principal, 0o2644, 0o755, 0o777, 0},
-		{"no group execute", s.alice.Principal, 0o2644, 0o600, 0o777, entity.ModeSetgid},
-		{"the administrator", s.fs.Admin.Principal, 0o6755, 0o700, 0o777, setid},
+		{"the owner", s.alice.Principal, 0o4755, 0o700, 0o777, 0, 0},
+		{"another who may write the ACL", s.bob.Principal, 0o4777, 0o700, 0o777, 0, 0},
+		{"no bit of the mode", s.alice.Principal, 0o6755, 0, 0, 0, 0},
+		{"bits named past the mask", s.alice.Principal, 0o6755, 0o6700, 0o777, 0, 0},
+		{"setuid", s.alice.Principal, 0o6755, 0o4755, 0o4777, 0, entity.ModeSetuid},
+		{"group execute taken", s.alice.Principal, 0o2755, 0o700, 0o777, 0, 0},
+		{"group execute given", s.alice.Principal, 0o2644, 0o755, 0o777, 0, 0},
+		{"no group execute", s.alice.Principal, 0o2644, 0o600, 0o777, 0, entity.ModeSetgid},
+		{"group execute given by a list", s.alice.Principal, 0o2644, 0o600, 0o777, 0o755, 0},
+		{"group execute the list does not give", s.alice.Principal, 0o2644, 0o755, 0o777, 0o644, entity.ModeSetgid},
+		{"the administrator", s.fs.Admin.Principal, 0o6755, 0o700, 0o777, 0, setid},
 	} {
 		h := s.file(t, c.name, s.alice.Principal, c.was)
 		if c.who == s.bob.Principal {
@@ -149,17 +155,32 @@ func TestATruncateUnderAModeMaskClearsSetID(t *testing.T) {
 		}
 		staged := -1
 		s.on(contenttest.OpTruncate, func(entity.FileID) { staged = int(s.record(t, h).Mode & setid) })
-		w, err := s.SetAttr(ctx, proven(c.who, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(3).WithMode(c.mode), ModeMask: &c.mask})
+		ch := vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(3).WithMode(c.mode), ModeMask: &c.mask}
+		if c.list != 0 {
+			ch.ACL = implying(c.list)
+		}
+		w, err := s.SetAttr(ctx, proven(c.who, inLab), vfs.Target{H: h}, ch)
 		s.must(t, err)
 		if staged != int(c.want) || w.After.Mode&setid != c.want || w.After.Size != 3 {
-			t.Errorf("%s: a truncate of a %o file with mode %o under mask %o: the bits %o as it was staged, mode %o, size %d; want the bits %o, size 3", c.name, c.was, c.mode, c.mask, staged, w.After.Mode, w.After.Size, c.want)
+			t.Errorf("%s: a truncate of a %o file with mode %o under mask %o and a list of %o: the bits %o as it was staged, mode %o, size %d; want the bits %o, size 3", c.name, c.was, c.mode, c.mask, c.list, staged, w.After.Mode, w.After.Size, c.want)
 		}
+	}
+	listed := s.file(t, "listed", s.alice.Principal, 0o2644)
+	staged := -1
+	s.on(contenttest.OpTruncate, func(entity.FileID) { staged = int(s.record(t, listed).Mode) })
+	if w, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: listed}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(3), ACL: implying(0o755)}); err != nil || staged != 0o755 || w.After.Mode != 0o755 {
+		t.Errorf("a truncate of a 2644 file with a list of 755 and no mode: mode %o as it was staged and %o after it, %v; want 755", staged, w.After.Mode, err)
 	}
 	h, mask := s.file(t, "f", s.alice.Principal, 0o4755), uint32(0o777)
 	w, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o700), ModeMask: &mask})
 	if err != nil || w.After.Mode != 0o4700 {
 		t.Errorf("mode 700 under mask 777 of a 4755 file, with no truncate: mode %o, %v; want 4700", w.After.Mode, err)
 	}
+}
+
+// implying is a set of the access list that implies mode.
+func implying(mode uint32) *vfs.ACLSet {
+	return &vfs.ACLSet{ACL: entity.ACLFromMode(mode, false), Parts: vfs.ACLAccess}
 }
 
 // V22: a truncate of an append-only file is refused ErrPerm before the
