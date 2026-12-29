@@ -1583,8 +1583,10 @@ holds the file's admission lock (§11.2).
 the shard of the files map, then the shard of the client index, then the
 outbox. No table lock is held while a `Sink` method runs, and no index lock is
 held while waiting for an entry mutex: a release across files walks a snapshot
-of the per-client index. The files map is split 256 ways by `FileID`, so steps
-on different files share no lock.
+of the per-client index. The files map is split 256 ways by `FileID`, and the
+indexes of references and of `OpenID`s 256 ways by their own keys, each part's
+mutex the last taken, so I/O through opens of different files shares no lock but
+by chance, and a client's end, whatever it walks, holds up none.
 
 **A step decides, persists, then applies.** It decides every change from the
 state under its mutex, writes the durable ones through the `OpenRecords` view,

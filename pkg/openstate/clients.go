@@ -1010,7 +1010,7 @@ func (t *Table) status(c entity.ClientID) ClientStatus {
 	defer t.idx.Unlock()
 
 	for k, r := range t.revoked {
-		if _, held := t.refs[k]; r.client == c && !held {
+		if _, held := t.refs.get(k); r.client == c && !held {
 			s.AdminRevoked = s.AdminRevoked || r.cause == RevokedByAdmin
 			s.RecallableRevoked = s.RecallableRevoked || r.cause == RevokedGrant
 		}
@@ -1221,7 +1221,7 @@ func (t *Table) revoke(ctx context.Context, c entity.ClientID, out *outbox) erro
 			t.idx.Lock()
 			defer t.idx.Unlock()
 			k := refKey{h.ref.Shard, h.ref.Token}
-			if r, ok := t.refs[k]; ok {
+			if r, ok := t.refs.get(k); ok {
 				t.revoked[k] = revokedRef{client: c, principal: r.principal, owner: e.numberedBy(h.ref), typ: r.typ, cause: RevokedByAdmin, sessioned: r.sessioned}
 			}
 			return nil
@@ -1396,7 +1396,7 @@ func (t *Table) heldBy(c entity.ClientID) []held {
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	var hs []held
-	for k, h := range t.refs {
+	for k, h := range t.refs.all() {
 		if h.client == c {
 			hs = append(hs, held{StateRef{Type: h.typ, Shard: k.shard, Token: k.token}, h.file})
 		}
@@ -1415,7 +1415,7 @@ func (t *Table) holdsAny(c entity.ClientID) bool {
 // holdsAnyLocked is holdsAny, with idx held. A revoked reference is not
 // state the client holds.
 func (t *Table) holdsAnyLocked(c entity.ClientID) bool {
-	for _, h := range t.refs {
+	for _, h := range t.refs.all() {
 		if h.client == c {
 			return true
 		}

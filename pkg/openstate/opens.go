@@ -358,8 +358,9 @@ type open struct {
 	lease LeaseKey // the lease key it was opened under; zero: none
 	// conn is a new open's Conn, the principals its key is joined through
 	// at its mint; nil for an installed open.
-	conn    []entity.Principal
-	durable bool // its record is in the store
+	conn     []entity.Principal
+	numbered bool // its owner numbers its requests, as an NFSv4.0 one does
+	durable  bool // its record is in the store
 	// unlinking: an unlink's records list it, and its commit has yet to run;
 	// a close by the table meanwhile leaves late for the commit to raise.
 	unlinking bool
@@ -526,7 +527,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		}
 	}
 	r.Owner.Name = slices.Clone(r.Owner.Name)
-	o := &open{share: f.Share, lease: r.Lease, conn: r.Conn, Open: Open{
+	o := &open{share: f.Share, lease: r.Lease, conn: r.Conn, numbered: r.Seqs.Owner != nil, Open: Open{
 		ID: id, Client: who.Client, Principal: who.Principal, File: f.ID, Stream: r.Stream, Via: r.Via, Name: slices.Clone(r.Name), Owner: r.Owner,
 		Mode: OpenMode{Access: r.Access, Deny: r.Deny, Privileged: r.Privileged}, LossSeen: r.Loss,
 		Durability: r.Durability, Session: r.Session, Durable: r.Durable, Channel: Channel{Seq: r.Channel},
@@ -728,13 +729,13 @@ func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r Ope
 	}
 	t.idx.Lock()
 	k, ok := t.creates[createKey{who.Client, r.Durable.Create}]
-	f := t.refs[k].file
+	h, _ := t.refs.get(k)
 	t.idx.Unlock()
 	if !ok {
 		return OpenResult{}, nil
 	}
 	var res OpenResult
-	err := t.step(f, func(e *entry) error {
+	err := t.step(h.file, func(e *entry) error {
 		_, err := t.sameCreate(e, who, share, r, &res)
 		return err
 	})
@@ -1062,7 +1063,7 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 			t.keys[ck] = u
 		}
 		if o.ID != 0 {
-			t.byID[o.ID] = refKey{s, ref.Token}
+			t.byID.set(o.ID, refKey{s, ref.Token})
 		}
 		if ci.id != ([16]byte{}) && !named {
 			t.creates[ci] = refKey{s, ref.Token}
@@ -1104,7 +1105,7 @@ func (t *Table) dropOpen(e *entry, o *open) {
 	}
 	t.idx.Lock()
 	defer t.idx.Unlock()
-	delete(t.byID, o.ID)
+	t.byID.drop(o.ID)
 	if o.parked != 0 {
 		t.unparked[o.Client] = struct{}{}
 	}
@@ -1178,18 +1179,12 @@ func (t *Table) findOpen(who Caller, ref OpenRef) (entity.FileID, refKey, error)
 	if err != nil {
 		return entity.FileID{}, refKey{}, err
 	}
-	t.idx.Lock()
-	defer t.idx.Unlock()
 	if ref.Open == 0 {
-		h, err := t.resolveLocked(who, f, ref.State)
+		h, err := t.resolve(who, f, ref.State)
 		return h.file, refKey{ref.State.Shard, ref.State.Token}, err
 	}
-	k, ok := t.byID[ref.Open]
-	if !ok {
-		return entity.FileID{}, refKey{}, ErrBadState
-	}
-	h := t.refs[k]
-	if !f.IsZero() && h.file != f {
+	k, h, ok := t.opened(ref.Open)
+	if !ok || !f.IsZero() && h.file != f {
 		return entity.FileID{}, refKey{}, ErrBadState
 	}
 	return h.file, k, mine(who, h.client, h.sessioned)
@@ -1440,6 +1435,9 @@ func (t *Table) answerRevoked(who Caller, ref OpenRef, k sequence.Kind, n *uint3
 // confirmed reports whether o's owner has confirmed itself, or numbers no
 // requests and has nothing to confirm.
 func (t *Table) confirmed(o *open) bool {
+	if !o.numbered {
+		return true
+	}
 	t.smu.Lock()
 	defer t.smu.Unlock()
 	return !t.seqs.Unconfirmed(opensOwner(o.Owner))
@@ -1863,9 +1861,7 @@ func (v opens) Releasing(ctx context.Context, f FileKey) (func(bool), error) {
 // nameByID indexes o by the ID it took for its record, so the record is
 // known held: grace's end closes only records no open holds.
 func (t *Table) nameByID(o *open) {
-	t.idx.Lock()
-	defer t.idx.Unlock()
-	t.byID[o.ID] = refKey{o.Ref.Shard, o.Ref.Token}
+	t.byID.set(o.ID, refKey{o.Ref.Shard, o.Ref.Token})
 }
 
 // nextOpenID issues an open's ID, unique across the installation and never

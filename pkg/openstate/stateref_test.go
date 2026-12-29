@@ -114,9 +114,17 @@ func TestEntryFreedWithLastState(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if tab.entryOf(f) != nil || len(tab.refs) != 0 {
-		t.Fatalf("after concurrent steps: entry %v, %d references; want none", tab.entryOf(f), len(tab.refs))
+	if n := count(&tab.refs); tab.entryOf(f) != nil || n != 0 {
+		t.Fatalf("after concurrent steps: entry %v, %d references; want none", tab.entryOf(f), n)
 	}
+}
+
+// count is how many entries s holds.
+func count[K comparable, V any](s *striped[K, V]) (n int) {
+	for range s.all() {
+		n++
+	}
+	return n
 }
 
 // Every random bit of a token is read from Deps.Rand, and a failed read
@@ -130,8 +138,8 @@ func TestMintReadsDepsRand(t *testing.T) {
 	if err := tab.step(g, func(e *entry) error { _, err := tab.mint(e, 1, 0, StateOpen); return err }); err == nil {
 		t.Fatal("a mint past the end of Deps.Rand succeeded")
 	}
-	if tab.entryOf(g) != nil || len(tab.refs) != 1 {
-		t.Fatalf("after a failed mint: entry %v, %d references; want none and the first one", tab.entryOf(g), len(tab.refs))
+	if n := count(&tab.refs); tab.entryOf(g) != nil || n != 1 {
+		t.Fatalf("after a failed mint: entry %v, %d references; want none and the first one", tab.entryOf(g), n)
 	}
 }
 
@@ -158,9 +166,9 @@ func TestStateRefSequence(t *testing.T) {
 	}
 
 	k := refKey{ref.Shard, ref.Token}
-	h := tab.refs[k]
+	h, _ := tab.refs.get(k)
 	h.seq = ^uint32(0)
-	tab.refs[k] = h
+	tab.refs.set(k, h)
 	if err := tab.step(f, func(e *entry) (err error) { now, err = tab.advance(e, ref); return err }); err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +191,8 @@ func TestAdvanceAddsNoRecord(t *testing.T) {
 	if err := tab.step(f, func(e *entry) error { _, err := tab.advance(e, ref); return err }); !errors.Is(err, ErrBadState) {
 		t.Errorf("advancing a released reference: %v, want ErrBadState", err)
 	}
-	if len(tab.refs) != 0 {
-		t.Fatalf("after advancing a released reference: %d references, want none", len(tab.refs))
+	if n := count(&tab.refs); n != 0 {
+		t.Fatalf("after advancing a released reference: %d references, want none", n)
 	}
 }
 

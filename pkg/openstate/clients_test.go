@@ -547,7 +547,7 @@ func TestConfirmAfterExpiryIsStale(t *testing.T) {
 func TestLapsedClientIsNotRevived(t *testing.T) {
 	f0 := newFixture(t)
 	f := unstarted(t, f0.fs, f0.clock)
-	f.Table.sink = f.sink // no lease timer: this test's own sweep is the only one
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
 	c, b := nfs("host-a", 1, entity.NewUser()), nfs("host-b", 1, entity.NewUser())
 	id, bid := f.connect(t, c), f.connect(t, b)
 	file := entity.NewFileID()
@@ -1270,7 +1270,7 @@ func TestStartContextDoesNotStopTheTimer(t *testing.T) {
 func TestSinkMayCallBack(t *testing.T) {
 	f0 := newFixture(t)
 	f := unstarted(t, f0.fs, f0.clock)
-	f.Table.sink = f.sink // no lease timer: this test's own sweep is the only one
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
 	owner := entity.NewUser()
 	id := f.connect(t, nfs("host-a", 1, owner))
 	f.sink.onEnded = func(c entity.ClientID) {

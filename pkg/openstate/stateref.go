@@ -70,12 +70,6 @@ func mine(who Caller, c entity.ClientID, sessioned bool) error {
 // once the token is free and before the reference is added: an error from it
 // adds nothing. A minted reference carries the low bits of its shard's grace
 // instance.
-//
-// ponytail: one mutex guards the reference index for every file, so mints and
-// resolves on different files serialise on it, and I/O through opens gains
-// nothing from more cores (BenchmarkChannel). Split it by the reference's token
-// and byID by the open's ID before SMB clients read and write through their
-// channels; a split by shard leaves the files of one share on one mutex.
 func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessioned bool, s ShardID, typ StateType, under func(StateRef) error) (StateRef, error) {
 	var b [8]byte
 	for {
@@ -84,7 +78,7 @@ func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessi
 		}
 		k := refKey{s, binary.LittleEndian.Uint64(b[:])}
 		t.idx.Lock()
-		if _, taken := t.refs[k]; taken {
+		if _, taken := t.refs.get(k); taken {
 			t.idx.Unlock()
 			continue
 		}
@@ -106,7 +100,7 @@ func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessi
 				return StateRef{}, err
 			}
 		}
-		t.refs[k] = holder{typ: typ, file: e.file, client: c, principal: p, seq: 1, sessioned: sessioned}
+		t.refs.set(k, holder{typ: typ, file: e.file, client: c, principal: p, seq: 1, sessioned: sessioned})
 		t.idx.Unlock()
 		e.states++
 		return ref, nil
@@ -119,29 +113,25 @@ func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessi
 // value to 1, never to zero, which means the current one. A reference that
 // names no record is ErrBadState, and adds none.
 func (t *Table) advance(e *entry, ref StateRef) (uint32, error) {
-	t.idx.Lock()
-	defer t.idx.Unlock()
 	k := refKey{ref.Shard, ref.Token}
-	h, ok := t.refs[k]
+	h, ok := t.refs.get(k)
 	if !ok || h.file != e.file {
 		return 0, ErrBadState
 	}
 	if h.seq++; h.seq == 0 {
 		h.seq = 1
 	}
-	t.refs[k] = h
+	t.refs.set(k, h)
 	return h.seq, nil
 }
 
 // rewind sets the sequence of the state ref names, under its file's step,
 // which e must be, back to seq, and answers it.
 func (t *Table) rewind(e *entry, ref StateRef, seq uint32) uint32 {
-	t.idx.Lock()
-	defer t.idx.Unlock()
 	k := refKey{ref.Shard, ref.Token}
-	if h, ok := t.refs[k]; ok && h.file == e.file {
+	if h, ok := t.refs.get(k); ok && h.file == e.file {
 		h.seq = seq
-		t.refs[k] = h
+		t.refs.set(k, h)
 	}
 	return seq
 }
@@ -152,8 +142,8 @@ func (t *Table) rewind(e *entry, ref StateRef, seq uint32) uint32 {
 func (t *Table) release(e *entry, ref StateRef) {
 	t.idx.Lock()
 	defer t.idx.Unlock()
-	if h, ok := t.refs[refKey{ref.Shard, ref.Token}]; ok && h.file == e.file {
-		delete(t.refs, refKey{ref.Shard, ref.Token})
+	if h, ok := t.refs.get(refKey{ref.Shard, ref.Token}); ok && h.file == e.file {
+		t.refs.drop(refKey{ref.Shard, ref.Token})
 		e.states--
 	}
 }
@@ -166,42 +156,9 @@ func (t *Table) release(e *entry, ref StateRef) {
 // here too, a revoked reference's as its entry keeps it: ErrNotYours for any
 // other principal.
 func (t *Table) resolve(who Caller, f entity.FileID, ref StateRef) (holder, error) {
-	t.idx.Lock()
-	defer t.idx.Unlock()
-	return t.resolveLocked(who, f, ref)
-}
-
-// resolveAny is resolve for whichever client holds ref, or held it when
-// revoked. Its caller carries no call, so no session is judged.
-func (t *Table) resolveAny(ref StateRef) (holder, error) {
-	t.idx.Lock()
-	defer t.idx.Unlock()
-	k := refKey{ref.Shard, ref.Token}
-	c := t.refs[k].client
-	if r, gone := t.revoked[k]; gone {
-		c = r.client
-	}
-	return t.resolveLocked(Caller{Client: c, Sessioned: true}, entity.FileID{}, ref)
-}
-
-// resolveLocked is resolve, with idx held.
-func (t *Table) resolveLocked(who Caller, f entity.FileID, ref StateRef) (holder, error) {
-	k := refKey{ref.Shard, ref.Token}
-	h, ok := t.refs[k]
-	if r, gone := t.revoked[k]; !ok && gone {
-		if r.typ != ref.Type {
-			return holder{}, ErrBadState
-		}
-		if err := mine(who, r.client, r.sessioned); err != nil {
-			return holder{}, err
-		}
-		if who.byHolder() && !t.mayAct(r.client, r.principal, who) {
-			return holder{}, ErrNotYours
-		}
-		return holder{}, &RevokedError{r.cause}
-	}
+	h, ok := t.refs.get(refKey{ref.Shard, ref.Token})
 	if !ok {
-		return holder{}, t.missed(ref)
+		return holder{}, t.unheld(who, ref)
 	}
 	if h.typ != ref.Type || (!f.IsZero() && h.file != f) {
 		return holder{}, ErrBadState
@@ -216,6 +173,50 @@ func (t *Table) resolveLocked(who Caller, f entity.FileID, ref StateRef) (holder
 		return holder{}, err
 	}
 	return h, nil
+}
+
+// unheld is resolve of a reference that names no state held here: revoked, or missed.
+// State is put in the revoked set before its reference is released, so a revoked one
+// is found in one of the two.
+func (t *Table) unheld(who Caller, ref StateRef) error {
+	t.idx.Lock()
+	r, revoked := t.revoked[refKey{ref.Shard, ref.Token}]
+	t.idx.Unlock()
+	if !revoked {
+		return t.missed(ref)
+	}
+	if r.typ != ref.Type {
+		return ErrBadState
+	}
+	if err := mine(who, r.client, r.sessioned); err != nil {
+		return err
+	}
+	if who.byHolder() && !t.mayAct(r.client, r.principal, who) {
+		return ErrNotYours
+	}
+	return &RevokedError{r.cause}
+}
+
+// resolveAny is resolve for whichever client holds ref, or held it when
+// revoked. Its caller carries no call, so no session is judged.
+func (t *Table) resolveAny(ref StateRef) (holder, error) {
+	k := refKey{ref.Shard, ref.Token}
+	h, ok := t.refs.get(k)
+	if !ok {
+		t.idx.Lock()
+		h.client = t.revoked[k].client
+		t.idx.Unlock()
+	}
+	return t.resolve(Caller{Client: h.client, Sessioned: true}, entity.FileID{}, ref)
+}
+
+// opened is the reference of the open id names, and what it resolves to; ok is false
+// where id names no open held here.
+func (t *Table) opened(id entity.OpenID) (k refKey, h holder, ok bool) {
+	if k, ok = t.byID.get(id); ok {
+		h, ok = t.refs.get(k)
+	}
+	return k, h, ok
 }
 
 // instance is shard s's grace instance; ok is false for a shard not begun.

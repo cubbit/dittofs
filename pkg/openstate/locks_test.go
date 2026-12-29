@@ -1669,6 +1669,32 @@ func TestOwnerUpgradesItsOpen(t *testing.T) {
 	}
 }
 
+// An upgrade given back, as when its file can't be opened after it, leaves the
+// open as it stood: the reference from before the upgrade is the current one
+// again, and the upgrade's names none.
+func TestAnUpgradeGivenBackLeavesTheOpenAsItStood(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	file, oo := anyFile(), owner(a, "open-owner")
+	first := f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: oo})
+	up, err := f.Opens().Open(ctx, a, file, OpenRequest{Access: wr, Owner: oo})
+	if err != nil || up.Prior == nil {
+		t.Fatalf("the owner's second open: %+v, %v; want an upgrade of the first", up, err)
+	}
+	if _, err := f.Opens().Abandon(ctx, a, refOf(up.Open), up.Prior); err != nil {
+		t.Fatal(err)
+	}
+	read := func(ref StateRef) error {
+		return f.Checks().CheckIO(ctx, a, file, OpenRef{Kind: RefOpened, State: ref}, br(0, 1), entity.ReadData)
+	}
+	if err := read(first.Ref); err != nil {
+		t.Errorf("a read with the reference from before the upgrade: %v, want it current", err)
+	}
+	if err := read(up.Open.Ref); !errors.Is(err, ErrBadState) {
+		t.Errorf("a read with the upgrade's reference: %v, want ErrBadState", err)
+	}
+}
+
 // An owner's upgrade is judged whole against its own open, as against any
 // other (RFC 8881 §9.7): asking access its open denies, or denying access its
 // open holds, is ErrShareViolation, a repeat of modes the open already holds

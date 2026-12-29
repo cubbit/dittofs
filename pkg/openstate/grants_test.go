@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,6 +187,10 @@ func TestRecallDeadline(t *testing.T) {
 	var rev *RevokedError
 	if err := f.Checks().CheckIO(ctx, a, file, delegated(d, file), br(0, 1), entity.WriteData); !errors.As(err, &rev) || rev.Cause != RevokedGrant {
 		t.Errorf("a write under the revoked delegation: %v, want ErrRevoked(RevokedGrant)", err)
+	}
+	rev = nil
+	if _, err := f.Grants().Openers(ctx, d.ID); !errors.As(err, &rev) || rev.Cause != RevokedGrant {
+		t.Errorf("the revoked delegation's openers: %v, want ErrRevoked(RevokedGrant)", err)
 	}
 	if s, _ := f.Renew(ctx, a.Client); !s.RecallableRevoked || s.AdminRevoked {
 		t.Errorf("renewal %+v, want RecallableRevoked alone", s)
@@ -625,10 +630,11 @@ func TestRenewReportsNoRevokeOfStateStillHeld(t *testing.T) {
 			a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
 			_, d := f.grantOpen(t, a, anyFile(), OpenRequest{Access: rd | wr, Want: rw})
 			k := refKey{d.ID.Shard, d.ID.Token}
+			was, _ := f.refs.get(k)
 
 			f.idx.Lock()
 			f.revoked[k] = revokedRef{
-				client: a.Client, typ: StateGrant, cause: tc.cause, sessioned: f.refs[k].sessioned,
+				client: a.Client, typ: StateGrant, cause: tc.cause, sessioned: was.sessioned,
 			}
 			f.idx.Unlock()
 
@@ -2121,5 +2127,37 @@ func TestOpenStateGrantCarriesItsShare(t *testing.T) {
 	if err != nil || back.Grant == nil || back.Grant.Share != file.Share {
 		t.Errorf("the lease installed by a restart: %+v, %v; want one on share %v",
 			back.Grant, err, file.Share)
+	}
+}
+
+// Of requests that free one revoked reference at once, one frees it and the others are
+// ErrBadState, as they are one after another.
+func TestARevokedReferenceIsFreedOnce(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	const refs, at = 200, 8
+	for range refs {
+		o := f.mustOpen(t, a, anyFile(), OpenRequest{Access: rd})
+		k := refKey{o.Ref.Shard, o.Ref.Token}
+		f.idx.Lock()
+		f.revoked[k] = revokedRef{client: a.Client, principal: a.Principal, typ: StateOpen, cause: RevokedByAdmin}
+		f.idx.Unlock()
+		f.close(t, a, o)
+		var freed atomic.Int64
+		var wg sync.WaitGroup
+		for range at {
+			wg.Go(func() {
+				switch err := f.Recovery().FreeState(ctx, a, o.Ref); {
+				case err == nil:
+					freed.Add(1)
+				case !errors.Is(err, ErrBadState):
+					t.Errorf("freeing a reference freed meanwhile: %v, want ErrBadState", err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := freed.Load(); n != 1 {
+			t.Fatalf("%d of %d requests freed one reference, want 1", n, at)
+		}
 	}
 }

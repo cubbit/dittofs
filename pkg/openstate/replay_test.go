@@ -2,6 +2,7 @@ package openstate
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -634,6 +635,44 @@ func TestLockReplayOnAPlainOpen(t *testing.T) {
 		f.mustLock(t, a, file, q)
 		if _, err := f.lock(a, file, q); err != nil {
 			t.Errorf("the replay of a lock on index %d of a non-durable open: %v; want it answered", i, err)
+		}
+	}
+}
+
+// An SMB request's I/O check, with its entry into its open's channel sequence and its
+// leaving it, goes on while the index's mutex, the client area's and the owner
+// sequences' are all held, as a client's end holds the index for its walk. Catches a
+// mutex the whole node shares taken on every read and write.
+func TestIOTakesNoSharedMutex(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smbMachine("pc-a"))
+	file := anyFile()
+	o := f.mustOpen(t, a, file, OpenRequest{Access: rd | wr, Session: s1, Channel: 1})
+	for _, ref := range []OpenRef{byID(o), {Kind: RefOpened, State: o.Ref}} {
+		shared := []*sync.Mutex{&f.idx, &f.cmu, &f.smu}
+		for _, mu := range shared {
+			mu.Lock()
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, leave, err := f.Opens().Channel(ctx, a, o.ID, 1, false)
+			if err == nil {
+				err = f.Checks().CheckIO(ctx, a, file, ref, br(0, 1), entity.WriteData)
+				leave()
+			}
+			done <- err
+		}()
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("I/O through %+v waits for a mutex the node shares", ref)
+		}
+		for _, mu := range shared {
+			mu.Unlock()
+		}
+		if err != nil {
+			t.Errorf("I/O through %+v: %v, want nil", ref, err)
 		}
 	}
 }

@@ -65,9 +65,8 @@ func BenchmarkHeapPerState(b *testing.B) {
 // every SMB 3.x request makes it, between the request's entry into the open's channel
 // sequence and its leaving it: one goroutine on one file, 64 on 64 files, and 64 while
 // other machines' sessions end, each of which walks the 10⁵ references of an idle
-// client's opens under the index lock an entry takes three times. RFC 14 §13.3 has
-// locks on 64 files do 0.8 x cores times what one goroutine's do; the index's one
-// mutex keeps I/O below what one does, with the check and without.
+// client's opens. RFC 14 §13.3 has locks on 64 files do 0.8 x cores times what one
+// goroutine's do.
 func BenchmarkChannel(b *testing.B) {
 	const files, idle = 64, 100_000
 	for _, checked := range []bool{false, true} {
