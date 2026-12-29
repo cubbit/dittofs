@@ -89,8 +89,9 @@ func (f *Fixture) composeOffload(ctx context.Context) {
 	f.Offload = o
 }
 
-// giveKeys gives mem a fresh chunk-ID key for every namespace of the store
-// and makes it the provider in force.
+// giveKeys gives mem a fresh chunk-ID key for every namespace of the store,
+// with its key record current in the fixture's store as a provider writes
+// it, and makes mem the provider in force.
 func (f *Fixture) giveKeys(ctx context.Context, mem *keystest.Memory) {
 	f.t.Helper()
 	for n, err := range f.FS.Store.ControlPlane().Namespaces(ctx, entity.NamespaceID{}) {
@@ -99,7 +100,7 @@ func (f *Fixture) giveKeys(ctx context.Context, mem *keystest.Memory) {
 		}
 		key := make([]byte, chunkIDKeyLen)
 		_, _ = rand.Read(key) // crypto/rand.Read never fails
-		mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key)
+		recordKey(f.t, f.FS.Store.KeyRecords(), mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key), "current")
 	}
 	f.wiring.use(mem)
 }

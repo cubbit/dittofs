@@ -351,10 +351,18 @@ type BlockCommit struct {
 	Encodings []Encoding // the put's census, recorded on the block
 }
 
-// CommitResult is, per file, the extents now offloaded: refs applied, and
-// refs found already committed. Refs dropped or refused are absent, and the
-// journal offers them again.
-type CommitResult map[FileID][]Extent
+// CommitResult is what a block commit landed.
+type CommitResult struct {
+	// Files is, per file, the extents now offloaded: refs applied, and refs
+	// found already committed. Refs dropped or refused are absent, and the
+	// journal offers them again.
+	Files map[FileID][]Extent
+	// Materials is every material the encodings of a block its refs read
+	// name, the commit's own block and those whose chunks its refs adopt or
+	// keep, each once in kind and ID order, so a destroy reported after the
+	// commit can still keep its extents from being marked offloaded.
+	Materials []MaterialRef
+}
 
 // IntentDomain is what a put intent's epoch is the epoch of.
 type IntentDomain uint8

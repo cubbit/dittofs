@@ -320,8 +320,8 @@ func zeroRecords(t *testing.T, f *enginetest.Fixture, id entity.FileID, refs ...
 	}
 	res, err := f.FS.Store.Content().Commit(t.Context(), metadata.BlockCommit{Namespace: f.Share.Namespace,
 		Files: []metadata.FileCommit{{Share: f.Share.ID, File: id, Refs: refs}}})
-	if err != nil || len(res[id]) == 0 {
-		t.Fatalf("commit %d zero records: %v, applied %v", len(refs), err, res[id])
+	if err != nil || len(res.Files[id]) == 0 {
+		t.Fatalf("commit %d zero records: %v, applied %v", len(refs), err, res.Files[id])
 	}
 }
 
@@ -345,8 +345,8 @@ func zeroRefsAt(t *testing.T, f *enginetest.Fixture, id entity.FileID, v entity.
 		}
 		res, err := f.FS.Store.Content().Commit(t.Context(), metadata.BlockCommit{Namespace: f.Share.Namespace,
 			Files: []metadata.FileCommit{{Share: f.Share.ID, File: id, Refs: refs}}})
-		if err != nil || len(res[id]) == 0 {
-			t.Fatalf("commit %d zero refs from %d: %v, applied %v", n, es[0].Offset, err, res[id])
+		if err != nil || len(res.Files[id]) == 0 {
+			t.Fatalf("commit %d zero refs from %d: %v, applied %v", n, es[0].Offset, err, res.Files[id])
 		}
 		es = es[n:]
 	}

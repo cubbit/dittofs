@@ -108,7 +108,7 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 //
 // decision: an offload commit's per-item reads (the file record, the
 // share's namespaces, a chunk record and the block it names, the key
-// records of a kept ref's block) are not counted. Each is far smaller than
+// records of a kept ref's block and of an adopted chunk's) are not counted. Each is far smaller than
 // b, the worst record's cost, which every key an item writes is charged,
 // and that slack covers them.
 func worstCosts() (perKey, fixed []cost, reads int) {

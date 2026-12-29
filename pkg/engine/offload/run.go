@@ -1,10 +1,10 @@
 package offload
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
+	"sort"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -160,7 +160,7 @@ func covered(dirty []journal.OfferedExtent, by []entity.Extent) bool {
 		x := entity.Extent{Offset: d.Extent.Off, Length: d.Extent.Len}
 		// The first merged extent ending past x's start is the only one
 		// that can hold it.
-		i, _ := slices.BinarySearchFunc(by, x.Offset, func(e entity.Extent, off int64) int { return cmp.Compare(e.End(), off+1) })
+		i := sort.Search(len(by), func(i int) bool { return by[i].End() > x.Offset })
 		if i == len(by) || !by[i].Contains(x) {
 			return false
 		}

@@ -868,7 +868,7 @@ func TestRFC8A_CarvedRunFailsUnavailable(t *testing.T) {
 			Refs:  []entity.ChunkRef{{Offset: n, Length: n, Chunk: chunk, Oldest: v, Newest: v}},
 		}},
 	})
-	if err != nil || len(res[id]) != 1 {
+	if err != nil || len(res.Files[id]) != 1 {
 		t.Fatalf("Commit a carved ref: %v, %v; want the file's run recorded", res, err)
 	}
 

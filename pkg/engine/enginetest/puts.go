@@ -68,6 +68,8 @@ type Puts struct {
 	Flow      *Uploads         // the flow on it
 	Other     syncerc.StoreID  // the other configuration's store
 	OtherSide *memory.Wrapper  // what it holds
+
+	records metadata.KeyRecords // the store's key records, which Keys's material has
 }
 
 // Uploads is a syncer flow that records the name and the size of each Upload
@@ -142,10 +144,10 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 	if err != nil || !ok {
 		t.Fatalf("puts: read namespace %s: %v, found %v", ns, err, ok)
 	}
-	p := &Puts{Keys: keystest.NewMemory()}
+	p := &Puts{Keys: keystest.NewMemory(), records: st.KeyRecords()}
 	var idKey [chunkIDKeyLen]byte
 	idKey[0] = 1
-	p.ChunkID = p.Keys.Give(ns, keys.KindChunkIDKey, "chunk-id", idKey[:])
+	p.ChunkID = p.give(t, ns, keys.KindChunkIDKey, "chunk-id", idKey[:])
 	if p.settings, err = carve.NewSettings(Target, false, [chunkIDKeyLen]byte{}, idKey); err != nil {
 		t.Fatalf("puts: carver settings: %v", err)
 	}
@@ -153,7 +155,7 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 	if o.Encrypt {
 		key := make([]byte, dataKeyLen)
 		key[0] = 1
-		p.DataKey = p.Keys.Give(ns, keys.KindDataKey, "data-key", key)
+		p.DataKey = p.give(t, ns, keys.KindDataKey, "data-key", key)
 		own = []transform.Config{{Name: "aes-gcm"}}
 	}
 	discard := slog.New(slog.DiscardHandler)
@@ -248,6 +250,59 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 	}
 	p.Chain, p.material, p.puts, p.header = w.Chain, w.Material, w.Puts, int64(hdr)
 	return p
+}
+
+// give gives Keys material as its current id of kind in ns and records its
+// key record current in the store, as a provider writes the record before it
+// hands the material out, so a commit naming it finds its record.
+func (p *Puts) give(t testing.TB, ns entity.NamespaceID, kind, id string, material []byte) keys.MaterialID {
+	t.Helper()
+	m := p.Keys.Give(ns, kind, id, material)
+	p.record(t, m, "current")
+	return m
+}
+
+// keyRow is a key record as the store's key-record view takes it, an alias
+// of the unnamed struct it declares.
+type keyRow = struct {
+	Kind, ID, State string
+	Record          []byte
+}
+
+// record writes m's key record in state through the store's key-record view.
+func (p *Puts) record(t testing.TB, m keys.MaterialID, state string) {
+	t.Helper()
+	recordKey(t, p.records, m, state)
+}
+
+// recordKey writes m's key record in state through records, the view the
+// provider writes through, its record bytes empty since no reader here
+// decodes them.
+func recordKey(t testing.TB, records metadata.KeyRecords, m keys.MaterialID, state string) {
+	t.Helper()
+	err := records.Update(t.Context(), m.Namespace, func(seq uint64, _ []keyRow) (uint64, []keyRow, error) {
+		return seq, []keyRow{{Kind: m.Kind, ID: m.ID, State: state}}, nil
+	})
+	if err != nil {
+		t.Fatalf("enginetest: record %s %s %s: %v", m.Kind, m.ID, state, err)
+	}
+}
+
+// MarkRecordDestroyed marks m's key record destroyed in the store and keeps
+// the material at Keys, as an operator's declared loss does, so a pin under
+// it still passes and only the commit's read of the record refuses it.
+func (p *Puts) MarkRecordDestroyed(t testing.TB, m keys.MaterialID) {
+	t.Helper()
+	p.record(t, m, "destroyed")
+}
+
+// NewDataKey gives namespace ns a fresh data key, current from now on, with
+// its key record, so a pass after a destroy pins material that is not.
+func (p *Puts) NewDataKey(t testing.TB, ns entity.NamespaceID, id string) keys.MaterialID {
+	t.Helper()
+	key := make([]byte, dataKeyLen)
+	key[0] = 2
+	return p.give(t, ns, keys.KindDataKey, id, key)
 }
 
 // Fill hands d and p the put ports, the settings, the namespace's store,

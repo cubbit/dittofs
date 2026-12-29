@@ -201,7 +201,7 @@ func (f *cfix) commit(file entity.FileID, chunks []ChunkAt, refs ...entity.Chunk
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, applied := res[file]; len(refs) > 0 && !applied {
+	if _, applied := res.Files[file]; len(refs) > 0 && !applied {
 		f.t.Fatalf("commit of %d refs reported nothing for file %s: left out at K %d, refused or released", len(refs), file, f.s.k)
 	}
 	return name, res
@@ -216,10 +216,28 @@ func (f *cfix) tryCommitEncoded(name entity.BlockName, file entity.FileID, encs 
 	ctx := context.Background()
 	c := f.s.Content()
 	if err := c.Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil && !errors.Is(err, ErrInconsistent) {
-		return nil, err
+		return CommitResult{}, err
 	}
 	return c.Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
 		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}, Encodings: encs})
+}
+
+// recordKeys writes, through the key-record view the provider writes
+// through, a key record in state for each material encs name, as the
+// provider does before it hands any out.
+func (f *cfix) recordKeys(encs []entity.Encoding, state string) {
+	f.t.Helper()
+	var rows []keyRow
+	for _, e := range encs {
+		for _, m := range e.Material {
+			rows = append(rows, keyRow{Kind: m.Kind, ID: m.ID, State: state})
+		}
+	}
+	if err := f.s.KeyRecords().Update(context.Background(), f.ns, func(seq uint64, _ []keyRow) (uint64, []keyRow, error) {
+		return seq, rows, nil
+	}); err != nil {
+		f.t.Fatalf("record keys %+v as %s: %v", rows, state, err)
+	}
 }
 
 func carry(hs ...entity.ChunkHash) []ChunkAt {
@@ -535,8 +553,8 @@ func TestCommitOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res[file]) != 0 {
-		t.Errorf("an older ref was reported offloaded: %v", res[file])
+	if len(res.Files[file]) != 0 {
+		t.Errorf("an older ref was reported offloaded: %v", res.Files[file])
 	}
 	if s := f.spans(file, 0, 4*mib); len(s) != 1 || s[0].Ref.Chunk != b {
 		t.Fatalf("after the older commit: %+v", s)
@@ -545,8 +563,8 @@ func TestCommitOrder(t *testing.T) {
 	// nothing changes, and the extent is reported offloaded.
 	c := chunk(3)
 	_, res = f.commit(file, carry(c), ref(0, 4*mib, c, 4, 4))
-	if len(res[file]) != 1 || res[file][0] != entity.ExtentOf(0, 4*mib) {
-		t.Errorf("already committed: reported %v", res[file])
+	if len(res.Files[file]) != 1 || res.Files[file][0] != entity.ExtentOf(0, 4*mib) {
+		t.Errorf("already committed: reported %v", res.Files[file])
 	}
 	if s := f.spans(file, 0, 4*mib); len(s) != 1 || s[0].Ref.Chunk != b {
 		t.Fatalf("after the in-range commit: %+v", s)
@@ -588,7 +606,7 @@ func TestSecondCarrierBornDead(t *testing.T) {
 	x := chunk(9)
 	k1, _ := f.commit(f1, carry(x), ref(0, mib, x, 1, 1))
 	k2, res := f.commit(f2, carry(x), ref(0, mib, x, 1, 1))
-	if len(res[f2]) != 1 {
+	if len(res.Files[f2]) != 1 {
 		t.Errorf("the second file's ref was not applied: %v", res)
 	}
 	if rec, _ := f.chunkRec(x); rec.Block != k1 || rec.Refcount != 2 {
@@ -638,7 +656,7 @@ func TestCommitRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 0 {
+	if len(res.Files) != 0 {
 		t.Errorf("a released file's refs were applied: %v", res)
 	}
 	_ = f.s.kv.View(ctx, func(r kv.Reader) error {

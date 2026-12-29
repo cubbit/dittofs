@@ -3932,11 +3932,18 @@ material from Mint to Commit or Abandon ([RFC 5 §3.1](rfc-5-transforms.md#3.1%2
 transaction **MUST** read with conflict tracking ([RFC 6 §5.4](rfc-6-block-metadata.md#5.4%20Reads%20that%20gate%20a%20commit)) the key record of each material
 the attempt pinned, and the material IDs it reads are the ones the block's
 `encodings` name, never a list the caller passes. It refuses to commit if any
-record is marked destroyed. The destroy writes that record, so a destroy that
+record is marked destroyed, and as inconsistent if one is missing. The destroy writes that record, so a destroy that
 commits first refuses the commit, and a destroy ordered after the commit finds
 the block committed and clears its extents' offloaded bits as above. The engine
 then abandons a refused attempt and offers its extents again under current
-material.
+material. The commit reads the same way the key records of the older blocks its
+refs would read: a carried chunk whose record names a live block whose
+`encodings` name a record marked destroyed or missing is repointed to the new
+block, and a ref it would keep as already committed whose block reads so is
+replaced at the ref's own `newest` and refused below it
+([RFC 6 §4.4](rfc-6-block-metadata.md#4.4%20Commits%20for%20one%20file%20apply%20in%20order)), so a re-offer never lands
+refs that read a body no key can decrypt. Its result names the materials of
+every block its refs read, which Mark checks.
 
 A destroyed master key is covered the same way: the provider marks every key
 record whose wrap names it destroyed before it reports the destroy

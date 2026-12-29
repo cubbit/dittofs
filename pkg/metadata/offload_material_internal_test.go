@@ -1,0 +1,372 @@
+package metadata
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+)
+
+// The commit's reads of key records run over every backend contentBackends
+// holds, since the conflict is the store's property (RFC 6 §5.4).
+func forBackends(t *testing.T, run func(t *testing.T, open contentFixOpener)) {
+	for _, b := range contentBackends {
+		t.Run(b.name, func(t *testing.T) { run(t, b.open) })
+	}
+}
+
+// The straddling layout's offsets: block A's one chunk over [0, 1 MiB),
+// block B's two over [0, straddle) and [straddle, 2 MiB).
+const straddle = 768 << 10
+
+// underKey is the census of a block encrypted under data key id.
+func underKey(id string) []entity.Encoding {
+	return []entity.Encoding{{Transform: 2, Version: 1, Applied: true, Material: []entity.MaterialRef{{Kind: "data-key", ID: id}}}}
+}
+
+// hold makes the next Update run hook after its function and before its
+// commit, so hook's own transaction commits after the held one's snapshot.
+func hold(h *holdKV, hook func()) {
+	h.mu.Lock()
+	h.hook = hook
+	h.mu.Unlock()
+}
+
+// markDestroyed marks data key id's record destroyed, as a destroy does.
+func (f *cfix) markDestroyed(id string) {
+	f.t.Helper()
+	f.recordKeys(underKey(id), stateDestroyed)
+}
+
+// intend records name's put intent.
+func (f *cfix) intend(name entity.BlockName) {
+	f.t.Helper()
+	if err := f.s.Content().Intend(context.Background(), f.ns, name, Intent{Domain: DomainShard}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// commitUnder commits block name under encs, its intent already recorded.
+func (f *cfix) commitUnder(name entity.BlockName, file entity.FileID, encs []entity.Encoding, chunks []ChunkAt, refs ...entity.ChunkRef) (CommitResult, error) {
+	return f.s.Content().Commit(context.Background(), BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
+		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}, Encodings: encs})
+}
+
+// refusedWhole checks a refused commit of block name wrote nothing: no block
+// record, no chunk record for h, no ref of file, and its intent kept for the
+// caller's abandon.
+func (f *cfix) refusedWhole(name entity.BlockName, h entity.ChunkHash, file entity.FileID) {
+	f.t.Helper()
+	if _, ok := f.block(name); ok {
+		f.t.Errorf("Block(%s) recorded by a refused commit", name)
+	}
+	if _, ok := f.chunkRec(h); ok {
+		f.t.Errorf("chunk %s recorded by a refused commit", h)
+	}
+	if refs := f.refs(file); len(refs) != 0 {
+		f.t.Errorf("refs %+v written by a refused commit", refs)
+	}
+	var kept bool
+	_ = f.s.kv.View(context.Background(), func(r kv.Reader) error {
+		_, kept, _ = get(r, intentKey(f.ns, name))
+		return nil
+	})
+	if !kept {
+		f.t.Errorf("intent of %s consumed by a refused commit, want it kept for the abandon", name)
+	}
+}
+
+// RFC 8 §10.4, R42: a block whose encodings name a material whose key record
+// is marked destroyed is refused as ErrCommitUnderDestroyedMaterial naming
+// it, and nothing of it is written. The destroyed material sits in the
+// block's second encoding, so a commit reading only the first, or a list of
+// its own, lands.
+func TestCommitRefusesDestroyedMaterial(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		f := open(t, nil)
+		file, a, name := f.file(mib), chunk(1), f.name()
+		encs := []entity.Encoding{{Transform: 1, Version: 1}, underKey("k1")[0]}
+		f.markDestroyed("k1")
+		f.intend(name)
+		_, err := f.commitUnder(name, file, encs, carry(a), ref(0, mib, a, 1, 1))
+		if !errors.Is(err, ErrCommitUnderDestroyedMaterial) || !strings.Contains(err.Error(), `"k1"`) {
+			t.Fatalf("commit under destroyed k1: err %v, want ErrCommitUnderDestroyedMaterial naming k1", err)
+		}
+		f.refusedWhole(name, a, file)
+	})
+}
+
+// RFC 6 §5.4, R42, R43: a destroy that commits after the commit's snapshot
+// and before its commit aborts it on the tracked read, and its retry reads the
+// mark and is refused. An untracked read lands the block.
+func TestCommitAbortsOnADestroyAfterItsSnapshot(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		var h *holdKV
+		f := open(t, func(db kv.KV) kv.KV { h = &holdKV{KV: db}; return h })
+		file, a, name := f.file(mib), chunk(1), f.name()
+		f.recordKeys(underKey("k1"), "current")
+		f.intend(name)
+		hold(h, func() { f.markDestroyed("k1") })
+		_, err := f.commitUnder(name, file, underKey("k1"), carry(a), ref(0, mib, a, 1, 1))
+		if !errors.Is(err, ErrCommitUnderDestroyedMaterial) {
+			t.Fatalf("commit raced by a destroy: err %v, want ErrCommitUnderDestroyedMaterial on the retry", err)
+		}
+		f.refusedWhole(name, a, file)
+	})
+}
+
+// R43's second half: a destroy ordered after the commit finds the block
+// committed, and it stays live with its refs; clearing the extents' bits is
+// the engine's.
+func TestADestroyAfterTheCommitLeavesTheBlock(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		f := open(t, nil)
+		file, a, name := f.file(mib), chunk(1), f.name()
+		f.recordKeys(underKey("k1"), "current")
+		f.intend(name)
+		if _, err := f.commitUnder(name, file, underKey("k1"), carry(a), ref(0, mib, a, 1, 1)); err != nil {
+			t.Fatalf("commit under current k1: %v", err)
+		}
+		f.markDestroyed("k1")
+		if blk, ok := f.block(name); !ok || blk.State != entity.BlockLive {
+			t.Errorf("Block(%s) after a later destroy: %+v, found %v; want it live", name, blk, ok)
+		}
+		if refs := f.refs(file); len(refs) != 1 || refs[0].Chunk != a {
+			t.Errorf("refs after a later destroy %+v, want the one ref of %s", refs, a)
+		}
+		f.checkCounts()
+	})
+}
+
+// R47 and RFC 8 §10.4's decision: a commit refuses only on a record marked
+// destroyed. A key lost but not declared, its record in any other state,
+// commits.
+func TestCommitLandsUnderUndeclaredLoss(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		for _, state := range []string{"current", "retiring", "retired"} {
+			f := open(t, nil)
+			file, a, name := f.file(mib), chunk(1), f.name()
+			f.recordKeys(underKey("lost"), state)
+			f.intend(name)
+			if _, err := f.commitUnder(name, file, underKey("lost"), carry(a), ref(0, mib, a, 1, 1)); err != nil {
+				t.Errorf("commit under a %s record of a lost key: %v, want it to land", state, err)
+			}
+		}
+	})
+}
+
+// D11's decision: a material the encodings name with no key record refuses
+// the commit as ErrInconsistent, writing nothing.
+func TestCommitRefusesMaterialWithNoRecord(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		f := open(t, nil)
+		file, a, name := f.file(mib), chunk(1), f.name()
+		f.intend(name)
+		_, err := f.commitUnder(name, file, underKey("unknown"), carry(a), ref(0, mib, a, 1, 1))
+		if !errors.Is(err, ErrInconsistent) || errors.Is(err, ErrCommitUnderDestroyedMaterial) || !strings.Contains(err.Error(), `"unknown"`) {
+			t.Fatalf("commit naming a material with no record: err %v, want ErrInconsistent naming it", err)
+		}
+		f.refusedWhole(name, a, file)
+	})
+}
+
+// RFC 8 E11, R51, D15: block A is live under data key k1, now destroyed; a
+// commit of block B under k2 carrying A's chunk lands with the chunk record
+// repointed to B, so the lookup of B's ref resolves B, A retires once its
+// one counted chunk leaves, and the result names only k2. With k1 live the
+// chunk stays A's and the result names both. A commit reading only B's
+// encodings adopts A's unreadable copy.
+func TestCommitRepointsAChunkFromABlockUnderDestroyedMaterial(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		for _, destroyed := range []bool{true, false} {
+			f := open(t, nil)
+			fa, fb, c := f.file(mib), f.file(mib), chunk(1)
+			f.recordKeys(slices.Concat(underKey("k1"), underKey("k2")), "current")
+			a, b := f.name(), f.name()
+			f.intend(a)
+			if _, err := f.commitUnder(a, fa, underKey("k1"), carry(c), ref(0, mib, c, 1, 1)); err != nil {
+				t.Fatalf("commit A: %v", err)
+			}
+			if destroyed {
+				f.markDestroyed("k1")
+			}
+			f.intend(b)
+			res, err := f.commitUnder(b, fb, underKey("k2"), carry(c), ref(0, mib, c, 1, 1))
+			if err != nil {
+				t.Fatalf("commit B, k1 destroyed %v: %v", destroyed, err)
+			}
+			owner, wantMaterials := a, []string{"k1", "k2"}
+			if destroyed {
+				owner, wantMaterials = b, []string{"k2"}
+			}
+			if rec, _ := f.chunkRec(c); rec.Block != owner {
+				t.Errorf("k1 destroyed %v: chunk record names %s, want %s", destroyed, rec.Block, owner)
+			}
+			if s := f.spans(fb, 0, mib); len(s) != 1 || s[0].Loc.Block != owner {
+				t.Errorf("k1 destroyed %v: lookup of B's ref %+v, want it resolving %s", destroyed, s, owner)
+			}
+			var got []string
+			for _, m := range res.Materials {
+				got = append(got, m.ID)
+			}
+			if !slices.Equal(got, wantMaterials) {
+				t.Errorf("k1 destroyed %v: CommitResult.Materials %v, want %v", destroyed, got, wantMaterials)
+			}
+			if blk, _ := f.block(a); destroyed != (blk.State == entity.BlockRetired) {
+				t.Errorf("k1 destroyed %v: block A %v with live %d", destroyed, blk.State, blk.Live)
+			}
+			f.checkCounts()
+		}
+	})
+}
+
+// straddled is the straddling layout of D17: block A under k1 with one chunk
+// over [0, 1 MiB) at version 5, and block B under k2 at version 5 with two
+// chunks over [0, 768 KiB) and [768 KiB, 2 MiB), neither A's. prepare runs
+// between A's commit and B's, and arm just before B's commit.
+type straddled struct {
+	f       *cfix
+	file    entity.FileID
+	a, b    entity.BlockName
+	c1      entity.ChunkHash
+	res     CommitResult
+	err     error
+	aRef    entity.ChunkRef
+	bRefs   []entity.ChunkRef
+	bChunks []ChunkAt
+}
+
+func straddleOver(t *testing.T, f *cfix, aRef entity.ChunkRef, newest uint64, prepare, arm func(*straddled)) *straddled {
+	t.Helper()
+	s := &straddled{f: f, file: f.file(2 * mib), a: f.name(), b: f.name(), c1: chunk(1), aRef: aRef}
+	f.recordKeys(slices.Concat(underKey("k1"), underKey("k2")), "current")
+	f.intend(s.a)
+	if _, err := f.commitUnder(s.a, s.file, underKey("k1"), carry(s.c1), aRef); err != nil {
+		t.Fatalf("commit A: %v", err)
+	}
+	if prepare != nil {
+		prepare(s)
+	}
+	c2, c3 := chunk(2), chunk(3)
+	s.bChunks = []ChunkAt{{Hash: c2, Position: 0, Length: straddle}, {Hash: c3, Position: straddle, Length: 2*mib - straddle}}
+	s.bRefs = []entity.ChunkRef{ref(0, straddle, c2, newest, newest), ref(straddle, 2*mib-straddle, c3, newest, newest)}
+	f.intend(s.b)
+	if arm != nil {
+		arm(s)
+	}
+	s.res, s.err = f.commitUnder(s.b, s.file, underKey("k2"), s.bChunks, s.bRefs...)
+	return s
+}
+
+// resolves checks the lookup over [0, 1 MiB) resolves only block want.
+func (s *straddled) resolves(t *testing.T, want entity.BlockName, what string) {
+	t.Helper()
+	for _, sp := range s.f.spans(s.file, 0, mib) {
+		if sp.Class != entity.Carved || sp.Loc.Block != want {
+			t.Errorf("%s: span %+v over [0, 1 MiB) resolves %s, want only %s", what, sp.Extent, sp.Loc.Block, want)
+		}
+	}
+}
+
+// RFC 6 §4.4, R54, D17: a re-offer at A's own newest over A's ref, A under
+// destroyed k1, replaces A's ref even where B carries none of A's chunk: B
+// lands, the lookup over [0, 1 MiB) resolves only B, and A's chunk loses its
+// count. With k1 live the same commit keeps A's ref over [0, 1 MiB). A kept
+// ref's block never read keeps A's unreadable ref and reports it offloaded.
+func TestCommitReplacesAKeptRefUnderDestroyedMaterial(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		for _, destroyed := range []bool{true, false} {
+			f := open(t, nil)
+			s := straddleOver(t, f, ref(0, mib, chunk(1), 5, 5), 5, func(s *straddled) {
+				if destroyed {
+					f.markDestroyed("k1")
+				}
+			}, nil)
+			if s.err != nil {
+				t.Fatalf("commit B, k1 destroyed %v: %v", destroyed, s.err)
+			}
+			if got := s.res.Files[s.file]; !slices.Equal(got, []entity.Extent{entity.ExtentOf(0, 2*mib)}) {
+				t.Errorf("k1 destroyed %v: reported %v, want [0, 2 MiB)", destroyed, got)
+			}
+			rec, _ := f.chunkRec(s.c1)
+			if destroyed {
+				s.resolves(t, s.b, "k1 destroyed")
+				if rec.Refcount != 0 {
+					t.Errorf("A's chunk count %d after its ref was replaced, want 0", rec.Refcount)
+				}
+			} else {
+				s.resolves(t, s.a, "k1 live")
+				if rec.Refcount == 0 {
+					t.Error("k1 live: A's chunk lost its count, want A's ref kept")
+				}
+			}
+			f.checkCounts()
+		}
+	})
+}
+
+// RFC 6 §5.4, R54: k1 marked destroyed by another transaction after B's
+// commit read its snapshot aborts B's commit on the tracked read of the kept
+// ref's block's key record; its retry replaces A's ref.
+func TestCommitAbortsOnADestroyOfAKeptRefsBlock(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		var h *holdKV
+		f := open(t, func(db kv.KV) kv.KV { h = &holdKV{KV: db}; return h })
+		s := straddleOver(t, f, ref(0, mib, chunk(1), 5, 5), 5, nil, func(s *straddled) {
+			hold(h, func() { f.markDestroyed("k1") })
+		})
+		if s.err != nil {
+			t.Fatalf("commit B raced by k1's destroy: %v", s.err)
+		}
+		s.resolves(t, s.b, "k1 destroyed after B's snapshot")
+		f.checkCounts()
+	})
+}
+
+// RFC 6 §4.4, M10, D17: A's ref over [0, 1 MiB) spans versions [3, 7] under
+// destroyed k1; a stale pass at version 5 is refused as live over A's ref,
+// which still covers the range, and reports nothing there. Replacing on any
+// version inside the range serves version 5's bytes where 7's were.
+func TestCommitRefusesAStalePassOverAKeptRefUnderDestroyedMaterial(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		f := open(t, nil)
+		s := straddleOver(t, f, ref(0, mib, chunk(1), 3, 7), 5, func(s *straddled) { f.markDestroyed("k1") }, nil)
+		if s.err != nil {
+			t.Fatalf("commit B: %v", s.err)
+		}
+		s.resolves(t, s.a, "a stale pass")
+		for _, x := range s.res.Files[s.file] {
+			if x.Offset < mib {
+				t.Errorf("reported %v, want nothing over [0, 1 MiB)", s.res.Files[s.file])
+			}
+		}
+		f.checkCounts()
+	})
+}
+
+// D17's decision: a kept ref's block whose key record is missing, deleted
+// rather than marked, is judged as destroyed: B lands and replaces A's ref.
+// Refusing it as the commit's own missing record is refused wedges every
+// re-offer of the file.
+func TestCommitReplacesAKeptRefWhoseKeyRecordIsMissing(t *testing.T) {
+	forBackends(t, func(t *testing.T, open contentFixOpener) {
+		f := open(t, nil)
+		s := straddleOver(t, f, ref(0, mib, chunk(1), 5, 5), 5, func(s *straddled) {
+			if err := f.s.kv.Update(context.Background(), func(tx kv.Txn) error {
+				return tx.Delete(keyRecordKey(f.ns, keys.KeyData, []byte("k1")))
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, nil)
+		if s.err != nil {
+			t.Fatalf("commit B over A, A's record missing: %v", s.err)
+		}
+		s.resolves(t, s.b, "A's key record missing")
+		f.checkCounts()
+	})
+}

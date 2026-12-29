@@ -27,6 +27,10 @@ var (
 	// ErrNamespace is a commit for a file whose share does not count its
 	// content in the block's namespace.
 	ErrNamespace = errors.New("metadata: file not in the block's namespace")
+	// ErrCommitUnderDestroyedMaterial is an offload commit of a block whose
+	// encodings name a material whose key record is marked destroyed: its
+	// body cannot be read, so it must not land.
+	ErrCommitUnderDestroyedMaterial = errors.New("metadata: commit under destroyed material")
 )
 
 // trashRetention is how long a retired block stays recoverable before the
@@ -85,12 +89,21 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 // pass's, counting every chunk as its refs change. The first block to
 // commit a chunk owns its record; a later carrier leaves it alone and its
 // copy is dead weight here, unless the record names a retired or deleted
-// block, which it then repoints to itself.
+// block, or a live one whose encodings name a key record marked destroyed or
+// missing, which it then repoints to itself.
+//
+// The commit reads, tracked, the key record of each material the block's
+// encodings name, and refuses as ErrCommitUnderDestroyedMaterial if any is
+// marked destroyed, and as ErrInconsistent if any is missing, so a destroy
+// that commits first refuses it (RFC 8 §10.4). The result names every
+// material of the blocks its refs read.
 //
 // A file's new ref replaces an existing one only with newer content: one
 // whose newest version falls inside the existing ref's range is already
 // committed and reported offloaded, and one older than the existing ref is
-// refused. Each file's offload fence is read and written, so two commits of
+// refused. An existing ref whose block is under destroyed material is not
+// kept: a new ref at its own newest version replaces it, and one below that
+// is refused (RFC 6 §4.4). Each file's offload fence is read and written, so two commits of
 // one file serialise whatever process runs them. A file that no longer has
 // a record has been released, and its refs are dropped. The commit never
 // touches size, times or an overwrite record: those are the write path's.
@@ -143,20 +156,20 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 		materials += len(e.Material)
 	}
 	if materials > maxBlockMaterials {
-		return nil, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
+		return CommitResult{}, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
 	}
 	named := bc.Name != (entity.BlockName{})
 	if !named {
 		if len(bc.Chunks) > 0 {
-			return nil, fmt.Errorf("%w: a zero-ref commit carries chunks", ErrInconsistent)
+			return CommitResult{}, fmt.Errorf("%w: a zero-ref commit carries chunks", ErrInconsistent)
 		}
 		if len(bc.Encodings) > 0 {
-			return nil, fmt.Errorf("%w: a zero-ref commit carries encodings", ErrInconsistent)
+			return CommitResult{}, fmt.Errorf("%w: a zero-ref commit carries encodings", ErrInconsistent)
 		}
 		for _, fc := range bc.Files {
 			for _, r := range fc.Refs {
 				if !r.IsZeroRef() {
-					return nil, fmt.Errorf("%w: a zero-ref commit carries a ref of chunk %s", ErrInconsistent, r.Chunk)
+					return CommitResult{}, fmt.Errorf("%w: a zero-ref commit carries a ref of chunk %s", ErrInconsistent, r.Chunk)
 				}
 			}
 		}
@@ -166,57 +179,93 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	seen := make(map[entity.ChunkHash]bool, len(bc.Chunks))
 	for _, ch := range bc.Chunks {
 		if seen[ch.Hash] {
-			return nil, fmt.Errorf("%w: block %s carries chunk %s twice", ErrInconsistent, bc.Name, ch.Hash)
+			return CommitResult{}, fmt.Errorf("%w: block %s carries chunk %s twice", ErrInconsistent, bc.Name, ch.Hash)
 		}
 		seen[ch.Hash] = true
 	}
 	if named {
 		if _, ok, err := get(tx, intentKey(ns, bc.Name)); err != nil {
-			return nil, err
+			return CommitResult{}, err
 		} else if !ok {
-			return nil, ErrNoIntent
+			return CommitResult{}, ErrNoIntent
 		}
 		if _, ok, err := get(tx, blockKey(ns, bc.Name)); err != nil {
-			return nil, err
+			return CommitResult{}, err
 		} else if ok {
-			return nil, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
+			return CommitResult{}, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
 		}
 	}
-	n, err := fitting(tx, bc, b, named, seen)
+	if err := ownMaterials(tx, ns, bc.Name, bc.Encodings); err != nil {
+		return CommitResult{}, err
+	}
+	m := newMaterials(tx, ns, bc.Name)
+	m.use(bc.Encodings)
+
+	// Chunk records: create the missing, repoint those naming a block that
+	// is gone or going, or one under destroyed material.
+	recs, blockOf, err := chunksOf(tx, ns, bc.Chunks)
 	if err != nil {
-		return nil, err
+		return CommitResult{}, err
+	}
+	repoint := make([]bool, len(bc.Chunks))
+	blocks := map[entity.BlockName]*entity.Block{}
+	leaving := map[entity.BlockName]bool{} // live blocks a counted chunk leaves
+	for i := range bc.Chunks {
+		rec, ok := recs[i].rec, recs[i].ok
+		if repoint[i] = !ok; !ok {
+			continue
+		}
+		blk, found, err := blockOf(rec.Block)
+		if err != nil {
+			return CommitResult{}, err
+		}
+		if repoint[i] = !found || blk.State != entity.BlockLive; repoint[i] {
+			continue
+		}
+		// decision: a chunk whose live block's encodings name a key record
+		// marked destroyed, or missing, is repointed to this block, as one
+		// whose block is not live is, so the commit's refs read the copy
+		// under current material rather than one no key can read (RFC 8
+		// §10.4). A missing record is judged as destroyed, as a kept ref's
+		// is: refusing would keep every later carrier of the chunk from
+		// landing. Its count moves with it, so the old block's live count
+		// drops. Withdraw this if a block's live material can ever read as
+		// missing.
+		if repoint[i], err = m.under(blk); err != nil {
+			return CommitResult{}, err
+		}
+		if repoint[i] && rec.Refcount > 0 {
+			leaving[rec.Block] = true
+		}
+	}
+	n, err := fitting(tx, bc, b, named, seen, len(leaving)*retireKeys, m)
+	if err != nil {
+		return CommitResult{}, err
 	}
 	if named {
 		if err := tx.Delete(intentKey(ns, bc.Name)); err != nil {
-			return nil, err
+			return CommitResult{}, err
 		}
 	}
 
-	// Chunk records: create the missing, repoint those naming a block that
-	// is gone or going.
-	recs, state, err := chunksOf(tx, ns, bc.Chunks)
-	if err != nil {
-		return nil, err
-	}
 	owned := map[entity.ChunkHash]bool{}
 	var preLive int64
 	for i, ch := range bc.Chunks {
-		rec, ok := recs[i].rec, recs[i].ok
-		repoint := !ok
-		if ok {
-			st, err := state(rec.Block)
-			if err != nil {
-				return nil, err
+		rec := recs[i].rec
+		if repoint[i] {
+			if leaving[rec.Block] && rec.Refcount > 0 {
+				old, err := loadBlock(tx, ns, rec.Block, blocks)
+				if err != nil {
+					return CommitResult{}, err
+				}
+				old.Live--
 			}
-			repoint = st != entity.BlockLive
-		}
-		if repoint {
 			// A repointed record keeps its count: refs naming the chunk read
 			// this block's copy from now on, so they count toward its live.
 			rec.Hash, rec.Block, rec.Position, rec.Length = ch.Hash, bc.Name, ch.Position, ch.Length
 			rec.Stamp = newStamp()
 			if err := tx.Set(chunkKey(ns, ch.Hash), encodeChunk(rec)); err != nil {
-				return nil, err
+				return CommitResult{}, err
 			}
 			owned[ch.Hash] = true
 			if rec.Refcount > 0 {
@@ -226,20 +275,20 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	}
 
 	delta := counts{}
-	out := CommitResult{}
+	out := CommitResult{Files: map[entity.FileID][]entity.Extent{}}
 	for _, fc := range bc.Files[:n] {
-		done, err := commitFile(tx, ns, fc, delta)
+		done, err := commitFile(tx, ns, fc, delta, m)
 		if err != nil {
-			return nil, err
+			return CommitResult{}, err
 		}
 		if len(done) > 0 {
-			out[fc.File] = done
+			out.Files[fc.File] = done
 		}
 	}
+	out.Materials = m.read()
 
 	// The block record, with live counting the chunk records it owns that
 	// any ref names.
-	blocks := map[entity.BlockName]*entity.Block{}
 	block := entity.Block{Name: bc.Name, Size: bc.Size, Live: preLive, Carried: make([]entity.Carried, len(bc.Chunks)), Encodings: bc.Encodings}
 	for i, ch := range bc.Chunks {
 		block.Carried[i] = entity.Carried{Hash: ch.Hash, Length: ch.Length}
@@ -248,7 +297,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 		blocks[bc.Name] = &block
 	}
 	if err := applyCounts(tx, ns, delta, blocks); err != nil {
-		return nil, err
+		return CommitResult{}, err
 	}
 	if named && block.Live == 0 {
 		// Born dead: every chunk adopted or every ref dropped. No later
@@ -277,10 +326,17 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // live file's ref charges its chunk's record in NewRef; one no applied ref
 // names is charged a key of its own. A ref of a chunk the block does not
 // carry is charged a key more: the block its record names may be
-// resurrected, its GC index key deleted.
-func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity.ChunkHash]bool) (int, error) {
+// resurrected, its GC index key deleted. leaving is the keys the block's
+// own repoints write besides: the record of each live block a counted
+// chunk leaves, and its GC index key should it retire.
+//
+// decision: the floor does not count leaving, so at K's floor a one-chunk
+// block that repoints a counted chunk from a live block under destroyed
+// material passes K and is refused as ErrLimits. Count a repoint in the
+// floor if a backend at the floor is ever seen to offload under a destroy.
+func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity.ChunkHash]bool, leaving int, m *materials) (int, error) {
 	unnamed := maps.Clone(carried)
-	keys := len(unnamed) * chunkKeys
+	keys := len(unnamed)*chunkKeys + leaving
 	if named {
 		keys += b.Block
 	}
@@ -296,7 +352,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 	}
 	for i, fc := range bc.Files {
 		// The carried chunks fc's refs adopt take back at most one key each.
-		n, err := fileCost(tx, fc, b, b.K-keys+len(unnamed)*chunkKeys)
+		n, err := fileCost(tx, fc, b, b.K-keys+len(unnamed)*chunkKeys, m)
 		if err != nil {
 			return 0, err
 		}
@@ -333,7 +389,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // their chunks share one block, which the plan's Replaced also counts per
 // ref, so a commit over many refs of one block is charged a retirement per
 // ref. Charge one retirement per block when such files are seen held back.
-func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
+func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int, m *materials) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
 	}
@@ -360,8 +416,19 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 			}
 			for _, e := range existing {
 				if !e.Newest.Less(nr.Newest) {
-					n += refKeys
-					continue
+					// A ref kept under destroyed material at nr's newest is
+					// cut as an older one is (replaceRefs).
+					act := refKeep
+					if e.Newest == nr.Newest {
+						var err error
+						if act, err = m.kept(e, nr); err != nil {
+							return 0, err
+						}
+					}
+					if act != refReplace {
+						n += refKeys
+						continue
+					}
 				}
 				over := e.Extent().Intersect(part)
 				deleted := 1
@@ -397,9 +464,10 @@ type storedChunk struct {
 }
 
 // chunksOf reads the records of chunks in one batch, and the blocks those
-// name in a second: on a remote store each read is a round trip. state
-// answers a block's state from that batch, reading one it doesn't hold.
-func chunksOf(tx kv.Txn, ns entity.NamespaceID, chunks []ChunkAt) ([]storedChunk, func(entity.BlockName) (entity.BlockState, error), error) {
+// name in a second: on a remote store each read is a round trip. blockOf
+// answers a block's record from that batch, reading one it doesn't hold,
+// found false when it was pruned.
+func chunksOf(tx kv.Txn, ns entity.NamespaceID, chunks []ChunkAt) ([]storedChunk, func(entity.BlockName) (entity.Block, bool, error), error) {
 	ks := make([][]byte, len(chunks))
 	for i, ch := range chunks {
 		ks[i] = chunkKey(ns, ch.Hash)
@@ -428,34 +496,32 @@ func chunksOf(tx kv.Txn, ns entity.NamespaceID, chunks []ChunkAt) ([]storedChunk
 	if err != nil {
 		return nil, nil, err
 	}
-	state := func(name entity.BlockName) (entity.BlockState, error) {
+	blockOf := func(name entity.BlockName) (entity.Block, bool, error) {
 		i, held := at[name]
 		if !held {
-			return blockState(tx, ns, name)
+			return blockRecord(tx, ns, name)
 		}
 		if blocks[i] == nil {
-			return entity.BlockDeleted, nil // pruned: gone
+			return entity.Block{}, false, nil // pruned: gone
 		}
 		blk, err := decodeBlock(name, blocks[i])
-		return blk.State, err
+		return blk, err == nil, err
 	}
-	return recs, state, nil
+	return recs, blockOf, nil
 }
 
-func blockState(r kv.Reader, ns entity.NamespaceID, name entity.BlockName) (entity.BlockState, error) {
+// blockRecord reads block name's record, found false when it was pruned.
+func blockRecord(r kv.Reader, ns entity.NamespaceID, name entity.BlockName) (entity.Block, bool, error) {
 	b, ok, err := get(r, blockKey(ns, name))
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return entity.BlockDeleted, nil // pruned: gone
+	if err != nil || !ok {
+		return entity.Block{}, false, err
 	}
 	blk, err := decodeBlock(name, b)
-	return blk.State, err
+	return blk, err == nil, err
 }
 
 // commitFile applies one file's refs and returns the extents now offloaded.
-func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) ([]entity.Extent, error) {
+func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts, m *materials) ([]entity.Extent, error) {
 	share, file := fc.Share, fc.File
 	gen, err := generationOf(tx, share, ns)
 	if err != nil {
@@ -500,7 +566,7 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 		}
 		nr.File, nr.NSGen, nr.Died = file, gen, 0
 		for _, part := range all.visible(nr.Newest, nr.Extent()) {
-			applied, err := replaceRefs(tx, ns, share, nr.Clip(part), delta, all)
+			applied, err := replaceRefs(tx, ns, share, nr.Clip(part), delta, all, m)
 			if err != nil {
 				return nil, err
 			}
@@ -536,7 +602,10 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 // existing ref with older content it replaces the overlapped part; where the
 // existing ref's versions include nr's newest, that part is already
 // committed; where the existing ref is newer, that part of nr is refused.
-// It returns the extents of nr now offloaded.
+// It returns the extents of nr now offloaded. With m, an offload commit's,
+// an existing ref whose block is under destroyed material is not kept (see
+// materials.replaces), and m records the materials of each block nr's
+// chunk and every kept ref's read; a clone passes none.
 //
 // ponytail: each ref the commit writes looks up the refs it overlaps with
 // its own seek and scan, so a 64-chunk block opens 128 iterators, about 8 ms
@@ -546,7 +615,7 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 // from that one view, when the offload benchmark is gated, or when writes
 // to a block's files are seen to wait on the guards the commit holds
 // meanwhile (about 130 ms at the 1024-chunk cap).
-func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks) ([]entity.Extent, error) {
+func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks, m *materials) ([]entity.Extent, error) {
 	existing, err := refsOver(tx, share, nr.File, nr.Extent())
 	if err != nil {
 		return nil, err
@@ -558,16 +627,24 @@ func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr enti
 		if over.Offset > cursor {
 			write = append(write, entity.ExtentOf(cursor, over.Offset))
 		}
+		act := refRefuse // older than what is there
 		switch {
 		case e.Newest.Less(nr.Newest):
+			act = refReplace
+		case !nr.Newest.Less(e.Oldest):
+			var err error
+			if act, err = m.kept(e, nr); err != nil {
+				return nil, err
+			}
+		}
+		switch act {
+		case refReplace:
 			write = append(write, over)
 			if err := cutRef(tx, ns, share, e, over, delta, ms); err != nil {
 				return nil, err
 			}
-		case !nr.Newest.Less(e.Oldest):
+		case refKeep:
 			committed = append(committed, over)
-		default:
-			// Older than what is there: refused as live.
 		}
 		cursor = over.End()
 	}
@@ -576,6 +653,11 @@ func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr enti
 	}
 	for _, w := range entity.MergeExtents(write) {
 		if err := putRef(tx, ns, share, nr.Clip(w), delta); err != nil {
+			return nil, err
+		}
+	}
+	if len(write) > 0 {
+		if err := m.reads(nr); err != nil {
 			return nil, err
 		}
 	}
@@ -746,4 +828,191 @@ func newStamp() uint64 {
 	var b [8]byte
 	rand.Read(b[:])
 	return binary.BigEndian.Uint64(b[:])
+}
+
+// stateDestroyed is a key record's state once its material is destroyed or
+// declared lost (RFC 5 Appendix B.2).
+const stateDestroyed = "destroyed"
+
+// keyRecordState reads, tracked, the state of m's key record in ns from its
+// state byte, never the provider's codec; ok is false when there is none,
+// a kind RFC 5 does not name included.
+func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (state string, ok bool, err error) {
+	kind, named := keyRecordKinds[m.Kind]
+	if !named {
+		return "", false, nil
+	}
+	key := keyRecordKey(ns, kind, []byte(m.ID))
+	v, ok, err := get(tx, key)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	row, err := decodeKeyRecord(keyRecordPrefix(ns), kv.KeyValue{Key: key, Value: v})
+	return row.State, err == nil, err
+}
+
+// ownMaterials refuses the commit of block name if a material its encodings
+// name has a key record marked destroyed, or none, reading each tracked: a
+// destroy that commits first, which marks the record, refuses the commit,
+// and one ordered after finds the block committed (RFC 8 §10.4).
+//
+// decision: the commit refuses only on a key record marked destroyed. A
+// loss no operator has declared yet marks no record, so a commit under it
+// still lands; the notice's Unmark and the reseed keep its extents held
+// once the loss is declared. Withdraw this if an undeclared loss is found
+// to commit a block that no copy can read.
+//
+// decision: a material with no key record refuses the commit as
+// ErrInconsistent, failing closed: the provider writes a record before it
+// hands out any material, so a block naming one without is a store that
+// contradicts itself, and landing it would let eviction drop the only copy
+// a key the store does not know could read. Withdraw this if material can
+// ever be pinned before its record commits.
+func ownMaterials(tx kv.Txn, ns entity.NamespaceID, name entity.BlockName, encs []entity.Encoding) error {
+	for _, e := range encs {
+		for _, m := range e.Material {
+			state, ok, err := keyRecordState(tx, ns, m)
+			switch {
+			case err != nil:
+				return err
+			case !ok:
+				return fmt.Errorf("%w: block %s names %s %q, which has no key record", ErrInconsistent, name, m.Kind, m.ID)
+			case state == stateDestroyed:
+				return fmt.Errorf("%w: block %s names %s %q", ErrCommitUnderDestroyedMaterial, name, m.Kind, m.ID)
+			}
+		}
+	}
+	return nil
+}
+
+// What replaceRefs does with the part of an existing ref a new one overlaps.
+type refAct uint8
+
+const (
+	refRefuse  refAct = iota // the new ref's part is refused as live
+	refKeep                  // already committed: reported offloaded, nothing written
+	refReplace               // the existing part is cut and the new ref written over it
+)
+
+// materials judges, within one offload commit, the blocks whose chunks the
+// commit's refs adopt or keep, and gathers the materials of every block its
+// refs read. A nil *materials judges nothing and gathers nothing.
+type materials struct {
+	tx    kv.Txn
+	ns    entity.NamespaceID
+	self  entity.BlockName // the committing block, whose encodings the commit checked
+	stale map[entity.BlockName]bool
+	used  map[entity.MaterialRef]bool
+}
+
+func newMaterials(tx kv.Txn, ns entity.NamespaceID, self entity.BlockName) *materials {
+	return &materials{tx: tx, ns: ns, self: self, stale: map[entity.BlockName]bool{}, used: map[entity.MaterialRef]bool{}}
+}
+
+// under reports whether blk's encodings name a key record marked destroyed,
+// or missing, reading each tracked once per commit.
+func (m *materials) under(blk entity.Block) (bool, error) {
+	if stale, ok := m.stale[blk.Name]; ok {
+		return stale, nil
+	}
+	stale := false
+	for _, e := range blk.Encodings {
+		for _, ref := range e.Material {
+			state, ok, err := keyRecordState(m.tx, m.ns, ref)
+			if err != nil {
+				return false, err
+			}
+			stale = stale || !ok || state == stateDestroyed
+		}
+	}
+	m.stale[blk.Name] = stale
+	return stale, nil
+}
+
+// use records the materials encs name as read by the commit's refs.
+func (m *materials) use(encs []entity.Encoding) {
+	if m == nil {
+		return
+	}
+	for _, e := range encs {
+		for _, ref := range e.Material {
+			m.used[ref] = true
+		}
+	}
+}
+
+// read is every material use recorded, each once, in kind and ID order.
+func (m *materials) read() []entity.MaterialRef {
+	out := slices.Collect(maps.Keys(m.used))
+	slices.SortFunc(out, func(a, b entity.MaterialRef) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID), bytes.Compare(a.Fingerprint[:], b.Fingerprint[:]))
+	})
+	return out
+}
+
+// blockOf is the record of the block chunk h's record names, found false
+// when either record is missing or the block is the committing one.
+func (m *materials) blockOf(h entity.ChunkHash) (entity.Block, bool, error) {
+	b, ok, err := get(m.tx, chunkKey(m.ns, h))
+	if err != nil || !ok {
+		return entity.Block{}, false, err
+	}
+	rec, err := decodeChunk(h, b)
+	if err != nil || rec.Block == m.self {
+		return entity.Block{}, false, err
+	}
+	return blockRecord(m.tx, m.ns, rec.Block)
+}
+
+// reads records the materials of the block r's chunk record names.
+func (m *materials) reads(r entity.ChunkRef) error {
+	if m == nil || r.IsZeroRef() {
+		return nil
+	}
+	blk, ok, err := m.blockOf(r.Chunk)
+	if ok {
+		m.use(blk.Encodings)
+	}
+	return err
+}
+
+// kept is what a commit does with existing ref e, whose versions include
+// nr's newest: keep it as already committed, recording its block's
+// materials, unless that block is under destroyed material.
+//
+// decision: a ref kept under destroyed material, its block's key record
+// marked destroyed or missing, is replaced by a new ref at its own newest,
+// the version a re-offer of the same content carries, and any new ref below
+// that is refused as live, its extent unreported (RFC 6 §4.4). Kept, it
+// would name a body no key can read while the commit reports its extent
+// offloaded, and eviction could drop the only readable copy; replacing it
+// on any version inside its range would serve a stale pass's older bytes
+// (RFC 6 M10). A missing record is judged as destroyed, not refused: the
+// replacement lands the content under current material, where a refusal
+// would keep every later re-offer of the extent from landing. Withdraw this
+// if a kept ref's block can be under destroyed material and still readable.
+//
+// ponytail: a kept ref spanning versions whose re-cut chunk holds only older
+// ones is refused on every re-offer, its extent Dirty and the file retried,
+// since the commit cannot tell a re-offer from a stale pass by one newest
+// per ref. Record a version per byte range when such a file is seen stuck.
+func (m *materials) kept(e, nr entity.ChunkRef) (refAct, error) {
+	if m == nil || e.IsZeroRef() {
+		return refKeep, nil
+	}
+	blk, ok, err := m.blockOf(e.Chunk)
+	if err != nil || !ok {
+		return refKeep, err
+	}
+	stale, err := m.under(blk)
+	switch {
+	case err != nil:
+		return refKeep, err
+	case !stale:
+		m.use(blk.Encodings)
+		return refKeep, nil
+	case e.Newest == nr.Newest:
+		return refReplace, nil
+	}
+	return refRefuse, nil
 }

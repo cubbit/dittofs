@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -28,6 +29,7 @@ func TestCommitRecordsEncodings(t *testing.T) {
 	file := f.file(mib)
 	a := chunk(1)
 	name := f.name()
+	f.recordKeys(census(), "current")
 	if _, err := f.tryCommitEncoded(name, file, census(), carry(a), ref(0, mib, a, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +83,10 @@ func TestCommitRefusesTooManyMaterials(t *testing.T) {
 		t.Errorf("refused commit wrote chunk %s", a)
 	}
 	at := []entity.Encoding{{Transform: 2, Material: make([]entity.MaterialRef, maxBlockMaterials)}}
+	for i := range at[0].Material {
+		at[0].Material[i] = entity.MaterialRef{Kind: "data-key", ID: fmt.Sprintf("k%d", i)}
+	}
+	f.recordKeys(at, "current")
 	if _, err := f.tryCommitEncoded(name, file, at, carry(a), ref(0, mib, a, 1, 1)); err != nil {
 		t.Fatalf("commit naming %d materials after the refusal: %v", maxBlockMaterials, err)
 	}

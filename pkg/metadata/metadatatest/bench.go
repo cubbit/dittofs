@@ -379,7 +379,7 @@ func (f *bfs) commitBlock(b *testing.B, nsID entity.NamespaceID, file entity.Fil
 	if err != nil {
 		b.Fatal(err)
 	}
-	if len(res[file]) == 0 {
+	if len(res.Files[file]) == 0 {
 		b.Fatalf("commit of block %d applied nothing to its file", seq)
 	}
 }

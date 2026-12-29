@@ -1129,7 +1129,10 @@ counted in its `live`. A block all of whose chunks were adopted, or whose refs
 were all dropped, commits with `live` at zero; its creating commit **MUST**
 retire it ([§7.1](#7.1%20Conditional%20retirement)), since no later refcount change can reach it. A commit
 that carries a chunk whose record names a `retired` or `deleted` block repoints
-the record to itself ([§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence)). Counting on a record the commit's own block also
+the record to itself ([§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence)), and so does one whose record names a `live` block
+whose `encodings` name a key record marked destroyed or missing, moving the
+chunk's count to itself, so its refs read the copy under current material
+([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)). Counting on a record the commit's own block also
 carries is not deduplication: the bytes were put, and no lookup decided
 anything, so it stays in the first release ([RFC 0 §3.1](rfc-0-data-lifecycle.md#3.1%20Deduplication)).
 
@@ -1500,7 +1503,7 @@ The gating reads in this document, and the key each conflicts on:
 | primary's node lease, every fenced commit **(cluster)** ([RFC 0 §1.4](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)) | `Node(primary)`, guarded | the claim of a takeover, which marks it lapsed; the node acquiring a new lease |
 | removals an offload commit honours ([§4.1](#4.1%20What%20one%20commit%20records)) | the removals scan, covered by `F_o(file)` | every removal writes `F_o` |
 | put intent ([§7.6](#7.6%20Put%20intents)) | `Intent(name)` | the commit and an abandonment both delete it |
-| material destroyed, offload commit ([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)) | the key record of each material the block's `encodings` name, and of each material the `encodings` of a kept ref's block name (a ref the commit would keep as already committed, [§4.4](#4.4%20Commits%20for%20one%20file%20apply%20in%20order)), a tracked read, since the commit needs its `destroyed` mark | the destroy, which marks the record, and a master-key destroy, which marks every record its key wraps ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)) |
+| material destroyed, offload commit ([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)) | the key record of each material the block's `encodings` name, of each material the `encodings` of an adopted chunk's block name (a carried chunk whose record names an older live block, [§4.1](#4.1%20What%20one%20commit%20records)), and of each material the `encodings` of a kept ref's block name (a ref the commit would keep as already committed, [§4.4](#4.4%20Commits%20for%20one%20file%20apply%20in%20order)), a tracked read, since the commit needs its `destroyed` mark | the destroy, which marks the record, and a master-key destroy, which marks every record its key wraps ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)) |
 | the deleter's move, resurrection by adoption ([§7.1](#7.1%20Conditional%20retirement), [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence)) | `Block(name)` | both transactions write it |
 | the deleter's check that no ref names a chunk ([§7.1](#7.1%20Conditional%20retirement)) | `Chunk(hash)`, guarded; the reverse prefix itself is not tracked | every transaction adding a ref writes `Chunk(hash)` |
 | audit lowering a count ([§7.5](#7.5%20Audit)) | `Chunk(hash)` stamp | every ref change writes it |
@@ -2666,7 +2669,12 @@ type BlockCommit struct {
 
 // CommitResult says, per file, which extents are now offloaded: applied refs and
 // refs found already committed (§4.4). Dropped and refused refs are absent.
-type CommitResult map[FileID][]Extent
+// Materials names every material of the blocks its refs read: its own, and
+// those whose chunks its refs adopt or keep (RFC 8 §10.4).
+type CommitResult struct {
+    Files     map[FileID][]Extent
+    Materials []MaterialRef
+}
 
 // PendingExistence is one file's existence to commit (§3.4): its writes and
 // synced losses above applied, in version order, from the engine's pending
@@ -2830,7 +2838,8 @@ var (
     ErrChunkDeleted = errors.New("blockmeta: adopted chunk deleted")   // §7.2
     ErrNoIntent     = errors.New("blockmeta: put intent absent")       // §7.6
     ErrStaleEpoch   = errors.New("blockmeta: primary epoch not current") // §4.1
-    ErrInconsistent = errors.New("blockmeta: store inconsistent")      // §6.3 underflow, §6.5 history key, §4.1 block exists
+    ErrInconsistent = errors.New("blockmeta: store inconsistent")      // §6.3 underflow, §6.5 history key, §4.1 block exists, §5.4 a material with no key record
+    ErrCommitUnderDestroyedMaterial = errors.New("blockmeta: commit under destroyed material") // §5.4: a material the block's encodings name is marked destroyed
 )
 ```
 

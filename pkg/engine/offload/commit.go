@@ -2,11 +2,11 @@ package offload
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
@@ -53,10 +53,14 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// waiting, and answer the file Retry, if removals are seen to stall
 	// passes or writes to wait on commits.
 	//
-	// decision: neither the commit nor the mark checks the namespace's key
-	// records for destroyed material (RFC 8 §10.4). Add both with the key
-	// lifecycle's destruction; until then nothing evicts what a pass
-	// reported, so no read depends on a block whose material was destroyed.
+	// decision: the store's commit refuses a block under destroyed material,
+	// reading the key records its encodings name and those of the blocks its
+	// refs adopt or keep (RFC 8 §10.4), and the refusal fails the commit, so
+	// the attempt is abandoned and its extents stay Dirty for a pass under
+	// current material, its files Retry with the refusal as any failed
+	// commit's are. The mark does not yet check the materials the result
+	// names: nothing evicts what a pass reported until it does, so no read
+	// depends on a block whose material a destroy reported after the commit.
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
@@ -67,7 +71,7 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 		return fmt.Errorf("offload: commit block %x: %w", name, err)
 	}
 	for _, fc := range bc.Files {
-		done := res[fc.File]
+		done := res.Files[fc.File]
 		if len(done) == 0 {
 			continue
 		}
@@ -173,10 +177,8 @@ func fileCommits(p Pass, offers map[journal.FileID]journal.Offer, refs []carver.
 // overlap is the elements of xs, in offset order, whose extents meet
 // [off, end).
 func overlap[T any](xs []T, ext func(T) journal.Extent, off, end int64) []T {
-	i, _ := slices.BinarySearchFunc(xs, off, func(x T, o int64) int {
-		e := ext(x)
-		return cmp.Compare(e.Off+e.Len, o+1) // the first that ends past off
-	})
+	// The first that ends past off.
+	i := sort.Search(len(xs), func(i int) bool { e := ext(xs[i]); return e.Off+e.Len > off })
 	k := i
 	for k < len(xs) && ext(xs[k]).Off < end {
 		k++

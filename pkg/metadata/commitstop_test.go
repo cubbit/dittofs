@@ -37,7 +37,7 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("zero-ref commit: %v", err)
 	}
-	if got := res[file]; len(got) != 1 || got[0] != entity.ExtentOf(0, mib) {
+	if got := res.Files[file]; len(got) != 1 || got[0] != entity.ExtentOf(0, mib) {
 		t.Errorf("zero-ref commit reported %v, want [0, 1 MiB)", got)
 	}
 	// The fence, the old ref and its reverse key deleted, the zero ref, A's
@@ -172,7 +172,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit over K: %v", err)
 	}
-	if len(res) != 1 || len(res[f1]) != 1 || res[f1][0] != entity.ExtentOf(0, mib) {
+	if len(res.Files) != 1 || len(res.Files[f1]) != 1 || res.Files[f1][0] != entity.ExtentOf(0, mib) {
 		t.Errorf("commit over K reported %v, want the first file only", res)
 	}
 	if r := f.refs(f1); len(r) != 1 || r[0].Chunk != c1 {
@@ -197,7 +197,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit of a cut of many pieces: %v", err)
 	}
-	if len(res) != 0 {
+	if len(res.Files) != 0 {
 		t.Errorf("commit of a cut of many pieces reported %v, want none: the file passes K", res)
 	}
 	if r := f.refs(fm); len(r) != 1 || r[0].Chunk != m {
@@ -213,7 +213,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit of a ref split by removals: %v", err)
 	}
-	if len(res) != 0 || len(f.refs(fs)) != 0 {
+	if len(res.Files) != 0 || len(f.refs(fs)) != 0 {
 		t.Errorf("commit of a ref split by removals reported %v, refs %+v, want neither: the file passes K", res, f.refs(fs))
 	}
 
@@ -236,7 +236,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit of a ref resurrecting a block: %v", err)
 	}
-	if len(res) != 1 || len(res[fa]) != 1 || res[fa][0] != entity.ExtentOf(0, mib) {
+	if len(res.Files) != 1 || len(res.Files[fa]) != 1 || res.Files[fa][0] != entity.ExtentOf(0, mib) {
 		t.Errorf("commit of a ref resurrecting a block reported %v, want the adopting file only", res)
 	}
 	if blk, _ := f.block(ub); blk.State != entity.BlockRetired {
@@ -271,7 +271,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if w := counts.TakeUpdates().MostWrites; w > k {
 		t.Errorf("zero-ref commit over K wrote %d keys, want at most K %d", w, k)
 	}
-	if len(res) != 1 || len(res[z[0]]) != 1 || res[z[0]][0] != entity.ExtentOf(0, mib) {
+	if len(res.Files) != 1 || len(res.Files[z[0]]) != 1 || res.Files[z[0]][0] != entity.ExtentOf(0, mib) {
 		t.Errorf("zero-ref commit over K reported %v, want the first file's [0, 1 MiB) only", res)
 	}
 	for _, id := range z[1:] {
@@ -298,7 +298,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		if err != nil {
 			t.Fatalf("K %d: commit of two cuts of one ref: %v", tc.k, err)
 		}
-		if applied := len(got[fe]) > 0; applied != tc.applied {
+		if applied := len(got.Files[fe]) > 0; applied != tc.applied {
 			t.Errorf("K %d: commit of two cuts of one ref reported %v, want applied %v", tc.k, got, tc.applied)
 		}
 		g.checkCounts()
@@ -325,7 +325,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		if err != nil {
 			t.Fatalf("K %d: commit of a cut retiring a block: %v", tc.k, err)
 		}
-		if applied := len(got[fe]) > 0; applied != tc.applied {
+		if applied := len(got.Files[fe]) > 0; applied != tc.applied {
 			t.Errorf("K %d: commit of a cut retiring a block reported %v, want applied %v", tc.k, got, tc.applied)
 		}
 		if blk, ok := g.block(ke); !ok || (blk.State == entity.BlockRetired) != tc.applied {
@@ -419,11 +419,11 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			if err != nil {
 				t.Fatalf("K %d: commit of %s: %v", k, tc.what, err)
 			}
-			if applied, want := len(got[fe]) > 0, k == tc.k; applied != want {
+			if applied, want := len(got.Files[fe]) > 0, k == tc.k; applied != want {
 				t.Errorf("K %d: commit of %s reported %v, want applied %v", k, tc.what, got, want)
 			}
 			if k == tc.k {
-				if got := got[fe]; len(got) != 1 || got[0] != tc.ext {
+				if got := got.Files[fe]; len(got) != 1 || got[0] != tc.ext {
 					t.Errorf("K %d: commit of %s reported %v for its file, want [%v]", k, tc.what, got, tc.ext)
 				}
 			}
@@ -462,7 +462,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit of one ref over %d small ones: %v", smallRefs, err)
 	}
-	if len(got) != 0 {
+	if len(got.Files) != 0 {
 		t.Errorf("commit of one ref over %d small ones at K %d reported %v, want none", smallRefs, k, got)
 	}
 	if read, want := bc.Take().Scanned, (k-b.Block-b.File-b.NewRef)/refKeys+1; read > want {
