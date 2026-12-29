@@ -574,7 +574,8 @@ func flagsRefuse(f vfs.File, off int64, appendable bool) bool {
 // append data admits as well as write data.
 //
 // The clear takes the change's own access: through an open t names by its ID,
-// that open's grant.
+// that open's grant, whose privilege leaves the bits as a privileged caller's
+// own does (RFC 19 §3.5).
 //
 // decision: any other is judged by ClearSetIDOpened on the file as it is now, so
 // a file's owner clears setid after a chmod as the change itself is allowed, and
@@ -590,6 +591,9 @@ func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, t vfs.Target,
 	grant, err := fs.grantOf(ctx, a, t)
 	if err != nil {
 		return false, err
+	}
+	if grant != nil && grant.Privileged { // whatever its caller has lost since
+		return false, nil
 	}
 	if _, err := fs.meta.Files().ClearSetIDOpened(ctx, a.caller.Identity, t.H, appends, grant); err != nil {
 		return false, storeErr(err)

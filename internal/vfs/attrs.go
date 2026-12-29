@@ -413,8 +413,8 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if want != 0 {
 		var err error
-		if grant == nil && !viaOpen && turnsLockFlags(f, ch) {
-			err = storeErr(fs.authz.DecideLockFlags(ctx, a.caller, t.H))
+		if !viaOpen && turnsLockFlags(f, ch) {
+			err = storeErr(fs.authz.DecideLockFlags(ctx, a.caller, t.H, grant))
 		} else {
 			err = fs.decide(ctx, a, vfs.OpSetAttr, t.H, want, grant)
 		}
