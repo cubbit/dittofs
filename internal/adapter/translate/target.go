@@ -15,6 +15,10 @@ import (
 // store bounds a target, so one may be longer.
 const MaxTarget = (math.MaxUint16 - 12) / (2 * 2)
 
+// unitBytes is the most bytes of UTF-8 one UTF-16 code unit takes: a surrogate
+// pair, two units, takes four.
+const unitBytes = 3
+
 // ErrTarget is a symbolic link whose target SMB cannot show: a component of
 // it is a name SMB hides, or it is longer than MaxTarget.
 var ErrTarget = errors.New("translate: a symbolic link's target that SMB cannot show")
@@ -25,6 +29,9 @@ var ErrTarget = errors.New("translate: a symbolic link's target that SMB cannot 
 // link's directory, not at a root. A target with a component NameToSMB hides is
 // ErrTarget, never shown altered.
 func TargetToSMB(stored []byte, rule vfs.NameRule) (shown string, relative bool, err error) {
+	if len(stored) > unitBytes*MaxTarget { // longer than MaxTarget however it is spelled
+		return "", false, ErrTarget
+	}
 	parts := strings.Split(string(stored), "/")
 	for i, p := range parts {
 		if p == "" || p == "." || p == ".." {
