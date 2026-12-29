@@ -178,6 +178,8 @@ func TestEveryPrincipalHasItsSID(t *testing.T) {
 		{"system", vfs.System, sidBytes(5, 18)},
 		{"anonymous", vfs.AnonymousPrincipal, sidBytes(5, 7)},
 		{"root", vfs.RootPrincipal, sidBytes(22, 1, 0)},
+		{"root's group", vfs.RootGroupPrincipal, sidBytes(22, 2, 0)},
+		{"anonymous's group", vfs.AnonymousGroupPrincipal, sidBytes(22, 2, 65534)},
 		{"a user", r.alice, r.aliceSID},
 		{"a group", r.staff, r.staffSID},
 	} {
