@@ -189,23 +189,26 @@ func TestAControlCodesFileID(t *testing.T) {
 			name          string
 			id            wire.FileID
 			open, nothing core.Status // of a code that takes an open, and of one that takes none
+			pipe          bool        // the open is a named pipe's
 		}{
-			{"an open", id, statusNotSupported, statusInvalidParameter},
-			{"another tree's open", other, statusFileClosed, statusInvalidParameter},
-			{"no open", wire.FileID{Persistent: 1 << 40, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
-			{"half all ones", wire.FileID{Persistent: relatedID.Persistent, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
-			{"all ones", relatedID, statusFileClosed, noOpen},
+			{"an open", id, statusNotSupported, statusInvalidParameter, false},
+			{"a named pipe's open", id, statusNotSupported, statusInvalidParameter, true},
+			{"another tree's open", other, statusFileClosed, statusInvalidParameter, false},
+			{"no open", wire.FileID{Persistent: 1 << 40, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter, false},
+			{"half all ones", wire.FileID{Persistent: relatedID.Persistent, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter, false},
+			{"all ones", relatedID, statusFileClosed, noOpen, false},
 		} {
 			want := c.nothing
 			if noOpen == none {
 				want = c.open
 			}
-			if s, ok := served[code]; ok && c.id == id {
+			onPipe := code == copychunk || code == copychunkWrite // the codes a pipe takes too
+			if s, ok := served[code]; ok && c.id == id && (!c.pipe || onPipe) {
 				want = s
 			}
-			f.state.Current = nil
+			f.state.Current, f.state.Tree.Pipe = nil, c.pipe
 			var due adaptertest.Expect
-			if code == setSparse && c.id == id { // which takes no input for a set
+			if code == setSparse && c.id == id && !c.pipe { // which takes no input for a set
 				due.Call = vfs.OpSetAttr
 			}
 			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state, Expect: due})

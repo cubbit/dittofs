@@ -201,8 +201,8 @@ Sources are RFC 22 sections unless they name another document.
 - **D5. An allocated range query stops at 4096 ranges, 64 KiB of reply.** Each range costs two
   admitted `Seek` calls, and 8 MiB of output would ask a million. A client
   continues from the last range, as it must after any overflow. The Linux client asks 1024 at most. At the deadline
-  the ranges found are answered the same way, and with none found the `Seek`'s error. The loop also
-  ends if a `Seek` does not move forward. Marker: `ponytail:`, replaced by one service call that lists
+  the ranges found are answered the same way, and with none found the `Seek`'s error. Data zeroed
+  between its two `Seek` calls is left out, and the loop goes on past it. Marker: `ponytail:`, replaced by one service call that lists
   ranges if fragmented files show it in a profile.
 - **D6. The change of flags names the flags it changes.** `AttrChange` replaces every flag at once, so
   a sparse set that read the flags first would undo a hidden set that ran between. A mask beside the
