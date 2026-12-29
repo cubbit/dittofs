@@ -39,7 +39,7 @@ var (
 	syncerWorkersBusy   = syncerDesc("workers_busy", "Workers transferring.", "half", "store")
 	syncerInflightBytes = syncerDesc("inflight_bytes", "Bytes held by transfers in flight.", "half", "store")
 	syncerQueueDepth    = syncerDesc("queue_depth", "Transfers waiting, summed over the store's flows.", "half", "store", "class")
-	syncerWaiters       = syncerDesc("waiters", "Queued transfers plus joined callers, summed over the store's flows.", "half", "store", "class")
+	syncerWaiters       = syncerDesc("waiters", "Queued transfers no join converted, joined callers, and each converted transfer's starter, summed over the store's flows.", "half", "store", "class")
 	syncerQueueWait     = syncerDesc("queue_wait_seconds", "Time from call to dispatch.", "half", "store", "class")
 	// decision: refused_total carries no class: it is not a queue metric,
 	// and the syncer counts refusals by reason alone. Withdraw if the

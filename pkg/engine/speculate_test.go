@@ -809,6 +809,29 @@ func (r *remoteRig) waitQueued(t *testing.T, ok func(queueDepth) bool) {
 	}
 }
 
+// joined is how many callers have joined a fetch in flight, over every store.
+func (r *remoteRig) joined() uint64 {
+	var n uint64
+	for _, st := range r.sy.Stats().Fetch.Stores {
+		n += st.Joined
+	}
+	return n
+}
+
+// waitJoined waits until n callers in all have joined a fetch in flight.
+func (r *remoteRig) waitJoined(t *testing.T, n uint64) {
+	t.Helper()
+	var joined uint64
+	for deadline := time.Now().Add(bound); ; time.Sleep(time.Millisecond) { // a polling loop's pause: the joined count is the condition
+		if joined = r.joined(); joined >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after %v %d callers joined a fetch, want %d", bound, joined, n)
+		}
+	}
+}
+
 // keyCount is the keys the rig's store holds.
 func (r *remoteRig) keyCount(t *testing.T) int {
 	t.Helper()
@@ -832,6 +855,14 @@ func (r *remoteRig) keyCount(t *testing.T) int {
 // pass the hint's blocks by demand while its first prefetch is held at the
 // store: a block the journal came to hold whole is skipped, and one it holds
 // only in part is still asked for.
+//
+// decision: the reads of the block held at the store wait for its release;
+// only the reads past it must not. A demand joins a fetch in flight that will
+// bring its chunk, a speculative one included, which it promotes (RFC 3 §4.3);
+// RFC 8's S1 keeps speculation from delaying demand by its class alone. Let
+// those reads pass by a get of their own if RFC 3 lets a demand leave a
+// dispatched guess, or a held guess is seen delaying demand past its
+// transfer's own bound (RFC 3 §2.4).
 func TestAHintAsksAgainForABlockFilledSinceItResolved(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -860,14 +891,35 @@ func TestAHintAsksAgainForABlockFilledSinceItResolved(t *testing.T) {
 				reached = 3 // the read at this index comes after the hint's first prefetch, which the third read queued
 				passed  = 3 // the carved chunks the reader passes by demand, short of the hint's last chunk
 			)
+			stalled := c.segs[0].chunks // the chunks of the block held at the store, read joined to its fetch
+			type joinedRead struct {
+				i   int
+				dst []byte
+				out <-chan answer
+			}
+			var joined []joinedRead
 			for i := range aheadChunks + passed {
 				if i == reached {
 					within(t, "the hint's first prefetch never reached the store", arrived)
 				}
+				if i >= aheadChunks && i < aheadChunks+stalled {
+					dst, before := make([]byte, aheadChunk), r.joined()
+					joined = append(joined, joinedRead{i, dst, r.readAsync(t, f, int64(i)*aheadChunk, dst)})
+					r.waitJoined(t, before+1) // observed, and joined, before the next read
+					continue
+				}
 				r.read(t, f, int64(i)*aheadChunk, want[i*aheadChunk:(i+1)*aheadChunk])
 			}
-			r.waitFills(t, passed, 0)
+			r.waitFills(t, int64(passed-stalled), 0)
 			release()
+			for _, j := range joined {
+				a := within(t, "a read of the block held at the store did not answer once it was released", j.out)
+				if a.n != aheadChunk || a.err != nil {
+					t.Errorf("read of chunk %d = %d bytes and %v, want %d bytes and no error", j.i, a.n, a.err, aheadChunk)
+				} else if !bytes.Equal(j.dst, want[j.i*aheadChunk:(j.i+1)*aheadChunk]) {
+					t.Errorf("read of chunk %d answered bytes that differ from the file's", j.i)
+				}
+			}
 			r.settle(t)
 			var wantNames []entity.BlockName
 			for _, i := range c.want {

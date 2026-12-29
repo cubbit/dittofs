@@ -51,8 +51,11 @@ type StoreStats struct {
 	InflightBytes int64
 
 	// QueueDepth is syncer_queue_depth, the transfers waiting, and Waiters is
-	// syncer_waiters, the queued transfers plus joined callers. Both are
-	// summed over the store's flows, by class. Kind: gauge.
+	// syncer_waiters: the queued transfers no join converted, the joined
+	// callers, and the starter of each transfer a join converted, queued or
+	// running, counted outside both. Only the first count against the half's waiter
+	// bound, and joined callers against their flow's cap. Both are summed
+	// over the store's flows, by class. Kind: gauge.
 	QueueDepth, Waiters ByClass[int]
 
 	// QueueWait is syncer_queue_wait_seconds, the time from call to dispatch,

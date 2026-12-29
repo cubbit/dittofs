@@ -868,8 +868,9 @@ when the process starts
 - **Detached buffers** are the chunks a detached caller still holds
   ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)): at most one per detached caller, each at most the fetcher's per-worker
   figure, released at that caller's next iteration or when its `ctx` ends. Their
-  count **MUST NOT** exceed the fetch pool's size. The waiter bound would allow
-  eight times that, and memory with it, so the count has its own cap: a fetch
+  count **MUST NOT** exceed the fetch pool's size. The cap on joined callers,
+  a queue length per flow and class, would allow far more, and memory with it,
+  so the count has its own cap *(amended 2026-12-26)*: a fetch
   that would detach a caller while the half holds that many detached buffers
   takes no fresh buffer; it waits for the oldest detached buffer to be released,
   which its caller's next iteration or the end of its `ctx` does, and every `ctx`
@@ -1573,9 +1574,11 @@ Each half runs its own scheduler over its own pool:
   three quarters of the pool while a second store's reads wait for the last
   quarter to drain; this rule gives the starved store the next free worker.
 - **Each queue has a fixed length, and the half has one waiter bound shared by
-  every flow.** The waiter bound counts queued transfers and joined callers
-  together ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), so a thousand flows cannot hold a thousand queues' worth of
-  waiters. A call that finds its flow's queue full **MUST** be refused. **A
+  every flow.** The waiter bound counts queued transfers
+  ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), so a thousand flows cannot hold a thousand queues' worth of
+  waiters. A call that finds its flow's queue full **MUST** be refused. A
+  transfer moved between queues by a join, or by the leave that undoes it, is not a call: it may pass a queue's
+  length, and only the next call there is refused. **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
   of flows holding waiters, this one included. Otherwise a queued transfer of
@@ -1591,8 +1594,18 @@ Each half runs its own scheduler over its own pool:
   ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation that may be evicted is queued is a demand refused.
   *(Amended 2026-12-17, after the user's acceptance.)* Both rules pass over
   two kinds of transfer: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
-  which was admitted once, and one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
-  whose joined callers are waiters on their own flows, so refusing it frees no slot. Waiting
+  which was admitted once; and one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
+  whose joined callers would be refused with it. A call that joins displaces
+  and evicts nothing, as the amendment below says.
+  *(Amended 2026-12-26, the user's choice.)* A joined caller is not a waiter
+  under the bound: each flow holds at most a queue length of joined callers
+  per class, and a join past that is refused as `queue_full`. So one flow's
+  joins never cause another flow's call to be refused as `waiters_full`. A
+  transfer whose first join found it queued holds no waiter from then on, unless
+  it is a guess that goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again: its
+  starter waits as its caller, counted by neither. So the half's joined
+  callers are bounded by its flows times the queue length per class, outside
+  the waiter bound; like a queue, they bound bookkeeping, not memory. Waiting
   outside the queue would be an unbounded queue under another name
   ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). The refusal travels back to whoever opened the flow — for a share's
   flow, that share's journal — and no other flow's work is refused because of
@@ -1675,8 +1688,8 @@ setting:
 | per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting, nor does a flow parked in debt or whose head waits out a throttled try's backoff *(added 2026-12-17, after the user's acceptance)* ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
-| per-flow queue length | four times the pool, per class | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), so the length bounds bookkeeping, not memory |
-| waiter bound | eight times the pool per half, queued transfers and joined callers together, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
+| per-flow queue length | four times the pool, per class; also each flow's joined callers per class *(amended 2026-12-26)* | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), and a joined caller holds none, so the length bounds bookkeeping, not memory |
+| waiter bound | eight times the pool per half, queued transfers, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
 | header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
 | probe interval | 5 s per direction, healthy or not, whatever the traffic | about one interval: two consecutive failed probes, the second at once, are unhealthy; two consecutive successes, the second at once, are healthy ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
@@ -1788,7 +1801,7 @@ store owns the pool or the detached-buffer cap. The throttle limit is exported a
 | `syncer_refused_total` | counter | calls refused, labelled `reason` = `unhealthy`, `queue_full`, `waiters_full`, `displaced` (a queued transfer refused for a flow below its share of the waiter bound), `evicted` (speculation evicted for a demand) or `closed` |
 | `syncer_detached_buffers` | gauge | chunk buffers held by detached callers, against the detached-buffer cap ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)) |
 | `syncer_detached_buffers_limit` | gauge | the detached-buffer cap ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) |
-| `syncer_waiters` | gauge | queued transfers plus joined callers, against the half's waiter bound ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
+| `syncer_waiters` | gauge | queued transfers no join converted, joined callers, and the starter of each transfer a join converted, queued or running, counted outside both; only the first count against the half's waiter bound, and joined callers against their flow's cap ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
 | `syncer_waiters_limit` | gauge | the half's waiter bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) |
 
 **Transfers** — what moved, and how it ended?
@@ -1965,6 +1978,9 @@ Joining requires each of the following:
   a speculative one, or relocation's background read — moves to the demanding
   caller's flow, in the demand class, keeping its callers. Left in its starter's
   queue it would wait behind that flow's cap and class, and the reader with it.
+  *(Amended 2026-12-26, the user's choice.)* A fetch queued again after a
+  throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) moves the same way and keeps its backoff, which then
+  holds the demanding flow's demand queue; its retries spend the demand reserve.
 - **One caller leaving does not cancel it.** A joined fetch runs while any caller
   still waits on it. The first reader's timeout **MUST NOT** fail the others.
 - **Closing a flow detaches its joiners; it does not fail them.** When the
@@ -1972,11 +1988,23 @@ Joining requires each of the following:
   detached ([§1.3](#1.3%20Interface)), each at the chunk it has reached, and fetch again on their
   own flows. A share being removed is not a failure of another share's read.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
-  error; the next demand after it starts a fresh fetch. A remembered failure is a
+  error, unless it is a failure the caller's own get may not read: a
+  verification failure or invalid range of another chunk, of the caller's own
+  chunk at a range that is not the caller's, or that names no chunk, such as a whole-block get's header or layout,
+  another range, or a body cut short. That caller fetches the rest of
+  its want again, and its own get tells; the next demand after it starts a fresh fetch. A remembered failure is a
   latch ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 - **A demand joining a speculative fetch promotes it.** From then on it is a
   demand and [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) applies to it as one; a reader **MUST NOT** wait at
-  speculative priority because a guess got there first.
+  speculative priority because a guess got there first. A guess still queued,
+  and not dispatched yet, when its own caller is the only one left, every demand
+  that joined it gone, goes back to its own class, which may refuse it as it
+  refuses a new guess. One that another caller still waits on, or that was
+  dispatched and queued again, stays a demand. A background read goes back to its
+  own queue too, but past that queue's length and never refused, since a refusal
+  would fail a reader that still wants it; its flow's next background call is
+  refused as `queue_full` until the queue drains. One whose flow has closed
+  stays where it is.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach
@@ -1991,7 +2019,7 @@ Joining requires each of the following:
   its bytes stay valid until it iterates, and the fetch goes on in a new buffer.
   Reusing the buffer under a caller still reading it would hand it the next
   chunk's bytes under the old hash. The buffers so held are the detached term of
-  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the waiter bound.
+  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the detached-buffer cap.
 - **A late caller gets what is still to come.** It receives the chunks not yet
   delivered when it joined. If the chunk it needs has already gone past, it
   starts a new fetch rather than waiting for one that will never bring it.
@@ -2074,7 +2102,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class and is neither parked in debt nor waiting, at its head, on a throttled try's backoff *(added 2026-12-17, after the user's acceptance)*; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
 | S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt, or an estimate rising during the round lifted its charge past the quantum that round holds, when it waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)*. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
-| S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
+| S20 | Waiters per half — queued transfers, less those a join converted — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
 | S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
@@ -2131,7 +2159,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) abandonable | Cancel a `Prefetch` mid-stream while a demand has joined it; assert the demand completes and nothing fails. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) failure window | Pass the probe while failing every put with `ErrTransient` for the window, then again with `ErrDenied`; assert the store turns put-unhealthy and stays get-healthy, that the shared probe passing does not clear it, that its own-namespace put probe passing does, and that puts are retried once per re-admission backoff for a denial, not continuously, while a transient failure turns it again a window later. Fail every put with `ErrCorrupt` for the window; assert put-unhealthy. Fail every call for the window with `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error or a local error instead; assert the store stays healthy. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throughput floor | Trickle every put to a store below the floor; assert they fail within the interval and count toward health. Share a link just above the floor among the whole pool, so each transfer is below it and the aggregate is not; assert none fails. Stop one transfer's bytes entirely while the aggregate is healthy; assert it fails as stalled and does not count toward health. Stall a reader of a fetch instead; assert the transfer does not fail. Hold a put inside `src` past the first-byte bound; assert it fails at the bound, as a stalled network would. |
-| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
+| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Fail verification of a chunk one joined caller was not owed, or with a failure that names no chunk; assert that caller fetches its want again and is served. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
 | [§1.3](#1.3%20Interface) lifecycle | Call on a closed flow and after `Close`; assert both fail. Assert `Close` returns only when transfers have ended, and that `src` is never called after `Upload` returns. |
 | [§1.3](#1.3%20Interface) stream rules | Assert an error is yielded once and ends the stream, and that leaving the loop stops the store's read. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) store level | Run eight flows on a slow store and one on a healthy one; assert the healthy store's flow starts within one round and that, while the healthy store has work waiting, no dispatch takes the slow store past its cap. Let the slow store hold its cap while the healthy store has work and holds no worker; assert the next free worker goes to the healthy store. |
