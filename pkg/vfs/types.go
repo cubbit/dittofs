@@ -170,12 +170,13 @@ var (
 	RootPrincipal      = entity.RootPrincipal
 )
 
-// The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
-// NLM with NSM. Each kind's label is entity's.
+// The protocols a request is labelled with: NFSv3 with MOUNT, NFSv4, NLM with NSM,
+// and SMB. Each kind's label is entity's.
 const (
 	ProtocolNFSv3 = entity.ProtocolNFSv3
 	ProtocolNFSv4 = entity.ProtocolNFSv4
 	ProtocolNLM   = entity.ProtocolNLM
+	ProtocolSMB   = entity.ProtocolSMB
 )
 
 // Open state's types an adapter passes or receives.
@@ -532,9 +533,15 @@ type ClientInfo struct {
 // RecoveryKind is how a loss of a client's state reaches it.
 type RecoveryKind = entity.RecoveryKind
 
-// RecoverStatus is the recovery kind of an NFSv4.1 client: its loss of state
-// is told it by a status.
-const RecoverStatus = entity.RecoverStatus
+// The recovery kinds an adapter names. RecoverStatus is an NFSv4.1 client's, whose
+// loss of state is told it by a status; RecoverReconnect an SMB machine's, which
+// reconnects its opens; and RecoverNever an SMB guest session's, whose state ends
+// with it.
+const (
+	RecoverStatus    = entity.RecoverStatus
+	RecoverReconnect = entity.RecoverReconnect
+	RecoverNever     = entity.RecoverNever
+)
 
 // AuthFlavor is a flavour a share admits.
 type AuthFlavor uint8
