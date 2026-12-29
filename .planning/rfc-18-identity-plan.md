@@ -1093,11 +1093,14 @@ cache; join and rotation are kinds of RFC 23's runner, whose routes #4050's A5 a
 
 ```go
 func (s *Server) Find(ctx context.Context, sp Spelling, o FindOpts) (metadata.Principal, error) {
-	if !s.directoryOwns(sp) { // a SID of the directory's domain asks the directory first (§4.4)
+	if !s.directoryOwns(sp) { // a SID of the directory's domain (§4.4)
 		return s.principals.BySpelling(ctx, sp)
 	}
+	if !o.Mint { // the directory is asked nothing
+		return metadata.Principal{}, vfserr.ErrUnknownPrincipal
+	}
 	e, err := s.dircache.Get(ctx, sp) // TTL, single flight, stale grace; errors never "not found" (§5.2–§5.4)
-	if err != nil || !o.Mint {
+	if err != nil {
 		return metadata.Principal{}, orUnknown(err)
 	}
 	return s.mint.Directory(ctx, e) // minted once, in this call's one batch with one raise (§4.1, A11, E6)
@@ -1464,7 +1467,7 @@ that `identity.netbios_name` and the directory's NetBIOS domain differ; §7.3's 
 - Minting directory users and groups from the first answer, with renames and disables following the
   entry, in batches as RFC 18 §4.1 says, its re-runs and a held name included (A11, A12).
 - Kerberos names resolved through the directory (RFC 18 §4.2 step 3), and a SID of the directory's
-  domain asked of the directory first, minted only with `FindOpts.Mint` (RFC 18 §4.4).
+  domain asked of the directory and minted only with `FindOpts.Mint` (RFC 18 §4.4).
 - The directory's domain SID read from its domain object by each new client (RFC 18 §5.1, A8).
 - `identity.directory` declared as a section of its own through #4059's `pkg/settings`, each field
   of the record a key, the whole section written by `admin` only (RFC 13 Appendix B, #4059's A1),

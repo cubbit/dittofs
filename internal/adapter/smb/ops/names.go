@@ -22,6 +22,13 @@ func (n sidNames) SID(ctx context.Context, p vfs.Principal) (vfs.SID, error) {
 
 // PrincipalBySID is the principal holding s, minted from the directory only
 // for a proven caller, as Find judges it.
+//
+// decision: a descriptor's SIDs are looked up before the call that sets them is
+// authorised, so a set that is then refused can leave behind the records of the
+// principals it names. The set needs them: an ACL may name a user who never
+// signed in. The records grant nothing, and there is at most one for each
+// account of the directory's domain. Overturned if a record comes to grant
+// something by itself.
 func (n sidNames) PrincipalBySID(ctx context.Context, s vfs.SID) (vfs.Principal, error) {
 	return n.svc.Find(ctx, n.c, vfs.Spelling{Scheme: vfs.SchemeSID, SID: s})
 }

@@ -3310,7 +3310,8 @@ struct for decodes as unknown and is refused by its row's rule, as Appendices
 E and F say — most `STATUS_NOT_SUPPORTED`. A rule between fields — the generic mapping of §6.1, a `LOCK`'s
 elements of §7 — is the handler's, checked before its call. The session's
 `Identity` and `r.Call` of §16.1 are built by the pipeline, once per member of
-a chain, never by a handler.
+a chain, never by a handler, but for the SID lookups of a quota query
+([Appendix E.1](#E.1%20Supported)).
 
 ### 16.1 Identity
 
@@ -4436,23 +4437,22 @@ A context the table does not list is ignored
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
 | quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); `QuotaThreshold` is the soft limit and `QuotaLimit` the hard one; a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4); a SID list is answered in its order until the next entry does not fit the output buffer, or with `ReturnSingle` for its first SID only (MS-SMB2 2.2.37.1), and no SID past the answered ones is looked up; a query with no SID list is E.3's |
 
-> decision: a quota query's SID list has no fixed count. MS-SMB2 3.3.5.20.4
-> has the server enumerate every SID in it and names no maximum. What bounds it
-> is the request's size, 8 MiB ([§3.3](#3.3%20Sizes%20and%20credits)), and the
-> lookups stop at the first entry the output buffer cannot take, since MS-SMB2
-> 2.2.37.1 has the server return as many entries as fit. The cost: one largest
-> request, 128 credits, can still make about 175,000 lookups with the shortest
-> SIDs, about 116,000 with domain SIDs, and a client whose answer does not fit
-> gets the entries that do, with no status saying so. A lookup of a SID of the
-> directory's domain that identity has not cached also asks the directory
-> ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), and RFC 18 §7.3's cap on those
-> holds a `Claimed` caller alone, so one signed-in user's request can send the
-> directory as many queries, mint a record for each account found, and evict from
-> the directory cache the entries sign-ins use; a lookup the directory does not
-> answer fails the whole query. Overturned if a client is seen to need the rest, or
-> `identity_directory_lookups_total{question="sid"}` is seen to rise with quota
-> queries: the lookup then asks the store alone, or one request's queries of the
-> directory are capped.
+> decision: a quota query's SID list has no fixed count, and its lookups ask the
+> store alone. MS-SMB2 3.3.5.20.4 has the server enumerate every SID in the list
+> and names no maximum. What bounds it is the request's size, 8 MiB
+> ([§3.3](#3.3%20Sizes%20and%20credits)), and the lookups stop at the first entry
+> the output buffer cannot take, since MS-SMB2 2.2.37.1 has the server return as
+> many entries as fit. The adapter makes each lookup with the request's call
+> without its identity, for which `Find` neither asks the directory nor mints
+> ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), so a list can neither send the
+> directory a query per SID nor evict the entries sign-ins use. `Quota` keeps the
+> caller's call, on which it decides who may ask. The cost: one
+> largest request, 128 credits, can still make about 175,000 lookups with the
+> shortest SIDs, about 116,000 with domain SIDs; a client whose answer does not fit
+> gets the entries that do, with no status saying so; and a directory user with no
+> record yet is answered as a SID no principal holds, with zeros, where the share's
+> default user quota would limit them. Overturned if a client is seen to need the
+> rest, or an administrator to need that user's limit.
 
 > decision: a quota query with no SID list is `STATUS_NO_MORE_ENTRIES`
 > ([E.3](#E.3%20Not%20supported)), where MS-SMB2 has the server
