@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/test/harness/fixture"
+	"github.com/cubbit/dittofs/test/harness/plan"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -433,6 +434,97 @@ func TestChangedNarrowsPackages(t *testing.T) {
 	}
 	if !strings.Contains(out, " ./pkg/...\n") {
 		t.Errorf("without --changed, the patterns aren't the command's:\n%s", out)
+	}
+}
+
+// The shards deal the packages of the patterns between them, each once and as a
+// cell of its own name, and deal what --changed left. A shard left with none is
+// skipped and passes. A cell with no patterns to deal, and --coverage, are
+// refused rather than run whole.
+func TestShardDealsPackages(t *testing.T) {
+	const a, b = "example.com/m/pkg/a.TestA", "example.com/m/pkg/b.TestB"
+	for _, c := range []struct {
+		what    string
+		changed bool
+		shard   Shard
+		name    string
+		want    []string
+	}{
+		{"the first of three", false, Shard{1, 3}, "g/shard-1", []string{a}},
+		{"the third of three", false, Shard{3, 3}, "g/shard-3", []string{b}},
+		{"the first of the changed", true, Shard{1, 3}, "g/shard-1", []string{a}},
+		{"the third of the changed: none", true, Shard{3, 3}, "g/shard-3", nil},
+	} {
+		o, _ := changedRun(t, true, "", Options{Base: "base", Changed: c.changed, Shard: c.shard, CI: true})
+		if o.Result != report.Passed || o.Name != c.name || !slices.Equal(ran(o), c.want) {
+			t.Errorf("%s: cell %s %s ran %v, want %s passed with %v (%s)", c.what, o.Name, o.Result, ran(o), c.name, c.want, o.Note)
+		}
+	}
+	whole := Cell{Cell: plan.Cell{Name: "own"}, Unit: &registry.Suite{Name: "own", Cmd: registry.Commands{{Line: "go test ./pkg/b"}}, Packages: &registry.Packages{Patterns: []string{"./pkg/..."}}}}
+	if _, err := Run(context.Background(), []Cell{whole}, Options{Shard: Shard{1, 2}}); err == nil || !strings.Contains(err.Error(), "own has none to deal") {
+		t.Errorf("a cell that takes no packages: %v, want a refusal", err)
+	}
+	if _, err := Run(context.Background(), nil, Options{Shard: Shard{1, 2}, Coverage: true}); err == nil || !strings.Contains(err.Error(), "cannot combine with --shard") {
+		t.Errorf("--coverage: %v, want a refusal", err)
+	}
+}
+
+// Every package with tests is in exactly one shard, however many there are: one
+// whose tests are all external, or all in the race build, too.
+func TestShardPackages(t *testing.T) {
+	root, commit := changeModule(t)
+	commit(map[string]string{
+		"pkg/c/c.go":      "package c\n",
+		"pkg/c/c_test.go": "package c_test\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
+		"pkg/d/d.go":      "package d\n",
+		"pkg/d/d_test.go": "//go:build race\n\npackage d\n\nimport \"testing\"\n\nfunc TestD(t *testing.T) {}\n",
+		"pkg/e/e.go":      "package e\n",
+	})
+	want := []string{"example.com/m/pkg/a", "example.com/m/pkg/b", "example.com/m/pkg/c", "example.com/m/pkg/d"}
+	for n := 1; n <= len(want)+1; n++ {
+		var got []string
+		for i := 1; i <= n; i++ {
+			pkgs, err := shardPackages(root, []string{"./pkg/..."}, Shard{i, n})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, pkgs...)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%d shards hold %q, want %q", n, got, want)
+		}
+	}
+}
+
+// A package added moves no other to another shard: a failure is
+// counted per cell, so a test that moved would start its count again.
+func TestAPackageKeepsItsShard(t *testing.T) {
+	root, commit := changeModule(t)
+	shards := func() map[string]int {
+		of := map[string]int{}
+		for i := 1; i <= 2; i++ {
+			pkgs, err := shardPackages(root, []string{"./pkg/..."}, Shard{i, 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pkg := range pkgs {
+				of[pkg] = i
+			}
+		}
+		return of
+	}
+	before := shards()
+	// go list puts it between a and b.
+	commit(map[string]string{"pkg/aa/x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n"})
+	after := shards()
+	if len(before) != 2 || len(after) != 3 {
+		t.Fatalf("the shards hold %v, then %v with one more package; want 2 packages, then 3", before, after)
+	}
+	for pkg, i := range before {
+		if after[pkg] != i {
+			t.Errorf("%s moved from shard %d to %d when pkg/aa was added", pkg, i, after[pkg])
+		}
 	}
 }
 

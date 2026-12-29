@@ -143,14 +143,15 @@ func TestKnownPrune(t *testing.T) {
 
 // dt plan --estimate gives each planned cell its p50, not its p90, to a tenth
 // of a minute, over the runs dt history reads, by the cell's name, so each
-// shard counts as the runner it takes. A cell with no results there says so
+// shard counts as the runner it takes, and a cell CI alone runs in shards as the
+// runners of all of them. A cell with no results there says so
 // and counts in no sum, and the tier's runner-minutes are the sum of the
 // others', the same in text and in JSON. --ci and --last only say which runs
 // it reads.
 func TestPlanEstimate(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "test", "suites.yaml"), "version: 1\ndefaults: { format: exit, tier: pr, timeout: { test: 1m, cell: 10m } }\nsuites:\n"+
-		"  a: { cmd: \"true\" }\n  s: { cmd: \"true {test}\", tests: \"t/*.sh\", shards: 2 }\n  b: { cmd: \"true\" }\n")
+		"  a: { cmd: \"true\" }\n  s: { cmd: \"true {test}\", tests: \"t/*.sh\", shards: 2 }\n  b: { cmd: \"true\" }\n  d: { cmd: \"true\" }\n")
 	writeFile(t, filepath.Join(root, "t", "1.sh"), "")
 	writeFile(t, filepath.Join(root, "t", "2.sh"), "")
 	t.Chdir(root)
@@ -159,7 +160,7 @@ func TestPlanEstimate(t *testing.T) {
 	}
 	writeRuns(t, root,
 		report.Run{Name: "20261019T100000Z-aaaaaaaa", Cells: []report.Cell{cell("a", time.Minute), cell("s/shard-1", 100*time.Second), cell("s/shard-2", 5*time.Minute)}},
-		report.Run{Name: "20261019T110000Z-bbbbbbbb", Cells: []report.Cell{cell("a", 2*time.Minute)}},
+		report.Run{Name: "20261019T110000Z-bbbbbbbb", Cells: []report.Cell{cell("a", 2*time.Minute), cell("d/shard-1", time.Minute), cell("d/shard-2", 2*time.Minute)}},
 		report.Run{Name: "20261019T120000Z-cccccccc", Cells: []report.Cell{cell("a", 10*time.Minute)}},
 	)
 
@@ -169,7 +170,8 @@ func TestPlanEstimate(t *testing.T) {
 		"s/shard-1  ubuntu  true      10m      1.7m ",
 		"s/shard-2  ubuntu  true      10m      5.0m ",
 		"b          ubuntu  true      10m      no history ",
-		"\nrunner-minutes: 8.7, the sum of 3 cells' p50; cells with no history: 1\n",
+		"d          ubuntu  true      10m      3.0m ",
+		"\nrunner-minutes: 11.7, the sum of 4 cells' p50; cells with no history: 1\n",
 	} {
 		if err != nil || !strings.Contains(out, want) {
 			t.Errorf("dt plan --estimate: %v\n%s\nwant %q", err, out, want)
@@ -192,7 +194,7 @@ func TestPlanEstimate(t *testing.T) {
 	for _, c := range got.Cells {
 		p50 = append(p50, c.Name+"="+string(c.P50))
 	}
-	if err != nil || strings.Join(p50, " ") != "a=2 s/shard-1=1.7 s/shard-2=5 b=null" || got.RunnerMinutes != 8.7 || got.NoHistory != 1 {
+	if err != nil || strings.Join(p50, " ") != "a=2 s/shard-1=1.7 s/shard-2=5 b=null d=3" || got.RunnerMinutes != 11.7 || got.NoHistory != 1 {
 		t.Errorf("dt plan --estimate --json: %v\n%s", err, out)
 	}
 

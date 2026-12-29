@@ -113,6 +113,8 @@ suites:
       # its package drops out of this list without a word: rename it here too.
       - go test -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestDocsCommandReferences|TestPagesNameNoDeletedPath|TestGuideDocumentsEveryKey|TestSettingKeysMatchAppendixB|TestRetiredKeysMatchAppendixC|TestNoTableRowForTypedRefusals|TestRepositoryNamesNoRefusedVariable|TestAppendixBMatchesTheTable|TestAppendixBSyncerSections|TestAppendixBMatchesTheRemoteSections|TestDocumentedStoreCreatesNameEveryRequiredSetting|TestAppendixBRFC23Rows|TestAppendixBScopeForms|TestAppendixBDriftFails|TestKindRolesMatchRFC|TestSchemaPropertiesAreAppendixC|TestReferenceBoxMatchesRFC)$ ./cmd/gendocs/ ./pkg/bootstrap/ ./internal/node/ ./pkg/secrets/ ./cmd/dfs/commands/config/ ./pkg/carver/internal/carvetest/ratios/
       - test/go-cache-push-only.sh             # only a push run saves to the Actions cache
+      - test/unit-shards_test.sh               # the shard check's own refusals
+      - test/unit-shards.sh                    # unit's steps and its reported cells follow the job's shard list
       # Plans moved to .planning/; a change cut before the move would recreate the old folder.
       - { sh: 'f=$(git ls-files docs/internals/planning | grep -vxF docs/internals/planning/README.md); test -z "$f" || { echo "move to .planning/: $f"; exit 1; }; git ls-files --error-unmatch docs/internals/planning/README.md >/dev/null' }
       - go test ./test/harness/...              # dt's own tests

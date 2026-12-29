@@ -72,11 +72,26 @@ type Options struct {
 	Base     string    // --base: the ref {base} stands for; empty leaves it to the event (see base)
 	Changed  bool      // --changed: {packages} of patterns holds only the packages changed since the base
 	Packages []string  // --packages: runs only these packages, in place of a suite's patterns and of --changed's
+	Shard    Shard     // --shard: {packages} of patterns holds only this shard of the packages; the zero value, all of them
 	Coverage bool      // --coverage: write a profile for a go-json cell's first pass, under one mode and whole-tree scope
 	start    startFunc // a fixture's start; nil is startFixture, and dt's own tests pass their own
 	limit    limitFunc // a cell's limit; nil is context.WithTimeout, and dt's own tests pass their own
 	limitOf  testLimit // each test's limit; nil is context.WithTimeout, and dt's own tests pass their own
 	self     string    // the dt {restart} runs; empty is this executable, and dt's own tests pass a dt they built
+}
+
+// Shard is the I-th of N slices of a cell's packages; N below 2 is no slicing.
+type Shard struct{ I, N int }
+
+// ParseShard reads an I/N, 1 <= I <= N.
+func ParseShard(spec string) (Shard, error) {
+	is, ns, ok := strings.Cut(spec, "/")
+	i, err1 := strconv.Atoi(is)
+	n, err2 := strconv.Atoi(ns)
+	if !ok || err1 != nil || err2 != nil || i < 1 || i > n {
+		return Shard{}, fmt.Errorf("--shard %q: expected I/N with 1 <= I <= N", spec)
+	}
+	return Shard{i, n}, nil
 }
 
 // limitFunc gives a cell's or a test's context, which its limit ends. The
@@ -97,6 +112,20 @@ type testLimit func(test string) limitFunc
 // the cells are done. Cancelling ctx stops the cells running and the ones
 // after them.
 func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
+	if o.Shard.N > 1 {
+		if o.Coverage {
+			return Report{}, fmt.Errorf("--coverage needs every package: it cannot combine with --shard")
+		}
+		// Each shard is a cell of its own name, so results read together, one
+		// run per job, never take one shard's for the other's.
+		cells = slices.Clone(cells)
+		for i, c := range cells {
+			if !takesPackages(c.Unit) || c.Unit.Packages == nil || c.Unit.Packages.Tag != "" {
+				return Report{}, fmt.Errorf("--shard deals the packages a suite's patterns match: %s has none to deal", c.Name)
+			}
+			cells[i].Name = c.Name + "/shard-" + strconv.Itoa(o.Shard.I)
+		}
+	}
 	if o.Coverage {
 		if o.Changed || len(o.Packages) > 0 {
 			return Report{}, fmt.Errorf("--coverage needs every package: it cannot combine with --changed or --packages")
@@ -415,7 +444,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	if c.Unit.Tests.File != "" {
 		lists["test-args"] = []string{""} // until each test's, from its line, fills it
 	}
-	unchanged := false // --changed left {packages} empty
+	unchanged := "" // why {packages} is empty, with --changed or --shard
 	if pkgs := o.Packages; len(pkgs) > 0 && takesPackages(c.Unit) && c.Unit.Packages != nil && c.Unit.Packages.Tag == "" {
 		lists["packages"] = pkgs
 	} else if p := c.Unit.Packages; p != nil {
@@ -426,10 +455,22 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 			pkgs, err = goPackages(o.Root, p.Tag)
 		case o.Changed && takesPackages(c.Unit):
 			pkgs, err = changedPackages(o.Root, o.base(), p.Patterns)
-			unchanged = len(pkgs) == 0
+			if len(pkgs) == 0 {
+				unchanged = "no package changed since " + o.base()
+			}
 		}
 		if err != nil {
 			return didntRun(err.Error())
+		}
+		lists["packages"] = pkgs
+	}
+	if o.Shard.N > 1 && unchanged == "" {
+		pkgs, err := shardPackages(o.Root, lists["packages"], o.Shard)
+		if err != nil {
+			return didntRun(err.Error())
+		}
+		if len(pkgs) == 0 {
+			unchanged = "no package with tests is left for this shard"
 		}
 		lists["packages"] = pkgs
 	}
@@ -477,8 +518,8 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// that ran nothing exits 2, which would fail every pull request that
 	// changes no package. The change has no file in a package the commands
 	// test, and a diff that fails leaves the cell not run.
-	if unchanged {
-		cell := report.Cell{Name: c.Name, Result: report.Passed, Note: "no change to check: no package changed since " + o.base(), Log: logName}
+	if unchanged != "" {
+		cell := report.Cell{Name: c.Name, Result: report.Passed, Note: "no change to check: " + unchanged, Log: logName}
 		for _, cmd := range c.Unit.Cmd {
 			_, _ = fmt.Fprintf(w, "[dt] skipped, no change to check: %s%s\n", cmd.Line, cmd.Sh)
 			cell.Tests = append(cell.Tests, report.Test{Name: cmdName(cmd), Status: report.Skipped, Message: "no change to check"})
