@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"iter"
 	"net/http"
@@ -74,22 +73,6 @@ func principalOf(p entity.Principal) apiv1.Principal {
 // idString is an ID as the API spells it: every ID is a UUID in its
 // canonical form.
 func idString(id [16]byte) string { return entity.ShareID(id).String() }
-
-// refOf is ref on the wire: its kind's name, and its ID, a UUID when it is
-// one and its bytes in base64url otherwise.
-//
-// ponytail: an ID that is no UUID, such as a setting's scope and key, reads
-// as opaque base64url. Spell each kind's own form once the resources whose
-// IDs are not UUIDs have wire forms of their own.
-func refOf(ref entity.ResourceRef) apiv1.Ref {
-	r := apiv1.Ref{Kind: ref.Kind.String()}
-	if len(ref.ID) == 16 {
-		r.ID = idString([16]byte(ref.ID))
-	} else {
-		r.ID = base64.RawURLEncoding.EncodeToString(ref.ID)
-	}
-	return r
-}
 
 // readOp reads the operation the request names, 404 when there is none.
 func readOp(ctx context.Context, d Deps, rq request[none]) (opRead, error) {

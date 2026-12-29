@@ -210,7 +210,11 @@ Narrow it to one person or one thing:
 ```bash
 dfsctl audit list --actor alice
 dfsctl audit list --target user:8c814c1f-9930-4780-b8b5-b96002bba793
+dfsctl audit list --target adapter:nfs
 ```
+
+`--target` takes the text the `TARGET` column shows. `share:`, with nothing after the
+colon, lists the requests refused before they named a share.
 
 Records are kept for `audit.retention`, 400 days by default and at least 90. Watch for
 `refused` outcomes you do not expect.

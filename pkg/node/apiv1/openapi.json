@@ -2277,7 +2277,7 @@
             }
           },
           {
-            "description": "Records of one resource, as kind:id.",
+            "description": "Records of one resource, as kind:id, the text a record's target reads as. The id is a UUID in lower case for most kinds; \u003cshare ID\u003e/\u003cprincipal ID\u003e for a grant or a principal's quota and \u003cgroup ID\u003e/\u003cmember ID\u003e for a membership; nfs or smb for an adapter; the name for a netgroup; and installation/\u003ckey\u003e or \u003cscope\u003e/\u003cID\u003e/\u003ckey\u003e for a setting, the scope node, namespace, store or share. In a name or a key, %XX in upper case is a byte of a percent sign, of a character that does not print, of invalid UTF-8, or of a space that is first, last or after another space. An ID of any other form, never a netgroup's, is a UUID when it is 16 bytes and 0x and lower case hex otherwise. No id, as in share:, is the requests refused before they named one.",
             "in": "query",
             "name": "target",
             "schema": {

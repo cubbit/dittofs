@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"iter"
 	"strings"
@@ -59,12 +58,23 @@ var audit = listing[auditRow, apiv1.AuditRecord]{
 	item: func(a auditRow, _ perPage) apiv1.AuditRecord { return auditRecordOf(a.AuditRecord) },
 }
 
+// targetDesc states every form refText prints.
+const targetDesc = "Records of one resource, as kind:id, the text a record's target reads as. " +
+	"The id is a UUID in lower case for most kinds; <share ID>/<principal ID> for a grant or a " +
+	"principal's quota and <group ID>/<member ID> for a membership; nfs or smb for an " +
+	"adapter; the name for a netgroup; and installation/<key> or <scope>/<ID>/<key> for a " +
+	"setting, the scope node, namespace, store or share. In a name or a key, %XX in upper " +
+	"case is a byte of a percent sign, of a character that does not print, of invalid " +
+	"UTF-8, or of a space that is first, last or after another space. An ID of any other " +
+	"form, never a netgroup's, is a UUID when it is 16 bytes and 0x and lower case hex " +
+	"otherwise. No id, as in share:, is the requests refused before they named one."
+
 // auditFilters describe GET /audit's filters.
 var auditFilters = []param{
 	{name: "from", format: "date-time", desc: "Records stored at or after this time."},
 	{name: "to", format: "date-time", desc: "Records stored before this time."},
 	{name: "actor", example: apiv1.ScheduleKind, desc: "Records of one account, as kind:id, or of the schedule, as schedule."},
-	{name: "target", example: "share:0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b", desc: "Records of one resource, as kind:id."},
+	{name: "target", example: "share:0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b", desc: targetDesc},
 }
 
 // auditFilter is the filter q's parameters name, refusing one that does not
@@ -95,31 +105,12 @@ func auditFilter(q map[string]string) (f entity.AuditFilter, err error) {
 		f.Actor = &p
 	}
 	if v, ok := q["target"]; ok {
-		kind, id, _ := strings.Cut(v, ":")
-		var k entity.ResourceKind
-		ref, ok := parseID(id)
-		if k.UnmarshalText([]byte(kind)) != nil || !ok {
-			return f, &fieldError{field: "target", detail: "not kind:id"}
+		ref, err := parseRef(v)
+		if err != nil {
+			return f, err
 		}
-		f.Target = &entity.ResourceRef{Kind: k, ID: ref}
+
+		f.Target = &ref
 	}
 	return f, nil
-}
-
-// parseID is the ID refOf prints as s: a UUID in its canonical form for 16
-// bytes, and base64url for any other length, so base64url decoding to 16
-// bytes is none, and neither is a UUID in another spelling.
-//
-// decision: text that parses as a UUID reads as a 16-byte ID when it is the
-// canonical spelling and as no ID otherwise, though another length's
-// base64url could spell the same text, and the filter then cannot name that
-// ID: it takes bytes whose encoding is all hex digits, with or without
-// hyphens just where a UUID has them. Overturned once refOf prints each
-// kind's ID in its own form.
-func parseID(s string) ([]byte, bool) {
-	if id, err := entity.ParseShareID(s); err == nil {
-		return id[:], id.String() == s
-	}
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	return b, err == nil && len(b) != 16 && len(b) > 0
 }
