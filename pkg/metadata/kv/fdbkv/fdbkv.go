@@ -265,7 +265,13 @@ func (s *Store) key(k []byte) fdb.Key {
 
 func (s *Store) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	var c commit
-	return kv.Retry(ctx, func() error { return s.attempt(ctx, fn, &c) })
+	err := kv.Retry(ctx, func() error { return s.attempt(ctx, fn, &c) })
+	if err != nil && c.inDoubt {
+		// A later attempt's own error, fn's included, does not say what
+		// became of the commit sent before it.
+		return fmt.Errorf("%w: %w", kv.ErrInDoubt, err)
+	}
+	return err
 }
 
 // commit is what an Update's attempts share: the mark its commit writes, and
@@ -419,6 +425,11 @@ func (s *Store) attempt(ctx context.Context, fn func(kv.Txn) error, c *commit) e
 		// on any node then reads at least this time.
 		tr.Max(s.key(keys.Time), binary.LittleEndian.AppendUint64(nil, uint64(t.now.UnixNano())))
 	}
+	// Once the commit is sent, a cancelled wait for it leaves its outcome
+	// unknown, so a call that has ended sends none.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := afterCommit(tr.Commit().Get()); err != nil {
 		// An unknown commit result is retried, and the retry first reads
 		// this commit's mark: if the commit landed, the Update is done, so
@@ -427,6 +438,9 @@ func (s *Store) attempt(ctx context.Context, fn func(kv.Txn) error, c *commit) e
 		if code(err) == codeCommitUnknown {
 			c.inDoubt = true
 			return fmt.Errorf("%w: fdbkv: commit outcome unknown: %w", kv.ErrConflict, err)
+		}
+		if !refusedCommit(err) {
+			c.inDoubt = true
 		}
 		return mapErr(err)
 	}
@@ -453,6 +467,18 @@ func code(err error) int {
 		return e.Code
 	}
 	return 0
+}
+
+// refusedCommit reports whether err, a commit's, says that nothing was
+// committed. Any other may follow a commit that landed: a deadline or a
+// cancel that ended the wait for its answer, or an error not known here.
+func refusedCommit(err error) bool {
+	switch code(err) {
+	case codeNotCommitted, codeTooOld, codeFutureVersion, codeProcessBehind,
+		codeTooLarge, codeKeyTooLarge, codeValueTooLarge:
+		return true
+	}
+	return false
 }
 
 // mapErr turns FoundationDB's retryable errors into kv.ErrConflict, so Update

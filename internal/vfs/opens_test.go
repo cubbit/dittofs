@@ -2340,20 +2340,22 @@ func TestTwoReleasesOfOneFileDeleteItOnce(t *testing.T) {
 // The deferred unlink of a delete-on-close directory runs under
 // OpenFilesKeepNames, as a Windows delete does: while an open made through
 // the directory is held, the unlink at the last close is refused, counted,
-// and the directory keeps its name. The open's child is unlinked first under
-// another spelling, on a share whose names fold, which leaves the open still
-// made through the directory while the directory is empty, so only that rule
-// can refuse it.
+// and the directory keeps its name. The open's child is renamed out of the
+// directory first by a rename whose outcome is unknown, which leaves the open
+// still made through the directory while the directory is empty, so only that
+// rule can refuse it.
 func TestADeferredUnlinkKeepsTheNameOfADirectoryAnOpenWasMadeThrough(t *testing.T) {
-	n := newFoldNames(t)
+	n, db := lossyDeleter(t)
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	d := n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir)
-	n.create(t, n.admin, d.Handle, "f", vfs.CreateRegular)
-	child, err := n.Open(ctx, c, byName(d.Handle, "f", vfs.OpenExisting, entity.ReadData))
+	n.create(t, n.admin, n.dir, "f", vfs.CreateRegular)
+	child, err := n.Open(ctx, c, byName(n.dir, "f", vfs.OpenExisting, entity.ReadData))
 	n.must(t, err)
-	_, err = n.Unlink(ctx, n.admin, vfs.Target{H: d.Handle}, []byte("F"))
-	n.must(t, err)
+	silence(t, db)
+	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: n.dir}, []byte("f"), n.fs.Root, []byte("g"), false); !errors.Is(err, vfs.ErrUnavailable) {
+		t.Fatalf("a rename whose reply is lost: %v, want ErrUnavailable", err)
+	}
+	db.SetFault(nil)
 	req := byName(n.fs.Root, "d", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	req.DeleteOnClose, req.Backup = true, true
 	r, err := n.Open(ctx, c, req)

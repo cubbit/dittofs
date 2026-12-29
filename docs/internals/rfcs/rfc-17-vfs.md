@@ -2923,6 +2923,7 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 	}
 	var r RenameResult
 	var orphan Orphaned
+	var landed bool // the entry moved, beside an error or not
 	s.order.Accept(func(v Versions) { // both directories, the moved file and a replaced target: RFC 7 §11.1 refuses a change to a File missing from v
 		r.From.Before, r.To.Before = s.captureBefore(ctx, from.H), s.captureBefore(ctx, to)
 		// One transaction; the loop check — a directory into its own subtree, ErrInvalid —
@@ -2933,11 +2934,15 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 		err = s.opens.Renamed(ctx, keyOf(src), fileOf(from.H), fromName, fileOf(to), toName, foldOf(src.Share), &RenameTx{
 			Write: func(ctx context.Context, recs []entity.OpenRecord) (err error) { // a replaced dst's records, from Opens.Durable before this call, go with recs (RFC 14 §9.1)
 				orphan, err = s.meta.Namespace.Rename(ctx, c.Resolved(), v, from.H, fromName, to, toName, grantOf(from.Open), recs...)
+				landed = err == nil
 				return err
 			},
 			// At once when Write failed before its commit and not kv.ErrInDoubt, read before storeErr; else one transaction, which
 			// rewrites an entry still there so a late commit of Write aborts.
-			Moved: func(ctx context.Context) (bool, error) { return s.nameGone(ctx, from.H, fromName, src.ID) },
+			Moved: func(ctx context.Context) (_ bool, err error) {
+				landed, err = s.nameGone(ctx, from.H, fromName, src.ID)
+				return landed, err
+			},
 		})
 		r.From.After, r.To.After = s.overlaid(ctx, from.H), s.overlaid(ctx, to)
 		if err == nil && src.Type == Dir && !sameDir(from.H, to) { // its ".." changed
@@ -2945,12 +2950,12 @@ func (s *Filesystem) renameAt(ctx context.Context, c Caller, from Target, fromNa
 			r.Moved = &moved
 		}
 	}, fileOf(from.H), fileOf(to), src.ID, dst.ID)
-	if err == nil && exists && dst.ID != src.ID { // still under the admission locks: as after an unlink, a replaced target's opens lose their entry, and a directory's watches end (RFC 14 §9.4)
+	if landed && exists && dst.ID != src.ID { // still under the admission locks: as after an unlink, a replaced target's opens lose their entry, and a directory's watches end (RFC 14 §9.4)
 		if rerr := s.opens.Renamed(ctx, keyOf(dst), fileOf(to), toName, FileID{}, nil, foldOf(dst.Share), nil); rerr != nil {
 			s.log.Warn("open names not cleared", "err", rerr) // the rename committed
 		}
 	}
-	if err == nil && orphan.File != 0 {
+	if landed && orphan.File != 0 {
 		retry, derr := s.engine.Delete(ctx, dst.Share, orphan.File) // the replaced target; aborts while an open holds it (RFC 7 §4.5)
 		switch { // as unlink's: the rename succeeds
 		case retry != nil:

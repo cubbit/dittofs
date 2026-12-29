@@ -141,6 +141,9 @@ func (t *Table) rebuild() indexes {
 		if e.releasing {
 			n++ // the mark keeps the entry
 		}
+		if e.renaming != nil {
+			n++ // so does a rename whose outcome is unknown
+		}
 		if n > 0 {
 			x.states[e.file] = n
 		}

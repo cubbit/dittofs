@@ -381,13 +381,22 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 		// of a write batch the batch's one error. So the error waits for a
 		// round, or a View after it could miss a commit that a later round
 		// makes durable, and mark clean a directory the commit changed.
-		return errors.Join(err, s.durable(math.MaxUint64))
+		return errors.Join(inDoubt(err), s.durable(math.MaxUint64))
 	}
 	if t.count == 0 {
 		return s.durable(t.snap.ReadTs())
 	}
 	// Written, not yet durable: the next shared sync covers it.
-	return s.durable(math.MaxUint64)
+	return inDoubt(s.durable(math.MaxUint64))
+}
+
+// inDoubt is err, met once a commit's write was sent, marked so: the write
+// may be in the log, where a reader or the next Open finds it.
+func inDoubt(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", kv.ErrInDoubt, err)
 }
 
 // checkRanges fails with kv.ErrConflict if any transaction committed a write

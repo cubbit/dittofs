@@ -37,9 +37,7 @@ func (f *fixture) pass(t *testing.T, d time.Duration, keep ...entity.ClientID) {
 	t.Helper()
 	for d > 0 {
 		s := min(d, SweepEvery)
-		f.clock.mu.Lock()
-		f.clock.now += s
-		f.clock.mu.Unlock()
+		f.clock.skip(s)
 		d -= s
 		for _, c := range keep {
 			if _, err := f.Renew(ctx, c); err != nil {

@@ -529,6 +529,28 @@ func TestUnnamedErrorIsLoggedNotAnswered(t *testing.T) {
 	}
 }
 
+// A request whose commit has an unknown outcome answers 503 in_doubt, which does
+// not say what the store met: that is logged, with the request ID the body
+// carries. Catches a failing disk named in no log.
+func TestACommitInDoubtIsLogged(t *testing.T) {
+	s := serve(t, as(entity.RoleViewer, false))
+	r := s.do(t, http.MethodGet, "/api/v1/doubt", "")
+	p := r.problem(t)
+	if r.status != http.StatusServiceUnavailable || p.Code != "in_doubt" || bytes.Contains(r.body, []byte(api.DoubtError)) {
+		t.Errorf("GET /api/v1/doubt: answered %d %s, want 503 in_doubt without the error's text", r.status, r.body)
+	}
+	var line struct {
+		RequestID string `json:"request_id"`
+		Err       string `json:"err"`
+	}
+	if err := json.Unmarshal([]byte(s.log.String()), &line); err != nil {
+		t.Fatalf("log %q: %v, want one JSON line", s.log.String(), err)
+	}
+	if p.RequestID == "" || line.RequestID != p.RequestID || line.Err != api.DoubtError {
+		t.Errorf("logged request %q err %q, want the body's request %q and err %q", line.RequestID, line.Err, p.RequestID, api.DoubtError)
+	}
+}
+
 // A call's span carries the row's pattern, the path's ID in canonical form
 // once it parses, and the outcome; a path segment that is no ID reaches no
 // attribute, however long.

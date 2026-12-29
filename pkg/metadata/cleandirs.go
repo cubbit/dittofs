@@ -29,6 +29,7 @@ const dirStatesMax = 1 << 16
 // (several nodes over one FoundationDB cluster: each must then scan, or
 // share this state), or if a transaction could commit after its Update
 // returned; each needs the writer to begin here, or every Get to scan.
+// RenameLanded, which learns that a rename did so, begins and ends for it.
 //
 // Only Get skips. The other readers of a directory's deltas (the folds,
 // RecountSubdirs, SetAttrs' and SetProject's fold, a release's prune, the

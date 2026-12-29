@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -408,8 +409,11 @@ func TestADeleteAtOnceFollowsARenameItWaitedOn(t *testing.T) {
 	}()
 	until(t, "the delete waiting for its directory", func() bool { return d.locks.Waiters(set) > 0 })
 	ns := d.fs.Store.Namespace()
-	d.must(t, errOf(ns.Rename(ctx, d.fs.Admin, d.dir, []byte("old"), d.dir, []byte("new"))))
-	d.must(t, d.tab.Opens().Renamed(ctx, keyOf(f), fileOf(d.dir), []byte("old"), fileOf(d.dir), []byte("new")))
+	d.must(t, d.tab.Opens().Renamed(ctx, keyOf(f), fileOf(d.dir), []byte("old"), fileOf(d.dir), []byte("new"), entity.FoldIdentity, &openstate.RenameTx{
+		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
+			return errOf(ns.Rename(ctx, d.fs.Admin, d.dir, []byte("old"), d.dir, []byte("new"), recs...))
+		},
+	}))
 	d.must(t, ns.Link(ctx, d.fs.Admin, d.dir, []byte("old"), h))
 	unlock()
 	if err := <-done; err != nil {

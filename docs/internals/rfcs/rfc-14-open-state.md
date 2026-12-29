@@ -3035,15 +3035,22 @@ the commit may land late, once `Moved` has looked, so `Moved` **MUST** answer
 unchanged: the rename read that entry, so its late commit then conflicts and
 aborts. `Moved` runs under a short deadline of its own, since the request's may
 be what ended `Write`. While `Moved` fails too, the outcome is unknown: each
-later step on the file asks it again first, and the timer asks for every such
-file until it answers. Until it answers, the table **MUST NOT** write or delete
+later step on the file asks it again first, but for the end of a removed share's
+state, whose records go too, and the timer asks for every such file until it
+answers. For a second after an ask that failed, neither asks again
+about any file, and the last answer stands: calls do not queue one by one behind
+a store that does not answer. Until it answers, the table **MUST NOT** write or delete
 those records, match a reconnect to their opens, or admit a change through
 `CheckChange`: such a call is answered `Moved`'s error, the close of a
 persistent open included, which stays open. A last close, when its open has no
 record, keeps the file's entry in the table and its delete pending, and hands
 over no deferred unlink, since the name to remove is not known; the step that
 gets the answer hands it over with the right name, through `Sink.Closed` when no
-close is there to return it.
+close is there to return it. The step that
+moves the names, the rename's own or the later one that gets the answer, moves a
+pending delete's too and, while a persistent open holds the file, writes its
+record again. The timer repeats a write that failed. A crash before the write
+leaves the old name, and the deferred unlink then removes nothing.
 
 **A removed name is cleared after the commit.** After an unlink of the entry, or
 a rename over it, the service calls `Renamed` with no new name and no

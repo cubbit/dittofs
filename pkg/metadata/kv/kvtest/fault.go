@@ -53,8 +53,20 @@ type FaultKV struct {
 	inner kv.KV
 
 	mu    sync.Mutex
-	fault sim.Fault // nil passes every call
+	fault sim.Fault   // nil passes every call
+	lost  error       // the next commit's lost reply; nil: none
+	held  *heldCommit // the next commit to hold back; nil: none
 }
+
+// heldCommit is one commit HoldCommit holds back.
+type heldCommit struct {
+	cause error
+	letGo chan struct{} // closed to let it commit
+	done  chan error    // what became of it
+}
+
+// errNotRunAgain ends a held commit that met a conflict.
+var errNotRunAgain = errors.New("kvtest: a held commit is not run again")
 
 var (
 	_ kv.KV     = (*FaultKV)(nil)
@@ -123,6 +135,69 @@ func (f *FaultKV) SetFault(fault sim.Fault) {
 	f.fault = fault
 }
 
+// LoseReply makes the next Update that writes commit, and then answer cause
+// beside kv.ErrInDoubt, as a store does whose commit landed and whose reply was
+// lost.
+func (f *FaultKV) LoseReply(cause error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.lost = cause
+}
+
+// HoldCommit makes the next Update that writes answer cause beside
+// kv.ErrInDoubt while its commit is still to come, as a store does that stopped
+// waiting for a commit it had sent. release lets the commit go and returns what
+// became of it: nil once it has landed, or kv.ErrConflict where another
+// transaction committed first a write of something it read. A commit that meets
+// a conflict is not run again. The backend also aborts, as a conflict, one held
+// longer than its Limits().Age. release is called once, after that Update has
+// answered and before the store closes.
+func (f *FaultKV) HoldCommit(cause error) (release func() error) {
+	h := &heldCommit{cause: cause, letGo: make(chan struct{}), done: make(chan error, 1)}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.held = h
+
+	return func() error {
+		close(h.letGo)
+
+		if err := <-h.done; !errors.Is(err, errNotRunAgain) {
+			return err
+		}
+
+		return kv.ErrConflict
+	}
+}
+
+// takeLost is the cause the commit just made answers in place of its reply, nil
+// for a reply that arrives.
+func (f *FaultKV) takeLost() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	cause := f.lost
+	f.lost = nil
+
+	return cause
+}
+
+// takeHeld reports whether h holds the commit about to be made: it holds one, of a
+// call that detach can still free of its context.
+func (f *FaultKV) takeHeld(h *heldCommit, detach func() bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.held != h || !detach() {
+		return false
+	}
+
+	f.held = nil
+
+	return true
+}
+
 // consult asks the wrapper's fault what to do with op on key and returns the
 // error to fail the op with, or nil to perform it. It panics on a result the
 // wrapper cannot apply. bareConflict is whether the kv contract lets op
@@ -181,15 +256,88 @@ func (f *FaultKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 		return err
 	}
 
-	return f.inner.Update(ctx, func(tx kv.Txn) error {
-		return fn(&faultTxn{
-			faultReader: faultReader{
-				f: f,
-				r: tx,
-			},
-			tx: tx,
-		})
+	f.mu.Lock()
+	h := f.held
+	f.mu.Unlock()
+
+	if h != nil {
+		return f.updateHeld(ctx, h, fn)
+	}
+
+	wrote := false
+	err := f.inner.Update(ctx, func(tx kv.Txn) error {
+		t := f.txn(tx)
+		err := fn(t)
+		wrote = t.wrote
+
+		return err
 	})
+
+	if err == nil && wrote {
+		if cause := f.takeLost(); cause != nil {
+			return fmt.Errorf("%w: %w", kv.ErrInDoubt, cause)
+		}
+	}
+
+	return err
+}
+
+// updateHeld is an Update that starts while h waits for a commit to hold. The
+// transaction runs on a goroutine of its own, which ends with the call and its
+// context, or outlives both once h holds its commit.
+func (f *FaultKV) updateHeld(ctx context.Context, h *heldCommit, fn func(kv.Txn) error) error {
+	run, end := context.WithCancel(context.WithoutCancel(ctx))
+	detach := context.AfterFunc(ctx, end)
+	sent, done := make(chan struct{}), make(chan error, 1)
+
+	go func() {
+		defer end()
+
+		held := false
+		err := f.inner.Update(run, func(tx kv.Txn) error {
+			if held {
+				return errNotRunAgain
+			}
+
+			t := f.txn(tx)
+			if err := fn(t); err != nil || !t.wrote || !f.takeHeld(h, detach) {
+				return err
+			}
+
+			held = true
+			close(sent)
+			<-h.letGo
+
+			return nil
+		})
+
+		if held {
+			h.done <- err
+		} else {
+			done <- err
+		}
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil && ctx.Err() != nil {
+			err = errors.Join(ctx.Err(), err) // run's own says cancelled, for a deadline too
+		}
+
+		return err
+	case <-sent:
+		return fmt.Errorf("%w: %w", kv.ErrInDoubt, h.cause)
+	}
+}
+
+func (f *FaultKV) txn(tx kv.Txn) *faultTxn {
+	return &faultTxn{
+		faultReader: faultReader{
+			f: f,
+			r: tx,
+		},
+		tx: tx,
+	}
 }
 
 func (f *FaultKV) View(ctx context.Context, fn func(kv.Reader) error) error {
@@ -283,7 +431,8 @@ func (r *faultReader) Versions(ks [][]byte) ([]uint64, error) {
 // is given its own consult.
 type faultTxn struct {
 	faultReader
-	tx kv.Txn
+	tx    kv.Txn
+	wrote bool
 }
 
 func (t *faultTxn) Set(key, value []byte) error {
@@ -291,7 +440,13 @@ func (t *faultTxn) Set(key, value []byte) error {
 		return err
 	}
 
-	return t.tx.Set(key, value)
+	if err := t.tx.Set(key, value); err != nil {
+		return err
+	}
+
+	t.wrote = true
+
+	return nil
 }
 
 func (t *faultTxn) Delete(key []byte) error {
@@ -299,7 +454,13 @@ func (t *faultTxn) Delete(key []byte) error {
 		return err
 	}
 
-	return t.tx.Delete(key)
+	if err := t.tx.Delete(key); err != nil {
+		return err
+	}
+
+	t.wrote = true
+
+	return nil
 }
 
 func (t *faultTxn) Freeing() { t.tx.Freeing() }

@@ -123,6 +123,8 @@ func TestProblemCodeIsTheComponentsName(t *testing.T) {
 		{kv.ErrConflict, http.StatusConflict, "conflict"},
 		{errors.Join(context.DeadlineExceeded, kv.ErrConflict), http.StatusConflict, "conflict"},
 		{kv.ErrClosed, http.StatusServiceUnavailable, "closed"},
+		{fmt.Errorf("%w: %w", kv.ErrInDoubt, entity.ErrGenerationMismatch), http.StatusServiceUnavailable, "in_doubt"},
+		{fmt.Errorf("%w: %w", kv.ErrInDoubt, &refusal{code: apiv1.CodeJoined}), http.StatusServiceUnavailable, "in_doubt"},
 		{fmt.Errorf("sign in: %w", vfserr.ErrLogonFailure), http.StatusUnauthorized, "unauthenticated"},
 		{fmt.Errorf("x: %w", vfserr.ErrUnknownPrincipal), http.StatusBadRequest, "unknown_principal"},
 		{fmt.Errorf("delete setting: %w", errors.ErrUnsupported), http.StatusServiceUnavailable, "unavailable"},
@@ -151,6 +153,7 @@ func TestProblemDetail(t *testing.T) {
 		{fmt.Errorf("open %s: %w", secret, vfserr.ErrNotFound), ""},
 		{merrs.NewInvalidArgumentError(secret), ""},
 		{&refusal{code: apiv1.CodeForbidden, detail: "no"}, "no"},
+		{fmt.Errorf("%w: %w", kv.ErrInDoubt, &refusal{code: apiv1.CodeJoined, detail: "leave first"}), ""},
 		{fmt.Errorf("%s: %w", secret, &fieldError{field: "name", detail: "unknown field"}), "unknown field"},
 		{fmt.Errorf("%w: %w", auth.ErrNoProtocolKey, secreterr.ErrNoRoleKey), auth.ErrNoProtocolKey.Error()},
 		{fmt.Errorf("%w: %s", secreterr.ErrNoRoleKey, secret), "keys.protocol is not set: the secret is sealed under it; set it"},
@@ -233,7 +236,7 @@ func TestProblemAnswers(t *testing.T) {
 		{status: 429, retryable: true}: {"throttled"},
 		{status: 500}:                  {"inconsistent", "bad_row", "lost", "corrupt", "io", "file_open", "io_error", "uncommitted_version", "wrong_role"},
 		{status: 503, retryable: true}: {"starting", "unavailable", "grace", "grace_period", "closed", "sync_marks",
-			"material_unavailable", "unknown_material"},
+			"material_unavailable", "unknown_material", "in_doubt"},
 	}
 	byCode := map[apiv1.Code]answerOf{}
 	for a, codes := range want {

@@ -58,6 +58,44 @@ func TestStreamOpenKeepsBaseAlive(t *testing.T) {
 	closeOpen(stream.ID, again, Orphaned{File: base.ID})
 }
 
+// A rename writes the records of the moved file's streams with it, each under
+// its own stream and in the stream's shard, and takes none of the opens of the
+// file it replaces for one, which would free a file still open.
+func TestARenameWritesItsStreamsOpens(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := context.Background()
+	admin, id, root := adminRoot(t, f)
+	ns := f.s.Namespace()
+	_, base, err := ns.Create(ctx, id, root, []byte("a"), NewFile{Type: entity.Regular, Mode: 0o644})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, replaced, err := ns.Create(ctx, id, root, []byte("b"), NewFile{Type: entity.Regular, Mode: 0o644})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := entity.File{ID: entity.NewFileID(), Share: f.share, Shard: replaced.Shard ^ 1, Type: entity.Stream, StreamOf: base.ID, Version: entity.VersionOf(1)}
+	rows(t, f.s, fileKey(f.share, stream.ID), encodeFile(stream), append(streamsPrefix(f.share, base.ID), stream.ID[:]...), encodeEmpty())
+	op := entity.OpenRecord{ID: 1, File: stream.ID, Client: 1, Principal: admin.Principal, Name: []byte("b")}
+	onReplaced := entity.OpenRecord{ID: 2, File: replaced.ID, Client: 1, Principal: admin.Principal}
+	if out, err := ns.Rename(ctx, id, root, []byte("a"), root, []byte("b"), op, onReplaced); err != nil || out != (Orphaned{File: replaced.ID}) {
+		t.Fatalf("the rename: orphaned %v, %v; want the file it replaced", out, err)
+	}
+	if got, err := f.s.Opens().Of(ctx, f.share, stream.ID); err != nil || len(got) != 1 || string(got[0].Name) != "b" {
+		t.Errorf("the stream's record after the rename: %+v, %v; want b", got, err)
+	}
+	var indexed []DurableOpen
+	for d, err := range f.s.Opens().Durable(ctx, f.share, stream.Shard) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexed = append(indexed, d)
+	}
+	if want := (DurableOpen{File: stream.ID, Open: op.ID}); len(indexed) != 1 || indexed[0] != want {
+		t.Errorf("the stream's shard's index: %+v, want %+v alone", indexed, want)
+	}
+}
+
 // The last close of a base file's open and the last close of its stream's
 // open, committing concurrently: one of them names the base orphaned,
 // though the two touch only their own file's keys.

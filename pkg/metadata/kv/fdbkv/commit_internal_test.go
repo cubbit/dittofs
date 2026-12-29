@@ -5,6 +5,7 @@ package fdbkv
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -70,6 +71,51 @@ func TestUnknownCommitOutcomeNotReapplied(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Error(err)
+	}
+}
+
+// Once a commit's outcome is unknown, whatever ends the Update is in doubt: the
+// call's end before the retry reads the commit's mark, or a wait for the commit
+// cut short. One FoundationDB refused committed nothing, and is not.
+func TestAnUnknownOutcomeIsInDoubt(t *testing.T) {
+	cf := os.Getenv("DITTOFS_FDB_CLUSTER_FILE")
+	if cf == "" {
+		t.Skip("no FoundationDB: run through test/fdb/cluster.sh test, which sets DITTOFS_FDB_CLUSTER_FILE")
+	}
+	prefix := fmt.Appendf(nil, "test/%d-indoubt/", time.Now().UnixNano())
+	s, err := Open(t.Context(), Options{ClusterFile: cf, Prefix: prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = s.Close()
+		end, _ := fdb.Strinc(prefix)
+		_, _ = s.db.Transact(func(tr fdb.Transaction) (any, error) {
+			tr.ClearRange(fdb.KeyRange{Begin: fdb.Key(prefix), End: fdb.Key(end)})
+			return nil, nil
+		})
+	})
+	t.Cleanup(func() { afterCommit = func(err error) error { return err } })
+	for name, c := range map[string]struct {
+		code    int
+		inDoubt bool
+	}{
+		"an unknown result":       {codeCommitUnknown, true},
+		"a wait past its limit":   {codeTimedOut, true},
+		"a wait cancelled":        {codeCanceled, true},
+		"a conflict":              {codeNotCommitted, false},
+		"a transaction too old":   {codeTooOld, false},
+		"a transaction too large": {codeTooLarge, false},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		afterCommit = func(error) error {
+			cancel() // no attempt follows this one
+			return fdb.Error{Code: c.code}
+		}
+		err := s.Update(ctx, func(tx kv.Txn) error { return tx.Set([]byte("k"), []byte("v")) })
+		if err == nil || errors.Is(err, kv.ErrInDoubt) != c.inDoubt {
+			t.Errorf("%s: %v, want in doubt %v", name, err, c.inDoubt)
+		}
 	}
 }
 

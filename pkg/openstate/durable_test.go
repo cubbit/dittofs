@@ -55,9 +55,7 @@ func (f *fixture) reconnect(who Caller, o Open, m ReconnectMatch, s entity.Sessi
 // idle moves the clock d, firing no sweep, then runs what the timer runs on
 // each file holding a disconnected open.
 func (f *fixture) idle(d time.Duration) {
-	f.clock.mu.Lock()
-	f.clock.now += d
-	f.clock.mu.Unlock()
+	f.clock.skip(d)
 	f.idx.Lock()
 	files := slices.Collect(maps.Keys(f.parked))
 	f.idx.Unlock()
@@ -343,7 +341,7 @@ func TestPersistentOpenSurvivesARestart(t *testing.T) {
 	if err := f.Opens().Update(ctx, a, o.ID, OpenUpdate{Suspend: entity.TimeModify}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Opens().Renamed(ctx, file, r.Via, r.Name, r.Via, []byte("moved.vhdx")); err != nil {
+	if err := (&storeRename{f: f, file: file, from: "disk.vhdx", to: "moved.vhdx"}).run(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -558,11 +556,12 @@ func TestOnlyPersistentOpensAreInstalled(t *testing.T) {
 // It counts the write transactions asked of it in updates, and fails the
 // updateAt'th one counted from one, and every one from the failFrom'th, as a
 // node stopping there would leave the store. While lose is set, writes land
-// and are answered an error all the same, as the loseAt'th one does.
+// and are answered kv.ErrInDoubt all the same, as the loseAt'th one does; the
+// doubtAt'th is answered so and never lands.
 type failing struct {
 	kv.KV
-	fail, lose, once                                   atomic.Bool
-	readAt, reads, updateAt, updates, failFrom, loseAt atomic.Int64
+	fail, lose, once                                            atomic.Bool
+	readAt, reads, updateAt, updates, failFrom, loseAt, doubtAt atomic.Int64
 }
 
 func (s *failing) View(ctx context.Context, fn func(kv.Reader) error) error {
@@ -582,10 +581,13 @@ func (s *failing) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	if s.fail.Load() || n == s.updateAt.Load() || s.failFrom.Load() > 0 && n >= s.failFrom.Load() {
 		return errWrite
 	}
+	if n == s.doubtAt.Load() {
+		return fmt.Errorf("%w: %w", kv.ErrInDoubt, errWrite)
+	}
 	if err := s.KV.Update(ctx, fn); err != nil || !s.lose.Load() && n != s.loseAt.Load() {
 		return err
 	}
-	return errWrite
+	return fmt.Errorf("%w: %w", kv.ErrInDoubt, errWrite)
 }
 
 // failingFS is a fixture's store over a failing store.

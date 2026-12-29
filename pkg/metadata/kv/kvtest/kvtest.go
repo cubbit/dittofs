@@ -53,6 +53,7 @@ func Run(t *testing.T, open func(t *testing.T) kv.KV) {
 		{"Now", testNow},
 		{"ViewRetriesConflict", testViewRetriesConflict},
 		{"ViewConflictPastItsContext", testViewConflictPastItsContext},
+		{"RefusalsAreNotInDoubt", testRefusalsAreNotInDoubt},
 		{"Limits", testLimits},
 		{"Freeing", testFreeing},
 	} {
@@ -808,6 +809,41 @@ func testFreeing(t *testing.T, s kv.KV) {
 	}
 	if v, ok := get(t, s, "kept"); !ok || v != "v" {
 		t.Errorf("a freeing Update's set: %q, %v; want \"v\"", v, ok)
+	}
+}
+
+// An Update that committed nothing does not answer ErrInDoubt: neither fn's
+// own error, nor a call cancelled before its commit, a conflict behind it, nor
+// a transaction past a limit. A caller may take each for a call never made.
+func testRefusalsAreNotInDoubt(t *testing.T, s kv.KV) {
+	own := errors.New("fn's own")
+	c, cancel := context.WithCancel(ctx(t))
+	defer cancel()
+	runs := 0
+	for name, u := range map[string]struct {
+		c    context.Context
+		fn   func(kv.Txn) error
+		want error
+	}{
+		"fn's error": {ctx(t), func(tx kv.Txn) error { return errors.Join(tx.Set([]byte("k"), []byte("v")), own) }, own},
+		"a conflict, then a cancel before the commit": {c, func(tx kv.Txn) error {
+			if runs++; runs == 2 {
+				defer cancel()
+			}
+			if _, err := tx.Get([]byte("raced")); err != nil && !errors.Is(err, kv.ErrNotFound) {
+				return err
+			}
+			set(t, s, "raced", strconv.Itoa(runs)) // commits first, so this attempt conflicts
+			return tx.Set([]byte("raced"), []byte("lost"))
+		}, context.Canceled},
+		"a value past its limit": {ctx(t), func(tx kv.Txn) error { return tx.Set([]byte("k"), make([]byte, s.Limits().Value+1)) }, kv.ErrTooLarge},
+	} {
+		if err := s.Update(u.c, u.fn); !errors.Is(err, u.want) || errors.Is(err, kv.ErrInDoubt) {
+			t.Errorf("%s: %v, want %v and not in doubt", name, err, u.want)
+		}
+	}
+	if v, ok := get(t, s, "k"); ok {
+		t.Errorf("a refused Update stored %q", v)
 	}
 }
 

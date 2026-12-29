@@ -26,9 +26,17 @@ func (t *Table) recordOf(e *entry, o *open) entity.OpenRecord {
 	return r
 }
 
+// put writes rec, the record of an open of e, under e's step.
+func (t *Table) put(ctx context.Context, e *entry, share entity.ShareID, rec entity.OpenRecord) error {
+	if err := e.unsettled(); err != nil {
+		return err
+	}
+	return t.d.Opens.Put(ctx, share, rec)
+}
+
 // persist writes o's record over its stored one, under e's step.
 func (t *Table) persist(ctx context.Context, e *entry, o *open) error {
-	err := t.d.Opens.Put(ctx, o.share, t.recordOf(e, o))
+	err := t.put(ctx, e, o.share, t.recordOf(e, o))
 	if err == nil {
 		o.unsaved = false
 	}
@@ -175,7 +183,7 @@ func (t *Table) persistOpen(ctx context.Context, e *entry, o *open) error {
 	} else if o.durable || o.persistent() {
 		err = t.persist(ctx, e, o)
 	}
-	if err != nil && o.persistent() {
+	if err != nil && o.persistent() && e.unsettled() == nil {
 		_, _ = t.d.Opens.Delete(ctx, o.share, o.opened(), o.ID)
 	}
 	if err != nil {
@@ -503,6 +511,8 @@ func (v opens) Reconnect(ctx context.Context, who Caller, id entity.OpenID, m Re
 			// Refused as mine refuses a reference to it: reconnected, it
 			// would take the zero session and lose its mark.
 			return ErrNotYoursSessioned
+		case e.unsettled() != nil:
+			return e.unsettled()
 		case o.unsaved:
 			return &DelayError{DelayCommit} // its record is written again by the timer first
 		}
@@ -542,9 +552,10 @@ func (v opens) Flushed(ctx context.Context, who Caller, id entity.OpenID, loss u
 // timeouts writes again each record of e a failed write left unsaved, and
 // closes each open whose Timeout passed since its session ended, as a close
 // does, under e's step and the file's admission lock, since a close may
-// grant a waiter; the file leaves the timer's set once it holds neither.
+// grant a waiter; the file leaves the timer's set once it holds neither, and
+// waits on no rename.
 func (t *Table) timeouts(ctx context.Context, e *entry, out *outbox) {
-	now, kept := t.d.Clock.Elapsed(), false
+	now, kept := t.d.Clock.Elapsed(), e.renaming != nil
 	if e.pendingUnsaved {
 		t.savePending(ctx, e)
 	}
@@ -800,7 +811,7 @@ func (t *Table) reinstateLease(e *entry, o *open, s ShardID, l *entity.Lease, ou
 // offset. SMB, the one protocol with persistent opens, names one owner per
 // open. Draw IDs from NextID if a protocol is served whose persistent opens
 // hold several owners' locks.
-func (t *Table) keepLocks(ctx context.Context, o *open, lo LockOwner, was, now []LockRange, rec *entity.OpenRecord) error {
+func (t *Table) keepLocks(ctx context.Context, e *entry, o *open, lo LockOwner, was, now []LockRange, rec *entity.OpenRecord) error {
 	if o == nil || !o.persistent() {
 		return nil
 	}
@@ -822,6 +833,9 @@ func (t *Table) keepLocks(ctx context.Context, o *open, lo LockOwner, was, now [
 	}
 	if len(put)+len(del) == 0 && rec == nil {
 		return nil
+	}
+	if err := e.unsettled(); err != nil {
+		return err
 	}
 	return t.d.Opens.SetLocks(ctx, o.share, o.opened(), o.ID, rec, put, del)
 }
@@ -919,6 +933,8 @@ func (t *Table) writePending(ctx context.Context, e *entry, p *entity.DeleteReco
 	switch {
 	case by == nil:
 		return nil
+	case e.unsettled() != nil:
+		return e.unsettled()
 	case p != nil:
 		return t.d.Opens.SetDeletePending(ctx, by.share, e.file, by.ID, *p)
 	}
@@ -1158,7 +1174,7 @@ func (v opens) Channel(ctx context.Context, who Caller, id entity.OpenID, seq ui
 			if o.persistent() {
 				rec := t.recordOf(e, o)
 				rec.ChannelSeq = seq
-				if err := t.d.Opens.Put(ctx, o.share, rec); err != nil {
+				if err := t.put(ctx, e, o.share, rec); err != nil {
 					return err
 				}
 			}

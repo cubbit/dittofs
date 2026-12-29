@@ -1,11 +1,16 @@
 package metadatatest
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 )
 
 func isCode(err error, code merrs.ErrorCode) bool {
@@ -86,6 +91,209 @@ func testRenameOver(t *testing.T, kvo Opener) {
 		if _, _, err := ns.Lookup(ctx, f.admin, f.root, []byte(n)); err != nil {
 			t.Errorf("%s gone after a rename onto its own link: %v", n, err)
 		}
+	}
+}
+
+// The open records a rename is given are written in its transaction: the moved
+// file's whether or not it replaces another, and the replaced file's only when
+// it loses its last entry. A rename refused writes none.
+func testRenameWritesTheMovedOpens(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldUpcase)
+	ns := f.s.Namespace()
+	stored := func(file entity.File) string {
+		t.Helper()
+		got, err := f.s.Opens().Of(ctx, f.share.ID, file.ID)
+		must(t, err)
+		if len(got) == 0 {
+			return ""
+		}
+		return string(got[0].Name)
+	}
+	named := func(file entity.File, name string) entity.OpenRecord {
+		o := f.newOpen(file.ID)
+		o.Durability, o.Name = entity.DurabilityPersistent, []byte(name)
+		return o
+	}
+	_, a := f.create(f.admin, f.root, "a", regular(0o644))
+	held := named(a, "a")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, held))
+	moved := func(name string) entity.OpenRecord {
+		held.Name = []byte(name)
+		return held
+	}
+
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("gone"), f.root, []byte("b"), moved("b")); !merrs.IsNotFoundError(err) || stored(a) != "a" {
+		t.Errorf("a refused rename: %v, its record stored under %q; want a", err, stored(a))
+	}
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), moved("b")); err != nil || stored(a) != "b" {
+		t.Errorf("a rename onto a free name: %v, its record stored under %q; want b", err, stored(a))
+	}
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+		t.Errorf("a respelling: %v, its record stored under %q; want B", err, stored(a))
+	}
+	held.Name = []byte("b")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, held))
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+		t.Errorf("a respelling the entry already has: %v, its record stored under %q; want B", err, stored(a))
+	}
+
+	linked, l := f.create(f.admin, f.root, "linked", regular(0o644))
+	must(t, ns.Link(ctx, f.admin, f.root, []byte("link"), linked))
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), f.root, []byte("linked"), moved("linked"), named(l, "linked")); err != nil || !o.File.IsZero() || stored(a) != "linked" || stored(l) != "" {
+		t.Errorf("a rename over one of two names: %v, %v, the records stored under %q and %q; want the moved file's alone", o, err, stored(a), stored(l))
+	}
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("linked"), f.root, []byte("link"), moved("link"), named(l, "link")); err != nil || o.File != l.ID || stored(a) != "link" || stored(l) != "link" {
+		t.Errorf("a rename over a last name: %v, %v, the records stored under %q and %q; want both", o, err, stored(a), stored(l))
+	}
+}
+
+// RenameLanded tells a rename that was committed from one that was not, by
+// what its old entry names, whatever has taken the name since.
+func testRenameLanded(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldUpcase)
+	ns := f.s.Namespace()
+	d, _ := f.create(f.admin, f.root, "d", directory(0o755))
+	h, file := f.create(f.admin, d, "a", regular(0o644))
+	landed := func(what string, from entity.Handle, fromName string, to entity.Handle, toName string, want bool) {
+		t.Helper()
+		if got, err := ns.RenameLanded(ctx, file.ID, from, []byte(fromName), to, []byte(toName)); err != nil || got != want {
+			t.Errorf("%s: landed %v, %v; want %v", what, got, err, want)
+		}
+	}
+	landed("a rename not made", d, "a", f.root, "b", false)
+	landed("a respelling not made", d, "a", d, "A", false)
+	if _, got, err := ns.Lookup(ctx, f.admin, d, []byte("a")); err != nil || got.ID != file.ID {
+		t.Fatalf("the entry after it was looked at: %v, %v", got.ID, err)
+	}
+	rename := func(from entity.Handle, fromName string, to entity.Handle, toName string) {
+		t.Helper()
+		_, err := ns.Rename(ctx, f.admin, from, []byte(fromName), to, []byte(toName))
+		must(t, err)
+	}
+	rename(d, "a", d, "A")
+	landed("a respelling", d, "a", d, "A", true)
+	rename(d, "A", f.root, "A")
+	landed("a move that keeps the spelling", d, "A", f.root, "A", true)
+	must(t, ns.Link(ctx, f.admin, d, []byte("A"), h))
+	landed("a move whose old name is the file's again", d, "A", f.root, "A", false)
+	if _, err := ns.Unlink(ctx, f.admin, d, []byte("A"), nil); err != nil {
+		t.Fatal(err)
+	}
+	f.create(f.admin, d, "a", regular(0o644))
+	landed("a move whose old name is another file's", d, "a", f.root, "A", true)
+	if _, err := ns.Unlink(ctx, f.admin, d, []byte("a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ns.Unlink(ctx, f.admin, f.root, []byte("d"), nil)
+	must(t, err)
+	landed("a move whose old directory is gone", d, "a", f.root, "A", true)
+}
+
+// A rename whose commit is still to come when RenameLanded answers that it has
+// not landed never lands: the commit conflicts, and the entry and the file's
+// record keep the old name.
+func testRenameLandedStopsALateCommit(t *testing.T, kvo Opener) {
+	var store *kvtest.FaultKV
+	f := newFS(t, func(tb testing.TB) kv.KV { store = kvtest.NewFaultKV(kvo(tb)); return store }, entity.FoldIdentity)
+	ns := f.s.Namespace()
+	_, file := f.create(f.admin, f.root, "a", regular(0o644))
+	o := f.newOpen(file.ID)
+	o.Durability, o.Name = entity.DurabilityPersistent, []byte("a")
+	must(t, f.s.Opens().Put(ctx, f.share.ID, o))
+	o.Name = []byte("b")
+
+	late := errors.New("no reply yet")
+	release := store.HoldCommit(late)
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), o); !errors.Is(err, late) || !errors.Is(err, kv.ErrInDoubt) {
+		t.Errorf("a rename whose commit is still to come: %v, want it in doubt", err)
+	}
+	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
+		t.Errorf("before its commit: landed %v, %v", landed, err)
+	}
+	if err := release(); !errors.Is(err, kv.ErrConflict) {
+		t.Errorf("its commit after that answer: %v, want a conflict", err)
+	}
+	if _, got, err := ns.Lookup(ctx, f.admin, f.root, []byte("a")); err != nil || got.ID != file.ID {
+		t.Errorf("the entry after it: %v, %v", got.ID, err)
+	}
+	if got, err := f.s.Opens().Of(ctx, f.share.ID, file.ID); err != nil || len(got) != 1 || string(got[0].Name) != "a" {
+		t.Errorf("the record after it: %+v, %v; want a", got, err)
+	}
+}
+
+// Once RenameLanded answers that a rename landed, its two directories show the
+// times and versions it gave them, though both were read while its commit was
+// still to come. Catches a directory kept as having no time to fold in.
+func testRenameLandedAfterItsDirectoriesWereRead(t *testing.T, kvo Opener) {
+	var store *kvtest.FaultKV
+	f := newFS(t, func(tb testing.TB) kv.KV { store = kvtest.NewFaultKV(kvo(tb)); return store }, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	from, _ := f.create(f.admin, f.root, "from", directory(0o755))
+	to, _ := f.create(f.admin, f.root, "to", directory(0o755))
+	_, file := f.create(f.admin, from, "a", regular(0o644))
+	// A change of its own attributes folds in the time the create left it.
+	_, err := files.SetAttrs(ctx, f.admin, from, entity.Attrs{}.WithMode(0o700), nil, nil, nil)
+	must(t, err)
+
+	release := store.HoldCommit(errors.New("no reply yet"))
+	if _, err := ns.Rename(ctx, f.admin, from, []byte("a"), to, []byte("b")); !errors.Is(err, kv.ErrInDoubt) {
+		t.Fatalf("a rename whose commit is still to come: %v, want it in doubt", err)
+	}
+	dirs := map[string]entity.Handle{"old": from, "new": to}
+	was := map[string]entity.File{}
+	for name, h := range dirs {
+		was[name], err = files.Get(ctx, f.admin, h)
+		must(t, err)
+	}
+	must(t, release())
+	if landed, err := ns.RenameLanded(ctx, file.ID, from, []byte("a"), to, []byte("b")); !landed || err != nil {
+		t.Fatalf("after its commit: landed %v, %v", landed, err)
+	}
+	for name, h := range dirs {
+		if got, err := files.Get(ctx, f.admin, h); err != nil || got.Version.Counter() <= was[name].Version.Counter() || got.Modify.Before(was[name].Modify) {
+			t.Errorf("the %s directory: version %d, modified %v, %v; want past version %d and %v", name, got.Version.Counter(), got.Modify, err, was[name].Version.Counter(), was[name].Modify)
+		}
+	}
+}
+
+// fullStore is a store that, once full, refuses every write not marked as freeing
+// space, as one below its free-space floor does.
+type fullStore struct {
+	kv.KV
+	full atomic.Bool
+}
+
+func (s *fullStore) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	return s.KV.Update(ctx, func(tx kv.Txn) error {
+		m := &markedTxn{Txn: tx}
+		if err := fn(m); err != nil || m.freeing || !s.full.Load() {
+			return err
+		}
+		return syscall.ENOSPC
+	})
+}
+
+// markedTxn is a transaction that knows whether it is marked.
+type markedTxn struct {
+	kv.Txn
+	freeing bool
+}
+
+func (t *markedTxn) Freeing() { t.freeing = true; t.Txn.Freeing() }
+
+// A full store still says that a rename has not landed, since the file can't be
+// removed, and so free its space, before it does.
+func testRenameLandedOnAFullStore(t *testing.T, kvo Opener) {
+	var store *fullStore
+	f := newFS(t, func(tb testing.TB) kv.KV { store = &fullStore{KV: kvo(tb)}; return store }, entity.FoldIdentity)
+	ns := f.s.Namespace()
+	_, file := f.create(f.admin, f.root, "a", regular(0o644))
+	store.full.Store(true)
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b")); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("a rename on a full store: %v, want it refused", err)
+	}
+	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
+		t.Errorf("what became of it: landed %v, %v; want that it has not, and no error", landed, err)
 	}
 }
 

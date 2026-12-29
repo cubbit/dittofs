@@ -1412,8 +1412,9 @@ func (f *failKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	return f.KV.Update(ctx, fn)
 }
 
-// A listing fails when a share's read fails, a store failure or an
-// inconsistency alike, rather than leaving the share out.
+// A listing fails when a share's read fails, a store failure, an inconsistency
+// or a conflict that outlasted the call alike, rather than leaving the share out
+// or listing it as a paused one is listed.
 func TestAListingFailsWithTheStore(t *testing.T) {
 	db := &failKV{}
 	fx := metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
@@ -1435,14 +1436,18 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 	for _, c := range []struct {
 		inject error
 		want   error
-	}{{errors.New("disk gone"), vfs.ErrUnavailable}, {metadata.ErrInconsistent, vfs.ErrInconsistent}} {
+	}{
+		{errors.New("disk gone"), vfs.ErrUnavailable},
+		{metadata.ErrInconsistent, vfs.ErrInconsistent},
+		{errors.Join(kv.ErrConflict, context.DeadlineExceeded), &vfs.Delay{Cause: vfs.DelayConflict}},
+	} {
 		s.beforeShareRead = func() { db.arm(c.inject) }
-		_, err := s.ListShares(t.Context(), admin, "")
-		if !errors.Is(err, c.want) {
-			t.Errorf("ListShares with a share's read failing %v: %v", c.inject, err)
+		got, err := s.ListShares(t.Context(), admin, "")
+		if !errors.Is(err, c.want) || len(got) != 0 {
+			t.Errorf("ListShares with a share's read failing %v: %d shares, %v", c.inject, len(got), err)
 		}
-		if _, err = s.ListShares(t.Context(), admin, "data"); !errors.Is(err, c.want) {
-			t.Errorf("ListShares of one share with its read failing %v: %v, want %v", c.inject, err, c.want)
+		if got, err = s.ListShares(t.Context(), admin, "data"); !errors.Is(err, c.want) || len(got) != 0 {
+			t.Errorf("ListShares of one share with its read failing %v: %d shares, %v, want %v", c.inject, len(got), err, c.want)
 		}
 		s.beforeShareRead = nil
 		db.arm(c.inject)
@@ -1455,9 +1460,9 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 		}
 		db.arm(nil)
 		s.beforeShareRead = func() { db.arm(c.inject) }
-		_, err = s.ReadDir(t.Context(), admin, root, 0, 0, vfs.EntryHandle)
-		if !errors.Is(err, c.want) {
-			t.Errorf("ReadDir with a share's read failing %v: %v", c.inject, err)
+		page, err := s.ReadDir(t.Context(), admin, root, 0, 0, vfs.EntryHandle)
+		if !errors.Is(err, c.want) || len(page.Entries) != 0 {
+			t.Errorf("ReadDir with a share's read failing %v: %d entries, %v", c.inject, len(page.Entries), err)
 		}
 	}
 }

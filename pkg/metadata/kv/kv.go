@@ -108,7 +108,9 @@ type Txn interface {
 	// Freeing marks the transaction as one that frees space: it removes a
 	// name or a file's content, and writes no more than the bounded records
 	// that removal touches. A transaction marks itself once it knows it frees
-	// space, so a rename marks itself only when it removes a target. A backend
+	// space, so a rename marks itself only when it removes a target. One that
+	// settles whether an earlier commit landed, until which a file can't be
+	// removed, marks itself too. A backend
 	// that refuses writes below a free-space floor may let a marked commit
 	// past that floor; any other backend ignores the mark.
 	Freeing()
@@ -141,6 +143,11 @@ var (
 	// caller only joined with ctx's error, once ctx is done. It is the metadata
 	// error contract's, so a caller tells it apart without importing kv.
 	ErrConflict = merrs.ErrTxnConflict
+	// ErrInDoubt marks an Update that may have committed: once it has sent a
+	// commit whose outcome it does not know, every error it returns wraps
+	// ErrInDoubt beside its own cause, whatever raised it. An error that does
+	// not wrap it committed nothing. It is the metadata error contract's.
+	ErrInDoubt  = merrs.ErrInDoubt
 	ErrTooLarge = errors.New("kv: transaction exceeds limits")
 	// ErrUncommittedVersion is Versions of a key the transaction wrote.
 	ErrUncommittedVersion = errors.New("kv: version of a key written in this transaction")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 	"go.opentelemetry.io/otel/attribute"
@@ -236,6 +237,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, rows []route) {
 			s.unmapped.Inc()
 			outcome = "unmapped"
 			s.d.Logger.Error("node api: an error the problem table does not name", "op", op, "request_id", p.RequestID, "err", err)
+		} else if errors.Is(err, kv.ErrInDoubt) { // the body does not say what the store met
+			s.d.Logger.Error("node api: not known whether a request was carried out", "op", op, "request_id", p.RequestID, "err", err)
 		}
 		a, _ = jsonAnswer(p.Status, p) // a Problem always encodes
 		a.header.Set("Content-Type", apiv1.MediaTypeProblem)

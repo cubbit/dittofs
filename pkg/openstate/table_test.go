@@ -43,6 +43,13 @@ func (c *fakeClock) After(d time.Duration) <-chan struct{} {
 	return ch
 }
 
+// skip moves the clock by d and fires no timer.
+func (c *fakeClock) skip(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now += d
+}
+
 // advance moves the clock by d and fires every timer now due.
 func (c *fakeClock) advance(d time.Duration) {
 	c.mu.Lock()

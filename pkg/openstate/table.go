@@ -29,6 +29,10 @@ type Table struct {
 	// then.
 	perSource atomic.Int64
 
+	// settleFrom is when, by the Clock, the store may be asked again what
+	// became of a rename, after an ask that failed.
+	settleFrom atomic.Int64
+
 	// files is split 256 ways by a FileID's first byte, which is random, so
 	// steps on different files rarely share a stripe's mutex. A stripe's mutex
 	// is held only to find, add or free an entry, never while a step runs.
@@ -227,8 +231,11 @@ type entry struct {
 	// pendingUnsaved is set while pending differs from what is written for
 	// a persistent open, which the timer writes again.
 	pendingUnsaved bool
-	unlinked       bool // an unlink made the opens durable: the file has no entry, and every new open is written durable
-	releasing      bool // the service is releasing the file: every new open is refused
+	// renaming is a rename whose transaction answered an error and may have
+	// committed; nil: none. The opens keep the old name until it is known.
+	renaming  *renaming
+	unlinked  bool // an unlink made the opens durable: the file has no entry, and every new open is written durable
+	releasing bool // the service is releasing the file: every new open is refused
 }
 
 // known is what the table holds of a client's record while it is current
@@ -316,8 +323,14 @@ func (t *Table) SetProposalsPerSource(n int) error {
 }
 
 // step runs fn under file f's step, creating the file's entry if it has none
-// and freeing it afterwards if fn left it holding no state.
-func (t *Table) step(f entity.FileID, fn func(e *entry) error) error {
+// and freeing it afterwards if fn left it holding no state. Where the entry
+// waits on a rename, it first asks what became of it.
+func (t *Table) step(f entity.FileID, fn func(e *entry) error) error { return t.stepOf(f, true, fn) }
+
+// stepOf is step, which asks what became of a rename the entry waits on only
+// where ask is set: not for a removed share's state, whose records go with it
+// whatever the answer is, so the step would wait for the store for nothing.
+func (t *Table) stepOf(f entity.FileID, ask bool, fn func(e *entry) error) error {
 	fs := &t.files[f[0]]
 	fs.mu.Lock()
 	e := fs.entries[f]
@@ -329,8 +342,19 @@ func (t *Table) step(f entity.FileID, fn func(e *entry) error) error {
 	fs.mu.Unlock()
 
 	e.mu.Lock()
+	waited := e.renaming != nil
+	if ask {
+		t.settle(e)
+	}
 	err := fn(e)
+	var unlink *entity.DeleteRecord
+	if waited {
+		unlink = e.unlinkDue()
+	}
 	e.mu.Unlock()
+	if unlink != nil {
+		t.closedLater(f, unlink)
+	}
 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

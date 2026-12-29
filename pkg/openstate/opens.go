@@ -1,7 +1,6 @@
 package openstate
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -202,14 +201,26 @@ type Opens interface {
 	// IDs are SMB's, whose owners number no request. Number it as Open does
 	// if a protocol sends both.
 	Replay(ctx context.Context, who Caller, share entity.ShareID, r OpenRequest) (OpenResult, error)
-	// Renamed moves every open of f made through the entry fromName in
-	// fromDir to toName in toDir, as a rename of that entry commits through
-	// any open or none, so a deferred unlink removes the entry's current
-	// name. A nil toName, with a zero toDir, is the entry's removal, by an
-	// unlink or a rename over it: the opens made through it keep no entry,
-	// as one made by handle keeps none. The service calls it under f's
-	// admission lock.
-	Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte) error
+	// Renamed runs tx, a rename of f's entry fromName in fromDir to toName in
+	// toDir, and moves every open of f made through the old entry to the new
+	// one, whichever open the rename came through, so a deferred unlink
+	// removes the entry's current name. Names are compared under fold, the
+	// share's rule. The records of f's persistent opens change in tx's own
+	// transaction.
+	//
+	// It answers Write's error, having moved the names only if Moved then says
+	// the rename was committed. Until Moved answers, it is asked again before
+	// each call on f and by the timer. Meanwhile Moved's own error refuses each
+	// call that would write or delete a record of f's opens, a persistent
+	// open's close included, each Reconnect to one and each CheckChange of f,
+	// and a last close hands over no unlink: Closed raises it once the name is
+	// known.
+	//
+	// A nil tx, with a nil toName and a zero toDir, is the entry's removal, by
+	// an unlink or a rename over it that has committed: the opens made through
+	// it keep no entry, as one made by handle keeps none. A nil tx beside a
+	// toName is ErrInvalid. The service calls Renamed under f's admission lock.
+	Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte, fold entity.FoldRule, tx *RenameTx) error
 	// Entry is the entry the open o of f was made through, its directory
 	// and its name there as renames have moved them, or a lock state's
 	// open's; zero and nil for one made by handle, or for an anonymous
@@ -822,53 +833,6 @@ func (t *Table) takeOver(ctx context.Context, e *entry, who Caller, r OpenReques
 		t.closeByTable(ctx, e, o, out)
 	}
 	return nil
-}
-
-// decision: a persistent open's record is rewritten with its new entry in
-// Renamed's step, once the rename has committed, so the step answers the
-// move whatever the write does: a failed write leaves the open unsaved, the
-// timer writes it again, and meanwhile the file is offered no grant and the
-// open is not reconnected. Write it in the rename's own transaction, as an
-// unlink writes its records, if a failover is seen in that window unlinking
-// a stale name.
-//
-// decision: an open's name is matched byte for byte, as its opener spelled
-// it, while the store folds names on a case-insensitive share. So there an
-// unlink or a rename spelling the name another way leaves the open its old
-// name: a change through it is reported under a name that is gone or names
-// another file, and a delete on close is deferred to that name, which then
-// removes nothing. Open state knows no share's fold rule. Overturned once a
-// client is seen spelling one entry two ways; then the service records and
-// passes the store's own spelling of the entry, or passes the share's
-// FoldRule here and both names are folded.
-func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte) error {
-	t := v.t
-	if _, err := t.running(); err != nil {
-		return err
-	}
-	return t.step(f.ID, func(e *entry) error {
-		for _, o := range e.opens {
-			if o.Via != fromDir || !bytes.Equal(o.Name, fromName) {
-				continue
-			}
-			o.Name = slices.Clone(toName)
-			if o.Via != toDir {
-				t.idx.Lock()
-				if t.via[o.Via]--; t.via[o.Via] <= 0 {
-					delete(t.via, o.Via)
-				}
-				if !toDir.IsZero() {
-					t.via[toDir]++
-				}
-				t.idx.Unlock()
-				o.Via = toDir
-			}
-			if o.persistent() {
-				t.save(ctx, e, o)
-			}
-		}
-		return nil
-	})
 }
 
 // Entry reads o's open's Via and Name under f's step.
@@ -1660,7 +1624,7 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 		if err != nil {
 			return err
 		}
-		if res.Orphan, err = t.unrecord(ctx, o); err != nil {
+		if res.Orphan, err = t.unrecord(ctx, e, o); err != nil {
 			if p != nil {
 				t.savePending(ctx, e) // the close is refused: its delete pending goes back
 			}
@@ -1690,7 +1654,7 @@ func (v opens) Abandon(ctx context.Context, who Caller, ref OpenRef, prior *Open
 			o.Ref.Seq = t.rewind(e, o.Ref, prior.Seq)
 			return nil
 		}
-		if res.Orphan, err = t.unrecord(ctx, o); err != nil {
+		if res.Orphan, err = t.unrecord(ctx, e, o); err != nil {
 			return err
 		}
 		res.Unlink = t.closeOpen(ctx, e, o, nil, &out)
@@ -1700,11 +1664,14 @@ func (v opens) Abandon(ctx context.Context, who Caller, ref OpenRef, prior *Open
 	return res, err
 }
 
-// unrecord deletes o's durable record, if it has one, and reports whether
+// unrecord deletes the durable record of o, of e, if it has one, and reports whether
 // that left its file orphaned.
-func (t *Table) unrecord(ctx context.Context, o *open) (bool, error) {
+func (t *Table) unrecord(ctx context.Context, e *entry, o *open) (bool, error) {
 	if !o.durable {
 		return false, nil
+	}
+	if err := e.unsettled(); err != nil {
+		return false, err
 	}
 	orphaned, err := t.d.Opens.Delete(ctx, o.share, o.opened(), o.ID)
 	if merrs.IsNotFoundError(err) {
@@ -1734,14 +1701,7 @@ func (t *Table) closeOpen(ctx context.Context, e *entry, o *open, mark *entity.D
 	if freed {
 		t.serve(ctx, e, out)
 	}
-	for _, h := range e.opens {
-		if h.Clone == nil {
-			return nil // a clone's hold is no client's: it defers no delete
-		}
-	}
-	p := e.pending
-	e.pending = nil
-	return p
+	return e.unlinkDue()
 }
 
 // decision: the step is released between the records' snapshot and the
@@ -1759,6 +1719,9 @@ func (v opens) Durable(ctx context.Context, f FileKey) ([]entity.OpenRecord, fun
 	var recs []entity.OpenRecord
 	var held []*open
 	err := t.step(f.ID, func(e *entry) error {
+		if err := e.unsettled(); err != nil {
+			return err
+		}
 		for _, o := range e.opens {
 			if o.Clone != nil {
 				continue // the clone wrote its hold's record, and only its last batch deletes it
@@ -1938,7 +1901,7 @@ func (t *Table) closeOpensOf(ctx context.Context, owner LockOwner, out *outbox) 
 // so no reconnect takes it back meanwhile.
 func (t *Table) closeByTable(ctx context.Context, e *entry, o *open, out *outbox) bool {
 	p, perr := t.closePending(ctx, e, o)
-	orphan, err := t.unrecord(ctx, o)
+	orphan, err := t.unrecord(ctx, e, o)
 	if err != nil && o.persistent() {
 		if p != nil {
 			t.savePending(ctx, e)

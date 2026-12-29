@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -114,6 +116,9 @@ var testRows = []route{
 	{method: http.MethodGet, pattern: "/api/v1/fail", kind: entity.ResourceInstallation, right: auth.View, serve: read(func(context.Context, Deps, request[none]) (none, error) {
 		return none{}, errors.New(UnnamedError)
 	})},
+	{method: http.MethodGet, pattern: "/api/v1/doubt", kind: entity.ResourceInstallation, right: auth.View, serve: read(func(context.Context, Deps, request[none]) (none, error) {
+		return none{}, errDoubt
+	})},
 	{method: http.MethodGet, pattern: "/api/v1/wait", kind: entity.ResourceInstallation, right: auth.View, serve: read(func(context.Context, Deps, request[none]) (none, error) {
 		return none{}, waiting{}
 	})},
@@ -146,6 +151,13 @@ func SwitchDoc() ([]byte, error) {
 
 // UnnamedError is the text of the error GET /api/v1/fail fails with.
 const UnnamedError = "no row names this, s3cr3t-7a1f"
+
+// errDoubt is the error GET /api/v1/doubt fails with, a commit's whose outcome is
+// unknown, and DoubtError its text.
+var (
+	errDoubt   = fmt.Errorf("%w: the disk failed a sync", kv.ErrInDoubt)
+	DoubtError = errDoubt.Error()
+)
 
 // waiting is an unavailable error asking for a wait of 6.5 seconds.
 type waiting struct{}

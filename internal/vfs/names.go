@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"iter"
+	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
@@ -544,7 +547,7 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 	}
 	r.Dir.After = fs.attrs(ctx, a, dir.H)
 	fs.changedIn(ctx, dir.H, openstate.Change{What: openstate.ChangeRemove, Name: name})
-	fs.entryGone(ctx, f, fileOf(dir.H), name)
+	fs.entryGone(ctx, a, f, fileOf(dir.H), name)
 	fs.releaseOrphan(ctx, f, orphan)
 	return r, false, nil
 }
@@ -557,7 +560,8 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 // replaced that holds the read-only marker, answers a rename between two
 // names of one file as done without changing anything, decides the add
 // right on to, asks open state about to, the moved file and the replaced
-// one, renames, and moves the opens made through the old name to the new.
+// one, and renames through open state, which moves the opens made through the
+// old name to the new and has their records written with the rename.
 // Every rights decision, and the marker's, is made before open state is
 // asked anything, so a rename refused a right recalls nothing.
 func (fs *Filesystem) Rename(ctx context.Context, c vfs.Call, from vfs.Target, fromName []byte, to vfs.Handle, toName []byte, noReplace bool) (vfs.RenameResult, error) {
@@ -684,18 +688,16 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 	} else {
 		r.From.Before = fs.before(ctx, a, from.H)
 	}
-	rename := func(open []entity.OpenRecord) (metadata.Orphaned, error) {
-		return fs.meta.Namespace().Rename(ctx, a.caller.Identity, from.H, fromName, to, toName, open...)
-	}
-	var orphan metadata.Orphaned
-	if replaces {
-		orphan, err = fs.unlinkDurable(ctx, *dst, rename)
-	} else {
-		_, err = rename(nil)
-		err = storeErr(err)
+	orphan, landed, err := fs.renameDurable(ctx, a, src, from.H, fromName, to, toName, dst, replaces)
+	if !landed {
+		return vfs.RenameResult{}, false, err
 	}
 	if err != nil {
-		return vfs.RenameResult{}, false, err
+		// The call answers its error, but the entry moved: what follows a
+		// rename is still done, on time of its own, as the call's may be up.
+		var cancel context.CancelFunc
+		ctx, cancel = fs.settling(ctx)
+		defer cancel()
 	}
 	r.From.After, r.To.After = fs.attrs(ctx, a, from.H), fs.attrs(ctx, a, to)
 	if moves {
@@ -707,25 +709,94 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		fs.changedIn(ctx, from.H, openstate.Change{What: openstate.ChangeRemove, Name: fromName})
 		fs.changedIn(ctx, to, openstate.Change{What: openstate.ChangeAddEntry, Name: toName})
 	}
-	if err := fs.opens.Renamed(ctx, keyOf(src), fileOf(from.H), fromName, fileOf(to), toName); err != nil {
-		// The rename committed; an open's stale name only defers a delete
-		// on close to a name that is gone, which then removes nothing.
-		fs.log.Warn("vfs: open names not moved with a rename", "file", src.ID, "err", err)
-	}
 	if replaces {
-		fs.entryGone(ctx, *dst, fileOf(to), toName)
+		fs.entryGone(ctx, a, *dst, fileOf(to), toName)
 		fs.releaseOrphan(ctx, *dst, orphan)
+	}
+	if err != nil {
+		return vfs.RenameResult{}, false, err
 	}
 	return r, false, nil
 }
 
+// renameWait is how long a rename whose commit has an unknown outcome waits to
+// learn it, and then how long what follows the rename may take. The call's own
+// deadline may be what left the outcome unknown.
+const renameWait = 2 * time.Second
+
+// settling is ctx with renameWait in place of the call's own end.
+func (fs *Filesystem) settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := fs.detached(ctx)
+	ctx, end := context.WithTimeout(ctx, renameWait)
+	return ctx, func() { end(); cancel() }
+}
+
+// renameDurable runs the store's rename of src through open state, with dst's
+// opens as the records the rename writes durable should it take the last name
+// of dst, the file it replaces. landed is whether the rename was committed,
+// which it may have been beside an error. The orphan is dst once it has no name;
+// its release leaves it to its last close while an open holds it.
+//
+// ponytail: a rename whose outcome is learnt only after its call has answered
+// moves the names of src's opens and no more. A file it replaced then keeps its
+// opens' records past their closes, so its content is released at the end of
+// the next start's grace, and no watch of the two directories reports the
+// rename. Have open state report the late answer if a store is seen to leave
+// outcomes unknown for longer than renameWait.
+//
+// ponytail: the rename's one transaction holds a record for each persistent open
+// made through the entry, and for each open of a file it replaces. A file with
+// more of them than the store takes in one transaction can't be renamed until
+// some close. Write them in several, under a mark that a start finishes from, if
+// a file is seen with that many.
+func (fs *Filesystem) renameDurable(ctx context.Context, a *admitted, src vfs.File, from vfs.Handle, fromName []byte, to vfs.Handle, toName []byte, dst *vfs.File, replaces bool) (orphan metadata.Orphaned, landed bool, _ error) {
+	var open []entity.OpenRecord
+	if replaces {
+		recs, commit, err := fs.opens.Durable(ctx, keyOf(*dst))
+		if err != nil {
+			return metadata.Orphaned{}, false, openErr(err)
+		}
+		open = recs
+		defer func() { commit(landed && !orphan.File.IsZero()) }()
+	}
+	// The timer may ask Moved too, once the call has answered, and its caller may
+	// reuse the bytes of the names and the handles by then.
+	from, fromName, to, toName = bytes.Clone(from), bytes.Clone(fromName), bytes.Clone(to), bytes.Clone(toName)
+	var stored error
+	var moved atomic.Bool
+	err := fs.opens.Renamed(ctx, keyOf(src), fileOf(from), fromName, fileOf(to), toName, a.share.Fold, &openstate.RenameTx{
+		Write: func(ctx context.Context, recs []entity.OpenRecord) error {
+			orphan, stored = fs.meta.Namespace().Rename(ctx, a.caller.Identity, from, fromName, to, toName, append(recs, open...)...)
+			moved.Store(stored == nil)
+			return stored
+		},
+		Moved: func(ctx context.Context) (bool, error) {
+			if !errors.Is(stored, merrs.ErrInDoubt) {
+				return false, nil // nothing was committed, and nothing will be
+			}
+			ctx, cancel := fs.settling(ctx)
+			defer cancel()
+			yes, err := fs.meta.Namespace().RenameLanded(ctx, src.ID, from, fromName, to, toName)
+			if err != nil { // whatever ended the look, the rename may still have landed
+				return false, fmt.Errorf("%w: %w", merrs.ErrInDoubt, err)
+			}
+			moved.Store(yes)
+			return yes, nil
+		},
+	})
+	if stored != nil {
+		return orphan, moved.Load(), storeErr(stored)
+	}
+	return orphan, moved.Load(), openErr(err)
+}
+
 // entryGone tells open state that name in dir, an entry of f, is removed,
 // so the opens made through it no longer name it.
-func (fs *Filesystem) entryGone(ctx context.Context, f vfs.File, dir entity.FileID, name []byte) {
-	if err := fs.opens.Renamed(ctx, keyOf(f), dir, name, entity.FileID{}, nil); err != nil {
-		// The unlink committed; an open's stale name only reports a change
-		// through it under a name that is gone, or defers a delete on close
-		// to one, which then removes nothing.
+func (fs *Filesystem) entryGone(ctx context.Context, a *admitted, f vfs.File, dir entity.FileID, name []byte) {
+	if err := fs.opens.Renamed(ctx, keyOf(f), dir, name, entity.FileID{}, nil, a.share.Fold, nil); err != nil {
+		// The entry is gone; an open's stale name only reports a change
+		// through it under that name, or defers a delete on close to it,
+		// which then removes nothing.
 		fs.log.Warn("vfs: open names not dropped with their entry", "file", f.ID, "err", err)
 	}
 }
@@ -769,7 +840,7 @@ func (fs *Filesystem) addable(ctx context.Context, a *admitted, c vfs.Call, op v
 	return d, nil
 }
 
-// unlinkDurable runs remove, the store's unlink or rename taking a name of
+// unlinkDurable runs remove, the store's unlink taking a name of
 // f, with f's opens as the records it writes durable should it take f's
 // last name, and tells open state whether it did.
 func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func([]entity.OpenRecord) (metadata.Orphaned, error)) (metadata.Orphaned, error) {
