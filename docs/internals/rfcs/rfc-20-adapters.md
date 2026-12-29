@@ -2134,7 +2134,9 @@ every request is:
    per-message operations (§5.5).
 
 None is in a handler: a handler reads `r.Call` and nothing else, and no
-handler builds an `Identity` or a `Call` of its own, NFSv4's included.
+handler builds an `Identity` or a `Call` of its own, NFSv4's included. The one
+exception is an SMB quota query, whose `Find` calls carry `r.Call` without its
+`Identity` ([RFC 22 Appendix E.1](rfc-22-smb.md#E.1%20Supported)).
 
 > decision: an expired credential runs only what releases state,
 > re-authenticates or logs off (RFC 18 §3.8), not the wider set a drain

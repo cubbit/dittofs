@@ -3307,7 +3307,8 @@ struct for decodes as unknown and is refused by its row's rule, as Appendices
 E and F say — most `STATUS_NOT_SUPPORTED`. A rule between fields — the generic mapping of §6.1, a `LOCK`'s
 elements of §7 — is the handler's, checked before its call. The session's
 `Identity` and `r.Call` of §16.1 are built by the pipeline, once per member of
-a chain, never by a handler.
+a chain, never by a handler, but for the SID lookups of a quota query
+([Appendix E.1](#E.1%20Supported)).
 
 ### 16.1 Identity
 
@@ -4436,10 +4437,11 @@ A context the table does not list is ignored
 > and names no maximum. What bounds it is the request's size, 8 MiB
 > ([§3.3](#3.3%20Sizes%20and%20credits)), and the lookups stop at the first entry
 > the output buffer cannot take, since MS-SMB2 2.2.37.1 has the server return as
-> many entries as fit. The adapter makes each lookup with a call that carries no
-> identity, for which `Find` neither asks the directory nor mints
+> many entries as fit. The adapter makes each lookup with the request's call
+> without its identity, for which `Find` neither asks the directory nor mints
 > ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), so a list can neither send the
-> directory a query per SID nor evict the entries sign-ins use. The cost: one
+> directory a query per SID nor evict the entries sign-ins use. `Quota` keeps the
+> caller's call, on which it decides who may ask. The cost: one
 > largest request, 128 credits, can still make about 175,000 lookups with the
 > shortest SIDs, about 116,000 with domain SIDs; a client whose answer does not fit
 > gets the entries that do, with no status saying so; and a directory user with no

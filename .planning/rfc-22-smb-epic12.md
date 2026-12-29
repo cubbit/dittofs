@@ -136,7 +136,7 @@ Sources are RFC 22 sections unless they name another document.
 | R17 | Each well-known principal has the SID of §16.3's table, root's `S-1-22-1-0` included, and each maps back to the same principal. | invariant | §16.3 | T12.3 |
 | R18 | Every principal an entry can name is spelled by a SID, and none is left out of a read. | MUST | RFC 19 §5.2 | T12.3 |
 | R19 | A deleted principal, or a bare number, is shown as `S-1-0-0`. | invariant | RFC 19 §5.2, RFC 18 §4.4 | T12.3 |
-| R20 | A SID is spelled and found through the service's `Spell` and `Find`, for the caller of the request. | invariant | §16.3, RFC 19 §5.1 | T12.3 |
+| R20 | A SID is spelled and found through the service's `Spell` and `Find`, for the caller of the request, but for a quota query's lookups, which carry no identity (T12.5). | invariant | §16.3, Appendix E.1, RFC 19 §5.1 | T12.3, T12.5 |
 
 ### 3.3 Queries and sets
 
@@ -495,14 +495,14 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
 
 - **Track:** B. **Depends on:** T12.4b, T12.4c, E8's T8.3b and T8.4b, S6a, and #9091 for
   §18's `deny GROUP@` step.
-- **Covers:** R37 to R39.
+- **Covers:** R20, R37 to R39.
 - **Deliverables:** the quota query's input and entries in `smb/wire`; the quota class and
   `FileFsControlInformation` in `ops/queryinfo.go`; the refusal of both sets; the SMB half of the
   §18 rows of §11 and of Appendix E's quota on `memory.New`.
 - **Acceptance criteria:**
   - One `Quota` call per answered SID that a principal holds, and none for a set.
   - A SID is looked up with a call that carries no identity, so `Find` neither asks the directory nor
-    mints (RFC 22 Appendix E.1).
+    mints, and `Quota` is asked with the caller's own (RFC 22 Appendix E.1).
   - An entry is whole or absent: the reply never ends inside one.
 - **Tests:**
   - A user with a hard and a soft limit, one with none, and an unknown SID, in one list: three
@@ -513,8 +513,10 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     Catches an entry cut at the end of the buffer.
   - A long SID list and a buffer of one entry: one lookup and one `Quota` call. Catches every SID
     looked up for an answer that holds one.
-  - The SID of a directory account with no record, queried by a signed-in user: an entry of zeros, no
-    query of the directory and no record written. Catches a lookup made with the caller's own call.
+  - A user's SID and an unknown one, queried by a signed-in user through a wrapper that records each
+    call and passes it on: `Find` gets an empty `Identity` both times, and `Quota` the caller's.
+    Identity's own tests hold that such a `Find` asks no directory and writes no record. Catches a
+    lookup made with the caller's own call, and a `Quota` asked with none.
   - A SID list whose length passes the buffer, or whose next offset points back:
     `STATUS_INVALID_PARAMETER`. The list is fuzzed. Catches an endless loop.
   - No SID list, then a start SID in its place: `STATUS_NO_MORE_ENTRIES`. Catches an answer that
