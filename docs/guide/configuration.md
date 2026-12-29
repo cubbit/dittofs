@@ -53,8 +53,9 @@ keys:
       file: /var/lib/dittofs/protocol.key    # dfs init creates it
 ```
 
-Both keys are required, and they must be two different keys. A fuller file adds
-logging, and the API and metrics addresses:
+Both keys are required, and they must be two different keys. The directory of each
+key file must exist before `dfs init`, which creates the file but not the directory.
+A fuller file adds logging, and the API and metrics addresses:
 
 ```yaml
 node:
@@ -123,9 +124,9 @@ Rules that catch people out:
 
 ## Not working as documented yet
 
-> **Not working as documented yet.** One key behaves differently from
-> [the table below](#the-keys) on this version: `api.listen` takes one address, and
-> the node refuses to start with a second.
+> **Not working as documented yet.** `api.listen` behaves differently from
+> [the table below](#the-keys) on this version: it takes one address, and the node
+> refuses to start with a second.
 >
 > `dfs config validate` passes a second address, and also passes overlapping
 > `adapters.listen` entries: only `dfs start` refuses them. So a clean `validate`
@@ -219,8 +220,8 @@ instead: a new key does not open what the lost one sealed.
 
    ```bash
    cd ~/dittofs                                   # your clone
-   mkdir -p /tmp/dfs-keygen
-   cat > /tmp/dfs-keygen/main.go <<'EOF'
+   mkdir -p ~/dittofs-data/keygen
+   cat > ~/dittofs-data/keygen/main.go <<'EOF'
    package main
 
    import (
@@ -230,23 +231,16 @@ instead: a new key does not open what the lost one sealed.
    )
 
    func main() {
-   	b, err := keyprovider.GenerateKeyFile(os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"))
+   	created, err := keyprovider.CreateKeyFile(os.Args[1], os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"))
    	if err != nil {
    		panic(err)
    	}
-   	f, err := os.OpenFile(os.Args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-   	if err != nil {
-   		panic(err)
-   	}
-   	if _, err := f.Write(b); err != nil {
-   		panic(err)
-   	}
-   	if err := f.Close(); err != nil {
-   		panic(err)
+   	if !created {
+   		panic(os.Args[1] + ": file exists")
    	}
    }
    EOF
-   go run /tmp/dfs-keygen/main.go ~/dittofs-data/protocol.key
+   go run ~/dittofs-data/keygen/main.go ~/dittofs-data/protocol.key
    ```
 
 2. Name it in the config file, under `keys`, beside `storage`:
@@ -287,7 +281,7 @@ Write a new key file with the program of step 1 above, under a name that is not 
 use: `protocol.key` may be the shared key itself, or a link to it.
 
 ```bash
-go run /tmp/dfs-keygen/main.go ~/dittofs-data/protocol-new.key
+go run ~/dittofs-data/keygen/main.go ~/dittofs-data/protocol-new.key
 ```
 
 Make it the protocol key, and list the old file, the one `keys.storage` still names,
@@ -320,16 +314,22 @@ host. Keep the old one: the storage role still uses it.
 The stack runs `dfs init` once, so a stack created before its config file named a
 protocol key has no such file, and the `dittofs` service stops with
 `the protocol key: keyprovider: read key file: open /data/state/protocol.key`.
-From your clone, with the program of step 1, write the key under the stack's
-passphrase, which the first command reads from the stack itself (the last line, after
-any image build log), put it in the state volume for the container's user, and start
-again:
+These steps write a new key. If the stack had a protocol key and lost it, put your
+copy of the file back instead: a new key does not open what the lost one sealed.
+
+The passphrase is not kept in the volumes: compose takes it from your shell or `.env`
+each time. If you created the stack with your own `COMPOSE_ENCRYPTION_PASSPHRASE`,
+export it or put it in `.env` first, or the new key is written under the default one.
+Then, from your clone, with the program of step 1, write the key under that
+passphrase, which the first command reads as compose gives it to the stack (the last
+line, after any image build log), put it in the state volume for the container's user,
+and start again:
 
 ```bash
 export DITTOFS_ENCRYPTION_PASSPHRASE="$(docker compose run --rm --no-deps -T \
   --entrypoint sh init -c 'printf "\n%s" "$DITTOFS_ENCRYPTION_PASSPHRASE"' </dev/null |
   tail -n 1)"
-go run /tmp/dfs-keygen/main.go /tmp/protocol.key &&
+go run ~/dittofs-data/keygen/main.go /tmp/protocol.key &&
 docker compose run --rm --no-deps -T --user 0 -v /tmp/protocol.key:/new.key:ro \
   --entrypoint sh init -c \
   'set -e; umask 077; cd /data/state; trap "rm -f protocol.key.new" EXIT
@@ -340,10 +340,25 @@ docker compose up -d
 
 If the block stops at a file that exists, it has not changed that file:
 
-- `open /tmp/protocol.key: file exists`: an earlier try left it. Delete it and run the
+- `panic: /tmp/protocol.key: file exists`: an earlier try left it. Delete it and run the
   block again. If that key reached the stack, the state volume has it.
 - `ln: protocol.key: File exists`: the stack already has a protocol key. Run
   `docker compose up -d`.
+
+If the node stops at `unwrap failed`, compose may not have had your passphrase. Export
+`COMPOSE_ENCRYPTION_PASSPHRASE`, or put it in `.env`, and run `docker compose up -d`
+before you touch any key:
+
+- The node starts: the key in the stack is the right one. Keep it.
+- It stops at `the protocol key: keyprovider: unwrap failed`: the storage key opens and
+  this one does not, so the block wrote it without your passphrase. Move it aside,
+  delete `/tmp/protocol.key`, and run the whole block again. Do not delete the moved
+  file until the node is up and its users can sign in.
+
+```bash
+docker compose run --rm --no-deps -T --user 0 --entrypoint mv \
+  init -n /data/state/protocol.key /data/state/protocol.key.unused </dev/null
+```
 
 Once the node is up, take the copy to keep from the state volume, because the file in
 `/tmp` may be from a try that did not reach it:

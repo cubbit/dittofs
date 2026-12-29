@@ -27,6 +27,10 @@ refusing to start: <found> at <path> is from v1; upgrading from v1 is not suppor
 | a pre-journal block layout | a `shares/<name>/` holding a populated `journal`, `blobs` or `logs` directory, under a journal device or under `blockstore.journal.path` |
 | a metadata store | `metadata.badger.path`, at `dfs start` and at `dfs init` |
 
+Name both wrapping keys, `keys.storage` and `keys.protocol`, to get that sentence for
+a metadata store or a block layout: without both, `dfs init` and `dfs start` refuse the
+file before they look there.
+
 `dfs start` may prefix the sentence with the step that found it (`the start check: `
 or `building the node: `). Nothing v1 wrote is changed, but opening a v1 metadata
 store's directory writes one record of this release's own into it, so do not point
