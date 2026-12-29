@@ -2731,7 +2731,8 @@ plans every chunk it is given as carried. In the first release:
   ([RFC 6 §3.5](rfc-6-block-metadata.md#3.5%20Operations%20that%20make%20holes)). No pass references a chunk it did not carry. The commit
   still finds a chunk record that already exists for a carried hash — the same
   bytes carried by an earlier block or another file — and counts on it, or
-  repoints it when its block is retired or deleted ([RFC 6 §7.2](rfc-6-block-metadata.md#7.2%20Adoption%20is%20conditional%20on%20existence)); no
+  repoints it when its block is retired or deleted ([RFC 6 §7.2](rfc-6-block-metadata.md#7.2%20Adoption%20is%20conditional%20on%20existence)), or live under destroyed
+  material ([§10.4](#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)); no
   answer it relies on came from a lookup, so none can be wrong.
 
 Nothing in the first release may close re-adding it off: chunks stay

@@ -167,7 +167,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	r.keys = keystest.NewMemory()
 	var cfg []transform.Config
 	if o.encrypt {
-		r.keys.Give(r.ns, tkeys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
+		enginetest.RecordKey(t, r.fs.Store.KeyRecords(), r.keys.Give(r.ns, tkeys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen)), "current")
 		cfg = []transform.Config{{Name: "aes-gcm"}}
 	}
 	discard := slog.New(slog.DiscardHandler)

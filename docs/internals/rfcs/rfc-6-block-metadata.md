@@ -1132,7 +1132,9 @@ that carries a chunk whose record names a `retired` or `deleted` block repoints
 the record to itself ([§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence)), and so does one whose record names a `live` block
 whose `encodings` name a key record marked destroyed or missing, moving the
 chunk's count to itself, so its refs read the copy under current material
-([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)). Counting on a record the commit's own block also
+([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)). A ref of a chunk the commit does not carry, whose record names
+a block under such material, is refused whole: nothing is written for it and
+its extent is not reported. Counting on a record the commit's own block also
 carries is not deduplication: the bytes were put, and no lookup decided
 anything, so it stays in the first release ([RFC 0 §3.1](rfc-0-data-lifecycle.md#3.1%20Deduplication)).
 

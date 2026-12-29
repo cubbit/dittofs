@@ -100,7 +100,7 @@ func (f *Fixture) giveKeys(ctx context.Context, mem *keystest.Memory) {
 		}
 		key := make([]byte, chunkIDKeyLen)
 		_, _ = rand.Read(key) // crypto/rand.Read never fails
-		recordKey(f.t, f.FS.Store.KeyRecords(), mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key), "current")
+		RecordKey(f.t, f.FS.Store.KeyRecords(), mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key), "current")
 	}
 	f.wiring.use(mem)
 }

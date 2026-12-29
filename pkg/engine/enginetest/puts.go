@@ -272,13 +272,13 @@ type keyRow = struct {
 // record writes m's key record in state through the store's key-record view.
 func (p *Puts) record(t testing.TB, m keys.MaterialID, state string) {
 	t.Helper()
-	recordKey(t, p.records, m, state)
+	RecordKey(t, p.records, m, state)
 }
 
-// recordKey writes m's key record in state through records, the view the
+// RecordKey writes m's key record in state through records, the view the
 // provider writes through, its record bytes empty since no reader here
 // decodes them.
-func recordKey(t testing.TB, records metadata.KeyRecords, m keys.MaterialID, state string) {
+func RecordKey(t testing.TB, records metadata.KeyRecords, m keys.MaterialID, state string) {
 	t.Helper()
 	err := records.Update(t.Context(), m.Namespace, func(seq uint64, _ []keyRow) (uint64, []keyRow, error) {
 		return seq, []keyRow{{Kind: m.Kind, ID: m.ID, State: state}}, nil
