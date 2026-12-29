@@ -26,8 +26,9 @@ type dropFix struct {
 	t      *testing.T
 	db     kv.KV
 	ns     entity.NamespaceID
-	blocks byte   // the blocks offloaded, which name the next one
-	at     uint64 // the journal version counter the refs offloaded carry
+	encs   []entity.Encoding // what each block offloaded names
+	blocks byte              // the blocks offloaded, which name the next one
+	at     uint64            // the journal version counter the refs offloaded carry
 }
 
 func newDropFix(t *testing.T) *dropFix {
@@ -40,6 +41,7 @@ func newDropFix(t *testing.T) *dropFix {
 	sh, _, err := f.Store.ControlPlane().Share(t.Context(), f.Share.ID)
 	f.must(err)
 	f.ns = sh.Namespaces[len(sh.Namespaces)-1].Namespace
+	f.encs = metadatatest.TestEncodings(t, f.Store, f.ns)
 
 	return f
 }
@@ -108,6 +110,7 @@ func (f *dropFix) offload(chunks ...chunkOf) entity.BlockName {
 		Namespace: f.ns,
 		Name:      block,
 		Size:      int64(len(chunks)) * chunkLen,
+		Encodings: f.encs,
 	}
 	want := map[entity.FileID]int64{}
 
