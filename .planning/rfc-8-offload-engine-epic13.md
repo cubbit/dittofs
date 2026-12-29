@@ -602,8 +602,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
     reused.
   - A source whose due entries wait 5 minutes with none dispatched is `Stalled` on the tenant whose
     entry's wait started first (R21); a paused tenant's entries raise nothing, and count from the
-    resume, as entries staged during a `Rebuild` do from its end; `Stalled` clears at the next
-    dispatch.
+    resume, as entries staged during a `Rebuild` do from its end; this stall clears at the
+    next dispatch or at `Stop`.
   - An idle instance, a busy one whose slots hold runs that are not overdue, and one whose only
   waiting entries are a paused tenant's (D7), its slots free or all overdue, keep the watchdog live;
   §15.2's "§6.1.1 a stuck run" passes over one instance, each assertion of R24.
