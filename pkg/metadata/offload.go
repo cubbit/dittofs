@@ -405,8 +405,9 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int, m *materials) (int,
 	for _, nr := range refs {
 		parts := all.visible(nr.Newest, nr.Extent())
 		// ponytail: a ref materials.source refuses is charged as if it
-		// lands, which only refuses a file at K early. Judge it here if a
-		// commit is seen refused at K by this charge.
+		// lands, which can refuse a file near K on every re-offer of the
+		// same plan. Judge it here if a commit is seen refused at K by
+		// this charge.
 		n += b.NewRef * max(1, len(parts))
 		for _, part := range parts {
 			if n > limit {
@@ -429,9 +430,9 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int, m *materials) (int,
 					//
 					// ponytail: judged before the commit's repoints, a kept
 					// ref of a chunk the block repoints is charged a cut it
-					// does not make, which only refuses a file at K early.
-					// Judge after the repoint plan if a commit is seen
-					// refused at K by this charge.
+					// does not make, which can refuse a file near K on every
+					// re-offer of the same plan. Judge after the repoint plan
+					// if a commit is seen refused at K by this charge.
 					_, stale, err := m.judge(e)
 					if err != nil {
 						return 0, err
@@ -864,9 +865,9 @@ func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (sta
 // unreadable is a material encs name whose key record is marked destroyed,
 // or failing that one with no record, reading every record tracked; found is
 // false when every record reads otherwise. A destroyed one is preferred so
-// the refusal names the destroy whatever order the encodings list, and every
-// record is read, never stopping early, so each is in the commit's conflict
-// set.
+// the refusal names the destroy whatever order the encodings list: a missing
+// record does not stop the reads, and the first destroyed one does, since it
+// decides the commit.
 func unreadable(tx kv.Txn, ns entity.NamespaceID, encs []entity.Encoding) (m entity.MaterialRef, missing, found bool, err error) {
 	for _, e := range encs {
 		for _, ref := range e.Material {
