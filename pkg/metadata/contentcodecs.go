@@ -56,7 +56,18 @@ func decodeRef(file entity.FileID, offset int64, b []byte) (entity.ChunkRef, err
 	c.Skip, c.Length = int64(r.Uint64()), int64(r.Uint64())
 	c.Oldest, c.Newest = readVersion(r), readVersion(r)
 	c.Born = entity.SnapshotCut(r.Uint64())
-	return c, fileRecord(checkEpochs(r, c.Oldest, c.Newest))
+	if err := checkEpochs(r, c.Oldest, c.Newest); err != nil {
+		return entity.ChunkRef{}, fileRecord(err)
+	}
+	// A commit refuses an empty ref, and a negative skip starts before the
+	// chunk. An end past EndOfFile wraps below the start.
+	if c.Length == 0 || c.Skip < 0 {
+		return entity.ChunkRef{}, fileRecord(fmt.Errorf("%w: ref at %d with skip %d and length %d", errMalformed, offset, c.Skip, c.Length))
+	}
+	if err := checkExtent("ref", offset, c.End()); err != nil {
+		return entity.ChunkRef{}, err
+	}
+	return c, nil
 }
 
 // hole is one extent below size never written, or deallocated, the version
