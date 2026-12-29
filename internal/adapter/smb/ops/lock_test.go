@@ -212,17 +212,29 @@ func TestTheRangesAtTheEdges(t *testing.T) {
 	)
 }
 
-// A LOCK names at most 64 ranges, which the service takes in one step.
+// A LOCK names at most 256 ranges, which the service takes in one step. Catches a
+// limit under what a client's page of 4 KiB holds: the client neither splits a
+// list that is refused nor sends it again, so what it meant to unlock stays held.
 func TestHowManyRangesALockNames(t *testing.T) {
+	const (
+		elementLen = 24 // MS-SMB2 2.2.26.1
+		page       = 4096 / elementLen
+		most       = 256
+	)
 	f := newOpenFile(t, nil)
-	els := make([]element, 65)
-	for i := range els {
-		els[i] = element{uint64(i), 1, exclusive | failNow}
+	locks, unlocks := make([]element, most+1), make([]element, most+1)
+	for i := range locks {
+		locks[i] = element{uint64(i), 1, exclusive | failNow}
+		unlocks[i] = element{uint64(i), 1, unlock}
 	}
 	f.steps(
 		t,
-		lockStep{"65 ranges", f.id, els, statusInvalidParameter},
-		lockStep{"64 ranges", f.id, els[:64], 0},
+		lockStep{"one lock too many", f.id, locks, statusInvalidParameter},
+		lockStep{"a page of locks", f.id, locks[:page], 0},
+		lockStep{"a page of unlocks", f.id, unlocks[:page], 0},
+		lockStep{"the most locks", f.id, locks[:most], 0},
+		lockStep{"one unlock too many", f.id, unlocks, statusInvalidParameter},
+		lockStep{"the most unlocks", f.id, unlocks[:most], 0},
 	)
 }
 

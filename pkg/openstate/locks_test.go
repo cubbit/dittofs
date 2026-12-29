@@ -158,7 +158,7 @@ func TestLockOwners(t *testing.T) {
 	f.mustLock(t, a, file, LockReq{Owner: lo1, Open: under, Ranges: []LockRange{x(100, 10)}})
 }
 
-// An SMB lock list is granted all or none, at most 64 ranges, and a list of
+// An SMB lock list is granted all or none, at most 256 ranges, and a list of
 // several never waits; a stacking owner's exclusive lock conflicts with its
 // own, and a shared one stacks on it; an unlock list stops at the first range
 // not held, keeping what it released before it.
@@ -180,23 +180,23 @@ func TestSMBLockLists(t *testing.T) {
 	if h := f.holder(t, file, br(0, 15)); h != nil {
 		t.Errorf("a refused list left %v held", h.Range)
 	}
-	if _, err := f.lock(s, file, LockReq{Owner: so, Open: byS, Ranges: make([]LockRange, 65)}); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a 65-range list: %v, want ErrInvalid", err)
+	if _, err := f.lock(s, file, LockReq{Owner: so, Open: byS, Ranges: make([]LockRange, maxRanges+1)}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a list one range too long: %v, want ErrInvalid", err)
 	}
 	most := make([]LockRange, maxRanges)
 	for i := range most {
 		most[i] = x(uint64(100+2*i), 1)
 	}
 	f.mustLock(t, s, file, LockReq{Owner: so, Open: byS, Ranges: most})
-	if _, err := f.Locks().Unlock(ctx, s, file, byS, new(so), make([]ByteRange, 65), Seqs{}, nil); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a 65-range unlock list: %v, want ErrInvalid", err)
+	if _, err := f.Locks().Unlock(ctx, s, file, byS, new(so), make([]ByteRange, maxRanges+1), Seqs{}, nil); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an unlock list one range too long: %v, want ErrInvalid", err)
 	}
 	held := make([]ByteRange, maxRanges)
 	for i, l := range most {
 		held[i] = l.ByteRange
 	}
 	if _, err := f.Locks().Unlock(ctx, s, file, byS, new(so), held, Seqs{}, nil); err != nil {
-		t.Errorf("a 64-range unlock list: %v", err)
+		t.Errorf("the longest unlock list: %v", err)
 	}
 	long := LockOwner{Client: s.Client, Name: make([]byte, 1025)}
 	if _, err := f.lock(s, file, LockReq{Owner: long, Ranges: []LockRange{x(0, 1)}}); !errors.Is(err, ErrInvalid) {
