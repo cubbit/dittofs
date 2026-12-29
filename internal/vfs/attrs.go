@@ -288,7 +288,7 @@ func (fs *Filesystem) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if ch.DeleteNow {
 		return fs.deleteNow(ctx, c, t, ch)
 	}
-	err = fs.held(ctx, []entity.FileID{fileOf(t.H)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(t.H)}, func(ctx context.Context) error {
 		w, err = fs.setAttr(ctx, c, t, ch)
 		return err
 	})

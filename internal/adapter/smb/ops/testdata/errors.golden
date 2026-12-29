@@ -65,6 +65,7 @@ STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: locks held
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: bad seqid
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: no recall
 STATUS_DUPLICATE_OBJECTID * vfs: state cannot be used as given: create in use
+STATUS_FILE_NOT_AVAILABLE * vfs: state cannot be used as given: stale channel
 STATUS_FILE_CLOSED * vfs: state cannot be used as given: not yours
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: not yours, created on a session, presented without one
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given: revoked

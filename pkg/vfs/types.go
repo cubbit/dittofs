@@ -342,10 +342,19 @@ type Call struct {
 	Client   ClientID   // the client the adapter proved the call came from; zero: none, as NFSv3 has, and an NFSv4.0 operation naming only a stateid
 	Session  SessionRef // the SMB or NFSv4.1 session; zero: none, as NFSv4.0 and NFSv3 have
 	ByHolder bool       // with no session and a zero Client, judge the call as the holder of the state it presents; set only by an NFSv4.0 row
-	Channel  struct {
-		Seq    uint16 // the SMB channel sequence the request carried
-		Replay bool   // the request is marked a replay
-	}
+	Channel  ChannelCheck
+}
+
+// ChannelCheck is the check of an SMB request against the channel sequence of
+// the open its FileId names (RFC 17 §3.0): the call is judged before it does
+// anything, and counted in flight until it returns. A zero Open asks for none,
+// as every NFS call, every call of an SMB dialect before 3.0 and a CREATE
+// leave it; a CREATE's Seq becomes the first of the open it makes.
+type ChannelCheck struct {
+	Open   OpenID
+	Seq    uint16 // the channel sequence the request carried
+	Replay bool   // the request is marked a replay
+	Refuse bool   // a stale request is refused StateStaleChannel, as a WRITE, a SET_INFO and an IOCTL are; any other runs
 }
 
 // Target is what a mutation acts on: the file for an attribute change, the

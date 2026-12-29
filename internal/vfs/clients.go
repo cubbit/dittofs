@@ -442,6 +442,13 @@ func (fs *Filesystem) AckRecall(ctx context.Context, c vfs.Call, g vfs.GrantID, 
 	if who, err = fs.whoFor(ctx, c, c.Client, true); err != nil {
 		return err
 	}
+	if c.Channel.Open != 0 {
+		leave, err := fs.inChannel(ctx, c, who)
+		if err != nil {
+			return err
+		}
+		defer leave()
+	}
 	if len(opens) > 0 && !slices.ContainsFunc(opens, func(o openstate.Open) bool { return o.Principal == who.Principal }) {
 		return &vfs.StateError{Kind: vfs.StateNotYours}
 	}

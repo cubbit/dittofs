@@ -98,8 +98,8 @@ func errorTable() *core.ErrorTable {
 
 		// decision: these reach the fault on purpose. ErrState's kinds,
 		// ErrRangeNotLocked and ErrBlocked are NFSv4's or NLM's, or never met
-		// (AdapterVersion, NoRecall, CreateInUse); ErrPastEnd answers a SEEK,
-		// which NFSv3 lacks; a cross of a namespace or a shard has no NFSv3
+		// (AdapterVersion, NoRecall, CreateInUse, StaleChannel); ErrPastEnd
+		// answers a SEEK, which NFSv3 lacks; a cross of a namespace or a shard has no NFSv3
 		// cell; ErrIO, ErrUnavailable, ErrCorrupt and ErrLost have a status
 		// only on the procedures named above, ErrLost on a COMMIT being never
 		// met; and ErrUnavailable elsewhere is a lookup or store failure,

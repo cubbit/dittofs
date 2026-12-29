@@ -35,7 +35,7 @@ import (
 // every byte of dst[:n], as vfs.Data's Read promises; past n, dst may hold
 // what the engine wrote before it stopped.
 func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (r vfs.ReadResult, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		r, err = fs.read(ctx, c, ref, off, dst)
 		return err
 	})
@@ -117,7 +117,7 @@ func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref
 // write is answered ErrDelay (DelayCommit) for the client to resend, never
 // as stable.
 func (fs *Filesystem) Write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, src []byte, st vfs.Stability) (wr vfs.WriteResult, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		wr, err = fs.write(ctx, c, ref, off, src, st)
 		return err
 	})
@@ -301,7 +301,7 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 // refuses any, ErrPerm, as one never appends. A hole of no byte, like a
 // write of none, returns once judged and changes nothing.
 func (fs *Filesystem) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off, length int64) (w vfs.WCC, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		w, err = fs.deallocate(ctx, c, ref, off, length)
 		return err
 	})
@@ -358,7 +358,7 @@ func (fs *Filesystem) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 	if limit < 0 {
 		return 0, false, vfs.ErrInvalid
 	}
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		at, eof, err = fs.seek(ctx, c, ref, off, what, limit)
 		return err
 	})

@@ -75,7 +75,7 @@ func (fs *Filesystem) Clone(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vf
 // record carries the mark yet: nothing restores a snapshot. Overturned when
 // snapshots (RFC 12) mark a file incomplete.
 func (fs *Filesystem) copyOrClone(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (r vfs.CopyResult, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(a.Src.Handle), fileOf(a.Dst.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(a.Src.Handle), fileOf(a.Dst.Handle)}, func(ctx context.Context) error {
 		r, err = fs.copyOrCloneOnce(ctx, c, a, op)
 		return err
 	})

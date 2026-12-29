@@ -151,6 +151,13 @@ func (fs *Filesystem) Unwatch(ctx context.Context, c vfs.Call, w vfs.WatchID) er
 	if err != nil {
 		return err
 	}
+	if c.Channel.Open != 0 {
+		leave, err := fs.inChannel(ctx, c, who)
+		if err != nil {
+			return err
+		}
+		defer leave()
+	}
 	if err := fs.watches.Unwatch(ctx, who, w); err != nil {
 		return openErr(err)
 	}

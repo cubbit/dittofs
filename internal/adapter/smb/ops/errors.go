@@ -93,6 +93,7 @@ func errorTable() *core.ErrorTable {
 		{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: wire.StatusFileClosed},
 		{Err: &vfs.StateError{Kind: vfs.StateOpenMode}, Status: wire.StatusAccessDenied},
 		{Err: &vfs.StateError{Kind: vfs.StateCreateInUse}, Status: wire.StatusDuplicateObjectID},
+		{Err: &vfs.StateError{Kind: vfs.StateStaleChannel}, Status: wire.StatusFileNotAvailable},
 		{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: wire.StatusObjectNameNotFound},
 		{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: wire.StatusObjectNameNotFound},
 		{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: wire.StatusObjectNameNotFound},

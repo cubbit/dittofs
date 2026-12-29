@@ -67,6 +67,7 @@ vfs: state cannot be used as given: locks held -> SYSTEM_ERR
 vfs: state cannot be used as given: bad seqid -> SYSTEM_ERR
 vfs: state cannot be used as given: no recall -> SYSTEM_ERR
 vfs: state cannot be used as given: create in use -> SYSTEM_ERR
+vfs: state cannot be used as given: stale channel -> SYSTEM_ERR
 vfs: state cannot be used as given: not yours -> SYSTEM_ERR
 vfs: state cannot be used as given: revoked -> SYSTEM_ERR
 vfs: state cannot be used as given: open mode -> SYSTEM_ERR

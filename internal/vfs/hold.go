@@ -22,7 +22,8 @@ import (
 // just before the first wait, answers the DelayClone at once when it refuses,
 // and calls its release once, as held returns, so a call that meets a clone
 // again after a wait keeps its one place and a call that never waits asks
-// nothing.
+// nothing. A call that names its open's channel (Call.Channel) counts there from
+// its first attempt until held returns, its waits included.
 //
 // decision: only DelayClone is waited on. A call behind a clone that waits
 // for journal space is answered DelayCapacity by the engine, which does not
@@ -35,12 +36,21 @@ import (
 // it; a call is refused only by a clone registered on one of its files, so
 // the wait always has a clone to end and never spins. Overturned by calls
 // seen held behind a clone on another extent of their file.
-func (fs *Filesystem) held(ctx context.Context, files []entity.FileID, attempt func(context.Context) error) error {
+func (fs *Filesystem) held(ctx context.Context, c vfs.Call, files []entity.FileID, attempt func(context.Context) error) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
+	if c.Channel.Open != 0 {
+		var leave func()
+		ctx = context.WithValue(ctx, heldChannel{}, &leave)
+		defer func() {
+			if leave != nil {
+				leave()
+			}
+		}()
+	}
 	var hold context.Context // the call's hold, from its first wait
 	for {
 		err := attempt(ctx)

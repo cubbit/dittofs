@@ -620,8 +620,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrCross, Status: core.Status(wire.NFS4ErrXDev)},
 		// decision: these reach the fault on purpose, as NFSv3's table has
 		// them. ErrBlocked is NLM's; ErrState with no kind, and its
-		// AdapterVersion, CreateInUse and RecordChanged kinds, are never met
-		// (RFC 21 section 11.5); ErrUnavailable, ErrCorrupt and ErrLost have
+		// AdapterVersion, CreateInUse, StaleChannel and RecordChanged kinds,
+		// are never met (RFC 21 section 11.5); ErrUnavailable, ErrCorrupt and ErrLost have
 		// a status only on the operations named above, ErrUnavailable
 		// elsewhere a lookup or store failure, which reaches the client as a
 		// server failure; ErrShareViolation and ErrLocked outside OPEN, I/O,
