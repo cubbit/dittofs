@@ -118,21 +118,39 @@ func TestARelatedMemberAfterAFailureIsAnsweredItsStatus(t *testing.T) {
 	})
 }
 
-// A related member after one answered a NotFailure row's status runs: a
-// PutFH, a related Echo answered it and a related Create make the file.
-func TestARelatedMemberRunsPastANotFailureStatus(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newChained(t, 1<<20, adapter.Deps{})
-		s.serve(
-			testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 30, Session: 7, Tree: 1, Handle: s.root},
-			testproto.Msg{Op: testproto.OpEcho, Version: 2, ID: 31, Session: inherited, Tree: 1, Payload: []byte(testproto.NotFailure), Related: true},
-			testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 32, Session: inherited, Tree: 1, Name: "c", Related: true},
-		)
-		rs, err := s.client.Recv()
-		if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusOK || rs[1].Status != testproto.StatusNotFailure || rs[2].Status != testproto.StatusOK || s.creates() != 1 {
-			t.Errorf("the chain is answered %+v, %v, with %d files made; want the NotFailure status, then the Create run and its file", rs, err, s.creates())
-		}
-	})
+// In a chain of a PutFH, a related Echo and a related Create, the Create runs on the
+// PutFH's handle after an Echo that failed. Only a row marked FailsRelated passes its
+// failure on, and not a status its protocol counts as none (RFC 20 §4.3). Catches a
+// failed request that cancels the ones after it, and a mark that nothing reads.
+func TestARelatedMemberRunsPastAnothersFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		payload      string
+		marked       bool
+		echo, create core.Status
+	}{
+		"a failure":                             {testproto.JoinedIO, false, testproto.StatusIO, testproto.StatusOK},
+		"a failure of a marked row":             {testproto.JoinedIO, true, testproto.StatusIO, testproto.StatusIO},
+		"a status that is none of a marked row": {testproto.NotFailure, true, testproto.StatusNotFailure, testproto.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newChained(t, 1<<20, adapter.Deps{})
+				s.tp.Tables()[1].Ops[testproto.OpEcho].FailsRelated = tc.marked
+				s.serve(
+					testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 30, Session: 7, Tree: 1, Handle: s.root},
+					testproto.Msg{Op: testproto.OpEcho, Version: 2, ID: 31, Session: inherited, Tree: 1, Payload: []byte(tc.payload), Related: true},
+					testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 32, Session: inherited, Tree: 1, Name: "c", Related: true},
+				)
+				rs, err := s.client.Recv()
+				if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusOK || rs[1].Status != tc.echo || rs[2].Status != tc.create {
+					t.Fatalf("the chain is answered %+v, %v, want a success, then statuses %d and %d", rs, err, tc.echo, tc.create)
+				}
+				if made := s.creates() == 1; made != (tc.create == testproto.StatusOK) {
+					t.Errorf("a Create answered %d made its file: %t", tc.create, made)
+				}
+			})
+		})
+	}
 }
 
 // chainOf is the body of a record chaining msgs, as the seam serves it, and

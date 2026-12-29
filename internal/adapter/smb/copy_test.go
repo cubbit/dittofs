@@ -21,6 +21,7 @@ const (
 	getObjectID        = 0x0009009C
 
 	statusOverflow      = 0x80000005 // STATUS_BUFFER_OVERFLOW
+	statusFileClosed    = 0xC0000128
 	statusIODeviceError = 0xC0000185
 
 	readWrite = 0x3 // FILE_READ_DATA and FILE_WRITE_DATA
@@ -96,11 +97,10 @@ func output(r reply) []byte {
 	return r.body[ioctlReplyLen:][:min(int(n), len(r.body)-ioctlReplyLen)]
 }
 
-// Ranges that do not fit the client's buffer are a failure in a chain, though
-// they come with the ranges that do: a related CLOSE is answered their status
-// and the open stays (RFC 22 §16.5). Catches the status of a cut answer taken for the
-// one MS-SMB2 3.3.4.4 counts as no failure, and an error body in place of the
-// ranges.
+// Ranges that do not fit the client's buffer are a failure that comes with the
+// ranges that do, and a related CLOSE after them closes the chain's file
+// (RFC 22 §16.5). Catches a failure that leaves its chain's file open, and an
+// error body in place of the ranges.
 func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 	const (
 		unit            = 64 << 10 // where a Windows server sees a hole too
@@ -119,15 +119,15 @@ func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 
 	c.chain(create("file", readWrite), control(queryRanges, chained, 16, words(0, 3*unit)), closing(chained))
 	rs := recv(t, c.conn)
-	if len(rs) != 3 || rs[1].status != statusOverflow || rs[2].status != statusOverflow {
-		t.Fatalf("CREATE, the ranges and CLOSE are answered %+v, want success and STATUS_BUFFER_OVERFLOW twice", rs)
+	if len(rs) != 3 || rs[1].status != statusOverflow || rs[2].status != statusOK {
+		t.Fatalf("CREATE, the ranges and CLOSE are answered %+v, want STATUS_BUFFER_OVERFLOW between two successes", rs)
 	}
 	if got, want := output(rs[1]), words(0, unit); !bytes.Equal(got, want) {
 		t.Errorf("the ranges that fit are % x, want % x", got, want)
 	}
 	id, _ := c.created(rs[0])
-	if got := c.read(id, 5); string(got) != "ddddd" {
-		t.Errorf("the open the chain made reads %q", got)
+	if r := c.ask(closing(id)); r.status != statusFileClosed {
+		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
 	}
 }
 
