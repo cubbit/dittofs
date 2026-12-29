@@ -8,10 +8,11 @@ import (
 // run is one Run of a batch, from its dispatch to its return.
 type run struct {
 	s        *Scheduler
+	so       *source
 	t        *tenant
 	entries  []*entry
 	reported []bool
-	returned bool
+	gone     chan struct{} // closed when the Run has returned
 }
 
 // launch starts batch's Run in its own goroutine. The caller holds the lock.
@@ -21,19 +22,28 @@ func (s *Scheduler) launch(so *source, t *tenant, batch []*entry) {
 		items[i] = e.item
 	}
 
-	r := &run{s: s, t: t, entries: batch, reported: make([]bool, len(batch))}
+	r := &run{
+		s:        s,
+		so:       so,
+		t:        t,
+		entries:  batch,
+		reported: make([]bool, len(batch)),
+		gone:     make(chan struct{}),
+	}
+	so.runs[r] = struct{}{}
 	t.runs++
 
 	s.runs.Go(func() {
-		so.src.Run(s.ctx, items, r.done)
+		so.src.Run(t.ctx, items, r.done)
 		r.finish()
 	})
 }
 
 // done moves item i's key at once, under the lock, so a slow item holds back
-// no other in its batch. A done the batch cannot take panics naming it.
-//
-// StopTenant acts as Done: the tenant's cancel is not built yet.
+// no other in its batch. A done the batch cannot take panics naming it, but for
+// a run of a cancelled tenant, whose done changes nothing: the cancel already
+// dropped its entries, and the tenant added back is another one. StopTenant
+// cancels the tenant as CancelTenant does.
 //
 // decision: res.Err is dropped. New takes no logger or sink, so the scheduler
 // reads only the outcome, and the source that set Err logs it. Withdraw this if
@@ -42,28 +52,52 @@ func (r *run) done(i int, res Result) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
 
+	if r.t.cancelled {
+		return
+	}
+
+	_, running := r.so.runs[r]
+
 	switch {
 	case i < 0 || i >= len(r.entries):
 		panic(fmt.Sprintf("workqueue: done: index %d outside a batch of %d", i, len(r.entries)))
-	case r.returned:
+	case !running:
 		panic("workqueue: done after its Run returned")
 	case r.reported[i]:
 		panic(fmt.Sprintf("workqueue: done twice for item %d", i))
 	}
 
 	r.reported[i] = true
+
+	if res.Outcome == StopTenant {
+		r.so.cancelTenant(r.t.id, r.s.clk.Elapsed())
+
+		return
+	}
+
 	r.s.seq++
 	r.t.settle(r.entries[i], res.Outcome, r.s.clk.Elapsed(), r.s.seq)
 	r.s.wakeUp()
 }
 
 // finish records the Run's return. An item it returned without done is a
-// Retry.
+// Retry. A cancelled tenant's run frees the keys it still had, for the tenant
+// added back.
 func (r *run) finish() {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
 
-	r.returned = true
+	delete(r.so.runs, r)
+	close(r.gone)
+	r.t.runs--
+	r.t.lastDone = r.s.clk.Now()
+	r.s.wakeUp()
+
+	if r.t.cancelled {
+		r.so.free(r)
+
+		return
+	}
 
 	for i, e := range r.entries {
 		if !r.reported[i] {
@@ -71,15 +105,12 @@ func (r *run) finish() {
 			r.t.settle(e, Retry, r.s.clk.Elapsed(), r.s.seq)
 		}
 	}
-
-	r.t.runs--
-	r.t.lastDone = r.s.clk.Now()
-	r.s.wakeUp()
 }
 
 // Stop refuses dispatch, cancels every Run and joins them, and the dispatcher.
-// It returns ctx's error if ctx ends first; nothing is dispatched after the
-// call either way.
+// It ends a running Rebuild's ctx too, but does not join it: see SetTenant. It
+// returns ctx's error if ctx ends first; nothing is dispatched after the call
+// either way.
 func (s *Scheduler) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopped {
