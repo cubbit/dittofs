@@ -109,10 +109,10 @@ func (fullReads) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int6
 // adapterBudgets is adaptertest.Budgets with each of its pools at the node's
 // ceiling.
 //
-// decision: the pools are as wide as the node builds them, where
-// adaptertest's are 8 MiB, so that a parallel run's GOMAXPROCS requests of
-// 1 MiB in flight never wait on a pool, nor its connections find theirs
-// full, as they would not on a node: a wait would time the pool, not the
+// decision: the pools are as wide as the node builds them, where adaptertest's
+// are 8 MiB, its connection pool aside, so that a parallel run's GOMAXPROCS
+// requests of 1 MiB in flight never wait on a pool, nor its connections find
+// theirs full, as they would not on a node: a wait would time the pool, not the
 // adapter. Overturned if the benchmark must show the pools' contention.
 func adapterBudgets() *resources.Budgets {
 	b := adaptertest.Budgets()

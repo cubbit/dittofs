@@ -199,7 +199,7 @@ func TestARefusedAddressIsNamedOnceAMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &records{}
 		b := NewBudget("connection", 40)
-		b.c.log = slog.New(h)
+		b.LogTo(slog.New(h))
 		refuse := func(addr netip.Addr, times int) {
 			for range times {
 				if _, err := b.ReserveFor(addr, 11); !errors.Is(err, ErrAddrQuarter) {

@@ -461,16 +461,17 @@ a channel is how many requests may be in flight on it at once.
 
 - The fore channel offers at most **64 slots**. The call that opens a session
   (`CREATE_SESSION`) grants the lesser of what the client asks and that, and
-  fewer as the client's address nears its quarter of the pool the session's reply
-  cache is charged to, or where the node cannot charge that cache: at least
+  fewer as the client's address nears its quarter of the pool the session and
+  its reply cache are charged to, or where the node cannot charge them: at least
   one; where it cannot charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`
   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 - The back channel echoes what the client offers: `CREATE_SESSION` returns its
   `ca_maxrequests` and `ca_maxoperations` unchanged, because the server
   **MUST NOT** change them for the back channel (RFC 8881 §18.36.3). The node
   limits only the callbacks it has in flight on a session at once, to the
-  lesser of the slots the client offered and **16**, and each stays within the
-  `ca_maxoperations` the client offered.
+  lesser of the slots the client offered and **16**, and fewer where it cannot
+  charge them, as above; each stays within the `ca_maxoperations` the client
+  offered. A session it can charge no callback for has no back channel.
 - `CREATE_SESSION` grants the fore channel a `ca_maxoperations` of the lesser
   of what the client asks and §11.5's compound cap, 128 (RFC 8881 §18.36.3). A
   `COMPOUND` on the session longer than what it was granted is refused

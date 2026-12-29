@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -578,7 +581,7 @@ func TestCreateGrantsWhatThePoolCharges(t *testing.T) {
 // Sessions of one address get fewer slots as it nears its quarter of the pool:
 // each stays within a 64th of what the address had left, with as many slots as
 // that takes and at least one, and its back channel whole. So 480 Linux clients
-// behind one address have a session each, the first 180 with every slot, where
+// behind one address have a session each, the first 181 with every slot, where
 // the 246th had none (RFC 24 section 4.5). Another address is granted them all.
 func TestCreateGrantsFewerSlotsNearTheQuarter(t *testing.T) {
 	const (
@@ -663,6 +666,51 @@ func TestCreateRefusesWhenNoSlotFits(t *testing.T) {
 			sess.Back,
 		)
 	}
+}
+
+// A session granted with fewer back slots than it asked for is no refusal: only
+// a CREATE_SESSION turned away at its address's quarter is counted and logged,
+// and once, however many slots it offered to give up.
+func TestCreateLogsOnlyTheSessionsItRefuses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// An address's quarter holds one session of one slot and three back slots.
+		s, pool := registry(t, 4*(wantSessionCost+wantSlot8K+3*wantSlotCost))
+
+		var log bytes.Buffer
+
+		pool.LogTo(slog.New(slog.NewTextHandler(&log, nil)))
+
+		spec := Spec{
+			Addr:     netip.MustParseAddr("192.0.2.1"),
+			Fore:     ask(8, 4096, 8<<10, 8),
+			Back:     ask(16, 4096, 0, 2),
+			Callback: sysCallback(),
+		}
+
+		if sess := mustCreate(t, s, 1, spec); sess.Fore.Slots != 1 || sess.Back == nil || sess.Back.Slots != 3 {
+			t.Fatalf("fore %d slots, back %+v, want 1 and 3", sess.Fore.Slots, sess.Back)
+		}
+
+		if log.Len() != 0 {
+			t.Errorf("a session granted fewer slots logged %q", log.String())
+		}
+
+		refuse := func() {
+			var d *vfs.Delay
+			if _, err := s.Create(2, spec); !errors.As(err, &d) {
+				t.Errorf("a second session = %v, want a delay", err)
+			}
+		}
+
+		refuse()
+		refuse()
+		time.Sleep(time.Minute)
+		refuse()
+
+		if n := strings.Count(log.String(), "level=WARN"); n != 2 || !strings.HasSuffix(log.String(), " suppressed=1\n") {
+			t.Errorf("three refusals logged %q, want one line at once and one a minute later with suppressed=1", log.String())
+		}
+	})
 }
 
 // Create sweeps first, as Propose and Drop do: the charge of a proposal past

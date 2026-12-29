@@ -128,13 +128,13 @@ func newRig(t *testing.T, taken ...uint16) *rig {
 // the adapters have stopped.
 func newRigLending(t *testing.T, ports *lender, taken ...uint16) *rig {
 	t.Helper()
-	b, _ := newBudgets()
-	adaptertest.CheckLeaks(t, b)
 	rg := &rig{side: &faulting{holder: &holder{}}, clock: sim.NewTestClock(time.Unix(0, 0)), reg: metrics.New("test", "test"), logs: &logs{}}
+	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	b, _ := newBudgets(log)
+	adaptertest.CheckLeaks(t, b)
 	rg.watchdog = monitor.NewWatchdog(rg.clock)
 	rg.loop = rg.watchdog.Loop(stepReconcile)
 	rg.runner = sidecar.New(rg.side)
-	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	d := adapterDeps(memory.New(t), adapter.Server{}, b, rg.reg, log, rg.watchdog, nil, rg.clock)
 	if ports != nil {
 		t.Cleanup(ports.close) // after the adapters stop, registered below

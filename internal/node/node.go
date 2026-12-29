@@ -363,7 +363,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := reg.Register(&journalSeries{snap: snap}); err != nil {
 		return nil, fmt.Errorf("node: journal series: %w", err)
 	}
-	n.budgets, n.pools = newBudgets()
+	n.budgets, n.pools = newBudgets(cfg.Logger)
 	if err := reg.Register(budgetSeries(n.pools)); err != nil {
 		return nil, fmt.Errorf("node: budget series: %w", err)
 	}

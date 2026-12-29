@@ -101,9 +101,8 @@ func (u *underflow) reportPastZero(first bool) {
 		panic(fmt.Sprintf("resources: release past zero on %s", u.name))
 	}
 	// ponytail: one Error record per count stands in for the count of releases
-	// past zero RFC 24 §2.7 asks for, since a budget and the connection count
-	// are given no registry and no logger; the counter replaces it when they
-	// can reach a registry.
+	// past zero RFC 24 §2.7 asks for, since neither a budget nor the connection
+	// count is given a registry; the counter replaces it when they can reach one.
 	if first {
 		u.logger().Error("resources: release past zero, count clamped", "pool", u.name)
 	}
@@ -142,6 +141,11 @@ type share struct {
 func NewBudget(name string, ceiling int64) *Budget {
 	return &Budget{c: newCount(name, ceiling), addrs: map[netip.Addr]share{}}
 }
+
+// LogTo has the budget log to l, where slog's default is what it logs to
+// otherwise. It is called once, before the budget is used and never on one in
+// use, since the budget reads its logger without a lock.
+func (b *Budget) LogTo(l *slog.Logger) { b.c.log = l }
 
 // Reserve charges n bytes, or refuses at once past the ceiling. It decides
 // from the count alone and never waits.

@@ -406,6 +406,7 @@ package resources // pkg/resources
 // Budget is a counted pool that refuses at its ceiling (§2.3): connection state, hold, open state.
 type Budget struct{ /* name, ceiling, reserved */ }
 func NewBudget(name string, ceiling int64) *Budget
+func (b *Budget) LogTo(l *slog.Logger) // called once, before the budget is used; slog's default without it
 func (b *Budget) Reserve(n int64) (Reservation, error) // refuses at once past the ceiling
 // ReserveFor is Reserve for what addr's sessions hold (§4.5): it also refuses, with ErrAddrQuarter,
 // what would take addr's charges past a quarter of the ceiling.
@@ -1225,10 +1226,13 @@ pool:
 The two fixed costs are proposed at 4 KiB and 256 bytes and settled by §8's M2.
 They are charged however small a cache the client asks for, so a session that
 caches nothing still costs its slots. Whether the session fits is decided on
-the sum of all three. Where the pool cannot charge the slots asked for,
-the session is granted the fore channel slots it can charge, at least one (the
-back channel's echo is never reduced); where it cannot
-charge one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`. The charge of every
+the sum of all three. The fore channel's slots are first lowered to the
+address's share of what it has left
+([RFC 21 §3.1](rfc-21-nfs.md#3.1%20Slot%20tables)). Where the pool still cannot
+charge them, the session has fewer callbacks in flight, down to no back
+channel, and then fewer fore channel slots, at least one (what the back channel
+echoes is never reduced); where it cannot charge one, `CREATE_SESSION` is
+answered `NFS4ERR_DELAY`. The charge of every
 slot the client retires is released. The copies kept by NFSv3's and NFSv4.0's
 duplicate request cache and by SMB's replay are charged nowhere yet
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
@@ -1276,7 +1280,7 @@ Nothing already set up is ended for this.
 > accept. It is a share and not a count, because one address may be a host with
 > hundreds of users, each with an SMB session of their own: on an 8 GiB node a
 > quarter is 128 MiB, about 26,000 SMB sessions with two trees each, or about
-> 480 of a Linux client's NFSv4.1 ones, the first 180 with every slot. With its
+> 480 of a Linux client's NFSv4.1 ones, the first 181 with every slot. With its
 > connections, one address then holds at most three eighths of the pool, its
 > RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count
 > because one connection's hold up to 2 MiB, so about 250 signed-in connections
@@ -1293,7 +1297,7 @@ whichever is less, and always at least one.
 > decision: a 64th of what is left. With all the slots each client asks for
 > until the quarter is spent, 244 Linux clients behind one NAT get 64 slots
 > each on an 8 GiB node, the next one what is left, and the one after it
-> cannot mount. With a 64th the first 180 or so get all 64, those after them
+> cannot mount. With a 64th the first 181 get all 64, those after them
 > fewer and fewer, and about 480 get in. A larger part keeps every slot for
 > more of them and lets fewer in: with an eighth, 1,000 clients of 16 slots
 > each do not fit. The ceiling: on a node of less than about 2.1 GiB even an
@@ -1685,9 +1689,9 @@ descriptors are the stock process collectors'
 ([RFC 25 §2.1](rfc-25-observability.md#2.1%20Names)).
 
 No metric carries a share or client label. A share refused by its cap, and an
-address at its quarter of the connections or of the sessions' pool, are named in
-a log line at warning, at most once a minute each, so the noisy share or client
-is found without a label per share.
+address refused at its quarter of the connections or of the sessions' pool, are
+named in a log line at warning, at most once a minute each, so the noisy share or
+client is found without a label per share.
 
 Health conditions: `memory_limit_below_floors`, when the ceilings' sum passes
 three quarters of *L* (§2.4), `fd_limit_low` (§6.3),
