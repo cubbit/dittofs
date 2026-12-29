@@ -897,9 +897,9 @@ func TestStopStepPastItsBound(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(t, s.waits, "runner")
+	waitFor(s.waits, "runner")
 	h.Clock().Advance(30 * time.Second)
-	stopErr := answered(t, stopped)
+	stopErr := answered(stopped)
 	if stopErr == nil || !strings.Contains(stopErr.Error(), "stop runner: not stopped within") || !strings.Contains(stopErr.Error(), "stop store: left open") {
 		t.Errorf("Stop with the runner held: got %v, want the runner named past its bound and the store left open", stopErr)
 	}
@@ -913,7 +913,7 @@ func TestStopStepPastItsBound(t *testing.T) {
 
 	held.Advance(time.Hour)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop once the runner's commit ended: got %v, want nil", err)
 	}
 	if got := stopsIn(s.reported())[len(stops):]; !slices.Equal(got, []string{"stop runner", "stop store"}) {
@@ -951,10 +951,10 @@ func TestStopStoreClosePastItsBound(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(t, s.waits, "store")
+	waitFor(s.waits, "store")
 	wait(t, "the store's close to be held", func() bool { return held.Pending() == 1 })
 	h.Clock().Advance(30 * time.Second)
-	stopErr := answered(t, stopped)
+	stopErr := answered(stopped)
 	if stopErr == nil || !strings.Contains(stopErr.Error(), "stop store: not stopped within 30s") {
 		t.Errorf("Stop with the store's close held: got %v, want the store named past its bound", stopErr)
 	}
@@ -966,9 +966,9 @@ func TestStopStoreClosePastItsBound(t *testing.T) {
 	// A later Stop waits on the same close rather than closing again: a
 	// second close would answer errSecondClose.
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(t, s.waits, "store")
+	waitFor(s.waits, "store")
 	held.Advance(time.Hour)
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop once the store's close ended: got %v, want nil", err)
 	}
 	if got := stopsIn(s.reported())[len(stops):]; !slices.Equal(got, []string{"stop store"}) {
@@ -1015,9 +1015,9 @@ func TestStopLeavesTheEngineUnderAHeldFilesystem(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(t, s.waits, "filesystem")
+	waitFor(s.waits, "filesystem")
 	h.Clock().Advance(30 * time.Second)
-	stopErr := answered(t, stopped)
+	stopErr := answered(stopped)
 	for _, want := range []string{"stop filesystem: not stopped within", "stop budgets: left open", "stop identity: left open", "stop engine: left open", "stop store: left open"} {
 		if stopErr == nil || !strings.Contains(stopErr.Error(), want) {
 			t.Errorf("Stop with the filesystem's call held: got %v, want it to say %q", stopErr, want)
@@ -1035,7 +1035,7 @@ func TestStopLeavesTheEngineUnderAHeldFilesystem(t *testing.T) {
 		t.Fatal("the filesystem's call still held 10 s after its read was released")
 	}
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	if err := answered(t, stopped); err != nil {
+	if err := answered(stopped); err != nil {
 		t.Errorf("Stop once the filesystem's call answered: got %v, want nil", err)
 	}
 	if got, want := stopsIn(s.reported())[len(stops):], []string{"stop filesystem", "stop budgets", "stop identity", "stop engine", "stop store"}; !slices.Equal(got, want) {
@@ -1043,34 +1043,20 @@ func TestStopLeavesTheEngineUnderAHeldFilesystem(t *testing.T) {
 	}
 }
 
-// waitFor waits until Stop reports it waits on part's stop, bounded in real
-// time.
-func waitFor(t *testing.T, waits <-chan string, part string) {
-	t.Helper()
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case p := <-waits:
-			if p == part {
-				return
-			}
-		case <-deadline:
-			t.Fatalf("Stop never waited on the %s", part)
+// waitFor returns once Stop reports it waits on part's stop. It sets no limit
+// of its own, for answered's reason.
+func waitFor(waits <-chan string, part string) {
+	for p := range waits {
+		if p == part {
+			return
 		}
 	}
 }
 
-// answered is what Stop answered, bounded in real time.
-func answered(t *testing.T, stopped <-chan error) error {
-	t.Helper()
-	select {
-	case err := <-stopped:
-		return err
-	case <-time.After(10 * time.Second):
-		t.Fatal("Stop still running 10 s later")
-		return nil
-	}
-}
+// answered is what Stop, or a Start, answered. It sets no limit of its own:
+// both sync files, and closing the store writes its table out, which takes as
+// long as the disk does. The run's own timeout ends a call that never answers.
+func answered(answer <-chan error) error { return <-answer }
 
 // wait polls cond until it holds, failing after a backstop.
 func wait(t *testing.T, what string, cond func() bool) {
