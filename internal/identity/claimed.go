@@ -60,10 +60,20 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principa
 // for any of its gids, is ErrUnavailable: a directory group minted under
 // another number can hold a claimed gid, so a gid left unasked could drop a
 // group a deny entry names (RFC 18 §7.3).
-func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity) (group entity.Principal, groups []entity.Principal, err error) {
+//
+// decision: where squash is SquashRoot, a claimed gid 0 is read as gid 65534,
+// as Linux's root_squash reads it: the caller is never in root's group, and a
+// deny naming gid 65534 reaches it. It is that group whatever the share's
+// Anonymous is, as the caller keeps its own principal and must not gain the
+// groups of another. Overturned if an operator needs a gid of its own there, as
+// anongid gives one.
+func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity, squash entity.Squash) (group entity.Principal, groups []entity.Principal, err error) {
 	c := id.Claims
 	seen := map[uint32]bool{}
 	for i, gid := range append([]uint32{c.GID}, c.GIDs...) {
+		if gid == 0 && squash == entity.SquashRoot {
+			gid = anonymousID
+		}
 		if seen[gid] {
 			continue
 		}

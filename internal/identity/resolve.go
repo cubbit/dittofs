@@ -300,12 +300,6 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 		return c, nil
 	}
 
-	// decision: a root squash replaces only a caller mapped to root, as RFC
-	// 18 §6.2 has it, so a claimed non-root uid claiming gid 0 keeps root's
-	// group on a root-squashed share, where Linux's root_squash also squashes
-	// gid 0. root's group grants only what an ACL or a group grant gives it.
-	// Overturned if gid 0 is to be squashed with uid 0: drop root's group from an
-	// unsquashed claimed caller's groups on a root share then.
 	// decision: a claimed identity is squashed before its grant is read, a
 	// proven one after. A grant on a claimed uid has no security value, since
 	// any client can claim an administrator's uid; a proven principal's grant
@@ -346,13 +340,13 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 			// (RFC 21 §11.1); only the groups the caller holds are replaced.
 			primary := id
 			primary.Claims.GIDs = nil
-			if c.Group, _, err = s.claimedGroups(ctx, st, pr, primary); err != nil {
+			if c.Group, _, err = s.claimedGroups(ctx, st, pr, primary, p.Squash); err != nil {
 				return nil, err
 			}
 			if groups, _, err = collect(ctx, pr, mapped, identity.Evidence{}, dirClosure); err != nil {
 				return nil, err
 			}
-		} else if c.Group, groups, err = s.claimedGroups(ctx, st, pr, id); err != nil {
+		} else if c.Group, groups, err = s.claimedGroups(ctx, st, pr, id, p.Squash); err != nil {
 			return nil, err
 		}
 		if err := s.capped(ctx, mapped, groups); err != nil {

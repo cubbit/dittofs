@@ -230,8 +230,8 @@ so a principal matched by privilege would grant nothing anyone walks.
 | `0x0B` | built-in users | as authenticated users |
 | `0x0C` | **anonymous** | a caller whose `Principal` is it: a `None` caller, an anonymous or guest session, a caller squashed under a policy whose `Anonymous` is it (§6.2) |
 | `0x0D` | **root** | a caller whose `Principal` is it: a claimed uid 0, or a name an operator linked to it (§4.2) |
-| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0, or root whose groups are its closure (§6.3) |
-| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534, or anonymous whose groups are its closure, as a squashed caller's are (§6.3) |
+| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0 no share root-squashes (§6.2), or root whose groups are its closure (§6.3) |
+| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534, a claimed gid 0 on a root-squashed share (§6.2), or anonymous whose groups are its closure, as a squashed caller's are (§6.3) |
 
 - **Anonymous** holds uid 65534, reserved to it, and its group gid 65534. It is
   never `authenticated`, never `admin` and never privileged.
@@ -2711,7 +2711,7 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
 | Squash | Replaced |
 | --- | --- |
 | `none` | nothing |
-| `root` | a caller mapped to root (§2.1): a claimed uid 0, or a name linked to root |
+| `root` | a caller mapped to root (§2.1): a claimed uid 0, or a name linked to root. Of any other claimed caller, only a claimed gid 0, below |
 | `all` | every caller |
 
 - `None` callers, and principals with no file spelling (§2.4), are the share's
@@ -2724,6 +2724,10 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
 - **Only a squash replaces the whole principal; a claimed uid 65534 alone does
   not.** It maps to anonymous (§2.1) and, unsquashed, keeps its claimed gids as
   any claimed uid does, as the Linux kernel NFS server passes it through.
+- **A root squash reads a claimed gid 0 as gid 65534**, the primary gid and each
+  supplementary one, as the Linux kernel NFS server does. The caller stays the
+  principal its uid maps to, with its other groups, and is in anonymous's group
+  in place of root's. It is that group whatever the share's `Anonymous` is.
 - **Anonymous is a principal, not a number.** It defaults to the well-known
   anonymous principal (§2.1). An operator who wants the effect of
   `anonuid=1000,anongid=1000` names the user whose uid is 1000. A deleted
@@ -2768,7 +2772,7 @@ the principal before or after the squash depends on what the proof proved:
 
 | Proof kind | Groups |
 | --- | --- |
-| `Claimed` | the claimed gid and supplementary gids, each mapped (§4.3); with `ManageGIDs` (deferred, §3.2), the mapped principal's closure instead, which for a directory principal includes the directory's groups |
+| `Claimed` | the claimed gid and supplementary gids, each mapped (§4.3), a gid 0 read as 65534 under a root squash (§6.2); with `ManageGIDs` (deferred, §3.2), the mapped principal's closure instead, which for a directory principal includes the directory's groups |
 | `Secret` or `Ticket` | the closure of the principal's store memberships (§2.5), unioned with the groups of the evidence's verified SIDs and, for a directory principal, the directory's groups |
 | squashed, `None`, a principal with no file spelling | the `Anonymous` principal's closure; for the well-known anonymous, its own group (§2.1) |
 
@@ -3263,7 +3267,7 @@ RFC 16's conformance suite's, not repeated here.
 | --- | --- | --- | --- |
 | one uid, two proofs | 2 | Create two directory users with no uid, alice in group `Finance`, bob not. Assert their allocated uids differ, and that an operator write giving bob alice's uid fails. On a share admitting `sec=krb5` and `AUTH_SYS`, alice reads over Kerberos a file whose ACL grants `Finance` only: granted. From another host, over `AUTH_SYS`, send alice's uid with no gids: refused, the caller not `authenticated`, and the caller cache missed. | a defaulted uid; a cache keyed on numbers |
 | client in the key | 2 | A share admits host A read-write and host B read-only and refuses host C. Send identical `AUTH_SYS` claims from A, then B, then C: A writes, B is refused writes with `ErrReadOnly`, C is refused admission, and no call hit an entry another host built. | the read-only narrowing shared across hosts |
-| root | 2 | `Squash = none`, `AUTH_SYS` uid 0 with no user record: `chown` succeeds, and a file root creates is owned by root. `Squash = root`: refused. A directory entry with `uidNumber` 0: minted with an allocated uid. | root acting as anonymous; a directory supplying uid 0 |
+| root | 2 | `Squash = none`, `AUTH_SYS` uid 0 with no user record: `chown` succeeds, and a file root creates is owned by root. `Squash = root`: refused; and alice claiming gid 0 is held by a deny naming gid 65534, and not by one naming gid 0. A directory entry with `uidNumber` 0: minted with an allocated uid. | root acting as anonymous; a directory supplying uid 0 |
 | stale grace | 1 | Resolve alice and bob; stop the directory. Within the grace both sign in, counted stale; carol, never resolved, is refused; past the grace alice is refused. With the grace zero, alice is refused as soon as her entry passes the TTL. Warm 100 users, stop the directory and step past the TTL with `directory_unreachable` raised: each signs in within the grace while the delaying fault wrapper counts at most one query per 10 seconds on the injected clock; while it is raised, dave, never resolved, is refused `ErrUnavailable` at once, with no query and no timeout waited out; restart the directory: the next probe clears the condition. | fail-open on outage, or no grace; an outage that queries per expired entry and times every sign-in out; a cold sign-in holding a slot for a timeout during an outage |
 | disabled directory account | 1 | A directory user signs in over Kerberos with a PAC. Disable them in the directory and step past the TTL: refused. Repeat with the directory down past the TTL plus the grace: refused. Repeat with the entry deleted: refused, outcome `disabled`. | a PAC keeping a disabled account in |
 | disabled and deleted local sign-in | 1 | Over NTLM, a local user whose record is `Disabled` signs in with its right password: `ErrLogonFailure`, outcome `disabled`. Mark another deleted with `DeleteUser`'s first transaction and sign it in with its right password: `ErrLogonFailure`, outcome `logon_failure`, as an unknown name's (§3.7). | the two outcomes swapped; a marked user still found by name |

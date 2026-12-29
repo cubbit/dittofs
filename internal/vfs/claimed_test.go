@@ -238,7 +238,8 @@ func TestClaimedStoreErrorCreatesNothing(t *testing.T) {
 }
 
 // An ACL entry for gid 0 or 65534 applies to every AUTH_SYS call claiming that gid,
-// and one for the uid of that number does not. Catches the two resolved or stored
+// and one for the uid of that number does not; on a root-squashed share a call
+// claiming gid 0 is under the entry for 65534. Catches the two resolved or stored
 // as one principal, which holds back too few callers or too many.
 func TestAnEntryForGIDZeroAppliesToACallClaimingIt(t *testing.T) {
 	c := newClaimedShare(t)
@@ -247,16 +248,20 @@ func TestAnEntryForGIDZeroAppliesToACallClaimingIt(t *testing.T) {
 	admin, bob := proven(c.fs.Admin.Principal, inLab), uid(t, c.bob)
 	for _, row := range []struct {
 		name   string
+		squash entity.Squash
 		denied entity.Principal
 		gid    uint32
 		want   entity.AccessMask
 	}{
-		{"root's group denied, gid 0 claimed", entity.RootGroupPrincipal, 0, 0},
-		{"root denied, gid 0 claimed", entity.RootPrincipal, 0, entity.ReadData},
-		{"root's group denied, gid 65534 claimed", entity.RootGroupPrincipal, 65534, entity.ReadData},
-		{"anonymous's group denied, gid 65534 claimed", entity.AnonymousGroupPrincipal, 65534, 0},
-		{"anonymous denied, gid 65534 claimed", entity.AnonymousPrincipal, 65534, entity.ReadData},
+		{"root's group denied, gid 0 claimed", entity.SquashNone, entity.RootGroupPrincipal, 0, 0},
+		{"root denied, gid 0 claimed", entity.SquashNone, entity.RootPrincipal, 0, entity.ReadData},
+		{"root's group denied, gid 65534 claimed", entity.SquashNone, entity.RootGroupPrincipal, 65534, entity.ReadData},
+		{"anonymous's group denied, gid 65534 claimed", entity.SquashNone, entity.AnonymousGroupPrincipal, 65534, 0},
+		{"anonymous denied, gid 65534 claimed", entity.SquashNone, entity.AnonymousPrincipal, 65534, entity.ReadData},
+		{"root's group denied, gid 0 claimed, root-squashed", entity.SquashRoot, entity.RootGroupPrincipal, 0, entity.ReadData},
+		{"anonymous's group denied, gid 0 claimed, root-squashed", entity.SquashRoot, entity.AnonymousGroupPrincipal, 0, 0},
 	} {
+		c.squash(t, row.squash)
 		_, err := c.SetACL(ctx, admin, vfs.Target{H: h}, entity.ACL{Entries: []entity.ACE{
 			{Type: entity.ACEDeny, Mask: entity.ReadData, Who: row.denied},
 			{Type: entity.ACEAllow, Mask: entity.ReadData, Who: entity.Everyone},
