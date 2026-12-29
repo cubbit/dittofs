@@ -1440,6 +1440,48 @@ func TestALongParkedNameIsAnsweredTheOverflow(t *testing.T) {
 	})
 }
 
+// A parked reply leaves Wrap the room its header's ReplyLen counts, in the small
+// buffer it kept: the longest name that does goes out whole, and one a byte longer
+// is answered the overflow status alone. Catches a reply that fills the buffer,
+// which a Wrap that adds to it in place refuses, and so closes the connection.
+func TestAParkedReplyLeavesWrapItsRoom(t *testing.T) {
+	const added = 68 // what Wrap may add
+	for over, name := range []string{"the longest", "a byte longer"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &wrapRoom{}
+				s := newHeld(t, 1<<20, adapter.Deps{}, newManualClock(), func(st *core.Stages) {
+					st.Header = grownHeader{st.Header, added}
+					w.Security, w.codec = st.Security, st.Header
+					st.Security = w
+				})
+				small, ok := s.reply.TryGet(peer, 0)
+				if !ok {
+					t.Fatal("the small buffer does not fit")
+				}
+				longest := cap(small.B) - headerLen - (headerLen + added)
+				small.Release()
+				sent := strings.Repeat("n", longest+over)
+				r := s.parkedReply(sent)
+				if over > 0 {
+					if r.Status != testproto.StatusOverflow || len(r.Body) != 0 {
+						t.Errorf("a name of %d bytes is answered %d with %d bytes, want the overflow status alone", len(sent), r.Status, len(r.Body))
+					}
+					return
+				}
+				if string(r.Body) != sent {
+					t.Errorf("a name of %d bytes is answered %d with %d bytes, want it whole", len(sent), r.Status, len(r.Body))
+				}
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				if last := len(w.room) - 1; w.room[last] < w.need[last] {
+					t.Errorf("Wrap is handed a room of %d bytes, want at least %d", w.room[last], w.need[last])
+				}
+			})
+		})
+	}
+}
+
 // A park whose service error no row maps, answered the overflow status as its
 // reply outgrows the buffer it kept, has unmapped as its span's result: the
 // overflow's own mapping, which a row answers, is core's, not the service's

@@ -318,6 +318,10 @@ func (s *State) settle(v *header) error {
 	}
 	switch {
 	case s.TreeMade:
+		// decision: this refusal goes out plain, in one record with the reply to the
+		// TREE_CONNECT, which has to be plain (MS-SMB2 3.3.4.1.4), and carries no
+		// file data. Send it encrypted in a record of its own if a client is found
+		// that drops a plain one.
 		if s.Tree.Encrypt && !v.sealed && v.needsTree() {
 			return errPlain
 		}

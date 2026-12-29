@@ -777,8 +777,8 @@ func (p *pipeline) parked(pd *pending, release func()) bool {
 }
 
 // errOutgrown is a parked reply that did not fit its small buffer, a segment
-// it lent counted, though its encoder reported no error: no row maps it, so it
-// is answered the fault status and logged at error.
+// it lent and what Wrap adds counted, though its encoder reported no error: no
+// row maps it, so it is answered the fault status and logged at error.
 var errOutgrown = errors.New("core: a parked reply grew past its small buffer")
 
 // answerPark answers pd, parked, err, mapped by its table, encoded into the
@@ -821,14 +821,18 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 		return
 	}
 	// The encoder writes in the park's own bytes through out, which alone
-	// keeps what it lends, so buf stays one part whatever it did.
+	// keeps what it lends, so buf stays one part whatever it did. It gets the
+	// bytes a ReplyLen before their end, which hold what Wrap adds in place.
 	own := buf.B[:0]
-	out := &resources.Buf{B: own}
+	room := max(0, cap(own)-p.st.Header.ReplyLen(h))
+	out := &resources.Buf{B: own[:0:room]}
 	encErr := p.encode(h, s, out, pd.inv)
-	if encErr == nil && (!out.Join(0) || len(out.B) > cap(own)) {
+	if encErr == nil && (!out.Join(0) || len(out.B) > room) {
 		encErr = errOutgrown
 	}
-	buf.B = out.B
+	if encErr == nil {
+		buf.B = append(own, out.B...) // where they lie already
+	}
 	out.Release()
 	if encErr != nil {
 		unmapped := tr.unmapped // the span's result is the service error's, not the overflow's

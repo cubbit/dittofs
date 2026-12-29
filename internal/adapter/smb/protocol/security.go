@@ -21,11 +21,12 @@ var (
 	// errUnsigned one with no signature on a session that has a key.
 	errSignature = fmt.Errorf("smb: a signature that does not verify: %w", vfs.ErrAccess)
 	errUnsigned  = fmt.Errorf("smb: an unsigned request on a session that signs: %w", vfs.ErrAccess)
-	// errSealed is an encrypted record that is not its session's client's, and
-	// errInner a message that its record's session cannot answer: either closes
-	// the connection.
-	errSealed = errors.New("smb: an encrypted message that its session's key does not open")
-	errInner  = errors.New("smb: an encrypted message out of place in its record")
+	// errSealed is an encrypted record that is not its session's client's, errKeyless
+	// one of a session with no key here to open it, and errInner a message that its
+	// record's session cannot answer: each closes the connection.
+	errSealed  = errors.New("smb: an encrypted message that its session's key does not open")
+	errKeyless = errors.New("smb: an encrypted message of a session that the connection has no key for")
+	errInner   = errors.New("smb: an encrypted message out of place in its record")
 	// errPlain is a request that came plain on a tree that requires encryption.
 	errPlain = fmt.Errorf("smb: a plain request on a tree that requires encryption: %w", vfs.ErrAccess)
 	// errRoom is a reply too long for its buffer to hold in one piece.
@@ -128,12 +129,16 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 		return v, err
 	}
 	// A tree that requires encryption refuses a request that came plain, under
-	// encryption, which MS-SMB2 3.3.4.1.4 asks of every reply on it.
-	if v.tree != nil && v.tree.Encrypt && v.needsTree() {
-		v.sealer = v.held.Sealer
-		return v, errPlain
+	// encryption, which MS-SMB2 3.3.4.1.4 asks of every reply on it. Once its
+	// session has ended there is none to run on, and no key to answer under.
+	switch {
+	case v.tree == nil || !v.tree.Encrypt || !v.needsTree():
+		return v, nil
+	case v.held == nil:
+		return v, core.ErrNoSession
 	}
-	return v, nil
+	v.sealer = v.held.Sealer
+	return v, errPlain
 }
 
 // unseal returns a header of an encrypted record with the sealer its reply goes
@@ -143,6 +148,12 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 // on this connection, a header in it that no reply can be addressed to, a chain
 // that opens related, and an unrelated message of another session than the
 // record's.
+//
+// decision: an unrelated message after a LOGOFF in its record closes the
+// connection too, and the LOGOFF's reply, which waits for the record's others, is
+// not sent: the session's key has gone, and the answer to an encrypted message is
+// not sent in the clear. In a plain record both are answered. Keep the record's
+// key for its later messages if a client is seen to send such a chain.
 func (s security) unseal(v *header, rec *resources.Buf, p *header) (*header, error) {
 	var sealer *Sealer
 	switch {
@@ -152,7 +163,10 @@ func (s security) unseal(v *header, rec *resources.Buf, p *header) (*header, err
 			return nil, err
 		}
 		held := s.conn.held(t.SessionID())
-		if held == nil || held.Sealer == nil || !held.Sealer.Open(rec.B, t) {
+		if held == nil || held.Sealer == nil {
+			return nil, errKeyless
+		}
+		if !held.Sealer.Open(rec.B, t) {
 			return nil, errSealed
 		}
 		h, err := headerStage(s).Decode(rec, wire.TransformLen)
@@ -225,6 +239,11 @@ func (s security) place(v, p *header) {
 // drop it and wait. A CANCEL whose signature does not verify is never answered:
 // its message ID is its target's, whose own reply would then share an AES-GMAC
 // nonce with the refusal.
+//
+// decision: a refusal of the signature goes out plain on a tree that requires
+// encryption too, where MS-SMB2 3.3.4.1.4 encrypts every reply on the tree. The
+// signature is judged before the tree, and a refusal carries no file data.
+// Encrypt it if a client is found that drops a plain one.
 //
 // decision: a SESSION_SETUP that names a session this connection does not hold
 // goes on to its handler unchecked: it is a bind, whose session, dialect and

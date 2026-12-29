@@ -530,8 +530,10 @@ modern CPUs. **AES-CCM** is the mandatory cipher for SMB 3.0 and 3.0.2 compatibi
 
 **Per-share encryption**: a share can require encryption, and its TREE_CONNECT response then
 carries `SMB2_SHAREFLAG_ENCRYPT_DATA`. Every later request on that tree must come encrypted. One
-that comes plain is refused `STATUS_ACCESS_DENIED`, in an encrypted reply, but for a CANCEL, and
-for a command that runs on no tree, such as an ECHO.
+that comes plain is refused `STATUS_ACCESS_DENIED`, but for a CANCEL, and for a command that runs
+on no tree, such as an ECHO. The refusal is encrypted, except where the request was unsigned or
+its signature was wrong, and where it came in one chain with the TREE_CONNECT: a refusal carries
+no file data.
 
 **Per session**: there is no such setting. A client may encrypt any message of a session that has
 a key, and the reply to an encrypted request is encrypted, its interim response too.

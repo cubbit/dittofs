@@ -234,6 +234,27 @@ func TestSealRefusesWithNoRoomForTheTag(t *testing.T) {
 	}
 }
 
+// A message that is not its session's client's leaves none of its text behind,
+// with room for the tag or without. Catches the text left in the record's buffer,
+// which goes back to its pool.
+func TestAMessageThatDoesNotOpenLeavesNoText(t *testing.T) {
+	for name, s := range sealers() {
+		for _, spare := range []int{0, wire.SignatureLen} {
+			msg := bytes.Repeat([]byte("text"), 10)
+			rec := slices.Clip(sealed(t, s, 7, msg))
+			rec = append(make([]byte, 0, len(rec)+spare), rec...)
+			h := (*wire.Transform)(rec)
+			h.Signature()[0] ^= 1
+			if s.Open(rec, h) {
+				t.Fatalf("%s: a message whose signature is wrong opens", name)
+			}
+			if left := rec[wire.TransformLen:]; !bytes.Equal(left, make([]byte, len(msg))) {
+				t.Errorf("%s: with %d of room, a message whose signature is wrong leaves %q", name, spare, left)
+			}
+		}
+	}
+}
+
 // Every nonce of a session carries one fill, and the counts make one unbroken
 // run with none twice, from two connections at once and across a sign-in anew.
 // Catches a count kept for each connection or restarted, and two seals that
@@ -448,8 +469,8 @@ func TestAnEncryptedRecordIsOpened(t *testing.T) {
 		{name: "StructureSize 65", msg: patched(asks(cmdRead, 0, 0, 0, encryptingTree), 4, 65), session: 1, err: core.ErrDecode},
 		{name: "a byte changed", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 1, spoil: 60, closes: true, err: errSealed},
 		{name: "a transform header that counts another length", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 1, spoil: 36, closes: true, err: wire.ErrUnaddressable},
-		{name: "a session the connection does not hold", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 9, closes: true, err: errSealed},
-		{name: "a session with no key", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 2, closes: true, err: errSealed},
+		{name: "a session the connection does not hold", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 9, closes: true, err: errKeyless},
+		{name: "a session with no key", msg: asks(cmdRead, 0, 0, 0, encryptingTree), session: 2, closes: true, err: errKeyless},
 		{name: "63 bytes", msg: asks(cmdRead, 0, 0, 0, encryptingTree)[:63], session: 1, closes: true, err: wire.ErrUnaddressable},
 		{name: "another protocol ID", msg: patched(asks(cmdRead, 0, 0, 0, encryptingTree), 0, 0xff), session: 1, closes: true, err: wire.ErrUnaddressable},
 		{name: "a command code no request carries", msg: patched(asks(cmdRead, 0, 0, 0, encryptingTree), 12, 0x13), session: 1, closes: true, err: wire.ErrUnaddressable},
@@ -637,6 +658,47 @@ func TestALaterMessageOfAnEncryptedChain(t *testing.T) {
 		}
 		if flags == 0 && (u != nil || !errors.Is(err, errInner)) {
 			t.Errorf("an unrelated message after a LOGOFF: header %v, error %v; want the connection closed, with no key left to answer it under", u, err)
+		}
+	}
+}
+
+// A plain request related to a LOGOFF runs on no session and on no tree, whichever
+// the LOGOFF's header names, and is answered plain and unsigned. Catches one judged
+// by a tree of the session that has ended.
+func TestAPlainRequestRelatedToALogoff(t *testing.T) {
+	for _, tree := range []uint32{encryptingTree, plainTree} {
+		e := newEnds()
+		e.grants(8)
+		rec := &resources.Buf{B: append(e.signs(asks(wire.CommandLogoff, 0, 72, 0, tree)), asks(cmdRead, related, 0, 1, ^uint32(0))...)}
+		first, err := e.takes(t, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &router{table: newRouter().table, conn: &core.Conn{}, smb: e.Conn}
+		_, before, err := r.Route(first, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.ss.end(1)
+		*before.State.(*State) = State{Conn: e.Conn} // as the LOGOFF leaves it
+		h, err := headerStage{e.Conn}.Decode(rec, first.Next())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err = security{e.Conn}.Unwrap(h, rec, first)
+		if h == nil {
+			t.Fatalf("on tree %d: %v; want it answered", tree, err)
+		}
+		if err == nil {
+			_, req, routed := r.Route(h, before)
+			if routed != nil || req.Level >= core.NeedsSession {
+				t.Errorf("on tree %d: it runs at level %d, %v; want one below a session's", tree, req.Level, routed)
+			}
+		} else if !errors.Is(err, core.ErrNoSession) {
+			t.Errorf("on tree %d: %v, want core.ErrNoSession", tree, err)
+		}
+		if v := h.(*header); v.sealer != nil || v.signer != nil {
+			t.Errorf("on tree %d: its answer has a key of the session that has ended", tree)
 		}
 	}
 }

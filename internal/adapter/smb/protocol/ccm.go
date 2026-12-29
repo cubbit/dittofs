@@ -62,10 +62,14 @@ func (c ccm) Open(dst, nonce, sealed, additional []byte) ([]byte, error) {
 
 // The first byte of the block the tag's chain starts at, and of the key
 // stream's: the length field's own length less one, and in the first the tag's
-// length and that there is additional data (RFC 3610 sections 2.2, 2.3).
+// length as half of what it has past two bytes, in three bits, and above them that
+// there is additional data (RFC 3610 sections 2.2, 2.3).
 const (
-	ccmCounter = aes.BlockSize - ccmFlags - ccmNonce - 1
-	ccmStart   = 1<<6 | (wire.SignatureLen-2)/2<<3 | ccmCounter
+	ccmCounter    = aes.BlockSize - ccmFlags - ccmNonce - 1
+	ccmTagShift   = 3
+	ccmTagField   = (wire.SignatureLen - 2) / 2
+	ccmAdditional = 1 << 6
+	ccmStart      = ccmAdditional | ccmTagField<<ccmTagShift | ccmCounter
 )
 
 // The widths of that first byte, which the nonce follows, and of the length

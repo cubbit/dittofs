@@ -188,7 +188,7 @@ func TestARelatedMemberRunsWhereItWasChecked(t *testing.T) {
 		on, names    uint32 // the trees the headers of the two name
 		encrypted    bool
 		left         func(ends, *State)
-		noneBefore   bool // as after a CANCEL, core hands the second no member before it
+		noneBefore   bool // as after a CANCEL, core hands the router no member before the second
 		refused      bool
 		session      uint64
 		tree         uint32
@@ -232,7 +232,7 @@ func TestARelatedMemberRunsWhereItWasChecked(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.noneBefore {
-			h, before = nil, nil
+			before = nil
 		}
 		if next, err = (security{e.Conn}).Unwrap(next, rec, h); err != nil {
 			t.Fatalf("%s: %v", c.name, err)

@@ -311,7 +311,7 @@ suites:
   # reads a few fixed-width fields, short lists or one name, and fuzz-weekly gives them their hour.
   # The shard record, as short, fuzzes one minute. That brings the cell to about 122 of the 125
   # minutes.
-  # ponytail: one five-minute target more fits the test limit, and past it the cell outlasts
+  # ponytail: one two-minute target more fits the test limit, and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each target's
   # time again.
   fuzz:
