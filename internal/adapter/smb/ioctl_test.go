@@ -349,7 +349,7 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 	if len(rs) != 2 || rs[0].status != statusInvalidParameter || len(rs[0].body) < 48 || !bytes.HasPrefix(rs[0].body[48:], limits) {
 		t.Fatalf("a copy past the limits and a related IOCTL are answered %+v, want the limits first", rs)
 	}
-	if rs[1].status != statusInvalidParameter || !bytes.Equal(rs[1].body, errorBody) {
+	if rs[1].status != statusInvalidParameter || !bytes.HasPrefix(rs[1].body, errorBody) || len(rs[1].body)-len(errorBody) >= 8 { // padded, as a chain's last reply is
 		t.Errorf("the IOCTL that fails after the limits is answered %#x with % x, want %#x with % x", rs[1].status, rs[1].body, statusInvalidParameter, errorBody)
 	}
 }
