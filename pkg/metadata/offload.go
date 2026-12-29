@@ -195,10 +195,10 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 			return CommitResult{}, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
 		}
 	}
-	if err := ownMaterials(tx, ns, bc.Name, bc.Encodings); err != nil {
+	m := newMaterials(tx, ns, bc.Name)
+	if err := ownMaterials(m, bc.Name, bc.Encodings); err != nil {
 		return CommitResult{}, err
 	}
-	m := newMaterials(tx, ns, bc.Name)
 	m.use(bc.Encodings)
 
 	// Chunk records: create the missing, repoint those naming a block that
@@ -209,7 +209,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	}
 	repoint := make([]bool, len(bc.Chunks))
 	blocks := map[entity.BlockName]*entity.Block{}
-	leaving := map[entity.BlockName]bool{} // live blocks a counted chunk leaves
+	leaving := map[entity.BlockName]int64{} // the counted chunks leaving each live block
 	for i := range bc.Chunks {
 		rec := recs[i].rec
 		if !recs[i].ok {
@@ -234,7 +234,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 			return CommitResult{}, err
 		}
 		if repoint[i] && rec.Refcount > 0 {
-			leaving[rec.Block] = true
+			leaving[rec.Block]++
 		}
 	}
 	n, err := fitting(tx, bc, b, named, seen, len(leaving)*retireKeys, m)
@@ -247,18 +247,18 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 		}
 	}
 
+	for name, gone := range leaving {
+		old, err := loadBlock(tx, ns, name, blocks)
+		if err != nil {
+			return CommitResult{}, err
+		}
+		old.Live -= gone
+	}
 	owned := map[entity.ChunkHash]bool{}
 	var preLive int64
 	for i, ch := range bc.Chunks {
 		rec := recs[i].rec
 		if repoint[i] {
-			if leaving[rec.Block] && rec.Refcount > 0 {
-				old, err := loadBlock(tx, ns, rec.Block, blocks)
-				if err != nil {
-					return CommitResult{}, err
-				}
-				old.Live--
-			}
 			// A repointed record keeps its count: refs naming the chunk read
 			// this block's copy from now on, so they count toward its live.
 			rec.Hash, rec.Block, rec.Position, rec.Length = ch.Hash, bc.Name, ch.Position, ch.Length
@@ -329,12 +329,12 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // own repoints write besides: the record of each live block a counted
 // chunk leaves, and its GC index key should it retire.
 //
-// decision: the floor does not count leaving, so at K's floor a one-chunk
-// block that repoints a counted chunk from a live block under destroyed
-// material passes K and is refused as ErrLimits on every re-offer. It holds
-// because no backend reports limits near the floor, which only tests set.
-// Count a repoint in the floor if a backend at the floor is ever seen to
-// offload under a destroy.
+// ponytail: the engine sizes a chunk's plan by Budget, which names no
+// repoint, so above the floor a plan filled to K leaves its file out of
+// the one offer that repoints its chunk; the block still lands with the
+// chunk's record moved, so the next offer finds it readable and lands it.
+// Report the repoint's keys in Budget for the engine to reserve if files
+// under destroyed material are seen left out at K.
 func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity.ChunkHash]bool, leaving int, m *materials) (int, error) {
 	unnamed := maps.Clone(carried)
 	keys := len(unnamed)*chunkKeys + leaving
@@ -430,9 +430,11 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int, m *materials) (int,
 					//
 					// ponytail: judged before the commit's repoints, a kept
 					// ref of a chunk the block repoints is charged a cut it
-					// does not make, which can refuse a file near K on every
-					// re-offer of the same plan. Judge after the repoint plan
-					// if a commit is seen refused at K by this charge.
+					// does not make, which can leave a file near K out of
+					// one offer; the commit has repointed the chunk, so the
+					// next offer finds the kept ref readable and charges no
+					// cut. Judge after the repoint plan if files are seen
+					// left out at K by this charge.
 					_, stale, err := m.judge(e)
 					if err != nil {
 						return 0, err
@@ -863,26 +865,47 @@ func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (sta
 }
 
 // unreadable is a material encs name whose key record is marked destroyed,
-// or failing that one with no record, each record read tracked; found is
-// false when every record reads otherwise. A destroyed one is preferred so
-// the refusal names the destroy whatever order the encodings list: a missing
-// record does not stop the reads, and the first destroyed one does, since it
-// decides the commit.
-func unreadable(tx kv.Txn, ns entity.NamespaceID, encs []entity.Encoding) (m entity.MaterialRef, missing, found bool, err error) {
+// or failing that one with no record, each record read tracked once per
+// commit; found is false when every record reads otherwise. A destroyed one
+// is preferred so the refusal names the destroy whatever order the encodings
+// list: a missing record does not stop the reads, and the first destroyed
+// one does, since it decides the commit.
+func (m *materials) unreadable(encs []entity.Encoding) (ref entity.MaterialRef, missing, found bool, err error) {
 	for _, e := range encs {
-		for _, ref := range e.Material {
-			state, ok, err := keyRecordState(tx, ns, ref)
+		for _, r := range e.Material {
+			st, err := m.state(r)
 			switch {
 			case err != nil:
-				return ref, false, false, err
-			case ok && state == keyDestroyed:
-				return ref, false, true, nil
-			case !ok && !found:
-				m, missing, found = ref, true, true
+				return r, false, false, err
+			case st.ok && st.state == keyDestroyed:
+				return r, false, true, nil
+			case !st.ok && !found:
+				ref, missing, found = r, true, true
 			}
 		}
 	}
-	return m, missing, found, nil
+	return ref, missing, found, nil
+}
+
+// state is r's key record state, read on its first use in the commit.
+func (m *materials) state(r entity.MaterialRef) (recordState, error) {
+	id := materialID{r.Kind, r.ID}
+	if st, ok := m.states[id]; ok {
+		return st, nil
+	}
+	state, ok, err := keyRecordState(m.tx, m.ns, r)
+	if err != nil {
+		return recordState{}, err
+	}
+	st := recordState{state, ok}
+	m.states[id] = st
+	return st, nil
+}
+
+// recordState is a key record's state byte, ok false when there is none.
+type recordState struct {
+	state byte
+	ok    bool
 }
 
 // ownMaterials refuses the commit of block name if a material its encodings
@@ -904,15 +927,15 @@ func unreadable(tx kv.Txn, ns entity.NamespaceID, encs []entity.Encoding) (m ent
 // and a missing material is refused as destroyed, the refusal a re-offer
 // under current material answers. Withdraw this if material can ever be
 // pinned before its record commits.
-func ownMaterials(tx kv.Txn, ns entity.NamespaceID, name entity.BlockName, encs []entity.Encoding) error {
-	m, missing, found, err := unreadable(tx, ns, encs)
+func ownMaterials(m *materials, name entity.BlockName, encs []entity.Encoding) error {
+	ref, missing, found, err := m.unreadable(encs)
 	switch {
 	case err != nil || !found:
 		return err
 	case missing:
-		return fmt.Errorf("%w: block %s names %s %q, which has no key record", ErrInconsistent, name, m.Kind, m.ID)
+		return fmt.Errorf("%w: block %s names %s %q, which has no key record", ErrInconsistent, name, ref.Kind, ref.ID)
 	}
-	return fmt.Errorf("%w: block %s names %s %q", ErrCommitUnderDestroyedMaterial, name, m.Kind, m.ID)
+	return fmt.Errorf("%w: block %s names %s %q", ErrCommitUnderDestroyedMaterial, name, ref.Kind, ref.ID)
 }
 
 // What replaceRefs does with the part of an existing ref a new one overlaps.
@@ -932,27 +955,22 @@ type materialID struct{ kind, id string }
 // chunks the commit's refs would read, and gathers the materials of every
 // block they do read. A nil *materials judges nothing and gathers nothing.
 type materials struct {
-	tx    kv.Txn
-	ns    entity.NamespaceID
-	self  entity.BlockName // the committing block, whose encodings the commit checked
-	stale map[entity.BlockName]bool
-	used  map[materialID]entity.MaterialRef
+	tx     kv.Txn
+	ns     entity.NamespaceID
+	self   entity.BlockName // the committing block, whose encodings the commit checked
+	used   map[materialID]entity.MaterialRef
+	states map[materialID]recordState
 }
 
 func newMaterials(tx kv.Txn, ns entity.NamespaceID, self entity.BlockName) *materials {
-	return &materials{tx: tx, ns: ns, self: self, stale: map[entity.BlockName]bool{}, used: map[materialID]entity.MaterialRef{}}
+	return &materials{tx: tx, ns: ns, self: self,
+		used: map[materialID]entity.MaterialRef{}, states: map[materialID]recordState{}}
 }
 
 // under reports whether blk's encodings name a key record marked destroyed,
-// or missing, judging each block once per commit.
+// or missing.
 func (m *materials) under(blk entity.Block) (bool, error) {
-	if stale, ok := m.stale[blk.Name]; ok {
-		return stale, nil
-	}
-	_, _, stale, err := unreadable(m.tx, m.ns, blk.Encodings)
-	if err == nil {
-		m.stale[blk.Name] = stale
-	}
+	_, _, stale, err := m.unreadable(blk.Encodings)
 	return stale, err
 }
 

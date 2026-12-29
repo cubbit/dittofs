@@ -57,9 +57,13 @@ const (
 	// within Replaced, which the engine plans each replaced ref at.
 	_ = uint(budgetReplaced - (chunkKeys + refKeys + retireKeys))
 	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
-	// its own writes, RFC 6's floor: one new ref, which lands inside one
-	// existing ref and splits it, one block and one file. A larger chunk, or
-	// one many refs name, may need more, and the engine ends the stretch
+	// its own is charged, RFC 6's floor: one new ref, which lands inside one
+	// existing ref and splits it, one block, one file, and the live block a
+	// counted chunk is repointed from when its key record is destroyed or
+	// missing, its record and GC index key. Such a commit writes at most
+	// floorKeys less one: a block a counted chunk moves to is live, never
+	// born retired, so it writes no GC index key of its own. A larger chunk,
+	// or one many refs name, may need more, and the engine ends the stretch
 	// before it, down to one byte past the stretch's start.
 	//
 	// decision: the floor holds refs no pending removal masks. A removal not
@@ -81,7 +85,7 @@ const (
 	// recorded yet and a replaced ref moves nowhere. When cuts land, count
 	// the moves a replaced ref under a live cut makes in Replaced, the
 	// floor and the commit's own charge, fileCost.
-	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile
+	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile + retireKeys
 )
 
 // Budget is the store's key budget and the per-item counts its offload
@@ -108,9 +112,10 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 //
 // decision: an offload commit's per-item reads (the file record, the
 // share's namespaces, a chunk record and the block it names, the key
-// records of a kept ref's block and of an adopted chunk's) are not counted. Each is far smaller than
-// b, the worst record's cost, which every key an item writes is charged,
-// and that slack covers them.
+// records of a kept ref's block, of an adopted chunk's and of the block a
+// repointed chunk leaves) are not counted. Each is far smaller than b, the
+// worst record's cost, which every key an item writes is charged, and that
+// slack covers them.
 func worstCosts() (perKey, fixed []cost, reads int) {
 	var (
 		share = entity.ShareID{}
@@ -167,7 +172,7 @@ func worstCosts() (perKey, fixed []cost, reads int) {
 // one key, F the bytes of a batch's fixed records and of an offload commit's
 // tracked reads, and e the entries of the fixed records. It refuses a
 // backend whose key or value limit is below a record's worst case, and one
-// whose K is below the floor, the keys one chunk's offload commit writes.
+// whose K is below the floor, the keys one chunk's offload commit is charged.
 func keyBudget(l kv.TxnLimits) (int, error) {
 	perKey, fixed, reads := worstCosts()
 	b, F := 0, 0
@@ -191,7 +196,7 @@ func keyBudget(l kv.TxnLimits) (int, error) {
 	// One chunk's offload commit must fit, or the engine cannot end a
 	// stretch before a chunk that would pass K.
 	if k < floorKeys {
-		return 0, fmt.Errorf("%w: K is %d keys, below the floor of %d one chunk's offload commit writes", ErrLimits, k, floorKeys)
+		return 0, fmt.Errorf("%w: K is %d keys, below the floor of %d one chunk's offload commit is charged", ErrLimits, k, floorKeys)
 	}
 	return k, nil
 }

@@ -203,22 +203,24 @@ func TestCommitRefusesMaterialWithNoRecord(t *testing.T) {
 }
 
 // RFC 8 E11, R51, D15: block A is live under data key k1, now destroyed; a
-// commit of block B under k2 carrying A's chunk lands with the chunk record
-// repointed to B, so the lookup of B's ref resolves B, A retires once its
-// one counted chunk leaves, and the result names only k2. k1's record
-// missing is judged the same. With k1 live the chunk stays A's and the
-// result names both. A commit reading only B's encodings adopts A's
-// unreadable copy.
+// commit of block B under k2 carrying A's two chunks lands with both chunk
+// records repointed to B, so the lookup of B's refs resolves B, A retires
+// once both its counted chunks leave, and the result names only k2. k1's
+// record missing is judged the same. With k1 live the chunks stay A's and
+// the result names both. A commit reading only B's encodings adopts A's
+// unreadable copies. Both blocks also carry a chunk no ref counts, which
+// moves to B too but takes nothing from A's live count.
 func TestCommitRepointsAChunkFromABlockUnderDestroyedMaterial(t *testing.T) {
 	forBackends(t, func(t *testing.T, open contentFixOpener) {
 		for _, k1 := range []string{"destroyed", "missing", "live"} {
 			destroyed := k1 != "live"
 			f := open(t, nil)
-			fa, fb, c := f.file(mib), f.file(mib), chunk(1)
+			fa, fb, c, c2, idle := f.file(mib), f.file(mib), chunk(1), chunk(2), chunk(4)
+			refs := []entity.ChunkRef{ref(0, mib/2, c, 1, 1), ref(mib/2, mib/2, c2, 1, 1)}
 			f.recordKeys(slices.Concat(underKey("k1"), underKey("k2")), "current")
 			a, b := f.name(), f.name()
 			f.intend(a)
-			if _, err := f.commitUnder(a, fa, underKey("k1"), carry(c), ref(0, mib, c, 1, 1)); err != nil {
+			if _, err := f.commitUnder(a, fa, underKey("k1"), carry(c, c2, idle), refs...); err != nil {
 				t.Fatalf("commit A: %v", err)
 			}
 			switch k1 {
@@ -228,7 +230,7 @@ func TestCommitRepointsAChunkFromABlockUnderDestroyedMaterial(t *testing.T) {
 				f.dropRecord("k1")
 			}
 			f.intend(b)
-			res, err := f.commitUnder(b, fb, underKey("k2"), carry(c), ref(0, mib, c, 1, 1))
+			res, err := f.commitUnder(b, fb, underKey("k2"), carry(c, c2, idle), refs...)
 			if err != nil {
 				t.Fatalf("commit B, k1 %s: %v", k1, err)
 			}
@@ -236,11 +238,19 @@ func TestCommitRepointsAChunkFromABlockUnderDestroyedMaterial(t *testing.T) {
 			if destroyed {
 				owner, wantMaterials = b, []string{"k2"}
 			}
-			if rec, _ := f.chunkRec(c); rec.Block != owner {
-				t.Errorf("k1 %s: chunk record names %s, want %s", k1, rec.Block, owner)
+			for _, h := range []entity.ChunkHash{c, c2, idle} {
+				if rec, _ := f.chunkRec(h); rec.Block != owner {
+					t.Errorf("k1 %s: chunk %x's record names %s, want %s", k1, h[31], rec.Block, owner)
+				}
 			}
-			if s := f.spans(fb, 0, mib); len(s) != 1 || s[0].Loc.Block != owner {
-				t.Errorf("k1 %s: lookup of B's ref %+v, want it resolving %s", k1, s, owner)
+			s := f.spans(fb, 0, mib)
+			if len(s) != len(refs) {
+				t.Errorf("k1 %s: lookup of B's refs %+v, want %d spans", k1, s, len(refs))
+			}
+			for _, sp := range s {
+				if sp.Loc.Block != owner {
+					t.Errorf("k1 %s: lookup of B's refs %+v, want each resolving %s", k1, s, owner)
+				}
 			}
 			var got []string
 			for _, m := range res.Materials {
@@ -250,7 +260,7 @@ func TestCommitRepointsAChunkFromABlockUnderDestroyedMaterial(t *testing.T) {
 				t.Errorf("k1 %s: CommitResult.Materials %v, want %v", k1, got, wantMaterials)
 			}
 			if blk, _ := f.block(a); destroyed != (blk.State == entity.BlockRetired) {
-				t.Errorf("k1 %s: block A %v with live %d", k1, blk.State, blk.Live)
+				t.Errorf("k1 %s: block A %v with live %d, want retired %v", k1, blk.State, blk.Live, destroyed)
 			}
 			f.checkCounts()
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,15 +137,18 @@ func keyRecordKeyOf(ns entity.NamespaceID, id []byte) []byte {
 // included, from both sides. Then each commit kv.Counting watches writes
 // exactly the keys tallied beside it, within what Budget charges its items,
 // and exactly that where every item is at its worst: one such commit, an
-// adopted chunk splitting a ref, writes the floor.
+// adopted chunk splitting a ref, writes the floor less a repoint's keys, and
+// one repointing a counted chunk from a block under destroyed material is
+// charged the floor and reports its file. Each commit from the first of
+// those names the most materials a block may, each with its key record read.
 //
 // kvtest.Limited enforces the limits, so each commit is also shown within
 // T. T charges each key the worst record's bytes, so that catches only a
 // gross overrun; the key counts are the precise check.
 //
-// ponytail: the commit does not yet read the primary's node record or its
-// materials' key records, so the floor's commit is shown within T without
-// those reads. Once the commit makes them, this test holds them to T too.
+// ponytail: the commit does not yet read the primary's node record, so the
+// floor's commit is shown within T without that read. Once the commit makes
+// it, this test holds it to T too.
 func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	ctx := context.Background()
 	b, fixed, _ := costs()
@@ -178,14 +182,16 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// checks the keys its transaction wrote: exactly want, and within
 	// charged, what Budget charges the commit's items, exactly when every item
 	// is at its worst.
-	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int, exact bool) {
+	var encs []entity.Encoding // the census each commit names
+	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int, exact bool) CommitResult {
 		t.Helper()
 		name := f.name()
 		if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
 			t.Fatal(err)
 		}
 		counts.TakeUpdates()
-		if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks, Files: files}); err != nil {
+		res, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks, Files: files, Encodings: encs})
+		if err != nil {
 			t.Fatalf("%s: commit within the floor's limits: %v", what, err)
 		}
 		u := counts.TakeUpdates()
@@ -202,6 +208,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 		if exact && want != charged {
 			t.Errorf("%s at its items' worst: the Budget charges %d keys, want %d", what, charged, want)
 		}
+		return res
 	}
 
 	// The intent's delete, E's record repointed and counted, three fences,
@@ -264,14 +271,49 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{f.fc(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
 		5, budget.Block+2, true)
 
+	// The floor's commits name the most materials a block may, each with a
+	// current key record the commit reads.
+	for i := range maxBlockMaterials {
+		encs = append(encs, underKey(fmt.Sprintf("m%d", i))...)
+	}
+	f.recordKeys(encs, "current")
+
 	// The floor's commit: one ref adopting a chunk splits a ref. The
 	// intent's delete, the fence, the ref and its reverse key, the adopted
 	// record and its live block's, the cut's seven, the block born retired:
-	// its record and its GC index key. It writes the floor exactly.
+	// its record and its GC index key. It writes the floor less the keys of
+	// a block a repoint leaves, which it does not repoint.
 	w, z := chunk(10), chunk(11)
 	f.commit(f3, carry(w, z), ref(0, mib, w, 1, 1)) // Z's record names a live block, with no count
+	adopting := budget.Block + budget.File + budget.NewRef + budget.Replaced
 	commit("one ref adopting a chunk and splitting a ref", carry(z), []FileCommit{f.fc(file, ref(2*mib+mib/2, 1, z, 4, 4))},
-		floorKeys, budget.Block+budget.File+budget.NewRef+budget.Replaced, true)
+		adopting, adopting, true)
+
+	// The floor's repoint: R, counted once on A under destroyed kd, is
+	// carried again by a ref splitting S's ref. The commit is charged the
+	// floor, A's record and GC index key with the rest, and lands the file.
+	// The intent's delete, R's record repointed, A's record and GC index key,
+	// the fence, the ref and its reverse key, the cut's seven, the block's
+	// record, live with R's count: 16, as R's record is written twice. A
+	// floor without A's keys leaves the file out.
+	r, sc := chunk(18), chunk(19)
+	f.recordKeys(underKey("kd"), "current")
+	ra := f.name()
+	f.intend(ra)
+	if _, err := f.commitUnder(ra, f.file(mib), underKey("kd"), carry(r), ref(0, mib, r, 1, 1)); err != nil {
+		t.Fatalf("commit A under kd: %v", err)
+	}
+	f.markDestroyed("kd")
+	split := f.file(mib)
+	f.commit(split, carry(sc), ref(0, mib, sc, 1, 1))
+	res := commit("one ref repointing a counted chunk and splitting a ref", carry(r), []FileCommit{f.fc(split, ref(mib/2, 1, r, 2, 2))},
+		floorKeys-1, floorKeys, false) // charged A's GC index key and its own, it writes one
+	if got, want := res.Files[split], []entity.Extent{entity.ExtentOf(mib/2, mib/2+1)}; !slices.Equal(got, want) {
+		t.Errorf("the floor's repoint reported %v, want %v: a floor short of the repoint's keys leaves the file out", got, want)
+	}
+	if blk, _ := f.block(ra); blk.State != entity.BlockRetired {
+		t.Errorf("A after its one counted chunk was repointed = %+v, want retired", blk)
+	}
 
 	// A ref replacing the last ref of a chunk whose block then retires: the
 	// intent's delete, N's record repointed and counted, the fence, the old

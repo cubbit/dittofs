@@ -374,32 +374,32 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, int64(count)*small, n, 5, 5))}
 		}},
 		// A ref already committed is not cut: it is charged the one more
-		// piece the new ref may split into, 2 keys. The block 3, the fence 1,
-		// and two new refs of 4, each with its 2, make 3 + 1 + 2×6 = 16; each
+		// piece the new ref may split into, 2 keys. The block 3, three fences,
+		// and two new refs of 4, each with its 2, make 3 + 3 + 2×6 = 18; each
 		// carried chunk's record is counted in its ref.
-		{"a replayed commit", 16, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		{"a replayed commit", 18, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, a, b := g.file(mib), chunk(94), chunk(95)
 			refs := []entity.ChunkRef{ref(0, mib/2, a, 1, 1), ref(mib/2, mib/2, b, 1, 1)}
 			g.commit(fe, carry(a, b), refs...)
-			return fe, carry(a, b), []FileCommit{g.fc(fe, refs...)}
+			return fe, carry(a, b), append(pads(g, 2), g.fc(fe, refs...))
 		}},
 		// The first cut of a ref deletes that one ref, whatever removals hide
 		// inside it: its ref and reverse key, the chunk record and its block
-		// retired, 5 keys, not one delete per visible run. The block 3, four
-		// fences, the new ref 4 and the cut make 16.
-		{"a cut of a ref with holes", 16, entity.ExtentOf(0, 100), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		// retired, 5 keys, not one delete per visible run. The block 3, six
+		// fences, the new ref 4 and the cut make 18.
+		{"a cut of a ref with holes", 18, entity.ExtentOf(0, 100), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, ce, n := g.file(mib), chunk(96), chunk(97)
 			g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
 			holes(g, fe, 2, entity.ExtentOf(10, 15), entity.ExtentOf(20, 25), entity.ExtentOf(30, 35))
-			return fe, carry(n), append(pads(g, 3), g.fc(fe, ref(0, 100, n, 5, 5)))
+			return fe, carry(n), append(pads(g, 5), g.fc(fe, ref(0, 100, n, 5, 5)))
 		}},
 		// A released file is charged nothing and takes no refund, so the
 		// chunk only it names is charged with the block, which is born dead.
 		// The live file's ref resurrects a retired block, its GC index key
-		// deleted. The block 3, that chunk's record 1, six fences, and the
-		// live file's fence 1, new ref 4 and GC index key 1 make 16: a
-		// released file taking the refund would apply at 15 and write 16.
-		{"a released file beside a resurrecting ref", 16, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		// deleted. The block 3, that chunk's record 1, eight fences, and the
+		// live file's fence 1, new ref 4 and GC index key 1 make 18: a
+		// released file taking the refund would apply at 17 and write 18.
+		{"a released file beside a resurrecting ref", 18, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fu, u := g.file(mib), chunk(98)
 			ub, _ := g.commit(fu, carry(u), ref(0, mib, u, 1, 1))
 			if _, err := g.s.Content().Commit(ctx, BlockCommit{Namespace: g.ns, Files: []FileCommit{g.fc(fu, zeroRef(0, mib, 2))}}); err != nil {
@@ -409,7 +409,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 				t.Fatalf("U after its last ref went = %+v, want retired", blk)
 			}
 			fv, r := g.file(mib), chunk(99)
-			return fv, carry(r), append(pads(g, 6), g.fc(entity.NewFileID(), ref(0, mib, r, 1, 1)), g.fc(fv, ref(0, mib, u, 3, 3)))
+			return fv, carry(r), append(pads(g, 8), g.fc(entity.NewFileID(), ref(0, mib, r, 1, 1)), g.fc(fv, ref(0, mib, u, 3, 3)))
 		}},
 	} {
 		for _, k := range []int{tc.k - 1, tc.k} {
