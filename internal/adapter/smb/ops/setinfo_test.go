@@ -598,7 +598,6 @@ func TestTheClassesNotSet(t *testing.T) {
 		{"a volume's flags", ofVolume, 10, statusNotSupported},
 		{"a volume's size, which is queried only", ofVolume, 3, invalidClass},
 		{"volume class 12", ofVolume, 12, invalidClass},
-		{"a security descriptor", 3, 0, statusNotSupported},
 		{"a quota", 4, 0, statusAccessDenied},
 		{"InfoType 0", 0, setBasic, statusInvalidParameter},
 		{"InfoType 5", 5, setBasic, statusInvalidParameter},

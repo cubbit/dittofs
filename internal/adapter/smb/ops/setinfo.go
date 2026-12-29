@@ -94,7 +94,7 @@ func setClassOf(kind, class uint8) (setClass, error) {
 			refusal = core.ErrNotSupported
 		}
 	case infoSecurity:
-		refusal = core.ErrNotSupported
+		return securitySet, nil
 	case infoQuota:
 		refusal = vfs.ErrAccess
 	default:
@@ -124,17 +124,18 @@ func (h *Handlers) setInfo(ctx context.Context, r *core.Request, a setInfoReques
 	if len(a.Info) < c.least {
 		return setInfoResponse{}, fmt.Errorf("%w: %d bytes for a set of class %d", errInfoRoom, len(a.Info), a.Class)
 	}
-	return setInfoResponse{}, afterCall(s, o, c.run(setting{h: h, call: r.Call, s: s, open: o, info: a.Info, v: r.Version}, ctx))
+	return setInfoResponse{}, afterCall(s, o, c.run(setting{h: h, call: r.Call, s: s, open: o, info: a.Info, named: a.AdditionalInformation, v: r.Version}, ctx))
 }
 
 // setting is one SET_INFO as its class sees it.
 type setting struct {
-	h    *Handlers
-	call vfs.Call
-	s    *protocol.State
-	open protocol.Open
-	info []byte
-	v    uint32
+	h     *Handlers
+	call  vfs.Call
+	s     *protocol.State
+	open  protocol.Open
+	info  []byte
+	named uint32 // the parts of a security descriptor the request names
+	v     uint32
 }
 
 // decode reads the information into the class's structure.

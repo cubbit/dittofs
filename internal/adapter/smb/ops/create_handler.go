@@ -295,13 +295,7 @@ func describe(ctx context.Context, sd []byte, n translate.SIDNames, req *vfs.Ope
 		}
 		return descriptorError(err)
 	}
-	if set.Owner != nil {
-		req.Create.Attrs = req.Create.Attrs.WithOwner(*set.Owner)
-	}
-	if set.Group != nil {
-		req.Create.Attrs = req.Create.Attrs.WithGroup(*set.Group)
-	}
-	req.Create.ACL = set.ACL
+	req.Create.Attrs, req.Create.ACL = owned(req.Create.Attrs, set), set.ACL
 	return nil
 }
 
