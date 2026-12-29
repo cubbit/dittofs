@@ -789,9 +789,11 @@ an `IOCTL`, which does not
 ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
 
 The service checks after admission (§4.9) and before anything else the call
-does, as the caller the open's share admits: the destination's for a copy between
-two shares, which may take a guest for different principals, and the watch's own
-for an `Unwatch`. It checks at the primary of the open's file, through
+does, except that it may first refuse arguments no file could make valid: such a
+call has done nothing, and counts nowhere. It checks as the caller the open's
+share admits: the destination's for a copy between two shares, which may take a
+guest for different principals, and the watch's own for an `Unwatch`. It checks
+at the primary of the open's file, through
 `Opens.Channel`, which counts the call in flight until it returns; a call another
 primary coordinates, a `Rename` say, is checked there in its prepare and counted
 until its hold ends, by the outcome or at the hold's deadline. A stale call with `Refuse` set is
@@ -801,7 +803,9 @@ sequence and counts, which a refused replay under a newer sequence still moves
 runs. An error of `Opens.Channel` is the call's.
 
 **Each call is judged by itself**, so nothing is kept between two calls of one
-request or between two attempts of a held one. A request held between attempts
+request or between two attempts of a held one, which is a request its adapter
+runs again after `ErrDelay`. A call that waits inside the service is one attempt,
+judged once and counted until it returns. A request held between attempts
 counts nowhere, so its replay under a newer sequence runs and raises the
 open's, and the next attempt of the original is then older and is refused if
 it sets `Refuse`. So once its replay has run under a newer sequence, a held
