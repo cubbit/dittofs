@@ -1815,6 +1815,49 @@ func TestAnAlternatingStoreDoesNotHoldThePause(t *testing.T) {
 	})
 }
 
+// cycle answers m's put probes from now on by answers, in turn: P passes, F
+// fails, T is throttled, until the test ends. The turn is read from the
+// probe log, so it holds while m's probes do not overlap (noOverlap).
+func cycle(r *probeRig, m member, answers string) {
+	from := len(r.log.of(m.name, remote.DirPut))
+	at := func(want byte) func(memory.Match) bool {
+		return func(memory.Match) bool {
+			return answers[(len(r.log.of(m.name, remote.DirPut))-from-1)%len(answers)] == want
+		}
+	}
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: at('F')}, memory.Fail(remote.ErrTransient))
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: at('T')}, memory.Fail(remote.ErrThrottled))
+}
+
+// After a key-wide outage pauses own probes, a and h answer pass, fail and
+// throttled in step, a's failures checked on h and h's on a, while x, tripped
+// by its window, has recovered. Were the check of an unhealthy called store
+// to go to the first healthy member whenever the last round chose another,
+// a's throttled check would hand the probe to h, h's round would choose a,
+// and a's next failure would go to h again, so the rotation never reaches x.
+// The healthy pick and the rotation take turns, so a check reaches x, whose
+// pass lifts the pause, and x's own probes re-admit it (RFC 3 §2.8).
+func TestStoresInStepDoNotHoldThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoX := failHealth(x, remote.DirPut, remote.ErrTransient)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, a, remote.DirPut, r.clock.Elapsed()+2*interval)
+		h := r.join(t, "h", "g", sharedKey, nil)
+		undoA()
+		cycle(r, a, "PFTF")
+		cycle(r, h, "PFFT")
+		r.sleepTo(r.clock.Elapsed() + interval + time.Second) // the pause
+		undoX()
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+10*time.Minute)
+		r.log.noOverlap(t)
+	})
+}
+
 // timerClock is the bubble's clock, counting the waits armed on it, each
 // passed through to the clock: the waits a loop arms are what a row about its
 // wake-ups checks.

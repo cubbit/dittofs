@@ -318,14 +318,16 @@ the counters T5.5 keeps as E3's D11 does.
      after it, whose failure counts, and leaves the rotation's place, so the rotation drops no
      round a healthy store's refusal waits on; only a check store whose window trips while its
      check is in flight drops one, as its failure is then its own prefix's. An unhealthy called
-     store's check, paused or not, calls the first healthy member after it, whose state the failure decides, unless
-     the last round chose it and its check was throttled or passed once; else the member after the
-     rotation's place, window-tripped or not, so two stores refused on their own prefixes cannot
+     store's check, paused or not, calls the first healthy member after it, whose state the failure
+     decides, and the member after the rotation's place, window-tripped or not, in turn; the turns
+     are the group's, not one called store's, so whatever the healthy member answers, stores that
+     answer pass, fail and throttled in step included, the rotation gets every other such round.
+     So two stores refused on their own prefixes cannot
      hold the pause while a third is sound (the user's choice of 2026-12-21). A failed check of a
      window-tripped store is about its own prefix, so it drops the round, a pause standing while
      a sound store is left to check, and with none it lifts the pause; a passing pair lifts the
      pause, and that store's own probes then re-admit it. With *N* members, a check reaches a given
-     store within about *N*−1 rounds of an unhealthy called store once no member is healthy, more while stores join or
+     store within about *N*−1 rounds of an unhealthy called store once no member is healthy, twice that while one is, more while stores join or
      leave; a healthy member's checks do not move the rotation's place.
 
   What queues and what it costs:
@@ -386,7 +388,12 @@ the counters T5.5 keeps as E3's D11 does.
   as it holds the call. How R32 reads:
   after the interval, up to seven probes run in turn before a shared key is refused: at most one
   own probe in flight (D3), two shared probes, and up to four check probes of D2 when the first
-  failure is held. Probes that fail at once take up to seven round trips. Probes that hang take a
+  failure is held. Probes that fail at once take up to seven round trips. While the called store
+  is unhealthy, a round whose rotating check (D3) lands on a store refused on its own prefix is
+  dropped and the next starts an interval later, its check the healthy pick's, so that adds at
+  most one interval plus the dropped round's probes: round trips when they fail at once, up to
+  three bounds when they hang (its shared probe, then a check that passes slowly and a second
+  check that hangs; more when the backend ignores `ctx`) (D3's `ponytail:` at `checkOf`). Probes that hang take a
   bound each, and a check that passes slowly, just inside its bound, takes one too and is followed
   by a second, so one interval plus at most seven bounds
   (the user's decision of 2026-12-22 added the second shared probe). A zero key

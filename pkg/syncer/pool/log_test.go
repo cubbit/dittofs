@@ -274,7 +274,7 @@ func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
 		p := blockOf(a.suite(t), 0, 1, trafficBlock)
 		errc := make(chan error, 1)
 		go func() { errc <- a.f.Upload(t.Context(), p.Name, 1, p.Attempt) }()
-		synctest.Wait() // the denied put's turn waits for the line slot
+		synctest.Wait() // the denied put's turn waits for the re-admission's line
 		var err error
 		select {
 		case err = <-errc:
@@ -296,6 +296,81 @@ func TestTurnLinesKeepTheTurnsOrder(t *testing.T) {
 		want := []string{"store unhealthy", "store healthy", "store unhealthy"}
 		if !slices.Equal(got, want) {
 			t.Errorf("lines %q, want %q: a turn's line comes after the line of the turn before it", got, want)
+		}
+	})
+}
+
+// With a re-admission's line held in the sink, a denied put of the same
+// store turns it again and waits for that line. A put of that store ending
+// meanwhile, and a put to another store, still return on a pool of two
+// workers: the wait holds only the turn's own worker, not the store's health
+// lock, which every ending try takes (RFC 3 §2.8).
+func TestAHeldLineHoldsNoOtherPut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	// A real timer, run outside the bubble and armed once the puts are
+	// awaited: a try blocked on a lock stops the bubble's clock, so no wait
+	// on it could end. The puts awaited need no bubble time. The bounded wait
+	// is the assertion.
+	const backstopAfter = 10 * time.Second
+	start, backstop := make(chan struct{}), make(chan struct{})
+	arm := sync.OnceFunc(func() { close(start) })
+	t.Cleanup(arm)
+	go func() {
+		<-start
+		time.AfterFunc(backstopAfter, func() { close(backstop) })
+	}()
+	synctest.Test(t, func(t *testing.T) {
+		h := &heldLines{hold: "store healthy", release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(h.release) })
+		defer release()
+		e := newCodec(t, envMax, remote.ChecksumNone)
+		startEnv(t, e, 2, 1, slog.New(h))
+		r := &probeRig{env: e, log: &probeLog{clock: e.clock}}
+		a := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		b := r.join(t, "b", "b", syncer.ProbeKey{}, nil)
+		r.tripByWindow(t, a)
+		r.healedAt(t, a, remote.DirPut, r.clock.Elapsed()+pool.ReadmitCap)
+		synctest.Wait() // the re-admission's line is held in the sink
+
+		upload := func(m member, j int) <-chan error {
+			p := blockOf(m.suite(t), j, 1, trafficBlock)
+			errc := make(chan error, 1)
+			go func() { errc <- m.f.Upload(t.Context(), p.Name, 1, p.Attempt) }()
+			return errc
+		}
+		ended := make(chan struct{})
+		undoHold := a.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Hold(memory.End, ended))
+		defer undoHold()
+		running := upload(a, 2)
+		synctest.Wait() // a's first put holds a worker, before the store
+		undoDeny := a.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Fail(denied(remote.CauseAccess)))
+		defer undoDeny()
+		turning := upload(a, 3)
+		synctest.Wait() // the denied put's turn waits for the held line
+		close(ended)
+		other := upload(b, 0)
+		arm()
+		for _, c := range []struct {
+			name string
+			errc <-chan error
+		}{{"a's running put", running}, {"b's put", other}} {
+			select {
+			case err := <-c.errc:
+				if err != nil {
+					t.Errorf("%s = %v, want nil", c.name, err)
+				}
+			case <-backstop:
+				t.Errorf("%s did not return in %v while a's turn waited for the held line, want it to (or it waited on bubble time, which stops here)", c.name, backstopAfter)
+			}
+		}
+		select {
+		case err := <-turning:
+			t.Errorf("a's denied put returned %v while the line before its turn was held, want it held", err)
+		default:
+		}
+		release()
+		if err := <-turning; !errors.Is(err, remote.ErrDenied) {
+			t.Errorf("a's denied put = %v, want its denial", err)
 		}
 	})
 }

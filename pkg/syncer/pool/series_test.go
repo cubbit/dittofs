@@ -16,7 +16,7 @@ func (c *handClock) After(time.Duration) <-chan struct{} { return nil }
 // leaves it, its lines discarded.
 func seriesStore() *store {
 	st := &store{name: "a", log: slog.New(slog.DiscardHandler)}
-	st.halves[upHalf].hs, st.halves[upHalf].lines = newDirState(), make(chan struct{}, 1)
+	st.halves[upHalf].hs = newDirState()
 	return st
 }
 

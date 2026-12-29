@@ -232,7 +232,7 @@ type storeHalf struct {
 	probeDur         histogram
 	refusedUnhealthy atomic.Uint64
 	refusedAtTurn    uint64        // refusedUnhealthy at the last turn, under hmu
-	lines            chan struct{} // of one: held by a turn from under hmu until its line is written
+	line             chan struct{} // the last turn's, closed once its line is written; under hmu
 	transitions      atomic.Uint64
 	unhealthyFor     atomic.Int64 // nanoseconds unhealthy in ended outages
 	shownUnhealthy   atomic.Int64 // the most Stats has shown of the time unhealthy, so it never steps back
@@ -292,7 +292,7 @@ func (h *half) addStore(s *store) {
 	sh.bytes, sh.nanos = defaultRate*seedWindow.Seconds(), float64(seedWindow)
 	sh.budget, sh.tail = newBucket(h.pool), newTail(h.pool)
 	sh.limit.Store(int64(workerCap(h.pool)))
-	sh.hs, sh.lines = newDirState(), make(chan struct{}, 1)
+	sh.hs = newDirState()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.s.AddStore(sh.key, sh.rate)
