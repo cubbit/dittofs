@@ -171,6 +171,53 @@ func TestAnAddressStopsAtAQuarterOfThePool(t *testing.T) {
 	mustAdd(t, NewTrees(pool, other, &FileIDs{}))
 }
 
+// The path a rename gives an open takes the old one's place in what the pool is
+// charged, and is given back with it; an open that is gone, or whose session has
+// ended, takes none, and leaves the charge to the caller.
+func TestARenamedOpensPathReplacesItsCharge(t *testing.T) {
+	ts, pool := newTrees(2)
+	files, tree := ts.files, mustAdd(t, ts)
+	reserve := func(n int) Open {
+		t.Helper()
+		o, err := files.Reserve(strings.Repeat("p", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	o, made := reserve(100), openOf(tree.ID, 10)
+	o.Tree, o.Ref = made.Tree, made.Ref
+	id := mustOpen(t, files, o)
+	if !files.Renamed(tree.ID, id, reserve(30)) || pool.Reserved() != costOfATree+30 {
+		t.Errorf("a rename to a path of 30 bytes leaves the pool holding %d for paths, want 30", pool.Reserved()-costOfATree)
+	}
+	if now, ok := files.Get(tree.ID, id); !ok || len(now.Path) != 30 || now.Ref.Open != o.Ref.Open {
+		t.Errorf("the open is now %+v, %t; want itself with the path of 30 bytes", now, ok)
+	}
+	files.Remove(id)
+	if pool.Reserved() != costOfATree {
+		t.Errorf("a close leaves %d bytes held for paths", pool.Reserved()-costOfATree)
+	}
+	late := reserve(7)
+	if files.Renamed(tree.ID, id, late) {
+		t.Error("an open that was closed took a path")
+	}
+	late.Release()
+	if pool.Reserved() != costOfATree {
+		t.Errorf("a path no open took leaves %d bytes held", pool.Reserved()-costOfATree)
+	}
+	id = mustOpen(t, files, o)
+	late = reserve(7)
+	ts.RemoveAll()
+	if files.Renamed(tree.ID, id, late) {
+		t.Error("an open of an ended session took a path, which nothing gives back")
+	}
+	late.Release()
+	if pool.Reserved() != 0 {
+		t.Errorf("a path the ended session's open didn't take leaves %d bytes held", pool.Reserved())
+	}
+}
+
 // A session that ended connects no tree, so none outlives it.
 func TestAnEndedSessionConnectsNoTree(t *testing.T) {
 	ts, pool := newTrees(2)

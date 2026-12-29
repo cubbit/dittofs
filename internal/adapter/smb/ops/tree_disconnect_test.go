@@ -28,7 +28,13 @@ type opened struct {
 // newOpened connects a client and a tree and makes n opens of one file on it.
 func newOpened(t *testing.T, n int) *opened {
 	t.Helper()
-	f := &opened{trees: newTrees(t, memory.New)}
+	return newOpenedOver(t, n, memory.New)
+}
+
+// newOpenedOver is newOpened over the service newMem makes.
+func newOpenedOver(t *testing.T, n int, newMem func(*testing.T) *memory.Service) *opened {
+	t.Helper()
+	f := &opened{trees: newTrees(t, newMem)}
 	f.call = f.signedIn()
 	f.call.Session = vfs.SessionRef{ID: 1}
 	f.connectClient(t)

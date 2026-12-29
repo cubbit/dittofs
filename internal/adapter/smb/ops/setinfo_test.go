@@ -562,6 +562,7 @@ func TestASetAsksItsRightAndItsLength(t *testing.T) {
 	}{
 		setBasic: {40, writeAttributes}, setDisposition: {1, deleteFile}, setPosition: {8, 0}, setFullEa: {0, writeEAs},
 		setMode: {4, 0}, setAllocation: {8, writeData}, setEndOfFile: {8, writeData}, setDispositionEx: {4, deleteFile},
+		setRename: {20, 0}, setLink: {20, 0}, // a rename asks delete once its target is judged
 	}
 	for class := range setClasses {
 		if _, ok := classes[class]; !ok {
@@ -604,8 +605,6 @@ func TestTheClassesNotSet(t *testing.T) {
 		kind, class uint8
 		want        core.Status
 	}{
-		{"a rename", ofFile, 10, statusNotSupported},
-		{"a link", ofFile, 11, statusNotSupported},
 		{"a pipe", ofFile, 23, statusNotSupported},
 		{"an object ID", ofFile, 29, statusNotSupported},
 		{"a quota class", ofFile, 32, statusNotSupported},
@@ -682,10 +681,16 @@ func TestAnErrorOfASetIsAnswered(t *testing.T) {
 	for class, info := range map[uint8][]byte{
 		setBasic: basicOf(0, 0, 0, 0, hiddenBit), setDisposition: {1}, setDispositionEx: le(uint32(1)),
 		setAllocation: le(uint64(0)), setEndOfFile: le(uint64(0)), setFullEa: eaSet([2]string{"a", "1"}),
+		setRename: nameOf(0, 0, "n"), setLink: nameOf(0, 0, "n"),
 	} {
 		op := vfs.OpSetAttr
-		if class == setFullEa {
+		switch class {
+		case setFullEa:
 			op = vfs.OpChangeXattrs
+		case setRename:
+			op = vfs.OpRename
+		case setLink:
+			op = vfs.OpLink
 		}
 		f.Faults.Fail(op, &vfs.Delay{Cause: vfs.DelayResources})
 		if status := f.sets(t, id, class, info, op); status != statusInsufficientResources {
@@ -755,8 +760,9 @@ func FuzzSetInfo(f *testing.F) {
 	}
 	makes := [3]vfs.CreateArgs{{Kind: vfs.CreateRegular, Attrs: open}, {Kind: vfs.CreateDir, Attrs: open}, {Kind: vfs.CreateSymlink, Target: []byte("x")}}
 	f.Fuzz(func(t *testing.T, kind, class uint8, info []byte) {
-		const longest = 1 << 20 // the in-memory content holds every byte of a file it extends
-		if len(info) == 0 || class == setEndOfFile && len(info) >= 8 && binary.LittleEndian.Uint64(info)&math.MaxInt64 > longest {
+		const longest = 1 << 20                                        // the in-memory content holds every byte of a file it extends
+		if len(info) == 0 || class == setRename || class == setLink || // FuzzNewName's
+			class == setEndOfFile && len(info) >= 8 && binary.LittleEndian.Uint64(info)&math.MaxInt64 > longest {
 			return
 		}
 		ctx, name := t.Context(), []byte("f")

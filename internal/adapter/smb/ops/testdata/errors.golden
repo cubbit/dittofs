@@ -47,6 +47,7 @@ STATUS_FILE_LOCK_CONFLICT * vfs: range locked by another
 STATUS_LOCK_NOT_GRANTED LOCK vfs: range locked by another
 STATUS_RANGE_NOT_LOCKED * vfs: unlock of a range the owner does not hold
 STATUS_SHARING_VIOLATION * vfs: deny mode conflict
+STATUS_ACCESS_DENIED SET_INFO vfs: deny mode conflict
 STATUS_DELETE_PENDING * vfs: file is delete pending
 STATUS_INTERNAL_ERROR * vfs: lock waits, granted through LockWaitOver
 STATUS_INTERNAL_ERROR * vfs: state cannot be used as given

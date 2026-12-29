@@ -286,7 +286,7 @@ func (q query) attributeTag(ctx context.Context) (information, error) {
 // answered as it was sent, though both reach one file. Overturned once the
 // service answers a file's own path.
 //
-// ponytail: a rename since the CREATE is not seen, as Open.Path has it.
+// ponytail: a rename through another open is not seen, as Open.Path has it.
 func (q query) normalizedName(context.Context) (information, error) {
 	if q.s.Tree.Fold == vfs.FoldUpcase {
 		return nil, fmt.Errorf("%w: a normalized name on a share that folds case", core.ErrNotSupported)
