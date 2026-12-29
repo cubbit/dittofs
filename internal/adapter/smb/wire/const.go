@@ -158,6 +158,7 @@ const (
 	StatusFileClosed             = 0xC0000128
 	StatusIODeviceError          = 0xC0000185
 	StatusFsDriverRequired       = 0xC000019C
+	StatusInvalidLockRange       = 0xC00001A1
 	StatusUserSessionDeleted     = 0xC0000203
 	StatusDuplicateObjectID      = 0xC000022A
 	StatusNetworkSessionExpired  = 0xC000035C

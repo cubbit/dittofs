@@ -17,6 +17,8 @@ STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory
 STATUS_FILE_IS_A_DIRECTORY * vfs: is a directory: the file the call acts on
 STATUS_INVALID_PARAMETER IOCTL vfs: is a directory
 STATUS_INVALID_PARAMETER IOCTL vfs: is a directory: the file the call acts on
+STATUS_INVALID_PARAMETER LOCK vfs: is a directory
+STATUS_INVALID_PARAMETER LOCK vfs: is a directory: the file the call acts on
 STATUS_ACCESS_DENIED * vfs: access denied
 STATUS_CANNOT_DELETE * vfs: access denied: read-only
 STATUS_PRIVILEGE_NOT_HELD * vfs: access denied: system security

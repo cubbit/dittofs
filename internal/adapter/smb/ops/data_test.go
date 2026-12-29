@@ -27,7 +27,8 @@ const (
 )
 
 // transfers passes each call through to the service, keeping what the last Read
-// and Write were handed.
+// and Write were handed, and the open each of them, a Lock and an Unlock was
+// made through.
 type transfers struct {
 	vfs.Service
 	reads, writes int
@@ -44,6 +45,16 @@ func (s *transfers) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off i
 func (s *transfers) Write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, src []byte, st vfs.Stability) (vfs.WriteResult, error) {
 	s.writes, s.ref, s.bytes, s.stability = s.writes+1, ref, src, st
 	return s.Service.Write(ctx, c, ref, off, src, st)
+}
+
+func (s *transfers) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r vfs.LockReq) (vfs.StateRef, error) {
+	s.ref = ref
+	return s.Service.Lock(ctx, c, ref, r)
+}
+
+func (s *transfers) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o *vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
+	s.ref = ref
+	return s.Service.Unlock(ctx, c, ref, o, rs, q, replay)
 }
 
 // openFile is a session with a file open on a tree of the node's share.

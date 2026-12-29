@@ -223,6 +223,11 @@ var vectors = []vector{
 	{"TREE_CONNECT", true, "samba-tree-treeconnect-ipc-reply", 0x0311, &treeConnectResponse{ShareType: 2, MaximalAccess: 0x001F00A9}},
 	{"TREE_DISCONNECT", false, "samba-tree-treedisconnect-request", 0x0311, &treeDisconnectRequest{}},
 	{"TREE_DISCONNECT", true, "samba-tree-treedisconnect-reply", 0x0311, &treeDisconnectResponse{}},
+	{"LOCK", false, "samba-lock-lock-list-refused-request", 0x0311, &wire.LockRequest{
+		FileIDPersistent: 0x55978c3c, FileIDVolatile: 0xcb4a4306,
+		Locks: []wire.LockElement{{Offset: 9999, Length: 1, Flags: 0x11}, {Offset: 9999, Length: 1, Flags: 0x01}},
+	}},
+	{"LOCK", true, "samba-lock-lock-reply", 0x0311, &wire.LockResponse{}},
 }
 
 // golden reads one of wire's golden messages.

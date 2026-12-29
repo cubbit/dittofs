@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -209,15 +210,23 @@ type Tree struct {
 // Open is one entry of a session's table of opens: the FileId it was
 // answered, the ID of the tree it was made or reconnected on, the service's
 // open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
-// rights resolved, and whether it was made with FILE_WRITE_THROUGH, which makes
-// every WRITE on it stable (RFC 22 §9.4). A named pipe has no service open: its
-// Ref is zero.
+// rights resolved, whether it was made with FILE_WRITE_THROUGH, which makes every
+// WRITE on it stable (RFC 22 §9.4), and whether its LOCKs are told from their
+// replays, as those of a durable v2 or persistent open are (RFC 22 §6.5). A named
+// pipe has no service open: its Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
 	Ref          vfs.OpenRef
 	Access       vfs.Access
 	WriteThrough bool
+	LockReplay   bool
+}
+
+// LockOwner is the owner of the byte-range locks client takes through o: the
+// open, named by its OpenID, whose locks stack and are mandatory (RFC 22 §7).
+func (o Open) LockOwner(client vfs.ClientID) vfs.LockOwner {
+	return vfs.LockOwner{Client: client, Name: binary.BigEndian.AppendUint64(nil, uint64(o.Ref.Open)), Stack: true}
 }
 
 // FileIDs is one session's table of opens, keyed by a FileId's volatile half
