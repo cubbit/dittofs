@@ -51,7 +51,7 @@ func (r connectedRouter) Route(h core.Header, prev *core.Request) (*core.OpTable
 func serveConnected(t *testing.T, d adapter.Deps) netip.AddrPort {
 	t.Helper()
 	table := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: [16]byte{'i', 'd', 15: 'z'}, Now: time.Now})
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: connected{protocol.New(table, noSessions())}})
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: connected{protocol.New(table, sessions(d))}})
 	if err != nil {
 		t.Fatal(err)
 	}

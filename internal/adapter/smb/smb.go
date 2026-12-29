@@ -47,7 +47,7 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if epoch == nil {
 		epoch = func() uint64 { return 0 }
 	}
-	// No command sets a session up yet, so there is none to end at the service.
+	// A session has no client record at the service yet, so there is nothing to end there.
 	sessions := protocol.NewRegistry(&sessionIDs, epoch, d.Budgets.Connection, func(context.Context, *protocol.Session, bool) {})
 	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now, Reads: protocol.NewReadPool()})
 	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t, sessions)})

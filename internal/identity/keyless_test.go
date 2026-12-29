@@ -105,6 +105,39 @@ func TestKeylessSetupsAreRecordedAndFolded(t *testing.T) {
 	told("two quiet minutes", n+2)
 }
 
+// Two setups of one user's refused after SignIn accepted them, moments apart, are
+// two events at once, each naming the user, the principal and the mechanism, and
+// open no window; one that proved itself by a ticket says so. Both are counted as
+// refused, and alice still signs in after as many of them as would throttle her.
+// Catches a refused session that the record shows as a sign-in alone, one folded
+// into a count that names nobody, and one held against the account.
+func TestARefusedSetupIsRecordedByItself(t *testing.T) {
+	r, p := keylessServer(t)
+	alice := r.ntlmUser(t, p, "alice", "1500", alicePassword).Principal
+	begun := r.clock.Now()
+	setup := pid.KeylessSetup{Outcome: pid.KeylessRefused, Name: "alice", Client: addrA, Principal: alice, Proof: pid.ProofSecret}
+	r.srv.Keyless(t.Context(), setup)
+	setup.Proof = pid.ProofTicket
+	r.srv.Keyless(t.Context(), setup)
+	got := r.logons.since(0)
+	for i, mechanism := range []string{"ntlm", "kerberos"} {
+		want := identity.LogonEvent{Time: begun, Outcome: "refused", Mechanism: mechanism, Protocol: "smb", Name: "alice", Principal: alice.ID, Client: addrA}
+		if len(got) != 2 || got[i] != want {
+			t.Fatalf("the events = %+v, want two and event %d to be %+v", got, i+1, want)
+		}
+	}
+	if n := r.srv.KeylessWindows(); n != 0 {
+		t.Errorf("%d windows are open after them, want none", n)
+	}
+	for range 10 {
+		r.srv.Keyless(t.Context(), setup)
+	}
+	if n := r.total(t, "identity_authentications_total"); n != 12 {
+		t.Errorf("identity_authentications_total = %v, want the 12 setups", n)
+	}
+	r.signsIn(t, "alice's right password after 12 refused setups", from(ntlmStep(alicePassword, "alice", "", false), addrA), false)
+}
+
 // One anonymous setup from each of 5,000 addresses within a minute is at most
 // 1,026 events, which count every one: past 1,024 clients the rest share a
 // window, whose events name none. A second one from the first of them is still

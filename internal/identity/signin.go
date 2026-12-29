@@ -34,6 +34,7 @@ const (
 	outcomeNoPAC         outcome = "no_pac"
 	outcomeAnonymous     outcome = "anonymous" // a keyless setup's, as guest is
 	outcomeGuest         outcome = "guest"
+	outcomeRefused       outcome = "refused" // of a setup after its sign-in, which is counted ok beside it
 )
 
 // signInsSpec counts sign-in attempts (RFC 18 §9.2).

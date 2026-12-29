@@ -321,8 +321,9 @@ type Principals interface {
 	// ServerNames is the names an NTLM CHALLENGE carries, and whether a
 	// NEGOTIATE names Kerberos, read for each one.
 	ServerNames(ctx context.Context) (ServerNames, error)
-	// Keyless records an SMB session setup that made no SignIn: a null or a
-	// guest session, or the refusal of one that is neither. It decides nothing.
+	// Keyless records an SMB session setup that made no SignIn, a null or a
+	// guest session or the refusal of one that is neither, and one refused
+	// after SignIn accepted its user. It decides nothing.
 	Keyless(ctx context.Context, k KeylessSetup)
 	// Find is the principal holding s; it mints a directory principal only
 	// for a proven id.
