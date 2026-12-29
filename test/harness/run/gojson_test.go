@@ -450,10 +450,10 @@ func TestShardDealsPackages(t *testing.T) {
 		name    string
 		want    []string
 	}{
-		{"the first of two", false, Shard{1, 2}, "g/shard-1", []string{a}},
-		{"the second of two", false, Shard{2, 2}, "g/shard-2", []string{b}},
-		{"the first of the changed", true, Shard{1, 2}, "g/shard-1", []string{a}},
-		{"the second of the changed: none", true, Shard{2, 2}, "g/shard-2", nil},
+		{"the first of three", false, Shard{1, 3}, "g/shard-1", []string{a}},
+		{"the third of three", false, Shard{3, 3}, "g/shard-3", []string{b}},
+		{"the first of the changed", true, Shard{1, 3}, "g/shard-1", []string{a}},
+		{"the third of the changed: none", true, Shard{3, 3}, "g/shard-3", nil},
 	} {
 		o, _ := changedRun(t, true, "", Options{Base: "base", Changed: c.changed, Shard: c.shard, CI: true})
 		if o.Result != report.Passed || o.Name != c.name || !slices.Equal(ran(o), c.want) {
@@ -493,6 +493,37 @@ func TestShardPackages(t *testing.T) {
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Errorf("%d shards hold %q, want %q", n, got, want)
+		}
+	}
+}
+
+// A package added moves no other to another shard: a failure is
+// counted per cell, so a test that moved would start its count again.
+func TestAPackageKeepsItsShard(t *testing.T) {
+	root, commit := changeModule(t)
+	shards := func() map[string]int {
+		of := map[string]int{}
+		for i := 1; i <= 2; i++ {
+			pkgs, err := shardPackages(root, []string{"./pkg/..."}, Shard{i, 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pkg := range pkgs {
+				of[pkg] = i
+			}
+		}
+		return of
+	}
+	before := shards()
+	// go list puts it between a and b.
+	commit(map[string]string{"pkg/aa/x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n"})
+	after := shards()
+	if len(before) != 2 || len(after) != 3 {
+		t.Fatalf("the shards hold %v, then %v with one more package; want 2 packages, then 3", before, after)
+	}
+	for pkg, i := range before {
+		if after[pkg] != i {
+			t.Errorf("%s moved from shard %d to %d when pkg/aa was added", pkg, i, after[pkg])
 		}
 	}
 }

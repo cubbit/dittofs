@@ -1728,7 +1728,7 @@ Flags:
       --s3-allocs[=true|false]                    run the suite's s3-allocs option
       --samba[=true|false]                        run the suite's samba option
       --second-user[=true|false]                  run the suite's second-user option
-      --shard string                              test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt in turn, after --changed or --packages narrowed them; the cell is named CELL/shard-I
+      --shard string                              test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt by a hash of the import path, after --changed or --packages narrowed them; the cell is named CELL/shard-I
       --skip strings                              skip these suites of the group
       --smb[=true|false]                          run the suite's smb option
       --smb21[=true|false]                        run the suite's smb21 option

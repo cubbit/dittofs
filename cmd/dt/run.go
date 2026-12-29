@@ -132,7 +132,7 @@ func newRun() *cobra.Command {
 	cmd.Flags().BoolVar(&changed, "changed", false, "where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package")
 	cmd.Flags().BoolVar(&coverage, "coverage", false, "write one set-mode profile over ./pkg/... and ./internal/... for a go-json cell's first pass (a base root cell profiles its covered dfs), merging to <out>/coverage.txt; drops -race and runs on the host")
 	cmd.Flags().StringSliceVar(&packages, "packages", nil, "test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection")
-	cmd.Flags().StringVar(&shard, "shard", "", "test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt in turn, after --changed or --packages narrowed them; the cell is named CELL/shard-I")
+	cmd.Flags().StringVar(&shard, "shard", "", "test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt by a hash of the import path, after --changed or --packages narrowed them; the cell is named CELL/shard-I")
 	cmd.Flags().StringVar(&in, "in", "", "where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run's results on stdout as dt report --format json does, once the run ends, and the rest on stderr")
 	cmd.Flags().BoolVar(&noColor, "no-color", false, "don't color the results, as NO_COLOR set does; without either, they're colored on a terminal")

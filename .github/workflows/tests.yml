@@ -721,8 +721,7 @@ jobs:
   # docs-only change, and a skipped job passes the check the ruleset requires.
   # decision: they run when plan fails, so a check the ruleset requires never
   # passes on a plan that wasn't made.
-  # decision: their names keep "1.26.x", the check names the ruleset requires;
-  # both run go.mod's toolchain.
+  # Their names say "1.26.x", and both run go.mod's toolchain.
   unit:
     name: Unit Tests (1.26.x) ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: plan
@@ -737,7 +736,8 @@ jobs:
       fail-fast: false
       matrix:
         # The packages, dealt over two runners; the steps after the suite run
-        # on one of them each.
+        # on one of them each. test/unit-shards.sh holds those steps and the
+        # cells the reports expect to this list.
         shard: [1, 2]
     steps:
       # A pull request's run compares with origin/<base>, which only a full
