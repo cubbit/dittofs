@@ -1245,15 +1245,27 @@ func TestFaultOnClose(t *testing.T) {
 }
 
 // LoseReply answers one Update's cause in doubt though its commit landed: one
-// that writes nothing, or that fn refuses, is answered as it went, and the
-// writes after it are answered as they land.
+// that writes nothing, whose writes the store refuses, or that fn refuses, is
+// answered as it went, and the writes after it are answered as they land.
 func TestLoseReplyCommitsAndAnswersInDoubt(t *testing.T) {
 	inner := memStore(t)
-	f := kvtest.NewFaultKV(inner)
+	lim := inner.Limits()
+	lim.Key, lim.Value = max(len(inside), len(outside)), 1
+	f := kvtest.NewFaultKV(kvtest.NewLimited(inner, lim))
 	f.LoseReply(errInjected)
 
 	if err := f.Update(t.Context(), func(kv.Txn) error { return nil }); err != nil {
 		t.Errorf("an Update that writes nothing: %v, want nil", err)
+	}
+
+	for name, write := range map[string]func(tx kv.Txn) error{
+		"set":    func(tx kv.Txn) error { return tx.Set(inside, make([]byte, lim.Value+1)) },
+		"delete": func(tx kv.Txn) error { return tx.Delete(make([]byte, lim.Key+1)) },
+	} {
+		var refused error
+		if err := f.Update(t.Context(), func(tx kv.Txn) error { refused = write(tx); return nil }); err != nil || !errors.Is(refused, kv.ErrTooLarge) {
+			t.Errorf("an Update whose %s is refused %v: %v, want nil after ErrTooLarge", name, refused, err)
+		}
 	}
 
 	own := errors.New("fn's own")
@@ -1330,5 +1342,74 @@ func TestHoldCommitIsLetGo(t *testing.T) {
 				t.Errorf("let go: %v after %d runs, stored %v; want %v after 1, stored %v", err, runs, stored(t, inner, inside), want, !raced)
 			}
 		})
+	}
+}
+
+// Of two Updates that start before the commit is held, only the one whose commit it is
+// is answered in doubt. The other waits for its own.
+func TestHoldCommitHoldsOnlyItsOwnUpdate(t *testing.T) {
+	inner := memStore(t)
+	f := kvtest.NewFaultKV(inner)
+	release := f.HoldCommit(errInjected)
+
+	started, write, first := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		first <- f.Update(t.Context(), func(tx kv.Txn) error {
+			close(started)
+			<-write
+
+			return tx.Set(outside, []byte("v"))
+		})
+	}()
+	<-started
+
+	if err := put(t.Context(), f, inside); !errors.Is(err, kv.ErrInDoubt) {
+		t.Errorf("the held Update: %v, want it in doubt", err)
+	}
+
+	close(write)
+
+	if err := <-first; err != nil || !stored(t, inner, outside) {
+		t.Errorf("the Update beside it: %v, stored %v; want nil once it is stored", err, stored(t, inner, outside))
+	}
+
+	if err := release(); err != nil {
+		t.Errorf("let go: %v, want nil", err)
+	}
+}
+
+// An Update that only conflicts ends with its context while a commit is still to be
+// held, and leaves the hold to the next.
+func TestHoldCommitKeepsTheCallsContext(t *testing.T) {
+	const backstop = 10 * time.Second
+
+	inner := memStore(t)
+	f := kvtest.NewFaultKV(inner)
+	f.SetFault(schedule(t, nil, failOn(kvtest.OpGet, outside, kv.ErrConflict)))
+	release := f.HoldCommit(errInjected)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+
+	over := time.Now().Add(backstop)
+	err := f.Update(ctx, func(tx kv.Txn) error {
+		if time.Now().After(over) {
+			return errInjected
+		}
+
+		_, err := tx.Get(outside)
+
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errInjected) {
+		t.Errorf("an Update that only conflicts: %v, want its context's error, within %v", err, backstop)
+	}
+
+	if err := put(t.Context(), f, inside); !errors.Is(err, kv.ErrInDoubt) {
+		t.Errorf("the next Update: %v, want it held, in doubt", err)
+	}
+
+	if err := release(); err != nil {
+		t.Errorf("let go: %v, want nil", err)
 	}
 }

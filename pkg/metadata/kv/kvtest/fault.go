@@ -61,7 +61,6 @@ type FaultKV struct {
 // heldCommit is one commit HoldCommit holds back.
 type heldCommit struct {
 	cause error
-	sent  chan struct{} // closed once the transaction waits to commit
 	letGo chan struct{} // closed to let it commit
 	done  chan error    // what became of it
 }
@@ -155,7 +154,7 @@ func (f *FaultKV) LoseReply(cause error) {
 // longer than its Limits().Age. release is called once, after that Update has
 // answered and before the store closes.
 func (f *FaultKV) HoldCommit(cause error) (release func() error) {
-	h := &heldCommit{cause: cause, sent: make(chan struct{}), letGo: make(chan struct{}), done: make(chan error, 1)}
+	h := &heldCommit{cause: cause, letGo: make(chan struct{}), done: make(chan error, 1)}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -184,15 +183,19 @@ func (f *FaultKV) takeLost() error {
 	return cause
 }
 
-// takeHeld is the hold on the commit about to be made, nil for none.
-func (f *FaultKV) takeHeld() *heldCommit {
+// takeHeld reports whether h holds the commit about to be made: it holds one, of a
+// call that detach can still free of its context.
+func (f *FaultKV) takeHeld(h *heldCommit, detach func() bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	h := f.held
+	if f.held != h || !detach() {
+		return false
+	}
+
 	f.held = nil
 
-	return h
+	return true
 }
 
 // consult asks the wrapper's fault what to do with op on key and returns the
@@ -280,25 +283,29 @@ func (f *FaultKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 }
 
 // updateHeld is an Update that starts while h waits for a commit to hold. The
-// transaction runs on a goroutine of its own, which outlives the call where h
-// holds its commit, and so outlives the call's context.
+// transaction runs on a goroutine of its own, which ends with the call and its
+// context, or outlives both once h holds its commit.
 func (f *FaultKV) updateHeld(ctx context.Context, h *heldCommit, fn func(kv.Txn) error) error {
-	done := make(chan error, 1)
+	run, end := context.WithCancel(context.WithoutCancel(ctx))
+	detach := context.AfterFunc(ctx, end)
+	sent, done := make(chan struct{}), make(chan error, 1)
 
 	go func() {
+		defer end()
+
 		held := false
-		err := f.inner.Update(context.WithoutCancel(ctx), func(tx kv.Txn) error {
+		err := f.inner.Update(run, func(tx kv.Txn) error {
 			if held {
 				return errNotRunAgain
 			}
 
 			t := f.txn(tx)
-			if err := fn(t); err != nil || !t.wrote || f.takeHeld() != h {
+			if err := fn(t); err != nil || !t.wrote || !f.takeHeld(h, detach) {
 				return err
 			}
 
 			held = true
-			close(h.sent)
+			close(sent)
 			<-h.letGo
 
 			return nil
@@ -313,8 +320,12 @@ func (f *FaultKV) updateHeld(ctx context.Context, h *heldCommit, fn func(kv.Txn)
 
 	select {
 	case err := <-done:
+		if err != nil && ctx.Err() != nil {
+			err = errors.Join(ctx.Err(), err) // run's own says cancelled, for a deadline too
+		}
+
 		return err
-	case <-h.sent:
+	case <-sent:
 		return fmt.Errorf("%w: %w", kv.ErrInDoubt, h.cause)
 	}
 }
@@ -429,9 +440,13 @@ func (t *faultTxn) Set(key, value []byte) error {
 		return err
 	}
 
+	if err := t.tx.Set(key, value); err != nil {
+		return err
+	}
+
 	t.wrote = true
 
-	return t.tx.Set(key, value)
+	return nil
 }
 
 func (t *faultTxn) Delete(key []byte) error {
@@ -439,9 +454,13 @@ func (t *faultTxn) Delete(key []byte) error {
 		return err
 	}
 
+	if err := t.tx.Delete(key); err != nil {
+		return err
+	}
+
 	t.wrote = true
 
-	return t.tx.Delete(key)
+	return nil
 }
 
 func (t *faultTxn) Freeing() { t.tx.Freeing() }
