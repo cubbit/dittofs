@@ -212,13 +212,13 @@ func (s *Server) signInNTLM(ctx context.Context, st *State, step identity.SignIn
 }
 
 // localDomain is the domain table's local row (RFC 18 §3.5): a user name
-// holding neither '@' nor '\', since a local name never holds either, sent
-// with an empty domain or the installation's NetBIOS name, ASCII letters
-// folded only, so the Kelvin sign never matches a K. Every other domain is
-// pass-through's or unknown.
+// holding neither '@' nor '\', since a local name never holds either. With no
+// directory configured any domain is local. With one, only an empty domain or
+// the installation's NetBIOS name is, ASCII letters folded only, so the Kelvin
+// sign never matches a K; every other domain is pass-through's or unknown.
 func localDomain(st *State, user, domain string) bool {
 	return !strings.ContainsAny(user, `@\`) &&
-		(domain == "" || equalFoldASCII(domain, st.Settings.NetBIOSName))
+		(st.Directory == nil || domain == "" || equalFoldASCII(domain, st.Settings.NetBIOSName))
 }
 
 // signInLocal finds the user the message names and verifies the response
