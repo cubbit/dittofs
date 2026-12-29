@@ -54,6 +54,15 @@ func (s *attrs) file(t *testing.T, name string, owner entity.Principal, mode uin
 	return h
 }
 
+// shown is h as a GETATTR answers it, the size and times of its uncommitted
+// writes and truncates joined.
+func (s *attrs) shown(t *testing.T, h vfs.Handle) vfs.File {
+	t.Helper()
+	f, err := s.GetAttr(t.Context(), proven(s.fs.Admin.Principal, inLab), h)
+	s.must(t, err)
+	return f
+}
+
 // record is h's record as the store holds it, no overlay joined.
 func (s *attrs) record(t *testing.T, h vfs.Handle) vfs.File {
 	t.Helper()
@@ -617,20 +626,22 @@ func TestARefusedChangeIsAudited(t *testing.T) {
 }
 
 // An owner whom an owner-rights entry leaves without write attributes is refused the
-// server's time beside its own name as owner by the chokepoint, which audits it. Catches
-// it judged on write data, as a non-owner's is: the store then refuses it, unaudited.
-func TestAnOwnersRefusedTimeBesideItsOwnNameIsAudited(t *testing.T) {
+// server's time beside its own name as owner, or beside a mode, by the chokepoint,
+// which audits it. Catches it judged on write data, as a non-owner's is: the store then
+// refuses it, unaudited.
+func TestAnOwnersRefusedTimeBesideItsOwnNameOrAModeIsAudited(t *testing.T) {
 	s, rec := auditedAttrs(t)
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o644)
 	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes, Who: entity.OwnerRights}}}
 	s.must(t, errOf(s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, acl)))
-	set := entity.Attrs{}.WithOwner(s.alice.Principal).WithModifyNow()
-	if _, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: set}); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("alice's change without write attributes: %v, want ErrAccess", err)
-	}
-	if got := refusals(rec, vfs.OpSetAttr); len(got) != 1 || got[0].Want != entity.WriteAttributes {
-		t.Errorf("the refused change's events: %+v, want one asking write attributes", got)
+	for i, set := range []entity.Attrs{entity.Attrs{}.WithOwner(s.alice.Principal), entity.Attrs{}.WithMode(0o600)} {
+		if _, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: set.WithModifyNow()}); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("alice's change %d without write attributes: %v, want ErrAccess", i, err)
+		}
+		if got := refusals(rec, vfs.OpSetAttr); len(got) != i+1 || got[i].Want&entity.WriteAttributes == 0 {
+			t.Errorf("the refused changes' events after change %d: %+v, want one each, asking write attributes", i, got)
+		}
 	}
 }
 
@@ -1369,6 +1380,169 @@ func TestAServerTimeBesideANewOwnerOrGroup(t *testing.T) {
 		now, applied := s.record(t, h), row.want == nil
 		if changed := now.Owner != was.Owner || now.Group != was.Group; changed != applied || now.Modify.After(was.Modify) != applied {
 			t.Errorf("%s: owner %v, group %v, modify %v after %v, %v, %v; want changed %v", row.name, now.Owner, now.Group, now.Modify, was.Owner, was.Group, was.Modify, applied)
+		}
+	}
+}
+
+// A time set to the server's beside a new size or mode asks what each asks alone:
+// write data for the size, write data or write attributes for the time, write the ACL
+// for the mode, and write attributes for a time the caller gives (RFC 7 §7.7). Catches a truncate that sets
+// the modify time, as ftruncate(2) does over NFS, refused to a caller an ACL grants
+// write data alone; a refused chmod no longer ErrPerm; and part of a refused change
+// applied.
+func TestAServerTimeBesideASizeOrAMode(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	const data, chmod = entity.WriteData, entity.WriteACL
+	sized, mode, given := entity.Attrs{}.WithSize(1), entity.Attrs{}.WithMode(0o600), time.Unix(1, 0) // a cut, from 9 bytes
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
+	for _, row := range []struct {
+		name   string
+		rights entity.AccessMask
+		set    entity.Attrs
+		want   error
+	}{
+		{"a size, holding write data", data, sized.WithModifyNow(), nil},
+		{"a size and both times, holding write data", data, sized.WithModifyNow().WithAccessNow(), nil},
+		{"a size, holding write attributes alone", entity.WriteAttributes, sized.WithModifyNow(), vfs.ErrAccess},
+		{"a size and a time the caller gives, holding write data", data, sized.WithModify(given), vfs.ErrAccess},
+		{"a size and a flag, holding write data", data, sized.WithModifyNow().WithFlags(entity.FlagHidden), vfs.ErrAccess},
+		{"a mode, holding write the ACL and write data", chmod | data, mode.WithModifyNow(), nil},
+		{"a mode, holding write the ACL and write attributes", chmod | entity.WriteAttributes, mode.WithModifyNow(), nil},
+		{"a mode, holding write data", data, mode.WithModifyNow(), vfs.ErrPerm},
+		{"a mode, holding write the ACL", chmod, mode.WithModifyNow(), vfs.ErrPerm},
+		{"a mode and a time the caller gives, holding write the ACL and write data", chmod | data, mode.WithModify(given), vfs.ErrPerm},
+		{"a mode and a size, holding write the ACL and write data", chmod | data, mode.WithSize(1).WithModifyNow(), nil},
+		{"a mode and a size, holding write data", data, mode.WithSize(1).WithModifyNow(), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		s.must(t, errOf(s.SetAttr(ctx, admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(9)})))
+		acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}}}
+		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		was := s.shown(t, h)
+		asked.changes.Store(0)
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if n := asked.changes.Load(); row.want != nil && n != 0 {
+			t.Errorf("%s: refused, it asked open state %d times, want never", row.name, n)
+		}
+		now, applied := s.shown(t, h), row.want == nil
+		newSize, newMode := applied && row.set.Changes(entity.AttrSize), applied && row.set.Changes(entity.AttrMode)
+		if now.Modify.After(was.Modify) != applied || (now.Size != was.Size) != newSize || (now.Mode != was.Mode) != newMode {
+			t.Errorf("%s: size %d, mode %o, modify %v after %d, %o, %v; want changed %t", row.name, now.Size, now.Mode, now.Modify, was.Size, was.Mode, was.Modify, applied)
+		}
+	}
+}
+
+// Under an entry that names owner rights the file's owner asks for a size and the
+// server's time what a writer asks, write data alone, and beside a mode the time asks
+// write attributes of it (RFC 19 §3.1). Catches the owner's truncate refused as its
+// chmod is.
+func TestAnOwnersServerTimeUnderOwnerRights(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	const held = entity.ReadData | entity.ReadAttributes | entity.WriteData | entity.WriteACL
+	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: held, Who: entity.OwnerRights}}}
+	for _, row := range []struct {
+		name string
+		set  entity.Attrs
+		want error
+	}{
+		{"a size", entity.Attrs{}.WithSize(1), nil},
+		{"a mode", entity.Attrs{}.WithMode(0o600), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: h}, acl)))
+		if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set.WithModifyNow()}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+	}
+}
+
+// An ACL set beside the server's time asks write the ACL and write data, as each does
+// alone, and change the owner beside a new owner. Catches the time asking write
+// attributes because an ACL goes with it, either part's right not asked, and a change
+// the store refuses that another client's grant was recalled for first.
+func TestAServerTimeBesideAnACL(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	const writer = entity.WriteACL | entity.WriteData
+	now := entity.Attrs{}.WithModifyNow()
+	asked := &countingChecks{Checks: s.checks}
+	s.checks = asked
+	for _, row := range []struct {
+		name   string
+		rights entity.AccessMask
+		set    entity.Attrs
+		want   error
+	}{
+		{"holding write the ACL and write data", writer, now, nil},
+		{"with itself as the owner, holding change the owner too", writer | entity.WriteOwner, now.WithOwner(s.bob.Principal), nil},
+		{"with itself as the owner, without change the owner", writer, now.WithOwner(s.bob.Principal), vfs.ErrAccess},
+		{"without write data", entity.WriteACL, now, vfs.ErrAccess},
+		{"without write the ACL", entity.WriteData, now, vfs.ErrAccess},
+		{"with a time the caller gives", writer, entity.Attrs{}.WithModify(time.Unix(1, 0)), vfs.ErrAccess},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		held := vfs.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.rights, Who: s.bob.Principal}, ownerRW}}
+		s.must(t, s.setACL(t, admin, h, vfs.ACLAccess, held))
+		was := s.record(t, h)
+		sent := vfs.ACLSet{ACL: vfs.ACL{Entries: []entity.ACE{ownerRW}}, Parts: vfs.ACLAccess}
+		asked.changes.Store(0)
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: row.set, ACL: &sent}); !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if n := asked.changes.Load(); row.want != nil && n != 0 {
+			t.Errorf("%s: refused, it asked open state %d times, want never", row.name, n)
+		}
+		want, applied := held, row.want == nil
+		if applied {
+			want = sent.ACL
+		}
+		owner := was.Owner
+		if applied && row.set.Changes(entity.AttrOwner) {
+			owner = row.set.Owner
+		}
+		if f, acl := s.record(t, h), s.stored(t, h); f.Modify.After(was.Modify) != applied || f.Owner != owner || !reflect.DeepEqual(acl, want) {
+			t.Errorf("%s: modify %v after %v, owner %v and ACL %+v, want changed %t, %v and %+v", row.name, f.Modify, was.Modify, f.Owner, acl, applied, owner, want)
+		}
+	}
+}
+
+// A size and the server's time through an open are judged as each is alone: the size
+// on the open's grant, the time on the caller's own rights. Catches the time asking
+// write attributes of the open, and the size no longer asking write data of it.
+func TestASizeAndTheServersTimeThroughAnOpen(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	acl := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | entity.WriteData, Who: s.bob.Principal}}}
+	s.must(t, errOf(s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, acl)))
+	id, _, err := s.tab.Clients().Connect(ctx, openstate.Client{ClientRecord: entity.ClientRecord{Protocol: entity.ProtocolSMB, Name: []byte("pc"), Boot: [8]byte{1}, Recovery: entity.RecoverReconnect}}, nil)
+	s.must(t, err)
+	who := openstate.Caller{Client: id, Principal: s.bob.Principal, Caps: vfs.SMBCaps}
+	bob := smbCall(proven(s.bob.Principal, inLab))
+	bob.Client = id
+	for _, c := range []struct {
+		name   string
+		access vfs.Access
+		served bool
+	}{
+		{"granting write data", entity.ReadData | entity.WriteData, true},
+		{"granting read alone", entity.ReadData, false},
+	} {
+		res, err := s.tab.Opens().Open(ctx, who, keyOf(s.record(t, h)), openstate.OpenRequest{Access: c.access})
+		s.must(t, err)
+		was := s.shown(t, h)
+		ref := &openstate.OpenRef{Kind: openstate.RefOpened, State: res.Open.Ref, Open: res.Open.ID, Handle: h}
+		_, err = s.SetAttr(ctx, bob, vfs.Target{H: h, Open: ref}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(was.Size + 1).WithModifyNow()})
+		if now := s.shown(t, h); (err == nil) != c.served || (now.Size != was.Size) != c.served || now.Modify.After(was.Modify) != c.served {
+			t.Errorf("through an open %s: %v, size %d and modify %v after %d and %v; want applied %t", c.name, err, now.Size, now.Modify, was.Size, was.Modify, c.served)
 		}
 	}
 }

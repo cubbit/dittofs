@@ -358,20 +358,26 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}
-	want, touch := rightsOf(a.caller.Identity, f, ch.Attrs), false
-	beside := ch.Attrs // what goes with a new owner or group, which ask a non-owner their own right
+	asked := rightsOf(a.caller.Identity, f, ch.Attrs)
+	want, touch := asked, false
+	// beside is ch without the parts that ask a right of their own: the ACL, the
+	// size, and of a caller other than the owner the mode, the owner and the
+	// group, as the store judges them.
+	beside := ch.Attrs
+	beside.Mask &^= entity.AttrSize
 	if a.caller.Principal != f.Owner {
-		beside.Mask &^= entity.AttrOwner | entity.AttrGroup
+		beside.Mask &^= entity.AttrMode | entity.AttrOwner | entity.AttrGroup
 	}
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
-	} else if beside.OnlyServerTimes() {
+	}
+	if beside.OnlyServerTimes() {
 		// A writer sets the access and modify times to the server's on
 		// write data alone (RFC 7 §7.7), as the store judges it: a caller
 		// holding it is decided on it, one without on write attributes.
 		//
-		// ponytail: a touch reads the file's rights twice, Rights then
-		// Decide. Decide once on either right when the chokepoint takes a
+		// ponytail: a touch, and a truncate that sets the server's time as
+		// well, reads the file's rights twice, Rights then Decide. Decide once on either right when the chokepoint takes a
 		// want any of whose rights grants, if SETATTR shows in a profile.
 		got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
 		if err != nil {
@@ -399,7 +405,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 		if err != nil {
 			err = storeErr(err)
-			if ownerOnly(a.caller.Identity, f, ch, want) && errors.Is(err, vfs.ErrAccess) {
+			if ownerOnly(a.caller.Identity, f, ch, asked) && errors.Is(err, vfs.ErrAccess) {
 				err = vfs.ErrPerm
 			}
 			return vfs.WCC{}, err
@@ -675,7 +681,7 @@ func rightsOf(id entity.Identity, f vfs.File, a vfs.Attrs) vfs.Access {
 	return want
 }
 
-// ownerOnly reports whether ch, asking want, is a change only the file's owner
+// ownerOnly reports whether ch, asking asked, is a change only the file's owner
 // or a privileged caller may make, which a non-owner is refused ErrPerm
 // whatever its access (RFC 7 §7.4, RFC 19 §4.1): a mode or a time the client
 // gives, asking write the ACL or write attributes and nothing else. A size, a
@@ -688,9 +694,9 @@ func rightsOf(id entity.Identity, f vfs.File, a vfs.Attrs) vfs.Access {
 // still decides who may, and a refusal by the share's grant reads as the owner
 // rule's for a non-owner too. Withdraw it if a client is seen telling the two
 // apart for a non-owner.
-func ownerOnly(id entity.Identity, f vfs.File, ch vfs.AttrChange, want vfs.Access) bool {
+func ownerOnly(id entity.Identity, f vfs.File, ch vfs.AttrChange, asked vfs.Access) bool {
 	return !id.Privileged && id.Principal != f.Owner && ch.ACL == nil && !ch.OnlyServerTimes() &&
-		want != 0 && want&^(entity.WriteACL|entity.WriteAttributes) == 0
+		asked != 0 && asked&^(entity.WriteACL|entity.WriteAttributes) == 0
 }
 
 // changeOf is what open state judges of an attribute change: nothing for

@@ -486,9 +486,13 @@ Five kinds of call take a different path through the sequence:
   than the file's owner asks change the owner; a `chgrp` asks change the owner,
   or write the ACL when the caller owns the file; setting the times to a
   client-given value, or any other attribute, asks write attributes, and
-  setting them to the server's time asks write data. A privileged caller's
-  change of the immutable and append-only flags alone, on a file holding either,
-  asks write attributes and skips step 8, as
+  setting them to the server's time asks write data. One change that names
+  several asks each its own, so a truncate that also sets the modify time to
+  the server's, as `ftruncate(2)` does over NFS, asks write data alone. The
+  file's owner is the exception: its change of mode, owner or group beside the
+  server's time asks write attributes for the time, which the owner holds unless
+  an entry names owner rights. A privileged caller's change of the immutable and append-only flags alone, on a
+  file holding either, asks write attributes and skips step 8, as
   [RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) allows.
   The owner's `chown` asks no right of the service's decision, so no access
   event records a change of the owner alone. The store's own check still runs
