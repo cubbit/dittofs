@@ -122,8 +122,10 @@ output and explanation, and has the macOS mount.
 
 ### 1. Build
 
-No release ships this version yet: Homebrew, the install script, the packages and the
-Docker image install the released server, which works differently. Build from source
+The first release of this version is a release candidate, `v1.0.0-rc1`, on the
+[releases page](https://github.com/cubbit/dittofs/releases). Homebrew, the install script,
+the package repositories and the Docker image's `latest` tag still install v0.37.0, which
+works differently. To follow the steps below, build from source
 with [Go](https://go.dev/dl/) 1.26 or later:
 
 ```bash

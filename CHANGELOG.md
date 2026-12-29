@@ -14,163 +14,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc1] — 2026-12-28
+
+1.0.0 is a rebuild of DittoFS: a new storage engine, metadata store, NFS server
+and management API. This release candidate serves **NFSv3, v4.0, v4.1 and
+v4.2** from a single node that keeps file content on its own disks.
+
+Before you install it, check three things:
+
+- **Upgrading from v0.37.0 is not supported.** This release reads no data or
+  configuration of a v0.x release, and there is no conversion tool. See
+  [Upgrading from v1](docs/guide/upgrading-from-v1.md).
+- **SMB is not available yet.** The adapter exists but serves no files.
+- **S3 is not available yet.** File content stays on the node's disks.
+
+If you need SMB, S3 or snapshots, stay on 0.37.0. This release is still
+experimental.
+
 ### Added
 
-- **The adapter reads each connection's records as framed byte streams.** A
-  record is cut from a 4 KiB read buffer into its own receive buffer of the
-  matching class, charged before its body is read; a fragmented record is
-  charged once at the protocol's cap and read to its last fragment, at
-  most the protocol's fragment cap; and the rest of a request, once its first
-  byte has arrived, has
-  `read_timeout` to arrive or the connection closes, the deadline resting
-  while the receive charge waits. A record the peer cuts mid-stream is an
-  unexpected end, told apart from a clean close between records.
+- **A new storage engine.** File content goes to a crash-safe journal on the
+  node's own devices. Data is durable once the client commits it (`fsync`, NFS
+  `COMMIT`), and after a crash the node checks and repairs the journal before it
+  serves it.
 
-- **The adapter sends each connection's replies through a bounded queue in
-  gathered writes.** A worker hands its reply over without blocking; the
-  reader stops reading the connection once 64 messages are held, so the
-  client's TCP window pushes back. Queued replies go out framed in one
-  `net.Buffers` write each, up to the protocol's record cap of bodies, each
-  write bounded by `write_timeout`; a failed or late write closes the
-  connection and releases everything queued.
+- **One metadata store for the whole node.** It holds file metadata, users,
+  shares and settings. It is Badger on local disk or, in the `-foundationdb`
+  builds, a FoundationDB cluster. Either way an installation is one node today.
 
-- **A record that chains several requests is answered as one record.** Each
-  member is decoded where the one before it points, admitted, run and
-  answered in turn. A related member runs under the state the member before
-  it left, and after a failure it is answered that status with no call. The
-  replies are joined and wrapped once. They go out in more than one record
-  only where the chain would otherwise wait on flow control or the reply
-  pool while holding reply buffers, or would pass a quarter of the reply
-  pool or the protocol's record cap, or where Unwrap refuses a member or its
-  header fails to decode, whose refusal goes out in a record of its own; each
-  such split is counted by its reason.
+- **A new NFS server.** It covers file locking, file delegations (NFSv4.1 and
+  v4.2), ACLs, extended attributes, sparse files, `CLONE` and `COPY`, and NFS
+  over TLS. Turn it on with `dfsctl adapter set nfs --enabled`.
 
-- **The request path is measurable, per protocol and per operation.** Prometheus
-  now carries requests in flight, refusals and wire time by stage, replay hits,
-  held requests and bytes, chain splits by reason, and per operation the
-  routed counts, unmapped errors, status mappings, hold refusals and handler
-  panics, as `dittofs_adapter_*`. Each series is registered once per node and
-  resolved once per table or stages label, so recording is one atomic add or
-  histogram observation with no label lookup.
-- **The v2 metadata store numbers its users and groups itself.** A create may
-  ask for a uid or gid, drawn from a range the caller passes, and a RID under
-  the installation's own domain SID; a drawn ID is never given again, even
-  after its principal is deleted. A user holds a uid and a SID together or
-  neither, a group always both, and a SID never changes once given. The store
-  also keeps machine principals, holding one Kerberos name and nothing else,
-  and users and groups with no name, found only by their IDs.
+- **Partial support for Kerberos over NFS.** `krb5`, `krb5i` and `krb5p` mounts
+  work for users. Root does not: over a Kerberos mount it acts as the anonymous
+  user (#7308).
 
-- **A compound's reply stays within the protocol's record cap, and only a
-  failure stops it.** Before any of a compound's operations runs, each READ
-  is shortened to the room the operations beside it leave in one record,
-  never below one byte, and counted in `adapter_reads_shortened_total`; a
-  compound that would leave a READ no byte, or whose replies pass the cap
-  with nothing to shorten, is refused whole. A compound reads whether the
-  adapter is draining once, after its reply buffer is reserved and before
-  its first member runs, and a drained compound is answered like one request:
-  `ErrMoved` when the service names a gateway for the share of every
-  filehandle its members name, `ErrDraining` otherwise. A status the
-  protocol's error table marks as no failure no longer ends a compound or
-  fails the related requests of a chain after it.
+- **Local and directory users.** Accounts can be local or come from Active
+  Directory or LDAP, with the same uid and gid on every share.
 
-- **A request's trace ID decides its sampling, once.** A request draws its
-  trace ID from a uniformly random source, the node's `Deps.TraceIDs` or
-  `math/rand/v2`'s global source by default, never from wire data, which a
-  client could steer to force or evade sampling; the pipeline samples by the
-  tracing API's ratio rule before it opens the first span, and an unsampled
-  request, or tracing off altogether, allocates nothing for spans and reads
-  no clock, which the pipeline benchmark asserts.
+- **New access rules for shares.** Grants say who gets in, and an export policy
+  says from which addresses, with which sign-in and with which squash. A new
+  share admits nobody until you grant access.
 
-- **Held requests, and a 30 s deadline on every attempt.** Each request runs
-  under a 30 s deadline from its arrival, its waits for reply memory and a
-  replay copy included. Where the protocol holds, a request still in the
-  service after 1 s, or answered a delay, gets an interim reply and is retried
-  on a 10 ms to 1 s backoff until its hold's bound, keeping no goroutine or
-  reply buffer between attempts; a cancel or a closed connection ends it.
+- **A management API with roles, API tokens and an audit log.** `dfsctl` is its
+  client. A provisioning file can declare most of the same records: settings,
+  users, groups, shares, grants and quotas among them.
+
+- **New metrics, and Grafana dashboards** in `scripts/monitoring/`. The metrics
+  of 0.37.0 are gone, except `dittofs_build_info`, so dashboards and alerts built
+  on them need rewriting.
 
 ### Changed
 
-- **The shares of a journal that owes a metadata reconcile are not served.** A
-  journal with damage that may have hidden a write or a removal still opens,
-  but its shares are refused under `journal_unreconciled`, until a version that
-  runs the reconcile. Before, they were served, and content already replaced or
-  removed could read as current.
-- **A size written with a leading zero is refused.** `"0512MiB"` or `"00B"` is
-  no longer read, in the configuration file or in a setting. Write the number
-  without the zero. A stored setting written that way holds its whole section
-  back until the row is rewritten or deleted.
+- **Installation and configuration are new.** `dfs init` creates an installation
+  and `dfs start` runs it. The config file holds only what the node needs to
+  start; shares, users and settings are managed with `dfsctl`, most of whose
+  commands have changed. See [Getting started](docs/guide/getting-started.md).
 
-- **Writing a share setting on a share that does not exist is answered 404.**
+- **`dfs start` runs in the foreground, and Docker needs a new setup.**
+  `--foreground`, `dfs stop`, `dfs status` and `dfs logs` are gone: run the
+  server under systemd or Docker. In Docker, run `dfs init` before the first
+  start, and give the API a TLS certificate if it is reached from outside the
+  container. See [Installation](docs/guide/install.md).
 
-- **The journal's open now reports what it recovered of each append stream.**
-  `Stats.SyncMarks` names, per stream, the end and sequence number of the
-  stream's last verifying record — a record the open re-appended counted at
-  the sealed copy it wrote — so the group commit records the recovered
-  position and a stream that lost its acknowledged tail reads lowered once
-  instead of reporting the loss at every open. The damaged segments the open
-  reports stay counted in `DamagedSegments` under their old ids until the
-  journal closes, also once the open has emptied or retired them, and the
-  emptying's span of the open trace carries how many segments the open read
-  by their catalog and how many by scan.
-- **The journal's open proves its unproven tail on the device.** A seal marker
-  only the live view serves no longer seals at open: the marker is re-read on
-  the device before it counts. Each tail record no sync or seal proved is
-  read whole, and one that reached only the cache is re-appended from the copy
-  the open kept, while one whose bytes never verify is dropped as never
-  written — its marker goes with it, so a removal the crash tore is never
-  reported.
-- **A sync that fails while the open proves the tail is a failed window.** The
-  records whose first read verified are handed to the re-append the same way
-  as lost ones, so the open still succeeds and the journal repairs itself
-  without operator action.
-- **The journal's open tells a crash's torn tail from damage.** A record that
-  fails its checksum no longer refuses the open on the spot: it is dropped and
-  reported as corrupt where a sync or a seal proved it whole, and cut as a torn
-  tail where nothing did. A sealed segment whose footer disagrees with a record
-  that verifies is read by scanning it, as one with no footer is. The open
-  still refuses a named predecessor that ends without its seal marker, at any
-  length, and a range inside a sealed segment that no footer names.
-- **The journal's open settles a crash's spare segments before it answers.**
-  A record-less segment a crash left untaken has its header and trailer slots
-  zeroed when its file holds exactly the segment cap and its body is allocated
-  whole, and is unlinked when it does not. A segment a sync mark names is left
-  as it stands, and so is a record-less take whose header names a
-  predecessor still on disk, until that predecessor's end is proven.
-  These spares are not yet handed to the pool.
-- **User and group names in the v2 metadata store are case-insensitive.**
-  `Alice` and `aLICE` are one name under Unicode simple case folding, found
-  under any case and read back as written; a user and a group may still share
-  a name. A local name holding `@` is refused, as are uid and gid 0 and 65534,
-  which belong to root and anonymous. Deleting a user deletes its NT hash
-  along with its password hash.
+### Removed
 
-- **The journal's open cuts and seals a crash's torn tail on the device.**
-  A segment the tear reached is truncated at the offset its last verifying
-  record ends, the truncation is made durable, and the segment is sealed
-  with a catalogue its own surviving bytes answer, so the next open reads
-  no tear and appends behind none. The open also records what the crash
-  corrupted: every corrupt drop and every record a failed window left
-  unrecorded gets a loss record, drawn on a reserve the headroom keeps for
-  the open. A sealed segment holding more failed records than that reserve
-  takes is copied out without them and unlinked instead, so no record is owed
-  for them. Corrupt losses past that reserve defer: the open serves and the
-  segment holding each deferred drop stays in place. When the open ends that
-  segment, or empties it for its failed records, the loss record is written
-  into the copy the emptying makes. Any other sealed segment holding a
-  deferred drop stays held and its loss is never recorded: the deferral
-  never ends in the process that made it, and it stands across restarts,
-  since each open finds the drop again and defers it again. A segment the
-  recovery ends is copied out whole into a sealed spare and unlinked before
-  the journal serves, its served pieces repointed to the copy. An open still
-  refuses what it cannot settle, such as a copy that needs more than one
-  segment: it answers `ErrOpenRefused`, the engine leaves the device's shares
-  unattached under `journal_open_refused` and retries the open.
-  Known gap: the engine opens its journal with no sync marks, so nothing
-  proves a record in an unproven tail was synced. With the ended-segment
-  refusal gone, a synced record that rotted there now reads through the
-  engine as a torn tail: the open cuts it and empties the segment without
-  recording the loss, and the extent reads zeros with no error. Handing the
-  engine's recorded sync marks to the open closes it (#4711).
+These worked in 0.37.0 and are not in this release, among others:
+
+- SMB file access. Planned for 1.1.
+- S3 block stores, with their deduplication, compression and client-side
+  encryption. S3 is planned for 1.1.
+- Share snapshots. Planned for 1.2.
+- The recycle bin (`dfsctl trash`): a deleted file is gone.
+- Listing and disconnecting clients (`dfsctl client`).
+- The default quota for every user. Set one per user, per group or for the whole
+  share.
+- The Kubernetes operator, which does not run this release.
+- The SQLite and PostgreSQL control-plane database: those records now live in
+  the metadata store.
+- A metadata store and a block store per share, and the in-memory stores.
+- The RID of an Active Directory user as its uid (`idmap: rid`, and any user
+  without both `uidNumber` and `gidNumber`). A user with no `uidNumber` now gets
+  an allocated uid. With `identity.id_source` set to `sssd`, every directory user
+  gets the uid SSSD computes instead.
+- Mutual TLS between `dfsctl` and the API (`--client-cert`, `--client-key`).
+- Seeing or ending the NFSv4 grace period by hand (`dfsctl grace`).
+- In NFS, the embedded portmapper, delegations on NFSv4.0, directory delegations
+  and `ALLOCATE`. The node registers its mount and lock services with the host's
+  `rpcbind`, but not NFS itself, so name the port when you mount.
+- Network discovery over mDNS and WS-Discovery.
+
+### Known limitations
+
+- **File content and metadata are not encrypted at rest.** Put the journal and
+  metadata directories on an encrypted filesystem.
+- **Some journal damage takes shares offline.** If damage may have hidden a write
+  or a removal and the node cannot settle it at start, it stops serving that
+  journal's shares and reports `journal_unreconciled`. There is no repair tool
+  yet.
+- **Host names in a netgroup are not resolved.** Use addresses or CIDR ranges.
 
 ## [0.37.0] — 2026-11-27
 
