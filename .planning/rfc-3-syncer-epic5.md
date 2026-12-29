@@ -280,8 +280,8 @@ the counters T5.5 keeps as E3's D11 does.
   round, as does a check whose store leaves, or whose loop stops; a dropped round still ends
   the run of passes of every member but one tripped by its own window (`probeDropped`), so a pass before it
   and one after it never re-admit a store (RFC 3 S15). The one exception is a round whose called
-  store leaves, from its failing probe through its check: it may return before the drop, so another member's passes
-  either side of it can still pair. The next probe is then sent at
+  store leaves, from its probe through its check: it may return without a drop, so another
+  member's passes either side of it can still pair. After a dropped round the next probe is sent at
   once, or an interval later after a throttled check. The first throttled check, after a pass
   too, moves, once, to the next sound member; a second throttled check hands the shared role to
   the next sound member after the throttled one, and a throttled shared probe hands it past the called store, so a
@@ -348,9 +348,11 @@ the counters T5.5 keeps as E3's D11 does.
   - The shared probe waits at most for one own probe in flight, so detecting an outage on the
     key is late by at most one own probe (D4).
 
-  The pause can last in one shape only, for as long as stores keep turning healthy and failing
+  The pause can last in two shapes only: for as long as stores keep turning healthy and failing
   again in step, each confirming the other's failure, since a healthy called store's check goes
-  to the next sound store, not the rotation. Otherwise it cannot latch: a shared failure counts only when two members failed (D2), and the
+  to the next sound store, not the rotation; and for as long as stores keep leaving and
+  registering again during the probes that call them, so those probes deliver no pass and no
+  store is re-admitted. Otherwise it cannot latch: a shared failure counts only when two members failed (D2), and the
   shared probe keeps running, so once the service answers it passes and own probes resume; the
   rotating check, which runs whether or not own probes are paused, reaches a store that
   recovered, even while a called store whose probes pass between failures lifts the pause and a

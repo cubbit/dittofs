@@ -134,7 +134,9 @@ func (g *group) ask() {
 // while the called store is unhealthy (checkOf); with no sound store left to
 // check, or none to suspect, the next failure lifts the pause. It can still
 // last for as long as stores keep turning healthy and failing again in step
-// (the decision: in checkOf).
+// (the decision: in checkOf), or as stores keep leaving and registering
+// again during the probes that call them, so those probes deliver no pass
+// and no store is re-admitted.
 // While paused, a store its window tripped, other than the called one,
 // ignores the shared result and gets no own probe until a pass of the shared
 // probe or of a check pair lifts the pause, after which its own probes
@@ -357,13 +359,13 @@ func (g *group) round() time.Duration {
 	}
 	kept, err := g.call(rep)
 	if !kept {
-		// decision: a round whose called store leaves, from its failing probe
-		// through its check, may return without dropped, here and at the
-		// returns below where rep has left, so another member's passes either
-		// side of that failure can still pair. The gap is open only while a
-		// store is being removed, and deliver would drop a departed
-		// store's failure. Send those rounds through dropped too if a store is
-		// seen re-admitted across such a failure.
+		// decision: a round whose called store leaves, from its probe through
+		// its check, may return without dropped, here and at the returns below
+		// where rep has left: its result, and its check's, reach no member,
+		// so another member's passes either side of it can still pair. The
+		// gap is open only while a store is being removed. Send those rounds
+		// through dropped too if a store is seen re-admitted across such a
+		// failure.
 		return 0 // rep left during the call, its result dropped: probe the next at once
 	}
 	// Only the members in as the call returned take this round's results, so
@@ -673,7 +675,7 @@ func (g *group) call(st *store) (kept bool, err error) {
 // dropped ends the runs of passes of the members in to that are still
 // members, for a failure a round neither confirms nor clears, so a pass
 // before it and one after it never re-admit a store (RFC 3 §2.8: two
-// consecutive successes). A round whose called store left skips it (the
+// consecutive successes). A round whose called store left may skip it (the
 // decision: in round).
 func (g *group) dropped(to map[*store]bool) {
 	g.mu.Lock()
@@ -719,10 +721,12 @@ func (g *group) offWindow() {
 // state the failure decides, and the member after the rotation's place,
 // wrapping, other than rep, own-evidence or not, take turns, the rotation
 // alone with no healthy member; otherwise, or once that place has left,
-// sound(rep). The rotation moves its place and sound(rep) sets it when there
-// is none and own probes are not paused, a healthy pick does neither, and the turns are the group's, not one called
-// store's, so no answer of the healthy picks holds the rotation past every
-// other such round.
+// sound(rep). The rotation moves its place. For an unhealthy rep, sound(rep)
+// sets it, paused or not, when it is unset, has left, or no member but rep
+// follows it; for a healthy rep, only when it is unset or has left and own
+// probes are not paused. A healthy pick does
+// neither, and the turns are the group's, not one called store's, so no
+// answer of the healthy picks holds the rotation past every other such round.
 // The rotation runs paused or not, so a called store whose passes lift the
 // pause between failures cannot have each failure checked on one failing
 // store, which would pause own probes again at once. A healthy rep, whose own
@@ -758,8 +762,8 @@ func (g *group) checkOf(rep *store) *store {
 		// rotation, since its own state is what the failure decides. So
 		// stores that turn healthy and fail again in step, each checked on
 		// the other, can hold the pause for as long as they do, a store
-		// tripped by its window getting no check. Rotate for healthy reps too if keys are seen
-		// paused by stores flapping in step.
+		// tripped by its window getting no check. Rotate for healthy reps
+		// too if keys are seen paused by stores flapping in step.
 		return g.sound(rep)
 	}
 	g.rot = g.sound(rep)
