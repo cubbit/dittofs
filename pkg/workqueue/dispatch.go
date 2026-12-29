@@ -1,9 +1,14 @@
 package workqueue
 
 import (
+	"bytes"
 	"math"
 	"time"
 )
+
+// stallAfter is how long a source's entries may be due with none of them
+// dispatched before it is stalled (RFC 8 §6.1.1).
+const stallAfter = 5 * time.Minute
 
 // Start begins dispatch.
 func (s *Scheduler) Start() {
@@ -26,13 +31,15 @@ func (s *Scheduler) wakeUp() {
 }
 
 // dispatch is the instance's one dispatcher. Each pass dispatches every entry
-// due that the bounds let run, then it waits for a wake, for the next entry to
-// come due, or for Stop.
+// due that the bounds let run, then it waits for a wake, for the next time a
+// pass has something to do, or for Stop.
 func (s *Scheduler) dispatch() {
 	defer close(s.exited)
 
+	woken := true
+
 	for {
-		wait, end, ok := s.pass()
+		wait, end, ok := s.pass(woken)
 		if !ok {
 			return
 		}
@@ -52,17 +59,23 @@ func (s *Scheduler) dispatch() {
 
 		select {
 		case <-s.wake:
+			woken = true
 		case <-timer:
+			woken = false
 		case <-s.quit:
 			return
 		}
 	}
 }
 
-// pass dispatches the entries due, in batches of one tenant, until none is left
-// or the bounds hold back the rest, and returns how long until the next entry
-// comes due, 0 for none. It reports false once Stop has run.
-func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
+// pass checks the runs in flight, dispatches the entries due if it was woken or
+// their time came, and returns how long until the next pass has something to do,
+// 0 for a wake alone. It reports false once Stop has run.
+//
+// A pass made only for a run's timeout or a stall dispatches nothing: an entry
+// it would find is one whose own wakeup was lost, and starting it would hide
+// that.
+func (s *Scheduler) pass(woken bool) (wait time.Duration, end func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -72,6 +85,7 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 
 	select {
 	case <-s.wake:
+		woken = true
 	default:
 	}
 
@@ -86,10 +100,28 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 	now := s.clk.Elapsed()
 
 	for _, so := range s.sources {
+		for r := range so.runs {
+			r.check(now)
+		}
+
 		so.countWork(now)
 		so.turn.see(so.hasDue(now), s.floor)
 	}
 
+	if woken || (s.dueAt > 0 && now >= s.dueAt) {
+		s.launchDue(now)
+	}
+
+	for _, so := range s.sources {
+		so.checkStall(now)
+	}
+
+	return s.wait(now), end, true
+}
+
+// launchDue dispatches the entries due, in batches of one tenant, until none is
+// left or the bounds hold back the rest.
+func (s *Scheduler) launchDue(now time.Duration) {
 	for so, t := s.next(now); t != nil; so, t = s.next(now) {
 		batch := t.take(now, so.limits.Batch)
 		so.turn.serve(&s.floor, len(batch), so.limits.Weight)
@@ -101,15 +133,86 @@ func (s *Scheduler) pass() (wait time.Duration, end func(), ok bool) {
 		so.turn.see(so.hasDue(now), s.floor)
 
 		s.launch(so, t, batch)
+		so.lastLaunch = now
 	}
-
-	return s.wait(now), end, true
 }
 
-// wait returns how long until the next entry comes due, 0 for none. A tenant
+// checkStall finds the entry of so that has waited longest to be dispatched, and
+// whether it and so's last dispatch are both stallAfter ago: then so is stalled,
+// on that entry's tenant. Time in a pause or in the tenant's Rebuild does not count
+// as waiting, and an entry whose key a cancelled tenant's run still has does.
+func (so *source) checkStall(now time.Duration) {
+	var (
+		first *tenant
+		since time.Duration
+	)
+
+	for _, t := range so.tenants {
+		if t.conf.Paused {
+			continue
+		}
+
+		t.promote(now)
+
+		for _, h := range []dueHeap{t.due, t.held} {
+			if len(h) == 0 {
+				continue
+			}
+
+			from := max(h[0].due, t.resumedAt)
+			if first == nil || from < since ||
+				(from == since && bytes.Compare(t.id[:], first.id[:]) < 0) {
+				first, since = t, from
+			}
+		}
+	}
+
+	so.stalled, so.stallAt = nil, 0
+
+	if first == nil {
+		return
+	}
+
+	so.stallAt = after(max(since, so.lastLaunch), stallAfter)
+
+	if now >= so.stallAt {
+		so.stalled = first
+	}
+}
+
+// wait returns how long until the next entry comes due, a run's timeout or a
+// stall, 0 for none, and records in dueAt when it is an entry's. A time already
+// passed is not waited for again.
+func (s *Scheduler) wait(now time.Duration) time.Duration {
+	wait := s.nextDue(now)
+
+	s.dueAt = 0
+	if wait > 0 {
+		s.dueAt = after(now, wait)
+	}
+
+	sooner := func(at time.Duration) {
+		if d := at - now; d > 0 && (wait == 0 || d < wait) {
+			wait = d
+		}
+	}
+
+	for _, so := range s.sources {
+		sooner(so.stallAt)
+
+		for r := range so.runs {
+			sooner(r.timeoutAt)
+			sooner(r.overdueAt)
+		}
+	}
+
+	return wait
+}
+
+// nextDue returns how long until the next entry comes due, 0 for none. A tenant
 // still holding an entry due is skipped: the bounds hold it back, so the return
 // of a run serves it, and its later entries with it.
-func (s *Scheduler) wait(now time.Duration) time.Duration {
+func (s *Scheduler) nextDue(now time.Duration) time.Duration {
 	var wait time.Duration
 
 	for _, so := range s.sources {

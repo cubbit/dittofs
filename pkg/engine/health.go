@@ -308,10 +308,11 @@ type JournalStats struct {
 	// Running counts entries in a run, not runs, so it is not
 	// engine_work_runs_inflight: that series is Runs, the scheduler's count
 	// of runs, which the node adapter does not export yet. Overdue is a
-	// gauge of runs overdue now, and
-	// engine_work_runs_overdue_total is a counter that a gauge cannot feed
-	// (a run that returns between two reads is missed), so that series
-	// waits for a count of overdue runs. WorkLimits is the limits each
+	// gauge of runs overdue now, which cannot feed
+	// engine_work_runs_overdue_total (a run that returns between two reads
+	// is missed): that series is OverdueRuns, the scheduler's count of the
+	// runs that went overdue, which the node adapter does not export yet
+	// either. WorkLimits is the limits each
 	// source registered: their Total is engine_queue_entries_limit and
 	// their Concurrency engine_work_runs_inflight_limit, which the node
 	// adapter does not export yet.

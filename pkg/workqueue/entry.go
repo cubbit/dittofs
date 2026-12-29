@@ -30,6 +30,8 @@ type row struct {
 	expired  uint64
 	runs     int // runs in flight, a cancelled tenant's too
 	lastDone time.Time
+
+	overdueRuns uint64 // runs that passed twice their timeout
 }
 
 // tenant is one tenant's entries within its source.
@@ -48,6 +50,8 @@ type tenant struct {
 	stop      context.CancelFunc
 	cancelled bool // for good: SetTenant adds it back as a new tenant
 	turn      turn // among its source's tenants
+
+	resumedAt time.Duration // when its last pause or its Rebuild ended
 }
 
 // post applies a post to its key, as §6.1.1's state table says: an absent key

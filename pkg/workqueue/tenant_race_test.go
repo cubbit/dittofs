@@ -44,8 +44,9 @@ func TestTenantsUnderConcurrency(t *testing.T) {
 // posts is a run or a counted drop.
 type churn struct {
 	*lifecycle
-	rng     *rand.Rand
-	refused atomic.Int64 // weights past the total
+	launches *workqueue.LaunchLog
+	rng      *rand.Rand
+	refused  atomic.Int64 // weights past the total
 
 	runs   []*batch
 	ranD   map[workqueue.Key]int
@@ -63,6 +64,7 @@ func newChurn(t *testing.T, r *lifecycle, seed uint64) *churn {
 
 	c := &churn{
 		lifecycle: r,
+		launches:  workqueue.WatchLaunches(r.s),
 		rng:       rand.New(rand.NewPCG(seed, 0)),
 		ranD:      map[workqueue.Key]int{},
 	}
@@ -371,7 +373,7 @@ func (c *churn) check() {
 	}
 
 	going := map[workqueue.TenantID]int{}
-	lives := map[workqueue.TenantID]context.Context{}
+	lives := map[workqueue.TenantID]any{}
 
 	for _, b := range slices.Concat(c.runs, c.open) {
 		id := b.items[0].Key.Tenant
@@ -384,11 +386,12 @@ func (c *churn) check() {
 			continue
 		}
 
-		if other, ok := lives[id]; ok && other != b.ctx {
+		life := c.launches.Life(b.items[0].Key)
+		if other, ok := lives[id]; ok && other != life {
 			c.t.Errorf("tenant %d was added back and a run from before has an open ctx", id[15])
 		}
 
-		lives[id] = b.ctx
+		lives[id] = life
 	}
 
 	for _, id := range tenants {

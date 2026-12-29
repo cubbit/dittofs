@@ -3,6 +3,7 @@ package workqueue
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // run is one Run of a batch, from its dispatch to its return.
@@ -13,6 +14,65 @@ type run struct {
 	entries  []*entry
 	reported []bool
 	gone     chan struct{} // closed when the Run has returned
+
+	cancel    context.CancelCauseFunc // ends the ctx, with the error it then reads
+	release   context.CancelFunc
+	timeoutAt time.Duration // RunTimeout after the start, on the clock's Elapsed
+	overdueAt time.Duration // twice RunTimeout after it
+	timedOut  bool          // its ctx ended at timeoutAt
+	overdue   bool          // passed overdueAt, and counted
+}
+
+// runContext is a Run's ctx: its tenant's, with a deadline on the scheduler's
+// clock. context.WithTimeout would read the process's clock, which a test clock
+// does not move. Every ctx derived from it reads its Err, so each tells a
+// timeout from a cancel as under context.WithTimeout.
+//
+// ponytail: a cancellable ctx derived through a context.WithValue of it costs a
+// goroutine until it or the run ends, since a value ctx passes no AfterFunc on;
+// derived straight from it, none. And context.WithTimeout compares Deadline with
+// the process's clock: under a test clock set in the past it takes the run's as
+// the earlier and arms no timer of its own, so a test of a child's timeout needs
+// a clock near the real time. Both rest on how the standard context package
+// picks its path; another path would cost a goroutine or a wrong Err, never a
+// hang. Upgrade if a profile shows the goroutines.
+type runContext struct {
+	inner    context.Context // child of tag, so it has ended only once tag has
+	tag      context.Context // child of the tenant's; its cause says why it ended
+	deadline time.Time
+}
+
+// Deadline returns when the run times out, on the scheduler's clock.
+func (c *runContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+// Done is closed once the run has timed out, returned or been cancelled.
+func (c *runContext) Done() <-chan struct{} {
+	return c.inner.Done()
+}
+
+// Err is DeadlineExceeded if the timeout ended the run, however it was
+// cancelled later.
+func (c *runContext) Err() error {
+	err := c.inner.Err()
+	if err != nil && context.Cause(c.tag) == context.DeadlineExceeded {
+		return context.DeadlineExceeded
+	}
+
+	return err
+}
+
+// Value reads the tag, not inner, so the standard package never takes inner for
+// this ctx and copies its Err, which is Canceled at a timeout too.
+func (c *runContext) Value(k any) any {
+	return c.tag.Value(k)
+}
+
+// AfterFunc is what the standard package registers a derived ctx with; without
+// it each would cost a goroutine.
+func (c *runContext) AfterFunc(f func()) (stop func() bool) {
+	return context.AfterFunc(c.inner, f)
 }
 
 // launch starts batch's Run in its own goroutine. The caller holds the lock.
@@ -22,25 +82,53 @@ func (s *Scheduler) launch(so *source, t *tenant, batch []*entry) {
 		items[i] = e.item
 	}
 
+	tag, cancel := context.WithCancelCause(t.ctx)
+	inner, release := context.WithCancel(tag)
+	timeout := so.limits.RunTimeout
+	ctx := &runContext{
+		inner:    inner,
+		tag:      tag,
+		deadline: s.clk.Now().Add(timeout),
+	}
+	timeoutAt := after(s.clk.Elapsed(), timeout)
+
 	r := &run{
-		s:        s,
-		so:       so,
-		t:        t,
-		entries:  batch,
-		reported: make([]bool, len(batch)),
-		gone:     make(chan struct{}),
+		s:         s,
+		so:        so,
+		t:         t,
+		entries:   batch,
+		reported:  make([]bool, len(batch)),
+		gone:      make(chan struct{}),
+		cancel:    cancel,
+		release:   release,
+		timeoutAt: timeoutAt,
+		overdueAt: after(timeoutAt, timeout),
 	}
 	so.runs[r] = struct{}{}
 	t.runs++
 
 	if s.onLaunch != nil {
-		s.onLaunch(so, batch)
+		s.onLaunch(r)
 	}
 
 	s.runs.Go(func() {
-		so.src.Run(t.ctx, items, r.done)
+		so.src.Run(ctx, items, r.done)
 		r.finish()
 	})
+}
+
+// check ends r's ctx at its timeout, and marks r overdue, counted once, at twice
+// that.
+func (r *run) check(now time.Duration) {
+	if !r.timedOut && now >= r.timeoutAt {
+		r.timedOut = true
+		r.cancel(context.DeadlineExceeded)
+	}
+
+	if !r.overdue && now >= r.overdueAt {
+		r.overdue = true
+		r.t.overdueRuns++
+	}
 }
 
 // done moves item i's key at once, under the lock, so a slow item holds back
@@ -85,12 +173,17 @@ func (r *run) done(i int, res Result) {
 	r.s.wakeUp()
 }
 
-// finish records the Run's return. An item it returned without done is a
-// Retry. A cancelled tenant's run frees the keys it still had, for the tenant
-// added back.
+// finish records the Run's return, and that it was overdue if no pass has seen
+// it: Stats must not miss a run for a dispatcher that came late. An item it
+// returned without done is a Retry. A cancelled tenant's run frees the keys it
+// still had, for the tenant added back.
 func (r *run) finish() {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
+
+	r.check(r.s.clk.Elapsed())
+	r.cancel(context.Canceled)
+	r.release() // the cancel freed it already; go vet asks for the call
 
 	delete(r.so.runs, r)
 	close(r.gone)

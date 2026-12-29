@@ -104,8 +104,13 @@ type Tenant struct {
 type Stats struct {
 	Pending, Backoff, Running, Runs, Overdue int
 	OldestPending                            time.Duration
-	Dropped, Expired                         uint64
-	LastDone                                 time.Time
+	// OverdueRuns counts the runs that passed twice RunTimeout, each once.
+	Dropped, Expired, OverdueRuns uint64
+	// Stalled is work_queue_stalled: a run of the tenant is overdue, or its
+	// source's entries have been due for 5 minutes with none dispatched and the
+	// longest wait the tenant's.
+	Stalled  bool
+	LastDone time.Time
 }
 
 // TenantID names a tenant: a namespace as it is, or a shard big-endian in the
@@ -143,8 +148,10 @@ type Scheduler struct {
 	stopped bool
 	onPass  func() func() // the tests' dispatch-pass hook; nil in production
 
-	floor    float64                 // the highest pass picked among the sources
-	onLaunch func(*source, []*entry) // the tests' launch hook, called under mu; nil in production
+	floor    float64    // the highest pass picked among the sources
+	onLaunch func(*run) // the tests' launch hook, called under mu; nil in production
+
+	dueAt time.Duration // the due time the dispatcher's wait was set for; 0: none
 
 	wake   chan struct{} // one slot: something to look at since the last pass
 	quit   chan struct{} // closed by Stop
@@ -322,6 +329,14 @@ func (s *Scheduler) Stats(src SourceID) map[TenantID]Stats {
 		}
 	}
 
+	overdue := map[TenantID]int{}
+
+	for r := range so.runs {
+		if r.overdue {
+			overdue[r.t.id]++
+		}
+	}
+
 	out := make(map[TenantID]Stats, len(rows))
 
 	for id, t := range rows {
@@ -329,13 +344,16 @@ func (s *Scheduler) Stats(src SourceID) map[TenantID]Stats {
 
 		pending := len(t.due) + len(t.held)
 		st := Stats{
-			Pending:  pending,
-			Backoff:  len(t.backoff),
-			Running:  len(t.entries) - pending - len(t.backoff),
-			Runs:     t.runs,
-			Dropped:  t.dropped,
-			Expired:  t.expired,
-			LastDone: t.lastDone,
+			Pending:     pending,
+			Backoff:     len(t.backoff),
+			Running:     len(t.entries) - pending - len(t.backoff),
+			Runs:        t.runs,
+			Overdue:     overdue[id],
+			Dropped:     t.dropped,
+			Expired:     t.expired,
+			OverdueRuns: t.overdueRuns,
+			Stalled:     overdue[id] > 0 || so.stalled == t,
+			LastDone:    t.lastDone,
 		}
 
 		// A held entry is due and not dispatched as any other. A paused tenant's
