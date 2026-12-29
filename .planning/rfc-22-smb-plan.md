@@ -1471,21 +1471,17 @@ SMB rows.
   workload, which also measures what RFC 20 §5.5's `ponytail:` on decryption on the reader waits
   for: one leased, persistent handle on a 3.1.1 session with AES-128-GCM, random 64 KiB
   overwrites at 16 in flight, and the sign-out truncate timed; a lease-break fan-out, one
-  conflicting `CREATE` timed against 1, 16 and 64 holders of an RH lease. These runs are a step
-  added to `bench/ditto/night.sh` rather than a nightly cell of their own: that script mounts with
-  the kernel client and turns encryption off on the adapter (its line 161), so the step drives the
-  scripted client against each target's port directly, with the target's encryption allowed for
-  the step, and score.py compares the two targets as it does the other steps; a run at a credit
+  conflicting `CREATE` timed against 1, 16 and 64 holders of an RH lease. These runs are a
+  nightly cell of their own, `smb-night`, run as `nfs-night` is, so that a run which overruns or
+  fails takes no other figure with it. `bench/ditto/night.sh` mounts with the kernel client and
+  turns encryption off on the adapter, so the cell drives the scripted client against each
+  target's port directly, with the target's encryption allowed, and score.py compares the two
+  targets apart from `perf-night`'s figure; a run at a credit
   target of 512 with 8 MiB `READ` and `WRITE`, and one of many connections at full credits
   against the hold pool, reading `adapter_hold_refusals_total`, the figures and the ceiling RFC
   22 §3.3's `ponytail:` rests on. A
-  night of one repeat takes about 1 h 30 min of `perf-night`'s 3 h, measured without this step,
-  so the step is held to 60 minutes across both targets, each run's length set to fit, and the
-  night still ends inside `STOP_AFTER`'s 2 h 55 min; the profile-container soak is a cell of its
-  own, outside the night;
-  a cell of its own would need its own host lock, setup and reporting, and is the move when the
-  night outgrows the box. A profile-container soak, the `core` soak under real traffic of RFC
-  20's plan's ledger.
+  profile-container soak, the `core` soak under real traffic of RFC 20's plan's ledger, is a cell
+  of its own too.
 - T16.8 Pins: SMB's authorization gates in `test/required-tests.json`; `unit/adapter-allocs` runs
   every SMB gate; RFC 20's acceptance rows (§1.4) named.
 

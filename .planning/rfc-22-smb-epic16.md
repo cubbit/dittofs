@@ -191,7 +191,7 @@ R33 to R41 name the RFC 21 implementation plan's epic 16's row where it wrote on
 
 **D5. The container is 1 GB here, on every change; its 30 GB run is a scenario.** What a crash or a truncate loses does not depend on the size, and the seed moves the crash. `92-smb-fslogix-container`, at 30 GB over a mount, is the one large run of the night (T16.5b). A second one here would run the same shape twice a night on the same host.
 
-**D6. SMB's night is a cell of its own, `smb-night`** (pending Q1). It has the shape of `nfs-night`: one share from DittoFS and one from Samba, in an order swapped by date, `night.sh`'s own start and mount, and `score.py` scoring it apart from the other figures. The plan put these runs in a step of `night.sh`. Since then NFS's runs met the same choice and took a cell, because a step that overruns fails the whole night. The run on an encrypted session needs encryption allowed, which `night.sh` turns off for its own figures. *Marker:* `decision:` at the script's depth of requests in flight, as `nfs_night.sh` has.
+**D6. SMB's night is a cell of its own, `smb-night`, run as `nfs-night` is.** One share from DittoFS and one from Samba, in an order swapped by date, `night.sh`'s own start and mount, and `score.py` scoring it apart from the other figures. It runs each night on the dedicated host, after `nfs-night`, blocks nothing, and has its calibration week before its first figure counts. NFS's runs met the same choice and took a cell, because a step of `night.sh` that overruns fails the whole night. The run on an encrypted session needs encryption allowed, which `night.sh` turns off for its own figures. *Marker:* `decision:` at the script's depth of requests in flight, as `nfs_night.sh` has.
 
 **D7. The slow client's bound has a floor.** On loopback an unloaded p99 is tens of microseconds, where the scheduler alone doubles it. The test takes the larger of twice the unloaded p99 and 10 ms: a worker blocked on A's socket holds B for seconds. *Marker:* `ponytail:` at the floor; drop it if the test moves to a quiet host.
 
@@ -438,7 +438,7 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 
 - **Track:** the team. **Depends on:** E15, T16.7a.
 - **Covers:** R47, R48.
-- **Deliverables:** `smb_night.sh` and the program `smbops`, which drives E5's scripted client at fixed depths; `score.py` with `smb-night` as a comparison of its own; the cell in `test/suites.yaml` (D6). A run's length is set so that the cell fits its timeout.
+- **Deliverables:** `smb_night.sh` and the program `smbops`, which drives E5's scripted client at fixed depths; `score.py` with `smb-night` as a comparison of its own; the cell in `test/suites.yaml`, with a `calibration` option as `nfs-night` has (D6). A run's length is set so that the cell fits its timeout.
 - **Acceptance criteria:**
   - A night gives every point of R47 and R48 for both servers, and flags one below its 7-day median by more than its band.
   - No figure of `perf-night` or `nfs-night` moves.
@@ -516,14 +516,8 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-**Q1. Where SMB's nightly runs go (D6), pending Lucian's answer.**
-
-- (a) **Recommended, written in place:** a cell of its own, `smb-night`, shaped like `nfs-night`. It can overrun or fail without taking the other figures with it. It needs up to an hour of a dedicated host each night, and ditto's night is full: `perf-night` takes three to five hours, `journal-bench-data` up to 245 minutes on its nights, `nfs-night` 45 minutes. So it shares a slot with `nfs-night` on alternate nights, or goes on bench, where nothing runs on a schedule today and a nightly runner comes first.
-- (b) A step inside `night.sh`, as the plan has it, held to 60 minutes. No new cell, but the SMB comparison comes back into a night that already takes three to five of its six hours, and a step cut short fails the whole of it.
-
-Not questions:
-
 1. **The figure is 62.5 man-days against the plan's 22.5.** The plan counted the seven headings it had. About 15 come from RFC 19 §9's rows and the rows over both adapters, which NFS's epic 16 handed over with its T16.6, T16.9 and T16.10 (11.5 there). About 9 come from rows other SMB epics left here since: credits, the fence, the lock and mode steps, the running copies. RFC 23's plan handed over its admission rows. The rest is the night's extra runs and the split of durability from restart. The plan's figure changes only if asked.
 2. **Two sentences of the RFCs put these rows elsewhere.** RFC 20 §7.5 says "Kernel clients against one composed node", and RFC 22 §18's suites paragraph puts in `unit` only the rows that inject a fault below the server, and those reaching one file over SMB and NFS in `e2e/cross-protocol`. D2 and D4 run in `unit` what is answered on the wire. Proposed for both, with this epic's first pull request: "A row whose checks are statuses on the wire runs in `unit` on the composed node, driven by the scripted client." RFC 21 §13 has that sentence already. RFC 20 §8.5 also lists what no suite runs yet, the end-to-end benchmark over SMB and the wrong password among them: T16.4b and T16.7b strike each as they land.
 3. **T16.5a and T16.5b are estimated without what they will find.** The clients and the scenarios have not run against v2. A defect goes to the epic that owns the command.
 4. **T16.3 joins by a pull request** once E15 has run the four suites (D8).
+5. **ditto's night is nearly full for one more cell (D6).** `perf-night` takes three to five hours, `journal-bench-data` up to 245 minutes on its nights, `nfs-night` 45 minutes, and `smb-night` needs up to an hour. If the four don't fit when T16.7b lands, `smb-night` and `nfs-night` take alternate nights.
