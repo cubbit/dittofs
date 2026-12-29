@@ -269,6 +269,7 @@ type (
 	Keys             = identity.Keys
 	Scheme           = identity.Scheme
 	Spelling         = identity.Spelling
+	SID              = identity.SID
 )
 
 // The values of identity's enumerations, so an adapter names them from here.
