@@ -18,8 +18,8 @@ Writing rules for review comments and replies:
 
 <!-- One to three sentences: what changes in behavior, and why. Link the issue / RFC
 instead of re-explaining it. For each subtask this PR finishes, one line closing its
-issue: Closes #<subtask issue>. For subtasks with no issue, one Closes: line, as
-pr-opening.instructions.md "Subtasks with no issue" describes. These lines credit the PR
+issue: Closes #<subtask issue>, or Part of #<subtask issue> when it finishes it only in
+part, as pr-opening.instructions.md "Name the issue" describes. These lines credit the PR
 on the burn-up; without them it has no estimate. A fix closes its bug issue the same way:
 Closes #<bug issue>, as pr-opening.instructions.md "A fix closes its issue" describes. -->
 
