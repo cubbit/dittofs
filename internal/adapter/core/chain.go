@@ -64,7 +64,7 @@ type chain struct {
 	isolated bool  // the record is a refusal's, which ends before the next unrelated member
 	prevH    Header
 	prevR    *Request
-	failed   bool // the member before failed, with failS
+	failed   bool // the related members after are answered failS (§4.3)
 	failS    Status
 	cur      entry     // the member running
 	stopped  bool      // a NoReply member ended the chain, or the connection closed
@@ -431,8 +431,8 @@ func (c *chain) refusal(e *entry, h Header) {
 	c.status1(e, h, e.s, e.err)
 }
 
-// answerFailed answers a related member after a failed one the failed
-// member's status, with no call (§4.3).
+// answerFailed answers a related member the status of the failed one it would
+// have inherited from, with no call (§4.3).
 func (c *chain) answerFailed(e *entry) {
 	if e.release != nil {
 		c.keep(e.release)

@@ -214,7 +214,7 @@ func errorTable() *core.ErrorTable {
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
-		// No failures, so the related members after one run (RFC 22 §16.5).
+		// No failures (RFC 22 §16.5).
 		{Err: errMoreProcessing, Ops: []uint32{wire.CommandSessionSetup}, Status: wire.StatusMoreProcessingRequired, NotFailure: true},
 		{Err: errInfoCut, Ops: []uint32{wire.CommandQueryInfo}, Status: wire.StatusBufferOverflow, NotFailure: true},
 		{Err: errNotifyEnumDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusNotifyEnumDir, NotFailure: true},

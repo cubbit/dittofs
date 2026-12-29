@@ -101,6 +101,10 @@ type Op struct {
 	// whose client waits for that reply, and whose handler never parks: Park
 	// refuses it. A drain's refusal is still an interim (§4.6).
 	Unannounced bool
+	// FailsRelated is an operation that makes what the related members of a chain
+	// after it inherit, as an SMB CREATE makes their file: they are answered its
+	// failure and don't run. After any other row's failure they run (§4.3).
+	FailsRelated bool
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -272,8 +276,8 @@ type Hooks[Req any] struct {
 // row is built. It infers Req and Rep from h, takes their decoder and encoder
 // from the protocol's generated codec (§5.1), and returns the Op whose Decode
 // is Bind's over them, with Code, Name and Needs set. The columns Row does
-// not take (Versions, Cacheable, Role, Expired, Unannounced) are set on the Op
-// it returns where a row needs other than their zero value (§4.7).
+// not take (Versions, Cacheable, Role, Expired, Unannounced, FailsRelated) are
+// set on the Op it returns where a row needs other than their zero value (§4.7).
 //
 // decision: the handler takes the ops file's form, its request and its reply
 // by value, and Row lifts it to Handler (§4.3): a reply returned beside its

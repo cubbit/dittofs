@@ -236,10 +236,9 @@ func (r inTreeRouter) Route(h core.Header, prev *core.Request) (*core.OpTable, *
 	return t, q, err
 }
 
-// A copy past the server's limits is answered them and is no failure, so a
-// related CLOSE after it runs. One refused with the same status for another
-// reason is the ERROR response, and the CLOSE is answered its status and does
-// not run (RFC 22 §16.5).
+// A copy past the server's limits is answered them, and one refused with the same
+// status for another reason is the ERROR response. The related CLOSE after either runs
+// (RFC 22 §16.5). Catches a refused request that leaves its chain's file open.
 func TestARelatedCloseAfterACopy(t *testing.T) {
 	const (
 		cmdClose  = 0x0006
@@ -284,10 +283,9 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		count uint32
 		room  uint32
 		body  []byte // past the IOCTL response's fields; nil: the ERROR response
-		close uint32
 	}{
-		{"past the limits", 257, 12, limits, 0},
-		{"for 8 bytes", 257, 8, nil, statusInvalidParameter},
+		{"past the limits", 257, 12, limits},
+		{"for 8 bytes", 257, 8, nil},
 	} {
 		open, err := mem.Open(t.Context(), in.call, vfs.OpenRequest{H: made.Handle, Disposition: vfs.OpenExisting, Access: readWrite})
 		if err != nil {
@@ -317,8 +315,8 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		send(t, conn, append(first, request(cmdClose, flagRelated, 0, id+3, related...)...))
 		id += 3
 		rs = recv(t, conn)
-		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != c.close {
-			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want statuses %#x and %#x", c.name, rs, statusInvalidParameter, c.close)
+		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != 0 {
+			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want %#x and a success", c.name, rs, statusInvalidParameter)
 		}
 		want := errorBody
 		if got := rs[0].body; c.body != nil {
@@ -328,8 +326,8 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		if !bytes.HasPrefix(rs[0].body, want) || len(rs[0].body)-len(want) >= 8 { // padded to the CLOSE's reply
 			t.Errorf("a copy %s is answered with % x, want % x", c.name, rs[0].body, want)
 		}
-		if _, open := in.state.Files.Get(1, file); open != (c.close != 0) {
-			t.Errorf("after a copy %s the file is open: %t, want %t", c.name, open, c.close != 0)
+		if _, open := in.state.Files.Get(1, file); open {
+			t.Errorf("after a copy %s and a related CLOSE the file is still open", c.name)
 		}
 	}
 
