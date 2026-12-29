@@ -42,9 +42,9 @@ experimental.
   shares and settings. It is Badger on local disk or, in the `-foundationdb`
   builds, a FoundationDB cluster. Either way an installation is one node today.
 
-- **A new NFS server.** It covers file locking, file delegations, ACLs, extended
-  attributes, sparse files, `CLONE` and `COPY`, and NFS over TLS. Turn it on
-  with `dfsctl adapter set nfs --enabled`.
+- **A new NFS server.** It covers file locking, file delegations (NFSv4.1 and
+  v4.2), ACLs, extended attributes, sparse files, `CLONE` and `COPY`, and NFS
+  over TLS. Turn it on with `dfsctl adapter set nfs --enabled`.
 
 - **Partial support for Kerberos over NFS.** `krb5`, `krb5i` and `krb5p` mounts
   work for users. Root does not: over a Kerberos mount it acts as the anonymous
@@ -58,7 +58,8 @@ experimental.
   share admits nobody until you grant access.
 
 - **A management API with roles, API tokens and an audit log.** `dfsctl` is its
-  client. A provisioning file can declare the same records.
+  client. A provisioning file can declare most of the same records: settings,
+  users, groups, shares, grants and quotas among them.
 
 - **More metrics, and Grafana dashboards** in `scripts/monitoring/`.
 
@@ -77,7 +78,7 @@ experimental.
 
 ### Removed
 
-These worked in 0.37.0 and are not in this release:
+These worked in 0.37.0 and are not in this release, among others:
 
 - SMB file access. Planned for 1.1.
 - S3 block stores, with their deduplication, compression and client-side
@@ -90,8 +91,13 @@ These worked in 0.37.0 and are not in this release:
 - The Kubernetes operator, which does not run this release.
 - The SQLite and PostgreSQL control-plane database: those records now live in
   the metadata store.
+- A metadata store and a block store per share, and the in-memory stores.
+- Uids and gids derived from the RID of an Active Directory user
+  (`idmap: rid`).
+- Mutual TLS between `dfsctl` and the API (`--client-cert`, `--client-key`).
+- Seeing or ending the NFSv4 grace period by hand (`dfsctl grace`).
 - In NFS, the embedded portmapper (the node registers with the host's `rpcbind`
-  instead), directory delegations and `ALLOCATE`.
+  instead), delegations on NFSv4.0, directory delegations and `ALLOCATE`.
 
 ### Known limitations
 
