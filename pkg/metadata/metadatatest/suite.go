@@ -182,6 +182,7 @@ func Run(t *testing.T, open Opener) {
 		{"RenameLanded", testRenameLanded},
 		{"RenameLandedStopsALateCommit", testRenameLandedStopsALateCommit},
 		{"RenameLandedOnAFullStore", testRenameLandedOnAFullStore},
+		{"RenameLandedAfterItsDirectoriesWereRead", testRenameLandedAfterItsDirectoriesWereRead},
 		{"RenameUnderItself", testRenameUnderItself},
 		{"RenameLoopRace", testRenameLoopRace},
 		{"RenameOverRacesCreate", testRenameOverRacesCreate},

@@ -3,6 +3,7 @@ package openstate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"sync/atomic"
@@ -72,6 +73,15 @@ func (r *storeRename) run(c context.Context) error {
 		},
 	})
 }
+
+// bare is the transaction of a rename that moves no open with a record, of an
+// entry in no store.
+var bare = &RenameTx{Write: func(_ context.Context, recs []entity.OpenRecord) error {
+	if len(recs) != 0 {
+		return fmt.Errorf("%d records to write with the rename, want none", len(recs))
+	}
+	return nil
+}}
 
 // lostRename is file's entry doc renamed to moved, landed or not, over a store
 // that lost the reply and has not answered since: whether it landed is unknown.
@@ -192,6 +202,22 @@ func TestARefusedRenameMovesNothing(t *testing.T) {
 	}
 	if err := f.Checks().CheckChange(ctx, a, file, nil, ChangeRemove); err != nil {
 		t.Errorf("a removal after it: %v, want it admitted", err)
+	}
+}
+
+// A rename to a new name is refused with no transaction to make it, and moves
+// nothing. Catches names moved for an entry that stays where it is.
+func TestARenameNeedsItsTransaction(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smb("pc-a"))
+	file, r := f.fileIn(t, "doc")
+	r.Access = rd
+	o := f.mustOpen(t, a, file, r)
+	if err := f.Opens().Renamed(ctx, file, r.Via, []byte("doc"), r.Via, []byte("moved"), f.fs.Share.Fold, nil); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a rename with no transaction: %v, want ErrInvalid", err)
+	}
+	if _, name, err := f.Opens().Entry(ctx, a, file, refOf(o)); err != nil || string(name) != "doc" {
+		t.Errorf("the open's entry after it: %q, %v; want doc", name, err)
 	}
 }
 
@@ -418,37 +444,44 @@ func TestAnUnknownRenameIsNotLookedForByEachCall(t *testing.T) {
 
 // A file another client's close marks for deletion as a rename of it begins is
 // deleted under its new name, after a crash too: the mark's record follows the
-// rename, whether it was committed, was found out later, or the record's write
-// failed at first. Catches the old name kept there, under which the last close
-// after a crash removes nothing.
+// rename, whether it was committed, was found out later by the timer or by a
+// call, or the record's write failed at first. Catches the old name kept there,
+// under which the last close after a crash removes nothing.
 func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
-	for _, when := range []string{"committed", "found out later", "the record refused"} {
+	const byTimer, byCall, refused = "found out by the timer", "found out by a call", "the record refused"
+	for _, when := range []string{"committed", byTimer, byCall, refused} {
 		t.Run(when, func(t *testing.T) {
 			fs, st := failingFS(t)
 			f := reopen(t, fs, &fakeClock{})
 			a, b := f.caller(t, smbMachine("pc-a")), f.caller(t, smb("pc-b"))
 			file, r := f.fileIn(t, "doc")
 			r.Access = rd
-			f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+			o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
 			r.Access, r.DeleteOnClose = rd|del, true
 			f.close(t, b, f.mustOpen(t, b, file, r))
 			sub, dir := fs.Create(t, fs.Admin, fs.Root, "sub", metadata.NewFile{Type: entity.Directory, Mode: 0o755})
 			rename := &storeRename{f: f, file: file, from: "doc", to: "moved", into: sub}
 			var want error
 			switch when {
-			case "found out later":
+			case byTimer, byCall:
 				want = errWrite
 				rename.blind.Store(true)
 				st.loseAt.Store(st.updates.Load() + 1)
-			case "the record refused":
+			case refused:
 				st.updateAt.Store(st.updates.Load() + 2)
 			}
 			if err := rename.run(ctx); !errors.Is(err, want) {
 				t.Fatalf("the rename: %v, want %v", err, want)
 			}
-			if when != "committed" {
-				rename.blind.Store(false)
+			rename.blind.Store(false)
+			switch when {
+			case byTimer, refused:
 				f.idle(settleAgain)
+			case byCall:
+				f.clock.skip(settleAgain) // the timer doesn't run
+				if _, name, err := f.Opens().Entry(ctx, a, file, refOf(o)); err != nil || string(name) != "moved" {
+					t.Fatalf("the open's name once the rename is known: %q, %v; want moved", name, err)
+				}
 			}
 			if d, ok, err := fs.Store.Opens().DeletePending(ctx, file.Share, file.ID); err != nil || !ok || string(d.Name) != "moved" || d.Parent != dir.ID {
 				t.Errorf("the mark's record: %+v, %v, %v; want moved in %v", d, ok, err, dir.ID)
@@ -520,7 +553,7 @@ func TestARenameFollowsItsOwnEntryAlone(t *testing.T) {
 	r.Access = rd
 	o := f.mustOpen(t, a, file, r)
 	other := entity.NewFileID()
-	if err := f.Opens().Renamed(ctx, file, other, []byte("doc"), other, []byte("moved"), f.fs.Share.Fold, nil); err != nil {
+	if err := f.Opens().Renamed(ctx, file, other, []byte("doc"), other, []byte("moved"), f.fs.Share.Fold, bare); err != nil {
 		t.Fatal(err)
 	}
 	if dir, name, err := f.Opens().Entry(ctx, a, file, refOf(o)); err != nil || dir != r.Via || string(name) != "doc" {

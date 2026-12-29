@@ -777,7 +777,7 @@ func TestEntryIsTheOpensNameAsRenamed(t *testing.T) {
 	p := f.caller(t, smb("p-pc"))
 	file, d1, d2 := anyFile(), entity.NewFileID(), entity.NewFileID()
 	o := f.mustOpen(t, p, file, OpenRequest{Via: d1, Name: []byte("a"), Access: rd})
-	if err := f.Opens().Renamed(ctx, file, d1, []byte("a"), d2, []byte("b"), entity.FoldIdentity, nil); err != nil {
+	if err := f.Opens().Renamed(ctx, file, d1, []byte("a"), d2, []byte("b"), entity.FoldIdentity, bare); err != nil {
 		t.Fatal(err)
 	}
 	if dir, name, err := f.Opens().Entry(ctx, p, file, refOf(o)); err != nil || dir != d2 || string(name) != "b" {
@@ -818,7 +818,7 @@ func TestRenameMovesTheDeferredUnlink(t *testing.T) {
 	file, d1, d2 := anyFile(), entity.NewFileID(), entity.NewFileID()
 	o := f.mustOpen(t, p, file, OpenRequest{Via: d1, Name: []byte("a"), Access: rd | del, DeleteOnClose: true})
 	link := f.mustOpen(t, p, file, OpenRequest{Via: d1, Name: []byte("c"), Access: rd}) // through another link
-	if err := f.Opens().Renamed(ctx, file, d1, []byte("a"), d2, []byte("b"), entity.FoldIdentity, nil); err != nil {
+	if err := f.Opens().Renamed(ctx, file, d1, []byte("a"), d2, []byte("b"), entity.FoldIdentity, bare); err != nil {
 		t.Fatal(err)
 	}
 	f.idx.Lock()

@@ -3,6 +3,7 @@ package openstate
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -27,6 +28,10 @@ type RenameTx struct {
 // of a rename.
 const settleAgain = time.Second
 
+// settleWrite is how long the step that learns a rename was committed waits for
+// the record of the delete pending it moved. The timer writes one that failed.
+const settleWrite = 2 * time.Second
+
 // renaming is a rename of a file's entry, or its removal.
 type renaming struct {
 	from, to         entity.FileID
@@ -34,9 +39,11 @@ type renaming struct {
 	fold             entity.FoldRule
 
 	// moved asks what became of it, once its transaction answered an error,
-	// and err is what moved last answered.
+	// err is what moved last answered, and late is the rename's context without
+	// its end, since the rename may have been answered by then.
 	moved func() (bool, error)
 	err   error
+	late  context.Context
 }
 
 // of reports whether r renames the entry name in dir.
@@ -65,6 +72,9 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 	if _, err := t.running(); err != nil {
 		return err
 	}
+	if tx == nil && toName != nil {
+		return fmt.Errorf("%w: a rename to a new name with no transaction", ErrInvalid)
+	}
 	return t.step(f.ID, func(e *entry) error {
 		if err := e.unsettled(); err != nil {
 			return err
@@ -86,8 +96,8 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 		}
 		switch {
 		case err != nil:
-			late := context.WithoutCancel(ctx)
-			r.moved = func() (bool, error) { return tx.Moved(late) }
+			r.late = context.WithoutCancel(ctx)
+			r.moved = func() (bool, error) { return tx.Moved(r.late) }
 			e.renaming = r
 			e.states++ // it keeps the entry until the answer
 			t.settle(e)
@@ -97,6 +107,7 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 				t.parked[e.file] = struct{}{}
 				t.idx.Unlock()
 			}
+			return err
 		case tx == nil:
 			t.move(e, r)
 			for _, o := range kept {
@@ -111,7 +122,7 @@ func (v opens) Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fr
 		if e.pendingUnsaved {
 			t.savePending(ctx, e)
 		}
-		return err
+		return nil
 	})
 }
 
@@ -145,9 +156,11 @@ func (t *Table) move(e *entry, r *renaming) {
 }
 
 // settle asks what became of the rename e waits on, if any, and moves the names
-// if it was committed. An ask may wait for a store that does not answer, with the
-// file's other calls and the timer behind it, so for settleAgain after one that
-// failed the last answer stands, for the rename of any file asked about before.
+// if it was committed, writing the record of a delete pending it moved, so that
+// a crash later keeps the delete whichever call learnt the answer. An ask may
+// wait for a store that does not answer, with the file's other calls and the
+// timer behind it, so for settleAgain after one that failed the last answer
+// stands, for the rename of any file asked about before.
 //
 // ponytail: one deadline serves every file, so a file whose ask keeps failing for a
 // reason of its own holds back one whose ask would succeed, for as long as it is
@@ -166,6 +179,11 @@ func (t *Table) settle(e *entry) {
 	e.dropRenaming()
 	if moved {
 		t.move(e, r)
+	}
+	if e.pendingUnsaved {
+		ctx, cancel := context.WithTimeout(r.late, settleWrite)
+		defer cancel()
+		t.savePending(ctx, e)
 	}
 }
 

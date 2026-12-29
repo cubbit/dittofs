@@ -239,6 +239,10 @@ func splitRecords(tx kv.Txn, child entity.File, recs []entity.OpenRecord) (own s
 // move or remove the entry between the two calls.
 func (n Namespace) RenameLanded(ctx context.Context, file entity.FileID, from entity.Handle, fromName []byte, to entity.Handle, toName []byte) (landed bool, err error) {
 	defer opError(&err, "settle rename", from, fromName)
+	// The commit may have landed since the rename's Update returned, with a Get
+	// in between that found the directories clean.
+	n.s.beginDirWrite(from, to)
+	defer n.s.endDirWrite(from, to)
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
 		landed = false
 		share, d, err := dirIn(tx, from)

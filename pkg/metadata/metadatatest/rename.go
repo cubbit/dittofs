@@ -221,6 +221,41 @@ func testRenameLandedStopsALateCommit(t *testing.T, kvo Opener) {
 	}
 }
 
+// Once RenameLanded answers that a rename landed, its two directories show the
+// times and versions it gave them, though both were read while its commit was
+// still to come. Catches a directory kept as having no time to fold in.
+func testRenameLandedAfterItsDirectoriesWereRead(t *testing.T, kvo Opener) {
+	var store *kvtest.FaultKV
+	f := newFS(t, func(tb testing.TB) kv.KV { store = kvtest.NewFaultKV(kvo(tb)); return store }, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	from, _ := f.create(f.admin, f.root, "from", directory(0o755))
+	to, _ := f.create(f.admin, f.root, "to", directory(0o755))
+	_, file := f.create(f.admin, from, "a", regular(0o644))
+	// A change of its own attributes folds in the time the create left it.
+	_, err := files.SetAttrs(ctx, f.admin, from, entity.Attrs{}.WithMode(0o700), nil, nil)
+	must(t, err)
+
+	release := store.HoldCommit(errors.New("no reply yet"))
+	if _, err := ns.Rename(ctx, f.admin, from, []byte("a"), to, []byte("b")); !errors.Is(err, kv.ErrInDoubt) {
+		t.Fatalf("a rename whose commit is still to come: %v, want it in doubt", err)
+	}
+	dirs := map[string]entity.Handle{"old": from, "new": to}
+	was := map[string]entity.File{}
+	for name, h := range dirs {
+		was[name], err = files.Get(ctx, f.admin, h)
+		must(t, err)
+	}
+	must(t, release())
+	if landed, err := ns.RenameLanded(ctx, file.ID, from, []byte("a"), to, []byte("b")); !landed || err != nil {
+		t.Fatalf("after its commit: landed %v, %v", landed, err)
+	}
+	for name, h := range dirs {
+		if got, err := files.Get(ctx, f.admin, h); err != nil || got.Version.Counter() <= was[name].Version.Counter() || got.Modify.Before(was[name].Modify) {
+			t.Errorf("the %s directory: version %d, modified %v, %v; want past version %d and %v", name, got.Version.Counter(), got.Modify, err, was[name].Version.Counter(), was[name].Modify)
+		}
+	}
+}
+
 // fullStore is a store that, once full, refuses every write not marked as freeing
 // space, as one below its free-space floor does.
 type fullStore struct {

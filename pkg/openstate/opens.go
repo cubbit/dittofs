@@ -218,8 +218,8 @@ type Opens interface {
 	//
 	// A nil tx, with a nil toName and a zero toDir, is the entry's removal, by
 	// an unlink or a rename over it that has committed: the opens made through
-	// it keep no entry, as one made by handle keeps none. The service calls
-	// Renamed under f's admission lock.
+	// it keep no entry, as one made by handle keeps none. A nil tx beside a
+	// toName is ErrInvalid. The service calls Renamed under f's admission lock.
 	Renamed(ctx context.Context, f FileKey, fromDir entity.FileID, fromName []byte, toDir entity.FileID, toName []byte, fold entity.FoldRule, tx *RenameTx) error
 	// Entry is the entry the open o of f was made through, its directory
 	// and its name there as renames have moved them, or a lock state's
