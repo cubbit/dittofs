@@ -31,8 +31,9 @@ const (
 	mayReadEAs = vfs.Access(0x00000008)
 	mayReadAll = vfs.Access(0x00000080) // FILE_READ_ATTRIBUTES
 
-	ofFile   = 1 // InfoType
-	ofVolume = 2
+	ofFile     = 1 // InfoType
+	ofVolume   = 2
+	ofSecurity = 3
 
 	wholeRoom = 65536 // a buffer no answer here fills
 )
@@ -101,6 +102,11 @@ func (s *asked) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bo
 func (s *asked) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, error) {
 	s.calls = append(s.calls, "Xattrs")
 	return s.Service.Xattrs(ctx, c, h)
+}
+
+func (s *asked) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, parts vfs.ACLParts) (vfs.ACLView, error) {
+	s.calls = append(s.calls, "GetACL")
+	return s.Service.GetACL(ctx, c, t, parts)
 }
 
 func (s *asked) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.FilesystemInfo, error) {
@@ -414,7 +420,6 @@ func TestTheClassesNotAnswered(t *testing.T) {
 		{"FileFsLabelInformation", ofVolume, 2, 0x0311, notSupported},
 		{"FileFsControlInformation", ofVolume, 6, 0x0311, notSupported},
 		{"volume class 12", ofVolume, 12, 0x0311, invalidClass},
-		{"a security descriptor", 3, 0, 0x0311, notSupported},
 		{"a quota", 4, 0, 0x0311, notSupported},
 		{"InfoType 0", 0, 4, 0x0311, invalidParameter},
 		{"InfoType 5", 5, 4, 0x0311, invalidParameter},

@@ -83,6 +83,7 @@ const (
 	sidSubLen        = 4
 	sidRevision      = 1
 	sidMaxSubs       = 15
+	sidMaxLen        = sidHeaderLen + sidMaxSubs*sidSubLen
 	sidAuthorityBits = 48
 
 	sidPrefix = "S-1-"

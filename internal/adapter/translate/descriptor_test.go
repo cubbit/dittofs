@@ -337,6 +337,21 @@ func TestDescriptorEncodeRefuses(t *testing.T) {
 	}
 }
 
+// The longest descriptor, both lists at their limit and every SID at 15
+// sub-authorities, takes MaxDescriptor bytes. Catches a bound that forgets a
+// part, by which a reply outgrows the room its row reserved.
+func TestTheLongestDescriptor(t *testing.T) {
+	who := "S-1-5" + strings.Repeat("-4294967295", 15)
+	list := descriptorList{state: listHeld, revision: aclRevision}
+	for range ListLimit {
+		list.entries = append(list.entries, descriptorACE{kind: aceKindAllow, mask: 1, sid: who})
+	}
+	b, err := encodeDescriptor(descriptor{owner: who, group: who, sacl: list, dacl: list})
+	if err != nil || len(b) != MaxDescriptor {
+		t.Errorf("it takes %d bytes, %v; want %d", len(b), err, MaxDescriptor)
+	}
+}
+
 // Each shared vector's bytes and string are one SID, both ways. pkg/auth/sid,
 // which this package may not import, is held to the same file by its own
 // test, so the two codecs spell every SID there alike.

@@ -268,6 +268,12 @@ func AppendErrorData(out []byte, v uint32, data []byte) []byte {
 // request has to give (MS-SMB2 2.2.2.2).
 type TooSmall uint32
 
+// TooSmallLen is the most a TooSmall's ERROR response takes: on 3.1.1, whose
+// error context comes before the size.
+const TooSmallLen = errorHeadLen + errorCountLen + errorIDLen + tooSmallSize
+
+const tooSmallSize = 4 // the buffer's size
+
 // EncodeError appends the ERROR response's body that says x.
 func (x TooSmall) EncodeError(v uint32, out *resources.Buf) {
 	out.B = AppendErrorData(out.B, v, binary.LittleEndian.AppendUint32(nil, uint32(x)))
