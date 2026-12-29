@@ -93,6 +93,23 @@ func foldASCII(s string) string {
 // holdsKeys reports whether st holds any service key, imported or derived.
 func (st *State) holdsKeys() bool { return len(st.keys) > 0 || len(st.machine.keys) > 0 }
 
+// holdsKeysOf reports whether st holds a key, imported or derived, for a name
+// of service svc.
+func (st *State) holdsKeysOf(svc identity.Service) bool {
+	prefix := serviceNames[svc] + "/"
+	for k := range st.keys {
+		if strings.HasPrefix(k.name, prefix) {
+			return true
+		}
+	}
+	for name := range st.machine.names {
+		if strings.HasPrefix(name, prefix) {
+			return len(st.machine.keys) > 0
+		}
+	}
+	return false
+}
+
 // keytabRealm reports whether realm, compared as the KDC spells it, is the
 // realm of a service key st holds.
 func (st *State) keytabRealm(realm string) bool {

@@ -630,7 +630,7 @@ package identity // pkg/identity
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Keyless(ctx context.Context, k KeylessSetup) // records a setup that reached no SignIn (§3.6); decides nothing
-	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries, and whether a NEGOTIATE names Kerberos (RFC 22 §4.1)
 }
 
 // ServerNames are the installation's own names, the settings' and the directory's
@@ -640,6 +640,7 @@ type ServerNames struct {
 	DNSComputer            string // the gateway host's
 	DNSDomain              string // the realm when joined, else the host's own, or empty
 	Joined                 bool
+	Kerberos               bool   // a key is held for a cifs service name, imported or derived (§3.3)
 }
 
 // KeylessSetup is an SMB session setup the adapter answered without SignIn.
@@ -2467,7 +2468,7 @@ dave, never looked up, is refused at 08:51.
 | store or directory error during resolution | the call fails `ErrUnavailable`, answered as the protocol's retryable error |
 | directory down, entry within grace | served stale, counted (§5.3) |
 | directory down, no fresh-enough entry | refused, counted (§5.3) |
-| keytab missing or unreadable | Kerberos sign-ins fail `ErrUnavailable`; NTLM and `AUTH_SYS` unaffected |
+| keytab missing or unreadable | Kerberos sign-ins fail `ErrUnavailable`; NTLM and `AUTH_SYS` unaffected, and an SMB client that offers both gets NTLM ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)) |
 | PAC that does not verify, or names another SID than the record | `ErrLogonFailure` (§3.4) |
 | context past `Expires` | the expired-credential answer, release calls aside (§3.8) |
 | group closure incomplete or over the cap | the resolution fails; never truncated (§2.5) |

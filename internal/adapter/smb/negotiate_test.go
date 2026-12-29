@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -41,6 +42,10 @@ func revision(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[4:]
 func contexts(r reply) uint16     { return binary.LittleEndian.Uint16(r.body[6:]) }
 func guid(r reply) string         { return string(r.body[8:24]) }
 func capabilities(r reply) uint32 { return binary.LittleEndian.Uint32(r.body[24:]) }
+func mechanisms(r reply) []byte {
+	const lengthAt, bufferAt = 58, 64 // SecurityBufferLength's place, and the buffer's, after the fixed part
+	return r.body[bufferAt:][:binary.LittleEndian.Uint16(r.body[lengthAt:])]
+}
 
 // withID is a captured message under message ID id.
 func withID(msg []byte, id uint64) []byte {
@@ -251,10 +256,10 @@ func TestAChainSpendsEachMembersMessageID(t *testing.T) {
 }
 
 // An SMB1 NEGOTIATE naming "SMB 2.???" is answered the wildcard revision
-// under message ID 0, with the capabilities every dialect has, and the
-// client's SMB2 NEGOTIATE then runs on the same connection; a second SMB1 one
-// closes it. An SMB1 NEGOTIATE naming no SMB2 dialect, or 2.0.2's alone, is
-// closed on with nothing sent (RFC 22 section 3.1).
+// under message ID 0, with the capabilities every dialect has and the server's
+// mechanisms, and the client's SMB2 NEGOTIATE then runs on the same connection; a
+// second SMB1 one closes it. An SMB1 NEGOTIATE naming no SMB2 dialect, or
+// 2.0.2's alone, is closed on with nothing sent (RFC 22 section 3.1).
 func TestAnSMB1Negotiate(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
@@ -263,8 +268,8 @@ func TestAnSMB1Negotiate(t *testing.T) {
 
 	conn := dial(t, a)
 	r := negotiated(t, conn, smb1)
-	if revision(r) != 0x02FF || r.id != 0 || contexts(r) != 0 || capabilities(r) != 0x06 {
-		t.Errorf("answered revision %#x under message ID %d with %d contexts and capabilities %#x; want 0x2ff, 0, 0, 0x6", revision(r), r.id, contexts(r), capabilities(r))
+	if revision(r) != 0x02FF || r.id != 0 || contexts(r) != 0 || capabilities(r) != 0x06 || !bytes.Equal(mechanisms(r), gss.Mechanisms(false)) {
+		t.Errorf("answered revision %#x under message ID %d with %d contexts, capabilities %#x and mechanisms %x; want 0x2ff, 0, 0, 0x6 and NTLM", revision(r), r.id, contexts(r), capabilities(r), mechanisms(r))
 	}
 	if r := negotiated(t, conn, withID(captured(t, "samba-session-negotiate311-request"), 1)); revision(r) != 0x0311 {
 		t.Errorf("the SMB2 NEGOTIATE after it was answered revision %#x, want 0x311", revision(r))

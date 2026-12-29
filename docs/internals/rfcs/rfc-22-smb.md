@@ -815,6 +815,24 @@ one gateway node's memory; a client that loses the node signs in again.
   it needs none even when the first answer asked for one: the server sends none
   and ignores one it receives. Kerberos's two OIDs count as one mechanism. A refusal is
   `STATUS_LOGON_FAILURE`.
+- **The server names its mechanisms first.** The security buffer of every
+  `NEGOTIATE` response, the one to an SMB1 client included, holds SPNEGO's
+  `NegTokenInit2` (MS-SPNG 2.2.1), which **MUST** name Kerberos, under both its
+  OIDs and first, while the installation holds a key for a `cifs` service name,
+  and only then; and NTLM always, since a null or guest session is set up
+  through it even with `identity.ntlm` off. The adapter reads which through
+  `ServerNames` for each `NEGOTIATE`, as it does the names below, since a keytab
+  import, a join and a leave change it while the server runs; while that call
+  fails it names NTLM alone.
+- **The mechanism chosen** is the first of the client's list that the server
+  has, Kerberos or NTLM. It has Kerberos while it holds a key for a `cifs`
+  service name, as the list it names does, and reads that through `ServerNames`
+  before its first answer, the only one that names a mechanism (RFC 4178
+  §4.2.2). A client that offers Kerberos first to a server with no key gets NTLM
+  if it offered it, wherever it sends its ticket; NTLM is then not the first
+  offered and **MUST** prove the list as above. While `ServerNames` fails, the
+  sign-in fails. Once Kerberos is chosen, no answer of `SignIn` is followed by
+  another mechanism, `ErrUnavailable` included.
 - **The `CHALLENGE` names the server.** Its AV pairs (MS-NLMP 2.2.2.1) are the
   names below, `MsvAvTimestamp`, without which a client sends no MIC
   (3.1.5.1.2), and `MsvAvEOL`:
@@ -839,6 +857,26 @@ one gateway node's memory; a client that loses the node signs in again.
   ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) for each `CHALLENGE` and
   keeps none, since a settings change, a join and a leave change them while the
   server runs.
+
+> decision: the server names its mechanisms rather than leave the buffer empty,
+> which MS-SMB2 2.2.4 allows and which leaves the choice to the client. macOS's
+> client then takes the server for one that has NTLM alone: it sends bare NTLMSSP
+> messages, whose choice nothing protects, and never offers Kerberos (`lib/smb/ctx.c` in
+> Apple's published SMB client). Kerberos is not named without a key, so no
+> client asks a KDC for a ticket nothing here can check. The list is a hint: an attacker on
+> the path can shorten it, which 3.1.1's preauthentication hash defeats and 2.1,
+> 3.0 and 3.0.2 do not, as with the client's own list. Overturned if a client is
+> found that signs in only when nothing is named.
+
+> decision: a server with no key for Kerberos answers with NTLM rather than fail
+> the sign-in. A domain's clients offer Kerberos first with its token, so without
+> this a missing keytab would shut out every client whose NTLM the server can
+> check, which RFC 18 leaves unaffected. A server with a key never turns to NTLM
+> over a ticket, whatever `SignIn` says of it: which mechanism a client gets
+> depends on the server's keys alone. The ceiling: while the directory cannot be
+> asked, a client whose ticket needs it cannot sign in, though it has a password.
+> Overturned if a server that lost its keytab must refuse NTLM to a client that
+> offered Kerberos.
 
 > decision: a bare NTLMSSP message is accepted, and a list of NTLM alone with no
 > MIC flagged needs no `mechListMIC`, though RFC 4178 §5 read strictly asks for
@@ -3995,6 +4033,7 @@ service, before any wire suite runs:
 | §16.5 a session in setup | Send a `SESSION_SETUP` for a new session that the server answers `STATUS_MORE_PROCESSING_REQUIRED`, then a related `TREE_CONNECT`: it is refused at `Unwrap` with `STATUS_USER_SESSION_DELETED`, in a record of its own, its response's `SessionId` the new session's, and no tree is connected; a related `CLOSE` in its place is refused, and no open is closed. Then re-authenticate a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `TREE_CONNECT`: it runs as the identity the session already holds. Repeat on an expired session: the `TREE_CONNECT` is refused `STATUS_NETWORK_SESSION_EXPIRED`, §4.1's rule. Bind a second connection to a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `LOGOFF`: it is refused with `STATUS_USER_SESSION_DELETED`, and the session still serves its first connection. | a related member run on a new session that has not finished its setup, or on a connection not yet bound to its session, or one refused on a valid session mid re-authentication |
 | §4.1 a request with no session | On a connection that has negotiated and set up no session, send a `TREE_CONNECT` to a share with `SessionId` 0, then one with a `SessionId` the server never issued: both are `STATUS_USER_SESSION_DELETED`, and no tree is connected. Send an unsigned `CANCEL` with `SessionId` 0 naming no outstanding request, then a `TREE_CONNECT` with `SessionId` 0: the only response is the `TREE_CONNECT`'s `STATUS_USER_SESSION_DELETED`. Once a session is set up, an unsigned `ECHO` with `SessionId` 0 is answered `STATUS_SUCCESS`, and one with a `SessionId` the server never issued is `STATUS_USER_SESSION_DELETED`. | a command that reaches a share without a sign-in; a `CANCEL` answered; an `ECHO` let through on a session the connection does not hold |
 | §4.1 sessions in setup | On one connection holding one authenticated session, send 65 first `SESSION_SETUP`s, each an NTLM `NEGOTIATE` leg, and no `AUTHENTICATE`: the first 64 answer `STATUS_MORE_PROCESSING_REQUIRED` and the 65th `STATUS_INSUFFICIENT_RESOURCES`. Past 60 s, in a `testing/synctest` bubble, the `AUTHENTICATE` for the first is `STATUS_USER_SESSION_DELETED` and a new first leg is answered `STATUS_MORE_PROCESSING_REQUIRED`. After the connection closes, the adapter holds no session in setup. On another connection holding one authenticated session and 64 in setup, re-authenticate the authenticated one and stop after the first leg: the leg is answered `STATUS_MORE_PROCESSING_REQUIRED`, and past 60 s the session still serves a request. A later leg of that re-authentication then tears the session down. Abandon a binding the same way: past 60 s the session still serves its first connection. | sign-in state that piles up when clients never finish, or an abandoned re-authentication that ends a working session |
+| §4.1 mechanisms named | Read the `NEGOTIATE` response's list, to an SMB1 client and on each dialect, on a server with no key, with an `nfs` key alone, with an imported `cifs` key, and joined with a `cifs` name on the machine account, the joined one in what `ServerNames` says: NTLM alone for the first two, Kerberos first for the others. | a macOS client that never offers Kerberos, or one sent to a KDC for a ticket the server cannot check |
 | §4.1 mechanism list | Sign in with NTLM inside SPNEGO with a MIC flagged, with `mechListMIC` intact, altered and removed: only the first succeeds. Offer Kerberos first and fall back to NTLM without `mechListMIC`, and rewrite a Kerberos-first list to NTLM alone with a MIC flagged: both are `STATUS_LOGON_FAILURE`. Sign in with a bare NTLMSSP exchange: it succeeds. | a downgraded mechanism list accepted, or the Linux client refused |
 | §4.1 CHALLENGE names | Read the `CHALLENGE`'s AV pairs and `TargetName` on a server not joined and on a joined one; on the one not joined, change `identity.netbios_name` and read them again: each value is the table's, the new name included. | a name the client echoes that routes nowhere, or a stale one |
 | §4.1 keyless sessions | Send an empty `AUTHENTICATE`; `GUEST` with an empty response and with the empty password's; `guest` with a wrong password; another name with an empty response; an empty user name with a response. Assert a null session that reaches only `IPC$`, two guest sessions, and `STATUS_LOGON_FAILURE` for the last three; and `identity_authentications_total` up by one for `anonymous`, two for `guest` and one for `invalid` ([RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions)). | a failed password that becomes a guest session, a user's sign-in taken for a guest, or a setup the adapter never reports |

@@ -2041,8 +2041,8 @@ type Context struct {
 	Proof   vfs.ProofKind   // how the exchange proved it: Ticket by Kerberos, Secret by NTLM, None for a null or guest session; Identity answers it, so an NTLM context is never reported as a ticket
 	Guest   string          // a guest session's user name as presented, empty in every other context, a null one's too, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1), and reports it (RFC 18 §3.6); never in an Identity
 	Keys    vfs.Keys        // RFC 18 §3.1's Session, Subkey and APRep; Session is NTLM's exported session key, or RFC 4121 §2's context key (the authenticator's subkey when present, since the acceptor sends none); never in an Identity
-	MIC     func(msg []byte) ([]byte, error)            // RFC 4121: krb5i, the RPCSEC_GSS verifier
-	VerifyMIC func(msg, tok []byte) error               // RFC 4121: a peer's MIC token, the RPCSEC_GSS verifier and krb5i
+	MIC     func(msg []byte) ([]byte, error)            // RFC 4121 under Kerberos: krb5i, the RPCSEC_GSS verifier, the mechanism list's MIC; MS-NLMP 3.4.4.2's signature under NTLM: that list's MIC alone
+	VerifyMIC func(msg, tok []byte) error               // a peer's own such token, for the same uses
 	Wrap    func(msg []byte) ([]byte, error)            // RFC 4121 §4.2.6.2's sealed Wrap token, krb5p's: built in msg's array, the message after WrapHeadroom reserved bytes and WrapTailroom more within msg's capacity
 	Unwrap  func(tok []byte) ([]byte, error)            // RFC 4121: krb5p, a peer's Wrap token unsealed in place; the message is a slice of tok
 }
@@ -2086,9 +2086,9 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | --- | --- | --- | --- | --- |
 | Kerberos mechanism: AP-REQ through `Service.SignIn`, AP-REP, subkey | `gss` | `RPCSEC_GSS` `INIT` / `CONTINUE_INIT` | inside SPNEGO in `SESSION_SETUP` | wire format, no secret |
 | NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO, or bare | wire format, no secret |
-| SPNEGO, which composes the two | `gss` | — | `SESSION_SETUP` | wire format, no secret |
+| SPNEGO, which composes the two, and the list of them a server names first | `gss` | — | `SESSION_SETUP`; the list in `NEGOTIATE` | wire format, no secret |
 | `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | one per connection, keyed by session ID | one exchange machine for both |
-| RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
+| per-message tokens: RFC 4121's MIC and wrap, and NTLM's signature | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC` and `VerifyMIC`, inside SPNEGO for the mechanism-list MIC over either; its own keys from `Keys.Session` | RFC 4121 and MS-NLMP 3.4.4, each its mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
 | failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses, or one past the count a connection holds in setup ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)): `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |

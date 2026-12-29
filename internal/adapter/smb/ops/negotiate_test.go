@@ -10,9 +10,12 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // Statuses NEGOTIATE is refused with, written from MS-ERREF 2.3 and MS-SMB2
@@ -21,6 +24,13 @@ const statusNoPreauthOverlap core.Status = 0xC05D0000
 
 var allDialects = settings.VersionRange{Min: "2.1", Max: "3.1.1"}
 
+// withKeytab is a service that holds a key for an SMB service name.
+func withKeytab(t *testing.T) *memory.Service {
+	t.Helper()
+	svc, _ := memory.WithRealm(t, "TEST.REALM", "cifs/nas.test")
+	return svc
+}
+
 // node is the handlers of a node of installation 1, 2, …, 16, whose clock
 // stands at 100 ns past 1970.
 func node() *Handlers {
@@ -28,6 +38,14 @@ func node() *Handlers {
 	for i := range h.Installation {
 		h.Installation[i] = byte(i + 1)
 	}
+	return h
+}
+
+// nodeOver is node over rn's service, which a NEGOTIATE asks for the server's
+// mechanisms.
+func nodeOver(rn *adaptertest.Runner) *Handlers {
+	h := node()
+	h.VFS = rn.Rec
 	return h
 }
 
@@ -54,7 +72,7 @@ func message(t *testing.T, a negotiateRequest) []byte {
 // send is negotiate of a message's bytes, on c, answered at dialect.
 func send(t *testing.T, rn *adaptertest.Runner, c *protocol.Conn, dialect uint16, msg []byte) (core.Status, *negotiateResponse, *protocol.Conn) {
 	t.Helper()
-	rep := smbharness.Row(t, rn, Table(node()), smbharness.Request{
+	rep := smbharness.Row(t, rn, Table(nodeOver(rn)), smbharness.Request{
 		Msg: msg, Version: core.Version(dialect), State: &protocol.State{Conn: c},
 	})
 	if rep.Status != 0 {
@@ -96,8 +114,8 @@ func other(typ uint16, data string) negotiateContext {
 // Each dialect's response to a client that asks every capability holds RFC
 // 22's fixed values, whatever the dialect: signing enabled and required, the
 // three sizes of 8 MiB, the installation's ID as the server's GUID, the
-// node's time and no start time. The connection keeps what the client said of
-// itself.
+// node's time, no start time, and the mechanisms of a server with no keytab.
+// The connection keeps what the client said of itself.
 func TestNegotiateAnswersEachDialect(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	guid := [16]byte{0xA0, 15: 0xAF}
@@ -124,6 +142,7 @@ func TestNegotiateAnswersEachDialect(t *testing.T) {
 		want := negotiateResponse{
 			SecurityMode: 3, DialectRevision: c.dialect, Capabilities: c.caps, ServerGUID: node().Installation,
 			MaxTransactSize: 8388608, MaxReadSize: 8388608, MaxWriteSize: 8388608, SystemTime: 116444736000000001,
+			SecurityBuffer: gss.Mechanisms(false),
 		}
 		if g, w := encoded(t, got), encoded(t, &want); !bytes.Equal(g, w) {
 			t.Errorf("offered %#x: answered\n%+v\nwant\n%+v", c.offered, *got, want)
@@ -332,6 +351,34 @@ func TestNegotiatesBoundHoldsItsLargestReply(t *testing.T) {
 	}
 }
 
+// A NEGOTIATE that comes while the service cannot say what keys it holds is
+// served, and names NTLM alone; the next one asks again, and names Kerberos.
+// Catches a client refused for it, and a list kept from an earlier NEGOTIATE.
+func TestNegotiateReadsItsMechanismsEachTime(t *testing.T) {
+	rn := adaptertest.NewRunnerOver(t, withKeytab)
+	h := nodeOver(rn)
+	rn.Faults.Fail(vfs.OpServerNames, vfs.ErrUnavailable)
+	for i, kerberos := range []bool{false, true} {
+		got, err := h.negotiate(t.Context(), &core.Request{State: &protocol.State{Conn: protocol.NewConn(allDialects)}}, negotiateRequest{Dialects: []uint16{0x0302}})
+		if want := gss.Mechanisms(kerberos); err != nil || !bytes.Equal(got.SecurityBuffer, want) {
+			t.Errorf("NEGOTIATE %d names %x, %v; want %x", i+1, got.SecurityBuffer, err, want)
+		}
+	}
+}
+
+// A server whose one key is for nfs/ names NTLM alone. Catches any key taken for
+// one that checks an SMB client's ticket.
+func TestNegotiateNamesNoKerberosForAnNFSKey(t *testing.T) {
+	rn := adaptertest.NewRunnerOver(t, func(t *testing.T) *memory.Service {
+		svc, _ := memory.WithRealm(t, "TEST.REALM", "nfs/nas.test")
+		return svc
+	})
+	_, got, _ := negotiate(t, rn, allDialects, negotiateRequest{Dialects: []uint16{0x0302}})
+	if want := gss.Mechanisms(false); !bytes.Equal(got.SecurityBuffer, want) {
+		t.Errorf("NEGOTIATE names %x, want NTLM alone, %x", got.SecurityBuffer, want)
+	}
+}
+
 // Each response carries a salt of its own (MS-SMB2 3.3.5.4).
 func TestEachResponsesSaltIsItsOwn(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -347,14 +394,14 @@ func TestEachResponsesSaltIsItsOwn(t *testing.T) {
 }
 
 // The reference server's client gets from this server what it got from that
-// one, but for what the two decide apart: the security mode, the GUID, the
-// capabilities, the time, the security buffer, the credits, and on 3.1.1 the
-// salt and the cipher.
+// one, which holds a keytab too, but for what the two decide apart: the
+// security mode, the GUID, the capabilities, the time, the credits, and on 3.1.1
+// the salt and the cipher.
 func TestNegotiateAgainstTheReferenceServer(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
+	rn := adaptertest.NewRunnerOver(t, withKeytab)
 	for d, version := range map[string]core.Version{"210": 0x0210, "300": 0x0300, "302": 0x0302, "311": 0x0311} {
 		c := protocol.NewConn(allDialects)
-		rep := smbharness.Row(t, rn, Table(node()), smbharness.Request{
+		rep := smbharness.Row(t, rn, Table(nodeOver(rn)), smbharness.Request{
 			Msg: golden(t, "samba-session-negotiate"+d+"-request"), Version: version, State: &protocol.State{Conn: c},
 		})
 		want := golden(t, "samba-session-negotiate"+d+"-reply")
@@ -367,7 +414,7 @@ func TestNegotiateAgainstTheReferenceServer(t *testing.T) {
 		}
 		got, ref := readReply(t, rep.Msg[64:]), readReply(t, want[64:])
 		if got.DialectRevision != ref.DialectRevision || got.MaxReadSize != ref.MaxReadSize || got.MaxWriteSize != ref.MaxWriteSize ||
-			got.MaxTransactSize != ref.MaxTransactSize || got.ServerStartTime != ref.ServerStartTime || len(got.Contexts) != len(ref.Contexts) {
+			got.MaxTransactSize != ref.MaxTransactSize || got.ServerStartTime != ref.ServerStartTime || !bytes.Equal(got.SecurityBuffer, ref.SecurityBuffer) || len(got.Contexts) != len(ref.Contexts) {
 			t.Errorf("%s: answered\n%+v\nthe reference server\n%+v", d, *got, *ref)
 			continue
 		}
