@@ -2920,7 +2920,8 @@ auditing off, so both protocols gate them alike
   are taken from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
   since merging a mode into the ACL the client sent would change it.
   `mode_set_masked` changes only the bits its mask names, as a `chmod` of those
-  bits (`AttrChange.ModeMask`); beside `acl` or `dacl` only the setuid, setgid
+  bits (`AttrChange.ModeMask`), but for the setuid and setgid a truncate beside
+  it clears ([RFC 7 §9.6](rfc-7-namespace-metadata.md#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)); beside `acl` or `dacl` only the setuid, setgid
   and sticky bits of the masked mode are taken.
 - **Entries.** `ACE4_ACCESS_ALLOWED_ACE_TYPE`, `ACE4_ACCESS_DENIED_ACE_TYPE`,
   `ACE4_SYSTEM_AUDIT_ACE_TYPE` and `ACE4_SYSTEM_ALARM_ACE_TYPE` are RFC 19's four

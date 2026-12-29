@@ -547,8 +547,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, openErr(err)
 		}
 	}
+	set := fs.meta.Files().SetAttrs
 	if size && !a.caller.Privileged && !id.Privileged { // those clearSetID clears for
-		ch = clearedUnderMask(f, ch)
+		set = fs.meta.Files().SetAttrsTruncating
 	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
@@ -561,7 +562,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		if rest.Mask&(entity.AttrAccess|entity.AttrAccessNow) != 0 {
 			undo = fs.atimes.drop(accessKey{f.Share, f.ID})
 		}
-		if left, err = fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
+		if left, err = set(ctx, id, t.H, rest, ch.ModeMask, ch.ACL, grant); err != nil {
 			undo()
 			return vfs.WCC{}, storeErr(err)
 		}
@@ -678,33 +679,6 @@ func moved(f vfs.File, ch vfs.Attrs) (c quota.Charge, scopes []vfs.QuotaScope) {
 		scopes = append(scopes, vfs.QuotaGroup)
 	}
 	return c, scopes
-}
-
-// clearedUnderMask is ch, a truncate of f, with the setuid and setgid that a
-// truncate naming no mode clears cleared in its mode's own change, where its
-// mask leaves them out: those f has, and those that the group execute it gives
-// f makes count (RFC 7 §9.6). A bit the mask covers is as ch sets it. An access
-// list in ch gives the permission bits in its mode's place, as the store sets
-// them.
-func clearedUnderMask(f vfs.File, ch vfs.AttrChange) vfs.AttrChange {
-	if ch.ModeMask == nil {
-		return ch
-	}
-	mask := *ch.ModeMask
-	clears := f.Mode &^ f.ClearSetID()
-	f.Mode = f.Mode&^mask | ch.Mode&mask
-	if ch.ACL != nil && ch.ACL.Parts&entity.ACLAccess != 0 {
-		owner := f.Owner
-		if ch.Changes(entity.AttrOwner) {
-			owner = ch.Owner
-		}
-		f.Mode = f.Mode&^entity.ModeRWX | ch.ACL.ACL.Mode(owner)
-	}
-	clears = (clears | f.Mode&^f.ClearSetID()) &^ mask
-	ch.Mode &^= clears
-	mask |= clears
-	ch.ModeMask = &mask
-	return ch
 }
 
 // truncate stages f's size change in the engine, once an unprivileged

@@ -79,6 +79,20 @@ func changed(tx kv.Txn, f *entity.File) {
 // decides the whole change in place of the file's mode or ACL, and its
 // privilege in place of id's (RFC 7 §7.2, RFC 19 §3.5).
 func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet, through *entity.OpenGrant) (entity.File, error) {
+	return f.setAttrs(ctx, id, h, a, modeMask, acl, through, false)
+}
+
+// SetAttrsTruncating is SetAttrs for what a truncate changes beside the size,
+// made by a caller whose truncate clears setuid and setgid (RFC 7 §9.6): it
+// clears them too, but for those a's mode names, in the same transaction, so
+// they are clear before the cut is staged. Group execute counts if the file had
+// it or the change leaves it, which only the ACL a mode merges into can tell.
+func (f Files) SetAttrsTruncating(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet, through *entity.OpenGrant) (entity.File, error) {
+	return f.setAttrs(ctx, id, h, a, modeMask, acl, through, true)
+}
+
+// setAttrs is SetAttrs, and SetAttrsTruncating where truncating says so.
+func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet, through *entity.OpenGrant, truncating bool) (entity.File, error) {
 	if through != nil {
 		id.Privileged = through.Privileged
 	}
@@ -136,10 +150,13 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				return err
 			}
 		}
-		// The bits a mode change names: its mask's, or all of them. The
-		// clears below touch no other bit, so a mask changes only its own
-		// (RFC 7 §2.6).
-		named := entity.ModePerm
+		// The bits a mode change names: its mask's, or all of them; none
+		// without one. The clears below touch no other bit, so a mask changes
+		// only its own (RFC 7 §2.6), but for those a truncate clears.
+		var named uint32
+		if a.Changes(entity.AttrMode) {
+			named = entity.ModePerm
+		}
 		if modeMask != nil {
 			a.Mode = file.Mode&^*modeMask | a.Mode&*modeMask
 			named = *modeMask
@@ -206,6 +223,9 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			if has || acl != nil {
 				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
 			}
+		}
+		if truncating {
+			next.Mode &^= (file.Mode&^file.ClearSetID() | next.Mode&^next.ClearSetID()) &^ named
 		}
 		changed(tx, &next)
 		out = next
