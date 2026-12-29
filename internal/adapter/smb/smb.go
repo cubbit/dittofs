@@ -3,8 +3,10 @@
 package smb
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -13,6 +15,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
+
+// sessionIDs counts the sessions of every adapter this process builds: a node that
+// builds it again keeps its epoch, so a session of the new one must not take the
+// name of one of the old, whose end the node may still be repeating (RFC 22 §4.3).
+var sessionIDs atomic.Uint64
 
 // New builds the SMB adapter, configured: it validates s, refuses Deps
 // missing a required field, naming every one missing, and returns the server
@@ -36,6 +43,12 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if d.Clock != nil {
 		now = d.Clock.Now
 	}
+	epoch := d.NodeEpoch
+	if epoch == nil {
+		epoch = func() uint64 { return 0 }
+	}
+	// No command sets a session up yet, so there is none to end at the service.
+	sessions := protocol.NewRegistry(&sessionIDs, epoch, d.Budgets.Connection, func(context.Context, *protocol.Session, bool) {})
 	t := ops.Table(&ops.Handlers{VFS: d.VFS, Installation: d.Server.Installation, Now: now, Reads: protocol.NewReadPool()})
-	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t)})
+	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t, sessions)})
 }

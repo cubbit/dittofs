@@ -441,6 +441,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	n.drains, n.endDrains = context.WithCancel(context.Background())
 	ad := adapterDeps(n.fs.Timed(), server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
 	ad.DialClient = in.dialClient
+	ad.NodeEpoch = n.open.Epoch
 	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)
 	n.health.Add(&adapterConditions{n})

@@ -44,7 +44,7 @@ type Reply struct {
 // whose members a test runs one by one.
 func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Reply {
 	t.Helper()
-	stages := protocol.New(tab).NewConn(nil)
+	stages := protocol.New(tab, new(protocol.Registry)).NewConn(nil)
 	header := stages.Header
 	rec := &resources.Buf{B: q.Msg}
 	h, err := header.Decode(rec, 0)

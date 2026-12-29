@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/binary"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -18,7 +19,7 @@ const costOfATree = 512
 // newTrees is a session's table over a pool with room for n trees.
 func newTrees(n int64) (*Trees, *resources.Budget) {
 	pool := resources.NewBudget("connection", n*costOfATree)
-	return NewTrees(pool, &FileIDs{}), pool
+	return NewTrees(pool, netip.Addr{}, &FileIDs{}), pool
 }
 
 // mustAdd adds a tree that has to fit.
@@ -80,7 +81,7 @@ func TestASessionHoldsAtMost1024Trees(t *testing.T) {
 // another tree's cost is back: by its disconnect, or with its session.
 func TestATreesCostReturnsHoweverItEnds(t *testing.T) {
 	ts, pool := newTrees(1)
-	other := NewTrees(pool, &FileIDs{})
+	other := NewTrees(pool, netip.Addr{}, &FileIDs{})
 	first := mustAdd(t, ts)
 	if _, err := other.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
 		t.Fatalf("a tree the pool has no room for: %v, want ErrTooManyTrees", err)
@@ -150,6 +151,24 @@ func TestAPathsCostReturnsHoweverItsOpenEnds(t *testing.T) {
 	}
 	files.Remove(last)
 	charged("after a close past the end", 0)
+}
+
+// The trees and the opens' paths of one address hold at most a quarter of the
+// connection-state pool, whatever sessions they are of, and another address still
+// connects one. Catches one client that keeps every other from its shares.
+func TestAnAddressStopsAtAQuarterOfThePool(t *testing.T) {
+	pool := resources.NewBudget("connection", 8*costOfATree) // two for each address
+	greedy, other := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	first, second := NewTrees(pool, greedy, &FileIDs{}), NewTrees(pool, greedy, &FileIDs{})
+	mustAdd(t, first)
+	mustAdd(t, second)
+	if tree, err := first.Add(Tree{}); !errors.Is(err, ErrTooManyTrees) {
+		t.Errorf("a third tree of the address: %+v, %v; want ErrTooManyTrees", tree, err)
+	}
+	if _, err := first.files.Reserve("a"); !errors.Is(err, &vfs.Delay{Cause: vfs.DelayResources}) {
+		t.Errorf("an open's path past the quarter: %v, want a delay for want of resources", err)
+	}
+	mustAdd(t, NewTrees(pool, other, &FileIDs{}))
 }
 
 // A session that ended connects no tree, so none outlives it.
@@ -248,7 +267,7 @@ func TestATreeConnectsReplyNamesItsTree(t *testing.T) {
 		{"a refused TREE_CONNECT", cmdTreeConnect, statusInvalidParameter, 5},
 		{"a READ", cmdRead, 0, 5},
 	} {
-		stages := New(newRouter().table).NewConn(&core.Conn{})
+		stages := New(newRouter().table, noSessions()).NewConn(&core.Conn{})
 		h, err := stages.Header.Decode(&resources.Buf{B: request(c.cmd, 0, 0, 1, 8, 0)}, 0)
 		if err != nil {
 			t.Fatal(err)

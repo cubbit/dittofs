@@ -127,6 +127,8 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R18 | The adapter calls `Disconnect` for a session only when its last channel ends. | MUST | RFC 22 §4.3, RFC 20 §3.2 | T5.2, T5.6 |
 | R19 | A closed connection's in-progress requests are cancelled, and `Disconnect` runs within `OnClose`'s bound; one still failing then is retried through `Deps.Retry`, which holds one per client record per adapter; `ErrStaleClient` counts as success, and after the adapter stops a newer `Gen` ends the repeats. | MUST | RFC 20 §3.2 | T5.4 |
 | R20 | A session's cleanup is complete before a reconnect of that session is served, and it blocks no other session. A reconnect does not wait for a `Disconnect` handed to `Deps.Retry`. | invariant | RFC 20 §3.2 | T5.2, T5.4 |
+| R61 | A session is charged a fixed session cost, 4 KiB until M2 settles it, to the connection-state pool from its start until its cleanup is done; one the pool refuses is not started. | bound | RFC 24 §4.5 | T5.2, T5.3 |
+| R62 | What the sessions of one client address hold, those being set up included, is at most a quarter of the connection-state pool. A session counts for the address of the connection it was started on, and an unfinished sign-in for that of the connection that carries it; past the quarter either is refused as where the pool is full. | bound | RFC 24 §4.5 | T5.2, T5.3, T5.4 |
 | R21 | All channels of a session are on one gateway node. | MUST | RFC 22 §4.2 | T5.6 |
 | R22 | A bind for a session this node does not hold is `STATUS_USER_SESSION_DELETED`. | MUST | RFC 22 §4.2 | T5.6 |
 | R23 | A binding adds the channel to the session only on success; until then every related member of its chain, `LOGOFF` included, is `STATUS_USER_SESSION_DELETED`. | MUST | RFC 22 §16.5 | T5.6 |
@@ -228,13 +230,13 @@ Rules: 2, 7, 12.
 
 - **Track:** A. **Depends on:** E1's `protocol.Session`, E3's key source interface.
 
-**Covers:** R2, R10, R11, R17, R18, R20, R49.
+**Covers:** R2, R10, R11, R17, R18, R20, R49, R61, R62.
 
 **Deliverables:** `protocol/sessions.go`: the node ID and the node epoch read once per new session (§9, point 2), add, look up by connection and by ID, channels, a new session's `Trees` (epic 6, D3), carried by the `Session` a re-authentication publishes and ended with `RemoveAll` at teardown, the key source E3 declares, teardown once at the last channel, and a gate that holds a reconnect of a session until its cleanup ends or its `Disconnect` is handed to `Deps.Retry`; the end of a session is fired once here, and T5.4 decides `Last`, `Gen` and the retries; `ConnInfo.Session` set as §9, point 3 settles.
 
 **Acceptance criteria:** session IDs start at 1 and are never reused in a process; losing one of two channels calls nothing; losing the last calls `Disconnect` once; a slow cleanup of one session delays no other; the registry passes E3's key source conformance suite.
 
-**Tests:** table tests of lookups (a request served on a session another connection set up); two channels closed in both orders and at once under `-race` (a double or missing `Disconnect`); a blocked `Disconnect` with a second session served meanwhile (cleanup blocking every session); leak check.
+**Tests:** table tests of lookups (a request served on a session another connection set up); two channels closed in both orders and at once under `-race` (a double or missing `Disconnect`); a blocked `Disconnect` with a second session served meanwhile (cleanup blocking every session); a pool with room for two sessions, one of them in setup (a session charged only once set up, or a charge given back early or never); two connections of one address at its quarter, and a third of another (a limit for each connection, or one address that keeps every other out); leak check.
 
 Rules: 3, 4, 8, 11.
 
@@ -244,7 +246,7 @@ Rules: 3, 4, 8, 11.
 
 - **Track:** A. **Depends on:** T5.1, T5.2, E3 (key derivation, signing, preauthentication hashes), E4 but T4.3 (`Exchanges`, `gss.Identity`); S6a for the rows that call `SignIn`; T4.3 and S6b for the Kerberos rows.
 
-**Covers:** R1 to R14, R16, R37, R49, R55 to R57, R60.
+**Covers:** R1 to R14, R16, R37, R49, R55 to R57, R60 to R62.
 
 **Deliverables:** the handler and its row, `Unannounced` (RFC 22 §16.5): SPNEGO through one `Exchanges` per connection, keyed by session ID, `SignIn`, keys derived, the final response signed, the identity and `Call` of RFC 22 §16.1, keyless sessions, sessions in setup with their cap and timer, `Established`.
 
@@ -260,7 +262,7 @@ Rules: 3, 7, 8, 9.
 
 - **Track:** A. **Depends on:** T5.2, T5.3.
 
-**Covers:** R19, R20, R29 to R39, R41, R52 to R54, R58, R59.
+**Covers:** R19, R20, R29 to R39, R41, R52 to R54, R58, R59, R62.
 
 **Deliverables:** the per-client count and `Gen`, `Connect` with its `ClientInfo` and callbacks, `Disconnect` from `LOGOFF` and from a closed connection, retries through `Deps.Retry`, the `LOGOFF` handler and row, the record of its own for a guest session and for an all-zero `ClientGuid`, and the release of R54 in open state, with the store call that lists client records.
 

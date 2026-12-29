@@ -1,11 +1,26 @@
 package protocol
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // registry is what sessionsConformance asks of an implementation of Sessions:
@@ -205,7 +220,9 @@ func (r *memRegistry) signInAgain(session uint64, kind SessionKind) {
 }
 
 // roomy is a session's table of trees with room for all a test connects.
-func roomy(files *FileIDs) *Trees { return NewTrees(resources.NewBudget("connection", 1<<20), files) }
+func roomy(files *FileIDs) *Trees {
+	return NewTrees(resources.NewBudget("connection", 1<<20), netip.Addr{}, files)
+}
 
 func (r *memRegistry) end(session uint64) {
 	r.mu.Lock()
@@ -215,4 +232,514 @@ func (r *memRegistry) end(session uint64) {
 
 func TestMemRegistryConforms(t *testing.T) {
 	sessionsConformance(t, func() registry { return newMemRegistry() })
+}
+
+// serving is Registry as sessionsConformance drives it.
+type serving struct{ *Registry }
+
+func (r serving) connect() Sessions { return r.Connect(netip.Addr{}, func(string) {}) }
+
+func (r serving) setUp(on Sessions, h Held) uint64 {
+	c := on.(*ConnSessions)
+	s, err := c.Start()
+	if err != nil {
+		panic(err) // a test's own mistake: its registry has no room, or the connection closed
+	}
+	h.Session, s.Kind = s, SessionAuthenticated
+	c.SetUp(h)
+	return h.Session.ID
+}
+
+// started is a session begun on c, to be set up.
+func started(t *testing.T, c *ConnSessions) *Session {
+	t.Helper()
+	s, err := c.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (r serving) bind(on Sessions, session uint64, by *Signer) { on.(*ConnSessions).Bind(session, by) }
+
+func (r serving) signInAgain(session uint64, kind SessionKind) {
+	was, _ := r.Find(session)
+	now := *was
+	now.Kind = kind
+	r.Renew(&now)
+}
+
+func (r serving) end(session uint64) { _ = r.End(context.Background(), session, true) }
+
+// noSessions is a registry whose sessions have nothing to end at the service.
+func noSessions() *Registry { return endingWith(func(context.Context, *Session, bool) {}) }
+
+// endingWith is a registry with room for 256 sessions, whose end is end.
+func endingWith(end func(ctx context.Context, s *Session, logoff bool)) *Registry {
+	return NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, resources.NewBudget("connection", 1<<20), end)
+}
+
+func TestRegistryConforms(t *testing.T) {
+	sessionsConformance(t, func() registry { return serving{noSessions()} })
+}
+
+// endings is what a registry's end was called with, in order.
+type endings struct {
+	mu  sync.Mutex
+	all []ending
+}
+
+type ending struct {
+	session uint64
+	logoff  bool
+}
+
+func (e *endings) end(_ context.Context, s *Session, logoff bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.all = append(e.all, ending{s.ID, logoff})
+}
+
+func (e *endings) are(t *testing.T, when string, want ...ending) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !slices.Equal(e.all, want) {
+		t.Errorf("%s, ended at the service: %v, want %v", when, e.all, want)
+	}
+}
+
+// A session is named by the node epoch it was started under and by an ID that
+// counts from 1 over every connection, and over every server the process builds, and
+// is never given out again. Catches an ID counted for each connection or server, or
+// one that comes back once its session is gone, and an epoch read once.
+func TestASessionsNameIsGivenOnce(t *testing.T) {
+	epoch := uint64(7)
+	var ids atomic.Uint64
+	server := func() *Registry {
+		return NewRegistry(&ids, func() uint64 { return epoch }, resources.NewBudget("connection", 1<<20), func(context.Context, *Session, bool) {})
+	}
+	r := server()
+	a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+	first := started(t, a)
+	if err := r.End(t.Context(), first.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	epoch = 8
+	second, third := started(t, a), started(t, b)
+	fourth := started(t, server().Connect(netip.Addr{}, func(string) {}))
+	got := []vfs.SessionRef{first.Ref(), second.Ref(), third.Ref(), fourth.Ref()}
+	want := []vfs.SessionRef{{NodeEpoch: 7, ID: 1}, {NodeEpoch: 8, ID: 2}, {NodeEpoch: 8, ID: 3}, {NodeEpoch: 8, ID: 4}}
+	if !slices.Equal(got, want) {
+		t.Errorf("four sessions are named %v, want %v", got, want)
+	}
+}
+
+// A session two connections hold ends once, when the last of them closes, and a
+// LOGOFF beside the closes ends it once too. Catches a first channel lost that ends
+// the session under the other, and two that go at once each taking the other for
+// the last, or neither.
+func TestASessionEndsOnceWithItsLastConnection(t *testing.T) {
+	for _, order := range []string{"first set up, then bound", "first bound, then set up", "at once", "at once, beside a LOGOFF"} {
+		t.Run(order, func(t *testing.T) {
+			for range 200 {
+				var ended endings
+				r := serving{endingWith(ended.end)}
+				a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+				id := r.setUp(a, Held{})
+				r.bind(b, id, nil)
+				var wg sync.WaitGroup
+				switch order {
+				case "at once, beside a LOGOFF":
+					wg.Go(func() { r.end(id) })
+					fallthrough
+				case "at once":
+					wg.Go(func() { a.Close(t.Context()) })
+					wg.Go(func() { b.Close(t.Context()) })
+					wg.Wait()
+				default:
+					if order == "first bound, then set up" {
+						a, b = b, a
+					}
+					a.Close(t.Context())
+					ended.are(t, "with one of its two connections closed")
+					if b.Held(id) == nil {
+						t.Fatal("the connection left holds the session no more")
+					}
+					b.Close(t.Context())
+				}
+				if n := len(ended.all); n != 1 {
+					t.Fatalf("the session was ended %d times, want once", n)
+				}
+				if order != "at once, beside a LOGOFF" {
+					ended.are(t, "with both its connections closed", ending{id, false})
+				}
+				if _, ok := r.Find(id); ok || a.Held(id) != nil || b.Held(id) != nil {
+					t.Fatal("the session is still found once it has ended")
+				}
+			}
+		})
+	}
+}
+
+// While one session's cleanup waits on the service, every other's is done, and
+// sessions are set up and served, whether they were on the connection that closed
+// or on another. Whoever names the one that is ending waits for that cleanup, or
+// until its own context ends, and never runs a second. Catches a cleanup under
+// the registry's lock, or one session's after another's, and a reconnect served
+// before the cleanup of the session it names.
+func TestASlowCleanupHoldsNoOtherSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ended endings
+		const sessions = 50 // many, as a close picks their order at random
+		slow, answered := uint64(1), make(chan struct{})
+		r := serving{endingWith(func(ctx context.Context, s *Session, logoff bool) {
+			if s.ID == slow {
+				<-answered
+			}
+			ended.end(ctx, s, logoff)
+		})}
+		a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+		for range sessions {
+			r.setUp(a, Held{})
+		}
+		closed := make(chan struct{})
+		go func() { a.Close(t.Context()); close(closed) }()
+		synctest.Wait()
+
+		if len(ended.all) != sessions-1 {
+			t.Errorf("ended at the service while session %d waits on it: %v, want the %d others", slow, ended.all, sessions-1)
+		}
+		if _, ok := r.Find(2); ok {
+			t.Error("a session is still found with its cleanup done")
+		}
+		if id := r.setUp(b, Held{}); b.Held(id) == nil {
+			t.Error("a session set up meanwhile is not held")
+		}
+		if s, ok := r.Find(slow); !ok || s == nil {
+			t.Error("the session is not found before its cleanup is done")
+		}
+		if b.Bind(slow, nil) || r.Renew(&Session{ID: slow}) {
+			t.Error("a session that is ending is bound or signed in anew")
+		}
+		gone, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := r.End(gone, slow, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("End, waiting on a cleanup with its context ended, answers %v", err)
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- r.End(t.Context(), slow, true) }()
+		synctest.Wait()
+		select {
+		case err := <-waited:
+			t.Errorf("End answers %v before the session's cleanup is done", err)
+		case <-closed:
+			t.Error("the connection's close returns before the session's cleanup is done")
+		default:
+		}
+		close(answered)
+		if err := <-waited; err != nil {
+			t.Errorf("End, once the cleanup is done, answers %v", err)
+		}
+		<-closed
+		if len(ended.all) != sessions || ended.all[sessions-1] != (ending{slow, false}) {
+			t.Errorf("ended at the service: %v, want session %d last, once and not as a LOGOFF", ended.all, slow)
+		}
+	})
+}
+
+// A session still being set up is held by its own connection alone, with nothing in
+// it, is neither bound nor signed in anew, and ends with nothing to end at the
+// service; one that ended meanwhile is not set up. Catches a setup that completes
+// on a connection that is gone, whose session nothing then ends.
+func TestASessionInSetupEndsWithItsConnection(t *testing.T) {
+	for name, end := range map[string]func(r *Registry, on *ConnSessions, session uint64){
+		"the connection closes": func(_ *Registry, on *ConnSessions, _ uint64) { on.Close(t.Context()) },
+		"it is ended":           func(r *Registry, _ *ConnSessions, session uint64) { _ = r.End(t.Context(), session, true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ended endings
+			r := endingWith(ended.end)
+			a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+			s := started(t, a)
+			if h := a.Held(s.ID); h == nil || *h != (Held{}) {
+				t.Errorf("a session in setup is held as %+v, want with nothing", h)
+			}
+			if got, ok := r.Find(s.ID); !ok || got != nil {
+				t.Errorf("a session in setup is found as %v, %t; want nil, true", got, ok)
+			}
+			if b.Bind(s.ID, nil) || r.Renew(s) {
+				t.Error("a session in setup is bound or signed in anew")
+			}
+			end(r, a, s.ID)
+			if a.SetUp(Held{Session: s}) || a.Held(s.ID) != nil {
+				t.Error("a session that ended is set up")
+			}
+			if _, ok := r.Find(s.ID); ok {
+				t.Error("a session that ended in setup is still found")
+			}
+			ended.are(t, "a session that was never set up")
+		})
+	}
+}
+
+// A setup that completes while its session is ending is refused. Catches one that is
+// told it succeeded and is then ended at the service, by the end of a session in setup.
+func TestASessionThatIsEndingIsNotSetUp(t *testing.T) {
+	var ended endings
+	r := endingWith(ended.end)
+	var s *Session
+	var a *ConnSessions
+	setUp := make(chan bool, 1)
+	a = r.Connect(netip.Addr{}, func(string) { // told once End has taken the session off its connections
+		go func() { setUp <- a.SetUp(Held{Session: s}) }()
+		select {
+		case ok := <-setUp:
+			setUp <- ok
+		case <-time.After(time.Second): // set up, it waits to tell the connection's sessions itself
+		}
+	})
+	s = started(t, a)
+	if err := r.End(t.Context(), s.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if <-setUp {
+		t.Error("a session that is ending is set up")
+	}
+	ended.are(t, "a session that ended in setup")
+}
+
+// A session signed in anew is the one found, and the one ended at the service, from
+// then on, with the trees it had. Catches a renewal the registry keeps on the
+// connections alone, so the end is of the identity before it, one that loses the
+// session's trees, and a LOGOFF told to the service as a lost connection.
+func TestARenewedSessionIsTheOneEnded(t *testing.T) {
+	var ended *Session
+	var asLogoff bool
+	r := serving{endingWith(func(_ context.Context, s *Session, logoff bool) { ended, asLogoff = s, logoff })}
+	id := r.setUp(r.connect(), Held{})
+	before, _ := r.Find(id)
+	trees := before.Trees
+	now := &Session{ID: id, Kind: SessionGuest}
+	if !r.Renew(now) {
+		t.Fatal("a session that is set up is not renewed")
+	}
+	if found, _ := r.Find(id); found != now || found.Trees != trees {
+		t.Errorf("found as %+v, want as renewed, %+v, with trees %p", found, now, trees)
+	}
+	r.end(id)
+	if ended != now || !asLogoff {
+		t.Errorf("ended at the service: %+v, as a LOGOFF %t; want %+v, true", ended, asLogoff, now)
+	}
+}
+
+// A session holds 4 KiB of the connection-state pool from its start until its
+// cleanup is done, set up or not, and one the pool has no room for is refused.
+// Catches a session charged only once it is set up, one whose charge outlives it,
+// and one that makes room while the service still ends it.
+func TestASessionIsChargedUntilItsCleanupIsDone(t *testing.T) {
+	const cost = 4096
+	room := resources.NewBudget("connection", 2*cost)
+	ending := int64(-1)
+	r := serving{NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) { ending = room.Reserved() })}
+	a := r.Connect(netip.Addr{}, func(string) {})
+	charged := func(when string, sessions int64) {
+		t.Helper()
+		if got := room.Reserved(); got != sessions*cost {
+			t.Errorf("%s: %d bytes charged, want %d", when, got, sessions*cost)
+		}
+	}
+	id := r.setUp(a, Held{})
+	charged("one set up", 1)
+	started(t, a)
+	charged("another in setup", 2)
+	if s, err := a.Start(); !errors.Is(err, ErrTooManySessions) {
+		t.Errorf("a third session with room for two: %+v, %v; want ErrTooManySessions", s, err)
+	}
+	r.end(id)
+	if ending != 2*cost {
+		t.Errorf("%d bytes charged while the service ends the first, want %d", ending, 2*cost)
+	}
+	charged("the first ended", 1)
+	started(t, a)
+	charged("a third in its room", 2)
+	a.Close(t.Context())
+	charged("the connection closed", 0)
+}
+
+// A session's trees end with it, before the service is told: each gives back what
+// it was charged, and a TREE_CONNECT still running connects none. Catches trees
+// that outlive their session, and trees charged to a pool of their own, or for
+// another address than the session.
+func TestASessionsTreesEndWithIt(t *testing.T) {
+	room := resources.NewBudget("connection", 1<<20)
+	var left bool
+	r := serving{NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(_ context.Context, s *Session, _ bool) { _, left = s.Trees.Get(1) })}
+	client := netip.MustParseAddr("192.0.2.1")
+	a := r.Connect(client, func(string) {})
+	id := r.setUp(a, Held{})
+	trees, before := a.Held(id).Session.Trees, room.Left(client)
+	mustAdd(t, trees)
+	if got := before - room.Left(client); got != costOfATree {
+		t.Errorf("a tree takes %d bytes of what its session's address has left, want %d", got, costOfATree)
+	}
+	r.end(id)
+	if left {
+		t.Error("the session's tree is connected while the service ends the session")
+	}
+	if tree, err := trees.Add(Tree{}); !errors.Is(err, core.ErrNoSession) {
+		t.Errorf("an ended session connects %+v, %v; want ErrNoSession", tree, err)
+	}
+	if got := room.Reserved(); got != 0 {
+		t.Errorf("%d bytes are charged once the session ended, want none", got)
+	}
+}
+
+// The sessions of one address hold at most a quarter of the connection-state pool,
+// whatever connections they are on, and the next is refused as where the pool is
+// full. Another address still starts one, and one that ends makes room. Catches a
+// limit for each connection, which a client gets round by opening another, and one
+// client that keeps every other from signing in.
+func TestTheSessionsOfAnAddressStopAtAQuarterOfThePool(t *testing.T) {
+	const cost = 4096
+	room := resources.NewBudget("connection", 8*cost) // two for each address
+	r := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {})
+	greedy, other := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	show := func(string) {}
+	a, b, c := r.Connect(greedy, show), r.Connect(greedy, show), r.Connect(other, show)
+	first := started(t, a)
+	if second := started(t, b); first.Addr != greedy || second.Addr != greedy {
+		t.Errorf("the sessions are charged for %v and %v, want %v", first.Addr, second.Addr, greedy)
+	}
+	if s, err := a.Start(); !errors.Is(err, ErrTooManySessions) || !errors.Is(err, resources.ErrAddrQuarter) {
+		t.Errorf("a third session of the address: %+v, %v; want ErrTooManySessions for ErrAddrQuarter", s, err)
+	}
+	if s := started(t, c); s.Addr != other {
+		t.Errorf("the other address's session is charged for %v, want %v", s.Addr, other)
+	}
+	if err := r.End(t.Context(), first.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	started(t, b)
+}
+
+// A connection that closed starts and binds nothing. Catches a request that
+// outlives its connection's close and leaves a session no close will end.
+func TestAClosedConnectionTakesNoSession(t *testing.T) {
+	r := serving{noSessions()}
+	a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+	id := r.setUp(b, Held{})
+	a.Close(t.Context())
+	if s, err := a.Start(); err == nil {
+		t.Errorf("a closed connection starts session %d", s.ID)
+	}
+	if a.Bind(id, nil) {
+		t.Error("a closed connection is bound to a session")
+	}
+}
+
+// A connection shows the sessions that are set up on it or bound to it, in the
+// order they joined, and one no more once it ends. Catches a session shown before
+// its sign-in, one left once it is gone, one shown on another's connection, and one
+// set up or bound a second time, shown twice.
+func TestAConnectionShowsItsSessions(t *testing.T) {
+	r := serving{noSessions()}
+	var onA, onB string
+	a, b := r.Connect(netip.Addr{}, func(s string) { onA = s }), r.Connect(netip.Addr{}, func(s string) { onB = s })
+	shows := func(when, wantA, wantB string) {
+		t.Helper()
+		if onA != wantA || onB != wantB {
+			t.Errorf("%s, the connections show %q and %q; want %q and %q", when, onA, onB, wantA, wantB)
+		}
+	}
+	late := started(t, a)
+	shows("with a session in setup", "", "")
+	r.setUp(a, Held{})
+	a.SetUp(Held{Session: late})
+	shows("with two set up, the later one first", "0000000000000002,0000000000000001", "")
+	b.Bind(2, nil)
+	if a.SetUp(Held{Session: late}) || b.Bind(2, nil) {
+		t.Error("a session is set up again, or bound again to one connection")
+	}
+	r.setUp(b, Held{})
+	shows("with one bound", "0000000000000002,0000000000000001", "0000000000000002,0000000000000003")
+	r.end(2)
+	shows("with the bound one ended", "0000000000000001", "0000000000000003")
+	b.Close(t.Context())
+	shows("with the second closed", "0000000000000001", "")
+}
+
+// welcoming is Protocol that sets a session up on each connection as it opens, as
+// though a client had signed in on it: an input, until SESSION_SETUP signs one in.
+type welcoming struct{ *Protocol }
+
+func (p welcoming) NewConn(c *core.Conn) core.Stages {
+	st := p.Protocol.NewConn(c)
+	if conn := st.Security.(security).conn; c != nil {
+		conn.Negotiated.Store(newEnds().Negotiated.Load())
+		conn.credits.grant(1)
+		serving{p.sessions}.setUp(conn.Sessions, Held{})
+	}
+	return st
+}
+
+// A server lists a connection's sessions with it, and ends them as it closes.
+// Catches a connection's sessions wired to neither.
+func TestAServersConnectionCarriesItsSessions(t *testing.T) {
+	d := adapter.Deps{VFS: memory.New(t), Budgets: budgets()}
+	adaptertest.CheckLeaks(t, d.Budgets)
+	s := settings.DefaultSMB()
+	s.Addrs, s.Port = []netip.Addr{netip.MustParseAddr("127.0.0.1")}, 0
+	ended := make(chan uint64, 1)
+	sessions := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, d.Budgets.Connection, func(_ context.Context, s *Session, _ bool) { ended <- s.ID })
+	tb := newRouter().table
+	tb.Protocol = "smb"
+	srv, err := core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: welcoming{New(tb, sessions)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := srv.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	})
+	c, err := net.Dial("tcp", srv.Addrs()[adapter.Socket{Service: "smb", Network: "tcp"}][0].String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// A reply says the server has the connection.
+	msg := asks(cmdRead, 0, 0, 0, 0)
+	rec, err := wire.AppendFrame(nil, len(msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write(append(rec, msg...)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, make([]byte, wire.FrameHeaderLen)); err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for info := range srv.Connections() {
+		listed = append(listed, info.Session)
+	}
+	if !slices.Equal(listed, []string{"0000000000000001"}) {
+		t.Errorf("the connections list sessions %q, want one, session 1's", listed)
+	}
+	_ = c.Close()
+	select {
+	case id := <-ended:
+		if id != 1 {
+			t.Errorf("the close ended session %d, want 1", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the connection closed and its session was not ended")
+	}
 }

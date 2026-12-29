@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"sync"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -38,8 +39,9 @@ var ErrTooManyTrees = errors.New("smb: no room for another tree in the session")
 // use, and its lock is held for the lookup only, never across a service call
 // (RFC 20 §6.9). Add takes the FileId table's lock under it, never the reverse.
 type Trees struct {
-	pool  *resources.Budget
-	files *FileIDs
+	pool   *resources.Budget
+	client netip.Addr // what its trees are charged for
+	files  *FileIDs
 
 	mu    sync.Mutex
 	last  uint32               // the ID issued last; 0 before the first
@@ -53,10 +55,11 @@ type connected struct {
 }
 
 // NewTrees is the empty table of a session whose opens files keeps, its trees
-// and its opens' paths charged to pool, the node's connection-state budget.
-func NewTrees(pool *resources.Budget, files *FileIDs) *Trees {
-	files.pool = pool
-	return &Trees{pool: pool, files: files, trees: map[uint32]connected{}}
+// and its opens' paths charged for client, its address, to pool, the node's
+// connection-state budget.
+func NewTrees(pool *resources.Budget, client netip.Addr, files *FileIDs) *Trees {
+	files.pool, files.client = pool, client
+	return &Trees{pool: pool, client: client, files: files, trees: map[uint32]connected{}}
 }
 
 // Add charges t, gives it the next ID, enters it in the session's FileId table
@@ -69,10 +72,6 @@ func NewTrees(pool *resources.Budget, files *FileIDs) *Trees {
 // share. 0 is what a request with no tree carries, and is not issued. A
 // session that has used every ID connects no more trees until its client signs
 // in again. Overturned if a client is found that needs small or reused IDs.
-//
-// ponytail: a tree is charged to the pool alone and not to its client's
-// address, so one address's sessions may fill the pool with trees. Charge it
-// through the pool's ReserveFor, once that exists.
 func (t *Trees) Add(tree Tree) (*Tree, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -84,7 +83,7 @@ func (t *Trees) Add(tree Tree) (*Tree, error) {
 	case t.last == lastTreeID:
 		return nil, fmt.Errorf("%w: it has used every tree ID", ErrTooManyTrees)
 	}
-	cost, err := t.pool.Reserve(treeCost)
+	cost, err := t.pool.ReserveFor(t.client, treeCost)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrTooManyTrees, err)
 	}

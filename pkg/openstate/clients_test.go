@@ -1517,8 +1517,8 @@ func TestASecondStartRaisesNoEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next != f.epoch+1 {
-		t.Errorf("the epoch after a refused second Start: next raise %d, want %d", next, f.epoch+1)
+	if next != f.Epoch()+1 {
+		t.Errorf("the epoch after a refused second Start: next raise %d, want %d", next, f.Epoch()+1)
 	}
 }
 

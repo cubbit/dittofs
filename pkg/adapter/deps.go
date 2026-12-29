@@ -71,6 +71,16 @@ type Deps struct {
 	// installation's ID, the same on every node, and this node's ID,
 	// constant for the adapter's life.
 	Server Server
+	// NodeEpoch returns the node's current epoch (RFC 11 §3.1). SMB names a
+	// session by node, node epoch and session ID (RFC 22 §4.3), and NFSv4.1
+	// puts the same epoch in a forwarded request's ID (RFC 21 §11.2): each
+	// reads it as it creates a session and keeps that value for the session's
+	// life, and reads it again to list a node at a new epoch (RFC 14 §2.1).
+	// It is a function, since a cluster node's epoch can rise without a
+	// restart. nil reads as zero, which only a test leaves: sessions of two
+	// processes would then share names. An adapter whose sessions name no node
+	// epoch ignores it.
+	NodeEpoch func() uint64
 	// Clock is the node's time, which a credential's end is judged on: an
 	// RPCSEC_GSS context's ticket and idle time, and each request's expired
 	// credential. nil: the host's. An adapter's timers and deadlines run on

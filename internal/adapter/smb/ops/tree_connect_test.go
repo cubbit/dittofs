@@ -107,7 +107,7 @@ func (f *trees) state(kind protocol.SessionKind, n *protocol.Negotiated) *protoc
 	files := &protocol.FileIDs{}
 	return &protocol.State{
 		Conn: c, Files: files,
-		Session: &protocol.Session{ID: 1, Kind: kind, Trees: protocol.NewTrees(f.pool, files)},
+		Session: &protocol.Session{ID: 1, Kind: kind, Trees: protocol.NewTrees(f.pool, netip.Addr{}, files)},
 	}
 }
 

@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"net/netip"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -11,10 +13,13 @@ var _ core.Protocol = (*Protocol)(nil)
 // Protocol is SMB2 on one listener: the Direct TCP framer and each
 // connection's stages over SMB's one table, every dialect's (RFC 20 §4.7,
 // §4.8).
-type Protocol struct{ table *core.OpTable }
+type Protocol struct {
+	table    *core.OpTable
+	sessions *Registry
+}
 
-// New returns the protocol serving t.
-func New(t *core.OpTable) *Protocol { return &Protocol{table: t} }
+// New returns the protocol serving t, whose connections' sessions are sessions'.
+func New(t *core.OpTable, sessions *Registry) *Protocol { return &Protocol{t, sessions} }
 
 // Framer reads and writes the Direct TCP header (MS-SMB2 2.1).
 func (*Protocol) Framer() core.Framer { return framer{} }
@@ -23,18 +28,22 @@ func (*Protocol) Framer() core.Framer { return framer{} }
 func (p *Protocol) Tables() []*core.OpTable { return []*core.OpTable{p.table} }
 
 // NewConn returns c's stages: the header stage, the security stage and the
-// router over the table, on one Conn of the connection's own, a place for each
-// credit, the codec of what is put off, the table's own errors for a refusal
-// before Route, and the label smb. Every other stage is nil and takes core's
-// default (RFC 20 §4.7). The dialects served are those of the settings.SMB c was
-// accepted with; a c with none, and NewServer's check of the stages, whose c is
-// nil, serve no dialect.
+// router over the table, on one Conn of the connection's own, whose sessions the
+// close lets go of, a place for each credit, the codec of what is put off, the
+// table's own errors for a refusal before Route, and the label smb. Every other
+// stage is nil and takes core's default (RFC 20 §4.7). The dialects served are
+// those of the settings.SMB c was accepted with; a c with none, and NewServer's
+// check of the stages, whose c is nil, serve no dialect.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	var s settings.SMB
+	var client netip.Addr
+	show := func(string) {}
 	if c != nil {
 		s, _ = c.Settings().(settings.SMB)
+		show, client = c.SetSession, c.Remote()
 	}
-	conn := NewConn(s.Dialects)
+	conn, sessions := NewConn(s.Dialects), p.sessions.Connect(client, show)
+	conn.Sessions = sessions
 	return core.Stages{
 		Header:     headerStage{conn},
 		Security:   security{conn},
@@ -44,6 +53,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 		MaxPending: maxPending,
 		Errors:     p.table.Errors,
 		Protocol:   "smb",
+		OnClose:    sessions.Close,
 	}
 }
 
