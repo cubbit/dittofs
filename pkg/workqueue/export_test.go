@@ -84,3 +84,12 @@ func Exited(s *Scheduler) <-chan struct{} {
 // BackoffDelay is the wait after a key's n-th consecutive failure, for failure
 // counts whose waits add up to more than a clock can hold.
 var BackoffDelay = backoffDelay
+
+// SetFailures sets how many times in a row k, which must have an entry, has
+// failed, for counts too high to reach one run at a time.
+func SetFailures(s *Scheduler, src SourceID, k Key, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sources[src].tenants[k.Tenant].entries[k].failures = n
+}

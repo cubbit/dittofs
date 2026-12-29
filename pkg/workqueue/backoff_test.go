@@ -284,7 +284,14 @@ func TestBackoffNeverOverflows(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	t.Run("a key failing 100000 times is retried at the cap", func(t *testing.T) {
-		const failures = 100_000
+		// The first real failures cross every doubling. The count is then set
+		// close to the total, since each real one is a whole trip through the
+		// scheduler.
+		const (
+			failures = 100_000
+			first    = 100
+			last     = 10
+		)
 
 		limit := validTenant().BackoffMax
 		r := newRig(t, newWorkload(), 1)
@@ -293,24 +300,32 @@ func TestBackoffNeverOverflows(t *testing.T) {
 
 		b := r.batch()
 
-		for range failures - 1 {
-			b.report(workqueue.Retry)
-			r.settle()
-			r.clk.Advance(limit)
-			b = r.batch()
+		fail := func(n int) {
+			for range n {
+				b.report(workqueue.Retry)
+				r.settle()
+				r.clk.Advance(limit)
+				b = r.batch()
+			}
 		}
 
+		fail(first)
+		workqueue.SetFailures(r.s, r.src, key(tenantA, 1), failures-last)
+		fail(last - 1)
+
+		// The wait of the last failure is key 1's at n = failures, worked out as
+		// those of waits1 are, so a count that was not set fails here.
 		b.report(workqueue.Retry)
-		r.settle()
-		r.clk.Advance(limit/2 - 1)
-		r.pass()
+		r.retryAfter(56116374053 * time.Nanosecond).finish()
 
-		if st := r.stats(tenantA); st.Backoff != 1 {
-			t.Fatalf("Backoff = %d before half the cap, want 1", st.Backoff)
+		// The counts in between: from the sixth failure on, 1 s doubled is over
+		// the cap, so every wait is in the upper half of the cap.
+		for n := 6; n <= failures; n++ {
+			d := workqueue.BackoffDelay(key(tenantA, 1), n, validTenant().BackoffMin, limit)
+			if d < limit/2 || d > limit {
+				t.Fatalf("wait after failure %d = %v, want %v to %v", n, d, limit/2, limit)
+			}
 		}
-
-		r.clk.Advance(limit - (limit/2 - 1))
-		r.batch().finish()
 	})
 
 	t.Run("the largest cap", func(t *testing.T) {
@@ -971,6 +986,26 @@ func TestPauseKeepsBackoff(t *testing.T) {
 		r.setTenant(tenantA, validTenant())
 		within(t, r.w.batches, "retry at the end of the pause").finish()
 		r.checkGone(0)
+	})
+
+	t.Run("posted after its backoff and deadline ended in the pause", func(t *testing.T) {
+		r := newDeadlineRig(t, 10*time.Second)
+		r.post(k, 0)
+		r.s.Start()
+		r.batch().report(workqueue.Retry)
+		r.settle()
+		r.setTenant(tenantA, pausedTenant())
+		r.pass()
+		r.clk.Advance(10 * time.Second)
+		// The key is pending, so the post merges and marks nothing: the
+		// Expired run is the key's last, even when it fails.
+		r.post(k, 0)
+		r.setTenant(tenantA, validTenant())
+
+		last := within(t, r.w.batches, "last dispatch at the end of the pause")
+		last.checkExpired(t, true)
+		last.report(workqueue.Retry)
+		r.checkGone(1)
 	})
 
 	for failures := range 3 {

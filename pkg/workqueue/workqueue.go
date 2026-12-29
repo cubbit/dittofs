@@ -47,7 +47,8 @@ const (
 	// while it ran or was in backoff. Done resets the key's backoff.
 	Done Outcome = iota
 	// Retry: the key backs off, with jitter, doubling from its tenant's
-	// BackoffMin to BackoffMax.
+	// BackoffMin to BackoffMax. An Expired item does not back off: its key ends
+	// as after a Done.
 	Retry
 	// Throttled backs the key off as Retry does. Once Rate pacing lands, its
 	// tenant's pace also drops until the tenant's next Done.

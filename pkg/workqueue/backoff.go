@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// The bytes backoffDelay hashes for the fields that have no len.
+const (
+	kindBytes  = 1 // Key.Kind
+	countBytes = 8 // the failure count, as a uint64
+)
+
 // backoffDelay is the wait after a key's n-th consecutive failure: drawn from
 // the upper half of lowest doubled n times, never under lowest nor over
 // highest. Doubling stops at highest, so no count overflows it.
@@ -32,7 +38,7 @@ func backoffDelay(k Key, n int, lowest, highest time.Duration) time.Duration {
 		d *= 2
 	}
 
-	b := make([]byte, 0, len(k.Tenant)+1+len(k.ID)+8)
+	b := make([]byte, 0, len(k.Tenant)+kindBytes+len(k.ID)+countBytes)
 	b = append(b, k.Tenant[:]...)
 	b = append(b, k.Kind)
 	b = append(b, k.ID[:]...)
@@ -86,8 +92,8 @@ func (t *tenant) change(c Tenant, now time.Duration) {
 
 // backOff keeps a key whose run failed until its next retry, or until its
 // deadline if that comes first. A failure reported while the tenant is paused
-// waits as the last one counted did, and is not counted, so a pause grows no
-// backoff.
+// waits as the last one counted did, or as a first one where none was, and is
+// not counted, so a pause grows no backoff.
 func (t *tenant) backOff(e *entry, now time.Duration) {
 	if !t.conf.Paused {
 		e.failures++
@@ -157,10 +163,12 @@ func (t *tenant) nextDue(now time.Duration) time.Duration {
 // decision: a source's Deadline counts from the key's first failure since it
 // entered or last succeeded, through a pause too. At it the item is dispatched
 // once more with Expired set, and the key leaves whatever that run reports,
-// unless a post marked it meanwhile, which is new work with no deadline
-// running. It is decided at the dispatch, so what held the item back cannot
-// hide it. Withdraw this if a source with a deadline needs an expired item
-// kept.
+// unless a post marked it meanwhile, which is new work: its deadline starts
+// again at its next failure. Only a key running or in backoff is marked
+// (§6.1.1), so a post that finds it pending, even with its backoff and deadline
+// both over, merges into the Expired item and leaves with it. Expired is
+// decided at the dispatch, so what held the item back cannot hide it. Withdraw
+// this if a source with a deadline needs an expired item kept.
 func (t *tenant) expire(e *entry, now time.Duration) {
 	e.item.Expired = e.expiry > 0 && e.expiry <= now
 
