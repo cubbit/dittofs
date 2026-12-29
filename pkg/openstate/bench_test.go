@@ -3,7 +3,7 @@ package openstate
 import (
 	"fmt"
 	"runtime"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -64,12 +64,12 @@ func BenchmarkHeapPerState(b *testing.B) {
 // BenchmarkChannel is the check of a request's I/O through its open, alone and, as
 // every SMB 3.x request makes it, between the request's entry into the open's channel
 // sequence and its leaving it: one goroutine on one file, 64 on 64 files, and 64 while
-// other machines' sessions end, which walks every reference under the index lock an
-// entry takes three times. RFC 14 §13.3 has locks on 64 files do 0.8 x cores times
-// what one goroutine's do; the index's one mutex keeps I/O below what one does, with
-// the check and without.
+// other machines' sessions end, each of which walks the 10⁵ references of an idle
+// client's opens under the index lock an entry takes three times. RFC 14 §13.3 has
+// locks on 64 files do 0.8 x cores times what one goroutine's do; the index's one
+// mutex keeps I/O below what one does, with the check and without.
 func BenchmarkChannel(b *testing.B) {
-	const files = 64
+	const files, idle = 64, 100_000
 	for _, checked := range []bool{false, true} {
 		for _, c := range []struct {
 			name      string
@@ -105,6 +105,12 @@ func BenchmarkChannel(b *testing.B) {
 					return tab.Checks().CheckIO(ctx, who, on[i], byID(opens[i]), br(0, 1), entity.ReadData)
 				}
 				if c.departing {
+					away := benchMachine(b, tab, "away")
+					for range idle {
+						if _, err := tab.Opens().Open(ctx, away, in(1), OpenRequest{Access: rd, Session: s1}); err != nil {
+							b.Fatal(err)
+						}
+					}
 					stop, done := make(chan struct{}), make(chan struct{})
 					go func() {
 						defer close(done)
@@ -114,8 +120,11 @@ func BenchmarkChannel(b *testing.B) {
 								return
 							default:
 							}
-							left := benchMachine(b, tab, fmt.Sprint("left", i))
-							rec, err := tab.Clients().AddSession(ctx, left.Client, nodeOf(s1), nil, nil)
+							left, err := connectMachine(tab, fmt.Sprint("left", i))
+							var rec Client
+							if err == nil {
+								rec, err = tab.Clients().AddSession(ctx, left.Client, nodeOf(s1), nil, nil)
+							}
 							if err == nil {
 								_, err = tab.Clients().Disconnect(ctx, left.Client, s1, SessionEnd{Last: true, Gen: rec.Reach.GenOf(nodeOf(s1))})
 							}
@@ -129,25 +138,18 @@ func BenchmarkChannel(b *testing.B) {
 				}
 				b.ReportAllocs()
 				b.ResetTimer()
-				if c.on == 1 {
-					for range b.N {
-						if err := request(0); err != nil {
-							b.Fatal(err)
+				var wg sync.WaitGroup
+				for i := range c.on {
+					wg.Go(func() {
+						for range (b.N + i) / c.on { // b.N in all
+							if err := request(i); err != nil {
+								b.Error(err)
+								return
+							}
 						}
-					}
-					return
+					})
 				}
-				var next atomic.Int64
-				b.SetParallelism(max(1, files/runtime.GOMAXPROCS(0)))
-				b.RunParallel(func(pb *testing.PB) {
-					i := int(next.Add(1)) % files
-					for pb.Next() {
-						if err := request(i); err != nil {
-							b.Error(err)
-							return
-						}
-					}
-				})
+				wg.Wait()
 			})
 		}
 	}
@@ -200,16 +202,22 @@ func benchClient(b *testing.B, tab *Table, name string) Caller {
 
 // benchMachine connects the SMB client of the machine name and answers a caller of it.
 func benchMachine(b *testing.B, tab *Table, name string) Caller {
+	who, err := connectMachine(tab, name)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return who
+}
+
+// connectMachine is benchMachine for a goroutine that may not end the benchmark.
+func connectMachine(tab *Table, name string) (Caller, error) {
 	c := smbMachine(name)
 	p, err := tab.Clients().Propose(ctx, c, addr)
 	if err != nil {
-		b.Fatal(err)
+		return Caller{}, err
 	}
 	id, _, err := tab.Clients().Connect(ctx, c, &p)
-	if err != nil {
-		b.Fatal(err)
-	}
-	return Caller{Client: id, Principal: entity.NewUser(), Sessioned: true, Caps: caps.SMBCaps}
+	return Caller{Client: id, Principal: entity.NewUser(), Sessioned: true, Caps: caps.SMBCaps}, err
 }
 
 // liveHeap is the heap still reachable after a collection.

@@ -347,7 +347,9 @@ type Call struct {
 
 // ChannelCheck is the check of an SMB request against the channel sequence of
 // the open its FileId names (RFC 17 §3.0): the call is judged before it does
-// anything, and counted in flight until it returns. A zero Open asks for none,
+// anything, and counted in flight until it returns. Open is the open the call
+// itself goes through where it takes one, a copy's or a clone's destination,
+// and the service does not compare the two. A zero Open asks for none,
 // as every NFS call, every call of an SMB dialect before 3.0 and a CREATE
 // leave it; a CREATE's Seq becomes the first of the open it makes.
 type ChannelCheck struct {

@@ -152,7 +152,14 @@ func (fs *Filesystem) Unwatch(ctx context.Context, c vfs.Call, w vfs.WatchID) er
 		return err
 	}
 	if c.Channel.Open != 0 {
-		leave, err := fs.inChannel(ctx, c, who)
+		// The watch's caller holds the open its request came through, as the
+		// principal their share admitted it as: a guest is each share's own
+		// Anonymous there, and who is resolved on no share.
+		as := who
+		if h, ok := fs.watchers.held(c.Client, w); ok {
+			as.Principal = h.caller.Mapped
+		}
+		leave, err := fs.inChannel(ctx, c, as)
 		if err != nil {
 			return err
 		}

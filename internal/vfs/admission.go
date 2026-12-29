@@ -118,10 +118,11 @@ func (fs *Filesystem) admit(ctx context.Context, c vfs.Call, share entity.ShareI
 // open's channel sequence, and counts it in flight there until it is left: a
 // stale call that sets Refuse is StateStaleChannel (RFC 17 §3.0). The attempts
 // of a call held behind a clone are one call, judged at the first and counted
-// until the last returns, and so are the two ends of a copy.
+// until the last returns.
 //
 // decision: a call of no share is judged only where the request it serves names
-// an open: AckRecall and Unwatch. A Find made for a SET_INFO is not, as the
+// an open: Unwatch, and AckRecall of a grant that opens are under, as a
+// delegation is no SMB client's. A Find made for a SET_INFO is not, as the
 // change it precedes is judged. Overturned if a request naming an open comes to
 // be served by such a call alone.
 func (fs *Filesystem) inChannel(ctx context.Context, c vfs.Call, who openstate.Caller) (leave func(), err error) {

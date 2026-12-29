@@ -85,11 +85,11 @@ func (fs *Filesystem) copyOrClone(ctx context.Context, c vfs.Call, a vfs.CopyArg
 // copyOrCloneOnce is one attempt of copyOrClone, run again by held. A copy
 // answers the engine's count and verifier; a clone leaves both zero.
 func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (vfs.CopyResult, error) {
-	if op == vfs.OpClone && len(a.Extents) != 1 {
-		return vfs.CopyResult{}, vfs.ErrInvalid
-	}
-	src, dst := spans(a.Extents)
-	sa, srelease, err := fs.admitRef(ctx, c, a.Src, 0)
+	// The channel is the destination's, so its share's admission judges it, as the
+	// caller that share admits: the source's may be another.
+	from := c
+	from.Channel = vfs.ChannelCheck{}
+	sa, srelease, err := fs.admitRef(ctx, from, a.Src, 0)
 	if err != nil {
 		return vfs.CopyResult{}, err
 	}
@@ -99,6 +99,10 @@ func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.Cop
 		return vfs.CopyResult{}, err
 	}
 	defer drelease()
+	if op == vfs.OpClone && len(a.Extents) != 1 {
+		return vfs.CopyResult{}, vfs.ErrInvalid
+	}
+	src, dst := spans(a.Extents)
 	held, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(a.Src.Handle)), lockorder.Key(fileOf(a.Dst.Handle))}})
 	if err != nil {
 		return vfs.CopyResult{}, errContended

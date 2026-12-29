@@ -777,9 +777,11 @@ reference, counts as no activity.
 **A call whose `Channel` names an open is checked against that open's channel
 sequence.** `Channel.Open` is the open the request's FileId names, stated apart
 from the call's other arguments because a method such as `GetAttr` takes a
-handle and names no open; a zero `Open` asks for no check, as every NFS call,
-every call at an SMB dialect before 3.0 and a `CREATE` leave it, and the
-`Seq` of a `CREATE` that makes an open becomes that open's first. `Seq` is the
+handle and names no open. For a method that takes an open it is that open, a
+copy's or a clone's destination, whose FileId an `IOCTL` names; the service does
+not compare the two. A zero `Open` asks for no check, as every NFS call, every
+call at an SMB dialect before 3.0 and a `CREATE` leave it, and the `Seq` of a
+`CREATE` that makes an open becomes that open's first. `Seq` is the
 request's channel sequence, `Replay` its replay flag, and `Refuse` says that a
 stale request is refused, which the adapter knows from the command and the
 service cannot: one `GetAttr` serves a `QUERY_INFO`, which runs when stale, and
@@ -787,10 +789,12 @@ an `IOCTL`, which does not
 ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)).
 
 The service checks after admission (§4.9) and before anything else the call
-does, at the primary of the open's file, through `Opens.Channel`, which counts
-the call in flight until it returns; a call another primary coordinates, a
-`Rename` say, is checked there in its prepare and counted until its hold ends,
-by the outcome or at the hold's deadline. A stale call with `Refuse` set is
+does, as the caller the open's share admits: the destination's for a copy between
+two shares, which may take a guest for different principals, and the watch's own
+for an `Unwatch`. It checks at the primary of the open's file, through
+`Opens.Channel`, which counts the call in flight until it returns; a call another
+primary coordinates, a `Rename` say, is checked there in its prepare and counted
+until its hold ends, by the outcome or at the hold's deadline. A stale call with `Refuse` set is
 answered `StateError` `StaleChannel` and changes nothing but the open's
 sequence and counts, which a refused replay under a newer sequence still moves
 ([RFC 22 §6.5](rfc-22-smb.md#6.5%20Replay)); without it the call
@@ -1640,8 +1644,12 @@ An open-state call is named by its RFC 14 view (§2.3); `openstate.Clients` is
 qualified so as not to read as the store's `metadata.Clients`, and a bare
 `Opens` is RFC 14's view too, never the store's `metadata.Opens`
 ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)).
-Every method first calls `Opens.Channel` when the call's `Channel` names an open
-([§3.0](#3.0%20Value%20types)), which the rows do not repeat.
+Every method that runs on a share, `AckRecall` and `Unwatch` first call
+`Opens.Channel` when the call's `Channel` names an open
+([§3.0](#3.0%20Value%20types)), which the rows do not repeat. A method on a client's
+record, `ListShares` and `Find` do not: no request that names an open is served by one
+alone. So a stale `SET_INFO` may still have `Find` record a directory principal
+before its change is refused.
 
 | Method | Metadata calls (RFC 7, RFC 6, RFC 14, RFC 16, RFC 12) | Engine calls (RFC 8) | Runs at |
 | --- | --- | --- | --- |

@@ -72,8 +72,10 @@ func mine(who Caller, c entity.ClientID, sessioned bool) error {
 // instance.
 //
 // ponytail: one mutex guards the reference index for every file, so mints and
-// resolves on different files serialise on it. Split it by shard like files
-// when step-wait time on unrelated files shows contention on idx.
+// resolves on different files serialise on it, and I/O through opens gains
+// nothing from more cores (BenchmarkChannel). Split it by the reference's token
+// and byID by the open's ID before SMB clients read and write through their
+// channels; a split by shard leaves the files of one share on one mutex.
 func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessioned bool, s ShardID, typ StateType, under func(StateRef) error) (StateRef, error) {
 	var b [8]byte
 	for {
