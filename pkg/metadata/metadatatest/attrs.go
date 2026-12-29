@@ -1618,6 +1618,63 @@ func testModeMask(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §2.4: execute given to a file that has setuid or setgid leaves only the bits
+// its caller may set, given under a mask that names neither bit or by an access list.
+// Catches a program made of such a file by one who may not make it by setting the
+// bit, and a bit lost that was in effect before, that still is not, or that is a
+// directory's.
+func testExecuteBesideSetID(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	staff := f.group("staff")
+	alice, bob := f.member("alice", entity.Principal{}), f.member("bob", entity.Principal{})
+	erin, dave := f.member("erin", entity.Principal{}, staff), f.member("dave", entity.Principal{}, staff)
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	for i, c := range []struct {
+		name       string
+		owner, by  entity.Identity
+		kind       func(uint32) metadata.NewFile
+		mode, give uint32
+		want       uint32
+	}{
+		{"its owner, not in its group", alice, alice, regular, 0o2640, 0o010, 0o650},
+		{"its owner, in its group", erin, erin, regular, 0o2640, 0o010, 0o2650},
+		{"its owner, to all", alice, alice, regular, 0o4640, 0o111, 0o4751},
+		{"another, not in its group", alice, bob, regular, 0o6640, 0o010, 0o650},
+		{"another, in its group", alice, dave, regular, 0o2640, 0o010, 0o650},
+		{"another, not to its group", alice, bob, regular, 0o6640, 0o001, 0o2641},
+		{"another, read alone", alice, bob, regular, 0o6640, 0o004, 0o6644},
+		{"another, beside both in effect", alice, bob, regular, 0o6750, 0o001, 0o6751},
+		{"another, beside setuid in effect", alice, bob, regular, 0o6700, 0o010, 0o4710},
+		{"a privileged caller", alice, f.admin, regular, 0o6640, 0o110, 0o6750},
+		{"another, on a directory", alice, bob, directory, 0o6640, 0o010, 0o6650},
+	} {
+		for form, change := range map[string]func(entity.Handle, *entity.OpenGrant) (entity.File, error){
+			"under a mask": func(h entity.Handle, through *entity.OpenGrant) (entity.File, error) {
+				return files.SetAttrs(ctx, c.by, h, entity.Attrs{}.WithMode(c.give), &c.give, nil, through)
+			},
+			"by an access list": func(h entity.Handle, through *entity.OpenGrant) (entity.File, error) {
+				list := entity.ACLFromMode((c.mode|c.give)&entity.ModeRWX, c.kind(0).Type == entity.Directory)
+				return files.SetAttrs(ctx, c.by, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: list, Parts: entity.ACLAccess}, through)
+			},
+			"by a whole ACL": func(h entity.Handle, _ *entity.OpenGrant) (entity.File, error) {
+				return files.SetACL(ctx, c.by, h, entity.ACLFromMode((c.mode|c.give)&entity.ModeRWX, false))
+			},
+		} {
+			if form == "by a whole ACL" && c.by.Principal != c.owner.Principal && !c.by.Privileged {
+				continue // SetACL takes no open, and the file grants no one else the right
+			}
+			h, file := f.create(c.owner, pub, fmt.Sprintf("%d %s", i, form), c.kind(0o600))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(staff), nil, nil, nil)))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(c.mode), nil, nil, nil)))
+			got, err := change(h, &entity.OpenGrant{File: file.ID, Granted: entity.WriteACL, Privileged: c.by.Privileged})
+			if err != nil || got.Mode != c.want {
+				t.Errorf("%s, %s: %o given to a %o file left %o, %v; want %o", c.name, form, c.give, c.mode, got.Mode, err, c.want)
+			}
+		}
+	}
+}
+
 // RFC 7 §2.1: a change of flags under a mask changes only the flags the mask
 // names, and an empty mask none; one with no mask replaces them all.
 func testFlagMask(t *testing.T, kvo Opener) {

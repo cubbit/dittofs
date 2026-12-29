@@ -223,6 +223,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			if has || acl != nil {
 				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
 			}
+			next.Mode &^= setIDRefused(id, file, next)
 		}
 		if truncating {
 			next.Mode &^= (file.Mode&^file.ClearSetID() | next.Mode&^next.ClearSetID()) &^ named
@@ -235,6 +236,26 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		return putFile(tx, stored, next)
 	})
 	return out, err
+}
+
+// setIDRefused is the setuid and setgid that a change of was to next by id puts
+// in effect and id may not set: execute given beside a bit makes a program of the
+// file, as setting the bit does (RFC 7 §2.4). Setuid is in effect once anybody may
+// execute the file, setgid once its group may: it marks mandatory locking until
+// then. A directory runs nothing.
+func setIDRefused(id entity.Identity, was, next entity.File) uint32 {
+	const execute, groupExecute = 0o111, 0o010
+	if next.IsDir() || id.Privileged {
+		return 0
+	}
+	var begun uint32
+	if id.Principal != was.Owner && was.Mode&execute == 0 && next.Mode&execute != 0 {
+		begun |= entity.ModeSetuid
+	}
+	if (id.Principal != was.Owner || !id.InGroup(next.Group)) && was.Mode&groupExecute == 0 && next.Mode&groupExecute != 0 {
+		begun |= entity.ModeSetgid
+	}
+	return begun
 }
 
 // OverwriteMarkers sets the markers of the file h names that mask names to what
@@ -689,8 +710,9 @@ func aclOf(r kv.Reader, f entity.File) (entity.ACL, error) {
 
 // SetACL stores an ACL whole, both lists and their flags, and the mode it
 // implies, in one transaction, so the two always agree. Setuid, setgid and
-// sticky are kept from the file. It is refused as a set naming every part
-// would be (entity.ACLSet.Check), and asks write the ACL alone, not the
+// sticky are kept from the file, but for the ones a set through SetAttrs
+// clears. It is refused as a set naming every part would be
+// (entity.ACLSet.Check), and asks write the ACL alone, not the
 // system-security right the audit list asks of a client: a client's set
 // goes through SetAttrs, which asks each part's own.
 func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, acl entity.ACL) (entity.File, error) {
@@ -711,14 +733,15 @@ func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, 
 		if err := authorize(tx, id, file, entity.WriteACL); err != nil {
 			return err
 		}
-		was := file.Version
+		was := file
 		file.Mode = file.Mode&^entity.ModeRWX | acl.Mode(file.Owner)
+		file.Mode &^= setIDRefused(id, was, file)
 		changed(tx, &file)
 		if err := tx.Set(aclKey(share, file.ID), encodeACL(acl)); err != nil {
 			return err
 		}
 		out = file
-		return putFile(tx, was, file)
+		return putFile(tx, was.Version, file)
 	})
 	return out, err
 }
