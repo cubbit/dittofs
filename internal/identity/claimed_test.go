@@ -59,14 +59,17 @@ func TestClaimedRootByUIDAndGIDZero(t *testing.T) {
 
 // A root squash reads a claimed gid 0 as gid 65534, primary or supplementary,
 // and leaves the caller itself and its other gids; no other squash does.
-// Catches a caller of a root-squashed share left in root's group, or put in no
-// group, which a deny naming gid 65534 would then miss.
+// Catches a caller of a root-squashed share left in root's group, put in the
+// group of the share's Anonymous, or put in none, which a deny naming gid 65534
+// would then miss.
 func TestARootSquashReadsGIDZeroAsAnonymouss(t *testing.T) {
 	r := newResolving(t)
 	alice := entity.User{Principal: entity.NewUser(), Name: "alice", IDs: fileIDs("1000")}
 	r.user(t, alice, 0)
 	eng := r.group(t, "eng", "")
 	engGID := gidOf(t, r, eng)
+	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: fileIDs("60000"), Primary: r.group(t, "guests", "")}
+	r.user(t, nobody, 0)
 	root, anonymous := entity.RootGroupPrincipal, entity.AnonymousGroupPrincipal
 	for _, c := range []struct {
 		name    string
@@ -85,7 +88,7 @@ func TestARootSquashReadsGIDZeroAsAnonymouss(t *testing.T) {
 		slices.SortFunc(c.groups, func(a, b entity.Principal) int {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), bytes.Compare(a.ID[:], b.ID[:]))
 		})
-		share := entity.SharePolicy{Share: r.sharing(t, grantTo(entity.Everyone, entity.AccessReadWrite)), Squash: c.squash, ManageGIDs: c.managed, Anonymous: entity.AnonymousPrincipal}
+		share := entity.SharePolicy{Share: r.sharing(t, grantTo(entity.Everyone, entity.AccessReadWrite)), Squash: c.squash, ManageGIDs: c.managed, Anonymous: nobody.Principal}
 		got, err := r.srv.Resolve(t.Context(), c.id, share, pid.ReadOnlyNotNarrowed)
 		if err != nil || got.Principal != alice.Principal || got.Group != c.group || !slices.Equal(got.Groups, c.groups) {
 			t.Errorf("gid 0 as %s: %+v, %v; want alice, the group %v and the groups %v", c.name, got, err, c.group, c.groups)

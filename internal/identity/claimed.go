@@ -62,7 +62,7 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principa
 // group a deny entry names (RFC 18 §7.3).
 //
 // decision: where squash is SquashRoot, a claimed gid 0 is read as gid 65534,
-// as Linux's root_squash reads it: the caller is never in root's group, and a
+// Linux's default for root_squash: the caller is never in root's group, and a
 // deny naming gid 65534 reaches it. It is that group whatever the share's
 // Anonymous is, as the caller keeps its own principal and must not gain the
 // groups of another. Overturned if an operator needs a gid of its own there, as

@@ -2725,12 +2725,14 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
   not.** It maps to anonymous (§2.1) and, unsquashed, keeps its claimed gids as
   any claimed uid does, as the Linux kernel NFS server passes it through.
 - **A root squash reads a claimed gid 0 as gid 65534**, the primary gid and each
-  supplementary one, as the Linux kernel NFS server does. The caller stays the
+  supplementary one, as the Linux kernel NFS server does with its default
+  `anongid`. The caller stays the
   principal its uid maps to, with its other groups, and is in anonymous's group
   in place of root's. It is that group whatever the share's `Anonymous` is.
 - **Anonymous is a principal, not a number.** It defaults to the well-known
   anonymous principal (§2.1). An operator who wants the effect of
-  `anonuid=1000,anongid=1000` names the user whose uid is 1000. A deleted
+  `anonuid=1000,anongid=1000` on the callers it squashes names the user whose uid
+  is 1000. A deleted
   `Anonymous` fails admission closed: calls the policy would squash are refused.
 - Squashing applies to every protocol alike; `all` over SMB makes every session
   act as anonymous on that share. The default for a new share is `root`.
