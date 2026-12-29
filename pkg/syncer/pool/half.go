@@ -489,10 +489,6 @@ func (h *half) dispatch() {
 			// leaver is ever proved to wait.
 			cl.fl = nil
 			cl.f.p.enterHeld()
-			// Only a demand spends the budget's reserve (RFC 3 §2.4), read
-			// from the class the entry is dispatched in, not the one it
-			// queued in, and under the lock, as a promotion sets it.
-			fl.l.demand = e.Class == sched.Demand
 			go fl.run()
 			continue
 		}

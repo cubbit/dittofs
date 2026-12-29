@@ -20,10 +20,12 @@ import (
 func init() {
 	rows = append(rows,
 		row{name: "§4.1 verification", needs: []string{"Flip"}, body: verification},
-		row{name: "§2.4 verification re-get: flipped once", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 1) }},
-		row{name: "§2.4 verification re-get: flipped on every get", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 0) }},
-		row{name: "§2.4 verification re-get: an encrypted body flipped once", mode: encryptMode, needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 1) }},
-		row{name: "§2.4 verification re-get: an encrypted body flipped on every get", mode: encryptMode, needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 0) }},
+		row{name: "§2.4 verification re-get: flipped once", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 1, false) }},
+		row{name: "§2.4 verification re-get: flipped on every get", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 0, false) }},
+		row{name: "§2.4 verification re-get: a ranged fetch flipped once", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 1, true) }},
+		row{name: "§2.4 verification re-get: a ranged fetch flipped on every get", needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 0, true) }},
+		row{name: "§2.4 verification re-get: an encrypted body flipped once", mode: encryptMode, needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 1, false) }},
+		row{name: "§2.4 verification re-get: an encrypted body flipped on every get", mode: encryptMode, needs: []string{"Flip"}, body: func(t *testing.T, e Env) { reGet(t, e, 0, false) }},
 		row{name: "§2.4 verification re-get: a past-the-end refusal", needs: []string{"Fail"}, body: pastTheEnd},
 		row{name: "§4.2 yield at once", needs: []string{"Hold"}, body: yieldAtOnce},
 	)
@@ -166,13 +168,16 @@ func verification(t *testing.T, e Env) {
 // the rest's: flipped on the first get alone (times 1), every chunk is
 // yielded once, verified, with no error; flipped on every get (times 0),
 // remote.ErrCorrupt is reported after exactly two gets of its range. Either
-// way the store's Stats count one verify retry. A fetch that never re-gets,
-// or re-gets twice, fails it (RFC 3 §2.4, §7.1).
+// way the store's Stats count one verify retry. The fetch asks for the whole
+// block, or, ranged, for every chunk's range, whose get carries no service
+// checksum. A fetch that never re-gets, re-gets twice, or re-gets from its
+// first range, yielding the chunks before the bad one again, fails it (RFC 3
+// §2.4, §7.1).
 //
 // decision: the row does not check that the re-get takes no budget token,
 // which the syncer's Stats do not show; the pool's own resume tests read
 // the bucket.
-func reGet(t *testing.T, e Env, times int) {
+func reGet(t *testing.T, e Env, times int, ranged bool) {
 	g := &gets{Store: e.Store}
 	e.Store = g
 	id, f := openFlow(t, e)
@@ -184,7 +189,12 @@ func reGet(t *testing.T, e Env, times int) {
 	given(t, ok, "a flip of a get")
 	defer undo()
 
-	got, errs := drain(t, f.Fetch(t.Context(), p.Name, nil, p.Census()))
+	var ask []remote.ChunkRange // nil asks for the whole block
+	if ranged {
+		ask = ranges
+	}
+
+	got, errs := drain(t, f.Fetch(t.Context(), p.Name, ask, p.Census()))
 
 	want := cs
 	if times == 0 {
@@ -201,8 +211,8 @@ func reGet(t *testing.T, e Env, times int) {
 		t.Errorf("Fetch yielded chunks %x, want %x, each verified and once", hashes(got), hashes(want))
 	}
 
-	if asked, want := g.asked(), [][]remote.ChunkRange{nil, ranges[bad:]}; !slices.EqualFunc(asked, want, slices.Equal) {
-		t.Errorf("Fetch asked the store for %v, want %v: the whole block, then chunk %d's range and the rest once", asked, want, bad)
+	if asked, want := g.asked(), [][]remote.ChunkRange{ask, ranges[bad:]}; !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("Fetch asked the store for %v, want %v: what it was asked for, then chunk %d's range and the rest once", asked, want, bad)
 	}
 
 	if st := storeStats(t, e.Syncer.Stats().Fetch, id); st.Retries != (syncer.Retries{Verify: 1}) {

@@ -299,6 +299,32 @@ func TestACutGetFailsAfterExactlyItsBytes(t *testing.T) {
 	}
 }
 
+// A short get's reader yields exactly the bytes before its end, then io.EOF
+// with no error, a body shorter than the cut yielded whole; closing it ends
+// the get in the store's record.
+func TestAShortGetEndsAfterExactlyItsBytes(t *testing.T) {
+	for _, after := range []int{0, 1, 37, len(first) - 1, len(first), len(first) + 1} {
+		t.Run(fmt.Sprint(after), func(t *testing.T) {
+			s, w := wrapped()
+			mustPut(t, s, blockA, first)
+			w.Inject(memory.Rule{Op: "get"}, memory.Short(int64(after)))
+
+			got, err := readThrough(t, w, blockA)
+			if err != nil {
+				t.Errorf("reading a get short after %d bytes: error %v, want none", after, err)
+			}
+
+			if want := first[:min(after, len(first))]; !bytes.Equal(got, want) {
+				t.Errorf("a get short after %d bytes yielded %d bytes, want the block's first %d", after, len(got), len(want))
+			}
+
+			if l := s.Load(); l.InFlight != 0 {
+				t.Errorf("InFlight after a short get's reader closed: %d, want 0", l.InFlight)
+			}
+		})
+	}
+}
+
 // gatedReader closes entered on its first Read, then blocks there until
 // release closes and yields r. A put over it is in the store's call, and in
 // its record of calls in flight, once entered closes, since the store records
@@ -478,6 +504,8 @@ func TestInjectPanicsOnAnEffectItsOpCannotTake(t *testing.T) {
 		{memory.Rule{Op: "get"}, memory.Lose(), []string{"Lose", "get"}},
 		{memory.Rule{Op: "health"}, memory.Lose(), []string{"Lose", "health"}},
 		{memory.Rule{Op: "health"}, memory.Cut(1), []string{"Cut", "health"}},
+		{memory.Rule{Op: "put"}, memory.Short(1), []string{"Short", "put"}},
+		{memory.Rule{Op: "health"}, memory.Short(1), []string{"Short", "health"}},
 		{memory.Rule{Op: "delete"}, memory.Fail(remote.ErrTransient), []string{"Fail", "delete"}},
 		{memory.Rule{Op: "put", Dir: remote.DirPut}, memory.Fail(remote.ErrTransient), []string{"Fail", "put"}},
 		{memory.Rule{Op: "put", From: -1}, memory.Lose(), []string{"Lose", "From -1"}},

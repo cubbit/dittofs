@@ -294,8 +294,9 @@ type flowClass struct {
 	recQ            int64
 	paid            uint64 // the store's flow round it was last credited in, plus one
 	// bank is the credit its releases' caps dropped this stay, up to one own
-	// quantum, kept to pay its next debt at a correction and never a turn's
-	// credit; it is dropped with its credit when its queue empties.
+	// quantum, kept to pay its next debt at a correction or a promotion's
+	// move of a charge, and never a turn's credit; it is dropped with its
+	// credit when its queue empties.
 	bank int64
 	// joined is the flow's callers of this class joined to an entry, at most
 	// joinsPerQueue queue lengths (Join); shared the queued entries a caller

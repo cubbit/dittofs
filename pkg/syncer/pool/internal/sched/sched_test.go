@@ -1441,6 +1441,18 @@ func TestPanics(t *testing.T) {
 			r.join(1, Demand, e)
 			r.s.Rehome(e, 2)
 		}, "sched: Rehome to flow 2, not open on the entry's store"},
+		{"Return of an entry not joined", func(r *rig) {
+			r.store(1, 1)
+			r.s.Return(r.add(1, Background, block, 1)[0], 1)
+		}, "sched: Return of an entry in state 1, joined false"},
+		{"Return to a closed flow", func(r *rig) {
+			r.store(1, 1, 2)
+			e := r.add(1, Background, block, 1)[0]
+			r.join(2, Demand, e)
+			r.s.Rehome(e, 2)
+			r.s.CloseFlow(1)
+			r.s.Return(e, 1)
+		}, "sched: Return to flow 1, not open on the entry's store"},
 	}
 
 	for _, tc := range cases {

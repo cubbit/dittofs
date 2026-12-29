@@ -136,13 +136,14 @@ func (tr *try) meter(clock Clock, total *atomic.Int64) remote.Meter {
 // loop, or a fetch's, each try on its flight's goroutine supervised beside
 // it.
 type loop struct {
-	h       *half
-	cl      *call
-	name    remote.Name
-	dir     remote.Direction
-	demand  bool // an error retry may spend the budget's reserve
-	attempt func(context.Context, remote.Meter) error
-	more    func() bool // a fetch's: whether its next try has anything to ask for; nil for a put
+	h        *half
+	cl       *call
+	name     remote.Name
+	dir      remote.Direction
+	demand   func() bool // whether an error retry may spend the budget's reserve, under the half's lock
+	attempt  func(context.Context, remote.Meter) error
+	more     func() bool // a fetch's: whether its next try has anything to ask for; nil for a put
+	requeued func()      // a fetch's, under the half's lock once a throttled try requeued it; nil for a put
 
 	t        tries
 	charged  bool // an error retry took a budget token
@@ -170,7 +171,7 @@ func (h *half) upload(ctx context.Context, f *flow, name remote.Name, size int64
 	if err != nil {
 		return err
 	}
-	return h.serve(ctx, cl, &loop{name: name, dir: remote.DirPut, demand: !f.background, attempt: attempt})
+	return h.serve(ctx, cl, &loop{name: name, dir: remote.DirPut, demand: func() bool { return !f.background }, attempt: attempt})
 }
 
 // serve runs l on cl, a call dispatched and holding its worker, and returns
@@ -452,7 +453,7 @@ func (l *loop) retry(ctx context.Context, rule trip) bool {
 		return false
 	}
 	h.mu.Lock()
-	ok := sh.budget.take(l.demand)
+	ok := sh.budget.take(l.demand())
 	h.mu.Unlock()
 	if !ok {
 		sh.exhausted.Add(1)
@@ -531,11 +532,14 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 	sh.retries[retryThrottled].Add(1)
 	h.waiting[&cl.e] = cl
 	h.queued(cl, 1)
-	requeued := h.clock.Elapsed()
-	cl.since = requeued
+	if l.requeued != nil {
+		l.requeued()
+	}
+	at := h.clock.Elapsed()
+	cl.since = at
 	h.dispatch()
 	h.mu.Unlock()
-	defer func() { l.throttle += h.clock.Elapsed() - requeued }()
+	defer func() { l.throttle += h.clock.Elapsed() - at }()
 
 	d := backoff(cl.f.store.id, l.name, throttledRetry, l.t.throttled)
 	released := false
