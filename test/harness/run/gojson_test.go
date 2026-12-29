@@ -1294,6 +1294,52 @@ func TestMergeCoverageNeedsEveryProfile(t *testing.T) {
 }
 
 // A retry writes its own profile, and the merge keeps the first pass's.
+// A failed test runs again under the command it failed in alone: another
+// command's own -run or -skip leaves it out, and the retry's -run would put it
+// back. Catches a retry that gives every command every failed test.
+func TestRetryRunsATestUnderTheCommandItFailedIn(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	root, r := anyRepo(t, "suites:\n  g: { cmd: [go test -skip=^TestA$ ./..., go test -short -run=^TestA$ ./...], format: go-json }\n", map[string]string{
+		"go.mod": goModule["go.mod"],
+		"a/a_test.go": `package a
+
+import (
+	"os"
+	"testing"
+)
+
+func TestA(t *testing.T) {
+	if !testing.Short() {
+		t.Error("TestA ran under the first command")
+	}
+	if _, err := os.Stat("ran"); err != nil {
+		_ = os.WriteFile("ran", nil, 0o644)
+		t.Fatal("once")
+	}
+}
+
+func TestB(t *testing.T) {}
+`,
+	})
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Retry: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Outcomes[0]; got.Result != report.Passed {
+		t.Errorf("a test that passes when its own command runs it again: the cell is %s (%s), want passed", got.Result, got.Note)
+	}
+	for file, want := range map[string]bool{"go-test-1-retry-1.json": false, "go-test-2-retry-1.json": true} {
+		if _, err := os.Stat(filepath.Join(rep.Dir, "g", file)); (err == nil) != want {
+			t.Errorf("%s is there: %v, want %v: only the second command ran TestA", file, err == nil, want)
+		}
+	}
+}
+
 func TestRetryProfileStaysOutOfMerge(t *testing.T) {
 	t.Setenv("DT_IN_CONTAINER", "")
 	files := map[string]string{

@@ -60,7 +60,7 @@ var sudoGrace = 2 * time.Minute
 // binary crashed. One that waited in t.Parallel and never continued didn't
 // run, and has none. A test left open when its package ended is timed to that
 // end. Up to retries times, the top-level tests with a new failure run
-// again, by -run.
+// again, by -run, each under the commands it failed in.
 func (t tester) goJSON(names []string, retries int) (string, string, []report.Test) {
 	t.env = append(t.env, needs.ServiceEnv(t.root, t.cell.Needs)...)
 	root := asRoot(t.cell)
@@ -76,7 +76,11 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	}
 	limit, _ := t.ctx.Deadline()
 	res := results{limit: limit}
-	problems, stop := t.goTests(names, root, &res, "")
+	var only [][]string
+	if len(names) > 0 {
+		only = slices.Repeat([][]string{names}, len(t.cell.Unit.Cmd))
+	}
+	problems, stop := t.goTests(only, root, &res, "")
 	if t.coverage {
 		limited := slices.Contains(problems, atCellLimit)
 		if stop != "" || limited || errors.Is(t.ctx.Err(), context.DeadlineExceeded) {
@@ -99,8 +103,17 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 		graded := slices.Clone(res.cases)
 		t.cell.Grade(graded)
 		var again []string
-		for _, tc := range graded {
-			if top, _, _ := strings.Cut(tc.Name, "/"); tc.Grade == report.New && len(tc.Suite) > 0 && !slices.Contains(again, top) {
+		only := make([][]string, len(t.cell.Unit.Cmd))
+		for i, tc := range graded {
+			top, _, _ := strings.Cut(tc.Name, "/")
+			if tc.Grade != report.New || len(tc.Suite) == 0 {
+				continue
+			}
+			cmd := slices.IndexFunc(res.ends, func(end int) bool { return i < end })
+			if !slices.Contains(only[cmd], top) {
+				only[cmd] = append(only[cmd], top)
+			}
+			if !slices.Contains(again, top) {
 				again = append(again, top)
 			}
 		}
@@ -109,7 +122,7 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 		}
 		_, _ = fmt.Fprintf(t.out, "[dt] retry %d: %s\n", n, strings.Join(again, ", "))
 		retry := results{limit: limit}
-		if _, stop = t.goTests(again, root, &retry, fmt.Sprintf("-retry-%d", n)); stop == "" {
+		if _, stop = t.goTests(only, root, &retry, fmt.Sprintf("-retry-%d", n)); stop == "" {
 			retried(res.cases, graded, retry.cases, n)
 		}
 	}
@@ -264,20 +277,25 @@ func (t tester) serverCoverage() error {
 	return nil
 }
 
-// goTests runs each of the cell's commands into res, with -run naming the
-// tests when names are given, each command's events in a file named after
-// it and suffix. It returns what went wrong outside the tests' own results,
+// goTests runs each of the cell's commands into res, each command's events in
+// a file named after it and suffix. only, when not nil, holds the tests each
+// command runs, by -run, and a command with none is left out: -run replaces
+// the command's own, so it would run what the command was written to leave to
+// another. It returns what went wrong outside the tests' own results,
 // and why the cell can't go on, an interrupt or a command it can't fill, or
 // "". The cell's limit stops the commands, and fails the tests it stopped.
-func (t tester) goTests(names []string, root bool, res *results, suffix string) ([]string, string) {
+func (t tester) goTests(only [][]string, root bool, res *results, suffix string) ([]string, string) {
 	var problems []string
 	for i, cmd := range t.cell.Unit.Cmd {
+		if only != nil && len(only[i]) == 0 {
+			continue
+		}
 		argv, err := fill(cmd, t.vals, t.lists)
 		if err != nil {
 			return problems, err.Error()
 		}
-		if len(names) > 0 {
-			argv = append(argv, "-run", runPattern(names))
+		if only != nil {
+			argv = append(argv, "-run", runPattern(only[i]))
 		}
 		shown := strings.Join(argv, " ")
 		failed := res.failures()
@@ -324,6 +342,7 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 			problems = append(problems, fmt.Sprintf("`%s` exited %d", shown, code))
 		}
 		res.end("", time.Now(), "")
+		res.ends = append(res.ends, len(res.cases))
 	}
 	return problems, ""
 }
@@ -553,6 +572,7 @@ type results struct {
 	failedIn map[string]bool     // packages with a failed test
 	broken   []string            // packages that failed outside any test
 	cases    []report.Test       // each result of each test, and each package that failed outside any test
+	ends     []int               // for each command run to its end, how many cases there were then
 	running  map[string]*started // "package test" for the tests started and not finished
 }
 

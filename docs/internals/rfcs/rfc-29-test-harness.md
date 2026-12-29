@@ -1815,7 +1815,8 @@ A pass on retry there is flaky: it doesn't open the develop-red issue, `dt histo
 on develop it gets a `flaky` issue of its own (§4.4).
 An unexpected pass isn't retried, nor is a known failure: only new failures are.
 
-- **How a test is named.** Each format's own way: a Go test by its top-level test, through `-run`;
+- **How a test is named.** Each format's own way: a Go test by its top-level test, through `-run`,
+  under the command it failed in where the suite has several;
   a test of a tool that takes test names, as pynfs takes codes, through `{names}`; and any other by
   the `{test}` that reported it, so an smbtorture failure runs its whole `tests.txt` entry again. A
   test none of these can name isn't retried: a command of a list without `tests`, a test of WPTS's
