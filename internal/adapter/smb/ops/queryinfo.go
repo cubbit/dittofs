@@ -184,5 +184,6 @@ func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRe
 	if len(out.B) > room {
 		out.B, err = out.B[:room&^1], errInfoCut // no half of a UTF-16 code unit
 	}
+	s.OwnBody = err != nil && len(out.B) > 0 // cut, and with something to show
 	return queryInfoResponse{Info: out.B}, err
 }

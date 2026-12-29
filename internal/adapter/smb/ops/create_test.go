@@ -382,6 +382,7 @@ func TestCreateMaxima(t *testing.T) {
 	}{
 		{reflect.TypeFor[createMessage](), "Contexts", mostCreateContexts},
 		{reflect.TypeFor[createEAs](), "EAs", maxCreateEAs},
+		{reflect.TypeFor[wire.FileGetEaInformation](), "Names", maxCreateEAs},
 	} {
 		f, ok := c.of.FieldByName(c.field)
 		if want := fmt.Sprintf("most=%d", c.most); !ok || !slices.Contains(strings.Split(f.Tag.Get("smb2"), ","), want) {

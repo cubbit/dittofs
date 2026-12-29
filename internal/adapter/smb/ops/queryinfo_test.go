@@ -311,14 +311,15 @@ func TestEveryClassHasItsBytes(t *testing.T) {
 // the length of the whole name still in it (MS-SMB2 3.3.5.20.1).
 func TestAShortBufferIsRefusedOrFilled(t *testing.T) {
 	const lengthMismatch, overflow = 0xC0000004, 0x80000005
+	refused := []byte{9, 0, 0, 0, 0, 0, 0, 0, 0} // the ERROR response, with no data
 	f := newAnswered(t)
 	for _, c := range f.answers() {
 		if c.class == 15 && c.kind == ofFile {
 			continue // a list, whose entries are answered whole
 		}
 		a := ask{kind: c.kind, class: c.class, room: uint32(c.least - 1)}
-		if status, _ := f.asks(t, 0x0311, a); status != lengthMismatch {
-			t.Errorf("%s into %d bytes: status %#x, want %#x", c.name, a.room, uint32(status), lengthMismatch)
+		if status, body := f.asks(t, 0x0311, a); status != lengthMismatch || !bytes.Equal(body, refused) {
+			t.Errorf("%s into %d bytes: status %#x and % x, want %#x and the ERROR response", c.name, a.room, uint32(status), body, lengthMismatch)
 		}
 		a.room = uint32(len(c.want))
 		if status, body := f.asks(t, 0x0311, a); status != 0 || !bytes.Equal(body, infoBody(c.want)) {
@@ -329,8 +330,12 @@ func TestAShortBufferIsRefusedOrFilled(t *testing.T) {
 				continue // a class with no variable part has nothing to cut
 			}
 			a.room = uint32(room)
-			if status, body := f.asks(t, 0x0311, a); status != overflow || !bytes.Equal(body, infoBody(c.want[:room&^1])) {
-				t.Errorf("%s into %d of its %d bytes: status %#x and % x, want %#x and the first %d", c.name, room, len(c.want), uint32(status), body, overflow, room&^1)
+			want := infoBody(c.want[:room&^1])
+			if c.name == "Stream" {
+				want = refused // a list too, whose one entry goes out whole or not at all
+			}
+			if status, body := f.asks(t, 0x0311, a); status != overflow || !bytes.Equal(body, want) {
+				t.Errorf("%s into %d of its %d bytes: status %#x and % x, want %#x and % x", c.name, room, len(c.want), uint32(status), body, overflow, want)
 			}
 		}
 	}
@@ -509,6 +514,28 @@ func TestADeleteMarkedThroughAnotherOpenIsReported(t *testing.T) {
 	}
 }
 
+// A file unlinked at once through one open has no name left through another, and
+// no delete pending: the mark is what a delete at the last close leaves.
+func TestAFileUnlinkedThroughAnotherOpenIsNotPending(t *testing.T) {
+	f := newDescribed(t)
+	other, err := f.Mem.Open(t.Context(), f.call, vfs.OpenRequest{Dir: f.Mem.Store.Root, Name: []byte("f"), Disposition: vfs.OpenExisting, Access: mayDelete | vfs.WriteAttributes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if _, err := f.Mem.SetAttr(t.Context(), f.call, vfs.Target{H: f.file, Open: &other.Ref}, vfs.AttrChange{DeleteOnClose: &yes, DeleteNow: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := le(uint64(8192), uint64(5000), uint32(0), uint8(0), uint8(0), uint16(0))
+	if status, body := f.asks(t, 0x0311, ask{kind: ofFile, class: 5, room: 24}); status != 0 || !bytes.Equal(body, infoBody(want)) {
+		t.Errorf("Standard: status %#x and % x, want % x", uint32(status), body, infoBody(want))
+	}
+	const atStandard = 8 + 40 // the reply's own fields and Basic's come before it in All
+	if status, body := f.asks(t, 0x0311, ask{kind: ofFile, class: 18, room: wholeRoom}); status != 0 || !bytes.Equal(body[atStandard:atStandard+24], want) {
+		t.Errorf("All: status %#x and % x, want % x in it", uint32(status), body, want)
+	}
+}
+
 // A directory is one to every class that tells, and has no stream; a symlink's
 // tag is that of a reparse point; an open that writes through says so.
 func TestWhatTheFilesTypeAndTheOpenTell(t *testing.T) {
@@ -615,6 +642,21 @@ func TestExtendedAttributesByName(t *testing.T) {
 	a.input = a.input[:len(a.input)-3]
 	if status, _ := f.asks(t, 0x0311, a); status != 0xC000000D {
 		t.Errorf("a list cut short: status %#x, want STATUS_INVALID_PARAMETER", uint32(status))
+	}
+}
+
+// A query names at most as many attributes as a file may hold, one named again
+// counted each time, as a CREATE lists them.
+func TestAQueryNamesAsManyAsAFileHolds(t *testing.T) {
+	f := newDescribed(t)
+	f.carries(t, "b", "x")
+	a := ask{kind: ofFile, class: 15, room: wholeRoom, input: getEAs(slices.Repeat([]string{"b"}, 1024)...)}
+	if status, body := f.asks(t, 0x0311, a); status != 0 || !bytes.Equal(body, infoBody(entry(0, "b", "x"))) {
+		t.Errorf("1024 names: status %#x and % x, want the one attribute", uint32(status), body)
+	}
+	a.input = getEAs(slices.Repeat([]string{"b"}, 1025)...)
+	if status, _ := f.asks(t, 0x0311, a); status != 0xC000000D {
+		t.Errorf("1025 names: status %#x, want STATUS_INVALID_PARAMETER", uint32(status))
 	}
 }
 

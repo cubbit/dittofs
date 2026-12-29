@@ -55,18 +55,17 @@ func FileID128(high, number uint64) [16]byte {
 	return id
 }
 
-// Links is how many names f has beside the one a pending delete removes, and
-// whether it is on its way out: marked for delete, or with no name left (MS-FSA
+// Links is how many names f has beside the one a pending delete removes (MS-FSA
 // 2.1.5.12.27). A share's root, which no entry names, has one.
-func Links(f vfs.File, pending bool) (links uint32, deleted bool) {
-	links = f.Nlink
+func Links(f vfs.File, pending bool) uint32 {
+	links := f.Nlink
 	if f.Type == vfs.TypeDirectory && f.Parent == f.ID {
 		links = rootLinks
 	}
 	if pending && links > 0 {
 		links--
 	}
-	return links, pending || links == 0
+	return links
 }
 
 // VolumeSerial is the serial number of share's volume, wherever SMB reports

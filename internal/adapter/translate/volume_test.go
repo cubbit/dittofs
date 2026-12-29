@@ -50,8 +50,8 @@ func TestFileID128(t *testing.T) {
 	}
 }
 
-// A pending delete takes the name it removes off the count, a file of no name is
-// on its way out, and a share's root, which has none, is not.
+// A pending delete takes the name it removes off the count, and a share's root,
+// which no entry names, has one.
 func TestLinks(t *testing.T) {
 	root := vfs.File{Type: vfs.TypeDirectory} // its own parent
 	below := vfs.File{Type: vfs.TypeDirectory, Nlink: 1}
@@ -61,17 +61,16 @@ func TestLinks(t *testing.T) {
 		f       vfs.File
 		pending bool
 		links   uint32
-		deleted bool
 	}{
-		{"a file of two names", vfs.File{Type: vfs.TypeRegular, Nlink: 2}, false, 2, false},
-		{"a file of two names, one of them marked", vfs.File{Type: vfs.TypeRegular, Nlink: 2}, true, 1, true},
-		{"a file of no name left", vfs.File{Type: vfs.TypeRegular}, false, 0, true},
-		{"a file of no name left, marked", vfs.File{Type: vfs.TypeRegular}, true, 0, true},
-		{"a directory", below, false, 1, false},
-		{"a share's root", root, false, 1, false},
+		{"a file of two names", vfs.File{Type: vfs.TypeRegular, Nlink: 2}, false, 2},
+		{"a file of two names, one of them marked", vfs.File{Type: vfs.TypeRegular, Nlink: 2}, true, 1},
+		{"a file of no name left", vfs.File{Type: vfs.TypeRegular}, false, 0},
+		{"a file of no name left, marked", vfs.File{Type: vfs.TypeRegular}, true, 0},
+		{"a directory", below, false, 1},
+		{"a share's root", root, false, 1},
 	} {
-		if links, deleted := Links(c.f, c.pending); links != c.links || deleted != c.deleted {
-			t.Errorf("%s: %d links, deleted %t; want %d and %t", c.name, links, deleted, c.links, c.deleted)
+		if links := Links(c.f, c.pending); links != c.links {
+			t.Errorf("%s: %d links, want %d", c.name, links, c.links)
 		}
 	}
 }

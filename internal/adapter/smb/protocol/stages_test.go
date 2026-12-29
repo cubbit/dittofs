@@ -163,35 +163,31 @@ func TestDecodeKeepsTheHeaderOfWhatCanBeAnswered(t *testing.T) {
 }
 
 // A refusal is the request's header with MS-SMB2 3.3.4.4's changes and the
-// credits it asks, then the ERROR response's 9 bytes; a success, or a status that
-// is no failure of its command, is the header alone, its body the command's.
+// credits it asks, then the ERROR response's 9 bytes; a success is the header
+// alone, its body the command's.
 func TestEncodeAnswersAFailureWithTheErrorBody(t *testing.T) {
-	const queryInfo = 0x0010
-	reply := func(cmd uint16, status []byte) []byte {
-		b := bytes.Clone(request(cmd, 0, 0, 42, 36, 0)[:64])
+	req := request(cmdRead, 0, 0, 42, 36, 0)
+	h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: req}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := func(status []byte) []byte {
+		b := bytes.Clone(req[:64])
 		copy(b[8:], status)              // Status
 		copy(b[14:], []byte{8, 0})       // CreditResponse: the 8 asked
 		copy(b[16:], []byte{1, 0, 0, 0}) // Flags: SERVER_TO_REDIR
 		return b
 	}
 	errorBody := []byte{9, 0, 0, 0, 0, 0, 0, 0, 0} // MS-SMB2 2.2.2, no error data
-	overflow := []byte{0x05, 0, 0, 0x80}
 	for _, c := range []struct {
 		name string
-		cmd  uint16
 		s    core.Status
 		want []byte
 	}{
-		{"STATUS_NOT_SUPPORTED", cmdRead, wire.StatusNotSupported, append(reply(cmdRead, []byte{0xbb, 0, 0, 0xc0}), errorBody...)},
-		{"STATUS_NO_MORE_FILES, a warning", cmdRead, core.Status(0x80000006), append(reply(cmdRead, []byte{0x06, 0, 0, 0x80}), errorBody...)},
-		{"STATUS_SUCCESS", cmdRead, 0, reply(cmdRead, []byte{0, 0, 0, 0})},
-		{"STATUS_BUFFER_OVERFLOW of a QUERY_INFO", queryInfo, core.Status(0x80000005), reply(queryInfo, overflow)},
-		{"STATUS_BUFFER_OVERFLOW of another command", cmdRead, core.Status(0x80000005), append(reply(cmdRead, overflow), errorBody...)},
+		{"STATUS_NOT_SUPPORTED", wire.StatusNotSupported, append(reply([]byte{0xbb, 0, 0, 0xc0}), errorBody...)},
+		{"STATUS_NO_MORE_FILES, a warning", core.Status(0x80000006), append(reply([]byte{0x06, 0, 0, 0x80}), errorBody...)},
+		{"STATUS_SUCCESS", 0, reply([]byte{0, 0, 0, 0})},
 	} {
-		h, err := headerStage{&Conn{}}.Decode(&resources.Buf{B: request(c.cmd, 0, 0, 42, 36, 0)}, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
 		out := &resources.Buf{}
 		if err := (headerStage{&Conn{}}).Encode(h, c.s, out); err != nil {
 			t.Fatalf("%s: %v", c.name, err)

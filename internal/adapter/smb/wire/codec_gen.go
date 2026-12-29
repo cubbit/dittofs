@@ -518,7 +518,7 @@ func (x *FileGetEaInformation) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *FileGetEaInformation) decodeSMB2(d *Decoder, v uint32) {
 	{
 		region := d.Rest(8388608)
-		if n := Links(region, 4, 5); n > 0 {
+		if n := d.Most(Links(region, 4, 5), 1024); n > 0 {
 			x.Names = make([]GetEa, 0, n)
 		}
 		for at := 0; at < len(region) && d.Err == nil; {

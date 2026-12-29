@@ -94,10 +94,9 @@ func (q query) standard(ctx context.Context) (information, error) {
 	if err != nil {
 		return nil, err
 	}
-	links, deleted := translate.Links(f, pending)
 	return &wire.FileStandardInformation{
 		AllocationSize: i.AllocationSize, EndOfFile: i.EndOfFile,
-		NumberOfLinks: links, DeletePending: flag(deleted), Directory: flag(f.Type == vfs.TypeDirectory),
+		NumberOfLinks: translate.Links(f, pending), DeletePending: flag(pending), Directory: flag(f.Type == vfs.TypeDirectory),
 	}, nil
 }
 
@@ -189,12 +188,11 @@ func (q query) all(ctx context.Context) (information, error) {
 	if err != nil {
 		return nil, err
 	}
-	links, deleted := translate.Links(f, pending)
 	return &wire.FileAllInformation{
 		CreationTime: i.CreationTime, LastAccessTime: i.LastAccessTime, LastWriteTime: i.LastWriteTime, ChangeTime: i.ChangeTime,
 		FileAttributes: i.Attributes,
 		AllocationSize: i.AllocationSize, EndOfFile: i.EndOfFile,
-		NumberOfLinks: links, DeletePending: flag(deleted), Directory: flag(f.Type == vfs.TypeDirectory),
+		NumberOfLinks: translate.Links(f, pending), DeletePending: flag(pending), Directory: flag(f.Type == vfs.TypeDirectory),
 		IndexNumber: f.Number,
 		EaSize:      eas,
 		AccessFlags: uint32(q.open.Access),
@@ -204,10 +202,11 @@ func (q query) all(ctx context.Context) (information, error) {
 }
 
 // alternateName answers that a file has no 8.3 name, as a volume that makes none
-// does (RFC 22 Appendix E.4).
+// does (RFC 22 Appendix E.3).
 func (q query) alternateName(context.Context) (information, error) { return nil, vfs.ErrNotFound }
 
-// streams answers the one stream a file has, its content; a directory has none.
+// streams answers the one stream a file has, its content, whole or not at all; a
+// directory has none.
 //
 // ponytail: the service has no named streams to list yet, and its Streams
 // answers nothing. Call it, and list each, once files carry them.
@@ -218,6 +217,9 @@ func (q query) streams(ctx context.Context) (information, error) {
 	}
 	if f.Type == vfs.TypeDirectory {
 		return &wire.FileStreamInformation{}, nil
+	}
+	if int(q.req.OutputBufferLength) < streamLen+2*len(dataStream) {
+		return &wire.FileStreamInformation{}, errInfoCut
 	}
 	return &wire.FileStreamInformation{Streams: []wire.FileStream{
 		{StreamSize: i.EndOfFile, StreamAllocationSize: i.AllocationSize, StreamName: dataStream},

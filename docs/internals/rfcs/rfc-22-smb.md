@@ -2399,7 +2399,9 @@ one it overwrites or supersedes, which needs `FILE_WRITE_EA`, and ignored when
 the file is only opened
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `Xattrs` and, among the names that match,
 takes the first in byte order; a full query shows every stored name. A name the
-file does not have is answered with an empty value. A full query lists as many
+file does not have is answered with an empty value. A query names at most 1,024,
+the count a file may hold and a `CREATE` may list; a longer list is
+`STATUS_INVALID_PARAMETER`. A full query lists as many
 whole entries as the buffer takes and the next one of the open goes on after
 them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
 `STATUS_BUFFER_TOO_SMALL` where not one fits, `STATUS_NO_MORE_EAS` past the last
@@ -4567,7 +4569,7 @@ request that names an open and whose row makes no service call makes one
 | `IOCTL` ODX, integrity, compression, `SVHDX_*`, resiliency | not supported ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) | |
 | `QUERY_DIRECTORY` | `ReadDir`; `LookupEntry` for a pattern with no wildcard; `GetAttr` for `.` and `Lookup` for `..` | [§12.2](#12.2%20Case) |
 | `CHANGE_NOTIFY` | `Watch` | |
-| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`, `All`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
+| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream` once files carry named streams, `GetAttr` alone until then; `Xattrs` for `Ea`, `FullEa`, `All`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
 | `QUERY_INFO` file system classes | `StatFS` and `Quota` for `FsSize`, `FsFullSize`, the latter with a zero principal, the caller's own; none for the others, which the tree holds | the total is the lower of `StatFS`'s and the quota's limit, and the caller's free space the lower of `StatFS`'s and what the quota leaves, each decided on its own; `FsFullSize`'s actual free space is `StatFS`'s |
 | `QUERY_INFO` security | `GetACL` through the open | the owner and group come with it ([§11](#11.%20Security%20descriptors)) |
 | `QUERY_INFO` quota | `Quota` | |

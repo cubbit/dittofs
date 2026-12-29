@@ -546,10 +546,12 @@ func readFullEa(r *sr, _ uint32) wire.FileFullEaInformation { // MS-FSCC 2.4.16
 }
 
 func readGetEa(r *sr, _ uint32) wire.FileGetEaInformation { // MS-FSCC 2.4.16.1
-	return wire.FileGetEaInformation{Names: eaEntries(r, func(r *sr) wire.GetEa {
+	names := eaEntries(r, func(r *sr) wire.GetEa {
 		r.next(4)
 		return wire.GetEa{Name: eaName(r, int(r.u8()))}
-	})}
+	})
+	r.bad = r.bad || len(names) > 1024 // the most a file may hold
+	return wire.FileGetEaInformation{Names: names}
 }
 
 // generated is what the generator writes for T.

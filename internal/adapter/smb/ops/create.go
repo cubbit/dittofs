@@ -362,8 +362,8 @@ const (
 	// minContextName is the shortest name a create context may have (MS-SMB2
 	// 3.3.5.9).
 	minContextName = 4
-	// maxCreateEAs is how many extended attributes a CREATE may list, the
-	// count a file may hold.
+	// maxCreateEAs is how many extended attributes a CREATE may list, and a
+	// QUERY_INFO may name: the count a file may hold.
 	maxCreateEAs = 1024
 )
 
