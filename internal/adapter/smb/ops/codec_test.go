@@ -233,6 +233,8 @@ var vectors = []vector{
 		Locks: []wire.LockElement{{Offset: 9999, Length: 1, Flags: 0x11}, {Offset: 9999, Length: 1, Flags: 0x01}},
 	}},
 	{"LOCK", true, "samba-lock-lock-reply", 0x0311, &wire.LockResponse{}},
+	{"ECHO", false, "samba-session-echo-request", 0x0311, &echoRequest{}},
+	{"ECHO", true, "samba-session-echo-reply", 0x0311, &echoResponse{}},
 }
 
 // golden reads one of wire's golden messages.
