@@ -714,7 +714,9 @@ func TestRFC8A_AReRunLeavesABacklogCloneMarkerToTheNextStart(t *testing.T) {
 
 	got := make([]byte, unreadChunk)
 
-	eventually(t, "the rebuilt clone finishing", func() bool {
+	// The rebuilt clone's hold on its source is refused until the start serves
+	// the source's shard, and is asked again a backoff later on the test clock.
+	advanceUntil(t, u.f, "the rebuilt clone finishing", func() bool {
 		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, got)
 		return err == nil
 	})
