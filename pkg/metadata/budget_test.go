@@ -61,6 +61,21 @@ func TestKeyBudget(t *testing.T) {
 	if _, err := keyBudget(small); !errors.Is(err, ErrLimits) {
 		t.Errorf("value limit below a record: %v, want ErrLimits", err)
 	}
+
+	// The longest key is a census total's: 21 bytes, a kind of 32 bytes and an
+	// ID of 255, each byte escaped and two to end it, and a fingerprint.
+	longest := base
+	longest.Key = 21 + (2*32 + 2) + (2*255 + 2) + 32
+
+	if _, err := keyBudget(longest); err != nil {
+		t.Errorf("a key limit of the longest key: %v, want none", err)
+	}
+
+	longest.Key--
+
+	if _, err := keyBudget(longest); !errors.Is(err, ErrLimits) {
+		t.Errorf("a key limit one byte below the longest key: %v, want ErrLimits", err)
+	}
 }
 
 func TestOpenComputesKeyBudget(t *testing.T) {
@@ -181,8 +196,10 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// commit intends and commits a block of chunks with files' refs, and
 	// checks the keys its transaction wrote: exactly want, and within
 	// charged, what Budget charges the commit's items, exactly when every item
-	// is at its worst.
-	var encs []entity.Encoding // the census each commit names
+	// is at its worst. The block carries encodings, so its census delta is
+	// written too.
+	encs := census() // what each commit's block names
+	f.recordKeys(encs, "current")
 	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int, exact bool) CommitResult {
 		t.Helper()
 		name := f.name()
@@ -212,11 +229,11 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	}
 
 	// The intent's delete, E's record repointed and counted, three fences,
-	// E's ref and its reverse key, the block record.
+	// E's ref and its reverse key, the block record, its census delta.
 	f1, f2, f3 := f.file(mib), f.file(mib), f.file(mib)
 	e := chunk(5)
 	commit("a block, a new chunk's ref and three files", carry(e), []FileCommit{f.fc(f1, ref(0, mib, e, 1, 1)), f.fc(f2), f.fc(f3)},
-		9, budget.Block+3*budget.File+budget.NewRef, false)
+		10, budget.Block+3*budget.File+budget.NewRef, false)
 
 	// X carries A, under a ref of file, and C, under none: C's record names
 	// live X with no count.
@@ -226,26 +243,27 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 
 	// A ref of C adopts it, beside a file committing no refs. The intent's delete,
 	// two fences, the ref and its reverse key, C's record counted, X's
-	// record, and the block, owning no record, born retired: its record and
-	// its GC index key. Every item at its worst.
+	// record, and the block, owning no record, born retired: its record, its
+	// GC index key and its census delta. Every item at its worst.
 	commit("one ref adopting a chunk", carry(c), []FileCommit{f.fc(f2, ref(0, mib, c, 2, 2)), f.fc(f1)},
-		9, budget.Block+2*budget.File+budget.NewRef, true)
+		10, budget.Block+2*budget.File+budget.NewRef, true)
 	// Beside two files committing no refs, a fence more: File pinned.
 	c2, c3 := chunk(12), chunk(13)
 	f.commit(f.file(mib), carry(c2, c3), ref(0, mib, c3, 1, 1)) // C2's record names a live block, with no count
 	commit("one ref adopting a chunk beside two files", carry(c2), []FileCommit{f.fc(f.file(mib), ref(0, mib, c2, 1, 1)), f.fc(f1), f.fc(f3)},
-		10, budget.Block+3*budget.File+budget.NewRef, true)
+		11, budget.Block+3*budget.File+budget.NewRef, true)
 
 	// Two refs adopting chunks of two live blocks: the intent's delete, the
 	// fence, per ref its ref, reverse key, chunk record and block record,
-	// and the block born retired. NewRef pinned apart from Block.
+	// and the block born retired, with its census delta. NewRef pinned apart
+	// from Block.
 	p1, p2, q1, q2 := chunk(14), chunk(15), chunk(16), chunk(17)
 	pf := f.file(2 * mib)
 	f.commit(pf, carry(p1, p2), ref(0, mib, p1, 1, 1))
 	f.commit(pf, carry(q1, q2), ref(mib, mib, q1, 1, 1))
 	two := f.file(mib)
 	commit("two refs adopting chunks of two blocks", carry(p2, q2), []FileCommit{f.fc(two, ref(0, mib/2, p2, 1, 1), ref(mib/2, mib/2, q2, 1, 1))},
-		12, budget.Block+budget.File+2*budget.NewRef, true)
+		13, budget.Block+budget.File+2*budget.NewRef, true)
 
 	if rec, _ := f.chunkRec(c); rec.Block != x || rec.Refcount != 1 {
 		t.Errorf("C after its adoption = %+v, want owned by X, counted once", rec)
@@ -254,25 +272,26 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// One chunk's commit splitting a ref: D's ref inside A's. The
 	// intent's delete, D's record repointed and counted, the fence, A's ref
 	// and reverse key deleted, two pieces and their reverse keys, A's record,
-	// D's ref and reverse key, the block record.
+	// D's ref and reverse key, the block record, its census delta.
 	d := chunk(3)
 	commit("one chunk's commit splitting a ref", carry(d), []FileCommit{f.fc(file, ref(mib, mib, d, 2, 2))},
-		14, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
+		15, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
 	if refs := f.refs(file); len(refs) != 3 || refs[1].Chunk != d {
 		t.Errorf("file's refs after the split's commit = %+v, want A's split around D's", refs)
 	}
 
-	// Two chunks inside A's left piece, 21 keys with the block's 5, pass K
+	// Two chunks inside A's left piece, 22 keys with the block's 6, pass K
 	// at the floor: the file is left out. The intent's delete, the two
-	// carried chunks' records, the block born retired, its record and GC
-	// index key.
+	// carried chunks' records, the block born retired, its record, GC index
+	// key and census delta.
 	// runCommitStopsAtK's "two cuts of one ref" charges each cut on its own.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{f.fc(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
-		5, budget.Block+2, true)
+		6, budget.Block+2, true)
 
 	// The floor's commits name the most materials a block may, each with a
 	// current key record the commit reads.
+	encs = nil
 	for i := range maxBlockMaterials {
 		encs = append(encs, underKey(fmt.Sprintf("m%d", i))...)
 	}
@@ -281,8 +300,8 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// The floor's commit: one ref adopting a chunk splits a ref. The
 	// intent's delete, the fence, the ref and its reverse key, the adopted
 	// record and its live block's, the cut's seven, the block born retired:
-	// its record and its GC index key. It writes the floor less the keys of
-	// a block a repoint leaves, which it does not repoint.
+	// its record, its GC index key and its census delta. It writes the floor
+	// less the keys of a block a repoint leaves, which it does not repoint.
 	w, z := chunk(10), chunk(11)
 	f.commit(f3, carry(w, z), ref(0, mib, w, 1, 1)) // Z's record names a live block, with no count
 	adopting := budget.Block + budget.File + budget.NewRef + budget.Replaced
@@ -294,8 +313,8 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// floor, A's record and GC index key with the rest, and lands the file.
 	// The intent's delete, R's record repointed, A's record and GC index key,
 	// the fence, the ref and its reverse key, the cut's seven, the block's
-	// record, live with R's count: 16, as R's record is written twice. A
-	// floor without A's keys leaves the file out.
+	// record, live with R's count, and its census delta: 17, as R's record is
+	// written twice. A floor without A's keys leaves the file out.
 	r, sc := chunk(18), chunk(19)
 	f.recordKeys(underKey("kd"), "current")
 	ra := f.name()
@@ -318,11 +337,12 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// A ref replacing the last ref of a chunk whose block then retires: the
 	// intent's delete, N's record repointed and counted, the fence, the old
 	// ref and its reverse key, the new ref and its reverse key, the old
-	// chunk's record, its block's record and GC index key, the block record.
+	// chunk's record, its block's record and GC index key, the block record,
+	// its census delta.
 	last, old, n := f.file(mib), chunk(8), chunk(9)
 	y, _ := f.commit(last, carry(old), ref(0, mib, old, 1, 1))
 	commit("one ref retiring a block", carry(n), []FileCommit{f.fc(last, ref(0, mib, n, 2, 2))},
-		12, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
+		13, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
 	if blk, _ := f.block(y); blk.State != entity.BlockRetired {
 		t.Errorf("the replaced chunk's block after its last ref = %+v, want retired", blk)
 	}
