@@ -9,32 +9,25 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 )
 
-// slowKV is a KV whose views scan rows records, each taking the backend as
-// many milliseconds as the prefix's first byte. A real store does not serve
-// here: its background goroutines live outside the test's clock, and a fault
-// wrapper delays a scan once, not at each record.
-type slowKV struct {
-	kv.KV
-	rows int
+// slowKV delays each record a scan of the KV under it yields by as many
+// milliseconds as the prefix's first byte.
+type slowKV struct{ kv.KV }
+
+func (s slowKV) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return s.KV.View(ctx, func(r kv.Reader) error { return fn(slowReader{r}) })
 }
 
-func (s slowKV) View(_ context.Context, fn func(kv.Reader) error) error {
-	return fn(slowReader{rows: s.rows})
-}
+type slowReader struct{ kv.Reader }
 
-type slowReader struct {
-	kv.Reader
-	rows int
-}
-
-func (r slowReader) Scan(prefix, _ []byte) iter.Seq2[kv.KeyValue, error] {
+func (r slowReader) Scan(prefix, after []byte) iter.Seq2[kv.KeyValue, error] {
 	return func(yield func(kv.KeyValue, error) bool) {
-		for range r.rows {
+		for row, err := range r.Reader.Scan(prefix, after) {
 			time.Sleep(time.Duration(prefix[0]) * time.Millisecond)
 
-			if !yield(kv.KeyValue{Key: prefix}, nil) {
+			if !yield(row, err) {
 				return
 			}
 		}
@@ -111,8 +104,36 @@ func TestObservedTimesEachScanApart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				// Opened on the test's clock: a goroutine of a store opened
+				// outside it would close a channel a read here waits on,
+				// which synctest refuses.
+				s, err := badgerkv.Open(badgerkv.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				defer func() {
+					if err := s.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+
+				if err := s.Update(t.Context(), func(tx kv.Txn) error {
+					for _, prefix := range [][]byte{fast, slow} {
+						for i := range byte(3) {
+							if err := tx.Set([]byte{prefix[0], i}, []byte("v")); err != nil {
+								return err
+							}
+						}
+					}
+
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+
 				obs := &scanTimes{}
-				o := &kv.Observed{KV: slowKV{rows: 3}, Observer: obs}
+				o := &kv.Observed{KV: slowKV{s}, Observer: obs}
 
 				if err := o.View(t.Context(), tc.read); err != nil {
 					t.Fatal(err)
