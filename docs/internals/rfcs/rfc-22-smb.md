@@ -3893,8 +3893,21 @@ error response that carries error data, as those do, stays a failure
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 A failure of a `SESSION_SETUP`, a `TREE_CONNECT` or a `CREATE`, which make what the
 related members after them inherit, is those members' answer too, and they don't
-run. After any other failure they run on the session, tree and file the chain has,
-so the `CLOSE` that ends a chain closes its file whatever came between.
+run. So is the refusal of any request before its command's handler: of its
+session or its credits at `Unwrap` or `Admit`, or of its tree at `Route`. After any
+other failure they run on the session, tree and file the chain has, so the `CLOSE`
+that ends a chain closes its file whatever came between. The chain's file is the
+one its last `CREATE` made or, before any, the one its first request's FileId named,
+also where that request was refused for something else. Where that FileId named no
+open, a related member that needs a file is `STATUS_FILE_CLOSED`, and where no
+request before it named or made one, `STATUS_INVALID_HANDLE` (MS-SMB2 3.3.5.2.7.2).
+
+> ponytail: the related members after a request that got no session or no tree are
+> answered that request's status, where MS-SMB2 3.3.5.2.7.2 has
+> `STATUS_INVALID_PARAMETER`, so smbtorture's `smb2.compound.invalid2` fails (§18).
+> The client is told of the failure either way. The upgrade is a status of the
+> protocol's own for them, beside `Op.FailsRelated`.
+
 Each pair reaches the runner as an error its handler returns beside the reply
 its encoder writes the body from
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
@@ -4265,6 +4278,7 @@ that starts passing means the decision changed and this list is stale.
 | smbtorture `smb2.create.blob`, `smb2.durable-open.alloc-size` | an allocation size asked at a create is not reported (§9.3) |
 | smbtorture `smb2.create.gentest` | `TEMPORARY` and `OFFLINE` are not stored (§16.3) |
 | smbtorture `smb2.rw.invalid` | no largest file but 2^63 − 1: it expects NTFS's, `0xFFFFFFF0000` bytes, refused past it (§16.5) |
+| smbtorture `smb2.compound.invalid2` | a related request after one refused for its session is answered that one's status (§16.5) |
 | smbtorture `smb2.dirlease` tests | no directory leases (§6.2) |
 | smbtorture `smb2.session.reauth2` to `reauth5`, and `smb2.reauth2` to `reauth5` in the Kerberos run | a re-authentication never changes the principal (§4.1); only while the harness pins an smbtorture without Samba's fix for CVE-2026-120972, as 4.22.6 is |
 | smbtorture `smb2.notify.mask-change` | a rename is not reported to a filter of `ATTRIBUTES` alone (§8) |

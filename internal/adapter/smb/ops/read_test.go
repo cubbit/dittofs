@@ -475,6 +475,57 @@ func TestAChainEndsWithItsClose(t *testing.T) {
 	}
 }
 
+// A READ, a WRITE and an IOCTL refused for what they ask have named their chain's
+// file, and the CLOSE related to each closes it (RFC 22 §16.5). Catches a handler
+// that refuses a request before it looks up its FileId, and so leaves the file open.
+func TestACloseAfterARefusedRequestClosesItsFile(t *testing.T) {
+	const credit = 64 << 10
+	for name, c := range map[string]struct {
+		msg  func(id wire.FileID) []byte
+		want core.Status
+	}{
+		"a READ its credit does not pay for":  {func(id wire.FileID) []byte { return charged(readOf(id, 0, credit+1, 0), credit) }, statusInvalidParameter},
+		"a WRITE its credit does not pay for": {func(id wire.FileID) []byte { return charged(writeOf(id, 0, 0, make([]byte, credit+1)), credit) }, statusInvalidParameter},
+		"an IOCTL that is no FSCTL": {func(id wire.FileID) []byte {
+			msg := ioctlMessage(requestResumeKey, id, nil)
+			binary.LittleEndian.PutUint32(msg[flags:], 0)
+			return msg
+		}, statusNotSupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			id := f.open(t, "file.txt", readData|writeData, 0)
+			f.state.Current = nil // the CREATE was sent alone
+			q := smbharness.Request{Msg: c.msg(id), Version: 0x0311, Call: f.call, State: f.state}
+			if rep := smbharness.Row(t, f.Runner, f.table, q); rep.Status != c.want {
+				t.Fatalf("it is answered %#x, want %#x", uint32(rep.Status), uint32(c.want))
+			}
+			if status, _ := f.closeOf(t, 0, relatedID, true); status != statusOK {
+				t.Errorf("the CLOSE related to it is answered %#x, want success", uint32(status))
+			}
+		})
+	}
+}
+
+// The CLOSE related to a request whose FileId names no open is STATUS_FILE_CLOSED as
+// that one is, which smbtorture's smb2.compound.related5 and invalid3 expect. Catches
+// a chain taken for one that named no file, whose status is another.
+func TestACloseAfterAFileIDThatNamesNothing(t *testing.T) {
+	const createOrGetObjectID = 0x000900C0
+	first := map[string][]byte{"an IOCTL": ioctlMessage(createOrGetObjectID, relatedID, nil), "a CLOSE": byFileIDMessage(cmdClose, 0, relatedID)}
+	binary.LittleEndian.PutUint32(first["a CLOSE"][headerFlags:], 0) // it starts the chain
+	for name, msg := range first {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: f.call, State: f.state})
+			after, _ := f.closeOf(t, 0, relatedID, false)
+			if rep.Status != statusFileClosed || after != statusFileClosed {
+				t.Errorf("one of all ones and the CLOSE related to it are answered %#x and %#x, want %#x twice", uint32(rep.Status), uint32(after), uint32(statusFileClosed))
+			}
+		})
+	}
+}
+
 // An open the service holds no more leaves the session's table, and one it holds for
 // another client stays.
 func TestAnOpenTheServiceDropped(t *testing.T) {

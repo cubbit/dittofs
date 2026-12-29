@@ -141,7 +141,7 @@ Sources are RFC 22 sections unless they name another document.
 | R13 | The source may be on another tree of the session. | invariant | §10, MS-SMB2 3.3.5.15.6 | T13.2a, T13.2b |
 | R14 | A request holds at most 256 chunks, each of 1 byte to 1 MiB, and 16 MiB in all. One over a limit, with a chunk of no byte or a negative target offset other than -1, whose input is too short for its head or its chunks, or whose destination is a pipe gets the limits response and copies nothing. | bound | App. F, MS-SMB2 3.3.5.15.6 | T13.2a |
 | R15 | An output buffer under the 12 bytes of `SRV_COPYCHUNK_RESPONSE` is a plain `STATUS_INVALID_PARAMETER`. | MUST | §16.5, MS-SMB2 3.3.5.15.6 | T13.2a |
-| R16 | The limits response is a value of its own and no failure, so a related request after it runs. A plain failure with the same status stays a failure, so one after it does not. | MUST | §16.5 | T13.2a |
+| R16 | The limits response is a value of its own and no failure. A plain failure with the same status stays a failure. A related request after either runs. | MUST | §16.5 | T13.2a |
 | R17 | The request's chunks are one `Copy`, in the order sent. The reply counts the chunks and bytes written, which may be short, and a short copy is a success. | invariant | §10, App. F, RFC 17 §5.9 | T13.2a, T13.5 |
 | R18 | The source's open needs read data and the destination's write data. `FSCTL_SRV_COPYCHUNK` needs read data on the destination too, and `FSCTL_SRV_COPYCHUNK_WRITE` does not. Else `STATUS_ACCESS_DENIED`, nothing copied. | MUST | MS-SMB2 3.3.5.15.6, RFC 17 §5.9 | T13.2a |
 | R19 | A copy or clone whose source and destination ranges overlap in one file is `STATUS_INVALID_PARAMETER` (`ErrInvalid`) and changes nothing. | MUST | §10, S24 | T13.2a, T13.2b, T13.5 |
@@ -167,7 +167,7 @@ Sources are RFC 22 sections unless they name another document.
 | R28 | A zero request with a short input, a negative offset, or a start past its end is `STATUS_INVALID_PARAMETER`. A start equal to its end succeeds. | MUST | MS-FSA 2.1.5.10, `FSCTL_SET_ZERO_DATA` | T13.3b |
 | R29 | `QUERY_ALLOCATED_RANGES` answers the data ranges `Seek` finds, cut to the range asked and to the file's size. A zero ref under a newer overwrite record is data. | invariant | §10, App. F, RFC 17 §5.2 | T13.3b |
 | R30 | A query with a short input, or a negative or overflowing range, is `STATUS_INVALID_PARAMETER`. One of no byte, or that starts at or past the end, succeeds with no range, whatever the output buffer. | MUST | MS-FSA 2.1.5.10, `FSCTL_QUERY_ALLOCATED_RANGES`; Samba's `fsctl_qar` for the buffer (O2) | T13.3b |
-| R31 | A buffer under one range is `STATUS_BUFFER_TOO_SMALL`. One that holds some of the ranges and not all is `STATUS_BUFFER_OVERFLOW`, with the ranges that fit in its output buffer (O1), and stays a failure, so a related request after it does not run. | MUST | §16.5, MS-SMB2 3.3.5.15 | T13.3b, T13.5 |
+| R31 | A buffer under one range is `STATUS_BUFFER_TOO_SMALL`. One that holds some of the ranges and not all is `STATUS_BUFFER_OVERFLOW`, with the ranges that fit in its output buffer (O1), and stays a failure. A related request after it runs. | MUST | §16.5, MS-SMB2 3.3.5.15 | T13.3b, T13.5 |
 | R32 | One query answers at most 4096 ranges, and stops at the request's deadline. | bound | RFC 24 §5.1, D5 | T13.3b |
 | R33 | `SET_SPARSE` sets or clears the sparse attribute and nothing else. No input means set. A directory is `STATUS_INVALID_PARAMETER`. | invariant | §9.3, App. F, MS-FSA 2.1.5.10, `FSCTL_SET_SPARSE` | T13.3a, T13.3b |
 | R34 | The object id is §9.1's 128-bit file id, never the `FileID`. Setting or deleting one is `STATUS_NOT_SUPPORTED`. An output buffer under the reply's 64 bytes is `STATUS_INVALID_PARAMETER`. | MUST | §9.1, App. F, App. E.3, MS-FSCC 2.3 | T13.1, T13.3b, T13.5 |
@@ -323,8 +323,9 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
     refused. `vfstest.Faults` tears a `Copy` for the pipeline half. Catches a short copy reported whole,
     which a client takes as the file copied.
   - Overlapping ranges, a range one byte past the source's end, a target offset of -1, a directory at
-    either end, an injected `ErrCross` and an output buffer of 8 bytes: a plain error, `STATUS_NOT_SUPPORTED` for `ErrCross`, and a related `CLOSE` after it not run.
-    A 257-chunk request and a related `CLOSE`: run. Catches the two answers of one status mixed.
+    either end, an injected `ErrCross` and an output buffer of 8 bytes: a plain error, `STATUS_NOT_SUPPORTED` for `ErrCross`, and a related `CLOSE` after it run.
+    A 257-chunk request and a related `CLOSE`: run. Catches the two answers of one status mixed, and
+    a failed copy that leaves its file open.
   - A right shift within one file sent as chunks from the end backwards, as the Linux client sends it:
     the shifted bytes. Catches chunks sorted or joined.
   - No chunk: success and three zeros. The same with a source lacking read data: refused. Catches the
@@ -521,8 +522,8 @@ A suggestion only: one pull request per subtask works as well.
   `smb2.ioctl.sparse_qar_truncated` asserts it. The Linux client's `SEEK_DATA` asks with room for one
   range, takes the overflow as success and reads an answer with no range as no data left, so a
   sparse-aware copy could **lose data without an error**. Windows up to Server 2012 R2 sends the
-  error alone (MS-SMB2 note 380). R31 keeps the status a failure in a chain, as §16.6's row
-  asserts, and adds the body. Settled: RFC 22 §16.5 says so.
+  error alone (MS-SMB2 note 380). R31 keeps the status a failure and adds the body.
+  Settled: RFC 22 §16.5 says so.
 - **O2. Statuses where RFC 22 and `smb2.ioctl` differ.** This document follows RFC 22, or the service
   where it is silent, and T13.5 hands the failing tests to E15. §18's list of expected failures
   names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before E15 turns the suite on. The

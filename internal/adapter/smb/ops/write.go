@@ -83,11 +83,11 @@ const flagWriteThrough = 0x00000001
 // 22 §9.4). The service adds what the share or a persistent open asks.
 func (h *Handlers) write(ctx context.Context, r *core.Request, a writeRequest) (writeResponse, error) {
 	s := r.State.(*protocol.State)
+	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	n := uint32(len(a.Data)) //nolint:gosec // its tag's max is 8 MiB
 	if !s.Pays(uint64(n)) {
 		return writeResponse{}, fmt.Errorf("%w: a WRITE of %d bytes, past its CreditCharge", core.ErrDecode, n)
 	}
-	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return writeResponse{}, err
 	}
