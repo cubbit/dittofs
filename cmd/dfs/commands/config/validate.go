@@ -47,9 +47,10 @@ func runConfigValidate(cmd *cobra.Command, _ []string) error {
 // fails to load never reaches the second. It never makes the runtime
 // directory, which only a start may create.
 //
-// decision: validate runs Validate, which dfs start does not call yet, so
-// for the host's checks it refuses a host a start would still run on. A
-// check that refuses only here is still a host the node cannot serve from.
+// decision: validate runs Validate, of which dfs start runs only the checks
+// of the wrapping keys yet, so for the host's other checks it refuses a host
+// a start would still run on. A check that refuses only here is still a host
+// the node cannot serve from.
 func runValidate(ctx context.Context, configPath string, environ []string, out io.Writer) error {
 	loaded, err := bootstrap.LoadWithSources(configPath, environ)
 	if err != nil {

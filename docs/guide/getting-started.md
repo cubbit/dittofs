@@ -63,6 +63,10 @@ keys:
     kind: local
     local:
       file: $HOME/dittofs-data/storage.key
+  protocol:
+    kind: local
+    local:
+      file: $HOME/dittofs-data/protocol.key
 EOF
 ```
 
@@ -73,7 +77,8 @@ What each part is for:
 | `node.id` | A UUID that names this node. Generate it once and never change it. |
 | `metadata.badger.path` | Where the node keeps file metadata, users, shares and settings. |
 | `journals` | Where the node keeps file content. The directory must exist before `dfs init`. `streams: 2` makes the first start prepare fewer spare segments; without it the journal uses its default of 16 streams. |
-| `keys.storage` | A key file that protects the secrets in the metadata store. `dfs init` creates it. |
+| `keys.storage` | A key file that protects the `admin` password's hash and the API's signing key. `dfs init` creates it. |
+| `keys.protocol` | A second key file, which protects the users' SMB password hashes and the directory's credentials. `dfs init` creates it. The two must be different keys. |
 
 Paths must be absolute: `~` is not expanded inside the file, which is why the
 block above lets the shell write `$HOME` out. If your shell sets `XDG_CONFIG_HOME`,
@@ -86,9 +91,9 @@ there. Likewise, with `XDG_STATE_HOME` set, the log below is under
 
 ## 3. Create the installation
 
-`dfs init` creates the metadata store, prepares the journal, writes the storage
-key file and creates the `admin` account. It needs a passphrase, which protects the
-key file. `dfs start` needs the same passphrase every time it runs.
+`dfs init` creates the metadata store, prepares the journal, writes the two
+key files and creates the `admin` account. It needs a passphrase, which protects both
+key files. `dfs start` needs the same passphrase every time it runs.
 
 ```bash
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'   # pick your own
@@ -98,13 +103,15 @@ dfs init
 ```console
 created the storage key file /home/alice/dittofs-data/storage.key
 Copy it off this host now and keep its passphrase: losing either loses the data, and nothing recovers it.
+created the protocol key file /home/alice/dittofs-data/protocol.key
+Copy it off this host now and keep its passphrase: losing either loses every secret sealed under it, and nothing recovers it.
 The administrator "admin"'s generated password, shown once; it must be changed at the first sign-in:
 ueDzOVgh8ObDp0kAxMJc-UsgMX3K_cfL
 ```
 
 Copy the password now: it is printed only here, never to the log. Take the
-warning seriously too. The key file and the passphrase together unlock the
-node's secrets. Lose either one and the installation cannot be opened again.
+warnings seriously too. The key files and the passphrase together unlock the
+node's secrets. Lose the passphrase or a key file and the node does not start again.
 
 You can choose the first password yourself instead, with
 `--admin-password-file` or `--admin-password-env`. See
@@ -283,9 +290,8 @@ hello
 The [NFS guide](nfs.md) covers the NFS versions, locks and the other mount options.
 
 **SMB does not mount yet on this version.** These commands are for when it does. SMB always
-needs a password, and the SMB port is `12445` by default. Setting a password needs
-`keys.protocol` in the config file, because the node stores the password's NT hash under
-that key (see [Encryption](encryption.md#local-key-files)):
+needs a password, and the SMB port is `12445` by default. The node stores the password's
+NT hash under the protocol key (see [Encryption](encryption.md#local-key-files)):
 
 ```bash
 dfsctl user set-password alice              # prompts for the password

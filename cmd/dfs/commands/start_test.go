@@ -336,9 +336,13 @@ var testNode = entity.NodeID(uuid.MustParse(nodeUUID))
 
 // bootstrapFile is a bootstrap the tests write: every listener on loopback
 // port 0 but the API's at api when set, logging to stderr. An empty field is
-// left out of the file.
+// left out of the file, but for the two wrapping keys: key is the storage
+// role's file and protocol the protocol role's, and an empty one names a key
+// file written for it outside dir. omit names the roles left out.
 type bootstrapFile struct {
-	backend, store, journal, node, key, api string
+	backend, store, journal, node, key, protocol, api string
+
+	omit []string
 }
 
 // write writes b under dir as config.yaml and returns its path.
@@ -362,8 +366,14 @@ func (b bootstrapFile) write(t *testing.T, dir string) string {
 	if b.journal != "" {
 		fmt.Fprintf(&body, "journals:\n  - path: '%s'\n", b.journal)
 	}
-	if b.key != "" {
-		fmt.Fprintf(&body, "keys:\n  storage:\n    kind: local\n    local:\n      file: '%s'\n", b.key)
+
+	body.WriteString("keys:\n")
+
+	for _, k := range []struct{ role, file string }{{"storage", b.key}, {"protocol", b.protocol}} {
+		if !slices.Contains(b.omit, k.role) {
+			fmt.Fprintf(&body, "  %s:\n    kind: local\n    local:\n      file: '%s'\n",
+				k.role, cmp.Or(k.file, roleKeyFile(t, k.role)))
+		}
 	}
 	fmt.Fprintf(&body, `api:
   listen: ['%s']
@@ -379,6 +389,42 @@ sidecars:
 	if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+// roleKeys are one key file per role, made once for every test: making one
+// costs a key derivation.
+var roleKeys = sync.OnceValues(func() (map[string][]byte, error) {
+	made := map[string][]byte{}
+
+	for _, role := range []string{"storage", "protocol"} {
+		b, err := keyprovider.GenerateWeakKeyFile(storagePassphrase)
+		if err != nil {
+			return nil, err
+		}
+
+		made[role] = b
+	}
+
+	return made, nil
+})
+
+// roleKeyFile writes role's key of roleKeys to a directory of its own, so a
+// test that counts what a run leaves in its directory does not count it, and
+// returns its path.
+func roleKeyFile(t *testing.T, role string) string {
+	t.Helper()
+
+	made, err := roleKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), role+".key")
+	if err := os.WriteFile(path, made[role], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	return path
 }
 
@@ -498,8 +544,11 @@ func TestStartRefusesV1Database(t *testing.T) {
 		{"a full bootstrap", func(store, dir string) bootstrapFile {
 			return bootstrapFile{store: store, journal: filepath.Join(dir, "device"), node: nodeUUID}
 		}, false},
-		{"a bootstrap naming no store or node", func(_, dir string) bootstrapFile {
-			return bootstrapFile{journal: filepath.Join(dir, "device")}
+		{"a bootstrap naming no store, node or key", func(_, dir string) bootstrapFile {
+			return bootstrapFile{
+				journal: filepath.Join(dir, "device"),
+				omit:    []string{"protocol", "storage"},
+			}
 		}, false},
 		{"a bootstrap named by DITTOFS_CONFIG", func(store, dir string) bootstrapFile {
 			return bootstrapFile{store: store, journal: filepath.Join(dir, "device"), node: nodeUUID}

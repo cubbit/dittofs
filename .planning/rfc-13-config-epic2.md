@@ -75,8 +75,9 @@ The loader and its refusals; the environment scan and its allowed names; the nod
 - The control plane's refusal to advance a namespace's block format version (RFC 13 §5.4): E3.
 - The other launchers on `dfs init` (Compose, `docker/`, the bench and demo scripts): E6.
 - The start steps that call `NodeID`, `WriteMissingNodeIDs` (step 1) and the version gate (step 3), and `dfs
-  init` itself: RFC 23's T3.10 and T5.4; the call of `Bootstrap.Validate` in the start: no RFC 23 task carries it yet (T3.9 and
-  T3.10 merged without it), so it needs one.
+  init` itself: RFC 23's T3.10 and T5.4; the rest of `Bootstrap.Validate` in the start, which runs only its checks of
+  the wrapping keys, `ValidateKeys`, as `dfs init` does: no RFC 23 task carries the rest yet (T3.9 and T3.10 merged
+  without it), so it needs one.
 - The Kubernetes operator, a module of its own that still sets v1's names: RFC 23's O4.
 
 ### 1.3 Names used here

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -779,6 +780,146 @@ func kmipKey(k *WrappingKey, p kmipPaths, endpoint, uid string) {
 	k.KMIP.ServerCA = p.ca
 }
 
+// ValidateKeys refuses a local key file that does not exist, unless the caller
+// allows it. A missing file has no ID, so two roles at one missing path are
+// one key, two paths are not, and one missing file never matches one that is
+// there. Any other fault of a file that exists is refused either way.
+func TestValidateKeysMissingFile(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.key"), filepath.Join(dir, "second.key")
+
+	const (
+		same = "environment: keys.storage.kind: names the same key as keys.protocol"
+		file = ".local.file: cannot be read: "
+	)
+
+	gone, notDir := file+syscall.ENOENT.Error(), file+syscall.ENOTDIR.Error()
+
+	dangling := filepath.Join(dir, "dangling.key")
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name              string
+		protocol, storage string
+		allowed, refused  string // with a missing file allowed, and not
+	}{
+		{
+			"the protocol file missing", first, files[0],
+			"", "environment: keys.protocol" + gone,
+		},
+		{
+			"the storage file missing", files[0], first,
+			"", "environment: keys.storage" + gone,
+		},
+		{
+			"two missing files", first, second,
+			"", "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{
+			"one missing path twice", first, first,
+			same, "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{
+			"one missing path in two spellings", first, dir + "/./first.key",
+			same, "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{"one key twice", files[0], files[0], same, same},
+		{
+			"a path below a file", files[1] + "/first.key", files[0],
+			"environment: keys.protocol" + notDir, "environment: keys.protocol" + notDir,
+		},
+		{
+			"a link to no file", dangling, files[0],
+			"environment: keys.protocol" + gone, "environment: keys.protocol" + gone,
+		},
+		{
+			"a directory", dir, files[0],
+			"environment: keys.protocol.local.file: is not a regular file",
+			"environment: keys.protocol.local.file: is not a regular file",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), tc.protocol, tc.storage)
+
+			for allow, want := range map[bool]string{true: tc.allowed, false: tc.refused} {
+				got := ""
+				if err := b.ValidateKeys(allow); err != nil {
+					got = err.Error()
+				}
+
+				if got != want {
+					t.Errorf("ValidateKeys(%v):\ngot:\n%s\nwant:\n%s", allow, got, want)
+				}
+			}
+		})
+	}
+}
+
+// With a missing file allowed, the retired files of a role whose own file is
+// missing are still told apart: its own path among them, in any spelling, and
+// one retired key twice refuse, and another file that is missing passes.
+func TestValidateKeysMissingFileRetired(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.key")
+
+	const at = "environment: keys.protocol.local.retired_files: "
+
+	for _, tc := range []struct {
+		name    string
+		retired []string
+		want    string
+	}{
+		{"its own path", []string{missing}, at + "holds the current key"},
+		{"its own path respelled", []string{dir + "/./missing.key"}, at + "holds the current key"},
+		{"one key twice", []string{files[1], files[1]}, at + "holds one key twice"},
+		{"another missing file and a key", []string{filepath.Join(dir, "gone.key"), files[1]}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), missing, files[0])
+			b.Keys.Protocol.Local.RetiredFiles = tc.retired
+
+			got := ""
+			if err := b.ValidateKeys(true); err != nil {
+				got = err.Error()
+			}
+
+			if got != tc.want {
+				t.Errorf("ValidateKeys(true):\ngot:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// ValidateKeys checks the keys and nothing else: a bootstrap Validate refuses
+// for its roles passes when its keys are good.
+func TestValidateKeysChecksOnlyTheKeys(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	b := localKeys(handBuilt(), files[0], files[1])
+	b.Node.Roles = []string{"storage"}
+
+	if err := b.ValidateKeys(false); err != nil {
+		t.Errorf("ValidateKeys over one role: %v, want no refusal", err)
+	}
+
+	if got := showReal(t, b, nil); !strings.Contains(got, "node.roles") {
+		t.Errorf("Validate over one role: %q, want node.roles refused", got)
+	}
+}
+
 // A kind Load would refuse, in a bootstrap built by hand, is refused by
 // Validate too rather than taken as no key.
 func TestValidateUnknownKind(t *testing.T) {
@@ -795,8 +936,9 @@ func TestValidateUnknownKind(t *testing.T) {
 }
 
 // A local key file that cannot be read, is not a regular file, records no
-// ID or is no key file refuses at the role's file key, with a fixed phrase
-// and not the path. Two missing files are two refusals, never one key.
+// ID or is no key file refuses at the role's file key, with a fixed phrase,
+// the system's cause after it when there is one, and not the path. Two
+// missing files are two refusals, never one key.
 func TestValidateKeyFileUnreadable(t *testing.T) {
 	t.Parallel()
 
@@ -837,19 +979,21 @@ func TestValidateKeyFileUnreadable(t *testing.T) {
 
 	const at = "environment: keys.protocol.local.file: "
 
+	gone := "cannot be read: " + syscall.ENOENT.Error()
+
 	for _, tc := range []struct {
 		name     string
 		protocol string
 		storage  string
 		want     string
 	}{
-		{"a missing file", missing, files[1], at + "cannot be read"},
+		{"a missing file", missing, files[1], at + gone},
 		{"a directory", dir, files[1], at + "is not a regular file"},
 		{"no master_key_id", noIDFile, files[1], at + "the key file is corrupt"},
 		{"no key file", garbage, files[1], at + "the key file is corrupt"},
 		{
 			"both files missing", missing, missing,
-			at + "cannot be read\nenvironment: keys.storage.local.file: cannot be read",
+			at + gone + "\nenvironment: keys.storage.local.file: " + gone,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -989,11 +1133,11 @@ func TestValidateKmipNamedFiles(t *testing.T) {
 		path  string
 		want  string
 	}{
-		{"client_cert", missing, "cannot be read"},
+		{"client_cert", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"client_cert", dir, "is not a regular file"},
-		{"client_key", missing, "cannot be read"},
+		{"client_key", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"client_key", dir, "is not a regular file"},
-		{"server_ca", missing, "cannot be read"},
+		{"server_ca", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"server_ca", dir, "is not a regular file"},
 		{"client_cert", garbage, ""},
 		{"server_ca", garbage, ""},

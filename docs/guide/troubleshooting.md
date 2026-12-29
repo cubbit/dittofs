@@ -99,9 +99,13 @@ Common causes:
   through the management API, not the file.
 - **`no longer read`**: the file is from the released server. Each line names the
   replacement. See [Upgrading from v1](upgrading-from-v1.md).
-- **`keys.protocol.kind: required`** from `dfs config validate` only: `validate` asks
-  for the protocol key, which `dfs init` and `dfs start` do not need yet. See
+- **`keys.protocol.kind: required`**: the file names no protocol key, which every node
+  needs. On a new installation name a file that does not exist and `dfs init` creates
+  it. For an existing one, see
   [Adding the protocol key](configuration.md#adding-the-protocol-key).
+- **`keys.storage.kind: names the same key as keys.protocol`**: the two roles need two
+  different keys. See
+  [When both roles named one key](configuration.md#when-both-roles-named-one-key).
 
 How to read a refusal is explained in
 [Configuration: Refusals](configuration.md#refusals).
@@ -122,11 +126,13 @@ not supported. Point the config at new, empty directories and run `dfs init`. Se
 $ dfs init
 created the storage key file /home/alice/dittofs-data/storage.key
 Copy it off this host now and keep its passphrase: losing either loses the data, and nothing recovers it.
+created the protocol key file /home/alice/dittofs-data/protocol.key
+Copy it off this host now and keep its passphrase: losing either loses every secret sealed under it, and nothing recovers it.
 Error: install: initialise the journal in /home/alice/dittofs-data/journal: open /home/alice/dittofs-data/journal: no such file or directory
 ```
 
 Every journal directory must exist before `dfs init`. Create it and run `dfs init`
-again: it finishes what the first run started, and reuses the key file it already
+again: it finishes what the first run started, and reuses the key files it already
 wrote.
 
 ```bash
@@ -282,7 +288,7 @@ Error: dfsctl user set-password: user c763989b-76b9-4204-ac7e-a7e2a066d128: 409 
 ```
 
 The node stores a user's NT hash, for SMB, under the protocol key, and the config file
-has no `keys.protocol`. Add it as
+has no `keys.protocol`, which a build older than this one accepted. Add it as
 [Adding the protocol key](configuration.md#adding-the-protocol-key) shows, restart the
 node, and retry.
 

@@ -122,7 +122,7 @@ services:
     volumes:
       - ./docker/config.yaml:/config/config.yaml:ro
       # The image sets XDG_STATE_HOME to this directory. With docker/config.yaml
-      # it holds the storage key, the API's certificate pair and the runtime
+      # it holds the two key files, the API's certificate pair and the runtime
       # directory (dittofs/run/dfs.sock).
       - dittofs-state:/data/state
       - dittofs-metadata:/data/metadata
