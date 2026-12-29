@@ -47,7 +47,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	return core.Stages{
 		Header:     headerStage{conn},
 		Security:   security{conn},
-		Router:     &router{table: p.table, conn: c, smb: conn},
+		Router:     &router{table: p.table, conn: c, smb: conn, client: client},
 		Flow:       newFlow(),
 		Hold:       hold{},
 		MaxPending: maxPending,

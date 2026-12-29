@@ -147,7 +147,7 @@ func (r signedInRouter) Route(h core.Header, prev *core.Request) (*core.OpTable,
 	if q != nil {
 		s, c := q.State.(*protocol.State), r.client
 		select {
-		case c.on <- s.Conn.Sessions.(*protocol.ConnSessions):
+		case c.on <- s.Conn.Sessions:
 		default:
 		}
 		if h := c.held.Load(); h != nil {

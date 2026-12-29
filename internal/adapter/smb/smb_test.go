@@ -51,6 +51,9 @@ const (
 // byte of ErrorData (MS-SMB2 2.2.2).
 var errorBody = []byte{9, 0, 0, 0, 0, 0, 0, 0, 0}
 
+// connectionRoom is newDeps's connection-state budget.
+const connectionRoom = 4 << 20
+
 // newDeps is the adapter's dependencies: the filesystem over memory and real
 // budgets, the receive budget wide enough for a record past the cap, so the
 // framer alone refuses one.
@@ -62,7 +65,7 @@ func newBudgets() *resources.Budgets {
 	return &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 16<<20),
 		Reply:      resources.NewWaitBudget("reply", 8<<20),
-		Connection: resources.NewBudget("connection", 1<<20),
+		Connection: resources.NewBudget("connection", connectionRoom),
 		Hold:       resources.NewBudget("hold", 1<<20),
 		Conns:      resources.NewConnLimit(1024),
 	}
@@ -180,12 +183,20 @@ type reply struct {
 	flags   uint32
 	id      uint64
 	async   uint64 // the async form's AsyncId, or the sync form's Reserved and TreeId
+	session uint64
+	msg     []byte // the whole of it, its header first
 	body    []byte
 }
 
-// recv reads one record from c, as long as its Direct TCP header says, and
-// returns the replies its NextCommand fields chain in it.
+// recv reads one record from c and returns the replies its NextCommand fields
+// chain in it.
 func recv(t *testing.T, c net.Conn) []reply {
+	t.Helper()
+	return replies(t, record(t, c))
+}
+
+// record reads one record from c, as long as its Direct TCP header says.
+func record(t *testing.T, c net.Conn) []byte {
 	t.Helper()
 	var hdr [4]byte
 	if _, err := io.ReadFull(c, hdr[:]); err != nil {
@@ -198,6 +209,12 @@ func recv(t *testing.T, c net.Conn) []reply {
 	if _, err := io.ReadFull(c, rec); err != nil {
 		t.Fatalf("reading a record of %d bytes: %v", len(rec), err)
 	}
+	return rec
+}
+
+// replies is the replies chained in rec.
+func replies(t *testing.T, rec []byte) []reply {
+	t.Helper()
 	var rs []reply
 	for off := 0; ; {
 		m := rec[off:]
@@ -218,6 +235,8 @@ func recv(t *testing.T, c net.Conn) []reply {
 			flags:   binary.LittleEndian.Uint32(m[16:]),
 			id:      binary.LittleEndian.Uint64(m[24:]),
 			async:   binary.LittleEndian.Uint64(m[32:]),
+			session: binary.LittleEndian.Uint64(m[40:]),
+			msg:     m[:end],
 			body:    m[64:end],
 		})
 		if next == 0 {
@@ -425,16 +444,19 @@ func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.C
 	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
 	row.Versions = tb.Ops[cmdEcho].Versions
 	tb.Ops[cmdEcho] = row
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb, noSessions())})
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: protocol.New(tb, sessions(d))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return srv, ready(t, start(t, srv), credits)
 }
 
-// noSessions is the sessions of a server on which none is set up.
-func noSessions() *protocol.Registry {
-	return protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, nil, func(context.Context, *protocol.Session, bool) {})
+// nodeEpoch is the node's epoch where a test names a session.
+const nodeEpoch = 7
+
+// sessions is the sessions of a server over d, with nothing to end at the service.
+func sessions(d adapter.Deps) *protocol.Registry {
+	return protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return nodeEpoch }, d.Budgets.Connection, func(context.Context, *protocol.Session, bool) {})
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {

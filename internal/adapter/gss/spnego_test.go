@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,29 @@ func states(replies []gsstest.NegToken) (s []int, mics []bool) {
 	return s, mics
 }
 
+// recordsRefusal checks what svc was asked in an exchange with smbStep's client:
+// one SignIn and, if the user was refused after it, one record of that naming the
+// user it accepted, by proof.
+func recordsRefusal(t *testing.T, svc *memory.Service, refused bool, proof vfs.ProofKind) {
+	t.Helper()
+	var signIns, records int
+	for _, c := range svc.Calls() {
+		switch c.Op {
+		case vfs.OpSignIn:
+			signIns++
+		case vfs.OpKeyless:
+			records++
+			want := vfs.KeylessSetup{Outcome: vfs.KeylessRefused, Name: c.Keyless.Name, Client: smbStep.Client, Principal: svc.Store.Admin.Principal, Proof: proof}
+			if *c.Keyless != want || !strings.HasPrefix(c.Keyless.Name, "admin") {
+				t.Errorf("the refusal is recorded as %+v, want %+v, of admin", *c.Keyless, want)
+			}
+		}
+	}
+	if signIns != 1 || (records == 1) != refused || records > 1 {
+		t.Errorf("%d SignIns and %d records of a refusal, want one SignIn, and one record only if the user was refused after it: %v", signIns, records, refused)
+	}
+}
+
 // The edits a test makes to a client's mechListMIC, on the path or by the client.
 func alterMIC(t *gsstest.NegToken) {
 	if t.MIC != nil {
@@ -137,7 +161,9 @@ func TestSPNEGOProtectsTheListOverNTLM(t *testing.T) {
 			m := gss.SPNEGO(svc, smbStep, rand.Reader)
 			init := gsstest.SPNEGO(offers...)
 			init.Edit = tc.edit
+			svc.Reset()
 			replies, err := negotiate(t, m, init)
+			recordsRefusal(t, svc, tc.refused, vfs.ProofSecret)
 			got, mics := states(replies)
 			if !slices.Equal(got, tc.states) || (err != nil) != tc.refused {
 				t.Fatalf("the replies say %v, then %v; want %v, refused %v", got, err, tc.states, tc.refused)
@@ -270,7 +296,9 @@ func TestSPNEGOProtectsTheListOverKerberos(t *testing.T) {
 			init := gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDNegoEx}, gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k})
 			init.Edit = tc.edit
 			m := gss.SPNEGO(f.svc, smbStep, rand.Reader)
+			f.svc.Reset()
 			replies, err := negotiate(t, m, init)
+			recordsRefusal(t, f.svc, tc.refused, vfs.ProofTicket)
 			want, wantMICs := []int{request, wait, completed}, []bool{false, true, false}
 			if tc.refused {
 				want, wantMICs = want[:2], wantMICs[:2]
@@ -287,22 +315,25 @@ func TestSPNEGOProtectsTheListOverKerberos(t *testing.T) {
 }
 
 // An exchange that waits for the client's MIC has its ticket's context already, and
-// is charged it: here the SIDs of a user in 300 groups, which grant or only deny.
-// Catches a context, or one kind of its SIDs, kept uncharged.
+// is charged it: what any context takes, and the SIDs of a user in 300 groups, which
+// grant or only deny. Catches a context, or one kind of its SIDs, kept uncharged.
 func TestSPNEGOIsChargedTheContextItKeeps(t *testing.T) {
 	const (
 		domain  = "S-1-5-21-1-2-3"
 		userRID = 1105
-		groups  = 300
-		sidLen  = 28 // a domain's SID with a RID (MS-DTYP 2.4.2), the least one takes
+		sidLen  = 28      // a domain's SID with a RID (MS-DTYP 2.4.2), the least one takes
+		own     = 4 << 10 // what a context takes before its SIDs
 	)
-	for name, attributes := range map[string]uint32{"mandatory, default and enabled": 0x07, "for deny only": 0x10} {
+	for name, c := range map[string]struct {
+		groups     uint32
+		attributes uint32
+	}{"mandatory, default and enabled": {300, 0x07}, "for deny only": {300, 0x10}, "in no group": {}} {
 		t.Run(name, func(t *testing.T) {
 			f := newSMBFixture(t)
 			f.svc.AddDomainUser(t, "carol", "carol@"+realmName, fmt.Sprintf("%s-%d", domain, userRID))
 			logon := identitytest.LogonInfo{Name: "carol", Domain: "TEST", DomainSID: domain, UserRID: userRID}
-			for i := range uint32(groups) {
-				logon.Groups = append(logon.Groups, identitytest.GroupRID{RID: 2000 + i, Attributes: attributes})
+			for i := range c.groups {
+				logon.Groups = append(logon.Groups, identitytest.GroupRID{RID: 2000 + i, Attributes: c.attributes})
 			}
 			pac := f.realm.PAC(identitytest.PACOpts{Service: f.service, Client: "carol", AuthTime: now, Logon: []identitytest.LogonInfo{logon}})
 			k, _ := f.initiator(t, identitytest.TicketOpts{Client: "carol", End: now.Add(8 * time.Hour), PAC: pac})
@@ -321,8 +352,9 @@ func TestSPNEGOIsChargedTheContextItKeeps(t *testing.T) {
 					t.Fatalf("leg %d = done %v, %v; want one before the client's MIC", leg, done, err)
 				}
 			}
-			if grew := m.Size() - before; grew < (groups+1)*sidLen {
-				t.Errorf("the accepted ticket adds %d bytes to what the exchange is charged, want its %d SIDs' at least, %d", grew, groups+1, (groups+1)*sidLen)
+			sids := int64(c.groups) + 1
+			if grew, want := m.Size()-before, own+sids*sidLen; grew < want {
+				t.Errorf("the accepted ticket adds %d bytes to what the exchange is charged, want a context's and its %d SIDs' at least, %d", grew, sids, want)
 			}
 		})
 	}
