@@ -3035,8 +3035,9 @@ the commit may land late, once `Moved` has looked, so `Moved` **MUST** answer
 unchanged: the rename read that entry, so its late commit then conflicts and
 aborts. `Moved` runs under a short deadline of its own, since the request's may
 be what ended `Write`. While `Moved` fails too, the outcome is unknown: each
-later step on the file asks it again first, and the timer asks for every such
-file until it answers. For a second after an ask that failed, neither asks again
+later step on the file asks it again first, but for the end of a removed share's
+state, whose records go too, and the timer asks for every such file until it
+answers. For a second after an ask that failed, neither asks again
 about any file, and the last answer stands: calls do not queue one by one behind
 a store that does not answer. Until it answers, the table **MUST NOT** write or delete
 those records, match a reconnect to their opens, or admit a change through

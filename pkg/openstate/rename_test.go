@@ -444,12 +444,14 @@ func TestAnUnknownRenameIsNotLookedForByEachCall(t *testing.T) {
 
 // A file another client's close marks for deletion as a rename of it begins is
 // deleted under its new name, after a crash too: the mark's record follows the
-// rename, whether it was committed, was found out later by the timer or by a
-// call, or the record's write failed at first. Catches the old name kept there,
-// under which the last close after a crash removes nothing.
+// rename, whether it was committed, was found out later by the timer, by a call,
+// as the shard was served anew or as the share moved, or the record's write
+// failed at first. Catches the old name kept there, under which the last close
+// after a crash removes nothing.
 func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
 	const byTimer, byCall, refused = "found out by the timer", "found out by a call", "the record refused"
-	for _, when := range []string{"committed", byTimer, byCall, refused} {
+	const servedAnew, shareMoved = "the shard served anew", "the share moved"
+	for _, when := range []string{"committed", byTimer, byCall, servedAnew, shareMoved, refused} {
 		t.Run(when, func(t *testing.T) {
 			fs, st := failingFS(t)
 			f := reopen(t, fs, &fakeClock{})
@@ -463,7 +465,7 @@ func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
 			rename := &storeRename{f: f, file: file, from: "doc", to: "moved", into: sub}
 			var want error
 			switch when {
-			case byTimer, byCall:
+			case byTimer, byCall, servedAnew, shareMoved:
 				want = errWrite
 				rename.blind.Store(true)
 				st.loseAt.Store(st.updates.Load() + 1)
@@ -482,6 +484,16 @@ func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
 				if _, name, err := f.Opens().Entry(ctx, a, file, refOf(o)); err != nil || string(name) != "moved" {
 					t.Fatalf("the open's name once the rename is known: %q, %v; want moved", name, err)
 				}
+			case servedAnew:
+				f.clock.skip(settleAgain)
+				if err := f.Recovery().ServeShard(ctx, file.Share, file.Shard, instances.Add(1)); err != nil {
+					t.Fatal(err)
+				}
+			case shareMoved:
+				f.clock.skip(settleAgain)
+				if err := f.Recovery().DropShare(ctx, file.Share, ShareMoved, netip.Addr{}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if d, ok, err := fs.Store.Opens().DeletePending(ctx, file.Share, file.ID); err != nil || !ok || string(d.Name) != "moved" || d.Parent != dir.ID {
 				t.Errorf("the mark's record: %+v, %v, %v; want moved in %v", d, ok, err, dir.ID)
@@ -490,11 +502,11 @@ func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
 	}
 }
 
-// A share dropped while it is unknown whether a rename of its file landed
-// leaves nothing of the file in the table, and does not ask the store. Catches a
-// drop that waits, with every client's calls behind it, for an answer it has no
-// use for.
-func TestADroppedShareEndsAnUnknownRename(t *testing.T) {
+// A share removed while it is unknown whether a rename of an open file landed
+// leaves nothing of that file in the table, and does not ask the store. Catches
+// a removal that waits, with every client's calls behind it, for an answer it has
+// no use for.
+func TestARemovedShareEndsAnUnknownRename(t *testing.T) {
 	fs, st := failingFS(t)
 	f := reopen(t, fs, &fakeClock{})
 	a := f.caller(t, smbMachine("pc-a"))
@@ -508,10 +520,10 @@ func TestADroppedShareEndsAnUnknownRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := rename.looks.Load() - looks; n != 0 {
-		t.Errorf("the drop asked the store %d times, want none", n)
+		t.Errorf("the removal asked the store %d times, want none", n)
 	}
 	if f.entryOf(file.ID) != nil {
-		t.Error("the dropped share's file is still in the table")
+		t.Error("the removed share's file is still in the table")
 	}
 }
 

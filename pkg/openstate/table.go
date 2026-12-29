@@ -328,8 +328,8 @@ func (t *Table) SetProposalsPerSource(n int) error {
 func (t *Table) step(f entity.FileID, fn func(e *entry) error) error { return t.stepOf(f, true, fn) }
 
 // stepOf is step, which asks what became of a rename the entry waits on only
-// where ask is set: not for a call that ends the entry's state whatever the
-// answer is, which would wait for the store for nothing.
+// where ask is set: not for a removed share's state, whose records go with it
+// whatever the answer is, so the step would wait for the store for nothing.
 func (t *Table) stepOf(f entity.FileID, ask bool, fn func(e *entry) error) error {
 	fs := &t.files[f[0]]
 	fs.mu.Lock()

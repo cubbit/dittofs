@@ -170,7 +170,7 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 	case kept:
 		return nil // a handover of the table: nothing was lost
 	case cur != nil:
-		t.lose(func(x ShardID) bool { return x == s })
+		t.lose(func(x ShardID) bool { return x == s }, true)
 	}
 	sh := &served{instance: instance, share: share, unclosed: true, reclaim: map[entity.ClientID]reclaimer{}, owed: map[entity.ClientID]int{}}
 	var told []Revocation
@@ -240,7 +240,7 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 		}
 	}
 	if err := t.install(ctx, share, s, sh, named, out); err != nil {
-		t.lose(func(x ShardID) bool { return x == s }) // what was installed goes, so a retry installs each open once
+		t.lose(func(x ShardID) bool { return x == s }, true) // what was installed goes, so a retry installs each open once
 		return err
 	}
 	t.cmu.Lock()
@@ -263,13 +263,17 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 // left to serve. A file held by nothing but a rename not settled yet is in no
 // reference: it is left to the timer, which settles it.
 //
+// Where the shards' records outlive the state, ask is set: what became of a
+// rename not settled yet is asked first, since a pending delete's record still
+// holds the old name and nothing is left here to write the new one later.
+//
 // decision: a call admitted under the old instance, on a file holding no
 // state of s, that mints after the old state is dropped keeps its state,
 // stamped with the instance installed by then, or zero while none is, though
 // it was admitted outside the new grace. Only a failover onto a node already
 // serving the shard opens that window, which a single node never does. Mark
 // a shard swapping and refuse its mints if shards are found to move.
-func (t *Table) lose(in func(ShardID) bool) map[entity.ClientID]struct{} {
+func (t *Table) lose(in func(ShardID) bool, ask bool) map[entity.ClientID]struct{} {
 	t.idx.Lock()
 	files := map[entity.FileID]struct{}{}
 	holders := map[entity.ClientID]struct{}{}
@@ -288,7 +292,7 @@ func (t *Table) lose(in func(ShardID) bool) map[entity.ClientID]struct{} {
 	}
 	t.idx.Unlock()
 	for f := range files {
-		_ = t.stepOf(f, false, func(e *entry) error {
+		_ = t.stepOf(f, ask, func(e *entry) error {
 			for _, ls := range e.lstates {
 				if in(ls.ref.Shard) {
 					t.dropLockState(e, ls)
@@ -353,7 +357,7 @@ func (v recovery) DropShare(ctx context.Context, share entity.ShareID, why DropR
 		}
 	}
 	t.cmu.Unlock()
-	holders := t.lose(func(s ShardID) bool { return dropped[s] })
+	holders := t.lose(func(s ShardID) bool { return dropped[s] }, why != ShareRemoved)
 	t.cstep.Unlock()
 	for c := range holders {
 		sink.Revoked(Revocation{Client: c, Share: share, Moved: why == ShareMoved, Addr: addr, Reason: RevokedShare})
