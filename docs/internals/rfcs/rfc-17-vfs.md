@@ -3524,11 +3524,13 @@ as they only give up what the owner holds.
 > ownership of the file, for a shared range, an exclusive one or a test alike.
 > Asking write data for an exclusive range would refuse the lock-then-write of
 > a file opened for read and later reopened for write. Through an open or a
-> lock state, open state's opener check is the whole check, as the open was
-> authorised for its access when granted; an unlock or a cancel decides no
-> right, as it only gives up what the owner holds. The no-open rule moves only
-> with RFC 19 §3.8's; the rest is overturned if a client is seen locking
-> through an open a range of access the open was not granted.
+> lock state, open state's opener check is the service's whole check, as the
+> open was authorised for its access when granted; an unlock or a cancel
+> decides no right, as it only gives up what the owner holds. The SMB adapter
+> first asks read data or write data of the open
+> ([RFC 22 §7](rfc-22-smb.md#7.%20Byte-range%20locks)). The no-open rule moves
+> only with RFC 19 §3.8's; the rest is overturned if a second protocol is found
+> to ask a right of the open, which makes that check the service's.
 
 ## 6. Invariants, and the test of each
 

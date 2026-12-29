@@ -137,7 +137,8 @@ func TestALockIsNotTheOtherSessions(t *testing.T) {
 
 // A LOCK asks read data or write data of its open, an unlock too, before its elements
 // are judged (RFC 22 §7). Catches a client that may do neither keeping others from the
-// file's bytes, and one of the two asked alone.
+// file's bytes, one of the two asked alone, and execute taken for read data, as a READ
+// takes it.
 func TestALockNeedsAccessToTheFilesData(t *testing.T) {
 	f := newOpenFile(t, pattern(20))
 	for _, access := range []vfs.Access{vfs.ReadData, vfs.WriteData} {
@@ -148,7 +149,10 @@ func TestALockNeedsAccessToTheFilesData(t *testing.T) {
 			lockStep{fmt.Sprintf("its unlock through an open granted %#x", access), id, one(0, 1, unlock), 0},
 		)
 	}
-	neither := f.grants(t, vfs.ReadAttributes|vfs.AppendData)
+	if _, err := f.Mem.SetAttr(t.Context(), f.Mem.Admin(), vfs.Target{H: f.file}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o777)}); err != nil {
+		t.Fatal(err)
+	}
+	neither := f.grants(t, vfs.ReadAttributes|vfs.AppendData|vfs.Execute)
 	for name, els := range map[string][]element{"a lock": one(0, 1, shared|failNow), "an unlock": one(0, 1, unlock), "an element with no flag": one(0, 1, 0)} {
 		if got := f.sends(t, 0x0311, lockOf(neither, 0, els...)).Status; got != statusAccessDenied {
 			t.Errorf("%s through an open granted neither: status %#x, want %#x", name, uint32(got), uint32(statusAccessDenied))
