@@ -897,7 +897,7 @@ func TestStopStepPastItsBound(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(s.waits, "runner")
+	waitFor(t, s.waits, stopped, "runner")
 	h.Clock().Advance(30 * time.Second)
 	stopErr := answered(stopped)
 	if stopErr == nil || !strings.Contains(stopErr.Error(), "stop runner: not stopped within") || !strings.Contains(stopErr.Error(), "stop store: left open") {
@@ -951,7 +951,7 @@ func TestStopStoreClosePastItsBound(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(s.waits, "store")
+	waitFor(t, s.waits, stopped, "store")
 	wait(t, "the store's close to be held", func() bool { return held.Pending() == 1 })
 	h.Clock().Advance(30 * time.Second)
 	stopErr := answered(stopped)
@@ -966,7 +966,7 @@ func TestStopStoreClosePastItsBound(t *testing.T) {
 	// A later Stop waits on the same close rather than closing again: a
 	// second close would answer errSecondClose.
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(s.waits, "store")
+	waitFor(t, s.waits, stopped, "store")
 	held.Advance(time.Hour)
 	if err := answered(stopped); err != nil {
 		t.Errorf("Stop once the store's close ended: got %v, want nil", err)
@@ -1015,7 +1015,7 @@ func TestStopLeavesTheEngineUnderAHeldFilesystem(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(t.Context()) }()
-	waitFor(s.waits, "filesystem")
+	waitFor(t, s.waits, stopped, "filesystem")
 	h.Clock().Advance(30 * time.Second)
 	stopErr := answered(stopped)
 	for _, want := range []string{"stop filesystem: not stopped within", "stop budgets: left open", "stop identity: left open", "stop engine: left open", "stop store: left open"} {
@@ -1043,12 +1043,18 @@ func TestStopLeavesTheEngineUnderAHeldFilesystem(t *testing.T) {
 	}
 }
 
-// waitFor returns once Stop reports it waits on part's stop. It sets no limit
-// of its own, for answered's reason.
-func waitFor(waits <-chan string, part string) {
-	for p := range waits {
-		if p == part {
-			return
+// waitFor returns once Stop reports it waits on part's stop, and fails the test
+// if Stop answers first. It sets no limit of its own, for answered's reason.
+func waitFor(t *testing.T, waits <-chan string, stopped <-chan error, part string) {
+	t.Helper()
+	for {
+		select {
+		case p := <-waits:
+			if p == part {
+				return
+			}
+		case err := <-stopped:
+			t.Fatalf("Stop answered %v before it waited on the %s", err, part)
 		}
 	}
 }

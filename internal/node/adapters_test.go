@@ -499,7 +499,7 @@ func TestADrainPastItsBoundLeavesTheFilesystemOpen(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(s.waits, "adapters")
+	waitFor(t, s.waits, stopped, "adapters")
 	hears(t, stoppedSMB, "the adapters' part")
 	h.Clock().Advance(130 * time.Second)
 	err := answered(stopped)
@@ -553,7 +553,7 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(s.waits, "adapters") // the deadline is set as the step starts
+	waitFor(t, s.waits, stopped, "adapters") // the deadline is set as the step starts
 	hears(t, stoppedSMB, "the adapters' part")
 	start := h.Clock().Elapsed()
 	for _, d := range []time.Duration{31 * time.Second, 68 * time.Second} {
@@ -674,7 +674,7 @@ func TestAStopJoinsTheDrainOfARebuild(t *testing.T) {
 	hears(t, stoppedSMB, "the rebuild")
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(s.waits, "adapters")
+	waitFor(t, s.waits, stopped, "adapters")
 	hears(t, stoppedSMB, "the adapters' part")
 	start := h.Clock().Elapsed()
 	for _, d := range []time.Duration{31 * time.Second, 58 * time.Second, time.Second} {
@@ -716,7 +716,7 @@ func TestARebuildsSyncEndsByTheDrainDeadline(t *testing.T) {
 	}
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(s.waits, "adapters") // the deadline is set as the step starts
+	waitFor(t, s.waits, stopped, "adapters") // the deadline is set as the step starts
 	h.Clock().Advance(90 * time.Second)
 	if err := answered(stopped); err != nil {
 		t.Errorf("Stop with the rebuild's Sync held: got %v, want nil", err)
@@ -754,7 +754,7 @@ func TestAPassHeldPastItsBoundLeavesTheAdaptersOpen(t *testing.T) {
 	side.held(t, "the live change")
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
-	waitFor(s.waits, "reconcile")
+	waitFor(t, s.waits, stopped, "reconcile")
 	h.Clock().Advance(30 * time.Second) // reconcile's bound
 	err := answered(stopped)
 	for _, want := range []string{"stop reconcile: not stopped within 30s", "stop adapters: left open", "stop filesystem: left open", "stop store: left open"} {
