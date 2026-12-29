@@ -12,11 +12,11 @@ import (
 )
 
 // The shortest buffer each class that ends in a name or a list takes: its fixed
-// part, padded to the structure's alignment (MS-FSA 2.1.5.12).
+// part and one character of the name, padded to the structure's alignment (MS-FSA
+// 2.1.5.12).
 const (
 	allLeast           = 104
 	normalizedLeast    = 8
-	streamLen          = 24
 	streamLeast        = 32
 	alternateNameLeast = 8
 )
@@ -24,11 +24,11 @@ const (
 // fileClasses is the file information classes (MS-FSCC 2.4).
 //
 // decision: a class asks of the open the right MS-SMB2 3.3.5.20.1 names for it,
-// and none where it names none, so the size of a file's extended attributes, its
-// streams and its size are told to an open granted nothing but SYNCHRONIZE, as
-// Windows and Samba tell them, to a caller who may read the file's attributes:
-// the service asks that right of the caller itself. Overturned if MS-SMB2 names a
-// right for one.
+// and none where it names none, so a file's streams and its size are told to an
+// open granted nothing but SYNCHRONIZE, as Windows and Samba tell them, to a
+// caller who may read the file's attributes: the service asks that right of the
+// caller itself. Its extended attributes' size asks another, as eaLen says.
+// Overturned if MS-SMB2 names a right for one.
 var fileClasses = map[uint8]infoClass{
 	wire.FileBasicInfo:          fixed(&wire.FileBasicInformation{}, query.basic).asking(vfs.ReadAttributes),
 	wire.FileStandardInfo:       fixed(&wire.FileStandardInformation{}, query.standard),
@@ -52,8 +52,12 @@ var fileClasses = map[uint8]infoClass{
 // dataStream is the name of a file's unnamed stream, its content.
 const dataStream = "::$DATA"
 
-// dataStreamLen is the length of its entry in a list of streams.
-const dataStreamLen = streamLen + codeUnit*len(dataStream)
+// dataStreamLen is the length of its entry in a list of streams, and streamLen that
+// of an entry's fixed part.
+const (
+	streamLen     = 24
+	dataStreamLen = streamLen + codeUnit*len(dataStream)
+)
 
 // file is the open's file, and what SMB reports of it.
 func (q query) file(ctx context.Context) (vfs.File, translate.FileInfo, error) {
