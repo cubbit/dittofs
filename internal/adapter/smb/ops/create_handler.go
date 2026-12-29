@@ -72,6 +72,10 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	}
 	req.Dir, req.Name, req.H = at.dir, at.name, at.h
 	d := req.Disposition
+	// decision: the SIDs of a descriptor are looked up before the Open authorises
+	// the CREATE, so one that is then refused can leave a record of each principal
+	// it names. The ceiling is the directory's size, one record for each account it
+	// holds. Overturned by a lookup that makes no record.
 	undescribed := describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call}, &req)
 	if undescribed != nil && d == vfs.CreateNew {
 		return createAnswer{}, undescribed
@@ -196,8 +200,12 @@ func mayMake(d vfs.Disposition) bool { return d != vfs.OpenExisting && d != vfs.
 // file that is there: such an open ignores the descriptor (MS-SMB2 3.3.5.9.2),
 // and the adapter looks for no file before the one Open.
 //
-// ponytail: what was cleared or left out to fit the model is not counted. Pass
-// the counts on once a series takes them.
+// ponytail: neither a refusal nor what was cleared or left out to fit the model is
+// counted. Pass the reason and the counts on once a series takes them.
+//
+// ponytail: a CREATE that finds its file has waited for the lookups all the same,
+// which shows where the directory is slow. Have the Open ask for the descriptor
+// once it is to make the file.
 func describe(ctx context.Context, sd []byte, n translate.SIDNames, req *vfs.OpenRequest) error {
 	if len(sd) == 0 || !mayMake(req.Disposition) {
 		return nil

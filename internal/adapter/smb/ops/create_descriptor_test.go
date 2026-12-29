@@ -159,7 +159,8 @@ func TestAUsersNewFileTakesTheirOwnDescriptor(t *testing.T) {
 // A create whose descriptor cannot be stored, or gives what its caller may not,
 // makes no file, each refusal under its own status, and one the translation
 // refuses makes no Open. Catches a file left with the list it inherits, a SACL
-// or an owner dropped with a success, and one status used for them all.
+// or an owner dropped with a success, a null owner or group taken for one the
+// descriptor does not hold, and one status used for them all.
 func TestADescriptorRefusedMakesNoFile(t *testing.T) {
 	f := newOpened(t, 0)
 	r := newSIDRig(t, f.Mem)
@@ -178,6 +179,8 @@ func TestADescriptorRefusedMakesNoFile(t *testing.T) {
 		{"an entry nobody is", sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdAllow, 0, readData, unheld))), 0, false, statusInvalidSecurityDescr},
 		{"an owner nobody is", sdBytes(0, unheld, r.staffSID, nil, nil), 0, false, statusInvalidOwner},
 		{"a group nobody is", sdBytes(0, r.aliceSID, unheld, nil, nil), 0, false, statusInvalidPrimaryGroup},
+		{"the null SID as owner", sdBytes(0, nullSID, r.staffSID, nil, nil), 0, false, statusInvalidOwner},
+		{"the null SID as group", sdBytes(0, r.aliceSID, nullSID, nil, nil), 0, false, statusInvalidPrimaryGroup},
 		{"an owner alice may not give", sdBytes(0, carol, nil, nil, nil), 0, true, statusAccessDenied},
 		{"a group alice may not give", sdBytes(0, nil, r.staffSID, nil, nil), 0, true, statusAccessDenied},
 		{"a SACL from no administrator", sdBytes(0, nil, nil, aclBytes(aceBytes(sdAudit, 0x40, writeData, worldSID)), nil), 0, true, statusPrivilegeNotHeld},
@@ -220,8 +223,10 @@ func TestADescriptorWhoseLookupFails(t *testing.T) {
 }
 
 // A CREATE that finds its file leaves its owner, group and lists as they are,
-// whatever descriptor it carries and also where it replaces the data. Catches
-// a descriptor applied to an open.
+// whatever descriptor it carries and also where it replaces the data. A caller who
+// could give no new file that owner and that SACL is served as an administrator
+// is. Catches a descriptor applied to an open, and one judged before it is known
+// whether the file is there.
 func TestADescriptorChangesNoFileThatIsThere(t *testing.T) {
 	f := newOpened(t, 0)
 	r := newSIDRig(t, f.Mem)
@@ -229,16 +234,22 @@ func TestADescriptorChangesNoFileThatIsThere(t *testing.T) {
 	r.change(t, h, vfs.AttrChange{ACL: &vfs.ACLSet{Parts: vfs.ACLAccess, ACL: vfs.ACL{Entries: []vfs.ACE{{Type: vfs.ACEAllow, Mask: vfs.EntryRights, Who: vfs.Everyone}}}}})
 	before := r.stored(t, h)
 	sd := sdBytes(0, r.aliceSID, r.aliceSID, aclBytes(), aclBytes(aceBytes(sdAllow, 0, readData, r.aliceSID)))
-	for _, d := range []uint32{openIf, overwriteIf, supersede} {
-		m := createMessage{Name: "there", CreateDisposition: d, CreateOptions: backupIntent}
-		if status, _ := f.describes(t, m, sd, true); status != 0 {
-			t.Errorf("disposition %d is answered %#x, want success", d, uint32(status))
-		}
-		if file, _ := f.stat(t, "there"); file.Owner != r.carol || file.Group != r.staff {
-			t.Errorf("after disposition %d the owner is %v and the group %v, want %v and %v", d, file.Owner, file.Group, r.carol, r.staff)
-		}
-		if got := r.stored(t, h); !reflect.DeepEqual(got, before) {
-			t.Errorf("after disposition %d the lists are %+v, want %+v", d, got, before)
+	for _, c := range []struct {
+		who     vfs.Principal
+		options uint32
+	}{{f.call.Identity.Evidence.Principal, backupIntent}, {r.carol, 0}} {
+		f.actsAs(t, c.who)
+		for _, d := range []uint32{openIf, overwriteIf, supersede} {
+			m := createMessage{Name: "there", CreateDisposition: d, CreateOptions: c.options}
+			if status, _ := f.describes(t, m, sd, true); status != 0 {
+				t.Errorf("%v's disposition %d is answered %#x, want success", c.who, d, uint32(status))
+			}
+			if file, _ := f.stat(t, "there"); file.Owner != r.carol || file.Group != r.staff {
+				t.Errorf("after %v's disposition %d the owner is %v and the group %v, want %v and %v", c.who, d, file.Owner, file.Group, r.carol, r.staff)
+			}
+			if got := r.stored(t, h); !reflect.DeepEqual(got, before) {
+				t.Errorf("after %v's disposition %d the lists are %+v, want %+v", c.who, d, got, before)
+			}
 		}
 	}
 }

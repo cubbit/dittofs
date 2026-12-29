@@ -2574,8 +2574,10 @@ This section is that spelling.
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A list it holds
   keeps the auto-inherited flag by the same rule as a set's, only when the
   descriptor carries that list's request bit too. An open of a file that is there
-  ignores the context (MS-SMB2 3.3.5.9.2), so where the descriptor is refused the
-  one `Open` asks only for such a file: one found is opened and keeps its own, and
+  ignores the context (MS-SMB2 3.3.5.9.2), and a `FILE_OPEN` or `FILE_OVERWRITE`,
+  which makes no file, never reads it. Under a disposition that may make one, a
+  refused descriptor has the one `Open` ask only for a file that is there: one
+  found is opened as its disposition says, and keeps its own descriptor, and
   where there is none the refusal is the answer and no file is made. A
   `FILE_CREATE` is refused at once, since a file that is there refuses it too.
 
