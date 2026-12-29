@@ -25,6 +25,8 @@ var (
 var (
 	// ErrNotReparsePoint is a reparse point asked of a file that is none.
 	ErrNotReparsePoint = errors.New("smb: the file is no reparse point")
+	// ErrNoSource is a clone whose source FileId names no open of the session.
+	ErrNoSource = errors.New("smb: a source FileId that names no open")
 	// ErrBufferTooSmall is every TooSmall.
 	ErrBufferTooSmall = errors.New("smb: the client's buffer is too small for the answer's fixed part")
 )

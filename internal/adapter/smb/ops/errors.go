@@ -202,6 +202,8 @@ func errorTable() *core.ErrorTable {
 		// This server is not DFS capable (MS-SMB2 3.3.5.15.2).
 		{Err: ioctl.ErrNoReferral, Status: wire.StatusFsDriverRequired},
 		{Err: ioctl.ErrBufferTooSmall, Status: wire.StatusBufferTooSmall},
+		// The source of a clone (MS-SMB2 3.3.5.15.17, 3.3.5.15.18).
+		{Err: ioctl.ErrNoSource, Status: wire.StatusInvalidHandle},
 		{Err: ioctl.ErrNotReparsePoint, Status: wire.StatusNotAReparsePoint},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
@@ -226,6 +228,6 @@ func receives() []error {
 		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
-		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint,
+		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource,
 	})
 }

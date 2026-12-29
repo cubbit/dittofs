@@ -61,6 +61,8 @@ func Table(h *Handlers) map[uint32]Row {
 		// 3.3.5.15.6 has it so. Overturned if a client keeps to them on files.
 		0x001440F2: {Names: Any, Output: copyReplyLen, Source: true, Run: h.copyWith(vfs.ReadData)}, // FSCTL_SRV_COPYCHUNK
 		0x001480F2: {Names: Any, Output: copyReplyLen, Source: true, Run: h.copyWith(0)},            // FSCTL_SRV_COPYCHUNK_WRITE
+		0x00098344: {Names: File, Source: true, Run: h.clone},                                       // FSCTL_DUPLICATE_EXTENTS_TO_FILE
+		0x000983E8: {Names: File, Source: true, Run: h.cloneEx},                                     // FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX
 	}
 	maps.Copy(t, refused)
 	return t
