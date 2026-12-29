@@ -167,6 +167,10 @@ func TestRFC8A_RemovalsOfACloningDestination(t *testing.T) {
 	_, src := f.File("src")
 	_, dst := f.File("dst")
 	write(t, f, src, 0, bytes.Repeat([]byte{'s'}, n))
+	// The write's roll took a spare the pool makes back in real time; the
+	// clone's reservation is refused unless it finds all it holds at once.
+	const cloneSpares = (n+enginetest.SegmentCap-1)/enginetest.SegmentCap + 1
+	f.AwaitSpares(cloneSpares)
 	if err := f.E.Clone(ctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
 		t.Fatalf("Clone: %v", err)
 	}

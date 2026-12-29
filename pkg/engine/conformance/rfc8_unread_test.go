@@ -628,6 +628,12 @@ func restartWithUnreadClone(t *testing.T) (*unread, []byte) {
 		t.Fatalf("CommitExistence of the source: %v", err)
 	}
 
+	// The write's roll took a spare the pool makes back in real time; the
+	// clone's reservation is refused unless it finds all it holds at once.
+	const cloneSpares = (unreadChunk+enginetest.SegmentCap-1)/enginetest.SegmentCap + 1
+
+	f.AwaitSpares(cloneSpares)
+
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 
