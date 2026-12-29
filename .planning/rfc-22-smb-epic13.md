@@ -104,7 +104,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 4, Leaks, allocations and profiles | T13.1, T13.2a, T13.2b, T13.3b, T13.5 | Each pipeline test ends with `adaptertest.CheckLeaks`. The fixed payload structs are registered at 0 allocations. |
 | rule 5, Known failures shrink | T13.5 | The suites are off until E15, which rewrites their `known.yaml`; T13.5 hands it the tests of O2 that fail. |
 | rule 6, v2 ignores v1 | all | Behaviour comes from RFC 22, RFC 17, MS-SMB2, MS-FSCC and MS-FSA. |
-| rule 7, Real dependencies for properties of those dependencies | T13.1, T13.2b, T13.3a | Vectors from T2.2's Samba captures; the marker runs on every store the conformance suite runs on. |
+| rule 7, Real dependencies for properties of those dependencies | T13.1, T13.3a | Vectors from T2.2's Samba captures; the marker runs on every store the conformance suite runs on. |
 | rule 8, Translate, never decide | all | The service judges rights, locks, overlap and namespaces. The one right the adapter checks is D4's. |
 | rule 9, Code comment conventions | all | Every marker of §4 sits at its code site. |
 | rule 10, A test must be able to fail | all | Every test in §6 names the bug it catches. |
@@ -534,7 +534,7 @@ A suggestion only: one pull request per subtask works as well.
   | copychunk past the source's end | `STATUS_INVALID_PARAMETER`, nothing copied | `STATUS_INVALID_VIEW_SIZE`, with the chunks before it copied |
   | copychunk meeting a lock | the error body | the same status with a 12-byte body of zeros (MS-SMB2 3.3.5.15.6.1) |
   | clone onto an overlapping range, or past the source's end | `STATUS_INVALID_PARAMETER` | `STATUS_NOT_SUPPORTED` (MS-FSCC 2.3.8, MS-FSA) |
-  | clone past the destination's end | grows the file | cut to the destination's size, which stays, as Samba does to match Windows; MS-FSCC 2.3.8 has `STATUS_NOT_SUPPORTED`; `dup_extents_len_beyond_dest` |
+  | clone past the destination's end | grows the file | cut to the destination's size, which stays, as Samba does to match Windows; `dup_extents_len_beyond_dest` |
   | clone meeting another open's lock, on either range | `STATUS_FILE_LOCK_CONFLICT`: RFC 17 §5.9 judges a clone's locks as a read's and a write's | success; `dup_extents_src_lock`, `dup_extents_dest_lock` |
   | clone from a sparse file to one that is not | cloned | `STATUS_NOT_SUPPORTED` (MS-FSA) |
   | ranges of a file that is not sparse, after a zero or a copy of a hole | the hole is no range: §9.3 lets every file have holes | one full range (MS-FSA); `sparse_punch`, `sparse_copy_chunk` |

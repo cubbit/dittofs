@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -107,6 +108,8 @@ func TestAClonesInput(t *testing.T) {
 		{"of size 47 and no byte", duplicateExtentsEx, sized(src, span{}, 47), statusNotSupported},
 		{"of size 47 and no open", duplicateExtentsEx, sized(none, whole, 47), statusInvalidHandle},
 		{"with every flag", duplicateExtentsEx, flagged, statusOK},
+		{"a byte long", duplicateExtents, append(slices.Clone(plain), 0), statusOK},
+		{"a byte long", duplicateExtentsEx, append(slices.Clone(ex), 0), statusOK},
 	} {
 		if status, out := f.control(t, c.code, dst, c.input, 12, c.want == statusOK); status != c.want || len(out) != 0 {
 			t.Errorf("a clone, %#x, %s is answered %#x with % x, want %#x alone", c.code, c.name, uint32(status), out, uint32(c.want))
@@ -187,7 +190,8 @@ func TestACloneFromAnotherTree(t *testing.T) {
 }
 
 // A clone needs read data or execute on its source and write data on its
-// destination, as each open was granted them, unless it is of no byte.
+// destination, as each open was granted them, unless it is of no byte, whose
+// offsets are not judged either.
 func TestAClonesAccess(t *testing.T) {
 	f := newOpened(t, 0)
 	f.put(t, "src", []byte("content"))
@@ -205,7 +209,7 @@ func TestAClonesAccess(t *testing.T) {
 	} {
 		f.put(t, c.name, []byte("before."))
 		src, dst := f.open(t, "src", c.src, 0), f.open(t, c.name, c.dst, 0)
-		f.clones(t, c.name+", of no byte", src, dst, span{}, false, statusOK)
+		f.clones(t, c.name+", of no byte", src, dst, span{-1, -1, 0}, false, statusOK)
 		f.holds(t, c.name+", of no byte", c.name, []byte("before."))
 		f.clones(t, c.name, src, dst, span{0, 0, 7}, true, c.want)
 		want := "before."
