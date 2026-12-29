@@ -142,6 +142,7 @@ const (
 	StateBadSeqID        = vfserr.StateBadSeqID
 	StateNoRecall        = vfserr.StateNoRecall
 	StateCreateInUse     = vfserr.StateCreateInUse
+	StateStaleChannel    = vfserr.StateStaleChannel
 	StateNotYours        = vfserr.StateNotYours
 	StateRevoked         = vfserr.StateRevoked
 	StateOpenMode        = vfserr.StateOpenMode

@@ -1467,12 +1467,17 @@ func errOf[T any](_ T, err error) error { return err }
 
 // mountShare creates sh with a fresh ID and root, bound in the engine, the
 // fixture's administrator holding every right on it and p, its Share set, as
-// its export policy, and answers its ID and its root's handle.
+// its export policy, and answers its ID and its root's handle. A share that
+// names no namespace gets one of its own.
 func (s *shares) mountShare(t *testing.T, sh entity.Share, p entity.ExportPolicy) (entity.ShareID, vfs.Handle) {
 	t.Helper()
 	ctx := t.Context()
 	sh.ID, sh.Root = entity.NewShareID(), entity.NewFileID()
-	s.must(t, errOf(metadatatest.CreateShare(ctx, s.cp, sh)))
+	if len(sh.Namespaces) > 0 {
+		s.must(t, errOf(s.cp.PutShare(ctx, sh, 0)))
+	} else {
+		s.must(t, errOf(metadatatest.CreateShare(ctx, s.cp, sh)))
+	}
 	s.content.Bind(sh.ID)
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: sh.ID, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	p.Share = sh.ID

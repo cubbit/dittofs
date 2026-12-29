@@ -241,6 +241,7 @@ const (
 	StateBadSeqID                             // an owner sequence out of order
 	StateNoRecall                             // an acknowledgement of a grant with no recall in flight
 	StateCreateInUse                          // an SMB create naming a create ID another open of its client holds
+	StateStaleChannel                         // an SMB request whose channel sequence is stale, or that replays one still in flight under an earlier sequence
 	StateNotYours                             // state another client or principal holds
 	StateRevoked                              // state in its client's revoked set, not yet freed
 	StateOpenMode                             // I/O or a size change the open or delegation was not granted
@@ -253,7 +254,7 @@ var stateKinds = [...]string{
 	StateAdapterVersion: "adapter version", StateStaleClient: "stale client", StateStaleState: "stale state",
 	StateOldState: "old state", StateBadState: "bad state", StateNoReclaim: "no reclaim", StateNoGrace: "no grace",
 	StateReclaimConflict: "reclaim conflict", StateLocksHeld: "locks held", StateBadSeqID: "bad seqid",
-	StateNoRecall: "no recall", StateCreateInUse: "create in use", StateNotYours: "not yours", StateRevoked: "revoked",
+	StateNoRecall: "no recall", StateCreateInUse: "create in use", StateStaleChannel: "stale channel", StateNotYours: "not yours", StateRevoked: "revoked",
 	StateOpenMode: "open mode",
 }
 

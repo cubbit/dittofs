@@ -151,6 +151,26 @@ func (fs *Filesystem) Unwatch(ctx context.Context, c vfs.Call, w vfs.WatchID) er
 	if err != nil {
 		return err
 	}
+	if c.Channel.Open != 0 {
+		// The watch's caller holds the open its request came through, as the
+		// principal their share admitted it as: a guest is each share's own
+		// Anonymous there, and who is resolved on no share.
+		//
+		// decision: the watch and the open are held only to the call's client,
+		// which the users of one machine share. That both are the caller's own is
+		// the adapter's to see to: SMB looks a FileId up in its session's table
+		// alone. Overturned by an adapter that passes on an open or a watch as a
+		// client names it: the watch's share then has to admit the caller here.
+		as := who
+		if h, ok := fs.watchers.held(c.Client, w); ok {
+			as.Principal = h.caller.Mapped
+		}
+		leave, err := fs.inChannel(ctx, c, as)
+		if err != nil {
+			return err
+		}
+		defer leave()
+	}
 	if err := fs.watches.Unwatch(ctx, who, w); err != nil {
 		return openErr(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -102,8 +103,49 @@ func (fs *Filesystem) admit(ctx context.Context, c vfs.Call, share entity.ShareI
 		release()
 		return nil, func() {}, err
 	}
-	return a, release, nil
+	if c.Channel.Open == 0 {
+		return a, release, nil
+	}
+	leave, err := fs.inChannel(ctx, c, a.who())
+	if err != nil {
+		release()
+		return nil, func() {}, err
+	}
+	return a, func() { leave(); release() }, nil
 }
+
+// inChannel judges c, a call whose Channel names an open, by who against that
+// open's channel sequence, and counts it in flight there until it is left: a
+// stale call that sets Refuse is StateStaleChannel (RFC 17 §3.0). The attempts
+// of a call held behind a clone are one call, judged at the first and counted
+// until the last returns.
+//
+// decision: a call of no share is judged only where the request it serves names
+// an open: Unwatch, and AckRecall of a grant that opens are under, as a
+// delegation is no SMB client's. A Find made for a SET_INFO is not, as the
+// change it precedes is judged. Overturned if a request naming an open comes to
+// be served by such a call alone.
+func (fs *Filesystem) inChannel(ctx context.Context, c vfs.Call, who openstate.Caller) (leave func(), err error) {
+	h, _ := ctx.Value(heldChannel{}).(*func())
+	if h != nil && *h != nil {
+		return func() {}, nil
+	}
+	stale, leave, err := fs.opens.Channel(ctx, who, c.Channel.Open, c.Channel.Seq, c.Channel.Replay)
+	switch {
+	case err != nil:
+		return leave, openErr(err)
+	case stale && c.Channel.Refuse:
+		return leave, &vfs.StateError{Kind: vfs.StateStaleChannel}
+	case h != nil:
+		*h = leave
+		return func() {}, nil
+	}
+	return leave, nil
+}
+
+// heldChannel is the context key under which a held call's attempts find how the
+// call is left in its open's channel, nil until one of them is judged.
+type heldChannel struct{}
 
 // servedShard serves sh's shard when no serve of it has succeeded, as when
 // the tree's serve of it failed, holding the token a rebuild holds so no

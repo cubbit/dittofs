@@ -35,7 +35,7 @@ import (
 // every byte of dst[:n], as vfs.Data's Read promises; past n, dst may hold
 // what the engine wrote before it stopped.
 func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (r vfs.ReadResult, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		r, err = fs.read(ctx, c, ref, off, dst)
 		return err
 	})
@@ -117,7 +117,7 @@ func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref
 // write is answered ErrDelay (DelayCommit) for the client to resend, never
 // as stable.
 func (fs *Filesystem) Write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, src []byte, st vfs.Stability) (wr vfs.WriteResult, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		wr, err = fs.write(ctx, c, ref, off, src, st)
 		return err
 	})
@@ -248,9 +248,6 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 		return vfs.Verifier{}, err
 	}
 	defer done()
-	if off < 0 || length < 0 {
-		return vfs.Verifier{}, vfs.ErrInvalid
-	}
 	a, unlock, release, err := fs.opened(ctx, c, ref, 0)
 	if err != nil {
 		return vfs.Verifier{}, err
@@ -259,6 +256,9 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 	f, err := fs.file(ctx, a, ref.Handle)
 	if err == nil {
 		err = content(f)
+	}
+	if err == nil && (off < 0 || length < 0) {
+		err = vfs.ErrInvalid
 	}
 	unlock()
 	if err != nil {
@@ -301,7 +301,7 @@ func (fs *Filesystem) Commit(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 // refuses any, ErrPerm, as one never appends. A hole of no byte, like a
 // write of none, returns once judged and changes nothing.
 func (fs *Filesystem) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off, length int64) (w vfs.WCC, err error) {
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		w, err = fs.deallocate(ctx, c, ref, off, length)
 		return err
 	})
@@ -355,10 +355,7 @@ func (fs *Filesystem) suspended(ctx context.Context, a *admitted, f vfs.File, re
 // ErrPastEnd. The size it judges and answers is read under the file's
 // admission lock, so an adapter reports end of file from the answer alone.
 func (fs *Filesystem) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (at int64, eof bool, err error) {
-	if limit < 0 {
-		return 0, false, vfs.ErrInvalid
-	}
-	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
+	err = fs.held(ctx, c, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		at, eof, err = fs.seek(ctx, c, ref, off, what, limit)
 		return err
 	})
@@ -373,6 +370,9 @@ func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 	}
 	defer release()
 	defer unlock()
+	if limit < 0 {
+		return 0, false, vfs.ErrInvalid
+	}
 	if off >= f.Size {
 		return 0, false, vfs.ErrPastEnd
 	}
@@ -423,12 +423,13 @@ func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 // never waits; two reads do to each other only what RFC 14 already allows
 // between a check and its I/O. Overturned if a read's check ever adds state.
 func (fs *Filesystem) io(ctx context.Context, c vfs.Call, ref vfs.OpenRef, op vfs.Op, off, n int64, write bool) (*admitted, vfs.File, func(), func(), error) {
-	if off < 0 || n < 0 {
-		return nil, vfs.File{}, nil, nil, vfs.ErrInvalid
-	}
 	a, release, err := fs.admitRef(ctx, c, ref, 0)
 	if err != nil {
 		return nil, vfs.File{}, nil, nil, err
+	}
+	if off < 0 || n < 0 {
+		release()
+		return nil, vfs.File{}, nil, nil, vfs.ErrInvalid
 	}
 	k := []lockorder.Key{lockorder.Key(fileOf(ref.Handle))}
 	set := lockorder.Set{AdmitRead: k}
