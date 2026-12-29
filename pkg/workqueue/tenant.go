@@ -185,7 +185,8 @@ func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c T
 
 		live.change(c, now)
 
-		// A changed weight moves the bounds, so an entry held back may run now.
+		// A new weight, the end of a pause or a lower BackoffMax may let an entry
+		// run now.
 		s.wakeUp()
 
 		return nil

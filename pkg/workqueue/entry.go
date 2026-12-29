@@ -170,15 +170,10 @@ func latestFirst(p []*entry, n int) {
 	}
 }
 
-// withWork reports whether t counts in the shares: it has an entry due or a run
-// in flight.
+// withWork reports whether t counts in the shares: it has an entry to dispatch
+// now or a run in flight. A paused tenant counts only for its runs.
 func (t *tenant) withWork(now time.Duration) bool {
-	return t.runs > 0 || t.hasDue(now)
-}
-
-// hasDue reports whether t has an entry due by now.
-func (t *tenant) hasDue(now time.Duration) bool {
-	return len(t.due) > 0 && t.due[0].due <= now
+	return t.runs > 0 || t.ready(now)
 }
 
 // take removes up to n entries due by now, earliest first, and marks them

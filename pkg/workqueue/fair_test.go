@@ -222,6 +222,71 @@ func TestBoundsFollowWork(t *testing.T) {
 		r.pass()
 		r.wantRuns("B's entry is due in an hour", 4, 0)
 	})
+
+	t.Run("a paused tenant's entries are no work", func(t *testing.T) {
+		r := newLimitedRig(t, newWorkload(), limits(4, 1, 1))
+		r.addTenant(tenantA)
+		r.setTenant(tenantB, pausedTenant())
+		r.queue(r.src, tenantA, 0, 20, 0)
+		r.queue(r.src, tenantB, 0, 20, 0)
+		r.s.Start()
+		r.pass()
+		r.wantRuns("B paused", 4, 0)
+
+		a := r.take(4)[tenantA]
+
+		r.setTenant(tenantB, validTenant())
+		r.pass()
+		r.wantRuns("B unpaused, no run returned", 4, 0)
+
+		var held *batch
+
+		for i := range 2 {
+			a[i].finish()
+
+			if held = r.batch(); held.tenant() != tenantB {
+				t.Fatalf("the run A returned went to %v, want B", held.tenant())
+			}
+		}
+
+		r.setTenant(tenantB, pausedTenant())
+		a[2].finish()
+
+		if next := r.batch(); next.tenant() != tenantA {
+			t.Errorf("the run A returned went to %v, want A", next.tenant())
+		}
+
+		r.pass()
+		r.wantRuns("B paused with two runs in flight", 2, 2)
+
+		held.finish()
+		r.waitRunsOf(r.src, tenantB, 1)
+		r.pass()
+		r.wantRuns("B paused, one of its runs returned", 2, 1)
+	})
+
+	t.Run("a key in backoff is no work until its retry", func(t *testing.T) {
+		r := newLimitedRig(t, newWorkload(), limits(4, 1, 1))
+		r.addTenant(tenantA)
+		r.setTenant(tenantB, steadyTenant(time.Minute))
+		r.queue(r.src, tenantB, 0, 1, 0)
+		r.s.Start()
+		r.batch().report(workqueue.Retry)
+		r.waitRunsOf(r.src, tenantB, 0)
+
+		r.queue(r.src, tenantA, 0, 20, 0)
+		r.pass()
+		r.wantRuns("B in backoff", 4, 0)
+
+		a := r.take(4)[tenantA]
+
+		r.clk.Advance(time.Minute)
+		a[0].finish()
+
+		if next := r.batch(); next.tenant() != tenantB {
+			t.Errorf("the run A returned went to %v, want B's retry", next.tenant())
+		}
+	})
 }
 
 // A changed weight moves the bounds without waiting for a post or a return.
@@ -483,9 +548,11 @@ func TestIdleTenantGetsNoCredit(t *testing.T) {
 		stuck bool // C holds a second run from the start, so its pass stays low
 		freed bool // C's run returns and C is the last served before B joins
 		again bool // B has worked and drained before the 100 dispatches
+		retry bool // that work of B's failed, and waits out its backoff meanwhile
 	}{
 		{name: "idle from the start"},
 		{name: "back after it drained", again: true},
+		{name: "back from a backoff", again: true, retry: true},
 		{name: "added late", added: true},
 		{name: "beside a stuck tenant", stuck: true},
 		{name: "after a stuck tenant is freed", stuck: true, freed: true},
@@ -505,9 +572,16 @@ func TestIdleTenantGetsNoCredit(t *testing.T) {
 			}
 
 			if c.again {
+				r.setTenant(tenantB, steadyTenant(time.Minute))
 				r.queue(r.src, tenantB, 0, 1, 0)
 				r.s.Start()
-				r.batch().finish()
+
+				if first := r.batch(); c.retry {
+					first.report(workqueue.Retry)
+				} else {
+					first.finish()
+				}
+
 				r.waitRunsOf(r.src, tenantB, 0)
 			}
 
@@ -546,6 +620,7 @@ func TestIdleTenantGetsNoCredit(t *testing.T) {
 				r.addTenant(tenantB)
 			}
 
+			r.clk.Advance(time.Minute)
 			r.queue(r.src, tenantB, 0, 50, 0)
 
 			got := 0
@@ -562,6 +637,136 @@ func TestIdleTenantGetsNoCredit(t *testing.T) {
 				t.Errorf("B took %d of the 20 dispatches after it gained work, want 10 or 11", got)
 			}
 		})
+	}
+}
+
+// Paused with entries due, a tenant or a source takes no turn: once unpaused it
+// shares the next launches evenly, with no credit for the pause.
+func TestPauseEarnsNoCredit(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		before = 100 // items served during the pause
+		burst  = 20
+		room   = 2 * (before + 2*burst) // so no bound holds a launch back
+	)
+
+	for _, c := range []struct {
+		name    string
+		sources int
+	}{
+		{"tenant", 1},
+		{"source", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newLimitedRig(t, roomyWorkload(room), limits(room, 1, 1))
+			src := r.src
+
+			if c.sources == 2 {
+				src = r.s.Register(roomyWorkload(room), limits(room, 1, 1))
+			}
+
+			log := workqueue.WatchLaunches(r.s)
+
+			pause := func(paused bool) {
+				conf := validTenant()
+				conf.Paused = paused
+
+				if err := r.s.SetTenant(t.Context(), src, tenantB, conf); err != nil {
+					t.Fatalf("SetTenant(Paused: %v) = %v, want nil", paused, err)
+				}
+			}
+
+			r.addTenant(tenantA)
+			pause(true)
+			r.queue(r.src, tenantA, 0, before, 0)
+			r.queue(src, tenantB, 0, burst, 0)
+			r.s.Start()
+
+			held, release := r.passes.Hold()
+			within(t, held, "held dispatcher pass")
+
+			if n := len(log.Launches()); n != before {
+				t.Fatalf("launches during the pause = %d, want A's %d", n, before)
+			}
+
+			// Both before the next pass, so it finds the two with entries due.
+			pause(false)
+			r.queue(r.src, tenantA, before, burst, 0)
+			release()
+			r.pass()
+
+			launches := log.Launches()
+			if want := before + 2*burst; len(launches) != want {
+				t.Fatalf("launches = %d, want %d", len(launches), want)
+			}
+
+			got := 0
+
+			for _, l := range launches[before:][:burst] {
+				if l.Tenant == tenantB {
+					got++
+				}
+			}
+
+			if got != 10 && got != 11 {
+				t.Errorf("B took %d of the 20 launches after its pause, want 10 or 11", got)
+			}
+		})
+	}
+}
+
+// A pause earns no credit either when the tenant has a run in flight and an
+// entry its bound held back.
+func TestPauseWithARunEarnsNoCredit(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newLimitedRig(t, newWorkload(), limits(2, 1, 1))
+	for _, id := range []workqueue.TenantID{tenantA, tenantB, tenantC} {
+		r.addTenant(id)
+	}
+
+	r.queue(r.src, tenantB, 0, 1, 0)
+	r.s.Start()
+
+	held := r.batch()
+
+	r.queue(r.src, tenantA, 0, 200, 0)
+	r.queue(r.src, tenantB, 1, 200, 0)
+	r.queue(r.src, tenantC, 0, 200, 0)
+
+	cur := r.batch()
+
+	r.pass()
+	r.setTenant(tenantB, pausedTenant())
+
+	for range 100 {
+		cur.finish()
+
+		if cur = r.batch(); cur.tenant() == tenantB {
+			t.Fatal("a batch of B while it is paused")
+		}
+	}
+
+	r.setTenant(tenantB, validTenant())
+	r.pass()
+
+	live := []*batch{held, cur}
+	got := 0
+
+	for range 30 {
+		live[0].finish()
+
+		next := r.batch()
+		if next.tenant() == tenantB {
+			got++
+		}
+
+		live = []*batch{live[1], next}
+	}
+
+	if got < 9 || got > 11 {
+		t.Errorf("B took %d of the 30 launches after its pause, want its third", got)
 	}
 }
 
