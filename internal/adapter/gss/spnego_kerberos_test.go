@@ -46,8 +46,8 @@ func TestSPNEGOAcceptsSmbclientsTicket(t *testing.T) {
 	}
 	// Its first key alone, the AES-256 one the ticket is under: the last is RC4's,
 	// and a keytab with one of those is refused whole.
-	const entries, lengthSize = 2, 4 // the format's version, and what an entry's length takes
-	keytab = keytab[:entries+lengthSize+int(binary.BigEndian.Uint32(keytab[entries:]))]
+	const versionSize, lengthSize = 2, 4 // of the format, and of an entry's length
+	keytab = keytab[:versionSize+lengthSize+int(binary.BigEndian.Uint32(keytab[versionSize:]))]
 	svc := memory.WithKeytabAt(t, keytab, smbclientSent)
 	alice := svc.AddDomainUser(t, "alice", "alice@DITTOFS.AD", smbclientSID)
 	m := gss.SPNEGO(svc, smbStep, rand.Reader)
@@ -76,8 +76,8 @@ func TestSPNEGOAcceptsSmbclientsTicket(t *testing.T) {
 	if c.Proof != vfs.ProofTicket || c.Evidence.Principal != alice || c.Evidence.Name != "alice@DITTOFS.AD" {
 		t.Errorf("the context is of %+v by proof %v, want alice %v by a ticket", c.Evidence, c.Proof, alice)
 	}
-	if want := gss.Unhex(t, smbclientSubkey); !bytes.Equal(c.Keys.Session, want) || len(want) != 32 {
-		t.Errorf("the context key = %x, want the 32 bytes of the authenticator's subkey %x", c.Keys.Session, want)
+	if want := gss.Unhex(t, smbclientSubkey); !bytes.Equal(c.Keys.Session, want) {
+		t.Errorf("the context key = %x, want the authenticator's subkey %x", c.Keys.Session, want)
 	}
 }
 
@@ -98,6 +98,7 @@ func TestSPNEGOHandsSignInItsStep(t *testing.T) {
 		{"from anywhere", cifs, nil, true},
 		{"from the client's address", cifs, []netip.Addr{smbStep.Client}, true},
 		{"from another address", cifs, []netip.Addr{smbStep.Client.Next()}, false},
+		{"from an IPv6 address the client doesn't have", cifs, []netip.Addr{netip.MustParseAddr("2001:db8::1")}, false},
 		{"for NFS", nfs, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
