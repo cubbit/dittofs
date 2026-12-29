@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -9,22 +10,40 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
-
-var _ Sessions = (*ConnSessions)(nil)
 
 // ErrTooManySessions is a session there is no room to hold: the connection-state
 // budget refused its cost.
 var ErrTooManySessions = errors.New("smb: no room for another session")
 
-var errConnClosed = errors.New("smb: a session started on a connection that closed")
+var errConnClosed = fmt.Errorf("smb: a session started on a connection that closed: %w", core.ErrNoSession)
+
+// errNoKey is a sign-in that proved a user and agreed no key with the client: the
+// session's keys would be anyone's to derive.
+var errNoKey = errors.New("smb: a sign-in that agreed no session key")
 
 // sessionCost is what a session is charged from its start until its cleanup is
 // done, set up or not: the fixed cost of RFC 24 section 4.5, an NFSv4.1 session's
 // too, which its measurement M2 settles.
 const sessionCost = 4 << 10
+
+// A connection holds at most maxSetups sessions in setup, each for at most
+// setupWait between two legs of its sign-in (RFC 22 §4.1).
+//
+// decision: each holds what a client can start and never finish. 64, since one
+// connection signs in every user of a multi-user host; 60 s, since a leg waits on
+// one round trip to the directory at most. Raise the count for a host shown to
+// sign in more users at once.
+const (
+	maxSetups = 64
+	setupWait = time.Minute
+)
 
 // Registry is one server's sessions, by ID, and the connections that hold each.
 // It is safe for concurrent use.
@@ -55,11 +74,12 @@ type registered struct {
 // NewRegistry returns a registry of no session. ids counts the sessions the
 // process has started, whatever registry started them, since a node names a
 // session by its ID and keeps its epoch when it builds the adapter again. epoch
-// is the node's current epoch, and room is what each session's cost is charged
-// to. end is called once for each session that was set up, with no lock held,
-// when the last connection to hold it closes or once End takes it off them all:
-// it ends the session at the service, as a LOGOFF does if logoff, and returns
-// when that is done or handed to the node's retrier, whether or not ctx ends.
+// is the node's current epoch, and room is what each session's cost and
+// unfinished sign-in are charged to. end is called once for each session that was
+// set up, with no lock held, when the last connection to hold it closes or once
+// End takes it off them all: it ends the session at the service, as a LOGOFF does
+// if logoff, and returns when that is done or handed to the node's retrier,
+// whether or not ctx ends.
 func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget, end func(ctx context.Context, s *Session, logoff bool)) *Registry {
 	return &Registry{ids: ids, epoch: epoch, room: room, end: end, byID: map[uint64]*registered{}}
 }
@@ -68,7 +88,12 @@ func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget
 // those it carries, as core.Conn's SetSession takes them, whenever one joins or
 // leaves.
 func (r *Registry) Connect(client netip.Addr, show func(sessions string)) *ConnSessions {
-	return &ConnSessions{r: r, client: client, show: show, held: map[uint64]*Held{}}
+	c := &ConnSessions{r: r, client: client, show: show, held: map[uint64]*Held{}}
+	c.signIns = gss.NewHeldExchanges(maxSetups, setupWait, r.room, client, func(k gss.Key) {
+		// The client went away: nothing is left at the service, so this waits for nothing.
+		_ = r.End(context.Background(), binary.BigEndian.Uint64([]byte(k)), false)
+	})
+	return c
 }
 
 // Find finds a session by its ID, whatever connections hold it: false for none,
@@ -159,10 +184,11 @@ func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, l
 // ConnSessions is the sessions one connection holds: those started on it and
 // those bound to it.
 type ConnSessions struct {
-	r      *Registry
-	client netip.Addr // what its sessions are charged for
-	show   func(sessions string)
-	closed bool // guarded by r.mu
+	r       *Registry
+	client  netip.Addr // what its sessions and sign-ins are charged for
+	show    func(sessions string)
+	signIns *gss.Exchanges // of the sessions in setup, each under its session's key
+	closed  bool           // guarded by r.mu
 
 	mu      sync.RWMutex // held alone to read, and inside r.mu to write
 	held    map[uint64]*Held
@@ -196,8 +222,44 @@ func (c *ConnSessions) Start() (*Session, error) {
 	}
 	s.ID = c.r.ids.Add(1)
 	c.r.byID[s.ID] = &registered{charge: charge, on: []*ConnSessions{c}, ended: make(chan struct{})}
-	c.put(s.ID, &Held{})
+	c.put(s.ID, &Held{setup: &setup{session: s}})
 	return s, nil
+}
+
+// SignIn runs one leg of a sign-in, on the client's token in. For session 0 it
+// starts a session, whose mechanism newMech makes, and otherwise goes on with one
+// this connection is setting up. It returns the session, the server's token, and,
+// from the last leg, what the sign-in established, for SetUp to complete it.
+//
+// An error ends the session: ErrTooManySessions and gss.ErrTooManyExchanges are
+// no room for one, and any other is a sign-in that failed. core.ErrNoSession alone
+// ends none: no sign-in of that session waits here for a leg. One whose next leg
+// does not come in time is ended too.
+func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func() gss.Mechanism, in []byte) (s *Session, out []byte, done *gss.Context, err error) {
+	first := session == 0
+	if first {
+		if s, err = c.Start(); err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		h := c.Held(session)
+		if h == nil || h.setup == nil {
+			return nil, nil, nil, core.ErrNoSession
+		}
+		s, newMech = h.setup.session, nil
+	}
+	out, done, err = c.signIns.Step(ctx, gss.Key(binary.BigEndian.AppendUint64(nil, s.ID)), newMech, in)
+	switch {
+	case !first && errors.Is(err, gss.ErrNoExchange):
+		return nil, nil, nil, core.ErrNoSession
+	case err == nil && done != nil && done.Proof != vfs.ProofNone && len(done.Keys.Session) == 0:
+		err = errNoKey
+	}
+	if err != nil {
+		_ = c.r.End(ctx, s.ID, false) // one in setup has nothing at the service, so this waits for nothing
+		return nil, nil, nil, err
+	}
+	return s, out, done, nil
 }
 
 // SetUp completes the setup of a session Start returned on this connection, held
@@ -256,8 +318,9 @@ func (c *ConnSessions) join(session uint64, as func(*registered) *Held) bool {
 // Close takes the connection, which is closing, off every session it holds, and
 // ends those no other connection holds. It returns once their cleanup is done,
 // each run on its own, so a slow one delays no other. The connection holds no
-// session from then on.
+// session from then on, and no sign-in goes on.
 func (c *ConnSessions) Close(ctx context.Context) {
+	c.signIns.Close()
 	last := map[uint64]*registered{}
 	c.r.mu.Lock()
 	c.closed = true

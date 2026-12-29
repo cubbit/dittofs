@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -213,6 +214,8 @@ func errorTable() *core.ErrorTable {
 		// The source of a clone (MS-SMB2 3.3.5.15.17, 3.3.5.15.18).
 		{Err: ioctl.ErrNoSource, Status: wire.StatusInvalidHandle},
 		{Err: ioctl.ErrNotReparsePoint, Status: wire.StatusNotAReparsePoint},
+		{Err: protocol.ErrTooManySessions, Status: wire.StatusInsufficientResources},
+		{Err: gss.ErrTooManyExchanges, Status: wire.StatusInsufficientResources},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -238,5 +241,6 @@ func receives() []error {
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,
+		protocol.ErrTooManySessions, gss.ErrTooManyExchanges,
 	})
 }

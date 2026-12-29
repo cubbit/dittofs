@@ -262,7 +262,7 @@ func TestAMessageThatDoesNotOpenLeavesNoText(t *testing.T) {
 func TestASessionsNoncesNeverRepeat(t *testing.T) {
 	const each = 200
 	for name, s := range sealers() {
-		ss := newMemRegistry()
+		ss := serving{noSessions()}
 		conns := []*Conn{talking(0x0311), talking(0x0311)}
 		for _, c := range conns {
 			c.Sessions = ss.connect()
@@ -323,7 +323,7 @@ func TestSessionsOfOneKeyStartTheirNoncesApart(t *testing.T) {
 func TestASealerIsNotPrinted(t *testing.T) {
 	secret := []byte("zqjk456789abcdef") // letters first: the time in a log line can hold any digits
 	conn := talking(0x0311)
-	ss := newMemRegistry()
+	ss := serving{noSessions()}
 	conn.Sessions = ss.connect()
 	s := NewSessionKey(secret).Sealer(encrypting(0x0311, CipherAES128GCM), Preauth{})
 	ss.setUp(conn.Sessions, Held{Sealer: s})
@@ -397,7 +397,7 @@ func BenchmarkOpen(b *testing.B) {
 // session 2, which has no key. Each request names tree 5 unless onto moves it.
 type ends struct {
 	*Conn
-	ss     *memRegistry
+	ss     serving
 	signer *Signer
 	sealer *Sealer
 }
@@ -405,7 +405,7 @@ type ends struct {
 const encryptingTree, plainTree = 5, 6
 
 func newEnds() ends {
-	e := ends{Conn: talking(0x0311), ss: newMemRegistry(), signer: newSigner(SigningAESGMAC, make([]byte, aes128)), sealer: sealers()["AES-128-GCM"]}
+	e := ends{Conn: talking(0x0311), ss: serving{noSessions()}, signer: newSigner(SigningAESGMAC, make([]byte, aes128)), sealer: sealers()["AES-128-GCM"]}
 	e.Sessions = e.ss.connect()
 	e.ss.setUp(e.Sessions, Held{Signer: e.signer, Sealer: e.sealer})
 	trees := e.held(1).Session.Trees

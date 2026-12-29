@@ -15,6 +15,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -23,27 +24,19 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-// registry is what sessionsConformance asks of an implementation of Sessions:
-// one server's sessions.
-type registry interface {
-	connect() Sessions                            // the Sessions of a new connection
-	setUp(on Sessions, h Held) uint64             // a session signed in on a connection, with h's keys
-	bind(on Sessions, session uint64, by *Signer) // session bound to a connection, where by signs it
-	signInAgain(session uint64, kind SessionKind)
-	end(session uint64)
-}
-
-// sessionsConformance checks what the security stage relies on in an
-// implementation of Sessions.
-func sessionsConformance(t *testing.T, newRegistry func() registry) {
+// What the security stage relies on in the sessions a connection holds. Catches a
+// session found where it is not held, or lost where it is, and one whose keys,
+// opens or trees are not the same on each of its connections.
+func TestAConnectionHoldsItsSessions(t *testing.T) {
+	newRegistry := func() serving { return serving{noSessions()} }
 	signer := func() *Signer { return newSigner(SigningAESGMAC, make([]byte, aes128)) }
-	want := func(t *testing.T, what string, on Sessions, session uint64, by *Signer) {
+	want := func(t *testing.T, what string, on *ConnSessions, session uint64, by *Signer) {
 		t.Helper()
 		if h := on.Held(session); h == nil || h.Signer != by {
 			t.Errorf("%s: held as %+v, want by signer %p", what, h, by)
 		}
 	}
-	none := func(t *testing.T, what string, on Sessions, session uint64) {
+	none := func(t *testing.T, what string, on *ConnSessions, session uint64) {
 		t.Helper()
 		if h := on.Held(session); h != nil {
 			t.Errorf("%s: held as %+v, want not held", what, h)
@@ -125,7 +118,7 @@ func sessionsConformance(t *testing.T, newRegistry func() registry) {
 		id := r.setUp(a, Held{Signer: signer(), Sealer: newSealer(CipherAES128GCM, make([]byte, aes128), make([]byte, aes128))})
 		r.bind(b, id, signer())
 		tree := mustAdd(t, a.Held(id).Session.Trees).ID
-		for name, on := range map[string]Sessions{"where it was set up": a, "where it is bound": b} {
+		for name, on := range map[string]*ConnSessions{"where it was set up": a, "where it is bound": b} {
 			was, before := on.Held(id), *on.Held(id)
 			r.signInAgain(id, SessionGuest)
 			now := on.Held(id)
@@ -166,87 +159,19 @@ func sessionsConformance(t *testing.T, newRegistry func() registry) {
 	})
 }
 
-// memRegistry is a registry in memory: how each connection that holds a session
-// holds it.
-type memRegistry struct {
-	mu   sync.RWMutex
-	last uint64
-	on   map[uint64]map[Sessions]*Held
-}
-
-func newMemRegistry() *memRegistry { return &memRegistry{on: map[uint64]map[Sessions]*Held{}} }
-
-// memSessions is the Sessions of one of r's connections.
-type memSessions struct{ r *memRegistry }
-
-func (s *memSessions) Held(session uint64) *Held {
-	s.r.mu.RLock()
-	defer s.r.mu.RUnlock()
-	return s.r.on[session][s]
-}
-
-func (r *memRegistry) connect() Sessions { return &memSessions{r} }
-
-func (r *memRegistry) setUp(on Sessions, h Held) uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.last++
-	h.Files = &FileIDs{}
-	h.Session = &Session{ID: r.last, Kind: SessionAuthenticated, Trees: roomy(h.Files)}
-	r.on[r.last] = map[Sessions]*Held{on: &h}
-	return r.last
-}
-
-func (r *memRegistry) bind(on Sessions, session uint64, by *Signer) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, h := range r.on[session] {
-		bound := *h
-		bound.Signer = by
-		r.on[session][on] = &bound
-		return
-	}
-}
-
-func (r *memRegistry) signInAgain(session uint64, kind SessionKind) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for on, h := range r.on[session] {
-		now, s := *h, *h.Session
-		s.Kind = kind
-		now.Session = &s
-		r.on[session][on] = &now
-	}
-}
-
-// roomy is a session's table of trees with room for all a test connects.
-func roomy(files *FileIDs) *Trees {
-	return NewTrees(resources.NewBudget("connection", 1<<20), netip.Addr{}, files)
-}
-
-func (r *memRegistry) end(session uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.on, session)
-}
-
-func TestMemRegistryConforms(t *testing.T) {
-	sessionsConformance(t, func() registry { return newMemRegistry() })
-}
-
-// serving is Registry as sessionsConformance drives it.
+// serving is a Registry whose sessions a test sets up and changes with no client.
 type serving struct{ *Registry }
 
-func (r serving) connect() Sessions { return r.Connect(netip.Addr{}, func(string) {}) }
+func (r serving) connect() *ConnSessions { return r.Connect(netip.Addr{}, func(string) {}) }
 
-func (r serving) setUp(on Sessions, h Held) uint64 {
-	c := on.(*ConnSessions)
-	s, err := c.Start()
+func (r serving) setUp(on *ConnSessions, h Held) uint64 {
+	s, err := on.Start()
 	if err != nil {
 		panic(err) // a test's own mistake: its registry has no room, or the connection closed
 	}
 	h.Session, s.Kind = s, SessionAuthenticated
-	c.SetUp(h)
+	h.Session.Proof = &gss.Context{Proof: vfs.ProofSecret}
+	on.SetUp(h)
 	return h.Session.ID
 }
 
@@ -260,7 +185,7 @@ func started(t *testing.T, c *ConnSessions) *Session {
 	return s
 }
 
-func (r serving) bind(on Sessions, session uint64, by *Signer) { on.(*ConnSessions).Bind(session, by) }
+func (r serving) bind(on *ConnSessions, session uint64, by *Signer) { on.Bind(session, by) }
 
 func (r serving) signInAgain(session uint64, kind SessionKind) {
 	was, _ := r.Find(session)
@@ -277,10 +202,6 @@ func noSessions() *Registry { return endingWith(func(context.Context, *Session, 
 // endingWith is a registry of epoch 7 with room for 256 sessions, whose end is end.
 func endingWith(end func(ctx context.Context, s *Session, logoff bool)) *Registry {
 	return NewRegistry(new(atomic.Uint64), func() uint64 { return 7 }, resources.NewBudget("connection", 1<<20), end)
-}
-
-func TestRegistryConforms(t *testing.T) {
-	sessionsConformance(t, func() registry { return serving{noSessions()} })
 }
 
 // endings is what a registry's end was called with, in order.
@@ -462,8 +383,8 @@ func TestASessionInSetupEndsWithItsConnection(t *testing.T) {
 			r := endingWith(ended.end)
 			a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
 			s := started(t, a)
-			if h := a.Held(s.ID); h == nil || *h != (Held{}) {
-				t.Errorf("a session in setup is held as %+v, want with nothing", h)
+			if h := a.Held(s.ID); h == nil || h.Session != nil || h.Files != nil || h.Signer != nil || h.Sealer != nil {
+				t.Errorf("a session in setup is held as %+v, want with no session, opens or key", h)
 			}
 			if got, ok := r.Find(s.ID); !ok || got != nil {
 				t.Errorf("a session in setup is found as %v, %t; want nil, true", got, ok)

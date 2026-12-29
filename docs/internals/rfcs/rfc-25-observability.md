@@ -800,7 +800,7 @@ row.
 | --- | --- | --- | --- |
 | `access` | the filesystem service, where it consults the chokepoint ([RFC 17 §3.3](rfc-17-vfs.md#3.3%20Event%20hooks)) | one authorisation decision | the share's audit policy and the file's audit entries ([RFC 19 §3.6](rfc-19-authorization.md#3.6%20Audit%20entries%20select%20events)) |
 | `quota` | the filesystem service, where it enforces quota ([RFC 17 §5.6](rfc-17-vfs.md#5.6%20Quota)) | a threshold crossed, a soft limit exceeded, a grace expired, a hard refusal, a return under the limit | always |
-| `logon` | the authenticator, at each logon attempt ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface)), an anonymous or guest session's setup included, folded as [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions) says | one sign-in, over either protocol: success or failure, flavour, principal, client address; never the credential | always |
+| `logon` | the authenticator, at each logon attempt ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface)), an anonymous or guest session's setup included, folded as [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions) says, and one refused after its sign-in | one sign-in, over either protocol: success or failure, flavour, principal, client address; never the credential | always |
 | `admin` | the control plane's audit records ([RFC 23 §6](rfc-23-control-plane.md#6.%20The%20audit)) | one management action or refusal: actor, target, change, outcome — a governance-lock override, a statement that a location is lost, a share's audit policy changed | always |
 
 The administrative stream is the export of the management audit that other RFCs

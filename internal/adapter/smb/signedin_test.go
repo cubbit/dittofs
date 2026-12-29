@@ -74,7 +74,7 @@ func signIn(t *testing.T, mem *memory.Service, b *resources.Budgets) *signedIn {
 		t.Fatal(err)
 	}
 	table := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now, Reads: protocol.NewReadPool()})
-	c.srv, err = core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedInProtocol{connected{protocol.New(table, noSessions())}, c}})
+	c.srv, err = core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedInProtocol{connected{protocol.New(table, sessions(d))}, c}})
 	if err != nil {
 		t.Fatal(err)
 	}

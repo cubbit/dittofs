@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -28,8 +30,11 @@ const (
 // and the budget it charges.
 func held(max int) (*gss.Exchanges, *resources.Budget) {
 	b := resources.NewBudget("connection state", 1<<20)
-	return gss.NewHeldExchanges(max, setupWait, b), b
+	return gss.NewHeldExchanges(max, setupWait, b, netip.Addr{}, untold), b
 }
+
+// untold is an owner with nothing to do for an exchange whose wait ran out.
+func untold(gss.Key) {}
 
 // stepFunc is Step or StepEstablished of one Exchanges.
 type stepFunc func(context.Context, gss.Key, func() gss.Mechanism, []byte) ([]byte, *gss.Context, error)
@@ -453,7 +458,7 @@ func TestRemovedExchangesLeaveNoTimers(t *testing.T) {
 			b := resources.NewBudget("connection state", 1<<20)
 			before := inUse()
 			for range rounds {
-				x := gss.NewHeldExchanges(1, time.Hour, b)
+				x := gss.NewHeldExchanges(1, time.Hour, b, netip.Addr{}, untold)
 				key := gss.Key(bytes.Repeat([]byte{'k'}, keySize)) // which a timer left running keeps
 				for range 2 {
 					if _, _, err := x.Step(t.Context(), key, makes(m), nil); err != nil {
@@ -468,6 +473,99 @@ func TestRemovedExchangesLeaveNoTimers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The owner is told the key of each exchange whose wait ran out, once it is gone,
+// and of no other. Catches an owner never told, which keeps what it set aside for
+// the exchange, one told of an exchange that goes on, is done or was dropped or
+// closed, and one told with the table locked, which cannot use it.
+func TestTheOwnerIsToldOfAWaitThatRanOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		var mu sync.Mutex // the timers that tell run beside the test
+		var told []gss.Key
+		var x *gss.Exchanges
+		x = gss.NewHeldExchanges(setupMax, setupWait, resources.NewBudget("connection state", 1<<20), netip.Addr{}, func(k gss.Key) {
+			if _, _, err := x.Step(t.Context(), k, nil, nil); !errors.Is(err, gss.ErrNoExchange) {
+				t.Errorf("a leg of %q from its owner = %v, want ErrNoExchange", k, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			told = append(told, k)
+		})
+		leg := func(k gss.Key) {
+			if _, _, err := x.Step(t.Context(), k, makes(&stalls{f.twoLegs(t)}), nil); err != nil {
+				t.Fatalf("a leg of %q = %v, want it held", k, err)
+			}
+		}
+		are := func(when string, want ...gss.Key) {
+			t.Helper()
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(told, want) {
+				t.Errorf("%s, told of %q, want %q", when, told, want)
+			}
+		}
+		rep := f.first(t, x.Step, "done", f.twoLegs(t))
+		for _, k := range []gss.Key{"left", "goes on", "dropped"} {
+			leg(k)
+		}
+		time.Sleep(setupWait / 2)
+		last(t, x.Step, "done", nil, rep)
+		x.Drop("dropped")
+		leg("goes on")
+		time.Sleep(setupWait/2 - time.Nanosecond)
+		are("just before the first wait is over")
+		time.Sleep(time.Nanosecond)
+		are("once it is", "left")
+		time.Sleep(setupWait / 2)
+		are("once the second leg's is", "left", "goes on")
+		leg("closed")
+		x.Close()
+		time.Sleep(setupWait)
+		are("after a close", "left", "goes on")
+	})
+}
+
+// A leg that comes just as its exchange's wait runs out is either in time, and the
+// owner told nothing, or too late, and the owner told. Catches an owner told of an
+// exchange whose leg was taken, which would then end what that leg signs in.
+func TestALegAsItsWaitRunsOutIsTakenOrTold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		var mu sync.Mutex // the legs and the timers that tell run side by side
+		taken, told := map[gss.Key]bool{}, map[gss.Key]bool{}
+		x := gss.NewHeldExchanges(setupMax, setupWait, resources.NewBudget("connection state", 1<<20), netip.Addr{}, func(k gss.Key) {
+			mu.Lock()
+			defer mu.Unlock()
+			told[k] = true
+		})
+		mech := makes(&stalls{f.twoLegs(t)})
+		var wg sync.WaitGroup
+		for i := range setupMax { // each a leg and a timer at one instant, in either order
+			key := gss.Key(fmt.Sprint(i))
+			wg.Go(func() {
+				if _, _, err := x.Step(t.Context(), key, mech, nil); err != nil {
+					t.Errorf("a first leg = %v, want it held", err)
+				}
+				time.Sleep(setupWait)
+				_, _, err := x.Step(t.Context(), key, nil, nil)
+				mu.Lock()
+				defer mu.Unlock()
+				taken[key] = err == nil
+			})
+		}
+		wg.Wait()
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		for key, in := range taken {
+			if in == told[key] {
+				t.Errorf("exchange %q: its leg was taken: %t, and its owner told it ran out: %t", key, in, told[key])
+			}
+		}
+	})
 }
 
 // A leg sent on another connection, to its own Exchanges, finds none under the
@@ -489,11 +587,41 @@ func TestAnExchangeTheBudgetRefusesIsNotHeld(t *testing.T) {
 	f := newFixture(t)
 	init := f.twoLegs(t)
 	b := resources.NewBudget("connection state", init.Size()+1)
-	x := gss.NewHeldExchanges(1, setupWait, b)
+	x := gss.NewHeldExchanges(1, setupWait, b, netip.Addr{}, untold)
 	refused(t, "a first leg", x.Step, handle, makes(init), nil, gss.ErrTooManyExchanges)
 	empty(t, "after it", b)
 	refused(t, "its second leg", x.Step, handle, nil, nil, gss.ErrNoExchange)
 	last(t, x.Step, handle, makes(gss.Kerberos(f.svc, nfsStep)), firstToken(t, f.twoLegs(t)))
+}
+
+// What waits for one address is held to a quarter of the budget, whatever
+// connections it comes on: past it a first leg is refused as short of resources,
+// while another address's is held, and one that ends makes room. Catches a limit
+// for each connection, and one client whose unfinished sign-ins keep every other
+// from signing in.
+func TestTheExchangesOfAnAddressStopAtAQuarterOfTheBudget(t *testing.T) {
+	m := &stalls{newFixture(t).twoLegs(t)}
+	waits := func(what string, x *gss.Exchanges) {
+		t.Helper()
+		if _, _, err := x.Step(t.Context(), handle, makes(m), nil); err != nil {
+			t.Errorf("%s = %v, want it held", what, err)
+		}
+	}
+	alone, size := held(1)
+	waits("a first leg", alone)
+	b := resources.NewBudget("connection state", 4*size.Reserved()) // one for each address
+	on := func(client string) *gss.Exchanges {
+		x := gss.NewHeldExchanges(setupMax, setupWait, b, netip.MustParseAddr(client), untold)
+		t.Cleanup(x.Close)
+		return x
+	}
+	first, second, other := on("192.0.2.1"), on("192.0.2.1"), on("192.0.2.2")
+	waits("the address's first", first)
+	refused(t, "its second, on another connection", second.Step, handle, makes(m), nil, gss.ErrTooManyExchanges)
+	waits("another address's", other)
+	first.Drop(handle)
+	waits("its second, once its first is gone", second)
+	alone.Close()
 }
 
 // A later leg whose growth the budget has no room for ends its exchange as short
@@ -525,7 +653,7 @@ func TestAWaitingExchangeKeepsItsCharge(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := resources.NewBudget("connection state", size.Reserved())
-	x := gss.NewHeldExchanges(1, setupWait, b)
+	x := gss.NewHeldExchanges(1, setupWait, b, netip.Addr{}, untold)
 	if _, _, err := x.Step(t.Context(), handle, makes(m), nil); err != nil {
 		t.Fatal(err)
 	}

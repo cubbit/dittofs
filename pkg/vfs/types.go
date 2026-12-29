@@ -283,6 +283,7 @@ const (
 	KeylessInvalid   = identity.KeylessInvalid
 	KeylessAnonymous = identity.KeylessAnonymous
 	KeylessGuest     = identity.KeylessGuest
+	KeylessRefused   = identity.KeylessRefused
 
 	ProtectionNone      = identity.ProtectionNone
 	ProtectionIntegrity = identity.ProtectionIntegrity

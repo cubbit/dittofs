@@ -550,8 +550,9 @@ func (s *Sessions) charge(addr netip.Addr, fore, back *uint32, foreCached, backC
 		}
 
 		// Another charge may have taken what was left meanwhile, of the pool or,
-		// where the address speaks SMB too, of its quarter. Such a session is
-		// logged as refused and may then be granted with fewer slots.
+		// where the address speaks SMB too, of its quarter. Such a session may
+		// then be granted with fewer slots, and a refusal at the quarter is
+		// logged all the same.
 		res, err := s.budget.ReserveFor(addr, n())
 		if err == nil {
 			return res, nil
