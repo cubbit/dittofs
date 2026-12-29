@@ -115,7 +115,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 1, Independent unit tests, under `-race` | all | Handlers on `memory.New` with `vfstest.Faults`, the one-call rule read from the mutation record, the mappings on vectors. |
 | rule 2, Fuzz tests where relevant | T8.1, T8.2, T8.4b, T8.5, T8.6b, T8.7 | Fuzz targets for the name mapping, every class input of `SET_INFO`, the name list of a `FullEa` query, the rename and link targets, the `QUERY_DIRECTORY` pattern and the `GET_REPARSE_POINT` request. T8.3b decodes with T8.2's codecs and T8.8 decodes no new bytes; T8.3a, T8.3c, T8.3d, T8.4a and T8.6a take no bytes from a peer. |
 | rule 3, Observability follows RFC 25 and RFC 20 §10 | all | No recorder is added to SMB code and no name or path reaches a label, span or log line. Spans are named by RFC 20's `core` from the command. |
-| rule 4, Leaks, allocations and profiles | T8.2, T8.3b, T8.4b, T8.5, T8.6b, T8.7, T8.8 | `QUERY_INFO` decode and encode registered at 0 allocations by T8.2 and T8.3b; each pipeline test ends with `adaptertest.CheckLeaks`. No subtask changes the session registry or the `FileId` tables, so no contention profile. |
+| rule 4, Leaks, allocations and profiles | T8.2, T8.3b, T8.4b, T8.5, T8.6b, T8.7, T8.8 | `QUERY_INFO` decode and encode registered at 0 allocations by T8.2 and T8.3b; each pipeline test ends with `adaptertest.CheckLeaks`. No subtask changes the session registry. T8.3b charges an open's path, and `Remove`, `RemoveTree` and `end` give the charge back under the lock of the session's own `FileId` table, which only that session's requests take, so no contention profile. |
 | rule 5, Known failures shrink | T8.3b, T8.4b, T8.5, T8.6b, T8.7, T8.8 | A suite test that turns green leaves its `known.yaml` in the same change, and the stream rename failures of §18 stay listed. |
 | rule 6, v2 ignores v1 | all | Behaviour comes from RFC 22, MS-SMB2, MS-FSCC and MS-FSA. |
 | rule 7, Real dependencies for properties of those dependencies | all | Bytes checked against MS-FSCC examples and Samba captures; client behaviour by smbtorture and Windows. |
@@ -456,7 +456,7 @@ internal/adapter/smb/
 - **Covers:** R9 to R20, R29, R30, R59.
 - **Deliverables:** the file and file system classes of `ops/queryinfo.go`: `GetAttr`, `StatFS`,
   `Quota`, `Streams`, `Xattrs` and `DeletePending` calls, `Quota` answering for the caller when its
-  principal is zero (RFC 17 §5.6; `ErrInvalid` today), the attribute mapping, the class
+  principal is zero (RFC 17 §5.6), the attribute mapping, the class
   access table checked against the open's `Access`, and
   §16.3's golden file of attribute bits, times and ids.
 - **Acceptance criteria:**
@@ -782,10 +782,10 @@ A suggestion only: one pull request per subtask works as well.
 - **O1.** A junction, and storing a symlink target set over SMB, wait for a call that turns a file
   into a symlink and back (§12.4). Owner: the pull request that adds that call to RFC 7 and RFC 17.
 - **O2.** RFC 22 states no access right per information class; R19 takes them from MS-SMB2.
-- **O3.** The MS-FSA statuses of R42 and the wildcard rules of R39 are to be checked against MS-FSA
-  2.1.5.6 and 2.1.4.4 by T8.6b before its vectors are written, the status of an invalid pattern
-  among them. The statuses of an empty or too small extended attribute reply are checked by T8.3b
-  against MS-FSA 2.1.5.12.
+- **O3. Settled** for `QUERY_DIRECTORY` by MS-FSA 2.1.4.4 and 2.1.5.6.3, with
+  [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case): an invalid pattern is
+  `STATUS_OBJECT_NAME_INVALID`. The statuses of an empty or too small extended attribute reply are
+  checked by T8.3b against MS-FSA 2.1.5.12.
 - **O4.** The service neither lists nor creates a named stream (no RFC names the call that creates
   one), so the stream rows of T8.4b, T8.5 and T8.8 run once it does. A stream's rename
   also needs the error table to tell its `ErrInvalid` from another's, which RFC 20 §4.5's key cannot
@@ -798,10 +798,8 @@ A suggestion only: one pull request per subtask works as well.
   `adapter_translation_refused_total` and `adapter_record_decode_failures_total` come with `translate`
   (E7, E8 and E12): no subtask here records them, and they land with the first of those epics whose
   code reaches RFC 20's recorder.
-- **O9.** A `QUERY_DIRECTORY` buffer that holds an entry's fixed part and not its first name is
-  `STATUS_BUFFER_OVERFLOW` with a cut name in MS-FSA, and MS-SMB2 3.3.4.4 sends a failure as an
-  error response, which carries no entry. RFC 22 does not say; T8.6b settles it from a Windows
-  capture before its vectors are written.
+- **O9. Settled** by [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case): a buffer that holds
+  an entry's fixed part and not its first name is `STATUS_INFO_LENGTH_MISMATCH`.
 - **O10. Settled** by [RFC 17 §5.3](../docs/internals/rfcs/rfc-17-vfs.md#5.3%20Open%20and%20close): `AttrChange.IgnoreReadOnly`
   and `AttrChange.DeleteNow` beside `DeleteOnClose`; RFC 22 §16.3 maps every `DispositionEx` flag.
 - **O11. Settled** by [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case) (`.` and `..`) and its Appendix G

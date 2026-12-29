@@ -19,6 +19,7 @@ import (
 var (
 	errMoreProcessing = errors.New("smb: the sign-in takes another leg")
 	errInfoCut        = errors.New("smb: the information is cut to the client's buffer")
+	errInfoNone       = errors.New("smb: the client's buffer takes no entry of the list")
 )
 
 // errorTable is SMB's error table (RFC 22 §16.5): every service error, core's
@@ -185,6 +186,9 @@ func errorTable(h holds) *core.ErrorTable {
 		{Err: errLockRange, Status: wire.StatusInvalidLockRange},
 		{Err: errInfoClass, Status: wire.StatusInvalidInfoClass},
 		{Err: errInfoRoom, Status: wire.StatusInfoLengthMismatch},
+		{Err: errInfoNone, Status: wire.StatusBufferOverflow}, // a failure, unlike errInfoCut: its reply is an ERROR response
+		{Err: errNoSuchFile, Status: wire.StatusNoSuchFile},
+		{Err: errNoMoreFiles, Status: wire.StatusNoMoreFiles},
 		{Err: errNoEAs, Status: wire.StatusNoEAsOnFile},
 		{Err: errNoMoreEAs, Status: wire.StatusNoMoreEAs},
 		{Err: errNoSuchEA, Status: wire.StatusNonexistentEaEntry},
@@ -251,7 +255,7 @@ func errorTable(h holds) *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		errEAList, errEAsOfLink, errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errEAList, errEAsOfLink, errInfoNone, errNoSuchFile, errNoMoreFiles, errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
 		vfs.ErrInstanceVersion, errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errLinkOfDirectory, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,

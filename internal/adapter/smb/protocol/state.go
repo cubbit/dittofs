@@ -348,6 +348,8 @@ type Open struct {
 	SequentialOnly bool
 	// Directory and Symlink are the type of the open's file, which never changes.
 	Directory, Symlink bool
+	// Listing is a directory's enumeration, which Add makes.
+	Listing *Listing
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }
@@ -485,7 +487,7 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
 	open.Locks = new(OpenLocks)
 	if open.Directory {
-		open.Watch = new(OpenWatch)
+		open.Watch, open.Listing = new(OpenWatch), newListing()
 	}
 	if f.opens == nil {
 		f.opens = map[uint64]Open{}

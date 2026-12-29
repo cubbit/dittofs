@@ -64,7 +64,7 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	var srv *core.Server
 	h := &ops.Handlers{
 		VFS: d.VFS, Clients: clients, Installation: d.Server.Installation, Now: now,
-		Reads: protocol.NewReadPool(), Changes: resources.NewBudget("notify", keptChanges),
+		Reads: protocol.NewReadPool(), Replies: d.Budgets.Reply, Changes: resources.NewBudget("notify", keptChanges),
 		Settings: func() settings.SMB { return srv.Settings().(settings.SMB) }, // asked by a request, so once srv serves
 	}
 	clients.Callbacks = callbacks{sessions, h}

@@ -160,6 +160,20 @@ const (
 	FileRenameInfoEx       = 65
 )
 
+// The directory information classes the server answers, and the first and the
+// last of those it does not (MS-FSCC 2.4).
+const (
+	FileDirectoryInfo              = 1
+	FileFullDirectoryInfo          = 2
+	FileBothDirectoryInfo          = 3
+	FileNamesInfo                  = 12
+	FileIDBothDirectoryInfo        = 37
+	FileIDFullDirectoryInfo        = 38
+	FileIDExtdDirectoryInfo        = 60
+	FileID64ExtdDirectoryInfo      = 78
+	FileIDAllExtdBothDirectoryInfo = 81
+)
+
 // The file system information classes the server tells from every other (MS-FSCC
 // 2.5).
 const (
@@ -200,6 +214,7 @@ const (
 	StatusNotifyCleanup          = 0x0000010B
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
+	StatusNoMoreFiles            = 0x80000006
 	StatusNoMoreEAs              = 0x80000012
 	StatusEaListInconsistent     = 0x80000014
 	StatusStoppedOnSymlink       = 0x8000002D
@@ -208,6 +223,7 @@ const (
 	StatusInfoLengthMismatch     = 0xC0000004
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
+	StatusNoSuchFile             = 0xC000000F
 	StatusEndOfFile              = 0xC0000011
 	StatusMoreProcessingRequired = 0xC0000016
 	StatusAccessDenied           = 0xC0000022
