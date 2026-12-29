@@ -57,25 +57,29 @@ func numbers(chunks, partial, total uint32) []byte {
 
 var copyLimits = numbers(mostChunks, mostChunk, mostBytes)
 
-// control sends an IOCTL of code on id that takes room bytes, due the one Clone
-// or Copy of its code where due, and answers its status and its output, nil where its reply is the
+// control sends an IOCTL of code on id that takes room bytes, due the one
+// call of its code where due, and answers its status and its output, nil where its reply is the
 // ERROR response.
 func (f *opened) control(t *testing.T, code uint32, id wire.FileID, input []byte, room uint32, due bool) (core.Status, []byte) {
 	t.Helper()
 	var e adaptertest.Expect
 	if due {
-		e.Call = vfs.OpCopy
-		if code == duplicateExtents || code == duplicateExtentsEx {
-			e.Call = vfs.OpClone
-		}
+		e.Call = map[uint32]vfs.Op{
+			copychunk: vfs.OpCopy, copychunkWrite: vfs.OpCopy, duplicateExtents: vfs.OpClone, duplicateExtentsEx: vfs.OpClone,
+			setZeroData: vfs.OpDeallocate, setSparse: vfs.OpSetAttr,
+		}[code]
 	}
 	msg := ioctlMessage(code, id, input)
 	binary.LittleEndian.PutUint32(msg[maxOutput:], room)
+	binary.LittleEndian.PutUint16(msg[creditCharge:], uint16((max(uint32(len(input)), room)+oneCredit-1)/oneCredit))
 	f.state.Current = nil
 	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: f.call, State: f.state, Expect: e})
 	body := rep.Msg[wire.HeaderLen:]
 	if bytes.Equal(body, []byte{9, 0, 0, 0, 0, 0, 0, 0, 0}) { // MS-SMB2 2.2.2
 		return rep.Status, nil
+	}
+	if rep.Status == statusBufferTooSmall { // the error context that says how much it needs (MS-SMB2 2.2.2.1, 2.2.2.2)
+		return rep.Status, body[8:]
 	}
 	var res ioctlResponse
 	if n, err := res.DecodeWire(body, 0x0311); err != nil || n != len(body) || res.CtlCode != code || res.Persistent != id.Persistent || res.Volatile != id.Volatile {

@@ -59,13 +59,25 @@ var vectors = []struct {
 	{0x000983E8, false, "duplicate-extents-ex-request", &cloneRangeEx{
 		StructureSize: 48, Persistent: 0x0807060504030201, Volatile: 0x1817161514131211, SourceOffset: 1 << 32, TargetOffset: 2 << 32, ByteCount: 3 << 32,
 	}, 0, 0},
+	{0x000980C8, false, "samba-ioctl-setzerodata-request", &zeroRange{BeyondFinalZero: 4096}, 0, 0},
+	{0x000940CF, false, "samba-ioctl-allocatedranges-request", &allocatedRange{}, 0, 0},
+	{0x000940CF, true, "allocated-ranges-reply", &allocatedRange{FileOffset: 1 << 32, Length: 128 << 10}, 0, 0},
+	{0x0009009C, true, "object-id-reply", &objectIDVector, 0, 0},
+	{0x000900C0, true, "object-id-reply", &objectIDVector, 0, 0},
+	{0x00144064, true, "no-snapshots-reply", &snapshotList{ArraySize: 2}, 0, 0},
+}
+
+var objectIDVector = objectIDResponse{
+	ObjectID:      [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+	BirthVolumeID: [16]byte{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50},
+	BirthObjectID: [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
 }
 
 // noInput is the control codes whose request carries nothing of its own.
-var noInput = map[uint32]bool{0x00140078: true}
+var noInput = map[uint32]bool{0x00140078: true, 0x0009009C: true, 0x000900C0: true, 0x00144064: true}
 
 // noOutput is the control codes whose answer carries nothing of its own.
-var noOutput = map[uint32]bool{0x00098344: true, 0x000983E8: true}
+var noOutput = map[uint32]bool{0x00098344: true, 0x000983E8: true, 0x000980C8: true}
 
 // A validation takes as many dialects as the NEGOTIATE it repeats: were its
 // max lower, a client whose NEGOTIATE was taken would be disconnected here.
@@ -131,7 +143,8 @@ func TestGoldenVectors(t *testing.T) {
 	}
 	// GET_REPARSE_POINT takes no input and answers wire's Symlink, whose bytes
 	// wire's own vectors state.
-	noStruct := map[uint32]bool{0x000900A8: true}
+	// SET_SPARSE takes one byte, read by its handler.
+	noStruct := map[uint32]bool{0x000900A8: true, 0x000900C4: true}
 	for code, row := range table {
 		if row.Names == 0 {
 			t.Errorf("control code %#x does not say what it names", code)

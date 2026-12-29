@@ -156,26 +156,28 @@ func ioctlMessage(code uint32, id wire.FileID, input []byte) []byte {
 // 3.3.5.15).
 func TestAControlCodesFileID(t *testing.T) {
 	f := newOpened(t, 0)
-	id := f.open(t, "file.txt", readData|writeData, 0)
+	id := f.open(t, "file.txt", readData|writeData|writeAttributes, 0)
 	f.state.Files.AddTree(f.state.Tree.ID + 1)
 	other := enter(t, f.state, f.state.Tree.ID+1, 12)
 	const none = 0 // what a code that takes an open is answered as below
 	// What a code served answers on an open, with no input.
 	served := map[uint32]core.Status{requestResumeKey: statusOK, copychunk: statusInvalidParameter, copychunkWrite: statusInvalidParameter, getReparsePoint: statusNotAReparsePoint,
-		duplicateExtents: statusInvalidParameter, duplicateExtentsEx: statusInvalidParameter}
+		duplicateExtents: statusInvalidParameter, duplicateExtentsEx: statusInvalidParameter,
+		setZeroData: statusInvalidParameter, queryAllocatedRanges: statusInvalidParameter, setSparse: statusOK,
+		getObjectID: statusOK, createOrGetObjectID: statusOK, enumerateSnapshots: statusOK}
 	for code, noOpen := range map[uint32]core.Status{
 		0x00060194: statusFsDriverRequired, // DFS_GET_REFERRALS
 		0x000601B0: statusFsDriverRequired, // DFS_GET_REFERRALS_EX
 		0x001401FC: statusNotSupported,     // QUERY_NETWORK_INTERFACE_INFO
 		0x00110018: statusNotSupported,     // PIPE_WAIT
 
-		0x000980C8: none, 0x000940CF: none, // SET_ZERO_DATA, QUERY_ALLOCATED_RANGES
+		setZeroData: none, queryAllocatedRanges: none,
 		requestResumeKey: none, copychunk: none, copychunkWrite: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE
 		duplicateExtents: none, duplicateExtentsEx: none, // DUPLICATE_EXTENTS_TO_FILE, _EX
 		getReparsePoint: none, setReparsePoint: none, deleteReparsePoint: none,
-		0x000900C0: none, 0x0009009C: none, // CREATE_OR_GET_OBJECT_ID, GET_OBJECT_ID
+		createOrGetObjectID: none, getObjectID: none,
 		0x00090098: none, 0x000900BC: none, 0x000900A0: none, // SET_OBJECT_ID, SET_OBJECT_ID_EXTENDED, DELETE_OBJECT_ID
-		0x000900C4: none, 0x00144064: none, // SET_SPARSE, SRV_ENUMERATE_SNAPSHOTS
+		setSparse: none, enumerateSnapshots: none,
 		0x0011C017: none, 0x0011400C: none, // PIPE_TRANSCEIVE, PIPE_PEEK
 		0x00094264: none, 0x00098268: none, // OFFLOAD_READ, OFFLOAD_WRITE
 		0x001401D4: none, 0x0009C040: none, 0x00098208: none, // LMR_REQUEST_RESILIENCY, SET_COMPRESSION, FILE_LEVEL_TRIM
@@ -187,22 +189,29 @@ func TestAControlCodesFileID(t *testing.T) {
 			name          string
 			id            wire.FileID
 			open, nothing core.Status // of a code that takes an open, and of one that takes none
+			pipe          bool        // the open is a named pipe's
 		}{
-			{"an open", id, statusNotSupported, statusInvalidParameter},
-			{"another tree's open", other, statusFileClosed, statusInvalidParameter},
-			{"no open", wire.FileID{Persistent: 1 << 40, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
-			{"half all ones", wire.FileID{Persistent: relatedID.Persistent, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter},
-			{"all ones", relatedID, statusFileClosed, noOpen},
+			{"an open", id, statusNotSupported, statusInvalidParameter, false},
+			{"a named pipe's open", id, statusNotSupported, statusInvalidParameter, true},
+			{"another tree's open", other, statusFileClosed, statusInvalidParameter, false},
+			{"no open", wire.FileID{Persistent: 1 << 40, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter, false},
+			{"half all ones", wire.FileID{Persistent: relatedID.Persistent, Volatile: 1 << 40}, statusFileClosed, statusInvalidParameter, false},
+			{"all ones", relatedID, statusFileClosed, noOpen, false},
 		} {
 			want := c.nothing
 			if noOpen == none {
 				want = c.open
 			}
-			if s, ok := served[code]; ok && c.id == id {
+			onPipe := code == copychunk || code == copychunkWrite // the codes a pipe takes too
+			if s, ok := served[code]; ok && c.id == id && (!c.pipe || onPipe) {
 				want = s
 			}
-			f.state.Current = nil
-			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state})
+			f.state.Current, f.state.Tree.Pipe = nil, c.pipe
+			var due adaptertest.Expect
+			if code == setSparse && c.id == id && !c.pipe { // which takes no input for a set
+				due.Call = vfs.OpSetAttr
+			}
+			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: ioctlMessage(code, c.id, nil), Version: 0x0311, Call: f.call, State: f.state, Expect: due})
 			if rep.Status != want {
 				t.Errorf("control code %#x on %s is answered %#x, want %#x", code, c.name, uint32(rep.Status), uint32(want))
 			}

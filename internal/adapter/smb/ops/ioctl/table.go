@@ -63,6 +63,12 @@ func Table(h *Handlers) map[uint32]Row {
 		0x001480F2: {Names: Any, Output: copyReplyLen, Source: true, Run: h.copyWith(0)},            // FSCTL_SRV_COPYCHUNK_WRITE
 		0x00098344: {Names: File, Source: true, Run: h.clone},                                       // FSCTL_DUPLICATE_EXTENTS_TO_FILE
 		0x000983E8: {Names: File, Source: true, Run: h.cloneEx},                                     // FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX
+		0x000980C8: {Names: File, Run: h.zeroData},                                                  // FSCTL_SET_ZERO_DATA
+		0x000940CF: {Names: File, Output: maxRanges * allocatedRangeLen, Run: h.allocatedRanges},    // FSCTL_QUERY_ALLOCATED_RANGES
+		0x000900C4: {Names: File, Run: h.setSparse},                                                 // FSCTL_SET_SPARSE
+		0x0009009C: {Names: File, Output: objectIDLen, Run: h.objectID},                             // FSCTL_GET_OBJECT_ID
+		0x000900C0: {Names: File, Output: objectIDLen, Run: h.objectID},                             // FSCTL_CREATE_OR_GET_OBJECT_ID
+		0x00144064: {Names: File, Output: snapshotListLen, Run: h.snapshots},                        // FSCTL_SRV_ENUMERATE_SNAPSHOTS
 	}
 	maps.Copy(t, refused)
 	return t

@@ -23,6 +23,10 @@ var (
 
 // The failures a control code answers of its own.
 var (
+	// ErrRangesCut is a query of allocated ranges with more of them than its
+	// answer holds. It is a failure for all its answer carries the ranges that
+	// fit (RFC 22 §16.5).
+	ErrRangesCut = errors.New("smb: more allocated ranges than the answer holds")
 	// ErrNotReparsePoint is a reparse point asked of a file that is none.
 	ErrNotReparsePoint = errors.New("smb: the file is no reparse point")
 	// ErrNoSource is a clone whose source FileId names no open of the session.

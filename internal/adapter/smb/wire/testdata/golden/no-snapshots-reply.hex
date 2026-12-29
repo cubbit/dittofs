@@ -1,0 +1,20 @@
+# An FSCTL_SRV_ENUMERATE_SNAPSHOTS response of no snapshot written by hand from
+# MS-SMB2 2.2.32 and 2.2.32.2. The captured one is an error.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0x0, Command 11, 1 credit, a response, NextCommand 0
+00 00 00 00 0b 00 01 00
+01 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+31 00 00 00 64 40 14 00     # [64,72)    StructureSize 49, Reserved, CtlCode
+21 22 23 24 25 26 27 28     # [72,88)    FileId: Persistent, then Volatile
+31 32 33 34 35 36 37 38
+70 00 00 00 00 00 00 00     # [88,96)    InputOffset 112, InputCount 0
+70 00 00 00 10 00 00 00     # [96,104)   OutputOffset 112, OutputCount
+00 00 00 00 00 00 00 00     # [104,112)  Flags, Reserved2
+00 00 00 00                 # [112,116)  NumberOfSnapShots
+00 00 00 00                 # [116,120)  NumberOfSnapShotsReturned
+02 00 00 00                 # [120,124)  SnapShotArraySize: the null that ends the array
+00 00 00 00                 # [124,128)  SnapShots, padded
