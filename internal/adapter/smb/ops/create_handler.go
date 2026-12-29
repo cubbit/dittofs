@@ -55,7 +55,8 @@ const (
 //
 // ponytail: no lease, oplock or durable open is granted, so the contexts that
 // ask for one are read and not answered, and a reconnect finds no open. Pass
-// them to the Open once the grants are served.
+// them to the Open once the grants are served, and set LockReplay on a durable
+// v2 or persistent open, reconnected ones included.
 func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest) (createAnswer, error) {
 	s := r.State.(*protocol.State)
 	t := s.Tree

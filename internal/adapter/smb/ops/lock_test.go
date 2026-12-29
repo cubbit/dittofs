@@ -2,6 +2,7 @@ package ops
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
 
@@ -84,6 +85,7 @@ func TestALockKeepsOtherOpensOut(t *testing.T) {
 		t,
 		lockStep{"an exclusive lock", a, one(0, 10, exclusive|failNow), 0},
 		lockStep{"a shared lock in it, by another open", b, one(5, 1, shared|failNow), statusLockNotGranted},
+		lockStep{"one that may wait", b, one(5, 1, shared), statusLockNotGranted},
 		lockStep{"the byte after it, by another open", b, one(10, 1, exclusive|failNow), 0},
 		lockStep{"its unlock by another open", b, one(0, 10, unlock), statusRangeNotLocked},
 	)
@@ -104,6 +106,54 @@ func TestALockKeepsOtherOpensOut(t *testing.T) {
 		lockStep{"a shared lock, by another open", b, one(0, 10, shared|failNow), 0},
 		lockStep{"an exclusive lock over the two", b, one(0, 10, exclusive|failNow), statusLockNotGranted},
 	)
+}
+
+// Two sessions of one client each number their opens from 1, and a lock is its
+// open's: it keeps the other session's open of the same number from the range, which
+// can't give it back either. The other lock is shared, since an exclusive one is kept out by
+// its own open's locks too. Catches an owner named by the FileId's number.
+func TestALockIsNotTheOtherSessions(t *testing.T) {
+	f := newOpenFile(t, pattern(20))
+	other := *f
+	other.call.Session = vfs.SessionRef{ID: 2}
+	other.s = f.state(protocol.SessionAuthenticated, sealed())
+	tree, err := other.s.Session.Trees.Add(protocol.Tree{Share: f.Mem.Store.Share.ID, Root: f.Mem.Store.Root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.s.Tree = tree
+	id := other.opens(t, false)
+	if id.Volatile != f.id.Volatile {
+		t.Fatalf("the two sessions' first opens are numbered %d and %d, want one number", f.id.Volatile, id.Volatile)
+	}
+	f.steps(t, lockStep{"an exclusive lock", f.id, one(0, 10, exclusive|failNow), 0})
+	other.steps(
+		t,
+		lockStep{"a shared lock in it, by the other session", id, one(0, 1, shared|failNow), statusLockNotGranted},
+		lockStep{"its unlock by the other session", id, one(0, 10, unlock), statusRangeNotLocked},
+	)
+	f.steps(t, lockStep{"its unlock", f.id, one(0, 10, unlock), 0})
+}
+
+// A LOCK asks read data or write data of its open, an unlock too, before its elements
+// are judged (RFC 22 §7). Catches a client that may do neither keeping others from the
+// file's bytes, and one of the two asked alone.
+func TestALockNeedsAccessToTheFilesData(t *testing.T) {
+	f := newOpenFile(t, pattern(20))
+	for _, access := range []vfs.Access{vfs.ReadData, vfs.WriteData} {
+		id := f.grants(t, access)
+		f.steps(
+			t,
+			lockStep{fmt.Sprintf("a lock through an open granted %#x", access), id, one(0, 1, exclusive|failNow), 0},
+			lockStep{fmt.Sprintf("its unlock through an open granted %#x", access), id, one(0, 1, unlock), 0},
+		)
+	}
+	neither := f.grants(t, vfs.ReadAttributes|vfs.AppendData)
+	for name, els := range map[string][]element{"a lock": one(0, 1, shared|failNow), "an unlock": one(0, 1, unlock), "an element with no flag": one(0, 1, 0)} {
+		if got := f.sends(t, 0x0311, lockOf(neither, 0, els...)).Status; got != statusAccessDenied {
+			t.Errorf("%s through an open granted neither: status %#x, want %#x", name, uint32(got), uint32(statusAccessDenied))
+		}
+	}
 }
 
 // A list of locks is taken whole or not at all, and a list of unlocks stops at
@@ -233,7 +283,7 @@ func TestALockOnADirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref})
+	dir, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: res.Ref, Access: vfs.ReadData})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,13 +314,13 @@ func (f *openFile) held(t *testing.T, id wire.FileID) int {
 	return 0
 }
 
-// On a durable v2 or persistent open, a LOCK sent again under the sequence it
+// On an open that keeps lock replay, a LOCK sent again under the sequence it
 // was answered for succeeds and is not applied again, a lock and an unlock
-// alike, though the open came back under another FileId since (RFC 22 §6.5).
+// alike, and under another FileId of the same open too (RFC 22 §6.5).
 func TestAReplayedLock(t *testing.T) {
 	f := newOpenFile(t, nil)
 	keeps := func(ref vfs.OpenRef) wire.FileID {
-		id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: ref, LockReplay: true})
+		id, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: ref, Access: vfs.ReadData | vfs.WriteData, LockReplay: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +338,7 @@ func TestAReplayedLock(t *testing.T) {
 
 	send("a lock", id, sequence(1, 1), lock, 0)
 	send("its replay", id, sequence(1, 1), lock, 0)
-	send("its replay after a reconnect", again, sequence(1, 1), lock, 0)
+	send("its replay under the other FileId", again, sequence(1, 1), lock, 0)
 	if n := f.held(t, id); n != 1 {
 		t.Errorf("a lock and two replays hold %d locks, want 1", n)
 	}
@@ -326,7 +376,7 @@ func TestAReplayedLock(t *testing.T) {
 // 1 to 64, however it would read cut to a byte: each LOCK is applied.
 func TestALockSequenceThatNamesNoPlace(t *testing.T) {
 	f := newOpenFile(t, nil)
-	keeps, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: f.ref, LockReplay: true})
+	keeps, err := f.s.Files.Add(protocol.Open{Tree: f.s.Tree.ID, Ref: f.ref, Access: vfs.ReadData | vfs.WriteData, LockReplay: true})
 	if err != nil {
 		t.Fatal(err)
 	}
