@@ -218,3 +218,104 @@ func TestAnOpenSetsTheAttributesOfAnothersFile(t *testing.T) {
 		}
 	}
 }
+
+// byAdmin is who's open of dir's entry f, with backup intent where backup is set,
+// which makes an admin's open privileged.
+func (d *deleter) byAdmin(t *testing.T, who vfs.Call, access vfs.Access, backup bool) vfs.OpenRef {
+	t.Helper()
+	req := byName(d.dir, "f", vfs.OpenExisting, access)
+	req.Backup = backup
+	r, err := d.Open(t.Context(), who, req)
+	d.must(t, err)
+	return r.Ref
+}
+
+// demote leaves p, an admin of the share, read and write access to it.
+func (d *deleter) demote(t *testing.T, p entity.Principal) {
+	t.Helper()
+	g := entity.ShareGrant{Share: d.share, Principal: p, Access: entity.AccessReadWrite}
+	d.must(t, errOf(d.cp.SetGrant(t.Context(), g, grantVersion(t, d.cp, d.share, g.Principal))))
+}
+
+// RFC 7 §7.8, RFC 19 §3.5: an admin's open with backup intent sets and clears its
+// file's immutable and append-only flags, which clearing alone an immutable file
+// accepts, and goes on once its holder is an admin no longer; one without backup
+// intent does neither. Catches the flag refusing the change that clears it through
+// an open, and the caller's privilege asked in place of the open's.
+func TestAPrivilegedOpenTurnsTheLockFlags(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
+	d.allow(t, h, carol.Principal, entity.WriteAttributes)
+	pc := d.smbClient(t, "carol-pc", carol.Principal)
+	plain, privileged := d.byAdmin(t, pc, entity.WriteAttributes, false), d.byAdmin(t, pc, entity.WriteAttributes, true)
+	turn := func(ref vfs.OpenRef, flags entity.FileFlags) (entity.FileFlags, error) {
+		_, err := d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, vfs.AttrChange{Attrs: entity.Attrs{}.WithFlags(flags)})
+		f, e := d.fs.Store.Files().Get(ctx, d.fs.Admin, h)
+		d.must(t, e)
+		return f.Flags, err
+	}
+	for _, holder := range []string{"an admin", "no admin since"} {
+		for _, flags := range []entity.FileFlags{entity.FlagImmutable, 0, entity.FlagAppendOnly, 0} {
+			if _, err := turn(plain, flags); !errors.Is(err, vfs.ErrPerm) {
+				t.Errorf("%s turning the flags to %#x through a plain open: %v, want ErrPerm", holder, flags, err)
+			}
+			if got, err := turn(privileged, flags); err != nil || got != flags {
+				t.Errorf("%s turning the flags to %#x through a privileged open: %v, flags %#x", holder, flags, err, got)
+			}
+		}
+		d.demote(t, carol.Principal)
+	}
+}
+
+// RFC 7 §9.6, RFC 19 §3.5: a write and a truncate through a privileged open leave
+// setuid, its holder an admin of the share no longer. Catches the caller's own
+// privilege asked alone, which clears the bit under a restore that goes on.
+func TestAPrivilegedOpensWritesLeaveSetuid(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	carol := d.user(t, "carol", "", d.share, entity.AccessAdmin)
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
+	d.set(t, h, entity.Attrs{}.WithMode(0o4600))
+	pc := d.smbClient(t, "carol-pc", carol.Principal)
+	ref := d.byAdmin(t, pc, entity.WriteData, true)
+	d.demote(t, carol.Principal)
+	for name, do := range map[string]func() error{
+		"a write":    func() error { return errOf(d.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable)) },
+		"a truncate": func() error { return errOf(d.SetAttr(ctx, pc, vfs.Target{H: h, Open: &ref}, size(0))) },
+	} {
+		if err := do(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if f, err := d.fs.Store.Files().Get(ctx, d.fs.Admin, h); err != nil || f.Mode&entity.ModeSetuid == 0 {
+			t.Errorf("%s left mode %o, %v; want setuid kept", name, f.Mode, err)
+		}
+	}
+}
+
+// RFC 14 §2.2: write data admits an append, so an open granted it alone goes on
+// appending to a setuid file made append-only since, which clears the bit (RFC 7
+// §9.6), and writes nothing below its size. Catches the append failing on its own
+// clear for want of append data in the grant.
+func TestAnOpenGrantedWriteDataAppendsToAnAppendOnlyFile(t *testing.T) {
+	d := newDeleter(t)
+	ctx := t.Context()
+	h, _ := d.fs.Create(t, d.fs.Admin, d.dir, "f", metadata.Regular(0o600))
+	d.allow(t, h, d.alice.Principal, entity.WriteData)
+	ref := d.opened(t, "f", entity.WriteData)
+	d.must(t, errOf(d.Write(ctx, d.pc, ref, 0, []byte("old"), vfs.Unstable)))
+	d.set(t, h, entity.Attrs{}.WithMode(0o4600).WithFlags(entity.FlagAppendOnly))
+	for _, c := range []struct {
+		off    int64
+		want   error
+		setuid bool
+	}{{0, vfs.ErrPerm, true}, {3, nil, false}} {
+		if _, err := d.Write(ctx, d.pc, ref, c.off, []byte("new"), vfs.Unstable); !errors.Is(err, c.want) {
+			t.Errorf("a write at %d of 3 bytes: %v, want %v", c.off, err, c.want)
+		}
+		if f, err := d.fs.Store.Files().Get(ctx, d.fs.Admin, h); err != nil || (f.Mode&entity.ModeSetuid != 0) != c.setuid {
+			t.Errorf("a write at %d left mode %o, %v; want setuid %v", c.off, f.Mode, err, c.setuid)
+		}
+	}
+}

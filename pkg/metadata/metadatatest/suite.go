@@ -44,6 +44,8 @@ func Run(t *testing.T, open Opener) {
 		{"ACLFoldOwner", testACLFoldOwner},
 		{"SecurityThroughAnOpen", testSecurityThroughAnOpen},
 		{"ChangesThroughAnOpen", testChangesThroughAnOpen},
+		{"LockFlagsThroughAnOpen", testLockFlagsThroughAnOpen},
+		{"AppendThroughAnOpenClearsSetID", testAppendThroughAnOpenClearsSetID},
 		{"ACLViewIsOneVersion", testACLViewIsOneVersion},
 		{"ModeWithACL", testModeWithACL},
 		{"ModeMask", testModeMask},

@@ -370,7 +370,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs, t
 		if !id.Privileged {
 			return merrs.NewPrivilegeRequiredError("clear immutable or append-only")
 		}
-		return nil
+		return givenBy(through, f, entity.WriteAttributes)
 	}
 	if through != nil {
 		return mayChangeThrough(r, id, f, a, through)
@@ -539,13 +539,18 @@ func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 // truncate that clears them was allowed on that same access, and a chmod after
 // the open must not turn it into a refusal. Where the change comes through an
 // open whose grant is through, not nil, that grant decides instead, whoever
-// owns the file.
+// owns the file. Its write data admits an append too (RFC 14 §2.2), also to an
+// append-only file, which refuses write data itself.
 func (f Files) ClearSetIDOpened(ctx context.Context, id entity.Identity, h entity.Handle, appends bool, through *entity.OpenGrant) (entity.File, error) {
 	return f.clearSetID(ctx, id, h, appends, func(tx kv.Reader, file entity.File, want entity.AccessMask) error {
-		if through != nil {
-			return authorizeThrough(tx, id, file, want, through)
+		if through == nil {
+			return authorizeAs(tx, id, file, want, true)
 		}
-		return authorizeAs(tx, id, file, want, true)
+		g := *through
+		if g.Granted&entity.WriteData != 0 {
+			g.Granted |= entity.AppendData
+		}
+		return authorizeThrough(tx, id, file, want, &g)
 	})
 }
 

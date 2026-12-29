@@ -64,7 +64,12 @@ func (f Files) AuthorizeOpened(ctx context.Context, id entity.Identity, h entity
 // caller may make it on a file holding either (RFC 7 §7.8), where the share
 // grant allows a write. Any other caller is decided as Authorize decides it, so
 // a file holding neither may grant it here; SetAttrs refuses it the change.
-func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h entity.Handle) error {
+// through is the grant of the open the change comes through, nil for none: its
+// privilege and its rights are the ones asked, as SetAttrs asks them.
+func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h entity.Handle, through *entity.OpenGrant) error {
+	if through != nil {
+		id.Privileged = through.Privileged
+	}
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -74,10 +79,13 @@ func (f Files) AuthorizeLockFlags(ctx context.Context, id entity.Identity, h ent
 		if err != nil {
 			return err
 		}
-		if id.Privileged {
-			return grantAllows(r, id, file.Share, entity.WriteAttributes)
+		if !id.Privileged {
+			return authorizeThrough(r, id, file, entity.WriteAttributes, through)
 		}
-		return authorize(r, id, file, entity.WriteAttributes)
+		if err := grantAllows(r, id, file.Share, entity.WriteAttributes); err != nil {
+			return err
+		}
+		return givenBy(through, file, entity.WriteAttributes)
 	})
 }
 
@@ -287,7 +295,13 @@ func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entit
 	if err := flagsAllow(f, want); err != nil {
 		return err
 	}
-	if through.File != f.ID || through.Granted&want != want {
+	return givenBy(through, f, want)
+}
+
+// givenBy refuses want of f that the grant through does not hold, or holds of
+// another file; nil, a call through no open, is refused nothing here.
+func givenBy(through *entity.OpenGrant, f entity.File, want entity.AccessMask) error {
+	if through != nil && (through.File != f.ID || through.Granted&want != want) {
 		return merrs.NewAccessDeniedError("the open was not granted the access asked")
 	}
 	return nil
