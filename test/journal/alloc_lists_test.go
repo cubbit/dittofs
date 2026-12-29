@@ -9,33 +9,28 @@ import (
 
 // The counted-allocation tests of RFC 1 §9.7 cannot pass with -race, so the
 // raced journal-conformance cell excludes them with -skip while the norace
-// cell of the unit suite runs them with -run. The comment beside the two
-// cells binds the lists by hand; this check makes the bind loud, in both
-// directions: a name reaching only -run loses its enforcement everywhere,
-// and one reaching only -skip is never run at all.
+// cell of the unit suite runs them with -run. The raced cell's own later
+// commands take more tests out of its first the same way. The check here holds
+// the lists together in both directions: a name reaching only -run runs twice, or
+// under -race, where it cannot pass, and one reaching only -skip is never run.
 
-// cellFlag returns the list a cell's one command pins after flag, its value
-// the word FLAG=VALUE among the command's words.
-func cellFlag(t *testing.T, cell *registry.Suite, flag string) string {
+// cmdFlag returns the names in the list the command pins after flag, written
+// FLAG=^(A|B) among the command's words.
+func cmdFlag(t *testing.T, cell *registry.Suite, i int, flag string) string {
 	t.Helper()
-	if cell == nil {
-		t.Fatalf("test/suites.yaml: no cell to pin %s to", flag)
-	}
-	if len(cell.Cmd) == 0 {
-		t.Fatalf("cell %s: no command pins %s", cell.Name, flag)
-	}
-	for w := range strings.FieldsSeq(cell.Cmd[0].Line) {
-		if v, ok := strings.CutPrefix(w, flag+"="); ok {
-			return v
+	for w := range strings.FieldsSeq(cell.Cmd[i].Line) {
+		v, ok := strings.CutPrefix(w, flag+"=^(")
+		if names, closed := strings.CutSuffix(v, ")"); ok && closed {
+			return names
 		}
 	}
-	t.Fatalf("cell %s: its command names no %s= list", cell.Name, flag)
+	t.Fatalf("cell %s: its command %d names no %s=^(...) list", cell.Name, i+1, flag)
 	return "" // unreachable: the Fatalf above returns never
 }
 
-// TestAllocCellsShareOneList holds the raced cell's -skip list and the
-// norace cell's -run list to the same tests.
-func TestAllocCellsShareOneList(t *testing.T) {
+// TestRacedCellRunsEachTestOnce holds the -skip list of the raced cell's first
+// command to the norace cell's -run list and then its own later commands'.
+func TestRacedCellRunsEachTestOnce(t *testing.T) {
 	reg, err := registry.Load(suitesRoot)
 	if err != nil {
 		t.Fatalf("test/suites.yaml: %v", err)
@@ -49,10 +44,16 @@ func TestAllocCellsShareOneList(t *testing.T) {
 			break
 		}
 	}
+	if raced == nil || len(raced.Cmd) == 0 || norace == nil || len(norace.Cmd) == 0 {
+		t.Fatalf("test/suites.yaml: journal-conformance or unit/journal-conformance-norace is gone or runs nothing")
+	}
 
-	want := cellFlag(t, norace, "-run")
-	got := cellFlag(t, raced, "-skip")
-	if got != want {
-		t.Errorf("the raced cell's -skip list (got %s) must equal the norace cell's -run list (want %s): one list reaching only -run is enforced nowhere, and one reaching only -skip is never run", got, want)
+	run := []string{cmdFlag(t, norace, 0, "-run")}
+	for i := 1; i < len(raced.Cmd); i++ {
+		run = append(run, cmdFlag(t, raced, i, "-run"))
+	}
+	want := strings.Join(run, "|")
+	if got := cmdFlag(t, raced, 0, "-skip"); got != want {
+		t.Errorf("journal-conformance's first command skips %s, want what the norace cell and its own later commands run, in order: %s", got, want)
 	}
 }

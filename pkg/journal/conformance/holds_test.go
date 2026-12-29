@@ -384,7 +384,7 @@ func recordsOfKind(t *testing.T, f *journaltest.Fixture, kind uint8) int {
 			continue
 		}
 		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); off += 8 {
-			if h, ok := rawParseReconcile(t, f, b[off:]); ok && uint8(h.Kind) == kind {
+			if h, ok := rawParseReconcile(f, b[off:]); ok && uint8(h.Kind) == kind {
 				n++
 			}
 		}

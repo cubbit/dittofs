@@ -228,9 +228,9 @@ suites:
       # the counted calls of RFC 1 §9.7, running without -race, where allocation counting works,
       # with the flat-Stats check, whose rig builds 10^5 extents under the profiler's heap check,
       # which it passed once the fixture stopped keeping the closed journal's core reachable at
-      # that check, and the same cost check over the figures a reopened journal serves. The two
-      # lists stay identical: a test a change adds to this cell's -run is added to the raced
-      # cell's -skip in the same change, or the raced run goes red on a skip no known row grades,
+      # that check, and the same cost check over the figures a reopened journal serves. The raced
+      # cell's -skip starts with this list: a test a change adds to this cell's -run is added to
+      # that -skip in the same change, or the raced run goes red on a skip no known row grades,
       # while a name reaching only -skip would silently lose its enforcement.
       journal-conformance-norace:
         cmd: go test -timeout=5m -tags=journal_conformance -run=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) ./pkg/journal/conformance/
@@ -416,9 +416,19 @@ suites:
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
     format: go-json
-    cmd: go test -race -tags=journal_conformance -skip=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
+    # Three commands, each under a time limit of its own, so none uses up another's on a slow
+    # host: everything but the two after it, the damage sweeps, and 10^5 removals made one after
+    # another, which -race makes some seven times longer and which have no second caller to race.
+    # What the later two run, the first skips: TestRacedCellRunsEachTestOnce holds the lists
+    # together.
+    cmd:
+      - go test -race -tags=journal_conformance -skip=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock|TestDamage_|TestRFC1B_RemovalRecordsDroppedPerExtent$) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
+      - go test -race -tags=journal_conformance -run=^(TestDamage_) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
+      - go test -tags=journal_conformance -run=^(TestRFC1B_RemovalRecordsDroppedPerExtent$) -timeout=15m -artifacts -outputdir={out} ./pkg/journal/conformance/...
     known: test/journal/known.yaml
     tier: pr
+    # The three commands' limits, 75 minutes, and their builds.
+    timeout: { test: 30m, cell: 80m }
   # The reference model over many seeds, each seed a fresh random timeline of the same
   # operations: the change runs its handful of seeds, and the rare timeline only many of
   # them see is nightly, not per-change, with DITTOFS_MODEL_SEEDS holding the count. No
