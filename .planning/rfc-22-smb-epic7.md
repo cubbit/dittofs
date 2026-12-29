@@ -159,7 +159,7 @@ cited by number and title and not copied.
 | R19 | An ID encoding held in a table is reversible from that table, or refused. | MUST | RFC 20 §2.2 | T7.2a |
 | R20 | A volatile half is never reissued while a held request names it. | invariant | RFC 20 §2.2 | T7.2a |
 | R21 | A request acts only on an open of its own tree; another tree's `FileId` is `STATUS_FILE_CLOSED`. The source of a copy or clone is the one exception. | invariant | SMB plan T7.2 | T7.2a, T7.2b |
-| R22 | A `FileId` whose open is gone, `ErrState` (`BadState`, `StaleState` or `StaleClient`), is answered `STATUS_FILE_CLOSED` and its entry is removed. `ErrState` (`NotYours`) on a `FileId` is answered the same, but its entry stays: the open is live and another client's or principal's. | invariant | RFC 22 §16.5 | T7.2b |
+| R22 | A `FileId` whose open is gone, `ErrState` (`BadState`, `StaleState` or `StaleClient`), is answered `STATUS_FILE_CLOSED` and its entry is removed, except by a copy, which names two opens and leaves both entries, since the error does not say which is gone. `ErrState` (`NotYours`) on a `FileId` is answered the same, but its entry stays: the open is live and another client's or principal's. | invariant | RFC 22 §16.5 | T7.2b |
 
 ### 3.3 The data path
 
@@ -380,8 +380,8 @@ pkg/vfs, internal/vfs, pkg/metadata
   - For `ErrState` (`NotYours`): the reply `STATUS_FILE_CLOSED`, the entry left (R22).
 - **Acceptance criteria:**
   - A related member after a failed `CREATE`, or after its own chain's `CLOSE`, is refused.
-  - An open the service answers gone is `STATUS_FILE_CLOSED` and leaves the table; a later request
-    with the same `FileId` finds no entry and calls nothing.
+  - An open the service answers gone is `STATUS_FILE_CLOSED` and leaves the table, except after a
+    copy (R22); a later request with the same `FileId` finds no entry and calls nothing.
 - **Tests:**
   - A table over the resolution function, with the chain's current open set, removed and of another
     tree: catches a current open that outlives its close.

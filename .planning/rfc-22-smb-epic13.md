@@ -195,7 +195,9 @@ Sources are RFC 22 sections unless they name another document.
 - **D4. The adapter checks read data on the destination of `FSCTL_SRV_COPYCHUNK`.** The service sees
   one `Copy` for both codes and cannot tell them apart. The check reads the open's `Access`, as E8
   checks a class's right. Marker: `decision:`. Prior art: Samba,
-  `source3/modules/offload_token.c`.
+  `source3/modules/offload_token.c`. The service judges
+  the source, and takes one opened with execute alone, as Windows and Samba do (smbtorture's
+  `smb2.ioctl.copy_chunk_bad_access`).
 - **D5. An allocated range query stops at 4096 ranges, 64 KiB of reply.** Each range costs two
   admitted `Seek` calls, and 8 MiB of output would ask a million. A client
   continues from the last range, as it must after any overflow. The Linux client asks 1024 at most. At the deadline

@@ -3,6 +3,7 @@ package smb_test
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -13,6 +14,9 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 const (
@@ -197,5 +201,155 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 	send(t, conn, request(cmdIoctl, 0, 0, 0, validate...))
 	if err := closed(conn); err != nil {
 		t.Errorf("after an IOCTL before NEGOTIATE: %v", err)
+	}
+}
+
+// inTree is connected whose every request is of one session, on one tree.
+type inTree struct {
+	connected
+	call  vfs.Call
+	state protocol.State // its Session, Tree and Files
+}
+
+func (p inTree) NewConn(c *core.Conn) core.Stages {
+	s := p.connected.NewConn(c)
+	s.Router = inTreeRouter{s.Router, p}
+	return s
+}
+
+type inTreeRouter struct {
+	core.Router
+	in inTree
+}
+
+func (r inTreeRouter) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
+	t, q, err := r.Router.Route(h, prev)
+	if q != nil {
+		s := q.State.(*protocol.State)
+		s.Session, s.Tree, s.Files = r.in.state.Session, r.in.state.Tree, r.in.state.Files
+		q.Call.Identity, q.Call.Caps, q.Call.Client, q.Call.Session = r.in.call.Identity, r.in.call.Caps, r.in.call.Client, r.in.call.Session
+	}
+	return t, q, err
+}
+
+// A copy past the server's limits is answered them and is no failure, so a
+// related CLOSE after it runs. One refused with the same status for another
+// reason is the ERROR response, and the CLOSE is answered its status and does
+// not run (RFC 22 §16.5).
+func TestARelatedCloseAfterACopy(t *testing.T) {
+	const (
+		cmdClose  = 0x0006
+		resumeKey = 0x00140078
+		copychunk = 0x001440F2
+		readWrite = 0x3
+		closeLen  = 24
+		fileIDLen = 16
+	)
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	mem := d.VFS.(*memory.Service)
+	mem.OpenToEveryone(t)
+	in := inTree{call: mem.Admin(), state: protocol.State{
+		Session: &protocol.Session{ID: 1, Kind: protocol.SessionAuthenticated},
+		Tree:    &protocol.Tree{ID: 1}, Files: &protocol.FileIDs{},
+	}}
+	in.state.Files.AddTree(1)
+	in.call.Caps, in.call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
+	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
+	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte("reconnect"))); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if in.call.Client, _, err = mem.Connect(t.Context(), in.call, info, &vfstest.Callbacks{}); err != nil {
+		t.Fatal(err)
+	}
+	made, err := mem.Create(t.Context(), in.call, mem.Store.Root, []byte("file"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o600)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.connected = connected{protocol.New(ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now}))}
+	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := established(t, start(t, srv), captured(t, "samba-session-negotiate311-request"))
+	limits := []byte{0, 1, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 1} // 256 chunks, 1 MiB, 16 MiB
+	id := uint64(0)
+	for _, c := range []struct {
+		name  string
+		count uint32
+		room  uint32
+		body  []byte // past the IOCTL response's fields; nil: the ERROR response
+		close uint32
+	}{
+		{"past the limits", 257, 12, limits, 0},
+		{"for 8 bytes", 257, 8, nil, statusInvalidParameter},
+	} {
+		open, err := mem.Open(t.Context(), in.call, vfs.OpenRequest{H: made.Handle, Disposition: vfs.OpenExisting, Access: readWrite})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := in.state.Files.Add(protocol.Open{Tree: 1, Ref: open.Ref, Access: open.Granted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint64(nil, file.Persistent), file.Volatile)
+		on := func(code, room uint32, input []byte) []byte {
+			b := ioctl(code, 0, room, 1, input)
+			copy(b[8:], name)
+			return b
+		}
+		send(t, conn, request(cmdIoctl, 0, 0, id+1, on(resumeKey, 32, nil)...))
+		rs := recv(t, conn)
+		if len(rs) != 1 || rs[0].status != 0 || len(rs[0].body) != 48+32 {
+			t.Fatalf("%s: a resume key was answered %+v", c.name, rs)
+		}
+		input := binary.LittleEndian.AppendUint64(rs[0].body[48:][:24:24], uint64(c.count))
+		first := request(cmdIoctl, 0, 0, id+2, on(copychunk, c.room, input)...) // 152 bytes, a multiple of 8
+		binary.LittleEndian.PutUint32(first[20:], uint32(len(first)))
+		related := make([]byte, closeLen)
+		binary.LittleEndian.PutUint16(related, closeLen)
+		copy(related[8:], bytes.Repeat([]byte{0xFF}, fileIDLen))
+		send(t, conn, append(first, request(cmdClose, flagRelated, 0, id+3, related...)...))
+		id += 3
+		rs = recv(t, conn)
+		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != c.close {
+			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want statuses %#x and %#x", c.name, rs, statusInvalidParameter, c.close)
+		}
+		want := errorBody
+		if got := rs[0].body; c.body != nil {
+			want = c.body
+			rs[0].body = got[min(48, len(got)):]
+		}
+		if !bytes.HasPrefix(rs[0].body, want) || len(rs[0].body)-len(want) >= 8 { // padded to the CLOSE's reply
+			t.Errorf("a copy %s is answered with % x, want % x", c.name, rs[0].body, want)
+		}
+		if _, open := in.state.Files.Get(1, file); open != (c.close != 0) {
+			t.Errorf("after a copy %s the file is open: %t, want %t", c.name, open, c.close != 0)
+		}
+	}
+
+	// The limits are the body of their own reply alone: a member after them
+	// that fails is answered the ERROR response.
+	open, err := mem.Open(t.Context(), in.call, vfs.OpenRequest{H: made.Handle, Disposition: vfs.OpenExisting, Access: readWrite})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := in.state.Files.Add(protocol.Open{Tree: 1, Ref: open.Ref, Access: open.Granted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := ioctl(copychunk, 0, 12, 1, make([]byte, 8)) // cut short of a copy's fixed part, and padding the member to 8
+	binary.LittleEndian.PutUint64(past[8:], file.Persistent)
+	binary.LittleEndian.PutUint64(past[16:], file.Volatile)
+	first := request(cmdIoctl, 0, 0, id+1, past...)
+	binary.LittleEndian.PutUint32(first[20:], uint32(len(first)))
+	send(t, conn, append(first, request(cmdIoctl, flagRelated, 0, id+2, ioctl(resumeKey, 0xFF, 8, 1, nil)...)...))
+	rs := recv(t, conn)
+	if len(rs) != 2 || rs[0].status != statusInvalidParameter || len(rs[0].body) < 48 || !bytes.HasPrefix(rs[0].body[48:], limits) {
+		t.Fatalf("a copy past the limits and a related IOCTL are answered %+v, want the limits first", rs)
+	}
+	if rs[1].status != statusInvalidParameter || !bytes.HasPrefix(rs[1].body, errorBody) || len(rs[1].body)-len(errorBody) >= 8 { // padded, as a chain's last reply is
+		t.Errorf("the IOCTL that fails after the limits is answered %#x with % x, want %#x with % x", rs[1].status, rs[1].body, statusInvalidParameter, errorBody)
 	}
 }

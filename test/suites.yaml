@@ -235,7 +235,7 @@ suites:
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/ops/ioctl/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.
@@ -394,7 +394,7 @@ suites:
   # reaches the develop-status issue as a nightly one does. A failing target prints its owner, a
   # crasher lands under its package's testdata/fuzz/, and the last command copies it into {out}.
   # decision: manual, so no tier plans it: the weekly schedule asks for it by name.
-  # decision: four shards per owner keep the largest cell, four targets, near four hours,
+  # decision: five shards per owner keep the largest cell, four targets, near four hours,
   # inside a hosted job's six.
   # decision: FuzzEngine stays out while fuzz-engine finds its known divergence within a minute.
   fuzz-weekly:
@@ -402,7 +402,7 @@ suites:
     tests: test/fuzz-weekly/tests.txt
     matrix:
       owner: [didimelli, llucian-iws, marmos91, rif]
-    shards: 4
+    shards: 5
     cmd:
       - { sh: 'p=./$(dirname {test})/; t=$(basename {test}); o={owner}; go test -list "^$t$" "$p" | grep -qx "$t" && go test -run=^$ -fuzz="^$t$" -fuzztime=60m {test-args} "$p" || { echo "fuzz-weekly: $t in $p failed, or is gone; its owner, $o, triages it"; exit 1; }' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }

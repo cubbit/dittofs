@@ -13,10 +13,10 @@ import (
 
 // Handlers is what the control codes' handlers share.
 type Handlers struct {
+	VFS vfs.Service
 	// Installation is the installation's ID, which the server answers as its
 	// GUID.
 	Installation [16]byte
-	VFS          vfs.Service
 }
 
 // Call is an IOCTL as its control code's handler reads it.
@@ -39,11 +39,13 @@ const (
 )
 
 // Row is one control code: what it names, the most bytes it answers, and its
-// handler, which reads and answers bytes its own codec lays out. An answer beside
-// an error is sent with the error's status, one the header codec leaves its body.
+// handler, which reads and answers bytes its own codec lays out. A handler that
+// answers bytes beside an error has them sent under the error's status, in
+// place of the error response.
 type Row struct {
 	Names  Names
 	Output int
+	Source bool // its input names a second open, so an open the service no longer has may be either
 	Run    func(ctx context.Context, r *core.Request, c Call) ([]byte, error)
 }
 
@@ -51,8 +53,14 @@ type Row struct {
 // 2.3), the refused ones among them. IOCTL answers any other as Refused does.
 func Table(h *Handlers) map[uint32]Row {
 	t := map[uint32]Row{
-		0x00140204: {Nothing, validateLen, h.validate}, // FSCTL_VALIDATE_NEGOTIATE_INFO
-		0x000900A8: {File, reparseLen, h.getReparse},   // FSCTL_GET_REPARSE_POINT
+		0x00140204: {Names: Nothing, Output: validateLen, Run: h.validate}, // FSCTL_VALIDATE_NEGOTIATE_INFO
+		0x00140078: {Names: File, Output: resumeKeyLen, Run: h.resumeKey},  // FSCTL_SRV_REQUEST_RESUME_KEY
+		0x000900A8: {Names: File, Output: reparseLen, Run: h.getReparse},   // FSCTL_GET_REPARSE_POINT
+		// decision: a copy onto a named pipe is answered the limits and not
+		// refused as a file's control code is, so these take one. MS-SMB2
+		// 3.3.5.15.6 has it so. Overturned if a client keeps to them on files.
+		0x001440F2: {Names: Any, Output: copyReplyLen, Source: true, Run: h.copyWith(vfs.ReadData)}, // FSCTL_SRV_COPYCHUNK
+		0x001480F2: {Names: Any, Output: copyReplyLen, Source: true, Run: h.copyWith(0)},            // FSCTL_SRV_COPYCHUNK_WRITE
 	}
 	maps.Copy(t, refused)
 	return t

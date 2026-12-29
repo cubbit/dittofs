@@ -121,7 +121,10 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 	}
 	out, err := code.Run(ctx, r, ioctl.Call{Open: open, Input: a.Input, Room: a.MaxOutputResponse})
 	if err != nil {
-		err = fmt.Errorf("control code %#x: %w", a.CtlCode, afterCall(s, open, err))
+		if !code.Source {
+			err = afterCall(s, open, err)
+		}
+		err = fmt.Errorf("control code %#x: %w", a.CtlCode, err)
 		small, short := errors.AsType[ioctl.TooSmall](err)
 		if s.OwnBody = short || out != nil; out == nil {
 			return ioctlAnswer{Need: wire.TooSmall(small)}, err
