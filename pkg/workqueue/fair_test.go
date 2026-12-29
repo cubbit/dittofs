@@ -716,57 +716,132 @@ func TestPauseEarnsNoCredit(t *testing.T) {
 	}
 }
 
-// A pause earns no credit either when the tenant has a run in flight and an
-// entry its bound held back.
-func TestPauseWithARunEarnsNoCredit(t *testing.T) {
+// deafRig is a rig whose Runs go on past a cancel, until the test releases them
+// or ends.
+func deafRig(t *testing.T, l workqueue.Limits) *rig {
+	t.Helper()
+
+	w := newWorkload()
+	w.ignoreCancel, w.ended = true, make(chan struct{})
+	r := newLimitedRig(t, w, l)
+
+	t.Cleanup(func() { close(w.ended) })
+
+	return r
+}
+
+// Time away earns no credit either when the tenant has a run in flight and an
+// entry its bound held back: neither a pause nor a cancel, which the run outlives.
+func TestAwayWithARunEarnsNoCredit(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	r := newLimitedRig(t, newWorkload(), limits(2, 1, 1))
-	for _, id := range []workqueue.TenantID{tenantA, tenantB, tenantC} {
-		r.addTenant(id)
-	}
+	for _, c := range []struct {
+		name string
+		away func(r *rig)
+		back func(r *rig)
+	}{
+		{
+			"paused",
+			func(r *rig) { r.setTenant(tenantB, pausedTenant()) },
+			func(r *rig) { r.setTenant(tenantB, validTenant()) },
+		},
+		{
+			"cancelled",
+			func(r *rig) { r.s.CancelTenant(r.src, tenantB) },
+			func(r *rig) {
+				r.addTenant(tenantB)
+				r.queue(r.src, tenantB, 1, 200, 0)
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := deafRig(t, limits(2, 1, 1))
 
-	r.queue(r.src, tenantB, 0, 1, 0)
+			for _, id := range []workqueue.TenantID{tenantA, tenantB, tenantC} {
+				r.addTenant(id)
+			}
+
+			r.queue(r.src, tenantB, 0, 1, 0)
+			r.s.Start()
+
+			held := r.batch()
+
+			r.queue(r.src, tenantA, 0, 200, 0)
+			r.queue(r.src, tenantB, 1, 200, 0)
+			r.queue(r.src, tenantC, 0, 200, 0)
+
+			cur := r.batch()
+
+			r.pass()
+			c.away(r)
+
+			for range 100 {
+				cur.finish()
+
+				if cur = r.batch(); cur.tenant() == tenantB {
+					t.Fatal("a batch of B while it is away")
+				}
+			}
+
+			c.back(r)
+			r.pass()
+
+			live := []*batch{held, cur}
+			got := 0
+
+			for range 30 {
+				live[0].finish()
+
+				next := r.batch()
+				if next.tenant() == tenantB {
+					got++
+				}
+
+				live = []*batch{live[1], next}
+			}
+
+			if got < 9 || got > 11 {
+				t.Errorf("B took %d of the 30 launches once back, want its third", got)
+			}
+		})
+	}
+}
+
+// A run from before a cancel holds a slot of its source until it returns, and
+// one of its tenant's once that is added back.
+func TestCancelledRunHoldsItsSlot(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := deafRig(t, limits(2, 1, 1))
+	r.addTenant(tenantA)
+	r.addTenant(tenantB)
+	r.queue(r.src, tenantA, 0, 1, 0)
+	r.queue(r.src, tenantB, 0, 20, 0)
 	r.s.Start()
 
-	held := r.batch()
+	runs := r.take(2)
+	old, b := runs[tenantA][0], runs[tenantB][0]
 
-	r.queue(r.src, tenantA, 0, 200, 0)
-	r.queue(r.src, tenantB, 1, 200, 0)
-	r.queue(r.src, tenantC, 0, 200, 0)
-
-	cur := r.batch()
-
+	r.s.CancelTenant(r.src, tenantA)
+	r.queue(r.src, tenantB, 20, 1, 0)
 	r.pass()
-	r.setTenant(tenantB, pausedTenant())
+	r.wantRuns("A cancelled, its run going", 1, 1)
 
-	for range 100 {
-		cur.finish()
+	r.addTenant(tenantA)
+	r.queue(r.src, tenantA, 1, 20, 0)
+	r.pass()
+	r.wantRuns("A added back", 1, 1)
 
-		if cur = r.batch(); cur.tenant() == tenantB {
-			t.Fatal("a batch of B while it is paused")
-		}
+	b.finish()
+
+	if next := r.batch(); next.tenant() != tenantB {
+		t.Errorf("the run B returned went to %v, want B", next.tenant())
 	}
 
-	r.setTenant(tenantB, validTenant())
-	r.pass()
+	old.finish()
 
-	live := []*batch{held, cur}
-	got := 0
-
-	for range 30 {
-		live[0].finish()
-
-		next := r.batch()
-		if next.tenant() == tenantB {
-			got++
-		}
-
-		live = []*batch{live[1], next}
-	}
-
-	if got < 9 || got > 11 {
-		t.Errorf("B took %d of the 30 launches after its pause, want its third", got)
+	if next := r.batch(); next.tenant() != tenantA {
+		t.Errorf("the run A returned went to %v, want A", next.tenant())
 	}
 }
 
