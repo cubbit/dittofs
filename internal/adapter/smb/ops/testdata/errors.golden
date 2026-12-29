@@ -38,8 +38,8 @@ STATUS_DISK_FULL * vfs: no space without operator action
 STATUS_DISK_FULL * vfs: quota exceeded
 STATUS_DISK_FULL * vfs: quota exceeded: share
 STATUS_DISK_FULL * vfs: quota exceeded: project
-STATUS_DISK_QUOTA_EXCEEDED * vfs: quota exceeded: user
-STATUS_DISK_QUOTA_EXCEEDED * vfs: quota exceeded: group
+STATUS_DISK_FULL * vfs: quota exceeded: user
+STATUS_DISK_FULL * vfs: quota exceeded: group
 
 # Opens, locks and the client's record.
 STATUS_FILE_LOCK_CONFLICT * vfs: range locked by another
@@ -80,9 +80,9 @@ STATUS_FILE_NOT_AVAILABLE * vfs: retry shortly: conflict
 STATUS_FILE_NOT_AVAILABLE * vfs: retry shortly: frozen
 STATUS_NETWORK_NAME_DELETED * vfs: retry shortly: frozen, moved away
 STATUS_DISK_FULL * vfs: retry shortly: capacity
-STATUS_UNEXPECTED_IO_ERROR * vfs: retry shortly: commit
+STATUS_IO_DEVICE_ERROR * vfs: retry shortly: commit
 STATUS_INSUFFICIENT_RESOURCES * vfs: retry shortly: resources
-STATUS_UNEXPECTED_IO_ERROR * vfs: retry shortly: journal
+STATUS_IO_DEVICE_ERROR * vfs: retry shortly: journal
 
 # Calls that span what cannot be spanned.
 STATUS_INTERNAL_ERROR * vfs: call spans what cannot be spanned
@@ -92,14 +92,14 @@ STATUS_NOT_SAME_DEVICE * vfs: call spans what cannot be spanned: project
 STATUS_NOT_SAME_DEVICE * vfs: call spans what cannot be spanned: other shard
 
 # Content.
-STATUS_UNEXPECTED_IO_ERROR * vfs: file incomplete in its snapshot
-STATUS_UNEXPECTED_IO_ERROR * vfs: store invariant broken
+STATUS_IO_DEVICE_ERROR * vfs: file incomplete in its snapshot
+STATUS_IO_DEVICE_ERROR * vfs: store invariant broken
 STATUS_INTERNAL_ERROR * vfs: acknowledged writes lost
-STATUS_UNEXPECTED_IO_ERROR READ,IOCTL,FLUSH vfs: acknowledged writes lost
-STATUS_UNEXPECTED_IO_ERROR * vfs: unavailable
+STATUS_IO_DEVICE_ERROR READ,IOCTL,FLUSH vfs: acknowledged writes lost
+STATUS_IO_DEVICE_ERROR * vfs: unavailable
 STATUS_INTERNAL_ERROR * vfs: content corrupt
-STATUS_UNEXPECTED_IO_ERROR READ,IOCTL vfs: content corrupt
-STATUS_UNEXPECTED_IO_ERROR * vfs: the local device failed a read
+STATUS_FILE_CORRUPT_ERROR READ,IOCTL vfs: content corrupt
+STATUS_IO_DEVICE_ERROR * vfs: the local device failed a read
 STATUS_INTERNAL_ERROR * vfs: offset at or past the end of the file
 
 # core's refusals.

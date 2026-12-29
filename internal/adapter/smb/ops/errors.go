@@ -72,11 +72,13 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrReadOnly, Status: wire.StatusMediaWriteProtected},
 		{Err: vfs.ErrLogonFailure, Status: wire.StatusLogonFailure},
 
-		// Space: a share's or a project's quota is the volume the client sees.
+		// decision: any quota is a full disk, as Samba answers it, since Windows
+		// programs handle a full disk and not a quota's own status. A client is
+		// not told which quota it hit, and may be shown free space still, which
+		// counts neither a group's quota nor a limit on the number of files.
+		// Revisit once a Windows program is seen to act on a quota's status.
 		{Err: vfs.ErrNoSpace, Status: wire.StatusDiskFull},
 		{Err: vfs.ErrQuota, Status: wire.StatusDiskFull},
-		{Err: &vfs.QuotaError{Scope: vfs.QuotaUser}, Status: wire.StatusDiskQuotaExceeded},
-		{Err: &vfs.QuotaError{Scope: vfs.QuotaGroup}, Status: wire.StatusDiskQuotaExceeded},
 
 		// Opens, locks and the client's record.
 		{Err: vfs.ErrShareViolation, Status: wire.StatusSharingViolation},
@@ -101,18 +103,24 @@ func errorTable() *core.ErrorTable {
 		{Err: &vfs.Delay{Cause: vfs.DelayFrozen}, Status: wire.StatusFileNotAvailable},
 		{Err: &vfs.Delay{Cause: vfs.DelayFrozen, Moved: true}, Status: wire.StatusNetworkNameDeleted},
 		{Err: &vfs.Delay{Cause: vfs.DelayCapacity}, Status: wire.StatusDiskFull},
-		{Err: &vfs.Delay{Cause: vfs.DelayCommit}, Status: wire.StatusUnexpectedIOError},
-		{Err: &vfs.Delay{Cause: vfs.DelayJournal}, Status: wire.StatusUnexpectedIOError},
+		{Err: &vfs.Delay{Cause: vfs.DelayCommit}, Status: wire.StatusIODeviceError},
+		{Err: &vfs.Delay{Cause: vfs.DelayJournal}, Status: wire.StatusIODeviceError},
 		{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: wire.StatusInsufficientResources},
 		{Err: vfs.ErrGrace, Status: wire.StatusFileNotAvailable},
 
 		// Content. An IOCTL reads the source of a server-side copy.
-		{Err: vfs.ErrIO, Status: wire.StatusUnexpectedIOError},
-		{Err: vfs.ErrUnavailable, Status: wire.StatusUnexpectedIOError},
-		{Err: vfs.ErrIncomplete, Status: wire.StatusUnexpectedIOError},
-		{Err: vfs.ErrInconsistent, Status: wire.StatusUnexpectedIOError},
-		{Err: vfs.ErrCorrupt, Ops: []uint32{wire.CommandRead, wire.CommandIoctl}, Status: wire.StatusUnexpectedIOError},
-		{Err: vfs.ErrLost, Ops: []uint32{wire.CommandRead, wire.CommandIoctl, wire.CommandFlush}, Status: wire.StatusUnexpectedIOError},
+		//
+		// decision: ErrCorrupt on these is a damaged file, though the engine also
+		// answers it for a sound file its journal holds under another share, and
+		// an IOCTL that zeroes a range can meet that one: either is a file the
+		// server cannot vouch for. Tell them apart if the engine gives the second
+		// an error of its own.
+		{Err: vfs.ErrIO, Status: wire.StatusIODeviceError},
+		{Err: vfs.ErrUnavailable, Status: wire.StatusIODeviceError},
+		{Err: vfs.ErrIncomplete, Status: wire.StatusIODeviceError},
+		{Err: vfs.ErrInconsistent, Status: wire.StatusIODeviceError},
+		{Err: vfs.ErrCorrupt, Ops: []uint32{wire.CommandRead, wire.CommandIoctl}, Status: wire.StatusFileCorruptError},
+		{Err: vfs.ErrLost, Ops: []uint32{wire.CommandRead, wire.CommandIoctl, wire.CommandFlush}, Status: wire.StatusIODeviceError},
 
 		// decision: these reach the fault on purpose. ErrState's other kinds
 		// are NFS's, never met, or answered by the OPLOCK_BREAK handler

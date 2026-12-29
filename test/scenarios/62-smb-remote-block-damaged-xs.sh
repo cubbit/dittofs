@@ -4,9 +4,9 @@
 # Three files go up one by one, so each one's objects are known. One of a.bin's objects is deleted,
 # one of b.bin's is overwritten with random bytes of the same size, and c.bin is left alone. After
 # an evict, all three are read over SMB and NFS.
-# Passes today. Both damaged files fail at the damaged block, SMB with
-# NT_STATUS_UNEXPECTED_IO_ERROR and NFS with an I/O error. The bytes before it are intact, and
-# c.bin reads whole.
+# Both damaged files must fail at the damaged block: over SMB a.bin with NT_STATUS_IO_DEVICE_ERROR
+# and b.bin with NT_STATUS_FILE_CORRUPT_ERROR, over NFS each with an I/O error. The bytes before it
+# are intact, and c.bin reads whole.
 NFS='nfs://127.0.0.1/test'
 OPT='?version=4&uid=1000&gid=1000'
 

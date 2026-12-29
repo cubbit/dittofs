@@ -146,7 +146,7 @@ Sources are RFC 22 sections unless they name another document.
 | R18 | The source's open needs read data and the destination's write data. `FSCTL_SRV_COPYCHUNK` needs read data on the destination too, and `FSCTL_SRV_COPYCHUNK_WRITE` does not. Else `STATUS_ACCESS_DENIED`, nothing copied. | MUST | MS-SMB2 3.3.5.15.6, RFC 17 §5.9 | T13.2a |
 | R19 | A copy or clone whose source and destination ranges overlap in one file is `STATUS_INVALID_PARAMETER` (`ErrInvalid`) and changes nothing. | MUST | §10, S24 | T13.2a, T13.2b, T13.5 |
 | R20 | A copy or clone between namespaces is `STATUS_NOT_SUPPORTED` (`ErrCross`) and changes nothing. | MUST | §10, S24 | T13.2a, T13.2b, T13.5 |
-| R21 | A copy or clone from an incomplete source is `STATUS_UNEXPECTED_IO_ERROR` at once and changes nothing. The service's refusal waits (O10). | invariant | §16.5, RFC 17 §5.9 | T13.5 |
+| R21 | A copy or clone from an incomplete source is `STATUS_IO_DEVICE_ERROR` at once and changes nothing. The service's refusal waits (O10). | invariant | §16.5, RFC 17 §5.9 | T13.5 |
 | R37 | A copy or clone with a range that ends past the source's size is `STATUS_INVALID_PARAMETER` (`ErrInvalid`) and changes nothing. | MUST | RFC 17 §5.9, V26 | T13.2a, T13.2b |
 
 ### 3.3 Duplicate-extents
@@ -446,7 +446,7 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
     `NotFailure` row keyed by a shared error.
   - An overlapping copychunk and clone through two trees of one share: refused, the file unchanged.
     Catches the same file not known as such across trees.
-  - Copychunk and clone with `ErrIncomplete` from `vfstest.Faults`: `STATUS_UNEXPECTED_IO_ERROR` at
+  - Copychunk and clone with `ErrIncomplete` from `vfstest.Faults`: `STATUS_IO_DEVICE_ERROR` at
     once, with no interim. The service cannot refuse such a source yet (O10).
     Catches the error held.
   - A copy held in the service until its interim is seen, then released: the copy's own reply. A
