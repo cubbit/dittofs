@@ -38,7 +38,7 @@ func reconcileRecords(t *testing.T, f *journaltest.Fixture) [][]byte {
 	for _, name := range names(t, f) {
 		b := liveBytes(t, f, name)
 		for off := int64(raw.SegmentHeaderSize); off+reconcileRecordSize <= int64(len(b)); off += 8 {
-			h, ok := rawParseReconcile(t, f, b[off:])
+			h, ok := rawParseReconcile(f, b[off:])
 			if !ok || h.Kind != 15 {
 				continue
 			}
@@ -51,8 +51,7 @@ func reconcileRecords(t *testing.T, f *journaltest.Fixture) [][]byte {
 
 // rawParseReconcile parses one record header at the start of b, verifying it
 // under the fixture's journal identity.
-func rawParseReconcile(t *testing.T, f *journaltest.Fixture, b []byte) (raw.RecordHeader, bool) {
-	t.Helper()
+func rawParseReconcile(f *journaltest.Fixture, b []byte) (raw.RecordHeader, bool) {
 	if len(b) < raw.RecordHeaderSize {
 		return raw.RecordHeader{}, false
 	}
@@ -280,7 +279,7 @@ func TestRFC28Reconcile_AFollowedReconcileRecordAppendsItsOwn(t *testing.T) {
 	// keeps the debt, and the new range owes a record.
 	ours := 0
 	for _, b := range reconcileRecords(t, f) {
-		if h, ok := rawParseReconcile(t, f, b[:raw.RecordHeaderSize]); ok && h.Seq > 91 {
+		if h, ok := rawParseReconcile(f, b[:raw.RecordHeaderSize]); ok && h.Seq > 91 {
 			ours++
 		}
 	}
@@ -390,7 +389,7 @@ func TestRFC28Reconcile_AFailedAppendRetiresNothing(t *testing.T) {
 	// was appended.
 	seqs := map[uint64]bool{}
 	for _, b := range reconcileRecords(t, f) {
-		if h, ok := rawParseReconcile(t, f, b[:raw.RecordHeaderSize]); ok {
+		if h, ok := rawParseReconcile(f, b[:raw.RecordHeaderSize]); ok {
 			seqs[h.Seq] = true
 		}
 	}
@@ -749,7 +748,7 @@ func reconciledRecords(t *testing.T, f *journaltest.Fixture) []raw.ReconciledBod
 	for _, name := range names(t, f) {
 		b := liveBytes(t, f, name)
 		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); {
-			h, ok := rawParseReconcile(t, f, b[off:off+raw.RecordHeaderSize])
+			h, ok := rawParseReconcile(f, b[off:off+raw.RecordHeaderSize])
 			if !ok {
 				off += 8
 				continue

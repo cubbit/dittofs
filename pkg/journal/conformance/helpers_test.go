@@ -317,6 +317,11 @@ func wantBytes(t *testing.T, h *journal.Handle, id journal.FileID, off int64, wa
 		t.Fatalf("%sfile %v: read %d bytes at %d: missing %+v, want none", at(where), id, len(want), off, missing)
 	}
 
+	// Compared whole first: under -race a loop pays for every byte it reads.
+	if bytes.Equal(p, want) {
+		return
+	}
+
 	for i := range p {
 		if p[i] != want[i] {
 			t.Fatalf("%sfile %v: read %d bytes at %d differs first at offset %d: got %#x, want %#x", at(where), id, len(want), off, off+int64(i), p[i], want[i])
