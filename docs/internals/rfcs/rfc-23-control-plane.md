@@ -2170,6 +2170,34 @@ Every management action leaves an **audit record**:
   older than `audit.retention` (installation, live, written by `admin` only,
   never under 90 days (§5.2); proposed: 400 days, a year and a quarter, so one
   annual review finds the whole year) are deleted in bounded batches.
+- **A target reads in its kind's own form, and the filter takes that text.** The
+  filter names a resource as `kind:id`, where `id` is the text the record's
+  target reads as:
+
+  | Kind | ID |
+  | --- | --- |
+  | adapter | `nfs` or `smb` |
+  | netgroup | its name |
+  | grant | `<share ID>/<principal ID>` |
+  | quota | `<share ID>/<principal ID>` for a principal's, `<share ID>` for the share's own |
+  | membership | `<group ID>/<member ID>` |
+  | setting | `installation/<key>`, or `<scope>/<ID>/<key>` with the scope `node`, `namespace`, `store` or `share` |
+  | any other kind whose ID is a UUID | the UUID, in lower case |
+
+  In a name or a key, a percent sign, a character that does not print, invalid
+  UTF-8 in a name, and a space that is first, last or after another space are
+  written `%XX`, byte by byte in upper case. A recorded ID in none of these
+  forms, a netgroup's excepted, reads as a UUID when it is 16 bytes and as `0x`
+  and lower case hex otherwise. A refused listing of a share's grants or quotas
+  records the share's ID alone, so it reads `grant:<share ID>` or
+  `quota:<share ID>`. A refused listing or creation of a user's API tokens
+  records the user's ID, so it reads `api-token:<user ID>`.
+
+  An empty ID, as in `share:`, names the other refused requests that named no
+  resource of that kind, a failed sign-in's `session:` included. The filter
+  refuses any other spelling with `400`, naming the kind's form when it knows
+  the kind; a well-formed target no record names answers an empty list. An
+  operation's target (§4.6) spells its ID the same way.
 - **Reading** is `GET /api/v1/audit`, for `admin`, filtered by time range,
   actor and target, and paged as §4.2 says. Delivery to an outside collector is
   [RFC 25 §4](rfc-25-observability.md#4.%20Event%20streams)'s `admin` event
@@ -2386,7 +2414,7 @@ builds a node any other way, and an architecture test fails on a caller of
 | §5.3 throttling | Fail 5 sign-ins for one account from one address: assert the sixth from it answers `429`, a sign-in for that account from a second address is checked, and 5 concurrent attempts past the bound pass no more than the counts allow. Fail 100 across 25 addresses: assert the next from a new address waits. Sign in correctly: assert the account's and the pair's counts reset. Fail 5 sign-ins for five different accounts from one address: assert the sixth from it, for any account, answers `429`. Fail sign-ins for a name with no account: assert only its source's count rises, and no account's or pair's. Fail from `::ffff:192.0.2.1` and `192.0.2.1`: assert one source count; from two addresses in one IPv6 /64: one source count. Within a pair's wait, send 50 attempts that answer `429`: assert no count rose, no password was checked, and no write committed. Fail 5 sign-ins for five accounts from `127.0.0.6`, from `::1`, and from `127.0.0.1` and `::ffff:127.0.0.1` together: assert the sixth from each answers `429`, as a loopback address is a source like any other. Then fail 5 for one account through the local socket: assert the sixth is checked, and no source or pair count exists for it. Advance the clock 15 min past a source's last failure: assert its count is forgotten. Fail 3 from one source, then sign in correctly from it once a minute for 20 min: assert the source's count is forgotten 15 min after the third failure, its `XP` row never moved by a success. Fail 3 from one source, then hold two correct sign-ins from it open together, each counted after the other's count and settled in either order: assert the source's last settled failure stays the third failure's time and its count falls back to 3. Fail 3 from one source, advance the clock 10 min, then send 50 attempts for 50 accounts from it together: assert two are checked and the rest answer `429`. Count an attempt that creates a source's count, kill the node before it settles, advance the clock 15 min: assert the count is forgotten. Let a source's count expire while one of its attempts is checked, and let a new attempt create the count again: assert the old attempt's failure settled, or its success taken back, leaves the new count as it found it. Raise an account's count, then run `:set-password`: assert it is reset; raise it again, then run the break-glass reset: assert the account's and every source's counts are reset; delete the account: assert its account count is gone and its pairs are forgotten by the sweep 24 h after their last attempt. Fail 4 as `alice` and 1 as `ALICE`: assert the next for `CORP\alice`, and for `alice@CORP.EXAMPLE`, from that address answers `429`. Advance the clock 24 h past a pair's last failure: assert its count is forgotten. Fail 3 current-password checks on `POST /auth/password`, then 2 sign-ins, from one address: assert the next of either answers `429`. Run 200 concurrent attempts against one account from 200 addresses: assert no more than 100 are checked before the account's wait. | one count per account, so a guesser on one address locks out the owner on another; a proxy on the host turning off the source count |
 | §5.5 OpenID Connect | Against a test issuer, run `login --oidc` with no browser: assert a session whose tokens are the API's, and no ID token stored. Map a claim value to `operator` for an account whose own role is `viewer`: assert `operator` rights, and `viewer` only in a session whose token lacks the value. Set `api.password_sign_in` to `viewer`: assert an `operator`'s password sign-in refused `403`, and the last unlinked `admin` still signs in by password. As `operator`, write `api.oidc_role_map`: refused. | an ID token used as the session; a role carried in a token; an operator raising its own role |
 | §5.4 first password | Initialise without a password; assert it is printed by the step and appears in no log. Sign in: every call but the password change is `403`. Change it without the current password: refused. | a first-login token setting a password alone |
-| §6 audit | Run every mutating route once, applied and refused. Assert one audit record each, with generations before and after, and no secret value; fault the commit of one change and assert neither the change nor its record exists. | a change with no record |
+| §6 audit | Run every mutating route once, applied and refused. Assert one audit record each, with generations before and after, and no secret value; fault the commit of one change and assert neither the change nor its record exists. For a target of every kind, filter by the text its record reads as and assert that record comes back; filter by another spelling: `400`. | a change with no record; a printed target the filter does not find |
 | §7 CLI | Run the CLI's whole suite with the host's bootstrap and the store unreadable to the CLI's user: assert every command still works. Assert the generated reference matches the command tree. Assert `go list -deps` of the CLI names no package of the metadata store, the block stores or the control-plane server. | a command that bypasses the API |
 | §9 schema gate | **(cluster)** With one node not upgraded, send a field the new schema adds: refused `400` naming the version. Raise the version after upgrading it: accepted. | a record an old node refuses |
 
