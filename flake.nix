@@ -53,7 +53,7 @@
     }:
     let
       # Version configuration - update this for releases
-      version = "0.37.0";
+      version = "1.0.0-rc1";
     in
     # The default systems less x86_64-darwin, which the pinned nixpkgs no longer
     # supports: such a machine works in dtc instead.
