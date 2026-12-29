@@ -19,6 +19,9 @@ const (
 	labelInformation     = 0x00000010
 	attributeInformation = 0x00000020
 	scopeInformation     = 0x00000040
+
+	// unheldInformation is the parts no descriptor here has.
+	unheldInformation = labelInformation | attributeInformation | scopeInformation
 )
 
 // errDescriptorRoom is the refusal of a query whose buffer does not take the
@@ -61,7 +64,7 @@ func (x securityDescriptor) EncodeWire(_ uint32, out *resources.Buf) error {
 // short its descriptor. Overturned if clients are seen failing short security
 // queries under load: the charge then joins the reply's own, which may wait.
 func (q query) security(ctx context.Context) (information, error) {
-	const asksAccess = ownerInformation | groupInformation | daclInformation | labelInformation | attributeInformation | scopeInformation
+	const asksAccess = ownerInformation | groupInformation | daclInformation | unheldInformation
 	named := q.req.AdditionalInformation
 	parts := securityParts(named)
 	read := parts.ACL

@@ -158,6 +158,22 @@ func TestASecurityQueryIsDecidedByItsOpen(t *testing.T) {
 	}
 }
 
+// An administrator whom the ACL gives nothing reads it through an open made with
+// the backup intent, and through no other. Catches a query judged again by its
+// caller's rights, which would refuse the open its privilege.
+func TestAnAdministratorReadsAnACLThroughTheIntent(t *testing.T) {
+	f := newSecured(t)
+	f.lets(t, f.h)
+	if status, _ := f.create(t, createMessage{Name: "secured", CreateDisposition: openOnly, DesiredAccess: readControl}, true); status != statusAccessDenied {
+		t.Errorf("an open without the intent is answered %#x, want %#x", uint32(status), uint32(statusAccessDenied))
+	}
+	id := f.open(t, "secured", readControl, backupIntent)
+	want := infoBody(sdBytes(0, f.owner, f.group, nil, nil))
+	if status, body, _ := f.asks(t, 0x0311, id, askOwner|askGroup, wholeRoom); status != 0 || !bytes.Equal(body, want) {
+		t.Errorf("through one with it: %#x, % x; want % x", uint32(status), body, want)
+	}
+}
+
 // A buffer that does not take the descriptor whole is refused with the size it
 // takes, and never answered a part of it: inside an error context on 3.1.1, bare
 // before it. Catches a cut list, which reads as another one, and a client left

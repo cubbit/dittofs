@@ -2630,6 +2630,9 @@ This section is that spelling.
   found is opened as its disposition says, and keeps its own descriptor, and
   where there is none the refusal is the answer and no file is made. A
   `FILE_CREATE` is refused at once, since a file that is there refuses it too.
+  So a client that puts a SID nothing here holds in the list of each file it
+  makes can make none, as Linux's does mounted with `modefromsid`, whose SID
+  holds the file's mode.
 
 **Control bits.** The descriptor's control bits map to RFC 19's list flags
 ([§2.6](rfc-19-authorization.md#2.6%20ACL%20flags%2C%20null%20and%20empty)):
@@ -3789,7 +3792,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
 | `ErrPastEnd` — a `QUERY_ALLOCATED_RANGES` from the file's end or past it, or one whose file is truncated while it runs | `STATUS_SUCCESS` with the ranges found before it, by that code's handler, since a success needs its reply; the table's own row is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrLogonFailure`: a credential or account `SignIn` refuses at `SESSION_SETUP` (§4.1) | `STATUS_LOGON_FAILURE`, the protocol's logon failure ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) |
-| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero; the table's own row, which the handlers answer before, is the fault, `STATUS_INTERNAL_ERROR` |
+| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal or a bare number `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows either as the null SID `S-1-0-0` (§16.3); on a set or a `CREATE`, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero; the table's own row, which the handlers answer before, is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2); the table's own row, which the handler answers before, is the fault, `STATUS_INTERNAL_ERROR` |
 | `ErrState` (`ClientInUse`) | never met: it refuses a client name whose record names another owner, and an SMB record names none (§16.4); the fault, `STATUS_INTERNAL_ERROR`, should one arrive |
 | `ErrState` (`ClientBusy`) | never met: only `Destroy` answers it, and no SMB command calls `Destroy` (Appendix G); the fault, as for `ClientInUse` |
@@ -4514,6 +4517,7 @@ A context the table does not list is ignored
 | Set | Classes |
 | --- | --- |
 | file | `Basic` ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)), `Rename` ([§13](#13.%20Rename%20and%20delete%20with%20open%20handles)), `Link`, `Disposition` and `DispositionEx` (pending delete, [RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)), `EndOfFile`, `Allocation` ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)), `Position`, `Mode`, `FullEa` |
+| security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
 
 ### E.2 Volume attributes
 
