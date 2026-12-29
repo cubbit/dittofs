@@ -212,12 +212,16 @@ func (o shardedOpens) put(tx kv.Txn, share entity.ShareID) error {
 // splitRecords is the records of recs that open child, a file being moved,
 // or one of its named streams, and the rest, which open what it replaces.
 func splitRecords(tx kv.Txn, child entity.File, recs []entity.OpenRecord) (own shardedOpens, rest []entity.OpenRecord, err error) {
+	var last entity.File // the last one read, since a file's records follow one another
 	for _, op := range recs {
 		f := child
 		if op.File != child.ID {
-			if f, err = fileIn(tx, child.Share, op.File); err != nil {
-				return nil, nil, err
+			if op.File != last.ID {
+				if last, err = fileIn(tx, child.Share, op.File); err != nil {
+					return nil, nil, err
+				}
 			}
+			f = last
 		}
 		if f.ID != child.ID && f.StreamOf != child.ID {
 			rest = append(rest, op)

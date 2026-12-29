@@ -172,9 +172,13 @@ func (t *Table) settle(e *entry) {
 		return
 	}
 	moved, err := r.moved()
-	if r.err = err; err != nil {
+	if err != nil {
+		r.err = err
 		t.settleFrom.Store(int64(t.d.Clock.Elapsed() + settleAgain))
 		return
+	}
+	if r.err != nil { // so the wait was logged when it began
+		t.d.Logger.Info("openstate: known now whether a rename was committed", "file", e.file, "committed", moved)
 	}
 	e.dropRenaming()
 	if moved {

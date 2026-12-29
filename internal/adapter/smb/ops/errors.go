@@ -35,9 +35,9 @@ var (
 //
 // ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
 // answered at once the status its hold would end with. The rows that will are
-// ErrDelay's but DelayResources and a moved DelayFrozen, ErrGrace and
-// ErrUnavailable; each takes its Hold once the adapter is handed the settings
-// that bound it.
+// ErrDelay's but DelayResources and a moved DelayFrozen, ErrGrace, and
+// ErrUnavailable of a remote, not of the metadata store; each takes its Hold
+// once the adapter is handed the settings that bound it.
 func errorTable() *core.ErrorTable {
 	const fault = wire.StatusInternalError
 	return core.NewErrorTable(fault, []core.ErrorRow{

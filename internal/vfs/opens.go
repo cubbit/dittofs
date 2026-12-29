@@ -1007,6 +1007,11 @@ var unlinkRetry, unlinkWait = 50 * time.Millisecond, 2 * time.Second
 // background, answering nil. One refused, or delayed past unlinkRetries, is
 // logged at Warn and counted, and f keeps its name: its client has closed,
 // and no reply reaches it.
+//
+// ponytail: a directory is refused, and stays, while the store has not said
+// whether a file open in it was renamed out of it, since that open still counts
+// as made through it. Try such a refusal again too if directories are seen left
+// behind by a store that is slow to say.
 func (fs *Filesystem) unlinkClosed(ctx context.Context, share entity.ShareID, f entity.FileID, d entity.DeleteRecord, try int) *vfs.WCC {
 	r, err := fs.deferredUnlink(ctx, share, f, d)
 	var delay *vfs.Delay

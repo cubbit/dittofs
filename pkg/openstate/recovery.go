@@ -288,7 +288,7 @@ func (t *Table) lose(in func(ShardID) bool) map[entity.ClientID]struct{} {
 	}
 	t.idx.Unlock()
 	for f := range files {
-		_ = t.step(f, func(e *entry) error {
+		_ = t.stepOf(f, false, func(e *entry) error {
 			for _, ls := range e.lstates {
 				if in(ls.ref.Shard) {
 					t.dropLockState(e, ls)

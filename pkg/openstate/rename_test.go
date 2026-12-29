@@ -491,7 +491,9 @@ func TestARenameMovesTheRecordOfAPendingDelete(t *testing.T) {
 }
 
 // A share dropped while it is unknown whether a rename of its file landed
-// leaves nothing of the file in the table.
+// leaves nothing of the file in the table, and does not ask the store. Catches a
+// drop that waits, with every client's calls behind it, for an answer it has no
+// use for.
 func TestADroppedShareEndsAnUnknownRename(t *testing.T) {
 	fs, st := failingFS(t)
 	f := reopen(t, fs, &fakeClock{})
@@ -499,9 +501,14 @@ func TestADroppedShareEndsAnUnknownRename(t *testing.T) {
 	file, r := f.fileIn(t, "doc")
 	r.Access = rd
 	f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
-	lostRename(t, f, st, file, true)
+	rename := lostRename(t, f, st, file, true)
+	looks := rename.looks.Load()
+	f.clock.skip(settleAgain) // so that the next call would ask
 	if err := f.Recovery().DropShare(ctx, f.fs.Share.ID, ShareRemoved, netip.Addr{}); err != nil {
 		t.Fatal(err)
+	}
+	if n := rename.looks.Load() - looks; n != 0 {
+		t.Errorf("the drop asked the store %d times, want none", n)
 	}
 	if f.entryOf(file.ID) != nil {
 		t.Error("the dropped share's file is still in the table")

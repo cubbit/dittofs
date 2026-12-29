@@ -285,6 +285,7 @@ func problemOf(err error) (apiv1.Problem, bool) {
 	switch {
 	case !ok:
 		p.Detail = "internal error"
+	case errors.Is(err, kv.ErrInDoubt): // a refusal beside it is not the answer, so nor is its text
 	case errors.As(err, &r):
 		p.Detail, p.Names = r.detail, r.names
 		// A refusal that carries a negative wait is final: no wait makes a
@@ -308,6 +309,9 @@ func problemOf(err error) (apiv1.Problem, bool) {
 }
 
 func lookup(err error) (answerOf, bool) {
+	if errors.Is(err, kv.ErrInDoubt) { // before a refusal too, which may be of that commit's own change
+		return row(kv.ErrInDoubt)
+	}
 	var r *refusal
 	if errors.As(err, &r) {
 		a, ok := own[r.code]

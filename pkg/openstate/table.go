@@ -325,7 +325,12 @@ func (t *Table) SetProposalsPerSource(n int) error {
 // step runs fn under file f's step, creating the file's entry if it has none
 // and freeing it afterwards if fn left it holding no state. Where the entry
 // waits on a rename, it first asks what became of it.
-func (t *Table) step(f entity.FileID, fn func(e *entry) error) error {
+func (t *Table) step(f entity.FileID, fn func(e *entry) error) error { return t.stepOf(f, true, fn) }
+
+// stepOf is step, which asks what became of a rename the entry waits on only
+// where ask is set: not for a call that ends the entry's state whatever the
+// answer is, which would wait for the store for nothing.
+func (t *Table) stepOf(f entity.FileID, ask bool, fn func(e *entry) error) error {
 	fs := &t.files[f[0]]
 	fs.mu.Lock()
 	e := fs.entries[f]
@@ -338,7 +343,9 @@ func (t *Table) step(f entity.FileID, fn func(e *entry) error) error {
 
 	e.mu.Lock()
 	waited := e.renaming != nil
-	t.settle(e)
+	if ask {
+		t.settle(e)
+	}
 	err := fn(e)
 	var unlink *entity.DeleteRecord
 	if waited {

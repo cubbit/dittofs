@@ -59,7 +59,8 @@ func TestStreamOpenKeepsBaseAlive(t *testing.T) {
 }
 
 // A rename writes the records of the moved file's streams with it, each under
-// its own stream and in the stream's shard, replacing a file or not.
+// its own stream and in the stream's shard, and takes none of the opens of the
+// file it replaces for one, which would free a file still open.
 func TestARenameWritesItsStreamsOpens(t *testing.T) {
 	f := newContentFix(t, nil)
 	ctx := context.Background()
@@ -69,14 +70,16 @@ func TestARenameWritesItsStreamsOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ns.Create(ctx, id, root, []byte("b"), NewFile{Type: entity.Regular, Mode: 0o644}); err != nil {
+	_, replaced, err := ns.Create(ctx, id, root, []byte("b"), NewFile{Type: entity.Regular, Mode: 0o644})
+	if err != nil {
 		t.Fatal(err)
 	}
-	stream := entity.File{ID: entity.NewFileID(), Share: f.share, Shard: 7, Type: entity.Stream, StreamOf: base.ID, Version: entity.VersionOf(1)}
+	stream := entity.File{ID: entity.NewFileID(), Share: f.share, Shard: replaced.Shard ^ 1, Type: entity.Stream, StreamOf: base.ID, Version: entity.VersionOf(1)}
 	rows(t, f.s, fileKey(f.share, stream.ID), encodeFile(stream), append(streamsPrefix(f.share, base.ID), stream.ID[:]...), encodeEmpty())
 	op := entity.OpenRecord{ID: 1, File: stream.ID, Client: 1, Principal: admin.Principal, Name: []byte("b")}
-	if _, err := ns.Rename(ctx, id, root, []byte("a"), root, []byte("b"), op); err != nil {
-		t.Fatal(err)
+	onReplaced := entity.OpenRecord{ID: 2, File: replaced.ID, Client: 1, Principal: admin.Principal}
+	if out, err := ns.Rename(ctx, id, root, []byte("a"), root, []byte("b"), op, onReplaced); err != nil || out != (Orphaned{File: replaced.ID}) {
+		t.Fatalf("the rename: orphaned %v, %v; want the file it replaced", out, err)
 	}
 	if got, err := f.s.Opens().Of(ctx, f.share, stream.ID); err != nil || len(got) != 1 || string(got[0].Name) != "b" {
 		t.Errorf("the stream's record after the rename: %+v, %v; want b", got, err)
