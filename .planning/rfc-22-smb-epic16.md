@@ -43,6 +43,7 @@ The rows of §3. The pipeline micro-benchmark, the nightly runs and the soak. Th
 - `smb2.lock`, `smb2.notify`, `smb2.compound`, `smb2.lease`, `smb2.oplock`, `smb2.durable-open`, `smb2.durable-v2-open`, `smb2.replay` and `smb2.ioctl`, the smbtorture halves of §18's rows;
 - `smb2.session` and the Kerberos option for re-authentication and an expired session (epic 5's R46 and R47);
 - `rpc.srvsvc`, `rpc.wkssvc` and the credit tests (epic 6), `rpc.witness` staying a (cluster) row;
+- `smb2.getinfo`, `smb2.setinfo`, `smb2.dir` and `smb2.streams` (epic 8);
 - the anonymous session's encryption case, which shows whether RFC 22 §4.1's keyless null session holds (epic 5's §9, point 9);
 - the smbtorture tests of the snapshots and control codes epic 13 hands it.
 
@@ -53,7 +54,7 @@ The rows of §3. The pipeline micro-benchmark, the nightly runs and the soak. Th
 | Turning the suites on: `smbtorture`, `wpts`, `clients`, `fs-fuzz`, the SMB scenarios of `e2e/system` and the SMB half of `perf-night` | E15 |
 | Every step that needs a second node (RFC 22 §18's list) and Witness | the cluster stage |
 | The move steps of "§6.3, §16.5 freeze" and "§9.4 loss reaches `FLUSH`" | RFC 27's plan (a row of the SMB plan's §6.5 deferral ledger) |
-| "§16.5 remote outage on reads", and the steps of "§16.5 full journal", "§16.5 delay causes" and "§16.5 end of file" that need a store out of reach, or one that refuses a put, on the composed node | that ledger's row "T16.1's remote outage on reads"; §9, point 4, asks to widen it |
+| "§16.5 remote outage on reads", and the steps of "§16.5 full journal", "§16.5 delay causes" and "§16.5 end of file" that need a store out of reach, or one that refuses a put, on the composed node | that ledger's row "T16.1's remote outage on reads", which names these steps too |
 | "§2 profile containers" through a Windows client with FSLogix in a domain, its sign-in storm and its hour of overwrites with a node failed in the middle | that ledger's row "The profile-container run"; T16.2c and T16.7c run its I/O without Windows |
 | v1's deleted SMB and cross-protocol e2e tests, test by test | nobody: each behaviour is a row of RFC 19, 20, 22 or 23, and §3 runs the rows |
 | §18's §15 rows, Previous Versions | that ledger's row "T13.4" |
@@ -64,7 +65,7 @@ The rows of §3. The pipeline micro-benchmark, the nightly runs and the soak. Th
 
 ### 1.3 Names used here
 
-- **E5:** sessions and the scripted client, `adaptertest/smbclient`. **E6:** trees, `IPC$` and the RPC services. **E7:** opens and the data path. **E8:** names, attributes and information classes. **E9:** leases, breaks and held requests. **E10:** durable handles and replay. **E11:** locks and change notification. **E12:** security descriptors and quotas. **E13:** control codes and copies. **E14:** the wire tests. **E15:** the integration with the node.
+- **E4:** authentication. **E5:** sessions and the scripted client, `adaptertest/smbclient`. **E6:** trees, `IPC$` and the RPC services. **E7:** opens and the data path. **E8:** names, attributes and information classes. **E9:** leases, breaks and held requests. **E10:** durable handles and replay. **E11:** locks and change notification. **E12:** security descriptors and quotas. **E13:** control codes and copies. **E14:** the wire tests. **E15:** the integration with the node.
 - **S5:** the composed node in a test. **S6a:** sign-in against the local directory. **S6b:** sign-in against a domain. **S7:** `dfs` serves SMB.
 - **S1:** in a quoted RFC row, the primary node of the example.
 - **`memory.New`:** the real service over content and metadata kept in memory, which the adapter's own tests use.
@@ -103,7 +104,7 @@ A row marked "test row" is one of the RFC's own; its steps are the RFC's and are
 | R2 | "§6.3, §16.5 freeze", its first step: a `WRITE` to a frozen share is `STATUS_PENDING` past `recall_timeout` and succeeds when the freeze ends (D3) | test row | RFC 22 §18 | T16.1a |
 | R3 | "§16.5 delay causes": a hold by a freeze, a clone, a full journal and a store stall end `STATUS_FILE_NOT_AVAILABLE`, `STATUS_FILE_LOCK_CONFLICT`, `STATUS_DISK_FULL` and `STATUS_IO_DEVICE_ERROR`; a clone whose own batches meet a store stall holds a write past `recall_timeout` and ends it `STATUS_IO_DEVICE_ERROR` at `pending_timeout` | test row | RFC 22 §18 | T16.1a |
 | R4 | "§6.3, §16.5 grace": during a restarted node's grace, a `CREATE` for a file nobody held is `STATUS_PENDING` past `recall_timeout` and succeeds once grace ends, and is never `STATUS_FILE_NOT_AVAILABLE` before grace's end plus 35 s | test row | RFC 22 §18 | T16.1b |
-| R5 | "§3.3 credits under a hold", both halves: behind a store stall, with the hold pool filled by a second connection, and behind a clone with 511 requests pending, where an interim withholds the credits the client's balance can spare | test row | RFC 22 §18, §3.3 | T16.1b |
+| R5 | "§3.3 credits under a hold", both halves: behind a store stall, with the hold pool filled by a second connection, where past 256 held requests or 32 MiB a further write is `STATUS_INSUFFICIENT_RESOURCES` at once and `adapter_hold_refusals_total{protocol="smb"}` rises, and behind a clone with 511 requests pending, where an interim withholds the credits the client's balance can spare | test row | RFC 22 §18, §3.3 | T16.1b |
 | R6 | "§3.3 multi-session host through a freeze *(1 node)*": 40 sessions of one connection, their writes held through a freeze of 20 s and a store stall of 30 s, all succeed, `adapter_held_requests` past 256 and `adapter_hold_refusals_total{protocol="smb"}` unchanged | test row | RFC 22 §18 | T16.1b |
 | R7 | "§16.5 share cap on a profile share *(1 node)*": the same host alone on its share, past three quarters of the receive pool: no `STATUS_INSUFFICIENT_RESOURCES`, `memory_pool_refusals_total{reason="share_cap"}` unchanged | test row | RFC 22 §18 | T16.1b |
 | R8 | "§16.5 share removal": a share removed under a tree, a pending `CHANGE_NOTIFY`, a waiting lock and a held write: `STATUS_NOTIFY_CLEANUP`, `STATUS_NETWORK_NAME_DELETED` for the others, and another share's tree on that connection unaffected. The share is removed through the API, the step E11's own row can't take | test row | RFC 22 §18 | T16.1b |
@@ -115,6 +116,7 @@ A row marked "test row" is one of the RFC's own; its steps are the RFC's and are
 | R9 | "§6.3 fence and budget": after a break times out, no lease is offered for 90 s and one is after; at the grant budget no lease is offered, every lease held is kept, and one is offered again once the count falls. The client lets the break time out: one that always answers can't fail the row | test row | RFC 22 §18, §6.3 | T16.1c |
 | R10 | "§13, §9.5 through the handle", its refused deferred unlink: the `CLOSE` succeeds, the file stays, `vfs_deferred_unlink_refusals_total` rises by one | test row | RFC 22 §18 | T16.1c |
 | R11 | "§4.1 ticket addresses" | test row | RFC 22 §18 | T16.1c |
+| R51 | RFC 19 §9's "§3.4 what an open holds", which is SMB's alone: an NFS mount has no handle whose rights a caller chose | test row | RFC 19 §9 | T16.1c |
 | R12 | "§10 FSCTLs", its running copies: a write into the source of a running 512 MiB duplicate-extents gets an interim `STATUS_PENDING` and succeeds only after the clone, which equals the source before the write; one byte over `clone_max_len` is `STATUS_INVALID_PARAMETER`; under a copychunk of 4 GiB no write to the source waits longer than one chunk | test row | RFC 22 §18, §10 | T16.1d |
 
 ### 3.3 Durability and state across a restart
@@ -142,7 +144,7 @@ A row marked "test row" is one of the RFC's own; its steps are the RFC's and are
 | R26 | "§6.1 generic rights", its `mount.cifs` steps | test row | RFC 22 §18, §6.1 | T16.4a |
 | R27 | RFC 20 §7.5 "§4.4 Kerberos and AD", its SMB steps: a domain user with no local account signs in with Kerberos and with NTLM, each session's principal and SIDs as expected, the SIDs shown by a file only one of the user's domain groups may read; a wrong password is a logon failure, never a guest session; after the keytab is rotated a new sign-in succeeds while the first session stays | test row | RFC 20 §7.5 | T16.4b |
 | R28 | The drain check runs after every merge, the rest of RFC 20 §7.5 nightly | MUST | RFC 20 §7.5 | T16.4a, T16.4b |
-| R29 | The platform clients, Linux at 3.1.1 and at 2.1, macOS and Windows, run their workloads over a mount, and pass | MUST | RFC 22 §18 (release goal) | T16.5a |
+| R29 | The platform clients, Linux at 3.1.1 and at 2.1, macOS and Windows, run their workloads over a mount, and pass, but for macOS's `xattr.sh` while the store creates no named stream (D10) | MUST | RFC 22 §18 (release goal) | T16.5a |
 | R30 | §18's rows that need Windows itself: a persistent handle asked on a continuously available share ("§3.1 capabilities"); Explorer and `robocopy /COPY:DT /IS` overwriting another member's file ("§6.1 times through an open"); a delete and a rename by a group member ("§6.1 delete through the parent"); `robocopy /B /SECFIX` ("§11 backup intent"); a copy between namespaces ("§10 FSCTLs"); a large copy finished though the node was killed and started again in the middle ("§4.3, §6.4 reconnect") | test row | RFC 22 §18 | T16.5a |
 | R31 | The SMB scenarios of `e2e/system`, the profile container among them, pass at their registered sizes | MUST | RFC 22 §18 (suites) | T16.5b |
 | R32 | A run that lacks what it needs fails: it is never counted as passed | MUST | RFC 29 §2 (R10) | T16.4a, T16.4b, T16.5a, T16.6c, T16.6d |
@@ -158,14 +160,14 @@ R33 to R41 name the RFC 21 implementation plan's epic 16's row where it wrote on
 | R35 | An NFS open or lock that conflicts with an SMB grant breaks it first, handle caching before a denial, and is answered retry meanwhile | test row | RFC 22 §18 ("§6.3 handle before sharing, NFS", "§6.2, §6.3 leases"); RFC 20 §7.4; NFS's epic 16 R45, R48 | T16.6a |
 | R36 | A rename over NFS of a directory marked delete on close over SMB is refused as the service refuses it, and the read-only marker set over SMB holds against NFS until SMB clears it | test row | RFC 20 §7.4; RFC 21 §13; NFS's epic 16 R48, R50 | T16.6a |
 | R37 | A quiesced share and a netgroup-restricted one are refused at `TREE_CONNECT`, as on every NFS entry path. The quiesced one gets no interim: it is answered once, `STATUS_FILE_NOT_AVAILABLE` at `pending_timeout`, or served if the share is resumed before | test row | RFC 20 §7.4, §4.10; RFC 22 §16.5 | T16.6a |
-| R38 | "Disable takes effect" on both adapters: one user with an SMB session and an NFS context, served before the `State` is applied and refused after, while another user as old is still served | test row | RFC 18 §10; NFS's epic 16 R67 | T16.6a |
+| R38 | "Disable takes effect" on both adapters: one user with an SMB session and an NFS context, both over Kerberos, served before the `State` is applied and refused after, while another user as old is still served | test row | RFC 18 §10; NFS's epic 16 R67 | T16.6a |
 | R39 | "§8 notify", its NFS steps: a change made over NFS reaches an SMB watch, with the name as a listing spells it, but for a regular file's attributes or data changed through no open made by name; the watched directory removed by an NFS `RMDIR`, or by an NFS rename over it, completes the request `STATUS_DELETE_PENDING` | test row | RFC 22 §18, §8 | T16.6b |
 | R40 | Names, both ways: "§12.3 names" and "§12.4 symlink targets", their NFS steps, and "§13 rename", a directory renamed with a file below it open over NFS | test row | RFC 22 §18 | T16.6b |
 | R41 | Attributes, both ways: "§9.3 timestamps" (`ctime` moves after an SMB client sets all four times to -1), "§9.3 allocation" (`space_used` unchanged), "§9.1 file ids" (no 8 bytes of the NFSv3 handle's `FileID` appear in an SMB file id), "§16.3 attributes at a create" (an NFSv4 `OPEN` that truncates a hidden file), "§6.1 times through an open" and "§6.1 delete through the parent", its rename too, their NFS steps | test row | RFC 22 §18; NFS's epic 16 R49 | T16.6b |
 | R42 | "§11 SACL" and "§11 owner entries", their NFSv4 halves | test row | RFC 22 §18, §11 | T16.6c |
 | R43 | RFC 19 §9's rows on modes and ACLs, through an NFS and an SMB mount of one share: "§2.3 well-known matching", "§2.3 kinds", "§2.7 stored order", "§2.8 server-built lists", "§2.8 count", "§4.1 what a mode bit grants", "§4.1 shown is evaluated", "§4.2 the two identities", "§4.2, §4.3 the group bits are a mask", "§4.3 the merge raises no allow a deny follows", "§4.2 everyone-like principals", "§4.4 inheritance", "§4.4 create-time ACL", "§5.2, Z8 round trip", "RFC 22 §11 fold", "§5.2 deleted principal", "Z1, §2.4 masks", "Z9", "Z11" | test row | RFC 19 §9; NFS's epic 16 R51 | T16.6c |
 | R44 | A round trip goes through the store between the write and the read, never through the translation alone, and a check on the mode-only path stands in for none on the ACL path, nor the reverse | MUST NOT | RFC 19 §9 ("What must not stand in"); NFS's epic 16 R53 | T16.6c |
-| R45 | RFC 19 §9's rows on evaluation, through both mounts: "§3.2 ceiling", "§3.1 read-only cause", "§3.1 through an open", "§3.1 creating open", "§3.1 order", "§3.1 sticky", "§3.1 traverse", "§3.4 what an open holds", "§3.4 privilege in access queries", "§3.5 system security", "§3.6 audit selection", "§3.7 access-based enumeration" | test row | RFC 19 §9; NFS's epic 16 R52 | T16.6d |
+| R45 | RFC 19 §9's rows on evaluation, through both mounts: "§3.2 ceiling", "§3.1 read-only cause", "§3.1 through an open", "§3.1 creating open", "§3.1 order", "§3.1 sticky", "§3.1 traverse", "§3.4 privilege in access queries", "§3.5 system security", "§3.6 audit selection", "§3.7 access-based enumeration" | test row | RFC 19 §9; NFS's epic 16 R52 | T16.6d |
 
 ### 3.6 Benchmarks, soak and pins
 
@@ -173,13 +175,13 @@ R33 to R41 name the RFC 21 implementation plan's epic 16's row where it wrote on
 | --- | --- | --- | --- | --- |
 | R46 | SMB's whole pipeline over loopback against a null service, on a signed 3.1.1 session: allocations per request, and per record for a chain, equal a checked-in number that may only fall; at trace ratio 0.01, with `Deps.TraceIDs` returning only IDs the ratio rule rejects, they equal tracing off's; ns per request are reported on every change and gate nothing; each record starts one goroutine and leaves none | bound | RFC 20 §6.10 | T16.7a |
 | R47 | Every night on a dedicated host, against Samba: `QUERY_INFO` per second on one connection and on the node, by the scripted client; 1 MiB sequential reads and writes on one connection and on four, by the kernel client, four mounts until T5.6 gives one mount four; 4 KiB writes per second at half the request budget and the p99 of one beside them, in order and at random offsets. Tracked, never gated | MUST | RFC 20 §6.10 | T16.7b |
-| R48 | The same night measures what this plan's simple choices wait on: opens per second, alone and in a chain with `QUERY_INFO`; a listing of 10^4 entries; the profile container's shape on a sealed session, with its truncate; one conflicting `CREATE` against 1, 16 and 64 lease holders; 8 MiB transfers at 512 credits; many connections at full credits against the hold pool | SHOULD (adopted) | RFC 22 §3.3, §3.4; RFC 20 §5.5 | T16.7b |
+| R48 | The same night measures what the SMB plan's simple choices wait on: opens per second, alone and in a chain with `QUERY_INFO`; a listing of 10^4 entries; the profile container's shape on a sealed session, with its truncate; one conflicting `CREATE` against 1, 16 and 64 lease holders; 8 MiB transfers at 512 credits; many connections at full credits against the hold pool | SHOULD (adopted) | the SMB plan's T16.7; RFC 22 §3.3 (credits, the hold pool); RFC 20 §5.5 (the sealed session) | T16.7b |
 | R49 | Under a real mount's traffic no error is unmapped and no handler panics; once it ends, the pools hold nothing and the goroutines are back at their start | invariant | RFC 20 §9 (A7, A18) | T16.7c |
 | R50 | SMB's authorization gates, and the tests of RFC 22 §18's rows that stand for RFC 20's (its §4.4, §4.6 and §4.7), are named in `test/required-tests.json`, and every SMB allocation gate runs in `unit/adapter-allocs` | MUST | RFC 20 §6.10; the RFC 20 implementation plan's deferral ledger | T16.8 |
 
 ## 4. Decisions this epic takes
 
-**D1. A row runs on the composed node only where the node decides its answer.** The journal, the store on disk, a restart, a setting reaching the adapter, a domain: these need the node. A row whose answer is the service's alone runs over the scripted client on `memory.New`, which is the same service, in `internal/adapter/smb`; one that E6 to E13 already run there is not run again. "§16.3 read-only attribute" is dropped for that reason: T8.8 runs all its steps, and nothing beneath the service changes one. "§16.5 setting up without an interim" is E5's `TestASlowSetupIsAnsweredOnce`, "§5.1 access-based enumeration" E8's T8.6, and cancel and order E11's and E9's loopback rows. Prior art: NFS's epic 16 leaves its handlers' `memory.New` halves where they are. No marker: the test's package says it.
+**D1. A row runs on the composed node only where the node decides its answer.** The journal, the store on disk, a restart, a setting reaching the adapter, a domain: these need the node. A row whose answer is the service's alone runs over the scripted client on `memory.New`, which is the same service, in `internal/adapter/smb`; one that E6 to E13 already run there is not run again. "§16.3 read-only attribute" is dropped for that reason: T8.8 runs all its steps, and nothing beneath the service changes one. "§16.5 setting up without an interim" is E5's `TestASlowSetupIsAnsweredOnce` (its R63, T5.8), "§5.1 access-based enumeration" E8's T8.6, and cancel and order E11's and E9's loopback rows. Prior art: NFS's epic 16 leaves its handlers' `memory.New` halves where they are. No marker: the test's package says it.
 
 **D2. A row whose checks are statuses on the wire runs in process; a kernel client runs where the row checks what the client does.** So RFC 20 §7.5's reconnect runs in process, and its cancel and order do already (D1). A Linux mount never shows the status it got, and can't send a `CANCEL` on demand. Prior art: NFS's epic 16's D1, which RFC 21 §13 now states. RFC 20 §7.5's opening sentence says "Kernel clients"; §9, point 2, proposes the sentence that allows this.
 
@@ -195,7 +197,9 @@ R33 to R41 name the RFC 21 implementation plan's epic 16's row where it wrote on
 
 **D8. The burn-down is planned after E15.** Its size is the number of failures in four suites that don't run yet. Prior art: NFS's epic 16's D7.
 
-**D9. The soak is a test under the `stress` tag**, `TestStressSMB`, beside `TestStressNFS`: an SMB 3.1.1 mount under `fio` and untars for 20 minutes, then idle, with a second scripted client that keeps a container open, breaks a lease and reconnects a handle now and then, since a mount does none of the three. It reads the node's own metrics. *Marker:* `ponytail:` at its length, as NFS's has.
+**D9. The soak is a test under the `stress` tag**, `TestStressSMBSoak`, beside `TestStressNFSSoak`: an SMB 3.1.1 mount under `fio` and untars for 20 minutes, then idle, with a second scripted client that keeps a container open, breaks a lease and reconnects a handle now and then, since a mount does none of the three. It reads the node's own metrics. *Marker:* `ponytail:` at its length, as NFS's has.
+
+**D10. macOS's `xattr.sh` stays a known failure until the store creates named streams.** `mount_smbfs` keeps an extended attribute in a named stream of the file where the volume reports `NAMED_STREAMS`, as RFC 22 Appendix E.2 has it, and the store neither lists nor creates one: the first row of the SMB plan's §6.5 ledger. So the test fails at its first `xattr -w`. Its entry is `fix: planned` and names the issue of that row, which T16.5a files if none is open by then; `files.sh` passes on macOS without it. Clearing the flag until then would have the client write `._` files, which a later server shows as files of their own.
 
 ## 5. Target tree
 
@@ -259,19 +263,19 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 - **Acceptance criteria:**
   - Through a hold every request the client may send is answered, its balance never reaches zero, and the credits are granted once, in the interim or in the final reply.
   - The other tree and the other connection keep working through each hold.
-- **Tests:** grace with a persistent open as the state to reclaim (catches a pending open failed at `recall_timeout`); the hold pool filled by another connection (catches held requests outside the bound); 511 writes behind a clone, each interim's credits and the last credit's own request read (catches credits withheld until the client can send nothing, or granted twice); the multi-session host through a freeze and a stall (catches a cap per connection that fails a host's writes); the share cap with one share active (catches a cap that binds with nobody to share with); a share removed through the API under all four waiters (catches a waiter left behind).
+- **Tests:** grace with a persistent open as the state to reclaim (catches a pending open failed at `recall_timeout`); the hold pool filled by another connection, and one write more than the 256 held or the 32 MiB (catches held requests outside the bound, and one refused with no count); 511 writes behind a clone, each interim's credits and the last credit's own request read (catches credits withheld until the client can send nothing, or granted twice); the multi-session host through a freeze and a stall (catches a cap per connection that fails a host's writes); the share cap with one share active (catches a cap that binds with nobody to share with); a share removed through the API under all four waiters (catches a waiter left behind).
 
 ### T16.1c The fence, the budget, a refused unlink and ticket addresses
 
-**Subtask T16.1c estimate: 2.5 man-days.**
+**Subtask T16.1c estimate: 2.75 man-days.**
 
-- **Track:** the team. **Depends on:** T16.1a; T4.3, T8.3, T9.2, T9.4, and S6b for the ticket addresses.
-- **Covers:** R9, R10, R11.
+- **Track:** the team. **Depends on:** T16.1a; T4.3, T8.3, T8.5, T9.2, T9.4, T12.4, and S6b for the ticket addresses.
+- **Covers:** R9, R10, R11, R51.
 - **Deliverables:** `smb_fence_test.go` and `smb_addresses_test.go` on the node, `service_rows_test.go` on `memory.New` (D1).
 - **Acceptance criteria:**
   - The fence lasts 90 s on the node's clock, and only for the client that let a break lapse.
   - A ticket with another machine's address is refused, and one with none, or a NetBIOS address only, is accepted.
-- **Tests:** a lapsed break, then a `CREATE` before and after 90 s (catches a fence lost on the node, or tied to a lease period SMB doesn't have); the grant budget filled and emptied (catches a budget that takes back a lease in use); the close with the directory made immutable (catches a refused unlink lost silently); the four tickets, issued by the test's own KDC (catches addresses ignored).
+- **Tests:** a lapsed break, then a `CREATE` before and after 90 s (catches a fence lost on the node, or tied to a lease period SMB doesn't have); the grant budget filled and emptied (catches a budget that takes back a lease in use); the close with the directory made immutable (catches a refused unlink lost silently); a write, a DACL and a rename through a handle opened for read data alone, by a caller the ACL gives everything, and an administrator's DACL and owner through a backup handle with and without those rights (catches a handle judged by its caller's rights, not by what it was opened with); the four tickets, issued by the test's own KDC (catches addresses ignored).
 
 ### T16.1d Copies and clones that run
 
@@ -388,11 +392,11 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 
 - **Track:** the team. **Depends on:** E15.
 - **Covers:** R29, R30, R32.
-- **Deliverables:** `test/clients/windows.ps1`, run by `clients/windows`: R30's rows, with `robocopy` and the shell's own copy (`Shell.Application`) where a row names Explorer. `known.yaml` of `clients` and its options emptied.
+- **Deliverables:** `test/clients/windows.ps1`, run by `clients/windows`: R30's rows, with `robocopy` and the shell's own copy (`Shell.Application`) where a row names Explorer. `known.yaml` of `clients` and its options emptied, but for `xattr.sh` on macOS (D10).
 - **Acceptance criteria:**
-  - Every cell of `clients` is green with no entry outside RFC 22 §18's list.
+  - Every cell of `clients` is green with no entry outside RFC 22 §18's list but `xattr.sh`'s.
 - **Tests:** the rows themselves: the node killed and started again under a large copy, `openstate_reclaims_total{kind="persistent"}` then up by its accepted reclaim, since no series counts a persistent handle granted (catches a share whose clients fall back to durable handles, and a copy that fails with the node); a member's overwrite keeping the times Windows set; the restore of owners, groups and DACLs (catches privilege that stops at the `CREATE`); a group member's delete and rename of another's file in a 0775 directory, refused in a 0755 one (catches `DELETE` decided on the file alone); a copy between namespaces that completes.
-- **Estimate:** the rows and the scripts. What the four clients turn up when they first run is not in the figure (§9, point 5).
+- **Estimate:** the rows and the scripts. What the four clients turn up when they first run is not in the figure (§9, point 3).
 
 ### T16.5b The SMB scenarios
 
@@ -419,7 +423,7 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 
 ### T16.6d RFC 19's evaluation rows with real tools
 
-**Subtask T16.6d estimate: 3.5 man-days.**
+**Subtask T16.6d estimate: 3.25 man-days.**
 
 - **Track:** the team. **Depends on:** T16.6c; S6b for the rows that need an administrator.
 - **Covers:** R32, R45.
@@ -446,7 +450,7 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 
 - **Track:** the team. **Depends on:** T16.4a.
 - **Covers:** R49.
-- **Deliverables:** `stress_smb_test.go` and an option of `e2e` for it (D9).
+- **Deliverables:** `stress_smb_test.go`, and an option of `e2e` for it, `stress-smb`, as `stress-scenarios` is one (D9). `stress` keeps its line: it runs `^TestStressNFS` alone, and its 45 minutes hold one soak.
 - **Acceptance criteria:**
   - It ends with no unmapped error, no panic, empty pools and the goroutines it started with. A series that is missing fails it.
 - **Tests:** the assertions after the traffic (each catches a leak that one request doesn't show).
@@ -455,7 +459,7 @@ test/required-tests.json          T16.8   SMB's gates, and T16.6a's refusals
 
 **Subtask T16.8 estimate: 1.5 man-days.**
 
-- **Track:** the team. **Depends on:** T16.6a, T16.7a; T5.3, T5.5, T8.8, T10.5, T12.5, whose tests it names; S6b for the ticket-only share.
+- **Track:** the team. **Depends on:** T16.1b, T16.1c, T16.6a, T16.7a; T4.4, T5.3, T5.5, T6.3, T8.8, T10.5, T11.5, T12.5, whose tests it names; S6b for the ticket-only share.
 - **Covers:** R50.
 - **Deliverables:** `test/required-tests.json` with one test for each gate: a request on no session; an unsigned request on a signed one; a plain request where encryption is required; the guest and the null session at a data share; an altered mechanism list; a failed re-authentication; an expired session; another user's durable open; the DACL, owner and SACL rights; backup intent without the grant; the audit list; a share that asks for a ticket; and T16.6a's refusals. Then the tests of the rows that stand for RFC 20's: signing, re-authentication, the expired session and ticket addresses; credits under a hold, the pending ceiling, the multi-session host, the share cap, delay causes, freeze, grace and the full journal; chains, the parked pipe `READ`, waiting locks and notification.
 - **Acceptance criteria:**
@@ -487,7 +491,7 @@ flowchart TD
   E15 --> Q["T16.7b SMB's night"]
   J --> Q
   K --> R["T16.7c Soak"]
-  H & J --> T["T16.8 Pins"]
+  B & C & H & J --> T["T16.8 Pins"]
   E15 --> U["T16.3 Burn-down (D8)"]
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
@@ -499,13 +503,13 @@ The first half, up to the first checkpoint, waits only for a session that signs 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T16.1a, T16.1b | 8.5 | none | the fixture and the held requests |
-| 2 | T16.1c, T16.1d | 5 | PR 1 | short rows on the same fixture |
+| 2 | T16.1c, T16.1d | 5.25 | PR 1 | short rows on the same fixture |
 | 3 | T16.2a, T16.2b, T16.2c | 9.5 | PR 1 | what survives a crash |
 | 4 | T16.6a, T16.6b | 8.5 | PR 1 | both scripted clients on one file |
-| 5 | T16.7a, T16.8 | 4 | PR 4 | the gates that run on every change |
+| 5 | T16.7a, T16.8 | 4 | PR 2, PR 4 | the gates that run on every change |
 | 6 | T16.4a, T16.4b, T16.7c | 9 | E15 | everything on a Linux mount |
 | 7 | T16.5a, T16.5b | 6 | E15 | the other clients and the scenarios |
-| 8 | T16.6c, T16.6d | 7.5 | PR 6 | RFC 19's rows on one fixture |
+| 8 | T16.6c, T16.6d | 7.25 | PR 6 | RFC 19's rows on one fixture |
 | 9 | T16.7b | 4.5 | E15, PR 5 | the night |
 
 A suggestion only: one pull request per subtask works as well.
@@ -521,7 +525,5 @@ Not questions:
 
 1. **The figure is 62.5 man-days against the plan's 22.5.** The plan counted the seven headings it had. About 15 come from RFC 19 §9's rows and the rows over both adapters, which NFS's epic 16 handed over with its T16.6, T16.9 and T16.10 (11.5 there). About 9 come from rows other SMB epics left here since: credits, the fence, the lock and mode steps, the running copies. RFC 23's plan handed over its admission rows. The rest is the night's extra runs and the split of durability from restart. The plan's figure changes only if asked.
 2. **Two sentences of the RFCs put these rows elsewhere.** RFC 20 §7.5 says "Kernel clients against one composed node", and RFC 22 §18's suites paragraph puts in `unit` only the rows that inject a fault below the server, and those reaching one file over SMB and NFS in `e2e/cross-protocol`. D2 and D4 run in `unit` what is answered on the wire. Proposed for both, with this epic's first pull request: "A row whose checks are statuses on the wire runs in `unit` on the composed node, driven by the scripted client." RFC 21 §13 has that sentence already. RFC 20 §8.5 also lists what no suite runs yet, the end-to-end benchmark over SMB and the wrong password among them: T16.4b and T16.7b strike each as they land.
-3. **D1 runs less twice than the plan asks.** Its §1.4 wants every row on `memory.New` where the adapter's half can fail alone, and again on the composed node or a real client. D1 repeats a row only where the node, or the client, can change the answer.
-4. **The composed node has no remote store in a test.** The ledger row "T16.1's remote outage on reads" covers one row. The steps of "§16.5 full journal" and "§16.5 delay causes" with the store out of reach, the one with a store that denies puts, and the evicted blocks of "§16.5 end of file" need the same thing, and the row should name them. `pkg/remote/memory` has a wrapper that fails on demand and a read-only switch, so an option of `nodetest` over it may be small; it is worth a look when T16.1a is done.
-5. **T16.5a and T16.5b are estimated without what they will find.** The clients and the scenarios have not run against v2. A defect goes to the epic that owns the command.
-6. **T16.3 joins by a pull request** once E15 has run the four suites (D8).
+3. **T16.5a and T16.5b are estimated without what they will find.** The clients and the scenarios have not run against v2. A defect goes to the epic that owns the command.
+4. **T16.3 joins by a pull request** once E15 has run the four suites (D8).

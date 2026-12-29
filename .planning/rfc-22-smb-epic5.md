@@ -117,6 +117,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R55 | One golden file for the session translations of §16.1 asserts SMB request, neutral call and SMB reply byte for byte, and a property test gives every value of each decoded field a neutral value or a named refusal. | test row | RFC 22 §16.6 | T5.3 |
 | R56 | The adapter maps no principal to numeric IDs or SIDs, applies no squashing and decides no principal is privileged. | MUST NOT | RFC 20 §4.4 | T5.3 |
 | R57 | The `Identity` is built afresh for each request from the security context the request runs under. | MUST | RFC 20 §4.4 | T5.3 |
+| R63 | Row "§16.5 setting up without an interim": a `SESSION_SETUP` whose sign-in takes 2 s, and a `TREE_CONNECT` whose root does, are each answered once, in the sync form, with no `STATUS_PENDING`, and the tree's ID serves the next request. | test row | RFC 22 §18, §16.5 | T5.8 |
 
 ### 3.2 The registry, channels and teardown
 
@@ -291,13 +292,13 @@ Rules: 8, 9.
 
 - **Track:** A. **Depends on:** T5.3, E3 (stages' signing and sealing functions), E4 but T4.3 (`gsstest`); S3 for the loopback rows; S6a for the rows with an authenticated session; T4.3 and S6b for the Kerberos row.
 
-**Covers:** R9, R15, and RFC 20 §4.4's SMB handshake end to end.
+**Covers:** R9, R15, R63, and RFC 20 §4.4's SMB handshake end to end.
 
 **Deliverables:** `adaptertest/smbclient`: sends what a test gives it, signs and seals through the stages' functions, signs in through `gsstest`, holds a fixed number of requests in flight.
 
 **Acceptance criteria:** over loopback, a guest session, an NTLMv2 session and, with T4.3 and S6b, a Kerberos session complete and their replies verify; a request with `SessionId` 0 is refused; after a sign-in, an unsigned `ECHO` with `SessionId` 0 succeeds, one with a `SessionId` never issued is `STATUS_USER_SESSION_DELETED`, and an unsigned `CANCEL` with `SessionId` 0 gets no reply.
 
-**Tests:** the handshake at each dialect the server negotiates, signed and encrypted (keys that agree in unit vectors and not on the wire); the no-session row of R15 (a command that reaches a share without a sign-in, or an `ECHO` let through on a session the connection does not hold); a tampered request refused; a connection with only a guest session still open past `handshake_timeout`, one with no session set up closed at it (the deadline not ended by a guest session, or ended with no session).
+**Tests:** the handshake at each dialect the server negotiates, signed and encrypted (keys that agree in unit vectors and not on the wire); the no-session row of R15 (a command that reaches a share without a sign-in, or an `ECHO` let through on a session the connection does not hold); a tampered request refused; a connection with only a guest session still open past `handshake_timeout`, one with no session set up closed at it (the deadline not ended by a guest session, or ended with no session); R63's row, `TestASlowSetupIsAnsweredOnce`, the wait measured by another client's `ECHO` put off meanwhile (an interim where a client expects none, or a tree whose ID its client never learns).
 
 Rules: 1, 4, 7, 11.
 
