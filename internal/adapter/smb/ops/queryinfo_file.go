@@ -134,14 +134,13 @@ func (q query) eaSize(ctx context.Context) (information, error) {
 // them is told 0, since neither class asks a right for it and MS-SMB2 has no
 // refusal. Overturned if a client is found that counts it another way.
 func (q query) eaLen(ctx context.Context) (uint32, error) {
-	xs, err := q.vfs.Xattrs(ctx, q.call, q.open.Ref.Handle)
+	_, _, n, err := q.eaPage(ctx, nil, maxTransfer)
 	if errors.Is(err, vfs.ErrAccess) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	_, n := fitEAs(fullEAs(xs), maxTransfer)
 	return uint32(n), nil //nolint:gosec // no more than maxTransfer
 }
 

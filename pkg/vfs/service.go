@@ -203,6 +203,16 @@ type Attributes interface {
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
+	// XattrSizes lists h's xattrs without their values, in byte order: those
+	// whose names sort after after, all of them where it is nil. It stops once
+	// the names and values of those listed pass room bytes, the last one of
+	// them included, and more is whether it did, so that others may be left.
+	XattrSizes(ctx context.Context, c Call, h Handle, after []byte, room int) (xs []XattrSize, more bool, err error)
+	// XattrValues answers the xattrs of h that want names, compared by bytes,
+	// in want's order and as one moment had them. It leaves out one h does not
+	// hold and one whose value is longer than want's Size, so a short answer
+	// says that h changed since XattrSizes listed want.
+	XattrValues(ctx context.Context, c Call, h Handle, want []XattrSize) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
 	// ChangeXattrs applies xs in order, all or none, as one change, matching
 	// names folded by FoldUpcase on every share: a value replaces that of the
@@ -365,6 +375,8 @@ const (
 	OpGetACL
 	OpSetACL
 	OpXattrs
+	OpXattrSizes
+	OpXattrValues
 	OpSetXattr
 	OpChangeXattrs
 	OpRemoveXattr
@@ -420,6 +432,7 @@ var opNames = [...]string{
 	OpLookup: "Lookup", OpLookupEntry: "LookupEntry", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpDeletePending: "DeletePending", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
+	OpXattrSizes: "XattrSizes", OpXattrValues: "XattrValues",
 	OpSetXattr: "SetXattr", OpChangeXattrs: "ChangeXattrs", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
 	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
@@ -486,7 +499,7 @@ func snake(name string) string {
 // check stops seeing it.
 func Mutates(op Op) bool {
 	switch op {
-	case OpPropose, OpTestState, OpLookup, OpLookupEntry, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpStreams,
+	case OpPropose, OpTestState, OpLookup, OpLookupEntry, OpReadDir, OpGetAttr, OpDeletePending, OpGetACL, OpXattrs, OpXattrSizes, OpXattrValues, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
 		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpServerNames, OpNoticeCallbacks, OpLease:
 		return false

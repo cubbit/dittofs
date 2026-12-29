@@ -251,9 +251,12 @@ type Open struct {
 	// Path is the path the CREATE named, as its client spelled it: relative to
 	// the share, with no backslash before it, and empty for the share's root.
 	Path string
-	// NextEA is how many of the file's extended attributes the open's scan of
-	// them has answered (MS-SMB2 3.3.5.20.1's CurrentEaIndex, from 0).
-	NextEA int
+	// LastEA is the name of the last extended attribute the open's scan of them
+	// has answered, nil before the first, and goes for MS-SMB2 3.3.5.20.1's
+	// CurrentEaIndex: an attribute set or removed between two queries moves no
+	// other. It is at most 255 bytes, which the open's own charge covers (RFC 24
+	// §4.6).
+	LastEA []byte
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }

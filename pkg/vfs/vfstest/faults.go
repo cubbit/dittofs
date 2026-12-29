@@ -523,6 +523,20 @@ func (f *FaultService) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]
 	return f.inner.Xattrs(ctx, c, h)
 }
 
+func (f *FaultService) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) ([]vfs.XattrSize, bool, error) {
+	if err := f.at(ctx, vfs.OpXattrSizes); err != nil {
+		return nil, false, err
+	}
+	return f.inner.XattrSizes(ctx, c, h, after, room)
+}
+
+func (f *FaultService) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) ([]vfs.Xattr, error) {
+	if err := f.at(ctx, vfs.OpXattrValues); err != nil {
+		return nil, err
+	}
+	return f.inner.XattrValues(ctx, c, h, want)
+}
+
 func (f *FaultService) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
 	if err := f.at(ctx, vfs.OpSetXattr); err != nil {
 		return vfs.WCC{}, err

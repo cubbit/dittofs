@@ -412,6 +412,12 @@ type Xattr struct {
 	Value []byte
 }
 
+// XattrSize is an xattr as a listing without values shows it.
+type XattrSize struct {
+	Name []byte
+	Size int // the length of its value
+}
+
 // ErrXattrTooBig is an xattr value past the bound for one: its own sentinel,
 // as ErrNameTooLong is, so the service answers it apart from every other
 // invalid argument (RFC 17 §4.3).

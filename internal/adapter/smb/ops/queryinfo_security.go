@@ -54,7 +54,8 @@ func (x securityDescriptor) EncodeWire(_ uint32, out *resources.Buf) error {
 // names, by one read through the open, whose grant decides it (RFC 22 §11). The
 // owner and the group come with the access list, and asking for either, or for a
 // part no descriptor here has, asks the right to read that list. A query naming
-// no part reads nothing.
+// no part reads nothing. The longest descriptor is charged, since the length of
+// this one is known once it is read.
 func (q query) security(ctx context.Context) (information, error) {
 	const asksAccess = ownerInformation | groupInformation | daclInformation | labelInformation | attributeInformation | scopeInformation
 	named := q.req.AdditionalInformation
@@ -65,11 +66,15 @@ func (q query) security(ctx context.Context) (information, error) {
 	}
 	var v vfs.ACLView
 	if read != 0 {
-		var err error
+		err := q.charge(ctx, translate.MaxDescriptor)
+		if err != nil {
+			return nil, err
+		}
 		if v, err = q.vfs.GetACL(ctx, q.call, vfs.Target{H: q.open.Ref.Handle, Open: &q.open.Ref}, read|vfs.ACLListFlags); err != nil {
 			return nil, err
 		}
 	}
 	sd, err := translate.DescriptorFromACL(ctx, v.ACL, v.Owner, v.Group, parts, sidNames{q.vfs, q.call})
+	q.beside.length = len(sd)
 	return securityDescriptor(sd), err
 }

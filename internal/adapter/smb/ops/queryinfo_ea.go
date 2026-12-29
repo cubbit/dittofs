@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -26,33 +28,49 @@ var (
 	errEARoom    = errors.New("smb: a buffer that takes no extended attribute whole")
 )
 
+// errEAsChange is a query's answer where the attributes changed each time
+// between their listing and their reading: the client asks again.
+var errEAsChange = fmt.Errorf("%w: the file's extended attributes keep changing", &vfs.Delay{Cause: vfs.DelayResources})
+
 const (
-	eaHead     = 8     // the bytes of a FullEa before its name
-	eaAlign    = 4     // each entry but the first starts at a multiple of it
-	maxEAValue = 65535 // the most an entry's 16-bit EaValueLength counts
+	eaHead     = 8           // the bytes of a FullEa before its name
+	eaAlign    = 4           // each entry but the first starts at a multiple of it
+	maxEAValue = 65535       // the most an entry's 16-bit EaValueLength counts
+	everyEA    = math.MaxInt // the room that lists all a file has
+	eaRounds   = 3           // how often a query lists again what changed before it was read
 )
 
-// fullEAs is the entries that list xs, in their order.
+// eaPage is the attributes after the one named after, nil for the first, that
+// an answer of room bytes lists: as many of xs as fit whole, how many those are
+// and how many bytes they take. xs goes past them where the file holds more.
 //
 // ponytail: a value of 65536 bytes, which NFS may set, is one more than an
 // entry counts, so it is left out here, and a query that names it is refused.
 // Nothing shorter than another format lifts it.
-func fullEAs(xs []vfs.Xattr) []wire.FullEa {
-	eas := make([]wire.FullEa, 0, len(xs))
-	for _, x := range xs {
-		if len(x.Value) <= maxEAValue {
-			eas = append(eas, wire.FullEa{Name: x.Name, Value: x.Value})
+func (q query) eaPage(ctx context.Context, after []byte, room int) (xs []vfs.XattrSize, fit, length int, err error) {
+	for list := room; ; list = max(list, maxTransfer) { // again only past a value left out, and those are long
+		page, more, err := q.vfs.XattrSizes(ctx, q.call, q.open.Ref.Handle, after, list)
+		if err != nil {
+			return nil, 0, 0, err
 		}
+		for _, x := range page {
+			if x.Size <= maxEAValue {
+				xs = append(xs, x)
+			}
+		}
+		if fit, length = fitEAs(xs, room); fit < len(xs) || !more {
+			return xs, fit, length, nil
+		}
+		after = page[len(page)-1].Name
 	}
-	return eas
 }
 
-// fitEAs is how many of eas fit in room bytes, each whole, and how many bytes
-// those take.
-func fitEAs(eas []wire.FullEa, room int) (count, length int) {
-	for _, ea := range eas {
+// fitEAs is how many of xs fit in room bytes as entries, each whole, and how
+// many bytes those take.
+func fitEAs(xs []vfs.XattrSize, room int) (count, length int) {
+	for _, x := range xs {
 		start := (length + eaAlign - 1) &^ (eaAlign - 1)
-		end := start + eaHead + len(ea.Name) + 1 + len(ea.Value)
+		end := start + eaHead + len(x.Name) + 1 + x.Size
 		if end > room {
 			break
 		}
@@ -62,75 +80,93 @@ func fitEAs(eas []wire.FullEa, room int) (count, length int) {
 }
 
 // fullEa answers the file's extended attributes: those the input names, or all
-// of them from where the scan on this open is, which the answer moves on.
+// of them from where the scan on this open is, which the answer moves on. Where
+// one is removed, or grows, between its listing and its reading, both are made
+// again, eaRounds times at most.
 func (q query) fullEa(ctx context.Context) (information, error) {
-	xs, err := q.vfs.Xattrs(ctx, q.call, q.open.Ref.Handle)
-	if err != nil {
-		return nil, err
-	}
 	if len(q.req.Input) > 0 {
-		return q.namedEAs(xs)
+		return q.namedEAs(ctx)
 	}
-	eas := fullEAs(xs)
-	if len(eas) == 0 {
-		return nil, errNoEAs
-	}
-	next, err := q.scanStart(len(eas))
+	after, err := q.scanStart(ctx)
 	if err != nil {
 		return nil, err
 	}
-	eas = eas[next:]
-	if q.req.Flags&returnSingleEntry != 0 {
-		eas = eas[:1]
+	for range eaRounds {
+		xs, fit, length, err := q.eaPage(ctx, after, int(q.req.OutputBufferLength))
+		switch {
+		case err != nil:
+			return nil, err
+		case len(xs) == 0 && after == nil:
+			return nil, errNoEAs
+		case len(xs) == 0:
+			return nil, errNoMoreEAs
+		case fit == 0:
+			return nil, errEARoom
+		}
+		if q.req.Flags&returnSingleEntry != 0 {
+			xs = xs[:1]
+			fit, length = fitEAs(xs, length)
+		}
+		if err := q.charge(ctx, length); err != nil {
+			return nil, err
+		}
+		read, err := q.vfs.XattrValues(ctx, q.call, q.open.Ref.Handle, xs[:fit])
+		if err != nil {
+			return nil, err
+		}
+		if len(read) < fit {
+			continue
+		}
+		eas := make([]wire.FullEa, fit)
+		for i, x := range read {
+			eas[i] = wire.FullEa{Name: x.Name, Value: x.Value}
+		}
+		q.s.Files.Change(q.s.Tree.ID, q.open.ID, func(o *protocol.Open) { o.LastEA = xs[fit-1].Name })
+		return listedEAs(eas, fit < len(xs))
 	}
-	n, _ := fitEAs(eas, int(q.req.OutputBufferLength))
-	if n == 0 {
-		return nil, errEARoom
-	}
-	q.s.Files.Change(q.s.Tree.ID, q.open.ID, func(o *protocol.Open) { o.NextEA = next + n })
-	return cutEAs(eas, n)
+	return nil, errEAsChange
 }
 
-// scanStart is the first entry of count to answer: the one the request's index
-// names, counted from 1, or the one after the last this open was answered.
+// scanStart is the name after which the scan goes on, nil for the first: that
+// before the attribute the request's index names, counted from 1, or that of the
+// last this open was answered.
 //
 // decision: an index one past the last attribute is answered as the end of a
 // scan, as Microsoft's published FAT driver answers a caller that counts through
 // them, where MS-SMB2 3.3.5.20.1 has every index out of range be
 // STATUS_NONEXISTENT_EA_ENTRY. Overturned if a client is found that takes the
 // end for an attribute it asked for.
-//
-// ponytail: the place is a count, so an attribute set or removed between two
-// queries of one scan shifts it by one. Keep the last name answered instead if
-// a client is found that changes them while it lists them.
-func (q query) scanStart(count int) (int, error) {
-	if q.req.Flags&indexSpecified != 0 {
-		past := uint64(count) + 1 //nolint:gosec // a slice's length
-		switch i := uint64(q.req.AdditionalInformation); {
-		case i == 0 || i > past:
-			return 0, errNoSuchEA
-		case i == past:
-			return 0, errNoMoreEAs
-		default:
-			return int(i) - 1, nil //nolint:gosec // less than count
+func (q query) scanStart(ctx context.Context) ([]byte, error) {
+	if q.req.Flags&indexSpecified == 0 {
+		if q.req.Flags&restartScan != 0 {
+			return nil, nil
 		}
+		return q.open.LastEA, nil
 	}
-	if q.req.Flags&restartScan != 0 {
-		return 0, nil
+	xs, _, _, err := q.eaPage(ctx, nil, everyEA)
+	if err != nil {
+		return nil, err
 	}
-	if q.open.NextEA >= count {
-		return 0, errNoMoreEAs
+	past := uint64(len(xs)) + 1 //nolint:gosec // a slice's length
+	switch i := uint64(q.req.AdditionalInformation); {
+	case len(xs) == 0:
+		return nil, errNoEAs
+	case i == 0 || i > past:
+		return nil, errNoSuchEA
+	case i == 1:
+		return nil, nil
+	default: // past itself ends the scan, as nothing sorts after the last
+		return xs[i-2].Name, nil
 	}
-	return q.open.NextEA, nil
 }
 
-// cutEAs answers the first n of eas, errInfoCut where that leaves one out.
-func cutEAs(eas []wire.FullEa, n int) (information, error) {
+// listedEAs answers eas, with errInfoCut where some were left out.
+func listedEAs(eas []wire.FullEa, cut bool) (information, error) {
 	var err error
-	if n < len(eas) {
+	if cut {
 		err = errInfoCut
 	}
-	return &wire.FileFullEaInformation{EAs: eas[:n]}, err
+	return &wire.FileFullEaInformation{EAs: eas}, err
 }
 
 // namedEAs answers the attributes the input names, in its order and spelling,
@@ -139,38 +175,63 @@ func cutEAs(eas []wire.FullEa, n int) (information, error) {
 // decision: an attribute the file does not have is answered with an empty value,
 // as Microsoft's published FAT driver answers it, where MS-FSCC says nothing.
 // Overturned if a client is found that takes the empty value for one it has.
-func (q query) namedEAs(xs []vfs.Xattr) (information, error) {
+func (q query) namedEAs(ctx context.Context) (information, error) {
 	var ask wire.FileGetEaInformation
 	if _, err := ask.DecodeWire(q.req.Input, q.v); err != nil {
 		return nil, fmt.Errorf("%w: the names of extended attributes: %v", core.ErrDecode, err)
 	}
-	have := make(map[string][]byte, len(xs))
-	for _, x := range xs { // in byte order, so the first of two that match is kept
-		name := string(vfs.FoldUpcase.Fold(x.Name))
-		if _, ok := have[name]; !ok {
-			have[name] = x.Value
+	for range eaRounds {
+		stored, _, err := q.vfs.XattrSizes(ctx, q.call, q.open.Ref.Handle, nil, everyEA)
+		if err != nil {
+			return nil, err
 		}
-	}
-	eas := make([]wire.FullEa, 0, len(ask.Names))
-	asked := make(map[string]bool, len(ask.Names))
-	for _, a := range ask.Names {
-		name := string(vfs.FoldUpcase.Fold(a.Name))
-		if asked[name] {
+		have := make(map[string]vfs.XattrSize, len(stored))
+		for _, x := range stored { // in byte order, so the first of two that match is kept
+			name := string(vfs.FoldUpcase.Fold(x.Name))
+			if _, ok := have[name]; !ok {
+				have[name] = x
+			}
+		}
+		var named, held []vfs.XattrSize // each as the client spelled it, and as the file does
+		asked := make(map[string]bool, len(ask.Names))
+		for _, a := range ask.Names {
+			name := string(vfs.FoldUpcase.Fold(a.Name))
+			if asked[name] {
+				continue
+			}
+			asked[name] = true
+			x := have[name] // no name where the file has none
+			if x.Size > maxEAValue {
+				return nil, &vfs.InvalidError{Cause: vfs.TooBig}
+			}
+			named, held = append(named, vfs.XattrSize{Name: a.Name, Size: x.Size}), append(held, x)
+		}
+		if q.req.Flags&returnSingleEntry != 0 {
+			named = named[:min(1, len(named))]
+		}
+		fit, length := fitEAs(named, int(q.req.OutputBufferLength))
+		if fit == 0 {
+			return nil, errEARoom
+		}
+		if err := q.charge(ctx, length); err != nil {
+			return nil, err
+		}
+		want := slices.DeleteFunc(slices.Clone(held[:fit]), func(x vfs.XattrSize) bool { return x.Name == nil })
+		read, err := q.vfs.XattrValues(ctx, q.call, q.open.Ref.Handle, want)
+		if err != nil {
+			return nil, err
+		}
+		if len(read) < len(want) {
 			continue
 		}
-		asked[name] = true
-		value := have[name]
-		if len(value) > maxEAValue {
-			return nil, &vfs.InvalidError{Cause: vfs.TooBig}
+		eas := make([]wire.FullEa, fit)
+		for i, x := range named[:fit] {
+			eas[i].Name = x.Name
+			if held[i].Name != nil {
+				eas[i].Value, read = read[0].Value, read[1:]
+			}
 		}
-		eas = append(eas, wire.FullEa{Name: a.Name, Value: value})
+		return listedEAs(eas, fit < len(named))
 	}
-	if q.req.Flags&returnSingleEntry != 0 {
-		eas = eas[:min(1, len(eas))]
-	}
-	n, _ := fitEAs(eas, int(q.req.OutputBufferLength))
-	if n == 0 {
-		return nil, errEARoom
-	}
-	return cutEAs(eas, n)
+	return nil, errEAsChange
 }

@@ -656,7 +656,7 @@ Signatures are indicative; the obligations are normative.
 Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
 `SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`, `ACLView`, `ACLFlags`, `ACE`, `ACEType`, `ACEFlags`,
-`Xattr`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
+`Xattr`, `XattrSize`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
 `LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
 import rule of [RFC 20 §2.3](rfc-20-adapters.md#2.3%20What%20an%20adapter%20may%20import)
@@ -1030,6 +1030,8 @@ type Attributes interface {
 	GetACL(ctx context.Context, c Call, t Target, parts ACLParts) (ACLView, error) // the parts named, with the owner and group (below)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
+	XattrSizes(ctx context.Context, c Call, h Handle, after []byte, room int) (xs []XattrSize, more bool, err error) // a page without the values (RFC 7 §2.7)
+	XattrValues(ctx context.Context, c Call, h Handle, want []XattrSize) ([]Xattr, error)                           // of those a page listed (RFC 7 §2.7)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error) // a refused name, value or count each names its error (§4.3)
 	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)    // ErrNotFound: the name, never the file (§4.3)
 	ChangeXattrs(ctx context.Context, c Call, t Target, xs []Xattr) (WCC, error)    // names matched without case, all or none (RFC 7 §2.7)
@@ -1180,7 +1182,7 @@ the file leaves its extended attributes as they are.
 **Which calls change state.** These change nothing — no file, open state,
 client record or lease — and a handler may make any number of them:
 `Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `LookupEntry`, `ReadDir`, `GetAttr`, `DeletePending`, `GetACL`,
-`Xattrs`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
+`Xattrs`, `XattrSizes`, `XattrValues`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
 `ListShares`, `StatFS`, `Quota`, `Snapshots`, `MoveTarget`, `ServerNames` and `Spell`. Every other method may
 change state, and RFC 20 §4.3 allows a handler one. `vfs.Mutates(op Op) bool` answers
 it, so the adapters' one-call check reads it from one place; the calls
@@ -1676,7 +1678,7 @@ before its change is refused.
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Opens.OpenGrant` for a change through an open named by its ID (§4.6); `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close, suspended times and write-through; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
-| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the grant of the target's open, from `Opens.OpenGrant` (§4.6), `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
+| `GetACL`, `Xattrs`, `XattrSizes`, `XattrValues`, `Streams` | `Files.ACL` by the parts named, with the grant of the target's open, from `Opens.OpenGrant` (§4.6), `Xattrs`, `XattrSizes`, `XattrValues`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | none | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.OpenGrant` as for `SetAttr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
 | `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open`; for an overwrite, `Checks.CheckIO`, `Overwrites` set in the `Opens.Open`, `Files.ChangeXattrs` for the extended attributes it carries, and `Files.SetAttrs` for its markers and to clear setuid | `Draw` when it creates or changes an attribute; `Truncate` for an overwrite | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
