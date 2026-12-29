@@ -366,8 +366,11 @@ func room(limit, used int64) int64 {
 	return limit - used
 }
 
-// Quota is p's usage and quota in h's share, the zero quota when p has none;
-// p is a user or a group, ErrInvalid otherwise.
+// Quota is p's usage and quota in h's share, the zero quota when p has none.
+// The zero p is whoever the share maps the caller to, the owner of what the
+// caller creates there (RFC 17 §5.6). Root and the anonymous principal, which
+// can be given no quota, have none; named as p they are ErrInvalid, as anyone
+// but a user or a group is.
 //
 // decision: a caller who may read h's attributes may read any principal's
 // quota and usage in the share, as a share's StatFS shows its own to every
@@ -393,7 +396,10 @@ func (fs *Filesystem) Quota(ctx context.Context, c vfs.Call, h vfs.Handle, p vfs
 		return vfs.Usage{}, vfs.Quota{}, storeErr(err)
 	}
 	if p == (vfs.Principal{}) {
-		return vfs.Usage{}, vfs.Quota{}, vfs.ErrInvalid
+		p = a.caller.Principal
+		if p.Kind != entity.PrincipalUser && p.Kind != entity.PrincipalGroup {
+			return vfs.Usage{}, vfs.Quota{}, nil
+		}
 	}
 	capacity := fs.meta.Capacity()
 	q, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{Principal: p})

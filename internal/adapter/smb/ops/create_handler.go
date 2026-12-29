@@ -80,8 +80,17 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	if undescribed != nil && d == vfs.CreateNew {
 		return createAnswer{}, undescribed
 	}
+	name := a.Name
+	if path.stream == nil {
+		name, _, _ = strings.Cut(name, ":") // "f::$DATA" is f
+	}
+	open, err := s.Files.Reserve(name)
+	if err != nil {
+		return createAnswer{}, err
+	}
 	res, err := h.VFS.Open(ctx, r.Call, req)
 	if err != nil {
+		open.Release()
 		switch {
 		case undescribed != nil && errors.Is(err, vfs.ErrNotFound):
 			err = undescribed
@@ -92,8 +101,10 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		}
 		return stopped(s, a.Name, err)
 	}
-	open := protocol.Open{Tree: t.ID, Ref: res.Ref, Access: res.Granted, WriteThrough: a.CreateOptions&wire.FileWriteThrough != 0}
+	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
+	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
 	if open.ID, err = s.Files.Add(open); err != nil {
+		open.Release()
 		if errors.Is(err, core.ErrNoTree) {
 			h.closeAll(ctx, r, []protocol.Open{open})
 		}

@@ -104,9 +104,10 @@ type FullEa struct {
 }
 
 // FileGetEaInformation is the names a FileFullEaInformation query asks for, in
-// the request's input buffer (MS-FSCC 2.4.16.1).
+// the request's input buffer (MS-FSCC 2.4.16.1): at most as many as a file may
+// hold.
 type FileGetEaInformation struct {
-	Names []GetEa `smb2:"max=8388608,align=4,chain=NextEntryOffset"`
+	Names []GetEa `smb2:"max=8388608,align=4,chain=NextEntryOffset,most=1024"`
 }
 
 // GetEa is MS-FSCC 2.4.16.1's FILE_GET_EA_INFORMATION, its name the request's

@@ -2,12 +2,14 @@ package protocol
 
 import (
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -200,6 +202,11 @@ type Session struct {
 // caches no answer that can change past the request that read it (RFC 20 §2.2,
 // RFC 22 §5.1). On IPC$ all but ID and Pipe are zero. A Tree never changes
 // once a State holds it.
+//
+// decision: Name is kept though a share can be renamed, since it is only the
+// label of the volume the client mounted, which its own path to the share
+// names so until it connects again. Overturned if a client is found that
+// expects the label to follow.
 type Tree struct {
 	ID           uint32
 	Share        vfs.ShareID
@@ -207,6 +214,7 @@ type Tree struct {
 	Pipe         bool         // the IPC$ endpoint of named pipes
 	Encrypt      bool         // every later request on it must be encrypted
 	Available    bool         // its share is continuously available
+	Name         string       // the share's name when the tree was connected
 	FileIDHigh   uint64       // the high half of the 128-bit ID of every file of the share
 	Fold         vfs.FoldRule // how the share compares file names
 	Names        vfs.NameRule // how SMB spells the share's file names
@@ -227,12 +235,28 @@ type Open struct {
 	Access       vfs.Access
 	WriteThrough bool
 	LockReplay   bool
+	// Path is the path the CREATE named, as its client spelled it: relative to
+	// the share, with no backslash before it, and empty for the share's root.
+	Path string
+	// NextEA is how many of the file's extended attributes the open's scan of
+	// them has answered (MS-SMB2 3.3.5.20.1's CurrentEaIndex, from 0).
+	NextEA int
+
+	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }
 
 // LockOwner is the owner of the byte-range locks client takes through o: the
 // open, named by its OpenID, whose locks stack and are mandatory (RFC 22 §7).
 func (o Open) LockOwner(client vfs.ClientID) vfs.LockOwner {
 	return vfs.LockOwner{Client: client, Name: binary.BigEndian.AppendUint64(nil, uint64(o.Ref.Open)), Stack: true}
+}
+
+// Release gives back what Reserve charged o. The table does so for an open in
+// it, so only an open that entered none is released by its maker.
+func (o Open) Release() {
+	if o.cost != nil {
+		o.cost.Release()
+	}
 }
 
 // FileIDs is one session's table of opens, keyed by a FileId's volatile half
@@ -247,17 +271,40 @@ func (o Open) LockOwner(client vfs.ClientID) vfs.LockOwner {
 // name a source on another tree. Overturned if a mutex profile shows a
 // session's requests waiting for it.
 type FileIDs struct {
+	pool *resources.Budget // NewTrees sets it; a table with none charges nothing
+
 	mu    sync.Mutex
 	last  uint64 // the volatile half issued last; 0 before the first
 	opens map[uint64]Open
 	trees map[uint32]struct{}
 }
 
+// Reserve is the open a CREATE of path is about to make, of which only Path is
+// set, once the path is charged to the connection-state pool (RFC 24 §4.5): a
+// client chooses it, up to 64 KiB of UTF-16, which is up to 96 KiB of the UTF-8
+// it is kept and charged as. A pool with no room is a vfs.Delay of
+// DelayResources, so a CREATE is refused before it opens anything.
+//
+// ponytail: a path is charged to the pool alone, as a tree is, and not to its
+// client's address, which the table does not know. Charge it through the pool's
+// ReserveFor once a session is set up with its address.
+func (f *FileIDs) Reserve(path string) (Open, error) {
+	if f.pool == nil || path == "" {
+		return Open{Path: path}, nil
+	}
+	cost, err := f.pool.Reserve(int64(len(path)))
+	if err != nil {
+		return Open{}, fmt.Errorf("%w: an open's path: %v", &vfs.Delay{Cause: vfs.DelayResources}, err)
+	}
+	return Open{Path: path, cost: &cost}, nil
+}
+
 // Add enters open, stores the FileId it issues in the entry's ID and answers
 // it. The persistent half is vfs.EncodeFileID's of the open's shard and
 // OpenID, whose refusal Add answers: a named pipe's zero Ref is refused so. An
 // open of a tree not in the set, one disconnected while the open was being
-// made, is core.ErrNoTree. A refusal enters nothing.
+// made, is core.ErrNoTree. A refusal enters nothing, and leaves the caller to
+// release open.
 //
 // decision: the volatile half counts up from 1 and none is issued twice in a
 // session, so a stale FileId, or one a held request still names, never reaches
@@ -322,7 +369,11 @@ func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 
 // Change has change alter the entry Get finds, and reports whether there was
 // one. change runs under the table's lock: it sets fields and calls nothing
-// that waits or reaches the table, and it leaves ID, Tree and Ref alone.
+// that waits or reaches the table, and it leaves ID, Tree, Ref and Path alone.
+//
+// ponytail: Path keeps the name the open was made by, so a file renamed since
+// is queried under its old one. Charge the new path here once a rename through
+// the open sets it.
 func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -339,8 +390,21 @@ func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 func (f *FileIDs) Remove(id wire.FileID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.find(id); ok {
+	if o, ok := f.find(id); ok {
+		o.Release()
 		delete(f.opens, id.Volatile)
+	}
+}
+
+// end gives back what the opens' paths are charged and refuses every later
+// Add, once the session has ended. The opens stay for the requests still
+// running on them.
+func (f *FileIDs) end() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.trees = nil
+	for _, o := range f.opens {
+		o.Release()
 	}
 }
 
@@ -368,6 +432,7 @@ func (f *FileIDs) RemoveTree(tree uint32) []Open {
 	for v, o := range f.opens {
 		if o.Tree == tree {
 			opens = append(opens, o)
+			o.Release()
 			delete(f.opens, v)
 		}
 	}

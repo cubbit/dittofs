@@ -177,6 +177,11 @@ var vectors = []vector{
 	}}},
 	{"WRITE", true, "samba-io-write-reply", 0x0311, &writeResponse{Count: 0xcd}},
 	{"WRITE", true, "write-count-reply", 0x0311, &writeResponse{Count: 0x04030201}},
+	{"QUERY_INFO", false, "query-info-names-request", 0x0311, &queryInfoRequest{
+		InfoType: 1, Class: 15, OutputBufferLength: 0x00030201, AdditionalInformation: 0x14131211, Flags: 0x24232221,
+		Persistent: 0x3837363534333231, Volatile: 0x4847464544434241, Input: unhex("08000000016100000000000002626300"),
+	}},
+	{"QUERY_INFO", true, "samba-info-queryinfo-ea-reply", 0x0311, &queryInfoResponse{Info: unhex("2d000000")}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},
@@ -249,8 +254,8 @@ func golden(t testing.TB, name string) []byte {
 	return b
 }
 
-// A tag's max that a named size bounds is that size: an IOCTL, a READ and a
-// WRITE carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
+// A tag's max that a named size bounds is that size: an IOCTL, a READ, a WRITE
+// and a QUERY_INFO carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
 // same dialects.
 func TestTheTagsMaxima(t *testing.T) {
 	for _, c := range []struct {
@@ -262,6 +267,8 @@ func TestTheTagsMaxima(t *testing.T) {
 		{reflect.TypeFor[ioctlResponse](), "Output", maxTransfer},
 		{reflect.TypeFor[readResponse](), "Data", maxTransfer},
 		{reflect.TypeFor[writeMessage](), "Data", maxTransfer},
+		{reflect.TypeFor[queryInfoRequest](), "Input", maxTransfer},
+		{reflect.TypeFor[queryInfoResponse](), "Info", maxTransfer},
 		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
 	} {
 		f, ok := c.of.FieldByName(c.field)

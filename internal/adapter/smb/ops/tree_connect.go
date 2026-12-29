@@ -115,7 +115,7 @@ func (h *Handlers) connectShare(ctx context.Context, c vfs.Call, s *protocol.Sta
 
 	tree := protocol.Tree{
 		Share: fs.Share, Root: root, Encrypt: encrypts, Available: info.SMB&vfs.SMBContinuouslyAvailable != 0,
-		FileIDHigh: fs.FileIDHigh, Fold: fs.Capabilities.Fold, Names: fs.Capabilities.Names, MaxNameBytes: fs.Capabilities.MaxNameBytes,
+		Name: info.Name, FileIDHigh: fs.FileIDHigh, Fold: fs.Capabilities.Fold, Names: fs.Capabilities.Names, MaxNameBytes: fs.Capabilities.MaxNameBytes,
 	}
 	res := treeConnectResponse{ShareType: shareDisk, MaximalAccess: uint32(info.MaximalAccess)}
 	if encrypts {

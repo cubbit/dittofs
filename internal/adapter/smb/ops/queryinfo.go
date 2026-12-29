@@ -1,0 +1,196 @@
+package ops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// queryInfoRequest is MS-SMB2 2.2.37's QUERY_INFO request. Its Input is the
+// names a query for extended attributes lists.
+//
+// decision: an Input that lies outside the message is refused whatever the
+// class asked, as Samba refuses it, where MS-SMB2 3.3.5.20 has a server look at
+// its length only for the classes that take one. Overturned if a client is
+// found that leaves the length of an Input it does not send.
+type queryInfoRequest struct {
+	_                     uint16 `smb2:"size=41,empty"`
+	InfoType              uint8
+	Class                 uint8
+	OutputBufferLength    uint32
+	_                     uint16 `smb2:"name=InputBufferOffset"`
+	_                     uint16
+	_                     uint32 `smb2:"name=InputBufferLength"`
+	AdditionalInformation uint32
+	Flags                 uint32
+	Persistent            uint64
+	Volatile              uint64
+	Input                 []byte `smb2:"offset=InputBufferOffset,len=InputBufferLength,max=8388608"`
+}
+
+// queryInfoResponse is MS-SMB2 2.2.38's QUERY_INFO response.
+type queryInfoResponse struct {
+	_    uint16 `smb2:"size=9,empty"`
+	_    uint16 `smb2:"name=OutputBufferOffset"`
+	_    uint32 `smb2:"name=OutputBufferLength"`
+	Info []byte `smb2:"offset=OutputBufferOffset,len=OutputBufferLength,max=8388608,align=8"`
+}
+
+// queryInfoLen is the length of a queryInfoResponse before its information.
+const queryInfoLen = 8
+
+// codeUnit is the length of a UTF-16 code unit, which no cut parts.
+const codeUnit = 2
+
+// The InfoTypes of a QUERY_INFO (MS-SMB2 2.2.37).
+const (
+	infoFile     = 1
+	infoVolume   = 2
+	infoSecurity = 3
+	infoQuota    = 4
+)
+
+// The refusals of a QUERY_INFO that are its own.
+var (
+	errInfoClass = errors.New("smb: no such information class")
+	errInfoRoom  = errors.New("smb: a buffer shorter than the information's fixed part")
+)
+
+// information is what a class answers: one of wire's structures.
+type information interface {
+	EncodeWire(v uint32, out *resources.Buf) error
+}
+
+// infoClass is how QUERY_INFO answers one information class.
+type infoClass struct {
+	least int        // the length of its fixed part, the shortest buffer it takes
+	most  int        // the longest it answers, which bounds what the reply reserves
+	since uint32     // the first dialect that has it, 0 for every one
+	right vfs.Access // what the open must have been granted (MS-SMB2 3.3.5.20.1)
+	run   func(query, context.Context) (information, error)
+}
+
+// fixed is a class whose information is always n bytes.
+func fixed(n int, run func(query, context.Context) (information, error)) infoClass {
+	return infoClass{least: n, most: n, run: run}
+}
+
+// asking is c for an open that was granted right.
+func (c infoClass) asking(right vfs.Access) infoClass {
+	c.right = right
+	return c
+}
+
+// from is c for the dialects from v on.
+func (c infoClass) from(v uint32) infoClass {
+	c.since = v
+	return c
+}
+
+// classes is the information classes of one InfoType: those it answers, and the
+// ranges of the numbers MS-FSCC documents.
+type classes struct {
+	served     map[uint8]infoClass
+	documented [][2]uint8
+}
+
+// infoTypes is the InfoTypes QUERY_INFO answers.
+var infoTypes = map[uint8]classes{
+	infoFile:   {fileClasses, [][2]uint8{{1, 29}, {31, 40}, {44, 46}, {48, 48}, {50, 50}, {54, 54}, {59, 60}, {64, 65}, {78, 81}}},
+	infoVolume: {volumeClasses, [][2]uint8{{1, 11}}},
+}
+
+// classOf is how class of InfoType kind is answered at dialect v. A class
+// MS-FSCC documents and this server does not answer is ErrNotSupported, and one
+// it does not is errInfoClass (MS-SMB2 3.3.5.20.1, 3.3.5.20.2).
+func classOf(kind, class uint8, v uint32) (infoClass, error) {
+	t, ok := infoTypes[kind]
+	if !ok {
+		if kind == infoSecurity || kind == infoQuota {
+			return infoClass{}, fmt.Errorf("%w: QUERY_INFO of InfoType %d", core.ErrNotSupported, kind)
+		}
+		return infoClass{}, fmt.Errorf("%w: InfoType %d", core.ErrDecode, kind)
+	}
+	if c, ok := t.served[class]; ok && v >= c.since {
+		return c, nil
+	}
+	for _, r := range t.documented {
+		if r[0] <= class && class <= r[1] {
+			return infoClass{}, fmt.Errorf("%w: class %d of InfoType %d", core.ErrNotSupported, class, kind)
+		}
+	}
+	return infoClass{}, fmt.Errorf("%w: class %d of InfoType %d", errInfoClass, class, kind)
+}
+
+// query is one QUERY_INFO as its class sees it.
+type query struct {
+	vfs  vfs.Service
+	call vfs.Call
+	s    *protocol.State
+	open protocol.Open
+	req  *queryInfoRequest
+	v    uint32
+}
+
+// queryInfoBound is the most a QUERY_INFO's reply takes: what its class answers,
+// up to what the client takes. A request the handler refuses reserves no
+// information.
+func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
+	c, err := classOf(a.InfoType, a.Class, r.Version)
+	if err != nil {
+		return queryInfoLen, true
+	}
+	return queryInfoLen + int(min(int64(c.most), int64(a.OutputBufferLength))), true
+}
+
+// queryInfo answers QUERY_INFO (MS-SMB2 3.3.5.20): the information of one class
+// about an open's file or the volume that holds it, cut to the client's buffer
+// where that takes the fixed part and not the name after it.
+//
+// ponytail: a buffer too short for the fixed part is answered with no error
+// data, where SMB 3.1.1 has an empty error context say so. Add it with the
+// first error whose client reads one.
+//
+// ponytail: only the reply is charged to a budget, not what a class reads and
+// encodes to fill it. Encode into the reply's own buffer, and charge what is read
+// for it before it is read.
+func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoResponse, error) {
+	s := r.State.(*protocol.State)
+	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	if err != nil {
+		return queryInfoResponse{}, err
+	}
+	if a.OutputBufferLength > maxTransfer || !s.Pays(max(uint64(len(a.Input)), uint64(a.OutputBufferLength))) {
+		return queryInfoResponse{}, fmt.Errorf("%w: a QUERY_INFO of %d bytes, past MaxTransactSize or its CreditCharge", core.ErrDecode, a.OutputBufferLength)
+	}
+	c, err := classOf(a.InfoType, a.Class, r.Version)
+	if err != nil {
+		return queryInfoResponse{}, err
+	}
+	if o.Access&c.right != c.right {
+		return queryInfoResponse{}, fmt.Errorf("%w: class %d through an open granted %#x", vfs.ErrAccess, a.Class, o.Access)
+	}
+	room := int(a.OutputBufferLength)
+	if room < c.least {
+		return queryInfoResponse{}, fmt.Errorf("%w: %d bytes for class %d", errInfoRoom, room, a.Class)
+	}
+	info, err := c.run(query{vfs: h.VFS, call: r.Call, s: s, open: o, req: &a, v: r.Version}, ctx)
+	if err != nil && !errors.Is(err, errInfoCut) {
+		return queryInfoResponse{}, afterCall(s, o, err)
+	}
+	var out resources.Buf
+	if bad := info.EncodeWire(r.Version, &out); bad != nil {
+		return queryInfoResponse{}, bad
+	}
+	if len(out.B) > room {
+		out.B, err = out.B[:room-room%codeUnit], errInfoCut
+	}
+	s.OwnBody = err != nil && len(out.B) > 0 // cut, and with something to show
+	return queryInfoResponse{Info: out.B}, err
+}

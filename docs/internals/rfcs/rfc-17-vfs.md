@@ -3050,7 +3050,8 @@ engine refuses a write for quota.
 `Quota` with a zero principal answers for the principal the share maps the
 caller to, the owner a file it creates is charged to. An adapter knows only
 who signed in, which a squash replaces
-([RFC 18 §6.2](rfc-18-identity.md#6.2%20Squashing)).
+([RFC 18 §6.2](rfc-18-identity.md#6.2%20Squashing)). A caller mapped to root or
+to the anonymous principal, on whom no quota can be set, is answered none.
 
 ```go
 // Charge is what a reservation charges: the share, the owner and group the

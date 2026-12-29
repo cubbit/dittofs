@@ -3,11 +3,13 @@ package protocol
 import (
 	"encoding/binary"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // costOfATree is what RFC 24 section 4.5 charges a tree, written from there.
@@ -91,6 +93,63 @@ func TestATreesCostReturnsHoweverItEnds(t *testing.T) {
 		t.Errorf("the pool holds %d bytes once every tree has ended, want 0", got)
 	}
 	mustAdd(t, ts)
+}
+
+// An open's path is charged with the connection's state from before it is made
+// until it leaves the table, its tree is disconnected, its session ends or its
+// maker releases it, and a path the pool has no room for makes no open. An ended session's opens are still found, for
+// the requests that run on them.
+func TestAPathsCostReturnsHoweverItsOpenEnds(t *testing.T) {
+	ts, pool := newTrees(3)
+	files := ts.files
+	first, second := mustAdd(t, ts), mustAdd(t, ts)
+	on := func(tree *Tree, n int) Open {
+		t.Helper()
+		o, err := files.Reserve(strings.Repeat("p", n))
+		if err != nil {
+			t.Fatalf("Reserve of a path of %d bytes: %v", n, err)
+		}
+		made := openOf(tree.ID, 10)
+		o.Tree, o.Ref = made.Tree, made.Ref
+		return o
+	}
+	charged := func(when string, want int64) {
+		t.Helper()
+		if got := pool.Reserved(); got != want {
+			t.Errorf("%s the pool holds %d bytes, want %d", when, got, want)
+		}
+	}
+	closed := mustOpen(t, files, on(first, 100))
+	mustOpen(t, files, on(first, 30))
+	last := mustOpen(t, files, on(second, 7))
+	charged("with three opens", 2*costOfATree+137)
+	var delay *vfs.Delay
+	if _, err := files.Reserve(strings.Repeat("p", costOfATree)); !errors.As(err, &delay) || delay.Cause != vfs.DelayResources {
+		t.Errorf("a path the pool has no room for: %v, want a delay for resources", err)
+	}
+	refused := on(second, 50)
+	refused.Tree = 99
+	if _, err := files.Add(refused); !errors.Is(err, core.ErrNoTree) {
+		t.Errorf("an open of no tree: %v, want core.ErrNoTree", err)
+	}
+	charged("with a refused open not released", 2*costOfATree+187)
+	refused.Release()
+	refused.Release()
+	charged("with it released twice", 2*costOfATree+137)
+	files.Remove(closed)
+	files.Remove(closed)
+	charged("after a close", 2*costOfATree+37)
+	ts.Remove(first.ID)
+	files.RemoveTree(first.ID)
+	charged("after a tree's disconnect", costOfATree+7)
+	ts.RemoveAll()
+	ts.RemoveAll()
+	charged("after the session's end", 0)
+	if o, ok := files.Get(second.ID, last); !ok || len(o.Path) != 7 {
+		t.Errorf("an open of the ended session: %+v, %t; want it found", o, ok)
+	}
+	files.Remove(last)
+	charged("after a close past the end", 0)
 }
 
 // A session that ended connects no tree, so none outlives it.

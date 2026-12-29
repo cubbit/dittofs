@@ -123,12 +123,65 @@ const (
 	FileOptionsInvalid = 0xFF000000
 )
 
+// The file information classes the server tells from every other (MS-FSCC 2.4).
+const (
+	FileBasicInfo          = 4
+	FileStandardInfo       = 5
+	FileInternalInfo       = 6
+	FileEaInfo             = 7
+	FileAccessInfo         = 8
+	FilePositionInfo       = 14
+	FileFullEaInfo         = 15
+	FileModeInfo           = 16
+	FileAlignmentInfo      = 17
+	FileAllInfo            = 18
+	FileAlternateNameInfo  = 21
+	FileStreamInfo         = 22
+	FileCompressionInfo    = 28
+	FileNetworkOpenInfo    = 34
+	FileAttributeTagInfo   = 35
+	FileNormalizedNameInfo = 48
+	FileIDInfo             = 59
+)
+
+// The file system information classes the server answers (MS-FSCC 2.5).
+const (
+	FileFsVolumeInfo     = 1
+	FileFsSizeInfo       = 3
+	FileFsDeviceInfo     = 4
+	FileFsAttributeInfo  = 5
+	FileFsFullSizeInfo   = 7
+	FileFsObjectIDInfo   = 8
+	FileFsSectorSizeInfo = 11
+)
+
+// The FileSystemAttributes the server reports (MS-FSCC 2.5.1).
+const (
+	FileCaseSensitiveSearch        = 0x00000001
+	FileCasePreservedNames         = 0x00000002
+	FileUnicodeOnDisk              = 0x00000004
+	FilePersistentACLs             = 0x00000008
+	FileSupportsSparseFiles        = 0x00000040
+	FileSupportsReparsePoints      = 0x00000080
+	FileSupportsObjectIDs          = 0x00010000
+	FileNamedStreams               = 0x00040000
+	FileSupportsHardLinks          = 0x00400000
+	FileSupportsExtendedAttributes = 0x00800000
+	FileSupportsBlockRefcounting   = 0x08000000
+)
+
+// ReparseTagSymlink is IO_REPARSE_TAG_SYMLINK (MS-FSCC 2.1.2.1).
+const ReparseTagSymlink = 0xA000000C
+
 // The statuses the server's tables name (MS-ERREF 2.3.1).
 const (
 	StatusPending                = 0x00000103
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
+	StatusNoMoreEAs              = 0x80000012
 	StatusStoppedOnSymlink       = 0x8000002D
+	StatusInvalidInfoClass       = 0xC0000003
+	StatusInfoLengthMismatch     = 0xC0000004
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
 	StatusEndOfFile              = 0xC0000011
@@ -142,6 +195,8 @@ const (
 	StatusObjectPathSyntaxBad    = 0xC000003B
 	StatusSharingViolation       = 0xC0000043
 	StatusEaTooLarge             = 0xC0000050
+	StatusNonexistentEaEntry     = 0xC0000051
+	StatusNoEAsOnFile            = 0xC0000052
 	StatusFileLockConflict       = 0xC0000054
 	StatusLockNotGranted         = 0xC0000055
 	StatusDeletePending          = 0xC0000056

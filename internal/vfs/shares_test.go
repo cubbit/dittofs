@@ -614,8 +614,31 @@ func TestStatFSAndQuotaReportTheShares(t *testing.T) {
 	if _, q, err := s.Quota(ctx, admin, s.fs.Root, s.fs.Admin.Principal); err != nil || !q.Unlimited() {
 		t.Errorf("a principal with no quota: %+v, %v", q, err)
 	}
-	if _, q, err := s.Quota(ctx, admin, s.fs.Root, vfs.Principal{}); !errors.Is(err, vfs.ErrInvalid) {
-		t.Errorf("no principal's quota: %+v, %v", q, err)
+}
+
+// A Quota of the zero principal is the caller's own, as the share maps them:
+// on a share that squashes every caller, its anonymous principal's, not that
+// of the user who signed in. The installation's anonymous principal can be
+// given none, and has none.
+func TestTheZeroPrincipalsQuotaIsTheMappedCallers(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	bob := s.user(t, "bob", "", s.share, entity.AccessReadWrite)
+	nobody := s.user(t, "nobody", "", s.share, entity.AccessReadWrite)
+	s.must(t, errOf(s.cp.SetQuota(ctx, s.share, entity.Quota{Principal: bob.Principal, Hard: entity.Limit{Files: 7}}, 0)))
+	s.must(t, errOf(s.cp.SetQuota(ctx, s.share, entity.Quota{Principal: nobody.Principal, Hard: entity.Limit{Files: 8}}, 0)))
+	for _, c := range []struct {
+		squash entity.Squash
+		files  int64
+	}{{entity.SquashNone, 7}, {entity.SquashAll, 8}} {
+		s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share, Squash: c.squash, Anonymous: nobody.Principal}, policyVersion(t, s.cp, s.share))))
+		if _, q, err := s.Quota(ctx, proven(bob.Principal, inLab), s.fs.Root, vfs.Principal{}); err != nil || q.Hard.Files != c.files {
+			t.Errorf("bob's own quota, squash %v: %+v, %v; want %d files", c.squash, q, err, c.files)
+		}
+	}
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share, Squash: entity.SquashAll}, policyVersion(t, s.cp, s.share))))
+	if u, q, err := s.Quota(ctx, proven(bob.Principal, inLab), s.fs.Root, vfs.Principal{}); err != nil || !q.Unlimited() || u != (vfs.Usage{}) {
+		t.Errorf("the anonymous principal's quota: %+v, %+v, %v; want none", u, q, err)
 	}
 }
 
