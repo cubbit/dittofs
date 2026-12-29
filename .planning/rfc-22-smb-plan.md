@@ -206,7 +206,7 @@ before then (`epic-breakdown` Step 6.3, under #3615).
 
 **The catalogue, by source.** Every row lands in the epic that creates what it imports, on
 `memory.New` where the adapter's half can fail alone, and again on the composed node or a real
-client in epic 16:
+client in epic 16 where the node or the client can change the answer:
 
 - RFC 22 §18's rows and §16.6's table, each mapped in §7 to its subtasks; §18's acceptance rows for
   RFC 20 (§4.4: signing, re-authentication, expired session, ticket addresses; §4.6: credits under a
@@ -1436,10 +1436,10 @@ SMB rows.
 - T16.1 In-process rows on the composed node: holds and capacity (full journal and a share's
   journal limit, freeze, grace, delay causes, share removal, credits under a hold, the
   multi-session host through a freeze, the share cap on a profile share, a 4 GiB copychunk under
-  writes), and, once S6a holds, the rows whose answer is the service's (the fence and budget,
-  access-based enumeration, the read-only attribute, a refused deferred unlink), ticket addresses
-  once S6b holds. A remote outage on reads needs a remote tier, which RFC 8's journal-only part
-  does not build: parked (§6.5), its `memory.New` half standing in T7.6 and T9.5.
+  writes), and, once S6a holds, the rows whose answer is the service's (the fence and budget, a
+  refused deferred unlink, what an open holds), ticket addresses once S6b holds. A remote outage
+  on reads needs a remote tier, which RFC 8's journal-only part does not build: parked (§6.5), its
+  `memory.New` half standing in T7.6 and T9.5.
 - T16.2 In-process rows, durability: stability, a loss reaching `FLUSH`, a durable and a persistent
   open across a restart, a session after a restart, §16.6's persistent state and a lock-sequence
   replay across a restart, the lock and `Mode` steps of §18's "§6.4 client and name" row, which
@@ -1471,21 +1471,17 @@ SMB rows.
   workload, which also measures what RFC 20 §5.5's `ponytail:` on decryption on the reader waits
   for: one leased, persistent handle on a 3.1.1 session with AES-128-GCM, random 64 KiB
   overwrites at 16 in flight, and the sign-out truncate timed; a lease-break fan-out, one
-  conflicting `CREATE` timed against 1, 16 and 64 holders of an RH lease. These runs are a step
-  added to `bench/ditto/night.sh` rather than a nightly cell of their own: that script mounts with
-  the kernel client and turns encryption off on the adapter (its line 161), so the step drives the
-  scripted client against each target's port directly, with the target's encryption allowed for
-  the step, and score.py compares the two targets as it does the other steps; a run at a credit
+  conflicting `CREATE` timed against 1, 16 and 64 holders of an RH lease. These runs are a
+  nightly cell of their own, `smb-night`, run as `nfs-night` is, so that a run which overruns or
+  fails takes no other figure with it. `bench/ditto/night.sh` mounts with the kernel client and
+  turns encryption off on the adapter, so the cell drives the scripted client against each
+  target's port directly, with the target's encryption allowed, and score.py compares the two
+  targets apart from `perf-night`'s figure; a run at a credit
   target of 512 with 8 MiB `READ` and `WRITE`, and one of many connections at full credits
   against the hold pool, reading `adapter_hold_refusals_total`, the figures and the ceiling RFC
   22 §3.3's `ponytail:` rests on. A
-  night of one repeat takes about 1 h 30 min of `perf-night`'s 3 h, measured without this step,
-  so the step is held to 60 minutes across both targets, each run's length set to fit, and the
-  night still ends inside `STOP_AFTER`'s 2 h 55 min; the profile-container soak is a cell of its
-  own, outside the night;
-  a cell of its own would need its own host lock, setup and reporting, and is the move when the
-  night outgrows the box. A profile-container soak, the `core` soak under real traffic of RFC
-  20's plan's ledger.
+  profile-container soak, the `core` soak under real traffic of RFC 20's plan's ledger, is a cell
+  of its own too.
 - T16.8 Pins: SMB's authorization gates in `test/required-tests.json`; `unit/adapter-allocs` runs
   every SMB gate; RFC 20's acceptance rows (§1.4) named.
 
@@ -1872,7 +1868,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | The trigger of the re-list at a new node epoch (RFC 14 §2.1): what tells the adapter that the epoch rose under live sessions, so that it calls `Connect` again for each client it holds a session of | **(cluster)**: on a single node the epoch rises only at `Start` (RFC 14 §11.2), when the node holds no session; a rise under live sessions comes with a new node lease, which only a cluster has (RFC 0's glossary, node epoch) | the cluster stage | a node takes a new lease at a higher node epoch while it holds sessions |
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
 | T13.4, Previous Versions, with §18's §15 rows (E13; §6.2, point 9) | `Snapshots` answers an empty list until RFC 12's store view, which #3119 leaves for later; kept in E13, it would stall track C on RFC 12 | the stage that builds RFC 12's store view, running T13.4 as written here | RFC 12's store view answers `Snapshots` |
-| T16.1's remote outage on reads on the composed node, §18's §16.5 row (E16; §7) | a journal-only node has no remote tier to fail; the row's `memory.New` half, through `vfstest.Faults`, stands in T7.6 and T9.5 | RFC 8's second part, the remote tier (stage 3 of #3119, planned separately) | a composed node with a remote tier |
+| T16.1's remote outage on reads on the composed node, §18's §16.5 row, and the steps of its "§16.5 full journal", "§16.5 delay causes" and "§16.5 end of file" that need a store out of reach, one that refuses a put, or evicted blocks (E16; §7) | a journal-only node has no remote tier to fail; the rows' `memory.New` half, through `vfstest.Faults`, stands in T7.6 and T9.5 | RFC 8's second part, the remote tier (stage 3 of #3119, planned separately) | a composed node with a remote tier |
 | Wire scripts for the RPC services on `IPC$`, quotas, the control codes RFC 22 serves and a Kerberos sign-in (E14, §1.2 of its document) | RFC 20 §8.5 names no script for the first three, which E6, E12 and E13 test; Kerberos needs Samba and the node in one domain (S6b) | unowned | a client depends on one of these replies where Samba's differs, or a test's node can join the fixture's domain |
 | `internal/mfsymlink`, Minshall+French symlinks, which RFC 20's plan's ledger gives this plan (§6.4) | RFC 22 names no Minshall+French symlink, so no epic builds it | unowned | RFC 22 states them, or a recorded decision drops them |
 | the v1 SMB switches and settings RFC 13's rows do not carry: the signing, encryption and guest switches, and the sizes and credits knobs (RFC 20's epic 1, its §9) | v1 behaviour a first customer's SMB setup may rely on; nothing on this branch reads them | this plan | claimed or dropped before the cutover (stage 7) |
@@ -1952,7 +1948,7 @@ each check runs").
 | §6.4 app instance | T10.5 |
 | §6.2, §6.3 leases | T9.6, T16.3, T16.6 (the NFS open) |
 | §6.3 handle before sharing | T9.6 |
-| §16.5 full journal | T9.5, T16.1 |
+| §16.5 full journal | T9.5, T16.1; the composed node's steps with a store out of reach parked (§6.5) |
 | §6.3, §16.5 freeze | T9.5, T11.5 (a moved share's lock and notify), T16.1; the move itself parked (§6.2, point 10) |
 | §6.3 move without grace, on the named address | parked (§6.2, point 10) |
 | §6.3 move with a Windows client | parked (§6.2, points 8 and 10) |
@@ -1986,13 +1982,14 @@ each check runs").
 | §4.3 per-session disconnect | T10.5 |
 | §6.1 generic rights | T7.5, T16.4 (`mount.cifs`) |
 | §16.3 delete of a directory | T8.8 |
-| §16.3 read-only attribute | T8.8, T16.1; the same steps against a Windows server are a manual run (RFC 20 Appendix C) |
+| §16.3 read-only attribute | T8.8; the same steps against a Windows server are a manual run (RFC 20 Appendix C) |
 | §6.1 times through an open | T8.8, T16.5 (Explorer, `robocopy`), T16.6 (NFS) |
 | §13, §9.5 through the handle | T8.8, T16.1 (the refused deferred unlink) |
 | §6.1 delete through the parent | T7.5, T16.5 (Explorer), T16.6 (NFS) |
-| §16.5 delay causes | T9.5, T13.5 (copychunk from an incomplete source), T16.1 |
+| §16.5 delay causes | T9.5, T13.5 (copychunk from an incomplete source), T16.1; the composed node's steps with a store out of reach parked (§6.5) |
 | §16.5 remote outage on reads | T7.6, T9.5; the composed node's half parked (§6.5) |
 | §16.5 share removal | T11.5, T16.1 |
+| §16.5 setting up without an interim | T5.8 |
 | §11 backup intent | T12.5, T16.5 (`robocopy /B /SECFIX`) |
 | §5.2 IPC$ | T6.4, T16.3 |
 | §2 profile containers | T16.5; the gateway node failure (cluster) |
@@ -2000,7 +1997,7 @@ each check runs").
 | §16.5 chains | T3.7 (`Pends` on vectors), T11.5, T16.3 |
 | §4.1 expired session | T11.5, T16.3 |
 | §4.3 `PreviousSessionId` | T5.7, T10.5 |
-| §5.1 access-based enumeration | T6.1 (the flag), T16.1 (the listing the service filters) |
+| §5.1 access-based enumeration | T6.1 (the flag), T8.6 (the listing the service filters), T16.6 (both mounts) |
 | §11 owner entries | T12.5, T16.6 (the NFSv4 half) |
 | §11 inheritance at set | T12.5 |
 | §11 owner SID | T12.5 |
