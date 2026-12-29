@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -792,8 +793,15 @@ func TestValidateKeysMissingFile(t *testing.T) {
 
 	const (
 		same = "environment: keys.storage.kind: names the same key as keys.protocol"
-		gone = ".local.file: cannot be read"
+		file = ".local.file: cannot be read: "
 	)
+
+	gone, notDir := file+syscall.ENOENT.Error(), file+syscall.ENOTDIR.Error()
+
+	dangling := filepath.Join(dir, "dangling.key")
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name              string
@@ -823,6 +831,10 @@ func TestValidateKeysMissingFile(t *testing.T) {
 		{"one key twice", files[0], files[0], same, same},
 		{
 			"a path below a file", files[1] + "/first.key", files[0],
+			"environment: keys.protocol" + notDir, "environment: keys.protocol" + notDir,
+		},
+		{
+			"a link to no file", dangling, files[0],
 			"environment: keys.protocol" + gone, "environment: keys.protocol" + gone,
 		},
 		{
@@ -845,6 +857,46 @@ func TestValidateKeysMissingFile(t *testing.T) {
 				if got != want {
 					t.Errorf("ValidateKeys(%v):\ngot:\n%s\nwant:\n%s", allow, got, want)
 				}
+			}
+		})
+	}
+}
+
+// With a missing file allowed, the retired files of a role whose own file is
+// missing are still told apart: its own path among them, in any spelling, and
+// one retired key twice refuse, and another file that is missing passes.
+func TestValidateKeysMissingFileRetired(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.key")
+
+	const at = "environment: keys.protocol.local.retired_files: "
+
+	for _, tc := range []struct {
+		name    string
+		retired []string
+		want    string
+	}{
+		{"its own path", []string{missing}, at + "holds the current key"},
+		{"its own path respelled", []string{dir + "/./missing.key"}, at + "holds the current key"},
+		{"one key twice", []string{files[1], files[1]}, at + "holds one key twice"},
+		{"another missing file and a key", []string{filepath.Join(dir, "gone.key"), files[1]}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), missing, files[0])
+			b.Keys.Protocol.Local.RetiredFiles = tc.retired
+
+			got := ""
+			if err := b.ValidateKeys(true); err != nil {
+				got = err.Error()
+			}
+
+			if got != tc.want {
+				t.Errorf("ValidateKeys(true):\ngot:\n%s\nwant:\n%s", got, tc.want)
 			}
 		})
 	}
@@ -884,8 +936,9 @@ func TestValidateUnknownKind(t *testing.T) {
 }
 
 // A local key file that cannot be read, is not a regular file, records no
-// ID or is no key file refuses at the role's file key, with a fixed phrase
-// and not the path. Two missing files are two refusals, never one key.
+// ID or is no key file refuses at the role's file key, with a fixed phrase,
+// the system's cause after it when there is one, and not the path. Two
+// missing files are two refusals, never one key.
 func TestValidateKeyFileUnreadable(t *testing.T) {
 	t.Parallel()
 
@@ -926,19 +979,21 @@ func TestValidateKeyFileUnreadable(t *testing.T) {
 
 	const at = "environment: keys.protocol.local.file: "
 
+	gone := "cannot be read: " + syscall.ENOENT.Error()
+
 	for _, tc := range []struct {
 		name     string
 		protocol string
 		storage  string
 		want     string
 	}{
-		{"a missing file", missing, files[1], at + "cannot be read"},
+		{"a missing file", missing, files[1], at + gone},
 		{"a directory", dir, files[1], at + "is not a regular file"},
 		{"no master_key_id", noIDFile, files[1], at + "the key file is corrupt"},
 		{"no key file", garbage, files[1], at + "the key file is corrupt"},
 		{
 			"both files missing", missing, missing,
-			at + "cannot be read\nenvironment: keys.storage.local.file: cannot be read",
+			at + gone + "\nenvironment: keys.storage.local.file: " + gone,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1078,11 +1133,11 @@ func TestValidateKmipNamedFiles(t *testing.T) {
 		path  string
 		want  string
 	}{
-		{"client_cert", missing, "cannot be read"},
+		{"client_cert", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"client_cert", dir, "is not a regular file"},
-		{"client_key", missing, "cannot be read"},
+		{"client_key", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"client_key", dir, "is not a regular file"},
-		{"server_ca", missing, "cannot be read"},
+		{"server_ca", missing, "cannot be read: " + syscall.ENOENT.Error()},
 		{"server_ca", dir, "is not a regular file"},
 		{"client_cert", garbage, ""},
 		{"server_ca", garbage, ""},

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -115,10 +116,11 @@ func initialise(
 	file, env string,
 	freshOnly bool,
 ) (store kv.KV, err error) {
-	// The keys are checked before the metadata store opens, so a refused key
-	// leaves no store directory behind and is reported ahead of any store or
-	// journal error: an existing key is opened now, and a key file still to
-	// create needs the passphrase.
+	// The keys are checked before the metadata store opens, so a key refused
+	// here leaves no store directory behind and is reported ahead of any store
+	// or journal error: an existing key is opened now, and a key file still to
+	// create needs its directory and the passphrase. A directory that cannot
+	// be written is only found when the file is created, the store open.
 	if err := cfg.ValidateKeys(true); err != nil {
 		return nil, err
 	}
@@ -133,9 +135,18 @@ func initialise(
 	passphrase := os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE")
 
 	for _, k := range []bootstrap.WrappingKey{cfg.Keys.Storage, cfg.Keys.Protocol} {
-		if path := missingKeyFile(k); path != "" && passphrase == "" {
+		path := missingKeyFile(k)
+		if path == "" {
+			continue
+		}
+
+		if _, err := os.Stat(filepath.Dir(path)); err != nil {
+			return nil, fmt.Errorf("the key file %s does not exist: %w", path, err)
+		}
+
+		if passphrase == "" {
 			return nil, fmt.Errorf(
-				"creating the key file %s: %w", path, keyprovider.ErrPassphraseMissing,
+				"the key file %s does not exist: %w", path, keyprovider.ErrPassphraseMissing,
 			)
 		}
 	}

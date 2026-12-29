@@ -206,7 +206,8 @@ func (b *Bootstrap) validateSocket(rep *report) {
 // the master_key_id its file records; a kmip key is its key_uid at its
 // endpoint, since the server names the key. With allowMissing a local file that
 // does not exist has no ID yet, so its path stands for it: two roles at one
-// path would be one key once the file is created.
+// path, or a role that also lists its path as retired, would be one key once
+// the file is created.
 func (b *Bootstrap) validateKeys(allowMissing bool, rep *report) {
 	protocol, protocolOK := b.roleKeyID("protocol", b.Keys.Protocol, allowMissing, rep)
 	storage, storageOK := b.roleKeyID("storage", b.Keys.Storage, allowMissing, rep)
@@ -237,24 +238,29 @@ func (b *Bootstrap) roleKeyID(
 			return "", false
 		}
 
+		path, missing := filepath.Clean(k.Local.File), false
+
 		if allowMissing {
-			if _, err := os.Lstat(k.Local.File); errors.Is(err, fs.ErrNotExist) {
-				return "missing\x00" + filepath.Clean(k.Local.File), true
+			_, err := os.Lstat(path)
+			missing = errors.Is(err, fs.ErrNotExist)
+		}
+
+		id := "missing\x00" + path
+
+		if !missing {
+			raw, rule := readKeyFile(k.Local.File)
+			if rule != "" {
+				rep.add(where, key+"file", rule)
+
+				return "", false
 			}
-		}
 
-		raw, rule := readKeyFile(k.Local.File)
-		if rule != "" {
-			rep.add(where, key+"file", rule)
+			var err error
+			if id, err = keyfile.MasterKeyID(raw); err != nil {
+				rep.add(where, key+"file", "the key file is corrupt")
 
-			return "", false
-		}
-
-		id, err := keyfile.MasterKeyID(raw)
-		if err != nil {
-			rep.add(where, key+"file", "the key file is corrupt")
-
-			return "", false
+				return "", false
+			}
 		}
 
 		// A retired file that cannot be read only loses its blocks at the
@@ -262,6 +268,12 @@ func (b *Bootstrap) roleKeyID(
 		var retired []string
 
 		for _, f := range k.Local.RetiredFiles {
+			if missing && filepath.Clean(f) == path {
+				retired = append(retired, id)
+
+				continue
+			}
+
 			if raw, rule := readKeyFile(f); rule == "" {
 				if id, err := keyfile.MasterKeyID(raw); err == nil {
 					retired = append(retired, id)
@@ -376,14 +388,15 @@ func retiredApart(where, key, current string, retired []string, rep *report) boo
 	return true
 }
 
-// readKeyFile reads at most keyFileLimit bytes of the file at path, and
-// returns a fixed phrase, never the path or the error, when it cannot.
+// readKeyFile reads at most keyFileLimit bytes of the file at path. When it
+// cannot, it returns a fixed phrase, with the system's cause after it, never
+// the path.
 func readKeyFile(path string) ([]byte, string) {
 	// Opened without blocking, a FIFO answers the open instead of holding it
 	// until a writer comes, and is then refused as no regular file.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, "cannot be read"
+		return nil, unreadable(err)
 	}
 
 	// The file is only read, so its close has nothing to report.
@@ -393,7 +406,7 @@ func readKeyFile(path string) ([]byte, string) {
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, "cannot be read"
+		return nil, unreadable(err)
 	}
 
 	if !info.Mode().IsRegular() {
@@ -402,10 +415,21 @@ func readKeyFile(path string) ([]byte, string) {
 
 	raw, err := io.ReadAll(io.LimitReader(f, keyFileLimit))
 	if err != nil {
-		return nil, "cannot be read"
+		return nil, unreadable(err)
 	}
 
 	return raw, ""
+}
+
+// unreadable names why a key file could not be read by the system's error
+// number alone: the error's own text holds the path.
+func unreadable(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return "cannot be read: " + errno.Error()
+	}
+
+	return "cannot be read"
 }
 
 // validateDirs refuses the two directories when another user could replace

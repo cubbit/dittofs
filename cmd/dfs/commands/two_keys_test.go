@@ -314,7 +314,7 @@ func createdNotice(role, file string) string {
 
 // With neither key file there, dfs init creates both with mode 0600, two
 // different keys the passphrase opens, prints each once with the warning to
-// copy it off the host, and leaves a bootstrap dfs config validate accepts.
+// copy it off the host, and leaves keys ValidateKeys accepts.
 func TestInitCreatesBothKeyFiles(t *testing.T) {
 	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", storagePassphrase)
 
@@ -376,6 +376,27 @@ func TestInitCreatesBothKeyFiles(t *testing.T) {
 
 	if err := cfg.ValidateKeys(false); err != nil {
 		t.Errorf("the keys after init: %v, want them accepted", err)
+	}
+}
+
+// With the option, dfs start over empty storage and neither key file there
+// creates both, prints each once, and serves the node.
+func TestStartInitialisesWithBothKeyFilesMissing(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	b := missingKeys(t, dir)
+
+	stdout, _ := serveWith(t, b.write(t, dir), []string{initEmpty})
+
+	for role, file := range map[string]string{"storage": b.key, "protocol": b.protocol} {
+		if n := strings.Count(stdout, createdNotice(role, file)); n != 1 {
+			t.Errorf("standard output %q: %s key notice printed %d times, want once", stdout, role, n)
+		}
+
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("the %s key file after the start: %v, want it created", role, err)
+		}
 	}
 }
 
@@ -482,7 +503,8 @@ func TestInitNeverReplacesALostProtocolKey(t *testing.T) {
 }
 
 // A protocol key file the passphrase does not open is refused before the
-// metadata store opens, and so is one to create with no passphrase set.
+// metadata store opens, and so is one to create with no passphrase set or in
+// a directory that does not exist.
 func TestInitChecksTheProtocolKeyBeforeTheStore(t *testing.T) {
 	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", storagePassphrase)
 
@@ -533,10 +555,26 @@ func TestInitChecksTheProtocolKeyBeforeTheStore(t *testing.T) {
 
 		_, err := runDfs("init", "--config", config)
 		if !errors.Is(err, keyprovider.ErrPassphraseMissing) ||
-			!strings.Contains(err.Error(), "creating the key file "+b.protocol) {
-			t.Errorf("dfs init: %v, want ErrPassphraseMissing creating %s", err, b.protocol)
+			!strings.Contains(err.Error(), "the key file "+b.protocol+" does not exist") {
+			t.Errorf("dfs init: %v, want ErrPassphraseMissing naming the missing %s", err, b.protocol)
 		}
 
+		noStore(t, dir)
+	})
+
+	t.Run("no directory for the protocol key file", func(t *testing.T) {
+		dir := t.TempDir()
+		b := missingKeys(t, dir)
+		b.protocol = filepath.Join(dir, "nowhere", "protocol.key")
+
+		out, err := runDfs("init", "--config", b.write(t, dir))
+		if !errors.Is(err, fs.ErrNotExist) || out != "" ||
+			!strings.Contains(err.Error(), "the key file "+b.protocol+" does not exist") {
+			t.Errorf("dfs init: got %q, %v; want nothing printed and the missing %s named",
+				out, err, b.protocol)
+		}
+
+		isEmpty(t, "key directory", filepath.Dir(b.key))
 		noStore(t, dir)
 	})
 }
