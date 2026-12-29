@@ -459,7 +459,8 @@ other groups: if alice is in `Accounts` and `Accounts` is in `Finance`, alice is
 in both. This full set is the **closure**: the `Membership` records of the store
 ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)),
 nested groups included, and the groups a directory or a verified PAC reports
-(§5, §3.4).
+(§5, §3.4). Root and anonymous, which have no `Membership` record, are each in the
+group of their own number (§2.1).
 
 - The closure **MUST** be computed whole, or not at all. A partial list is not
   merely incomplete; it can grant access. A file whose ACL says "deny `Finance`

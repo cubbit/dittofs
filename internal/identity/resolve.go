@@ -208,8 +208,9 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 	// principal, which owns every share's root. The store already defaults a
 	// share's policy to it, so in production only a call naming no share
 	// reaches this with a zero one. The well-known anonymous has no record to
-	// delete and no group, and no grant may name it, so it reaches what an
-	// operator opened to everyone and nothing more. Overturned if a zero
+	// delete and no group but gid 65534's, and no grant may name it, so it
+	// reaches what an operator opened to everyone or to gid 65534, and nothing
+	// more. Overturned if a zero
 	// Anonymous is ever meant as "refuse squashed callers"; that then needs
 	// its own policy field.
 	if p.Anonymous.IsZero() {
