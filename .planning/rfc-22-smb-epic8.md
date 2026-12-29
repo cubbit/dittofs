@@ -42,8 +42,7 @@ name rules.
 access-based filter of T8.6a and the loopback rows (they need a tree), and S2b for the stream rows.
 E7's open table, `FileId` lookup, path parser and `CREATE` row. E5 for the calls SMB states,
 `OpenFilesKeepNames` among them. E3's error table and `ioctl` table. E1's state types, where they
-have landed. E13's T13.3a, the change mask of a file's flags, and the ruling of #8591 come before T8.4b
-closes.
+have landed. E13's T13.3a, the change mask of a file's flags, comes before T8.4b closes.
 
 **Blocks:** E11 (a notification spells names as a listing does), E12 (the security and quota classes
 go through the `QUERY_INFO` and `SET_INFO` rows) and E13 (the volume serial, the file id digest and the control codes),
@@ -178,7 +177,7 @@ Sources are RFC 22 sections unless they name another document.
 | R30 | SMB matches extended attribute names without case: one `SET_INFO` is one `ChangeXattrs` with the request's whole list, a set replaces the value of the matching name and keeps its spelling, an empty value removes; an EA through a `FileId` passes the open as `Target.Open`; a query by name takes the first matching name in byte order and a full query shows every name. | MUST | §9.5 | T8.4a, T8.4b, T8.3b |
 | R31 | `ChangeXattrs` applies its list in order in one transaction, all or none, with one `Version`, matching by the first upcase table on every share (a name that is not UTF-8 matches only its own bytes); its count and value bounds apply to the result. The attributes a create sets (`CreateArgs.Xattrs`), a `CREATE`'s `ExtA` list among them, are applied by the same rule. `SetXattr`, `RemoveXattr` and `Xattrs` still compare bytes. | MUST | §9.5, RFC 7 §2.7 | T8.4a |
 | R32 | A short name or valid data length set is `STATUS_NOT_SUPPORTED`, a volume label set `STATUS_ACCESS_DENIED`, an object id set `STATUS_NOT_SUPPORTED`. | MUST | App. E.3 | T8.4b |
-| R52 | A `FileBasicInformation` time set through an open whose grant holds `FILE_WRITE_ATTRIBUTES`, a mode bit's grant included, stores the client's time, owner or not; the other changes such a set carries keep the owner rule. | invariant | §6.1 | T8.4b, T8.8 |
+| R52 | A `FileBasicInformation` time or DOS attribute set through an open whose grant holds `FILE_WRITE_ATTRIBUTES`, a mode bit's grant included, stores the client's value, owner or not. | invariant | §6.1 | T8.4b, T8.8 |
 | R54 | A disposition set on a directory that holds any entry, one SMB hides included, is `STATUS_DIRECTORY_NOT_EMPTY` and changes nothing; an open with `FILE_DELETE_ON_CLOSE` on it succeeds, and its close succeeds and marks nothing while the directory holds an entry. | MUST | §13, RFC 14 §9.4, MS-FSA 2.1.5.15.3, 2.1.5.5 | T8.3a, T8.4b |
 | R57 | A disposition with `FILE_DISPOSITION_POSIX_SEMANTICS` is not delete pending: it unlinks the open's current name at once, and the opens keep the file alive. The refusals of a disposition hold for it: a missing `DELETE`, the read-only marker and a directory that holds an entry. | MUST | RFC 14 §9.4, §16.3, RFC 17 §5.3 | T8.3c, T8.4b |
 | R55 | A `FullEa` set through an open of a reparse point is `STATUS_EAS_NOT_SUPPORTED` and makes no call. | MUST | §9.5, MS-FSA 2.1.5.15.6 | T8.4b |
@@ -495,9 +494,8 @@ internal/adapter/smb/
 
 **Subtask T8.4b estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** T8.2, T8.3a, T8.3b, T8.3c, T8.3d, T8.4a, E13's T13.3a (the
-  change mask of a file's flags), and the ruling of
-  [#8591](https://github.com/cubbit/dittofs/issues/8591) on DOS attributes set by a non-owner.
+- **Track:** C. **Depends on:** T8.2, T8.3a, T8.3b, T8.3c, T8.3d, T8.4a and E13's T13.3a (the
+  change mask of a file's flags).
 - **Covers:** R4, R18, R19, R21 to R30, R32, R37, R52, R54, R55, R56, R57.
 - **Deliverables:** `ops/setinfo.go` for `Basic`, `EndOfFile`, `Allocation`, `Disposition`,
   `DispositionEx`, `Position`, `Mode` and `FullEa`, and the `Position` and `Mode` fields on
@@ -515,9 +513,9 @@ internal/adapter/smb/
   - -2 after -1, then a write: the time moves. An explicit time, then a write: it stays. Catches -2
     ignored, or an explicit time that does not suspend.
   - A group member who is not the owner sets a past `LastWriteTime` through an open granted write
-    attributes: stored. A DOS attribute set through the same open: `STATUS_ACCESS_DENIED`. Catches the
-    owner rule applied to times, or dropped for attributes. One set carrying a time and a
-    DOS attribute is refused whole. Catches the time stored and the attribute refused.
+    attributes: stored, and so is a DOS attribute set with it. Catches the owner rule applied to
+    either. The same set through an open without write attributes: `STATUS_ACCESS_DENIED`, neither
+    stored. Catches one of the two stored.
   - `Mode` with write-through, then a write through that open asks for stable data, run when E7's
     `WRITE` row (T7.6) has landed. Catches the mode held and never applied.
   - A `Basic` set of the hidden attribute on a sparse file, and one on an immutable file by a caller who
@@ -767,7 +765,7 @@ A suggestion only: one pull request per subtask works as well.
 | 3 | T8.6a | 4.5 | S2, E6 | the listing's two service changes |
 | 4 | T8.1, T8.2 | 6 | S2, T2.4, E7 | pure mappings and codecs |
 | 5 | T8.3b | 4.5 | PR 1, 2, 4, E7 | the first row that reports a file |
-| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, E13, #8591 | every change through `SET_INFO` |
+| 6 | T8.4b, T8.5 | 7 | PR 1, 5, E5, E6, E13 | every change through `SET_INFO` |
 | 7 | T8.6b | 4 | PR 3, 5 | the listing |
 | 8 | T8.7 | 2 | PR 4, E3, E7 | reparse points |
 | 9 | T8.8 | 2 | PR 6, 7, 8, S2b, T2.5 | streams and the suite rows |
@@ -788,10 +786,6 @@ A suggestion only: one pull request per subtask works as well.
   needs the call to answer names. Owner: unowned; the table key is E3, E7, E8 and E9's.
 - **O5.** The volume serial derivation is stated by no RFC; this epic reports the value of the
   function `CREATE` uses.
-- **O6.** §6.1 refuses a non-owner the DOS attributes through an open, which makes the Linux cifs
-  client's delete of a file held open fail.
-  [#8591](https://github.com/cubbit/dittofs/issues/8591) decides it before T8.4b closes; R52 and its
-  test follow the RFC as it reads today.
 - **O8.** `smb_names_hidden_total` (§19) counts what only SMB sees, and RFC 20 §10 has `core` record
   every metric: this epic records none until one of them says who does (E5, E8, E9 and E10's).
   `adapter_translation_refused_total` and `adapter_record_decode_failures_total` come with `translate`
