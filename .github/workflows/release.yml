@@ -72,6 +72,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so every journal the tests start under TMPDIR fails.
+      - name: Mount a journal-grade TMPDIR
+        uses: ./.github/actions/journal-tmpdir
+
       - name: Run the short tests
         run: go test -short ./...
 
