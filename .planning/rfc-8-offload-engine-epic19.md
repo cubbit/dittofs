@@ -543,20 +543,23 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   in-flight and done sets, and a failed read's retry after 30 s on the injected clock; a file's visit
   reads `Refs` and epic 18's `Materials`, marks with `MarkOffloaded` per ref at its `Oldest` and
   `Newest` under epic 18's lock less what `Materials` reads as destroyed or the notice has reported
-  (D3), clears with `Unmark` every set bit no ref covers, and calls epic 18's `unmarkCovered` for every
-  bit over destroyed material (D2), counting `LedgerMismatches` and logging each at `Warn`;
-  `ReseedFilesRemaining` per journal; the `engine.reseed` root span. The visit reads `Refs` with `from`
-  0, since a ref that starts before `from` is not listed even when it runs past it. `Refs` reads a page
-  at a time, each page in its own transaction, so a listing is not one snapshot: a run cut into other
-  refs between two pages can be listed twice, as the old refs and as the new ones, or not at all. This
-  subtask settles what the visit does in each case, with a test for each. `Deps` gains `Refs`, which the
+  (D3), clears with `Unmark` every set bit no ref covers at the extent's version or above, and calls
+  epic 18's `unmarkCovered` for every bit over destroyed material (D2), counting `LedgerMismatches` and
+  logging each at `Warn`; `ReseedFilesRemaining` per journal; the `engine.reseed` root span. The visit
+  reads `Refs` with `from` 0, since a ref that starts before `from` is not listed even when it runs past
+  it. `Refs` reads a page at a time, each page in its own transaction, so a listing is not one snapshot:
+  a run cut into other refs between two pages can be listed twice, as the old refs and as the new ones,
+  or not at all. Twice needs nothing more: a mark at a ref's own versions never marks newer content
+  (RFC 28 §3.2). Not at all: an extent the missed ref covers at the extent's version or above must not
+  be offered or counted as a mismatch (RFC 6 §4.3, M24). This subtask settles how, and tests both
+  cases. `Deps` gains `Refs`, which the
   fixture's `WithRefs()` fills with the store's `Inspect`; `Handle` gains `MarkOffloaded`, and the
   in-memory journal it, passing its journal suite row. `HoldNextVisit` made real in `enginetest`.
   `Close` cancels and joins the walk at its step 3. D3's `decision:` at the mark. Consumed by T19.4 and
   T19.10.
 - **Acceptance criteria:**
-  - After a reseed every held extent a ref covers has its bit, none other has, and none over a destroyed
-    chunk has, whatever the bits were before.
+  - After a reseed every held extent a ref covers at the extent's version or above has its bit, none
+    other has, and none over a destroyed chunk has, whatever the bits were before.
   - No more than eight files' refs are read at once per journal.
   - A destroy the notice reports while a file's visit is between its read and its mark leaves the
     extents unmarked.
@@ -579,8 +582,9 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   gauge still counting it, and released once the third visit succeeds (catches a failed visit dropped or
   counted visited, D4); a run cut into other refs between two pages of `Refs`, once listed twice and
   once not at all (catches a visit that takes the listing for one snapshot, R8, R9); a held extent whose
-  ref starts before it, marked (catches a read from the extent's own offset, R8). Doubles: the injected
-  clock, the hook, the blocking wrapper, the fault wrapper.
+  ref starts before it, marked (catches a read from the extent's own offset, R8); a set bit whose only
+  ref is older than the extent, released after the reseed and still held (catches coverage judged by
+  position alone, R9). Doubles: the injected clock, the hook, the blocking wrapper, the fault wrapper.
 - **Rules:** rule 3, the gauge, the counter, the log and the span; rule 12, `Refs` and
   `MarkOffloaded` with their caller.
 
