@@ -1056,10 +1056,10 @@ other ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20th
 > user's sign-in is never tried against a local user of that name. Overturned
 > if an installation with no directory ever routes a domain elsewhere.
 
-> decision: a UPN under one of the forest's alternate suffixes (`uPNSuffixes`),
-> or a domain written with a trailing dot, is `unknown_domain`: only the
-> directory record's realm routes to pass-through, and nothing reads the
-> forest's suffixes. Overturned when a deployment's users sign in with an
+> decision: with a directory configured, a UPN under one of the forest's
+> alternate suffixes (`uPNSuffixes`), or a domain written with a trailing dot,
+> is `unknown_domain`: only the directory record's realm routes to
+> pass-through, and nothing reads the forest's suffixes. Overturned when a deployment's users sign in with an
 > alternate suffix; the directory then reads `uPNSuffixes` from the partitions
 > container at each record change.
 

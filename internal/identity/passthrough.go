@@ -26,10 +26,10 @@ const ridGuest = 501
 // letters folded only, while the installation is joined to an Active
 // Directory domain.
 //
-// decision: a UPN under one of the forest's alternate suffixes, or a domain
-// written with a trailing dot, is unknown_domain: only the directory
-// record's realm routes here, and nothing reads the forest's suffixes (RFC
-// 18 §3.5). Overturned when a deployment's users sign in with an alternate
+// decision: with a directory configured, a UPN under one of the forest's
+// alternate suffixes, or a domain written with a trailing dot, is
+// unknown_domain: only the directory record's realm routes here, and nothing
+// reads the forest's suffixes (RFC 18 §3.5). Overturned when a deployment's users sign in with an alternate
 // suffix; the directory then reads uPNSuffixes from the partitions
 // container at each record change.
 func passThroughDomain(st *State, user, domain string) bool {
