@@ -642,6 +642,14 @@ func TestNamedCountsAcknowledgedFragmentsCoveringThePiece(t *testing.T) {
 // durable loss record.
 func TestNamedDoesNotCountUnsyncedFragmentsAsCoveringAPiece(t *testing.T) {
 	e := newEnv(t)
+	// The losses go through a layer with no worker. The started layer's worker
+	// answers the first failed sync by appending that segment's record again;
+	// under a fault that lasts, its own failed sync is the second in a row and
+	// stops the stream, which could refuse the second fragment unplaced.
+	// The stopped layer itself would not do: its claims are dead, so Named
+	// answers false over them whether or not it skips unsynced fragments.
+	e.d.Stop()
+	d := e.newDurability()
 	if err := e.seam.Schedule(kit.FailingFrom(kit.OpSync, "*.seg", 1, 0, syscall.EIO)); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
@@ -651,14 +659,14 @@ func TestNamedDoesNotCountUnsyncedFragmentsAsCoveringAPiece(t *testing.T) {
 		l.Extent = core.Extent{Off: off, Len: 8}
 		l.Version = v
 		l.Reason, l.Synced = core.LossAcknowledged, true
-		if _, err := e.d.Lose(context.Background(), l); err == nil {
+		if _, err := d.Lose(context.Background(), l); err == nil {
 			t.Fatalf("Lose of fragment [%d,%d) = nil, want its failed sync", off, off+8)
 		}
-		if !e.d.PlacedUnsynced(l.Seq, l.Extent) {
+		if !d.PlacedUnsynced(l.Seq, l.Extent) {
 			t.Fatalf("PlacedUnsynced of fragment [%d,%d) = false, want true", off, off+8)
 		}
 	}
-	if e.d.Named(10, core.Extent{Off: 0, Len: 16}) {
+	if d.Named(10, core.Extent{Off: 0, Len: 16}) {
 		t.Fatal("Named over two unsynced fragments = true, want false: no durable record covers the piece")
 	}
 }
