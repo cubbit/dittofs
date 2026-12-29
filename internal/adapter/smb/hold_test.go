@@ -118,6 +118,11 @@ func TestADrainPutsOffWhatItRefusesForGood(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Stop(context.Background()) }()
 	<-cancelled // the drain has begun, and lasts until the park ends
+	// Stop tells the connections one after another, under the lock Health
+	// takes: once it answers, greeted has been told too.
+	if h := srv.Health(); h.State != adapter.StateDraining {
+		t.Errorf("once the parked request is cancelled the server is %s, want draining", h.State)
+	}
 	first := request(cmdUnserved, 0, 72, 3, make([]byte, 8)...)
 	chain := asking(2, 3)
 	binary.LittleEndian.PutUint32(chain[20:], 72) // NextCommand
