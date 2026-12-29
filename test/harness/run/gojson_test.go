@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/test/harness/fixture"
+	"github.com/cubbit/dittofs/test/harness/plan"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -433,6 +434,38 @@ func TestChangedNarrowsPackages(t *testing.T) {
 	}
 	if !strings.Contains(out, " ./pkg/...\n") {
 		t.Errorf("without --changed, the patterns aren't the command's:\n%s", out)
+	}
+}
+
+// The shards deal the packages of the patterns between them, each once and as a
+// cell of its own name, and deal what --changed left. A shard left with none is
+// skipped and passes. A cell with no patterns to deal, and --coverage, are
+// refused rather than run whole.
+func TestShardDealsPackages(t *testing.T) {
+	const a, b = "example.com/m/pkg/a.TestA", "example.com/m/pkg/b.TestB"
+	for _, c := range []struct {
+		what    string
+		changed bool
+		shard   Shard
+		name    string
+		want    []string
+	}{
+		{"the first of two", false, Shard{1, 2}, "g/shard-1", []string{a}},
+		{"the second of two", false, Shard{2, 2}, "g/shard-2", []string{b}},
+		{"the first of the changed", true, Shard{1, 2}, "g/shard-1", []string{a}},
+		{"the second of the changed: none", true, Shard{2, 2}, "g/shard-2", nil},
+	} {
+		o, _ := changedRun(t, true, "", Options{Base: "base", Changed: c.changed, Shard: c.shard, CI: true})
+		if o.Result != report.Passed || o.Name != c.name || !slices.Equal(ran(o), c.want) {
+			t.Errorf("%s: cell %s %s ran %v, want %s passed with %v (%s)", c.what, o.Name, o.Result, ran(o), c.name, c.want, o.Note)
+		}
+	}
+	whole := Cell{Cell: plan.Cell{Name: "own"}, Unit: &registry.Suite{Name: "own", Cmd: registry.Commands{{Line: "go test ./pkg/b"}}, Packages: &registry.Packages{Patterns: []string{"./pkg/..."}}}}
+	if _, err := Run(context.Background(), []Cell{whole}, Options{Shard: Shard{1, 2}}); err == nil || !strings.Contains(err.Error(), "own has none to deal") {
+		t.Errorf("a cell that takes no packages: %v, want a refusal", err)
+	}
+	if _, err := Run(context.Background(), nil, Options{Shard: Shard{1, 2}, Coverage: true}); err == nil || !strings.Contains(err.Error(), "cannot combine with --shard") {
+		t.Errorf("--coverage: %v, want a refusal", err)
 	}
 }
 

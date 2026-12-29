@@ -724,15 +724,21 @@ jobs:
   # decision: their names keep "1.26.x", the check names the ruleset requires;
   # both run go.mod's toolchain.
   unit:
-    name: Unit Tests (1.26.x)
+    name: Unit Tests (1.26.x) ${{ matrix.shard }}/2
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.fixed), 'unit')) }}
     runs-on: ubuntu-latest
-    # go test caps each package at 25m of test time, but the suite's wall time,
-    # with builds and the -race runs of every package, now reaches 42m, and the
-    # setup, unit/whole-tree and the report add 7m. This catches a wedged setup,
-    # and stays under the 120m the merge queue waits.
+    # go test caps each package at 25m of test time. The suite's wall time over
+    # one runner reached 42m, so each shard takes about half of it, and the
+    # setup, the steps after the suite and the report add some 7m. This catches
+    # a wedged setup, and stays under the 120m the merge queue waits.
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # The packages, dealt over two runners; the steps after the suite run
+        # on one of them each.
+        shard: [1, 2]
     steps:
       # A pull request's run compares with origin/<base>, which only a full
       # checkout has.
@@ -763,7 +769,8 @@ jobs:
       - name: Run the suite
         env:
           CHANGED: ${{ github.event_name == 'pull_request' && 'true' || '' }}
-        run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
+          SHARD: ${{ matrix.shard }}
+        run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --shard "$SHARD/2" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
 
       # The suite has no known file, so dt reports a skip without failing the
       # cell. An installation test that skipped on the journal's platform check
@@ -771,7 +778,7 @@ jobs:
       - name: Fail on an installation test the platform check skipped
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          if grep -l "platform check refuses the mount" test/harness/results/*/unit/go-test-*.json; then
+          if grep -l "platform check refuses the mount" test/harness/results/*/unit-shard-*/go-test-*.json; then
             echo "::error::installation tests skipped: the journal's platform check refused TMPDIR's mount"
             exit 1
           fi
@@ -783,68 +790,89 @@ jobs:
       # to being plan cells when the ruleset requires gate. Each runs even when
       # a step before it failed.
       - name: Run unit/journal-index
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 }}
         run: '"$RUNNER_TEMP/dt" run unit/journal-index --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/journal-plant
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 }}
         run: '"$RUNNER_TEMP/dt" run unit/journal-plant --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/journal-conformance-norace
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 }}
         run: '"$RUNNER_TEMP/dt" run unit/journal-conformance-norace --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/adapter-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/adapter-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/nfs-pipeline-bench
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/nfs-pipeline-bench --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/carver-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/carver-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/carver-rows
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/carver-rows --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/transform-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/transform-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/remote-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/remote-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/engine-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/engine-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/vfs-allocs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/vfs-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/whole-tree
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/whole-tree --tier "$TIER" --ci --retry "$RETRY"'
 
       # Nothing else links the commands: the data-path suites that build them
       # are dropped by the plan's skip.
       - name: Build the commands
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: go build ./cmd/...
 
       # This job installs no FoundationDB client, so a build and a vet of the
       # whole tree with cgo on prove that only the foundationdb tag links it.
       - name: Build and vet without the FoundationDB client
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: CGO_ENABLED=1 go build ./... && CGO_ENABLED=1 go vet ./...
 
       - *report
-      - *upload
-      - *go-save
+
+      - name: Upload results
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dt-run-${{ github.job }}-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: test/harness/results/
+          if-no-files-found: ignore
+
+      # decision: one shard saves the caches, since the entry is over 5 GiB and
+      # the repository's caches share 10. It builds the other shard's tests
+      # first, so the entry serves both; only a push saves, and no merge waits
+      # for a push's run.
+      - name: Build the other shard's tests for the cache
+        if: github.event_name == 'push' && matrix.shard == 1
+        run: go test -race -run '^$' -exec true ./pkg/... ./internal/... ./cmd/... ./test/... ./bench/...
+
+      - name: Save the Go caches
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.go.outputs.cache-hit != 'true' && steps.go.outputs.key != ''
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
 
   integration:
     name: Integration Tests (1.26.x)
@@ -1005,7 +1033,7 @@ jobs:
         run: |
           shopt -s nullglob
           runs=("$RUNNER_TEMP"/results/dt-run-*/*/summary.json)
-          cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
+          cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + ($f | map(if . == "unit" then "unit/shard-1", "unit/shard-2" else . end)) | unique | join(",")')
           "$RUNNER_TEMP/dt" report --failures --post "$cells" "${runs[@]%/summary.json}"
 
   # On the schedule only, after gate, one conformance score for the whole run:
@@ -1060,7 +1088,7 @@ jobs:
             echo "No conformance run uploaded results." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
+          cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + ($f | map(if . == "unit" then "unit/shard-1", "unit/shard-2" else . end)) | unique | join(",")')
           planned=()
           [ -z "$cells" ] || planned=(--planned "$cells")
           "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack-thread --link "$RUN_URL" \

@@ -541,7 +541,8 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
   image files, anything under `docs/` but Go source, module and workspace files and
   `vendor/modules.txt`) plans no cells. The suites
   with `paths` (`e2e/kerberos` and `e2e/cross-protocol`) run only when the change touches their
-  files. The `unit` cell tests only the packages the change touched.
+  files. The `unit` cell tests only the packages the change touched, over two runners
+  (`dt run unit --shard 1/2` and `2/2`).
 - **Always:** Repo Checks, ShellCheck and the secret scan (gitleaks).
 - **Unless the change is documentation alone:** Go Checks and CodeQL's `Analyze (go)`. On such a
   change Go Checks is skipped and `Analyze (go)` passes without analysing, in the merge queue too;
@@ -1727,6 +1728,7 @@ Flags:
       --s3-allocs[=true|false]                    run the suite's s3-allocs option
       --samba[=true|false]                        run the suite's samba option
       --second-user[=true|false]                  run the suite's second-user option
+      --shard string                              test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt in turn, after --changed or --packages narrowed them; the cell is named CELL/shard-I
       --skip strings                              skip these suites of the group
       --smb[=true|false]                          run the suite's smb option
       --smb21[=true|false]                        run the suite's smb21 option

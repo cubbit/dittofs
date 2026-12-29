@@ -1293,6 +1293,7 @@ workflow's.
 | `--base REF` | the ref `{base}` stands for in the commands that use it, instead of the base dt finds (`origin/develop` here, the event's in CI); a ref that names no commit in the checkout stops the run before any cell starts |
 | `--changed` | where a cell's `packages` gives patterns and each of its commands takes `{packages}`, `{packages}` holds only the packages they match with a file committed since `{base}` (`git diff BASE...HEAD`; edits not committed don't count): a Go file counts for its own directory's package, and any other file, or one under a directory Go doesn't build (`testdata`, or a name that begins with `.` or `_`), for the nearest package above it, as an embedded file does. A package outside the patterns, one the change deletes or one whose files all need a build tag isn't tested; every package is, with no `{base}`, with `go.mod`, `go.sum` or `go.work` changed, or with a changed file that no package is above, since any test may read it, as `cmd/dt`'s read its scripts and `cmd/gendocs`'s walk `docs/`. With none changed, the commands are skipped and the cell passes, as without `{base}` (§4.8); a diff that fails leaves it not run. A change to a package doesn't test the packages that import it: the merge queue's full run does, and the push's after it |
 | `--packages` | holds only the packages given, in every cell whose `packages` gives patterns and each of whose commands takes `{packages}`, whatever `--changed` and `{base}` would have picked: a caller that picks its own packages — the pre-push hook — never pays the widening to every package that a changed file in no package brings. A cell that doesn't take `{packages}` keeps its own commands. A package that fails to build fails the cell, as a pattern's does |
+| `--shard I/N` | deals the packages with tests that `{packages}` would hold, after `--changed` or `--packages`, over N runs and holds the I-th's; the cell is named `CELL/shard-I`, and a shard left with none passes with nothing to check. A cell whose `packages` gives no patterns, or with a command that takes no `{packages}`, is refused, and so is `--coverage` |
 | `--coverage` | a go-json cell that runs as the user writes one profile per command on the first pass, in set mode over `./pkg/...` and `./internal/...`, and dt merges them into the cell's `{out}/coverage.txt`; drops `-race`. The base cell of a root go-json suite instead builds a covered `dfs` under `{bin}/cover` (with `cmd/dfs` in `-coverpkg`), forwards `GOCOVERDIR`, and converts its counters with `go tool covdata textfmt`. A retry adds nothing to the profile. Refused with `--changed` or `--packages`, inside `dtc`, for a cell that is not go-json, an option or fixture cell that needs root, has a `dir`, names tests or carries its own cover flags, and for a suite that plans more than one cell |
 
 | Exit status | Meaning |
@@ -1956,8 +1957,11 @@ One workflow, `tests.yml`, runs every registered suite:
   annotation gates a change (`codecov.yml`), so the upload only keeps the per-component trend.
   A week whose suite wrote no profile is recorded as partial and uploaded not at all.
   `Unit Tests (1.26.x)` runs `unit` with `--changed` on a pull request, from a checkout with the
-  whole history so its base resolves; the merge queue and a push run every package. No job
-  uploads coverage for a change. A fixed job's artifact is `dt-run-SUITE-ATTEMPT`, and `gate`
+  whole history so its base resolves; the merge queue and a push run every package. It runs over
+  two runners, `--shard 1/2` and `--shard 2/2`, since the suite outgrew one; the steps after the
+  suite run on one of them each. No job
+  uploads coverage for a change. A fixed job's artifact is `dt-run-SUITE-ATTEMPT`, a shard's
+  `dt-run-SUITE-shard-I-ATTEMPT`, and `gate`
   needs every fixed job, so its report has theirs too. On a push to develop,
   `{base}` is the commit before the push, so the commit checks still cover commits pushed straight
   to develop. The merge queue squashes a pull request under its title, so `pr-title.yml` runs

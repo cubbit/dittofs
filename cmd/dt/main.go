@@ -246,14 +246,12 @@ func newPlan() *cobra.Command {
 
 // shardCells keeps the I-th of N slices of the cells, dealt in turn.
 func shardCells(cells []plan.Cell, spec string) ([]plan.Cell, error) {
-	is, ns, ok := strings.Cut(spec, "/")
-	i, err1 := strconv.Atoi(is)
-	n, err2 := strconv.Atoi(ns)
-	if !ok || err1 != nil || err2 != nil || n < 1 || i < 1 || i > n {
-		return nil, fmt.Errorf("--shard %q: expected I/N with 1 <= I <= N", spec)
+	part, err := run.ParseShard(spec)
+	if err != nil {
+		return nil, err
 	}
 	var out []plan.Cell
-	for j := i - 1; j < len(cells); j += n {
+	for j := part.I - 1; j < len(cells); j += part.N {
 		out = append(out, cells[j])
 	}
 	return out, nil

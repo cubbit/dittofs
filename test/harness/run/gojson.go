@@ -884,6 +884,28 @@ func changedPackages(root, base string, patterns []string) ([]string, error) {
 	return slices.Compact(changed), nil
 }
 
+// shardPackages lists shard s of the packages with tests the patterns match,
+// dealt in turn from go list's order, so each is in one shard and a shard takes
+// some of every tree. One with no tests is left out: a shard of those alone
+// would run nothing, which is a cell not run.
+//
+// ponytail: dealt by count, not by how long each package takes. Deal the
+// longest first, from past runs' times, if one shard is seen to run much
+// longer than the others.
+func shardPackages(root string, patterns []string, s Shard) ([]string, error) {
+	list, err := output(root, "go", slices.Concat([]string{"list", "-e", "-f", "{{if or .TestGoFiles .XTestGoFiles .Error}}{{.ImportPath}}{{end}}"}, patterns)...)
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %w", strings.Join(patterns, " "), err)
+	}
+	var pkgs []string
+	for i, pkg := range strings.Fields(list) {
+		if i%s.N == s.I-1 {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs, nil
+}
+
 // output runs name with args in dir and returns its standard output, or an
 // error that carries its standard error.
 func output(dir, name string, args ...string) (string, error) {
