@@ -26,8 +26,8 @@ var callNames = [NumCalls]string{"get", "get_many", "scan", "before", "versions"
 // String is the call's metric label.
 func (c Call) String() string { return callNames[c] }
 
-// Observer is told what an Observed KV's transactions did. Every method is
-// called from the transaction's goroutine, so they must not block.
+// Observer is told what an Observed KV's transactions did. The transaction
+// waits for every method to return, so they must not block.
 type Observer interface {
 	// Begin is one Update starting, before the backend is called; its Done
 	// follows once it returns.
