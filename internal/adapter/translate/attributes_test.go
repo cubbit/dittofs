@@ -132,3 +132,62 @@ func TestSnapshotTokenAndVolumeSerial(t *testing.T) {
 		t.Errorf("the serial is %#x, want 0x12345678", got)
 	}
 }
+
+// Each time of a FileBasicInformation stays, is suspended, is resumed or is set,
+// and its attributes replace the four markers and no other flag (RFC 22 §9.3,
+// §16.3). What names nothing asks nothing.
+func TestBasicChange(t *testing.T) {
+	const at, suspend, resume = 116_444_736_000_000_000, math.MaxUint64, math.MaxUint64 - 1
+	const markers = vfs.FlagReadOnly | vfs.FlagHidden | vfs.FlagSystem | vfs.FlagArchive
+	var none vfs.Attrs
+	for _, c := range []struct {
+		name      string
+		info      FileInfo
+		directory bool
+		want      vfs.AttrChange
+		err       error
+	}{
+		{"nothing", FileInfo{}, false, vfs.AttrChange{}, nil},
+		{"a creation time", FileInfo{CreationTime: at + 1e7 + 5}, false, vfs.AttrChange{Attrs: none.WithBirth(time.Unix(1, 500))}, nil},
+		{"an access time", FileInfo{LastAccessTime: at - 5}, false, vfs.AttrChange{Attrs: none.WithAccess(time.Unix(-1, 999_999_500)), Suspend: vfs.TimeAccess}, nil},
+		{"a write time", FileInfo{LastWriteTime: 1}, false, vfs.AttrChange{Attrs: none.WithModify(time.Unix(-11_644_473_600, 100)), Suspend: vfs.TimeModify}, nil},
+		{"a change time", FileInfo{ChangeTime: at}, false, vfs.AttrChange{}, nil},
+		{"every time suspended", FileInfo{CreationTime: suspend, LastAccessTime: suspend, LastWriteTime: suspend, ChangeTime: suspend}, false, vfs.AttrChange{Suspend: vfs.TimeAccess | vfs.TimeModify}, nil},
+		{"every time resumed", FileInfo{CreationTime: resume, LastAccessTime: resume, LastWriteTime: resume, ChangeTime: resume}, false, vfs.AttrChange{Resume: vfs.TimeAccess | vfs.TimeModify}, nil},
+		{"one suspended and one resumed", FileInfo{LastAccessTime: suspend, LastWriteTime: resume}, false, vfs.AttrChange{Suspend: vfs.TimeAccess, Resume: vfs.TimeModify}, nil},
+		{"READONLY and SYSTEM", FileInfo{Attributes: 0x5}, false, vfs.AttrChange{Attrs: none.WithFlagsIn(vfs.FlagReadOnly|vfs.FlagSystem, markers)}, nil},
+		{"HIDDEN, ARCHIVE and DIRECTORY of a directory", FileInfo{Attributes: 0x32}, true, vfs.AttrChange{Attrs: none.WithFlagsIn(vfs.FlagHidden|vfs.FlagArchive, markers)}, nil},
+		{"NORMAL", FileInfo{Attributes: 0x80}, false, vfs.AttrChange{Attrs: none.WithFlagsIn(0, markers)}, nil},
+		{"bits no marker has", FileInfo{Attributes: 0xFFFFFF48}, false, vfs.AttrChange{Attrs: none.WithFlagsIn(0, markers)}, nil},
+		{"TEMPORARY on a directory", FileInfo{Attributes: 0x110}, true, vfs.AttrChange{}, ErrFileAttributes},
+		{"DIRECTORY on a file", FileInfo{Attributes: 0x10}, false, vfs.AttrChange{}, ErrFileAttributes},
+		{"a creation time of -3", FileInfo{CreationTime: resume - 1}, false, vfs.AttrChange{}, vfs.ErrInvalid},
+		{"an access time of -3", FileInfo{LastAccessTime: resume - 1}, false, vfs.AttrChange{}, vfs.ErrInvalid},
+		{"the most negative write time", FileInfo{LastWriteTime: 1 << 63}, false, vfs.AttrChange{}, vfs.ErrInvalid},
+		{"a change time of -3", FileInfo{ChangeTime: resume - 1}, false, vfs.AttrChange{}, vfs.ErrInvalid},
+	} {
+		if got, err := BasicChange(c.info, c.directory); !reflect.DeepEqual(got, c.want) || !errors.Is(err, c.err) || (err == nil) != (c.err == nil) {
+			t.Errorf("%s asks %+v, %v; want %+v, %v", c.name, got, err, c.want, c.err)
+		}
+	}
+	for _, filetime := range []uint64{1, at - 1, at, at + 1, math.MaxInt64} {
+		ch, err := BasicChange(FileInfo{LastWriteTime: filetime}, false)
+		if back := Filetime(ch.Modify); err != nil || back != filetime {
+			t.Errorf("the write time %d is stored as %v, %v, which reads back %d", filetime, ch.Modify, err, back)
+		}
+	}
+}
+
+// An allocation size is its whole units of 4096 bytes, as far as a size goes.
+func TestEndOfAllocation(t *testing.T) {
+	for n, want := range map[uint64]int64{0: 0, 1: 4096, 4096: 4096, 4097: 8192, math.MaxInt64 - 4095: math.MaxInt64 - 4095, math.MaxInt64: math.MaxInt64} {
+		if got, err := EndOfAllocation(n); got != want || err != nil {
+			t.Errorf("an allocation of %d bytes ends a file at %d, %v; want %d", n, got, err, want)
+		}
+	}
+	for _, n := range []uint64{1 << 63, math.MaxUint64} {
+		if _, err := EndOfAllocation(n); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("an allocation of %#x: %v, want ErrInvalid", n, err)
+		}
+	}
+}

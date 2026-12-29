@@ -90,6 +90,12 @@ const (
 	FlagSparse   = entity.FlagSparse
 )
 
+// The times a TimeMask names.
+const (
+	TimeModify = entity.TimeModify
+	TimeAccess = entity.TimeAccess
+)
+
 // The flags a ShareInfo's SMB holds, each the store's, so an adapter names
 // them from here. A share hidden from enumeration is ShareInfo.Hidden.
 const (
@@ -412,6 +418,9 @@ type Page struct {
 // transaction: a set naming the access list is stored as sent, and only
 // setuid, setgid and sticky are then taken from the mode.
 //
+// ShrinkOnly is ErrInvalid unless the change sets a size, which it judges as any
+// other and drops where the file is no longer than it.
+//
 // IgnoreReadOnly and DeleteNow are ErrInvalid unless DeleteOnClose is set and
 // true. With IgnoreReadOnly the read-only marker does not refuse the delete
 // through an open granted write attributes. DeleteNow unlinks the open's
@@ -425,6 +434,7 @@ type AttrChange struct {
 	DeleteOnClose   *bool
 	IgnoreReadOnly  bool
 	DeleteNow       bool
+	ShrinkOnly      bool
 	Suspend, Resume TimeMask
 	ModeMask        *uint32
 	ACL             *ACLSet
