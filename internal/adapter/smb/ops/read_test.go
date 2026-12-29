@@ -75,19 +75,23 @@ func TestTheRightAReadNeeds(t *testing.T) {
 }
 
 // A Read that fails after some bytes answers them where they reach MinimumCount,
-// and its own error otherwise, with no byte: never the end of the file.
+// and its own error otherwise, with no byte: never the end of the file, and damaged
+// content told from a device that failed.
 func TestAReadThatFailsPartWay(t *testing.T) {
+	const statusFileCorrupt core.Status = 0xC0000102
 	content := pattern(10)
 	f := newOpenFile(t, content)
-	for _, failed := range []error{vfs.ErrUnavailable, vfs.ErrIO, vfs.ErrCorrupt, vfs.ErrLost} {
+	for failed, refused := range map[error]core.Status{
+		vfs.ErrUnavailable: statusIODeviceError, vfs.ErrIO: statusIODeviceError, vfs.ErrCorrupt: statusFileCorrupt, vfs.ErrLost: statusIODeviceError,
+	} {
 		for _, c := range []struct {
 			read   int
 			least  uint32
 			status core.Status
 		}{
-			{0, 0, statusUnexpectedIOError},
-			{3, 4, statusUnexpectedIOError},
-			{3, 11, statusUnexpectedIOError},
+			{0, 0, refused},
+			{3, 4, refused},
+			{3, 11, refused},
 			{4, 4, 0},
 			{1, 0, 0},
 		} {
