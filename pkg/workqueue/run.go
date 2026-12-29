@@ -212,12 +212,17 @@ func (r *run) finish() {
 // the loop, though another Stop still waits: a Run that never returns then fails
 // liveness, and shows in Stats as overdue.
 // It ends a running Rebuild's ctx too, but does not join it: see SetTenant. It
-// returns ctx's error if ctx ends first; nothing is dispatched after the call
-// either way.
+// returns ctx's error if ctx ends with a Run still in flight; nothing is
+// dispatched after the call either way, so it ends every source's 5-minute stall.
 func (s *Scheduler) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopped {
 		s.stopped = true
+
+		for _, so := range s.sources {
+			so.stalled, so.stallAt = nil, 0
+		}
+
 		s.cancel()
 		s.wakeUp()
 	}
@@ -235,10 +240,30 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	case <-joined:
 		return nil
 	case <-ctx.Done():
-		s.mu.Lock()
-		s.gaveUp = true
-		s.mu.Unlock()
+		if !s.giveUp() {
+			// Only the dispatcher is left, and it waits for nothing.
+			<-joined
+
+			return nil
+		}
 
 		return ctx.Err()
 	}
+}
+
+// giveUp ends the idle reports of a Stop whose ctx ended, and reports false,
+// changing nothing, if no run is in flight.
+func (s *Scheduler) giveUp() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, so := range s.sources {
+		if len(so.runs) > 0 {
+			s.gaveUp = true
+
+			return true
+		}
+	}
+
+	return false
 }

@@ -672,6 +672,40 @@ func TestOverdueAfterStopGaveUp(t *testing.T) {
 	})
 }
 
+// Nothing is dispatched after Stop, so every source stalled before it is stalled
+// no more, though their runs are still out.
+func TestStopClearsTheStall(t *testing.T) {
+	inBubble(t, runs(1, longRun), func(t *testing.T, r *watched) {
+		first, other := r.src, r.s.Register(r.w, runs(1, longRun))
+
+		if err := r.s.SetTenant(context.Background(), other, tenantB, validTenant()); err != nil {
+			t.Fatalf("SetTenant in the other source = %v, want nil", err)
+		}
+
+		r.start(tenantA)
+
+		post := func(n byte) {
+			r.post(key(tenantA, n), 0)
+			r.s.Post(other, workqueue.Item{Key: key(tenantB, n)})
+		}
+
+		post(1)
+		r.nextOf(tenantA, tenantB)
+		post(2)
+		wantStalled := func(when string, want bool) {
+			r.src = first
+			r.wantAlarm(when, tenantA, alarm{stalled: want})
+			r.src = other
+			r.wantAlarm(when, tenantB, alarm{stalled: want})
+		}
+
+		r.advance(stallAfter)
+		wantStalled("before Stop", true)
+		r.giveUp()
+		wantStalled("Stop gave up", false)
+	})
+}
+
 // The late return of a cancelled tenant's run turns the loop as any other's.
 func TestCancelledRunTurnsTheLoopAfterStop(t *testing.T) {
 	inBubble(t, runs(1, longRun), func(_ *testing.T, r *watched) {
@@ -723,6 +757,57 @@ func TestStopWithEverySlotOverdueIsLive(t *testing.T) {
 		r.failsLive("Stop gave up")
 		healthy.finish()
 		r.wantLive("the other source's run returned late", true)
+	})
+}
+
+// A Stop with no run in flight has nothing to give up on, even with its ctx
+// ended: it returns nil, so its caller closes the loop.
+func TestStopWithNoRunIgnoresItsCtx(t *testing.T) {
+	inBubble(t, runs(1, longRun), func(t *testing.T, r *watched) {
+		r.start(tenantA)
+		r.post(key(tenantA, 1), 0)
+		r.next("the run").finish()
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if err := within(t, r.stop(ctx), "Stop return"); err != nil {
+			t.Errorf("Stop = %v, want nil", err)
+		}
+
+		r.wantExited("Stop returned", true)
+	})
+}
+
+// Nor does it return before the dispatcher has left, which may still turn the
+// loop its caller is about to close.
+func TestStopWithNoRunJoinsTheDispatcher(t *testing.T) {
+	inBubble(t, runs(1, longRun), func(t *testing.T, r *watched) {
+		r.start(tenantA)
+
+		held, release := r.passes.Hold()
+		within(t, held, "held dispatcher pass")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		errc := r.stop(ctx)
+
+		select {
+		case err := <-errc:
+			t.Errorf("Stop = %v with the dispatcher in a pass, want no return", err)
+			release()
+
+			return
+		default:
+		}
+
+		release()
+
+		if err := within(t, errc, "Stop return"); err != nil {
+			t.Errorf("Stop = %v, want nil", err)
+		}
 	})
 }
 

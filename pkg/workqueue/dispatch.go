@@ -34,10 +34,11 @@ func (s *Scheduler) wakeUp() {
 	}
 }
 
-// dispatch is the instance's one dispatcher. Each pass dispatches every entry
-// due that the bounds let run and reports on the loop, then it waits for a wake
-// or for the next time a pass has something to do. After Stop it dispatches
-// nothing, and goes on until the last run has returned.
+// dispatch is the instance's one dispatcher. Each pass reports on the loop and,
+// if it was woken or an entry's time came, dispatches every entry due that the
+// bounds let run. Then it waits for a wake or for the next time a pass has
+// something to do. After Stop it dispatches nothing, and goes on until the last
+// run has returned.
 func (s *Scheduler) dispatch() {
 	defer close(s.exited)
 
