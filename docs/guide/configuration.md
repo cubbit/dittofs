@@ -321,30 +321,38 @@ The stack runs `dfs init` once, so a stack created before its config file named 
 protocol key has no such file, and the `dittofs` service stops with
 `the protocol key: keyprovider: read key file: open /data/state/protocol.key`.
 From your clone, with the program of step 1, write the key under the stack's
-passphrase, which the first command reads from the stack itself, put it in the state
-volume for the container's user, and start again:
+passphrase, which the first command reads from the stack itself (the last line, after
+any image build log), put it in the state volume for the container's user, and start
+again:
 
 ```bash
 export DITTOFS_ENCRYPTION_PASSPHRASE="$(docker compose run --rm --no-deps -T \
-  --entrypoint sh init -c 'printf %s "$DITTOFS_ENCRYPTION_PASSPHRASE"' </dev/null)"
+  --entrypoint sh init -c 'printf "\n%s" "$DITTOFS_ENCRYPTION_PASSPHRASE"' </dev/null |
+  tail -n 1)"
 go run /tmp/dfs-keygen/main.go /tmp/protocol.key &&
-docker compose run --rm --no-deps -T --user 0 --entrypoint sh init -c \
-  'set -eC; umask 077; cat > /data/state/protocol.key; chown 65532:65532 /data/state/protocol.key' \
-  < /tmp/protocol.key &&
+docker compose run --rm --no-deps -T --user 0 -v /tmp/protocol.key:/new.key:ro \
+  --entrypoint sh init -c \
+  'set -e; umask 077; cd /data/state; trap "rm -f protocol.key.new" EXIT
+   cp /new.key protocol.key.new; chown 65532:65532 protocol.key.new
+   ln protocol.key.new protocol.key' </dev/null &&
 docker compose up -d
 ```
 
-Once the node is up, copy `/tmp/protocol.key` off the host and delete it from `/tmp`. If
-the block stops at a file that exists, it has not changed that file:
+If the block stops at a file that exists, it has not changed that file:
 
-- `open /tmp/protocol.key: file exists`: an earlier try left it, and it may be the key
-  the stack has now. Do not delete it. Rename it to `/tmp/protocol-earlier.key` and run
-  the block again. If the block then runs to the end, nothing uses the earlier file:
-  delete it.
-- `can't create /data/state/protocol.key: File exists`: the stack already has a protocol
-  key, and nothing uses the new `/tmp/protocol.key`: delete that one. If you renamed an
-  earlier file, it may be the stack's key: copy it off the host before you delete it.
-  Then run `docker compose up -d`.
+- `open /tmp/protocol.key: file exists`: an earlier try left it. Delete it and run the
+  block again. If that key reached the stack, the state volume has it.
+- `ln: protocol.key: File exists`: the stack already has a protocol key. Run
+  `docker compose up -d`.
+
+Once the node is up, take the copy to keep from the state volume, because the file in
+`/tmp` may be from a try that did not reach it:
+
+```bash
+docker compose cp dittofs:/data/state/protocol.key /tmp/protocol.key
+```
+
+Copy `/tmp/protocol.key` off the host, then delete it from `/tmp`.
 
 ## The state and runtime directories
 
