@@ -1113,6 +1113,31 @@ func (f *commitFault) At(op string, key []byte) (time.Duration, int, error) {
 	return 0, 0, errInjected
 }
 
+// clockRuns moves the node's clock with the host's until the test ends. A
+// clone rebuilt at a restart is retried a backoff of the node's clock later
+// when open state does not serve its source yet, so on a clock that stands
+// still the clone, and every call it holds, would wait for ever.
+func (n *cloneNode) clockRuns(t *testing.T) {
+	t.Helper()
+	const step = 100 * time.Millisecond
+	stop, done := make(chan struct{}), make(chan struct{})
+	clock := n.h.Clock()
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(step)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				clock.Advance(step)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop); <-done })
+}
+
 // RFC 21 section 13's "copy and clone": a crash at the clone's metadata
 // commit, with the commit refused, leaves the destination all new once its
 // journal marker is rebuilt, never a mix and never the old content.
@@ -1140,6 +1165,7 @@ func TestNFSCrashMidCloneLeavesTheDestinationWhole(t *testing.T) {
 		t.Fatalf("Start after the crash: %v", err)
 	}
 	caughtUp(t, n.h)
+	n.clockRuns(t)
 
 	after := n.session(t, "crash-after", 1)
 	got := after.read(t, 0, dst, 0, size, "the destination after the crash")
