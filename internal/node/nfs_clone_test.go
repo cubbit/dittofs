@@ -1116,7 +1116,7 @@ func (f *commitFault) At(op string, key []byte) (time.Duration, int, error) {
 // clockRuns moves the node's clock with the host's until the test ends. A
 // clone rebuilt at a restart is retried a backoff of the node's clock later
 // when open state does not serve its source yet, so on a clock that stands
-// still the clone, and every call it holds, would wait for ever.
+// still the clone never ends, and a call behind it runs into its deadline.
 func (n *cloneNode) clockRuns(t *testing.T) {
 	t.Helper()
 	const step = 100 * time.Millisecond
@@ -1160,12 +1160,12 @@ func TestNFSCrashMidCloneLeavesTheDestinationWhole(t *testing.T) {
 	case <-time.After(heldBackstop):
 		t.Fatalf("the CLONE's metadata commit was not attempted within %v", heldBackstop)
 	}
+	n.clockRuns(t)
 	n.h.Crash(t)
 	if err := n.h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start after the crash: %v", err)
 	}
 	caughtUp(t, n.h)
-	n.clockRuns(t)
 
 	after := n.session(t, "crash-after", 1)
 	got := after.read(t, 0, dst, 0, size, "the destination after the crash")
