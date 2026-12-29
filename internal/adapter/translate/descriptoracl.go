@@ -29,8 +29,8 @@ type DescriptorSet struct {
 
 // The parts of a descriptor a RefusedError names.
 const (
-	partOwner = "owner"
-	partGroup = "group"
+	PartOwner = "owner"
+	PartGroup = "group"
 )
 
 // descriptorFlags maps each entry flag by name to its AceFlags bit (RFC 22
@@ -240,8 +240,34 @@ func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDN
 	if err != nil {
 		return DescriptorSet{}, Normalised{}, err
 	}
+	return d.sets(ctx, p, n)
+}
+
+// NewFileFromDescriptor is what the self-relative security descriptor sd, sent
+// with a create, sets of the file made, as ACLFromDescriptor gives it of the
+// parts sd holds, no request naming them: its owner and its group, and each
+// list whose present bit is set (RFC 22 §11). A part it does not hold is not
+// set, so the file has the one the create gives it.
+func NewFileFromDescriptor(ctx context.Context, sd []byte, n SIDNames) (DescriptorSet, Normalised, error) {
+	d, err := decodeDescriptor(sd)
+	if err != nil {
+		return DescriptorSet{}, Normalised{}, err
+	}
+	p := DescriptorParts{Owner: d.owner != "", Group: d.group != ""}
+	if d.dacl.state != listAbsent {
+		p.ACL |= vfs.ACLAccess
+	}
+	if d.sacl.state != listAbsent {
+		p.ACL |= vfs.ACLAudit
+	}
+	return d.sets(ctx, p, n)
+}
+
+// sets is what d sets of the parts p names.
+func (d *descriptor) sets(ctx context.Context, p DescriptorParts, n SIDNames) (DescriptorSet, Normalised, error) {
 	set := vfs.ACLSet{Parts: vfs.ACLListFlags | vfs.ACLFoldOwner}
 	var lists []namedList
+	var err error
 	if p.ACL&vfs.ACLAccess != 0 {
 		set.Parts |= vfs.ACLAccess
 		lists = append(lists, namedList{"DACL", &d.dacl, daclControl, false, &set.ACL.Entries, &set.ACL.Flags})
@@ -252,9 +278,9 @@ func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDN
 	}
 	switch {
 	case p.Owner && d.owner == "":
-		return DescriptorSet{}, Normalised{}, refusedPart(reasonAbsent, partOwner, vfs.ErrInvalid)
+		return DescriptorSet{}, Normalised{}, refusedPart(reasonAbsent, PartOwner, vfs.ErrInvalid)
 	case p.Group && d.group == "":
-		return DescriptorSet{}, Normalised{}, refusedPart(reasonAbsent, partGroup, vfs.ErrInvalid)
+		return DescriptorSet{}, Normalised{}, refusedPart(reasonAbsent, PartGroup, vfs.ErrInvalid)
 	}
 	for _, l := range lists {
 		if err := l.check(); err != nil {
@@ -264,12 +290,12 @@ func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDN
 	f := finder{n: n, seen: map[string]vfs.Principal{}}
 	var out DescriptorSet
 	if p.Owner {
-		if out.Owner, err = f.part(ctx, partOwner, d.owner); err != nil {
+		if out.Owner, err = f.part(ctx, PartOwner, d.owner); err != nil {
 			return DescriptorSet{}, Normalised{}, err
 		}
 	}
 	if p.Group {
-		if out.Group, err = f.part(ctx, partGroup, d.group); err != nil {
+		if out.Group, err = f.part(ctx, PartGroup, d.group); err != nil {
 			return DescriptorSet{}, Normalised{}, err
 		}
 	}

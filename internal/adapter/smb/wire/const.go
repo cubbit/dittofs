@@ -137,8 +137,11 @@ const (
 	StatusFileLockConflict       = 0xC0000054
 	StatusLockNotGranted         = 0xC0000055
 	StatusDeletePending          = 0xC0000056
+	StatusInvalidOwner           = 0xC000005A
+	StatusInvalidPrimaryGroup    = 0xC000005B
 	StatusPrivilegeNotHeld       = 0xC0000061
 	StatusLogonFailure           = 0xC000006D
+	StatusInvalidSecurityDescr   = 0xC0000079
 	StatusRangeNotLocked         = 0xC000007E
 	StatusDiskFull               = 0xC000007F
 	StatusInsufficientResources  = 0xC000009A
