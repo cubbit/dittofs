@@ -232,7 +232,7 @@ func testRenameLandedAfterItsDirectoriesWereRead(t *testing.T, kvo Opener) {
 	to, _ := f.create(f.admin, f.root, "to", directory(0o755))
 	_, file := f.create(f.admin, from, "a", regular(0o644))
 	// A change of its own attributes folds in the time the create left it.
-	_, err := files.SetAttrs(ctx, f.admin, from, entity.Attrs{}.WithMode(0o700), nil, nil)
+	_, err := files.SetAttrs(ctx, f.admin, from, entity.Attrs{}.WithMode(0o700), nil, nil, nil)
 	must(t, err)
 
 	release := store.HoldCommit(errors.New("no reply yet"))
