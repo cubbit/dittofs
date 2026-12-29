@@ -821,6 +821,41 @@ func TestIdleSourceGetsNoCredit(t *testing.T) {
 	}
 }
 
+// A source back from idle has joined the order before the first pick, not only
+// after it: it takes one launch, not two, before the other source's turn.
+func TestIdleSourceJoinsBeforeTheFirstPick(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// Weight 3 beside 1: the two passes never tie at the second pick.
+	r := newLimitedRig(t, roomyWorkload(40), limits(40, 1, 3))
+	idle := r.s.Register(roomyWorkload(10), limits(10, 1, 1))
+	log := workqueue.WatchLaunches(r.s)
+
+	r.setWeight(r.src, tenantA, 1)
+	r.setWeight(idle, tenantA, 1)
+	r.s.Start()
+	r.pass()
+
+	r.queue(r.src, tenantA, 0, 30, 0)
+	r.pass()
+
+	r.queue(r.src, tenantA, 30, 5, time.Second)
+	r.queue(idle, tenantA, 0, 5, time.Second)
+	r.pass()
+	r.clk.Advance(time.Second)
+	r.pass()
+
+	launches := log.Launches()
+	if len(launches) != 40 {
+		t.Fatalf("launches = %d, want 40", len(launches))
+	}
+
+	if first, second := launches[30].Source, launches[31].Source; first != idle || second != r.src {
+		t.Errorf("the first two launches after the wait are from sources %d and %d, want %d then %d",
+			first, second, idle, r.src)
+	}
+}
+
 // A tenant, or a source, whose queue every pass empties and that has a new entry
 // before the next pass is idle between the two: however many passes that lasts,
 // it takes only its share once it has real work.

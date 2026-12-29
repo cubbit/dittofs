@@ -132,10 +132,13 @@ func (s *Scheduler) wait(now time.Duration) time.Duration {
 // weights only order the launches: no source with a run free waits for another.
 // It returns a nil tenant once the bounds, or the entries due, allow no more.
 //
-// ponytail: it scans a source's tenants, O(tenants) per launch, and counts
-// items, not Cost, so a source whose items are heavier gets more work per
-// share. Upgrade to a heap of passes when a profile at the engine's 10⁴ shards
-// shows the scan, and to Cost once a positive Rate is paced.
+// ponytail: it scans a source's tenants, O(tenants) per launch, and each pass
+// scans them all again for the weights with work and the next due time, so a
+// post or a done that launches nothing costs O(tenants) too. It counts items,
+// not Cost, so a source whose items are heavier gets more work per share.
+// Upgrade to a heap of passes and a kept sum of the weights when a profile at
+// the engine's 10⁴ shards shows the scans, and to Cost once a positive Rate is
+// paced.
 func (s *Scheduler) next(now time.Duration) (so *source, t *tenant) {
 	for _, c := range s.sources {
 		if so != nil && c.turn.pass >= so.turn.pass {
