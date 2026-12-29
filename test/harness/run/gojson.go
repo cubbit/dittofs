@@ -887,13 +887,14 @@ func changedPackages(root, base string, patterns []string) ([]string, error) {
 // shardPackages lists shard s of the packages with tests the patterns match,
 // dealt in turn from go list's order, so each is in one shard and a shard takes
 // some of every tree. One with no tests is left out: a shard of those alone
-// would run nothing, which is a cell not run.
+// would run nothing, which is a cell not run. The list is under -race, as the
+// tests run, so one whose tests are all in files of the race build is in it.
 //
 // ponytail: dealt by count, not by how long each package takes. Deal the
 // longest first, from past runs' times, if one shard is seen to run much
 // longer than the others.
 func shardPackages(root string, patterns []string, s Shard) ([]string, error) {
-	list, err := output(root, "go", slices.Concat([]string{"list", "-e", "-f", "{{if or .TestGoFiles .XTestGoFiles .Error}}{{.ImportPath}}{{end}}"}, patterns)...)
+	list, err := output(root, "go", slices.Concat([]string{"list", "-race", "-e", "-f", "{{if or .TestGoFiles .XTestGoFiles .Error}}{{.ImportPath}}{{end}}"}, patterns)...)
 	if err != nil {
 		return nil, fmt.Errorf("go list %s: %w", strings.Join(patterns, " "), err)
 	}

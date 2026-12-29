@@ -724,7 +724,7 @@ jobs:
   # decision: their names keep "1.26.x", the check names the ruleset requires;
   # both run go.mod's toolchain.
   unit:
-    name: Unit Tests (1.26.x) ${{ matrix.shard }}/2
+    name: Unit Tests (1.26.x) ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.fixed), 'unit')) }}
     runs-on: ubuntu-latest
@@ -769,8 +769,8 @@ jobs:
       - name: Run the suite
         env:
           CHANGED: ${{ github.event_name == 'pull_request' && 'true' || '' }}
-          SHARD: ${{ matrix.shard }}
-        run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --shard "$SHARD/2" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --shard "$SHARD" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
 
       # The suite has no known file, so dt reports a skip without failing the
       # cell. An installation test that skipped on the journal's platform check
@@ -860,15 +860,16 @@ jobs:
           if-no-files-found: ignore
 
       # decision: one shard saves the caches, since the entry is over 5 GiB and
-      # the repository's caches share 10. It builds the other shard's tests
-      # first, so the entry serves both; only a push saves, and no merge waits
-      # for a push's run.
+      # the repository's caches share 10: shard 2, whose steps build the whole
+      # tree without -race. It builds the other shard's tests first, so the
+      # entry serves both; only a push saves, and no merge waits for a push's
+      # run.
       - name: Build the other shard's tests for the cache
-        if: github.event_name == 'push' && matrix.shard == 1
+        if: github.event_name == 'push' && matrix.shard == 2
         run: go test -race -run '^$' -exec true ./pkg/... ./internal/... ./cmd/... ./test/... ./bench/...
 
       - name: Save the Go caches
-        if: github.event_name == 'push' && matrix.shard == 1 && steps.go.outputs.cache-hit != 'true' && steps.go.outputs.key != ''
+        if: github.event_name == 'push' && matrix.shard == 2 && steps.go.outputs.cache-hit != 'true' && steps.go.outputs.key != ''
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.go.outputs.path }}

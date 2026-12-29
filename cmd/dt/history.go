@@ -128,8 +128,19 @@ func estimate(planned []plan.Cell, runs []report.Run) (out []estimated, total fl
 	var sum time.Duration
 	for _, c := range planned {
 		e := estimated{Cell: c}
-		if n := counts[c.Name]; n != nil {
-			e.P50Minutes, sum = new(minutes(n.P50())), sum+n.P50()
+		n, p50 := counts[c.Name], time.Duration(0)
+		if n != nil {
+			p50 = n.P50()
+		} else {
+			// CI may run the cell in shards, each under a name of its own.
+			for name, shard := range counts {
+				if strings.HasPrefix(name, c.Name+"/shard-") {
+					n, p50 = shard, p50+shard.P50()
+				}
+			}
+		}
+		if n != nil {
+			e.P50Minutes, sum = new(minutes(p50)), sum+p50
 		} else {
 			missing++
 		}

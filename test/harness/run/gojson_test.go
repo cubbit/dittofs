@@ -469,6 +469,34 @@ func TestShardDealsPackages(t *testing.T) {
 	}
 }
 
+// Every package with tests is in exactly one shard, however many there are: one
+// whose tests are all external, or all in the race build, too.
+func TestShardPackages(t *testing.T) {
+	root, commit := changeModule(t)
+	commit(map[string]string{
+		"pkg/c/c.go":      "package c\n",
+		"pkg/c/c_test.go": "package c_test\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
+		"pkg/d/d.go":      "package d\n",
+		"pkg/d/d_test.go": "//go:build race\n\npackage d\n\nimport \"testing\"\n\nfunc TestD(t *testing.T) {}\n",
+		"pkg/e/e.go":      "package e\n",
+	})
+	want := []string{"example.com/m/pkg/a", "example.com/m/pkg/b", "example.com/m/pkg/c", "example.com/m/pkg/d"}
+	for n := 1; n <= len(want)+1; n++ {
+		var got []string
+		for i := 1; i <= n; i++ {
+			pkgs, err := shardPackages(root, []string{"./pkg/..."}, Shard{i, n})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, pkgs...)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%d shards hold %q, want %q", n, got, want)
+		}
+	}
+}
+
 // With nothing changed, the command is skipped and the cell passes with that
 // note, so the run exits 0, not 2 for having run nothing. No go test runs.
 func TestChangedNothingSkips(t *testing.T) {
