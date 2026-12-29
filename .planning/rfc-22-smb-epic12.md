@@ -501,6 +501,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
   §18 rows of §11 and of Appendix E's quota on `memory.New`.
 - **Acceptance criteria:**
   - One `Quota` call per answered SID that a principal holds, and none for a set.
+  - A SID is looked up with a call that carries no identity, so `Find` neither asks the directory nor
+    mints (RFC 22 Appendix E.1).
   - An entry is whole or absent: the reply never ends inside one.
 - **Tests:**
   - A user with a hard and a soft limit, one with none, and an unknown SID, in one list: three
@@ -511,6 +513,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     Catches an entry cut at the end of the buffer.
   - A long SID list and a buffer of one entry: one lookup and one `Quota` call. Catches every SID
     looked up for an answer that holds one.
+  - The SID of a directory account with no record, queried by a signed-in user: an entry of zeros, no
+    query of the directory and no record written. Catches a lookup made with the caller's own call.
   - A SID list whose length passes the buffer, or whose next offset points back:
     `STATUS_INVALID_PARAMETER`. The list is fuzzed. Catches an endless loop.
   - No SID list, then a start SID in its place: `STATUS_NO_MORE_ENTRIES`. Catches an answer that
@@ -573,11 +577,8 @@ A suggestion only: one pull request per subtask works as well.
 - **O2.** A quota query without a SID list asks for every quota of the volume, and RFC 17 has no
   call that lists them. D6 answers that there is none. Owner: unowned, as the SMB plan's deferral
   ledger (§6.5) says.
-- **O3.** `Find` can mint a principal record before the `SetAttr` that needs it is authorised, so a
-  refused set can leave a record behind. A `SecD` and a quota query by SID have the same effect,
-  and the quota query's lookups can each ask the directory, with no cap for a signed-in caller.
-  Owner: the RFC 18 plan, before T12.4b's `SET_INFO`, T12.4c's `SecD` and T12.5's quota rows close,
-  as the SMB plan's table of deferred points says.
+- **O3.** Settled: a set's lookups may mint before the set is authorised, by the `decision:` of
+  RFC 18 §4.4, and a quota query's ask the store alone, by that of RFC 22 Appendix E.1.
 - **O4.** Settled: RFC 22 §11 and §16.5 and RFC 17 §4.3 give the status of a refused
   system-security right and its cause. T12.4a adds the cause to the code
   and removes RFC 17's sentence on what the code answers today.

@@ -1760,8 +1760,8 @@ match its directory's realm.
 - **A SID with no principal behind it** — a user of a domain the installation
   does not know — is `ErrUnknownPrincipal` from `Find`; what a set naming one
   does is [RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)'s.
-  A SID of the directory's domain (§5.1) is asked of the directory first, and minted
-  only when `FindOpts.Mint` is set; otherwise `Find` answers
+  A SID of the directory's domain (§5.1) is asked of the directory, and minted,
+  only when `FindOpts.Mint` is set; otherwise `Find` asks nothing, answers
   `ErrUnknownPrincipal` and writes nothing.
 - **A principal shown over SMB with no SID** — a deleted one, or a bare number
   (§4.3) — is shown as the null SID `S-1-0-0`.
@@ -1771,6 +1771,15 @@ match its directory's realm.
 > caller that proved nothing write one record per directory account. Overturned
 > if an anonymous client is shown to need a stable principal for a SID it only
 > reads.
+
+> decision: a proven caller's lookup mints before the call that needs it is
+> authorised. An adapter turns a security descriptor's SIDs into principals
+> first, so a set the caller has no right to make can leave their records behind.
+> An ACL may name a user who never signed in, so the lookup has to mint, and
+> asking for the right first would protect nothing: `lsarpc` mints for any
+> proven caller, with no file involved. A record grants nothing by itself, and
+> the directory's accounts bound how many there can be. Overturned if a record
+> comes to grant something, or if `lsarpc` stops minting.
 
 > decision: a deleted principal is shown as the null SID, not as the SID it had,
 > because deleting a user drops its index rows
