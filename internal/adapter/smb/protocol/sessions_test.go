@@ -44,10 +44,14 @@ func sessionsConformance(t *testing.T, newRegistry func() registry) {
 		want(t, "where it is bound", b, id, onB)
 		none(t, "on a third connection", c, id)
 	})
-	t.Run("a session with no key is held", func(t *testing.T) {
+	t.Run("a session with no key is held where it was set up, until it ends", func(t *testing.T) {
 		r := newRegistry()
-		a := r.connect()
-		want(t, "a session with no key", a, r.setUp(a, Held{}), nil)
+		a, b := r.connect(), r.connect()
+		id := r.setUp(a, Held{})
+		want(t, "where it was set up", a, id, nil)
+		none(t, "on another connection", b, id)
+		r.end(id)
+		none(t, "once it ended", a, id)
 	})
 	t.Run("an ID of no session is not held", func(t *testing.T) {
 		r := newRegistry()
