@@ -3,6 +3,7 @@ package ops
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -80,5 +81,21 @@ func TestASetupIsAnsweredOnce(t *testing.T) {
 		if !ops[code].Unannounced {
 			t.Errorf("%s that lasts is sent an interim", name)
 		}
+	}
+}
+
+// A failure is passed on to the related requests after it from a command that makes what
+// they inherit, and from no other (RFC 22 §16.5). Catches a failed QUERY_INFO that
+// cancels the CLOSE after it, and a failed CREATE whose chain runs on with no file.
+func TestTheCommandsWhoseFailureTheirChainShares(t *testing.T) {
+	var got []uint32
+	for code, op := range Table(&Handlers{}).Ops {
+		if op.FailsRelated {
+			got = append(got, code)
+		}
+	}
+	slices.Sort(got)
+	if want := []uint32{3, 5}; !slices.Equal(got, want) { // TREE_CONNECT, CREATE
+		t.Errorf("the failures of commands %d are passed on, want those of %d", got, want)
 	}
 }
