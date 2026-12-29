@@ -132,15 +132,12 @@ func (s security) Unwrap(h core.Header, rec *resources.Buf, prev core.Header) (c
 		return v, err
 	}
 	// A tree that requires encryption refuses a request that came plain, under
-	// encryption, which MS-SMB2 3.3.4.1.4 asks of every reply on it. Once its
-	// session has ended there is none to run on, and no key to answer under.
+	// encryption, which MS-SMB2 3.3.4.1.4 asks of every reply on it.
 	switch {
 	case op == wire.CommandSessionSetup: // which names no tree
 		return v, s.hash(v, rec)
 	case v.tree == nil || !v.tree.Encrypt || !v.needsTree():
 		return v, nil
-	case v.held == nil:
-		return v, core.ErrNoSession
 	}
 	v.sealer = v.held.Sealer
 	return v, errPlain
@@ -184,6 +181,11 @@ func (s security) hash(v *header, rec *resources.Buf) error {
 // not sent: the session's key has gone, and the answer to an encrypted message is
 // not sent in the clear. In a plain record both are answered. Keep the record's
 // key for its later messages if a client is seen to send such a chain.
+//
+// decision: the nonces a client seals its records with are not kept, as Windows and
+// Samba keep none: what refuses a record that comes twice is its message IDs, which
+// a connection takes once each. Overturned if a session is found to need more than
+// each of its connections' own window.
 func (s security) unseal(v *header, rec *resources.Buf, p *header) (*header, error) {
 	var sealer *Sealer
 	switch {
@@ -244,7 +246,13 @@ func (s security) negotiate(v *header, rec *resources.Buf) error {
 
 // place finds the session and the tree v runs under: those of p, the one before
 // a related member, and else those its header names. A TREE_CONNECT names no tree,
-// nor does a header in the async form, which has no field for one.
+// nor does a header in the async form, which has no field for one. A session that
+// has ended has no tree, whatever the one before a related member ran under.
+//
+// decision: a request in the async form that is no CANCEL is not refused for its
+// form. It runs under no tree, so every row that needs one refuses it, and the check
+// that a tree's requests come encrypted has nothing to check. That holds while a row
+// that needs no tree reads no open of the session's; overturned by one that does.
 func (s security) place(v, p *header) {
 	switch {
 	case v.sealed: // unseal has its session
@@ -255,6 +263,7 @@ func (s security) place(v, p *header) {
 	}
 	v.held = s.conn.held(v.session)
 	switch {
+	case v.held == nil:
 	case p != nil:
 		v.tree = p.tree
 	case v.Op() != wire.CommandTreeConnect && v.h.Flags()&wire.FlagAsyncCommand == 0:
