@@ -232,7 +232,7 @@ func (q query) streams(ctx context.Context) (information, error) {
 		return &wire.FileStreamInformation{}, nil
 	}
 	if int(q.req.OutputBufferLength) < dataStreamLen {
-		return &wire.FileStreamInformation{}, errInfoCut
+		return nil, errInfoNone
 	}
 	return &wire.FileStreamInformation{Streams: []wire.FileStream{
 		{StreamSize: i.EndOfFile, StreamAllocationSize: i.AllocationSize, StreamName: dataStream},

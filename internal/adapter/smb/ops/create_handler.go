@@ -102,7 +102,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		}
 		return stopped(s, a.Name, err)
 	}
-	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
+	open.Tree, open.Ref, open.Access, open.Directory = t.ID, res.Ref, res.Granted, res.File.IsDir()
 	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
 	open.SequentialOnly = a.CreateOptions&wire.FileSequentialOnly != 0
 	open.Directory, open.Symlink = res.File.IsDir(), res.File.Type == vfs.TypeSymlink
