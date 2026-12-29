@@ -188,6 +188,18 @@ var vectors = []vector{
 		Persistent: 0x3837363534333231, Volatile: 0x4847464544434241, Input: unhex("08000000016100000000000002626300"),
 	}},
 	{"QUERY_INFO", true, "samba-info-queryinfo-ea-reply", 0x0311, &queryInfoResponse{Info: unhex("2d000000")}},
+	{"SET_INFO", false, "samba-info-setinfo-basic-request", 0x0311, &setInfoRequest{
+		InfoType: 1, Class: 4, Persistent: 0x109632b8, Volatile: 0xcd24680e,
+		Info: unhex("ffffffffffffffffffffffffffffffff0000000000000000ffffffffffffffff2100000000000000"),
+	}},
+	{"SET_INFO", false, "samba-sd-setsecurity-request", 0x0311, &setInfoRequest{
+		InfoType: 3, AdditionalInformation: 7, Persistent: 0x4a654777, Volatile: 0xaf832dbc,
+		Info: unhex("010004841400000030000000000000004c0000000105000000000005150000003d2de280913ac9fc" +
+			"dff15401510400000105000000000005150000003d2de280913ac9fcdff154010102000002004000" +
+			"0200000000002400a90012000105000000000005150000003d2de280913ac9fcdff1540152040000" +
+			"00101400ff011f00010100000000000100000000"),
+	}},
+	{"SET_INFO", true, "samba-info-setinfo-basic-reply", 0x0311, &setInfoResponse{}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},
@@ -273,9 +285,9 @@ func golden(t testing.TB, name string) []byte {
 	return b
 }
 
-// A tag's max that a named size bounds is that size: an IOCTL, a READ, a WRITE
-// and a QUERY_INFO carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
-// same dialects.
+// A tag's max that a named size bounds is that size: an IOCTL, a READ, a WRITE, a
+// QUERY_INFO and a SET_INFO carry as much as NEGOTIATE says they may, and a
+// NEGOTIATE and the validation of it take the same dialects.
 func TestTheTagsMaxima(t *testing.T) {
 	for _, c := range []struct {
 		of    reflect.Type
@@ -288,6 +300,7 @@ func TestTheTagsMaxima(t *testing.T) {
 		{reflect.TypeFor[writeMessage](), "Data", maxTransfer},
 		{reflect.TypeFor[queryInfoRequest](), "Input", maxTransfer},
 		{reflect.TypeFor[queryInfoResponse](), "Info", maxTransfer},
+		{reflect.TypeFor[setInfoRequest](), "Info", maxTransfer},
 		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
 	} {
 		f, ok := c.of.FieldByName(c.field)

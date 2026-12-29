@@ -8,6 +8,8 @@ package translate
 import (
 	"math"
 	"time"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // Time32 is t as nfstime3 carries it: unsigned 32-bit seconds since 1970 and
@@ -63,4 +65,33 @@ func Filetime(t time.Time) uint64 {
 	default:
 		return uint64((s+unixEpoch)*ticksPerSecond + int64(t.Nanosecond())/int64(tick)) //nolint:gosec // from 1601 on, so not negative
 	}
+}
+
+// The values of a FileBasicInformation's time that name none (RFC 22 §9.3).
+const (
+	timeStays   uint64 = 0
+	timeResume  uint64 = math.MaxUint64 - 1 // -2
+	timeSuspend uint64 = math.MaxUint64     // -1
+)
+
+// setTime puts on ch what a FileBasicInformation's time t asks of the time that
+// one of its open's mask names and with sets.
+func setTime(ch *vfs.AttrChange, t uint64, one vfs.TimeMask, with func(vfs.Attrs, time.Time) vfs.Attrs) {
+	switch t {
+	case timeStays:
+	case timeResume:
+		ch.Resume |= one
+	default:
+		ch.Suspend |= one
+		if t != timeSuspend {
+			ch.Attrs = with(ch.Attrs, fromFiletime(t))
+		}
+	}
+}
+
+// fromFiletime is the time a FILETIME no larger than an int64 names, as Filetime
+// writes it.
+func fromFiletime(t uint64) time.Time {
+	ticks := int64(t) //nolint:gosec // the caller's bound
+	return time.Unix(ticks/ticksPerSecond-unixEpoch, ticks%ticksPerSecond*int64(tick))
 }

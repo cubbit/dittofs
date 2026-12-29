@@ -334,6 +334,12 @@ type Open struct {
 	// NextEA is how many of the file's extended attributes the open's scan of
 	// them has answered (MS-SMB2 3.3.5.20.1's CurrentEaIndex, from 0).
 	NextEA int
+	// Position and SequentialOnly are what the client said of its reads, kept to
+	// answer its own queries (MS-FSA 2.1.5.15.8, 2.1.5.15.10).
+	Position       uint64
+	SequentialOnly bool
+	// Directory and Symlink are the type of the open's file, which never changes.
+	Directory, Symlink bool
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }

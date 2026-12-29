@@ -353,6 +353,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
 	size := ch.Changes(entity.AttrSize)
+	if ch.ShrinkOnly && !size {
+		return vfs.WCC{}, vfs.ErrInvalid
+	}
 	if size {
 		if err := content(f); err != nil {
 			return vfs.WCC{}, err
@@ -429,6 +432,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		// The store refuses it too; refused here, the change recalls and marks
 		// nothing first.
 		return vfs.WCC{}, typeErr(vfs.ErrIsDir, f)
+	}
+	if ch.ShrinkOnly && ch.Size >= f.Size {
+		size, ch.Mask = false, ch.Mask&^entity.AttrSize
 	}
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open not
