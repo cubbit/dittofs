@@ -13,12 +13,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/openstate/sequence"
 )
 
-// maxRanges is the most ranges one lock or unlock request names.
+// maxRanges is the most ranges one lock or unlock request names. An SMB client
+// may fill a page of 4 KiB with them, 170 of 24 bytes, and neither split a list
+// that is refused nor send it again.
 //
-// ponytail: 64 ranges a request bounds the step a Lock holds at O(64·n) in
-// the file's locks. Raise it if a client is seen sending longer lists that it
-// cannot split.
-const maxRanges = 64
+// ponytail: 256 ranges a request bounds the step a Lock holds at O(256·n) in
+// the file's locks. A client with pages of 64 KiB sends 2,730: index the locks
+// by offset before the limit goes that far.
+const maxRanges = 256
 
 // LockReq is one lock request: every range in one step, all or none.
 type LockReq struct {
@@ -48,7 +50,7 @@ type Locks interface {
 	// Lock grants every range of r or none. A conflict is a *LockedError
 	// naming the first holder found; a single-range request that waits
 	// records a waiter, by poll answered the conflict, by callback answered
-	// Waiting. Past 64 ranges it is ErrInvalid. In grace only a reclaim is
+	// Waiting. Past 256 ranges it is ErrInvalid. In grace only a reclaim is
 	// granted, judged against what was reclaimed before it; outside grace a
 	// reclaim is answered with the lock state holding every range asked.
 	Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (LockResult, error)

@@ -180,12 +180,12 @@
     "title": "[[byte-range-lock|Byte-range lock]]",
     "items": [
       "Un intervallo si tiene come [offset, ultimo byte] su 64 bit. Un lock \"fino alla fine del file\" si tiene come se arrivasse al byte 2⁶⁴−1.",
-      "Una richiesta può indicare fino a 64 intervalli ed è atomica: il server li concede tutti in un solo passo, oppure nessuno.",
+      "Una richiesta può indicare fino a 256 intervalli ed è atomica: il server li concede tutti in un solo passo, oppure nessuno.",
       "Ogni protocollo stabilisce come si combinano i lock di uno stesso [[lock-owner|owner]]. Il nuovo lock di un owner **merging** su un suo intervallo lo sostituisce, vi si fonde o lo divide, mentre i lock di un owner **stacking** si affiancano.",
       "I lock SMB si affiancano e sono obbligatori, quindi rifiutano le letture e le scritture sul loro intervallo che il lock vieta. Quelli NFS si fondono e sono consultivi, quindi bloccano solo altre richieste di lock.",
       "Un lock preso con un [[open]] si rilascia quando quell'open si chiude. Un lock senza open, come il lock [[nlm|NLM]] di un host NFSv3, si rilascia con un unlock, con il riavvio di quell'host o con una revoca."
     ],
-    "notes": "§2.3. Una lunghezza che vuol dire 'fino alla fine del file' — una lunghezza NFSv4 tutta a uno, una lunghezza NLM 0 — si tiene come se arrivasse a 2⁶⁴−1, mai calcolata come offset più lunghezza. Un intervallo di lunghezza zero in X finisce in X − 1 (MS-FSA 2.1.4.10). Una lista nomina al massimo 64 intervalli; un conflitto su uno qualsiasi non ne lascia nessuno. Solo una richiesta a un intervallo può aspettare. Il marker ponytail: un solo flag, Stack, porta due regole che oggi vanno insieme per protocollo — i lock stacking sono obbligatori, quelli merging consultivi. Un lock senza open si rilascia con unlock, il riavvio del suo host (§4.5) o una revoca. Domanda aperta 3 (§15): se un lock NFS oltre 2⁶³ e uno SMB debbano mai incontrarsi. Quale regola segue un owner dipende dal protocollo (§2.3, §7). Un lock senza open è quello di un host NLM (§2, §4.5)."
+    "notes": "§2.3. Una lunghezza che vuol dire 'fino alla fine del file' — una lunghezza NFSv4 tutta a uno, una lunghezza NLM 0 — si tiene come se arrivasse a 2⁶⁴−1, mai calcolata come offset più lunghezza. Un intervallo di lunghezza zero in X finisce in X − 1 (MS-FSA 2.1.4.10). Una lista nomina al massimo 256 intervalli; un conflitto su uno qualsiasi non ne lascia nessuno. Solo una richiesta a un intervallo può aspettare. Il marker ponytail: un solo flag, Stack, porta due regole che oggi vanno insieme per protocollo — i lock stacking sono obbligatori, quelli merging consultivi. Un lock senza open si rilascia con unlock, il riavvio del suo host (§4.5) o una revoca. Domanda aperta 3 (§15): se un lock NFS oltre 2⁶³ e uno SMB debbano mai incontrarsi. Quale regola segue un owner dipende dal protocollo (§2.3, §7). Un lock senza open è quello di un host NLM (§2, §4.5)."
   },
   "waiters": {
     "title": "Aspettare un lock senza occupare un worker",
@@ -495,7 +495,7 @@
     "n6": "16",
     "w6": "Il numero di grant in lettura su un file oltre il quale non se ne offrono altri.",
     "caps": "Ogni client ha anche dei limiti su ogni primary: 16.384 open, 65.536 intervalli di lock, 4.096 lock owner, 1.024 waiter e 1.024 watch. Una richiesta che ne supera uno riceve `ErrDelay`.",
-    "notes": "90 s: decisione del §4.1, non misurata; grace §4.2, fence §5.3, scadenza della delegation §5.3. 35 s: §5.3, fisso. 300 s: §4.4. 10 s: decisione del §4.1, una proposta. Budget: decisione del §5.5. 16: decisione del §5.4, una proposta, con 4.096 recall non inviati per primary. Tetti: decisione del §5.5, 'proposti, da fissare con l'M6 dell'RFC 24'; oltre uno, la richiesta è rifiutata con ErrDelay (DelayResources) prima di cambiare qualcosa. Inoltre: 64 intervalli per richiesta di lock (§2.3); 1.024 watch, 64 modifiche ciascuna (§2.5); 256 shard nella lista degli shard di un client (§8)."
+    "notes": "90 s: decisione del §4.1, non misurata; grace §4.2, fence §5.3, scadenza della delegation §5.3. 35 s: §5.3, fisso. 300 s: §4.4. 10 s: decisione del §4.1, una proposta. Budget: decisione del §5.5. 16: decisione del §5.4, una proposta, con 4.096 recall non inviati per primary. Tetti: decisione del §5.5, 'proposti, da fissare con l'M6 dell'RFC 24'; oltre uno, la richiesta è rifiutata con ErrDelay (DelayResources) prima di cambiare qualcosa. Inoltre: 256 intervalli per richiesta di lock (§2.3); 1.024 watch, 64 modifiche ciascuna (§2.5); 256 shard nella lista degli shard di un client (§8)."
   },
   "whom": {
     "devTitle": "Chi scrive gli adapter",

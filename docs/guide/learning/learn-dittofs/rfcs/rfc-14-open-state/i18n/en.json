@@ -180,12 +180,12 @@
     "title": "[[byte-range-lock|Byte-range locks]]",
     "items": [
       "A range is held as [offset, last byte] over 64 bits. A lock \"to the end of the file\" is held as reaching byte 2⁶⁴−1.",
-      "One request may name up to 64 ranges, and it is atomic: the server grants all of them in one step, or none.",
+      "One request may name up to 256 ranges, and it is atomic: the server grants all of them in one step, or none.",
       "Each protocol sets how one [[lock-owner|owner]]'s locks combine. A **merging** owner's new lock over its own range replaces, merges with or splits it, while a **stacking** owner's locks pile up side by side.",
       "SMB locks stack and are mandatory, so they refuse the reads and writes across their range that the lock forbids. NFS locks merge and are advisory, so they block only other lock requests.",
       "A lock taken under an [[open]] is released when that open closes. A lock under no open, such as an NFSv3 host's [[nlm|NLM]] lock, is released by an unlock, by a restart of that host, or by a revoke."
     ],
-    "notes": "§2.3. A length meaning 'to end of file' — an NFSv4 length of all ones, an NLM length of 0 — is held as reaching 2⁶⁴−1, never computed as offset plus length. A zero-length range at X ends at X − 1 (MS-FSA 2.1.4.10). A list names at most 64 ranges; a conflict on any leaves none held. Only a single-range request may wait. The ponytail marker: one flag, Stack, carries both rules that today go together by protocol — stacking locks are mandatory, merging ones advisory. A lock under no open is released by unlock, its host's restart (§4.5) or revocation. Open question 3 (§15): whether an NFS lock past 2⁶³ and an SMB one must ever meet. Which rule an owner follows is set per protocol (§2.3, §7). A lock under no open is an NLM host's (§2, §4.5)."
+    "notes": "§2.3. A length meaning 'to end of file' — an NFSv4 length of all ones, an NLM length of 0 — is held as reaching 2⁶⁴−1, never computed as offset plus length. A zero-length range at X ends at X − 1 (MS-FSA 2.1.4.10). A list names at most 256 ranges; a conflict on any leaves none held. Only a single-range request may wait. The ponytail marker: one flag, Stack, carries both rules that today go together by protocol — stacking locks are mandatory, merging ones advisory. A lock under no open is released by unlock, its host's restart (§4.5) or revocation. Open question 3 (§15): whether an NFS lock past 2⁶³ and an SMB one must ever meet. Which rule an owner follows is set per protocol (§2.3, §7). A lock under no open is an NLM host's (§2, §4.5)."
   },
   "waiters": {
     "title": "Waiting for a lock without holding a worker",
@@ -495,7 +495,7 @@
     "n6": "16",
     "w6": "The number of read grants on one file after which no further grant is offered.",
     "caps": "Each client also has limits at each primary: 16,384 opens, 65,536 lock ranges, 4,096 lock owners, 1,024 waiters and 1,024 watches. A request past one of them gets `ErrDelay`.",
-    "notes": "90 s: §4.1's decision, not measured; grace §4.2, fence §5.3, delegation deadline §5.3. 35 s: §5.3, fixed. 300 s: §4.4. 10 s: §4.1's decision, a proposal. Budget: §5.5's decision. 16: §5.4's decision, a proposal, with 4,096 unsent recalls per primary. Caps: §5.5's decision, 'proposed, settled with RFC 24's M6'; past one a request is refused ErrDelay (DelayResources) before it changes anything. Also: 64 ranges per lock request (§2.3); 1,024 watches, 64 changes each (§2.5); 256 shards in a client's shard list (§8)."
+    "notes": "90 s: §4.1's decision, not measured; grace §4.2, fence §5.3, delegation deadline §5.3. 35 s: §5.3, fixed. 300 s: §4.4. 10 s: §4.1's decision, a proposal. Budget: §5.5's decision. 16: §5.4's decision, a proposal, with 4,096 unsent recalls per primary. Caps: §5.5's decision, 'proposed, settled with RFC 24's M6'; past one a request is refused ErrDelay (DelayResources) before it changes anything. Also: 256 ranges per lock request (§2.3); 1,024 watches, 64 changes each (§2.5); 256 shards in a client's shard list (§8)."
   },
   "whom": {
     "devTitle": "Adapter authors",
