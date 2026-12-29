@@ -59,7 +59,7 @@ match:
 3. A test, a suite, a fixture or the harness → **Testing**.
 4. A shared pipeline, the release, packaging, running DittoFS as a service, or a tool of the team's
    own process, such as a notice, a bot or a helper script → **CI, Infra, packaging and
-   process-related tools**.
+   process-related tools**. A request for a new one goes here too: Features is for the product.
 5. A design RFC that is silent, wrong or contradicts another, or a spike to settle one →
    **Architecture**.
 6. Operator documentation → **User documentation**.
@@ -90,8 +90,8 @@ possible, ask a person.
   meaning "drop everything".
 
 Each section ends with examples: anchors to check a borderline call against, each linked to the
-rule that places it. Replace an anchor once its issue is closed. A section with no open issue to
-anchor it has no examples yet.
+rule that places it. An anchor stays when its issue is closed: it still shows how the rule applies.
+A section with no issue to anchor it has no examples yet.
 
 ## The first use case
 
@@ -304,12 +304,17 @@ whose verdict no gate relies on. Rules are cited as `CI P1`.
     service does not start or stay up;
   - a process tool fails silently: it does not do its job and nothing reports it, such as a run
     that ends green without sending its notice;
-  - a report is inaccurate: it says something that is not so.
+  - a report is significantly inaccurate. As a rule of thumb, a figure that monitors a process is
+    off by more than 20% of its true value; for critical events, such as crashes or data loss, any
+    error counts.
 - **P2:** any one of these:
   - a pipeline gives the right verdict but is slow, wasteful or noisy;
   - a process tool does not do its job, visibly, and no gate is affected;
-  - a packaging gap on a platform outside the first use case.
-- **P3:** tidiness: workflow refactors, version pins, cosmetic output.
+  - a report is inaccurate, but not significantly;
+  - a packaging gap on a platform outside the first use case;
+  - a request for a new pipeline, package or process tool that is planned for a release.
+- **P3:** tidiness (workflow refactors, version pins, cosmetic output), and requests for a new
+  pipeline, package or process tool that nobody has planned.
 
 | Issue | Tier | Rule |
 | --- | --- | --- |
