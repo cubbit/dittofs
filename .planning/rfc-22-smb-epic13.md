@@ -28,8 +28,8 @@ empty snapshot listing.
 (T3.5, T3.8) for T13.1, and its `HoldCodec` (T3.7) for T13.5; E6's `TREE_CONNECT` (T6.1b) for T13.3b
 and T13.5;
 E7's open table and rows (T7.2a, T7.2b, T7.5b, T7.6b, T7.7); E8's granted access and digest (T8.3d)
-and its volume object id (T8.3b). Four open points of §9 are answered first as well: the RFC changes
-of O2's directory row for T13.1, O4 for T13.3a and O1 for T13.3b, and the ruling of O5 for T13.3b.
+and its volume object id (T8.3b). Three open points of §9 are answered first as well: the RFC changes
+of O2's directory row for T13.1, O4 for T13.3a and O1 for T13.3b.
 
 The split ids are not in the SMB plan. T6.1b is epic 6's document's, in
 [#8939](https://github.com/cubbit/dittofs/pull/8939), and T7.2a, T7.2b, T7.5b and T7.6b are epic 7's,
@@ -383,8 +383,8 @@ pkg/metadata/, pkg/vfs/    the sparse marker, the mask of changed flags [T13.3a]
 
 **Subtask T13.3b estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T13.1, T13.3a, E6's T6.1b, E7's T7.5b, E8's T8.3b, E8's T8.3d, the RFC
-  change of O1, and the ruling of O5 ([#8591](https://github.com/cubbit/dittofs/issues/8591)).
+- **Track:** C. **Depends on:** T13.1, T13.3a, E6's T6.1b, E7's T7.5b, E8's T8.3b, E8's T8.3d and the RFC
+  change of O1.
 - **Covers:** R5, R10, R27 to R35.
 - **Deliverables:** `SET_ZERO_DATA`, `QUERY_ALLOCATED_RANGES`, `SET_SPARSE`, `GET_OBJECT_ID`,
   `CREATE_OR_GET_OBJECT_ID` and `SRV_ENUMERATE_SNAPSHOTS`; the typed value of an overflowing range
@@ -488,7 +488,7 @@ flowchart LR
   n76(["E7 T7.6b, T7.7"]):::ext --> T5
   T3a --> n84(["E8 T8.4b SET_INFO"]):::ext
   nO2(["O2, an RFC change"]):::ext --> T1
-  nO1(["O1 and O5"]):::ext --> T3b
+  nO1(["O1, an RFC change"]):::ext --> T3b
   nO4(["O4, an RFC change"]):::ext --> T3a
   T5 --> E16(["E16"]):::ext
   classDef sync stroke:#b07d00
@@ -507,7 +507,7 @@ A suggestion only: one pull request per subtask works as well.
 | 1 | T13.3a | 1 | S2, O4 | store and service, reviewed by other people |
 | 2 | T13.1 | 2.5 | T3.5, T3.8, T7.2b, O2 | every later code goes through it |
 | 3 | T13.2a, T13.2b | 4.5 | PR 2, T7.2a, T7.5b, T8.3d | one resolver for the source |
-| 4 | T13.3b, T13.5 | 4.5 | PR 1, 2, 3, T3.7, T6.1b, T7.5b, T7.6b, T7.7, T8.3b, T8.3d, O1, O5 | the last codes and the epic's rows |
+| 4 | T13.3b, T13.5 | 4.5 | PR 1, 2, 3, T3.7, T6.1b, T7.5b, T7.6b, T7.7, T8.3b, T8.3d, O1 | the last codes and the epic's rows |
 
 ## 9. Open points
 
@@ -546,10 +546,9 @@ A suggestion only: one pull request per subtask works as well.
   also says that a mask naming the sparse flag on a directory is `ErrIsDir`. Agreed in review (Marco). Owner: a change to
   RFC 17 and RFC 7, before T13.3a. Settled: RFC 7 §2.1 and §11.1 and RFC 17's `AttrChange` have it. [#8932](https://github.com/cubbit/dittofs/pull/8932) makes E8's T8.4b
   depend on T13.3a, with its mask and its test.
-- **O5. Who may set sparse.** MS-FSA lets an open with write data or write attributes do it. The store
-  gives a flag to the owner alone, so a group member who may write cannot punch a hole from Linux,
-  which sets sparse first. [#8591](https://github.com/cubbit/dittofs/issues/8591) asks the same of the
-  other attributes. Owner: that ruling, before T13.3b closes.
+- **O5. Who may set sparse: settled.** Sparse is a stored marker, so RFC 7 §7.7 lets an open whose
+  grant holds write attributes set it, whoever owns the file. An open with write data alone, which
+  MS-FSA lets set it too, keeps the owner rule.
 - **O6. The status of a refused code.** Appendix F says `STATUS_NOT_SUPPORTED`. MS-SMB2 3.3.5.15 has
   `STATUS_INVALID_DEVICE_REQUEST` for the shared virtual disk codes, and for a code the server allows
   and the file system lacks. This document gives one status to all. Owner: RFC 22.

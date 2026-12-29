@@ -1339,7 +1339,7 @@ up its cache, and how a reconnect finds its open.
   "server time" value, so a rule that let a non-owner set only the current
   time could not be expressed over SMB, and every Explorer or `robocopy` copy
   onto a team share would fail to set its times. The DOS attributes of the same
-  set follow the same grant (MS-FSA 2.1.5.15.2), so a non-owner sets them too:
+  set follow the same grant (MS-SMB2 3.3.5.21.1), so a non-owner sets them too:
   the Linux client deletes a file that is still open by setting
   `FILE_ATTRIBUTE_HIDDEN`, renaming it to `.__smb<n>` and setting delete on
   close, and a refused attribute would fail a group member's `unlink`. The
