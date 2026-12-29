@@ -343,6 +343,21 @@ func TestInspectRefsDamaged(t *testing.T) {
 		{"history offset past every file's end", func(_, history, value []byte) ([]byte, []byte) {
 			return keys.Uint64(keys.Uint64(history[:len(history)-16], pastEnd), 4), value
 		}},
+		{"length zero", func(live, _, _ []byte) ([]byte, []byte) {
+			return live, encodeRef(entity.ChunkRef{Length: 0})
+		}},
+		{"length negative", func(live, _, _ []byte) ([]byte, []byte) {
+			return live, encodeRef(entity.ChunkRef{Length: -1})
+		}},
+		{"length past every file's end", func(live, _, _ []byte) ([]byte, []byte) {
+			return live, encodeRef(entity.ChunkRef{Length: pastEnd})
+		}},
+		{"skip negative", func(live, _, _ []byte) ([]byte, []byte) {
+			return live, encodeRef(entity.ChunkRef{Length: 1, Skip: -1})
+		}},
+		{"history length zero", func(_, history, _ []byte) ([]byte, []byte) {
+			return history, encodeRef(entity.ChunkRef{Length: 0})
+		}},
 	}
 
 	onEveryBackend(t, func(t *testing.T, open contentFixOpener) {
