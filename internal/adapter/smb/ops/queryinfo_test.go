@@ -367,6 +367,29 @@ func TestAShortBufferIsRefusedOrFilled(t *testing.T) {
 	}
 }
 
+// A list of which the client's buffer takes no entry is a failure, past which a
+// chain's related members are refused, and a name cut short is none (MS-SMB2
+// 3.3.4.4). Catches the two answered alike, as their status is.
+func TestAListWithNoEntryIsAFailure(t *testing.T) {
+	f := newDescribed(t)
+	for _, c := range []struct {
+		name  string
+		class uint8
+		room  int
+		fails bool
+	}{
+		{"a list of streams", wire.FileStreamInfo, dataStreamLen - 1, true},
+		{"All", wire.FileAllInfo, allLeast, false},
+	} {
+		a := queryInfoRequest{InfoType: ofFile, Class: c.class, Persistent: f.id.Persistent, Volatile: f.id.Volatile, OutputBufferLength: uint32(c.room)}
+		_, err := (&Handlers{VFS: f.asked}).queryInfo(t.Context(), &core.Request{Call: f.call, Version: 0x0311, State: f.s}, a)
+		status, _, _, none := f.table.Errors.Map(err, f.table.Ops[wire.CommandQueryInfo], 0x0311)
+		if status != wire.StatusBufferOverflow || none == c.fails {
+			t.Errorf("%s into %d bytes: %v, status %#x, a failure %t; want %#x, %t", c.name, c.room, err, uint32(status), !none, uint32(wire.StatusBufferOverflow), c.fails)
+		}
+	}
+}
+
 // A class with a right of its own is refused through an open granted every other
 // right, before the service is asked, and answered through one granted that
 // right alone; a class with none is answered through an open granted nothing.

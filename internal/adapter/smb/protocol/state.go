@@ -265,6 +265,10 @@ type Open struct {
 	// ponytail: it is a name, 255 bytes at most, and charged to nothing. RFC 24
 	// §4.6's cost of an open covers it once that is charged.
 	LastEA []byte
+	// Directory says the open is a directory's, and Listing is then its
+	// enumeration, which Add makes.
+	Directory bool
+	Listing   *Listing
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }
@@ -350,6 +354,9 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 	}
 	f.last++
 	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
+	if open.Directory {
+		open.Listing = newListing()
+	}
 	if f.opens == nil {
 		f.opens = map[uint64]Open{}
 	}

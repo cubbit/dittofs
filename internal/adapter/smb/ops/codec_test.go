@@ -189,6 +189,18 @@ var vectors = []vector{
 		Persistent: 0x3837363534333231, Volatile: 0x4847464544434241, Input: unhex("08000000016100000000000002626300"),
 	}},
 	{"QUERY_INFO", true, "samba-info-queryinfo-ea-reply", 0x0311, &queryInfoResponse{Info: unhex("2d000000")}},
+	{"QUERY_DIRECTORY", false, "samba-info-querydirectory-request", 0x0311, &queryDirectoryRequest{
+		Class: 37, Persistent: 0x214481bb, Volatile: 0xef0724c6, OutputBufferLength: 8 << 20, Pattern: "*",
+	}},
+	{"QUERY_DIRECTORY", false, "samba-info-querydirectory-names-request", 0x0311, &queryDirectoryRequest{
+		Class: 12, Persistent: 0x6b069d45, Volatile: 0x0ef59660, OutputBufferLength: 64 << 10, Pattern: "*",
+	}},
+	{"QUERY_DIRECTORY", false, "query-directory-fields-request", 0x0311, &queryDirectoryRequest{
+		Class: 60, Flags: 0x13, Persistent: 0x3837363534333231, Volatile: 0x4847464544434241, OutputBufferLength: 0x00030201, Pattern: "a*\U0001F600",
+	}},
+	{"QUERY_DIRECTORY", true, "samba-info-querydirectory-names-reply", 0x0311, &queryInfoResponse{Info: unhex("1000000000000000020000002e0000001000000000000000040000002e002e00" +
+		"200000000000000012000000660069006c00650031002e007400780074000000" +
+		"00000000000000001000000074006d00700031002e00740078007400")}},
 	{"NEGOTIATE", false, "samba-session-negotiate210-request", 0, &negotiateRequest{
 		SecurityMode: 3, ClientGUID: id16("634c3de91eeae64ba7d1b6c570354d0e"), Dialects: []uint16{0x0202, 0x0210},
 	}},
