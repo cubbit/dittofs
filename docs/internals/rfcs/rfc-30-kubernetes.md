@@ -249,11 +249,14 @@ a connection the adapter charges and logs
 The probes are RFC 23 §2.5's endpoints, unauthenticated and answering one word:
 the liveness probe is `GET /health/live` and the readiness probe
 `GET /health/ready`, and they answer different questions. Liveness fails only
-when RFC 25 §3.5's watchdog does — an internal loop has stopped turning, which
-a restart may clear — and reads no dependency, so the metadata store, the
-remote tier or a journal device failing never restarts a pod. Readiness may
-fail on a dependency, the metadata store lost among them (RFC 25 §3.6), and
-then takes the pod out of traffic without restarting it.
+when RFC 25 §3.5's watchdog does: an internal loop has stopped turning, or the
+work scheduler has due work it cannot start, its wakeup lost or every slot of its
+source held by an overdue run, which a restart may clear. It reads no dependency,
+so the metadata store, the remote tier or a journal device failing does not by
+itself restart a pod. A store that hangs runs which ignore their ctx can, again
+and again (RFC 25 §3.5). Readiness may fail on a dependency, the metadata store
+lost among them (RFC 25 §3.6), and then takes the pod out of traffic without
+restarting it.
 
 The operator calls the management API as a service account (RFC 23 §5.1): a
 user record with role `admin`, no password and no protocol spelling, signing in
