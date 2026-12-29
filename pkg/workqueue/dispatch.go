@@ -44,17 +44,22 @@ func (s *Scheduler) dispatch() {
 
 	woken := true
 
+	var timer <-chan struct{}
+
 	for {
 		wait, end, ok := s.pass(woken)
 		if !ok {
 			return
 		}
 
-		// ponytail: Clock.After has no stop, so a wait a later pass supersedes
-		// stays armed until its time passes: one per pass, for a heartbeat at
-		// most. Upgrade to a clock with a stoppable timer if a profile shows
-		// them.
-		timer := s.clk.After(wait)
+		// ponytail: Clock.After has no stop, so a wait replaced by an earlier one
+		// stays armed until its time passes, a heartbeat at most. The waits armed
+		// are the one kept and one for each pass of the last heartbeat that needed
+		// an earlier time than the wait then kept: no constant bounds them.
+		// Upgrade to a clock with a stoppable timer if a profile shows them.
+		if wait > 0 {
+			timer = s.clk.After(wait)
+		}
 
 		if end != nil {
 			end()
@@ -70,9 +75,9 @@ func (s *Scheduler) dispatch() {
 }
 
 // pass checks the runs in flight, dispatches the entries due if it was woken or
-// their time came, reports on the loop, and returns how long until the next pass
-// has something to do. It reports false once Stop has run and no run is in
-// flight.
+// their time came, reports on the loop, and returns the wait to set for the next
+// pass that has something to do, 0 to keep the one set before. It reports false
+// once Stop has run and no run is in flight.
 //
 // decision: a pass made only for the heartbeat, a run's timeout or a stall
 // dispatches nothing. An entry it would find is one whose own wakeup was lost,
@@ -266,8 +271,10 @@ func (so *source) checkStall(now time.Duration) {
 
 // wait returns how long until the next heartbeat, or until an entry comes due, a
 // run's timeout or a stall if that is sooner, and records in dueAt when the next
-// entry is due. A time already passed is not waited for again. Before Start and
-// after Stop no entry is waited for, since none is dispatched.
+// entry is due. It returns 0 if the wait set before ends by then and its time is
+// still to come: that one is kept, though what it was set for may be gone. A time
+// already passed is not waited for again. Before Start and after Stop no entry is
+// waited for, since none is dispatched.
 func (s *Scheduler) wait(now time.Duration) time.Duration {
 	wait := heartbeat
 
@@ -292,6 +299,13 @@ func (s *Scheduler) wait(now time.Duration) time.Duration {
 			sooner(r.overdueAt)
 		}
 	}
+
+	at := now + wait
+	if now < s.armedAt && s.armedAt <= at {
+		return 0
+	}
+
+	s.armedAt = at
 
 	return wait
 }
