@@ -26,7 +26,13 @@ const (
 	readWrite = 0x3 // FILE_READ_DATA and FILE_WRITE_DATA
 
 	ioctlReplyLen = 48 // an IOCTL response's fields, which its output follows (MS-SMB2 2.2.32)
+	outputCountAt = 36
 	copyReplyLen  = 12 // SRV_COPYCHUNK_RESPONSE (2.2.32.1)
+	keyReplyLen   = 32 // SRV_REQUEST_RESUME_KEY_RESPONSE (2.2.32.3)
+	objectIDLen   = 64 // FILE_OBJECTID_BUFFER (MS-FSCC 2.1.3.1)
+	cloneExLen    = 48 // DUPLICATE_EXTENTS_DATA_EX's StructureSize (2.3.9.2)
+
+	asyncIDAt = 32 // of a header in the async form (MS-SMB2 2.2.1.1)
 )
 
 // mover is a copy or a clone by one control code.
@@ -52,7 +58,7 @@ func (m mover) source(c *signedIn, src fileID) []byte {
 		return src[:]
 	}
 	const keyLen = 24
-	r := c.ask(control(resumeKey, src, 32, nil))
+	r := c.ask(control(resumeKey, src, keyReplyLen, nil))
 	if r.status != statusOK || len(output(r)) < keyLen {
 		c.t.Fatalf("a resume key is answered %#x with % x", r.status, r.body)
 	}
@@ -68,7 +74,7 @@ func (m mover) move(source []byte, dst fileID, from, to, n uint64) message {
 	case duplicateExtents:
 		b = bytes.Join([][]byte{source, words(from, to, n)}, nil) // MS-FSCC 2.3.7.2
 	case duplicateExtentsEx:
-		b = bytes.Join([][]byte{words(48), source, words(from, to, n, 0)}, nil) // its StructureSize and Flags too (2.3.9.2)
+		b = bytes.Join([][]byte{words(cloneExLen), source, words(from, to, n, 0)}, nil) // its StructureSize and Flags too (2.3.9.2)
 	}
 	return control(m.code, dst, m.room, b)
 }
@@ -86,7 +92,7 @@ func output(r reply) []byte {
 	if len(r.body) < ioctlReplyLen {
 		return nil
 	}
-	n := binary.LittleEndian.Uint32(r.body[36:]) // OutputCount
+	n := binary.LittleEndian.Uint32(r.body[outputCountAt:])
 	return r.body[ioctlReplyLen:][:min(int(n), len(r.body)-ioctlReplyLen)]
 }
 
@@ -200,8 +206,9 @@ func TestACopyThatLastsKeepsItsReply(t *testing.T) {
 			if interim.status != statusPending || interim.flags&flagAsyncCommand == 0 {
 				t.Fatalf("answered %#x with flags %#x, want STATUS_PENDING in the async form", interim.status, interim.flags)
 			}
-			cancel := request(cmdCancel, flagAsyncCommand, 72, 0, 4, 0, 0, 0, 0, 0, 0, 0) // padded to 72 bytes
-			binary.LittleEndian.PutUint64(cancel[32:], interim.async)
+			const cancelLen = headerLen + 4 + 4 // its body, and the padding before the next member
+			cancel := request(cmdCancel, flagAsyncCommand, cancelLen, 0, 4, 0, 0, 0, 0, 0, 0, 0)
+			binary.LittleEndian.PutUint64(cancel[asyncIDAt:], interim.async)
 			c.last++
 			send(t, c.conn, append(cancel, request(cmdEcho, 0, 0, c.last, 4, 0, 0, 0)...))
 			if rs := recv(t, c.conn); len(rs) != 1 || rs[0].id != c.last || rs[0].status != statusOK { // so the CANCEL before it has run
@@ -222,10 +229,10 @@ func TestACopyThatLastsKeepsItsReply(t *testing.T) {
 // identity is what a client can learn of which file name is, by each of the
 // four answers that say (RFC 22 §9.1).
 type identity struct {
-	disk     string // QFid: the file's number, then its volume's
+	disk     string // QFid: the file's number, its volume's and reserved bytes
 	id       string // FileIdInformation: its volume's serial, then its 128-bit ID
 	internal string // FileInternalInformation: its number
-	object   string // FSCTL_GET_OBJECT_ID's first ID
+	object   string // FSCTL_GET_OBJECT_ID: its 128-bit ID, its share's, its own again and none
 }
 
 func (c *signedIn) identify(name string) identity {
@@ -234,29 +241,41 @@ func (c *signedIn) identify(name string) identity {
 		readAttributes = 0x80
 		internalInfo   = 6
 		idInfo         = 59
-		infoAt         = 8 // a QUERY_INFO response's buffer (MS-SMB2 2.2.38)
+		numberLen      = 8
+		idInfoLen      = 24
+
+		structureSize = 41 // MS-SMB2 2.2.37, the one byte of its buffer in it
+		typeAt        = 2
+		classAt       = 3
+		roomAt        = 4
+		fileIDAt      = 24
+		ofFile        = 1
+		infoAt        = 8 // a QUERY_INFO response's buffer (2.2.38)
 	)
 	id, disk := c.created(c.ask(create(name, readAttributes)))
 	info := func(class byte, n int) string {
-		b := append(make([]byte, 24), id[:]...) // 2.2.37
-		b[0], b[2], b[3], b[4] = 41, 1, class, byte(n)
-		r := c.ask(message{cmdQueryInfo, append(b, 0)})
+		b := make([]byte, structureSize)
+		binary.LittleEndian.PutUint16(b, structureSize)
+		b[typeAt], b[classAt] = ofFile, class
+		binary.LittleEndian.PutUint32(b[roomAt:], uint32(n))
+		copy(b[fileIDAt:], id[:])
+		r := c.ask(message{cmdQueryInfo, b})
 		if r.status != statusOK || len(r.body) < infoAt+n {
 			c.t.Fatalf("information class %d is answered %#x with % x", class, r.status, r.body)
 		}
 		return string(r.body[infoAt:][:n])
 	}
-	r := c.ask(control(getObjectID, id, 64, nil))
-	if r.status != statusOK || len(output(r)) != 64 {
+	r := c.ask(control(getObjectID, id, objectIDLen, nil))
+	if r.status != statusOK || len(output(r)) != objectIDLen {
 		c.t.Fatalf("FSCTL_GET_OBJECT_ID is answered %#x with % x", r.status, r.body)
 	}
-	return identity{string(disk), info(idInfo, 24), info(internalInfo, 8), string(output(r)[:16])}
+	return identity{string(disk), info(idInfo, idInfoLen), info(internalInfo, numberLen), string(output(r))}
 }
 
 // Every answer that says which file an open is of names the same one, tells
-// nothing of the store's own ID, and says the same after a restart. A file on
-// another share differs in its ID's high half (RFC 22 §9.1). Catches a digest
-// each process makes anew.
+// nothing of the store's own ID, and says the same from a new server over the
+// same store. A file on another share differs in its ID's high half (RFC 22
+// §9.1). Catches a digest each server makes anew.
 func TestAFilesIDsAgreeAndLast(t *testing.T) {
 	mem, budgets := watched(t)
 	h := put(t, mem, mem.Store.Root, "file", nil)
@@ -270,8 +289,9 @@ func TestAFilesIDsAgreeAndLast(t *testing.T) {
 	c := signIn(t, mem, budgets)
 	c.connect(mem.Store.Share.Name)
 	got := c.identify("file")
-	volume, id := got.id[:8], got.id[8:]
-	if got.internal != id[:8] || got.object != id || got.disk != id[:8]+volume {
+	volume, id, none := got.id[:8], got.id[8:], string(make([]byte, 16))
+	share := string(mem.Store.Share.ID[:])
+	if got.internal != id[:8] || got.object != id+share+id+none || got.disk != id[:8]+volume+none {
 		t.Errorf("the file is % x by its ID, % x by its number, % x by its object ID and % x by QFid; want one file on one volume", got.id, got.internal, got.object, got.disk)
 	}
 	all := []string{got.disk, got.id, got.internal, got.object}

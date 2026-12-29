@@ -212,7 +212,7 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 	)
 	mem, budgets := watched(t)
 	cl := signIn(t, mem, budgets)
-	cl.connect(mem.Store.Share.Name)
+	tree := cl.connect(mem.Store.Share.Name)
 	h := put(t, mem, mem.Store.Root, "file", nil)
 	conn := cl.conn
 	limits := []byte{0, 1, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 1} // 256 chunks, 1 MiB, 16 MiB
@@ -231,7 +231,7 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		file, err := cl.Files.Add(protocol.Open{Tree: 1, Ref: open.Ref, Access: open.Granted})
+		file, err := cl.Files.Add(protocol.Open{Tree: tree.ID, Ref: open.Ref, Access: open.Granted})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +266,7 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		if !bytes.HasPrefix(rs[0].body, want) || len(rs[0].body)-len(want) >= 8 { // padded to the CLOSE's reply
 			t.Errorf("a copy %s is answered with % x, want % x", c.name, rs[0].body, want)
 		}
-		if _, open := cl.Files.Get(1, file); open != (c.close != 0) {
+		if _, open := cl.Files.Get(tree.ID, file); open != (c.close != 0) {
 			t.Errorf("after a copy %s the file is open: %t, want %t", c.name, open, c.close != 0)
 		}
 	}
@@ -277,7 +277,7 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := cl.Files.Add(protocol.Open{Tree: 1, Ref: open.Ref, Access: open.Granted})
+	file, err := cl.Files.Add(protocol.Open{Tree: tree.ID, Ref: open.Ref, Access: open.Granted})
 	if err != nil {
 		t.Fatal(err)
 	}

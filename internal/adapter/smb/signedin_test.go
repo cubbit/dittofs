@@ -27,6 +27,8 @@ const (
 	cmdRead   = 0x0008
 
 	statusOK = 0
+
+	nextCommandAt = 20 // of a header (MS-SMB2 2.2.1.2)
 )
 
 // signedIn is a client of a server of its own over a memory filesystem, as if
@@ -125,7 +127,7 @@ func (c *signedIn) chain(ms ...message) uint64 {
 		b := request(m.cmd, flags, 0, c.last, m.body...)
 		if i < len(ms)-1 {
 			b = append(b, make([]byte, -len(b)&7)...)
-			binary.LittleEndian.PutUint32(b[20:], uint32(len(b))) // NextCommand
+			binary.LittleEndian.PutUint32(b[nextCommandAt:], uint32(len(b)))
 		}
 		rec = append(rec, b...)
 	}
@@ -159,9 +161,17 @@ var chained = fileID(bytes.Repeat([]byte{0xFF}, 16))
 // connect connects a tree to share, which the requests after it are on.
 func (c *signedIn) connect(share string) *protocol.Tree {
 	c.t.Helper()
+	const ( // MS-SMB2 2.2.9
+		structureSize = 9
+		pathOffsetAt  = 4
+		pathLengthAt  = 6
+		fixed         = 8
+	)
 	path := utf16le(`\\nas\` + share)
-	b := []byte{9, 0, 0, 0, headerLen + 8, 0, 0, 0} // MS-SMB2 2.2.9
-	binary.LittleEndian.PutUint16(b[6:], uint16(len(path)))
+	b := make([]byte, fixed)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	binary.LittleEndian.PutUint16(b[pathOffsetAt:], headerLen+fixed)
+	binary.LittleEndian.PutUint16(b[pathLengthAt:], uint16(len(path)))
 	r := c.ask(message{cmdTreeConnect, append(b, path...)})
 	tree, ok := c.session.Trees.Get(uint32(r.async >> 32)) // the sync form's TreeId
 	if r.status != statusOK || !ok {
@@ -171,45 +181,69 @@ func (c *signedIn) connect(share string) *protocol.Tree {
 	return tree
 }
 
+// A create context's fields (MS-SMB2 2.2.13.2), and what QFid's answer holds
+// (2.2.14.2.9).
+const (
+	contextNameOffsetAt = 4
+	contextNameLengthAt = 6
+	contextNameAt       = 16
+	contextDataAt       = 24 // past a name of four bytes and its padding
+
+	diskIDLen = 32 // the file's number, its volume's and 16 reserved bytes
+)
+
 // create is a CREATE that opens name for access, written from MS-SMB2 2.2.13,
 // with a QFid context.
 func create(name string, access uint32) message {
 	const (
-		fixed     = 56 // the fields before the name
-		shareAll  = 7
-		openOnly  = 1
-		nameField = headerLen + fixed
+		structureSize    = 57
+		impersonationAt  = 4
+		accessAt         = 24
+		shareAccessAt    = 32
+		dispositionAt    = 36
+		nameOffsetAt     = 44
+		nameLengthAt     = 46
+		contextsOffsetAt = 48
+		contextsLengthAt = 52
+		fixed            = 56 // the fields before the name
+
+		impersonation = 2
+		shareAll      = 7
+		openOnly      = 1
 	)
 	n := utf16le(name)
 	b := make([]byte, fixed)
-	binary.LittleEndian.PutUint16(b, 57)
-	binary.LittleEndian.PutUint32(b[4:], 2) // Impersonation
-	binary.LittleEndian.PutUint32(b[24:], access)
-	binary.LittleEndian.PutUint32(b[32:], shareAll)
-	binary.LittleEndian.PutUint32(b[36:], openOnly)
-	binary.LittleEndian.PutUint16(b[44:], nameField)
-	binary.LittleEndian.PutUint16(b[46:], uint16(len(n)))
+	binary.LittleEndian.PutUint16(b, structureSize)
+	binary.LittleEndian.PutUint32(b[impersonationAt:], impersonation)
+	binary.LittleEndian.PutUint32(b[accessAt:], access)
+	binary.LittleEndian.PutUint32(b[shareAccessAt:], shareAll)
+	binary.LittleEndian.PutUint32(b[dispositionAt:], openOnly)
+	binary.LittleEndian.PutUint16(b[nameOffsetAt:], headerLen+fixed)
+	binary.LittleEndian.PutUint16(b[nameLengthAt:], uint16(len(n)))
 	b = append(b, n...)
 	b = append(b, make([]byte, -len(b)&7)...)
-	binary.LittleEndian.PutUint32(b[48:], uint32(headerLen+len(b)))
-	qfid := []byte{0, 0, 0, 0, 16, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'Q', 'F', 'i', 'd', 0, 0, 0, 0} // 2.2.13.2: its name at 16, no data
-	binary.LittleEndian.PutUint32(b[52:], uint32(len(qfid)))
+	binary.LittleEndian.PutUint32(b[contextsOffsetAt:], uint32(headerLen+len(b)))
+	qfid := make([]byte, contextNameAt, contextNameAt+8) // 2.2.13.2: the last context, with no data, padded to 8
+	binary.LittleEndian.PutUint16(qfid[contextNameOffsetAt:], contextNameAt)
+	binary.LittleEndian.PutUint16(qfid[contextNameLengthAt:], uint16(len("QFid")))
+	qfid = append(qfid, "QFid\x00\x00\x00\x00"...)
+	binary.LittleEndian.PutUint32(b[contextsLengthAt:], uint32(len(qfid)))
 	return message{cmdCreate, append(b, qfid...)}
 }
 
-// created reads a CREATE's reply: the open's FileId, and QFid's first 16
-// bytes, the file's number and its volume's (MS-SMB2 2.2.14, 2.2.14.2.9).
+// created reads a CREATE's reply (MS-SMB2 2.2.14): the open's FileId, and
+// QFid's answer.
 func (c *signedIn) created(r reply) (id fileID, disk []byte) {
 	c.t.Helper()
-	const idAt, contextsAt, dataAt = 64, 80, 24
-	if r.status != statusOK || len(r.body) < contextsAt+4 {
+	const idAt, contextsOffsetAt, fixed = 64, 80, 88
+	if r.status != statusOK || len(r.body) < fixed {
 		c.t.Fatalf("a CREATE is answered %#x with % x", r.status, r.body)
 	}
-	at := int(binary.LittleEndian.Uint32(r.body[contextsAt:])) - headerLen
-	if at < 0 || at+dataAt+16 > len(r.body) || string(r.body[at+16:][:4]) != "QFid" {
+	at := int(binary.LittleEndian.Uint32(r.body[contextsOffsetAt:])) - headerLen
+	if at < 0 || at+contextDataAt+diskIDLen > len(r.body) || string(r.body[at+contextNameAt:][:len("QFid")]) != "QFid" {
 		c.t.Fatalf("a CREATE that asks QFid is answered % x", r.body)
 	}
-	return fileID(r.body[idAt:]), r.body[at+dataAt:][:16]
+	return fileID(r.body[idAt:]), r.body[at+contextDataAt:][:diskIDLen]
 }
 
 // open opens name for access on the tree in use.
@@ -221,24 +255,34 @@ func (c *signedIn) open(name string, access uint32) fileID {
 
 // control is an IOCTL of an FSCTL on id.
 func control(code uint32, id fileID, room uint32, input []byte) message {
+	const fileIDAt = 8 // MS-SMB2 2.2.31
 	b := ioctl(code, 0, room, 1, input)
-	copy(b[8:], id[:])
+	copy(b[fileIDAt:], id[:])
 	return message{cmdIoctl, b}
 }
 
 // closing is a CLOSE of id (MS-SMB2 2.2.15).
 func closing(id fileID) message {
-	return message{cmdClose, append([]byte{24, 0, 0, 0, 0, 0, 0, 0}, id[:]...)}
+	const structureSize, fileIDAt = 24, 8
+	b := make([]byte, structureSize)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	copy(b[fileIDAt:], id[:])
+	return message{cmdClose, b}
 }
 
 // read is the first n bytes of id's file.
 func (c *signedIn) read(id fileID, n uint32) []byte {
 	c.t.Helper()
-	const fixed = 16 // the fields before a READ response's data
-	b := make([]byte, 49)
-	b[0] = 49 // MS-SMB2 2.2.19
-	binary.LittleEndian.PutUint32(b[4:], n)
-	copy(b[16:], id[:])
+	const (
+		structureSize = 49 // MS-SMB2 2.2.19, the one byte of its buffer in it
+		lengthAt      = 4
+		fileIDAt      = 16
+		fixed         = 16 // the fields before a READ response's data (2.2.20)
+	)
+	b := make([]byte, structureSize)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	binary.LittleEndian.PutUint32(b[lengthAt:], n)
+	copy(b[fileIDAt:], id[:])
 	r := c.ask(message{cmdRead, b})
 	if r.status != statusOK || len(r.body) < fixed+int(n) {
 		c.t.Fatalf("a READ of %d bytes is answered %#x with % x", n, r.status, r.body)
