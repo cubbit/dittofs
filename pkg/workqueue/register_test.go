@@ -14,8 +14,16 @@ import (
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
+// validLimits has a RunTimeout no test reaches, so only a test that sets its own
+// sees a run end at its deadline.
 func validLimits() workqueue.Limits {
-	return workqueue.Limits{Batch: 1, Concurrency: 1, Weight: 1, Total: 1, RunTimeout: time.Second}
+	return workqueue.Limits{
+		Batch:       1,
+		Concurrency: 1,
+		Weight:      1,
+		Total:       1,
+		RunTimeout:  1000 * time.Hour,
+	}
 }
 
 // Register refuses, with a panic naming the field, every limit the scheduler
