@@ -26,8 +26,8 @@ const (
 
 	appendData, addSubdirectory = 0x4, 0x4
 
-	statusUnexpectedIOError core.Status = 0xC00000E9
-	statusFileNotAvailable  core.Status = 0xC0000467
+	statusIODeviceError    core.Status = 0xC0000185
+	statusFileNotAvailable core.Status = 0xC0000467
 )
 
 // byFileIDMessage is a CLOSE or a FLUSH of id, whose bodies differ in what
@@ -242,7 +242,7 @@ func TestFlushCommitsTheFile(t *testing.T) {
 		want core.Status
 	}{
 		"synced":     {nil, 0},
-		"not synced": {vfs.ErrIO, statusUnexpectedIOError},
+		"not synced": {vfs.ErrIO, statusIODeviceError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOpened(t, 0)
@@ -275,9 +275,9 @@ func TestFlushReportsALossOncePerOpen(t *testing.T) {
 		id   wire.FileID
 		want core.Status
 	}{
-		{"the first open's", a, statusUnexpectedIOError},
+		{"the first open's", a, statusIODeviceError},
 		{"the first open's second", a, 0},
-		{"the second open's", b, statusUnexpectedIOError},
+		{"the second open's", b, statusIODeviceError},
 		{"the second open's second", b, 0},
 		{"that of an open made after the loss", after, 0},
 	} {
