@@ -192,7 +192,6 @@ func TestCreateRefusedBeforeTheOpen(t *testing.T) {
 		{"DH2C beside DHnQ", contexts(reconnectV2, durable), statusInvalidParameter},
 		{"DH2C beside DHnC", contexts(reconnectV2, reconnect), statusInvalidParameter},
 		{"a shared virtual disk", contexts(createContext{Name: []byte(contextSharedDisk)}), statusNotSupported},
-		{"a descriptor for a new file", createMessage{Name: "new", CreateDisposition: openIf, Contexts: []createContext{{Name: []byte("SecD"), Data: capturedDescriptor}}}, statusNotSupported},
 		{"attributes with no knowledge of them", createMessage{Name: "new", CreateDisposition: makeNew, CreateOptions: noEAKnowledge, Contexts: []createContext{{Name: []byte("ExtA"), Data: capturedEAs}}}, statusAccessDenied},
 	} {
 		if got, _ := f.create(t, c.m, false); got != c.want {
@@ -731,21 +730,70 @@ func TestCreateActsAsTheSquashedCaller(t *testing.T) {
 	}
 }
 
-// A descriptor is refused under each disposition that may make a file, which
-// would be left without it, and passed over under the two that make none.
-func TestCreateWithADescriptor(t *testing.T) {
-	for d, makes := range map[uint32]bool{supersede: true, openOnly: false, makeNew: true, openIf: true, overwrite: false, overwriteIf: true} {
+// A descriptor that cannot be stored, as the captured one's owner is nobody
+// here, says nothing of a file that is there: each disposition that opens one does
+// to it what it does with no descriptor. It is the answer where the CREATE would
+// have made the file, and none is made, and FILE_CREATE's answer always, a file
+// that is there included. Catches an open of a file refused for a descriptor it
+// ignores, one that empties the file it should only open, and a file made
+// without its descriptor.
+func TestCreateWithADescriptorThatCannotBeStored(t *testing.T) {
+	const superseded, wasOpened, overwritten, content = 0, 1, 3, 5
+	for d, c := range map[uint32]struct {
+		there, missing core.Status
+		due            bool
+		action         uint32
+		left           int64
+	}{
+		openOnly:    {0, statusObjectNameNotFound, true, wasOpened, content},
+		openIf:      {0, statusInvalidOwner, true, wasOpened, content},
+		makeNew:     {statusInvalidOwner, statusInvalidOwner, false, 0, content},
+		overwrite:   {0, statusObjectNameNotFound, true, overwritten, 0},
+		overwriteIf: {0, statusInvalidOwner, true, overwritten, 0},
+		supersede:   {0, statusInvalidOwner, true, superseded, 0},
+	} {
 		t.Run(fmt.Sprint(d), func(t *testing.T) {
 			f := newOpened(t, 0)
-			var want core.Status
-			if makes {
-				want = statusNotSupported
+			h := f.make(t, "there", vfs.CreateArgs{Kind: vfs.CreateRegular})
+			if _, err := f.Mem.SetAttr(t.Context(), f.Mem.Admin(), vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithSize(content)}); err != nil {
+				t.Fatal(err)
 			}
-			m := createMessage{Name: "file.txt", CreateDisposition: d, Contexts: []createContext{{Name: []byte("SecD"), Data: capturedDescriptor}}}
-			if got, _ := f.create(t, m, !makes); got != want {
-				t.Errorf("a descriptor under disposition %d is answered %#x, want %#x", d, uint32(got), uint32(want))
+			status, res := f.describes(t, createMessage{Name: "there", CreateDisposition: d}, capturedDescriptor, c.due)
+			if status != c.there || res.CreateAction != c.action {
+				t.Errorf("on a file that is there: %#x, action %d; want %#x, %d", uint32(status), res.CreateAction, uint32(c.there), c.action)
+			}
+			if file, _ := f.stat(t, "there"); file.Size != c.left {
+				t.Errorf("the file has %d bytes after it, want %d", file.Size, c.left)
+			}
+			if status, _ := f.describes(t, createMessage{Name: "missing", CreateDisposition: d}, capturedDescriptor, c.due); status != c.missing {
+				t.Errorf("on no file: %#x, want %#x", uint32(status), uint32(c.missing))
+			}
+			if _, ok := f.stat(t, "missing"); ok {
+				t.Error("a file is made without its descriptor")
 			}
 		})
+	}
+}
+
+// What stops the open of a file that is there is the answer, not the refusal of
+// the descriptor sent with it, which is one only where there is no file. Catches a
+// client told of a bad owner where a symlink is to be followed or access is
+// denied.
+func TestAStoppedOpenIsNotAnsweredForItsDescriptor(t *testing.T) {
+	f := newOpened(t, 0)
+	f.make(t, "link", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("file.txt")})
+	f.actsAs(t, f.Mem.AddUser(t, "alice", 1000))
+	for _, c := range []struct {
+		name string
+		want core.Status
+	}{
+		{"link", statusStoppedOnSymlink},
+		{"file.txt", statusAccessDenied}, // newOpened makes it the administrator's own, mode 0600
+	} {
+		m := createMessage{Name: c.name, CreateDisposition: openIf, DesiredAccess: readData}
+		if status, _ := f.describes(t, m, capturedDescriptor, true); status != c.want {
+			t.Errorf("%s: answered %#x, want %#x", c.name, uint32(status), uint32(c.want))
+		}
 	}
 }
 

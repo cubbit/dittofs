@@ -2573,7 +2573,13 @@ This section is that spelling.
   would give, so a `SecD` without a SACL keeps the inherited audit list
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A list it holds
   keeps the auto-inherited flag by the same rule as a set's, only when the
-  descriptor carries that list's request bit too.
+  descriptor carries that list's request bit too. An open of a file that is there
+  ignores the context (MS-SMB2 3.3.5.9.2), and a `FILE_OPEN` or `FILE_OVERWRITE`,
+  which makes no file, never reads it. Under a disposition that may make one, a
+  refused descriptor has the one `Open` ask only for a file that is there: one
+  found is opened as its disposition says, and keeps its own descriptor, and
+  where there is none the refusal is the answer and no file is made. A
+  `FILE_CREATE` is refused at once, since a file that is there refuses it too.
 
 **Control bits.** The descriptor's control bits map to RFC 19's list flags
 ([§2.6](rfc-19-authorization.md#2.6%20ACL%20flags%2C%20null%20and%20empty)):

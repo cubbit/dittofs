@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -20,6 +21,12 @@ var (
 	// 3.3.5.9.12 refuse beside each other, with the one status RFC 22
 	// Appendix D gives every such pair.
 	errDurablePair = errors.New("smb: a CREATE with two durable contexts that may not stand together")
+	// The refusals of a security descriptor a client sends (RFC 22 §11): bytes
+	// that are none or a list that cannot be stored, and an owner or a group no
+	// principal is.
+	errDescriptor      = errors.New("smb: a security descriptor that cannot be stored")
+	errDescriptorOwner = errors.New("smb: a security descriptor whose owner is no principal")
+	errDescriptorGroup = errors.New("smb: a security descriptor whose group is no principal")
 )
 
 // The mode of a file a CREATE makes, which SMB does not carry.
@@ -64,9 +71,20 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		return stopped(s, a.Name, err)
 	}
 	req.Dir, req.Name, req.H = at.dir, at.name, at.h
+	d := req.Disposition
+	// decision: the SIDs of a descriptor are looked up before the Open authorises
+	// the CREATE, so one that is then refused can leave a record of each principal
+	// it names. The ceiling is the directory's size, one record for each account it
+	// holds. Overturned by a lookup that makes no record.
+	undescribed := describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call}, &req)
+	if undescribed != nil && d == vfs.CreateNew {
+		return createAnswer{}, undescribed
+	}
 	res, err := h.VFS.Open(ctx, r.Call, req)
 	if err != nil {
 		switch {
+		case undescribed != nil && errors.Is(err, vfs.ErrNotFound):
+			err = undescribed
 		case req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
 			err = &symlinkError{target: res.File.Target, before: len(path.dirs)}
 		case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
@@ -82,7 +100,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		return createAnswer{}, err
 	}
 	setCurrent(s, open)
-	return createAnswer{createResponse: createReply(t, &a, open.ID, req.Disposition, res)}, nil
+	return createAnswer{createResponse: createReply(t, &a, open.ID, d, res)}, nil
 }
 
 // stopped is the answer of a CREATE of name on s's tree that err ends: a symbolic
@@ -123,11 +141,11 @@ func unparsed(path string, before int) string {
 func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, error) {
 	refuse := func(err error) (vfs.OpenRequest, smbPath, error) { return vfs.OpenRequest{}, smbPath{}, err }
 	d, unknown := translate.Disposition(a.CreateDisposition)
-	path, form := parsePath(a.Name, t.Names, t.MaxNameBytes, d != vfs.OpenExisting && d != vfs.Overwrite)
+	path, form := parsePath(a.Name, t.Names, t.MaxNameBytes, mayMake(d))
 	if err := form.create(); err != nil {
 		return refuse(err)
 	}
-	if err := unservedContexts(&a.Asked, d); err != nil {
+	if err := unservedContexts(&a.Asked); err != nil {
 		return refuse(err)
 	}
 	deny, err := translate.DenyMode(a.ShareAccess)
@@ -172,19 +190,77 @@ func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, 
 	return req, path, nil
 }
 
-// unservedContexts refuses the contexts of a CREATE of disposition d that may
-// not stand together (RFC 22 Appendix D) and, after them, those that ask what
-// is not served: a reconnect, as no open is kept for one, a shared virtual
-// disk, and a descriptor for a file the CREATE may make, which would be left
-// with the ACL it inherits in place of the client's.
-func unservedContexts(c *createContexts, d vfs.Disposition) error {
+// mayMake reports a disposition under which a CREATE makes a file that is not
+// there.
+func mayMake(d vfs.Disposition) bool { return d != vfs.OpenExisting && d != vfs.Overwrite }
+
+// describe has the Open req give a file it makes the owner, the group and the
+// lists of the security descriptor sd, which came with a CREATE, or is empty
+// (RFC 22 §11). Where they cannot be given it answers why, and req opens only a
+// file that is there: such an open ignores the descriptor (MS-SMB2 3.3.5.9.2),
+// and the adapter looks for no file before the one Open.
+//
+// ponytail: neither a refusal nor what was cleared or left out to fit the model is
+// counted. Pass the reason and the counts on once a series takes them.
+//
+// ponytail: a CREATE that finds its file has waited for the lookups all the same,
+// which shows where the directory is slow. Have the Open ask for the descriptor
+// once it is to make the file.
+func describe(ctx context.Context, sd []byte, n translate.SIDNames, req *vfs.OpenRequest) error {
+	if len(sd) == 0 || !mayMake(req.Disposition) {
+		return nil
+	}
+	set, _, err := translate.NewFileFromDescriptor(ctx, sd, n)
+	if err != nil {
+		if req.Disposition == vfs.OpenOrCreate {
+			req.Disposition = vfs.OpenExisting
+		} else {
+			req.Disposition = vfs.Overwrite // what a supersede does to a file that is there too
+		}
+		return descriptorError(err)
+	}
+	if set.Owner != nil {
+		req.Create.Attrs = req.Create.Attrs.WithOwner(*set.Owner)
+	}
+	if set.Group != nil {
+		req.Create.Attrs = req.Create.Attrs.WithGroup(*set.Group)
+	}
+	req.Create.ACL = set.ACL
+	return nil
+}
+
+// descriptorError is what answers err, a descriptor's translation's, by the
+// part that is refused. A lookup's own error answers for itself: the store or
+// the directory was not reached, which says nothing of the descriptor.
+func descriptorError(err error) error {
+	var part string
+	var re *translate.RefusedError
+	if errors.As(err, &re) {
+		part = re.Part
+	} else if !errors.Is(err, vfs.ErrInvalid) {
+		return err
+	}
+	refused := errDescriptor
+	switch part {
+	case translate.PartOwner:
+		refused = errDescriptorOwner
+	case translate.PartGroup:
+		refused = errDescriptorGroup
+	}
+	return fmt.Errorf("%w: %v", refused, err)
+}
+
+// unservedContexts refuses the contexts of a CREATE that may not stand
+// together (RFC 22 Appendix D) and, after them, those that ask what is not
+// served: a reconnect, as no open is kept for one, and a shared virtual disk.
+func unservedContexts(c *createContexts) error {
 	v1 := c.Durable || c.Reconnect != nil
 	switch {
 	case c.DurableV2 != nil && (v1 || c.ReconnectV2 != nil), c.ReconnectV2 != nil && v1:
 		return errDurablePair
 	case c.Reconnect != nil, c.ReconnectV2 != nil:
 		return vfs.ErrNotFound
-	case c.SharedDisk, len(c.SecurityDescriptor) > 0 && d != vfs.OpenExisting && d != vfs.Overwrite:
+	case c.SharedDisk:
 		return errUnserved
 	}
 	return nil

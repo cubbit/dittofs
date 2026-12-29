@@ -182,6 +182,9 @@ func errorTable() *core.ErrorTable {
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
 		{Err: errDurablePair, Status: wire.StatusInvalidParameter},
+		{Err: errDescriptor, Status: wire.StatusInvalidSecurityDescr},
+		{Err: errDescriptorOwner, Status: wire.StatusInvalidOwner},
+		{Err: errDescriptorGroup, Status: wire.StatusInvalidPrimaryGroup},
 		{Err: errNameInvalid, Status: wire.StatusObjectNameInvalid},
 		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
 		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
@@ -220,7 +223,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, protocol.ErrTooManyTrees, ioctl.ErrValidate,
-		errFileClosed, errUnserved, errDurablePair, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint,

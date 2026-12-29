@@ -1101,10 +1101,11 @@ type DescriptorSet struct {
 // folds (RFC 7 §2.6). NFSv4 folds OWNER@ and GROUP@, never the owner's own
 // principal, so ACLFromNFSv4 takes neither (RFC 21 §11.3).
 // a holds only the lists the caller may read (§3.5).
-// p: the parts the request's security-information bits name; for a CREATE's descriptor, the parts it holds (RFC 22 §11).
+// p: the parts the request's security-information bits name. A CREATE names none, so NewFileFromDescriptor takes those sd holds (RFC 22 §11).
 // flags: the list's aclflag4 for dacl and sacl; zero for acl, which carries none (RFC 21 §11.3).
 func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n SIDNames) ([]byte, error)
 func ACLFromDescriptor(ctx context.Context, sd []byte, p DescriptorParts, n SIDNames) (DescriptorSet, Normalised, error)
+func NewFileFromDescriptor(ctx context.Context, sd []byte, n SIDNames) (DescriptorSet, Normalised, error)
 func NFSv4FromACL(ctx context.Context, a metadata.ACL, attr Attr, n Names) (v []NFSv4ACE, flags uint32, sidWhos int, err error)
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (metadata.ACLSet, Normalised, error)
 ```
