@@ -341,7 +341,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     by that open's grant, its privilege included.
   - `ACLFoldOwner`: the store folds the entries of a set or of a create against the owner and group
     the file has after it, in the same transaction.
-  - `GetACL` through an open checks the open with `Opens.Entry`.
+  - `GetACL`, and such a `SetAttr`, take the open's grant from `Opens.OpenGrant`, which refuses an
+    open that is gone, disconnected or of another file.
   - An `ErrAccess` with a cause of its own where a `CREATE` is refused the system-security right,
     one asking `ACCESS_SYSTEM_SECURITY` or naming the audit list, with its row in the error tables.
     NFS answers it as any `ErrAccess`.

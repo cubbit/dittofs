@@ -394,10 +394,10 @@ func TestV22(t *testing.T) {
 			t.Fatalf("the first write: %v", err)
 		}
 		files := c.FS.Store.Files()
-		if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil); err != nil {
+		if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil); err != nil {
+		if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		bob := signedIn(c.bob.Principal)

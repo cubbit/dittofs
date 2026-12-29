@@ -67,6 +67,7 @@ func errorTable() *core.ErrorTable {
 		// Access and identity.
 		{Err: vfs.ErrAccess, Status: wire.StatusAccessDenied},
 		{Err: &vfs.AccessError{Cause: vfs.AccessReadOnly}, Status: wire.StatusCannotDelete},
+		{Err: &vfs.AccessError{Cause: vfs.AccessSystemSecurity}, Status: wire.StatusPrivilegeNotHeld},
 		{Err: vfs.ErrPerm, Status: wire.StatusAccessDenied},
 		{Err: vfs.ErrWrongSecurity, Status: wire.StatusAccessDenied},
 		{Err: vfs.ErrReadOnly, Status: wire.StatusMediaWriteProtected},

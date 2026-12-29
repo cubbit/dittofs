@@ -346,7 +346,7 @@ func TestFoldRecountsAgainAfterRunningOutOfTries(t *testing.T) {
 		if changes%2 == 1 {
 			mode = 0o750
 		}
-		if _, err := f.s.Files().SetAttrs(ctx, id, dh, entity.Attrs{}.WithMode(mode), nil, nil); err != nil {
+		if _, err := f.s.Files().SetAttrs(ctx, id, dh, entity.Attrs{}.WithMode(mode), nil, nil, nil); err != nil {
 			t.Error(err)
 		}
 		if changes < recountTries {

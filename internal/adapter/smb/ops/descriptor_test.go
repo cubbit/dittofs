@@ -273,11 +273,11 @@ func (r *sidRig) change(t *testing.T, h vfs.Handle, ch vfs.AttrChange) {
 // stored is h's whole ACL.
 func (r *sidRig) stored(t *testing.T, h vfs.Handle) vfs.ACL {
 	t.Helper()
-	a, err := r.mem.GetACL(t.Context(), r.mem.Admin(), h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
+	v, err := r.mem.GetACL(t.Context(), r.mem.Admin(), vfs.Target{H: h}, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags)
 	if err != nil {
 		t.Fatalf("GetACL: %v", err)
 	}
-	return a
+	return v.ACL
 }
 
 // A list at the limit once each owner entry is spelled as two reads whole, and

@@ -19,7 +19,7 @@ var (
 	ErrNotEmpty    = errors.New("vfs: directory not empty")
 	ErrNotDir      = errors.New("vfs: not a directory")
 	ErrIsDir       = errors.New("vfs: is a directory")
-	ErrAccess      = errors.New("vfs: access denied") // as *AccessError when the read-only marker refused a delete
+	ErrAccess      = errors.New("vfs: access denied") // as *AccessError where an adapter tells the cause apart
 	ErrPerm        = errors.New("vfs: not permitted whatever the caller's access")
 	ErrStale       = errors.New("vfs: handle names nothing")
 	ErrReadOnly    = errors.New("vfs: mutation where only reading is admitted")
@@ -74,12 +74,13 @@ type AccessError struct{ Cause AccessCause }
 type AccessCause uint8
 
 const (
-	AccessReadOnly AccessCause = iota + 1 // the read-only marker refused a delete
+	AccessReadOnly       AccessCause = iota + 1 // the read-only marker refused a delete
+	AccessSystemSecurity                        // an open or a create was refused the system-security right
 
 	accessCauseEnd
 )
 
-var accessCauses = [...]string{AccessReadOnly: "read-only"}
+var accessCauses = [...]string{AccessReadOnly: "read-only", AccessSystemSecurity: "system security"}
 
 // Valid reports whether c is a declared cause.
 func (c AccessCause) Valid() bool { return c >= 1 && c < accessCauseEnd }

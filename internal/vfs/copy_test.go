@@ -54,10 +54,10 @@ func (s *copier) file(t *testing.T, name string, owner vfs.Call, mode uint32, p 
 	ctx := t.Context()
 	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, name, metadata.Regular(0o644))
 	files := s.Store.Store.Files()
-	if _, err := files.SetAttrs(ctx, s.Store.Admin, h, entity.Attrs{}.WithOwner(owner.Identity.Evidence.Principal), nil, nil); err != nil {
+	if _, err := files.SetAttrs(ctx, s.Store.Admin, h, entity.Attrs{}.WithOwner(owner.Identity.Evidence.Principal), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := files.SetAttrs(ctx, s.Store.Admin, h, entity.Attrs{}.WithMode(mode), nil, nil); err != nil {
+	if _, err := files.SetAttrs(ctx, s.Store.Admin, h, entity.Attrs{}.WithMode(mode), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if p != "" {
@@ -312,7 +312,7 @@ func TestACopyIntoAnAppendOnlyFileOnlyAppends(t *testing.T) {
 	s := newCopier(t)
 	src := s.file(t, "src", s.alice, 0o644, "abcdefgh")
 	dst := s.file(t, "dst", s.alice, 0o644, "0123")
-	if _, err := s.Store.Store.Files().SetAttrs(s.ctx, s.Store.Admin, dst, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil); err != nil {
+	if _, err := s.Store.Store.Files().SetAttrs(s.ctx, s.Store.Admin, dst, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Copy(s.ctx, s.alice, args(src, dst, ext(0, 0, 2), ext(4, 4, 2))); !errors.Is(err, vfs.ErrPerm) {

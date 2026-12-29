@@ -288,11 +288,11 @@ func TestARowIsHeldToTheOneCallRule(t *testing.T) {
 		{"a FreeState with no revoked answer before it", cmdWrite, func(ctx context.Context) { write(ctx); free(ctx) }, adaptertest.Expect{Call: vfs.OpWrite}, "2 mutating calls, Write, FreeState"},
 		{"a SignIn and a Connect on the leg that completes a session setup", cmdSessionSetup, signIn, adaptertest.Expect{Completes: true}, ""},
 		{"a SignIn and a Connect on another leg", cmdSessionSetup, signIn, adaptertest.Expect{SessionSetup: true}, "a Connect call, where the request is due none"},
-		{"a Find per SID before one SetACL", cmdSetInfo, func(ctx context.Context) {
+		{"a Find per SID before one SetAttr", cmdSetInfo, func(ctx context.Context) {
 			find(ctx)
 			find(ctx)
-			_, _ = f.Rec.SetACL(ctx, f.call, vfs.Target{}, vfs.ACL{}) // of no file, so no later row is denied one
-		}, adaptertest.Expect{Call: vfs.OpSetACL, NamesPrincipal: true}, ""},
+			_, _ = f.Rec.SetAttr(ctx, f.call, vfs.Target{}, vfs.AttrChange{ACL: &vfs.ACLSet{Parts: vfs.ACLAccess}}) // of no file, so no later row is denied one
+		}, adaptertest.Expect{Call: vfs.OpSetAttr, NamesPrincipal: true}, ""},
 		{"a Find in a READ", cmdRead, find, adaptertest.Expect{}, "a Find call, where the request is due none"},
 		{"a Close of each open of the tree disconnected", cmdTreeDisconnect, closeAll(first, second), adaptertest.Expect{TreeOpens: []vfs.OpenRef{first, second}}, ""},
 		{"a Close of an open of another tree", cmdTreeDisconnect, closeAll(third, other), adaptertest.Expect{TreeOpens: []vfs.OpenRef{third}}, "a Close call, where the request is due none"},

@@ -270,6 +270,47 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 	return authorizeAs(r, id, f, want, false)
 }
 
+// authorizeThrough is authorize for a call that may come through an open: the
+// open's grant then stands for the file's mode or ACL, whatever either says
+// since (RFC 7 §7.2). It stands only for the file it was made on, and only for
+// the rights it holds, privileged or not. The share grant, the file's flags and,
+// for a change made here, its read-only marker still refuse. A nil through is a
+// call through none.
+func authorizeThrough(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, through *entity.OpenGrant) error {
+	if through == nil {
+		return authorize(r, id, f, want)
+	}
+	if err := grantAllows(r, id, f.Share, want); err != nil {
+		return err
+	}
+	if err := flagsAllow(f, want); err != nil {
+		return err
+	}
+	if err := markerAllows(f, want); err != nil {
+		return err
+	}
+	if through.File != f.ID || through.Granted&want != want {
+		return merrs.NewAccessDeniedError("the open was not granted the access asked")
+	}
+	return nil
+}
+
+// AuthorizeThrough decides want of the file h through an open whose grant is
+// g, as ACL and SetAttrs decide it.
+func (f Files) AuthorizeThrough(ctx context.Context, id entity.Identity, h entity.Handle, g entity.OpenGrant, want entity.AccessMask) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		return authorizeThrough(r, id, file, want, &g)
+	})
+}
+
 // authorizeAs is authorize, its mode or ACL check granting the file's owner
 // its data rights when opened is set, as AuthorizeOpened says.
 func authorizeAs(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) error {

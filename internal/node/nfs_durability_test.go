@@ -1114,7 +1114,7 @@ func TestAQuotaIsAnsweredAtOnce(t *testing.T) {
 		t.Fatalf("create the user: %v", err)
 	}
 	owned := n.file(t, "owned")
-	if _, err := n.h.Store().Files().SetAttrs(ctx, anAdmin, owned.Handle, entity.Attrs{}.WithOwner(owner.Principal), nil, nil); err != nil {
+	if _, err := n.h.Store().Files().SetAttrs(ctx, anAdmin, owned.Handle, entity.Attrs{}.WithOwner(owner.Principal), nil, nil, nil); err != nil {
 		t.Fatalf("give the file its owner: %v", err)
 	}
 	tree, err := fs.Create(ctx, rootCall(), n.root, []byte("tree"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)})
