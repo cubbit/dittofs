@@ -189,6 +189,7 @@ func (r *run) finish() {
 	close(r.gone)
 	r.t.runs--
 	r.t.lastDone = r.s.clk.Now()
+	r.s.returned = true
 	r.s.wakeUp()
 
 	if r.t.cancelled {
@@ -206,6 +207,10 @@ func (r *run) finish() {
 }
 
 // Stop refuses dispatch, cancels every Run and joins them, and the dispatcher.
+// The loop is kept live until a Stop gives up, so a slow stop does not fail
+// liveness. Once one has, its ctx ended first, only a Run that returns late turns
+// the loop, though another Stop still waits: a Run that never returns then fails
+// liveness, and shows in Stats as overdue.
 // It ends a running Rebuild's ctx too, but does not join it: see SetTenant. It
 // returns ctx's error if ctx ends first; nothing is dispatched after the call
 // either way.
@@ -213,8 +218,8 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopped {
 		s.stopped = true
-		close(s.quit)
 		s.cancel()
+		s.wakeUp()
 	}
 	s.mu.Unlock()
 
@@ -230,6 +235,10 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	case <-joined:
 		return nil
 	case <-ctx.Done():
+		s.mu.Lock()
+		s.gaveUp = true
+		s.mu.Unlock()
+
 		return ctx.Err()
 	}
 }

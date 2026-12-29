@@ -53,10 +53,12 @@ type countingLoop struct {
 	workqueue.Loop
 
 	reports atomic.Int64
+	turns   atomic.Int64 // those that were Turn
 }
 
 func (l *countingLoop) Turn() {
 	l.reports.Add(1)
+	l.turns.Add(1)
 	l.Loop.Turn()
 }
 

@@ -9,10 +9,6 @@
 // durable state. A tenant is the unit within a source that fairness,
 // reservations and cancellation apply to: a shard for the engine, a namespace
 // for GC.
-//
-// Dispatch, bounded and shared by weight, backoff, pausing, the reservations and
-// cancellation by tenant run, but the watchdog turns are not built yet: nothing
-// turns or idles the loop.
 package workqueue
 
 import (
@@ -129,32 +125,41 @@ type Clock interface {
 
 // Loop is the watchdog turn the scheduler reports (RFC 25 §3.5), declared here
 // so the package imports no implementation; the health monitor's *Loop satisfies it
-// as it is. Whoever took the loop from the watchdog closes it once Stop has
-// returned.
+// as it is. Both are called by the dispatcher alone, under the scheduler's lock,
+// so neither may block or call the scheduler. Whoever took the loop from the
+// watchdog closes it once Stop has returned nil, and leaves it open after a Stop
+// that returned its ctx's error.
 type Loop interface {
-	Turn() // a dispatch or a run's return completed
-	Idle() // waiting, with no entry due
+	Turn() // a dispatch or a run's return completed, and no source is wedged
+
+	// Idle: waiting, with no due entry the bounds let run and no source wedged,
+	// or, whatever is due, before Start, and from Stop's call until a Stop
+	// returns its ctx's error.
+	Idle()
 }
 
 // Scheduler is one instance of the work scheduler: one per journal for the
 // engine's sources, one per process for GC's.
 type Scheduler struct {
-	clk Clock
+	clk  Clock
+	loop Loop
 
 	mu      sync.Mutex
 	sources []*source
 	seq     uint64 // posts and reports so far: orders entries of one due time
 	started bool
 	stopped bool
+	gaveUp  bool          // a Stop returned its ctx's error: no more idle
 	onPass  func() func() // the tests' dispatch-pass hook; nil in production
 
 	floor    float64    // the highest pass picked among the sources
 	onLaunch func(*run) // the tests' launch hook, called under mu; nil in production
 
+	returned bool // a run has returned since the last pass
+
 	dueAt time.Duration // the due time the dispatcher's wait was set for; 0: none
 
 	wake   chan struct{} // one slot: something to look at since the last pass
-	quit   chan struct{} // closed by Stop
 	exited chan struct{} // closed when the dispatcher returns
 
 	ctx    context.Context // every Run's and Rebuild's; Stop cancels it
@@ -166,11 +171,6 @@ type Scheduler struct {
 // needs, and reporting its turns on loop. It panics on a nil clk or loop, as
 // Register does on a nil Source. It starts the instance's dispatcher, which
 // dispatches nothing before Start; Stop ends it.
-//
-// decision: dispatch runs, but New keeps no loop and nothing turns or idles
-// it, so a watchdog loop handed to this scheduler fails liveness after RFC 25
-// §3.5's bound. No node may build a scheduler before the loop is turned;
-// withdraw this once the dispatcher reports on loop.
 func New(clk Clock, loop Loop) *Scheduler {
 	if clk == nil || loop == nil {
 		panic("workqueue: New: nil Clock or Loop")
@@ -179,8 +179,8 @@ func New(clk Clock, loop Loop) *Scheduler {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Scheduler{
 		clk:    clk,
+		loop:   loop,
 		wake:   make(chan struct{}, 1),
-		quit:   make(chan struct{}),
 		exited: make(chan struct{}),
 		ctx:    ctx,
 		cancel: cancel,

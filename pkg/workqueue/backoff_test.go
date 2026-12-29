@@ -933,23 +933,29 @@ func TestPauseKeepsBackoff(t *testing.T) {
 		r.batch().report(workqueue.Retry)
 		r.settle()
 
-		// A pass sets its wait before it ends, so a count that stands still
-		// shows that no time can wake the dispatcher.
-		waits := r.clk.Pending()
-
+		// A pass sets its one wait before it ends. The retry and the new work
+		// come sooner than the heartbeat, so a wait for either is not it.
 		r.setTenant(tenantA, pausedTenant())
 		r.pass()
 
-		if got := r.clk.Pending(); got != waits {
-			t.Errorf("paused with a key in backoff: %d waits set, want 0", got-waits)
+		waitsForHeartbeat := func(when string) {
+			t.Helper()
+
+			waits := r.clk.Pending()
+			armed := r.clk.Armed(30 * time.Second)
+
+			r.pass()
+
+			if got := r.clk.Pending(); got != waits+1 || !ended(armed) {
+				t.Errorf("%s: %d waits set, the heartbeat's %t, want 1, true",
+					when, got-waits, ended(armed))
+			}
 		}
 
+		waitsForHeartbeat("paused with a key in backoff")
 		r.post(key(tenantA, 2), r.clk.Elapsed()+time.Second)
 		r.pass()
-
-		if got := r.clk.Pending(); got != waits {
-			t.Errorf("paused with new work due later: %d waits set, want 0", got-waits)
-		}
+		waitsForHeartbeat("paused with new work due later")
 	})
 
 	t.Run("unpaused before the retry", func(t *testing.T) {

@@ -1088,11 +1088,11 @@ func TestStopBoundedByCtx(t *testing.T) {
 
 	go func() { errc <- r.s.Stop(ctx) }()
 
-	within(t, workqueue.Exited(r.s), "dispatcher exit")
-
 	select {
 	case err := <-errc:
 		t.Fatalf("Stop returned %v with a run still in flight and its ctx live", err)
+	case <-workqueue.Exited(r.s):
+		t.Fatal("the dispatcher exited with a run still in flight")
 	case <-time.After(100 * time.Millisecond): // bounded wait is the assertion
 	}
 
@@ -1111,6 +1111,7 @@ func TestStopBoundedByCtx(t *testing.T) {
 	}
 
 	stuck.finish()
+	within(t, workqueue.Exited(r.s), "dispatcher exit")
 }
 
 // An Err with Done changes nothing: the key leaves as for a Done without one.
