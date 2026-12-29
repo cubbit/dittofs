@@ -132,7 +132,7 @@ func errorTable() *core.ErrorTable {
 		// of a security descriptor and a quota query answer
 		// ErrUnknownPrincipal by where the principal stands; a waiting lock is
 		// parked, never answered ErrBlocked; the range query answers
-		// ErrPastEnd a success with no ranges, which an error's row cannot
+		// ErrPastEnd a success with the ranges it found, which an error's row cannot
 		// carry; ErrLost is met by the commands named above alone, and past
 		// them ErrCorrupt is a change or a flush of a file its journal holds
 		// under another share, a fault of the server's. Revisit a row if SMB
@@ -207,6 +207,7 @@ func errorTable() *core.ErrorTable {
 		{Err: translate.ErrImpersonation, Status: wire.StatusBadImpersonation},
 		// This server is not DFS capable (MS-SMB2 3.3.5.15.2).
 		{Err: ioctl.ErrNoReferral, Status: wire.StatusFsDriverRequired},
+		{Err: ioctl.ErrRangesCut, Status: wire.StatusBufferOverflow},
 		{Err: ioctl.ErrBufferTooSmall, Status: wire.StatusBufferTooSmall},
 		// The source of a clone (MS-SMB2 3.3.5.15.17, 3.3.5.15.18).
 		{Err: ioctl.ErrNoSource, Status: wire.StatusInvalidHandle},
@@ -235,6 +236,6 @@ func receives() []error {
 		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
-		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource,
+		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,
 	})
 }

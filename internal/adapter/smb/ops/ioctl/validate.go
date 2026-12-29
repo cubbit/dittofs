@@ -1,6 +1,6 @@
 package ioctl
 
-//go:generate go run ../../wire/gen -o codec_gen.go validate.go copychunk.go clone.go
+//go:generate go run ../../wire/gen -o codec_gen.go validate.go copychunk.go clone.go ranges.go objectid.go snapshots.go
 
 import (
 	"context"
