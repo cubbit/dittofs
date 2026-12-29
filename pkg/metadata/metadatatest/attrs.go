@@ -914,7 +914,7 @@ func testVersionFloor(t *testing.T, kvo Opener) {
 		hs = append(hs, h)
 	}
 	must(t, errOf(files.SetAttrs(ctx, f.admin, hs[2], entity.Attrs{}.WithMode(0o600), nil, nil, nil)))
-	_, err := f.s.Namespace().Rename(ctx, f.admin, dir, []byte("a"), f.root, []byte("a"))
+	_, err := f.s.Namespace().Rename(ctx, f.admin, dir, []byte("a"), f.root, []byte("a"), nil)
 	must(t, err)
 	var top entity.JournalVersion
 	for _, h := range append(hs, dir, f.root) {

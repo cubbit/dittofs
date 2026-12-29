@@ -340,7 +340,7 @@ func benchRename(b *testing.B, open Opener, n int) {
 			from, to = c, a
 		}
 		timed(&l, func() {
-			if _, err := f.s.Namespace().Rename(ctx, f.admin, from, []byte("mover"), to, []byte("mover")); err != nil {
+			if _, err := f.s.Namespace().Rename(ctx, f.admin, from, []byte("mover"), to, []byte("mover"), nil); err != nil {
 				b.Fatal(err)
 			}
 		})

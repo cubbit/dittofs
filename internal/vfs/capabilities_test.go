@@ -386,7 +386,7 @@ func TestARenameThroughItsOwnExclusiveOpenGoes(t *testing.T) {
 	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("a"), n.fs.Root, []byte("b"), false); !errors.Is(err, vfs.ErrShareViolation) {
 		t.Errorf("an NFS rename of a file another client holds exclusively: %v, want ErrShareViolation", err)
 	}
-	if _, err := n.Rename(ctx, c, vfs.Target{H: n.fs.Root, Open: &ref}, []byte("a"), n.fs.Root, []byte("b"), false); err != nil {
+	if _, err := n.Rename(ctx, c, vfs.Target{H: a.Handle, Open: &ref}, nil, n.fs.Root, []byte("b"), false); err != nil {
 		t.Errorf("an SMB rename through its own exclusive open: %v, want nil", err)
 	}
 }

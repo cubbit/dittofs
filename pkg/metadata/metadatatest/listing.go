@@ -91,7 +91,7 @@ func testEntries(t *testing.T, kvo Opener) {
 	// Every entry carries its file's Number, written with the entry by each
 	// write: a create, a link and a rename.
 	must(t, ns.Link(ctx, f.admin, f.root, []byte("linked"), first))
-	_, err = ns.Rename(ctx, f.admin, f.root, []byte("File-001"), f.root, []byte("moved"))
+	_, err = ns.Rename(ctx, f.admin, f.root, []byte("File-001"), f.root, []byte("moved"), nil)
 	must(t, err)
 	numbers["linked"], numbers["moved"] = numbers["File-000"], numbers["File-001"]
 	for l, err := range ns.Entries(ctx, f.admin, f.root, 0) {

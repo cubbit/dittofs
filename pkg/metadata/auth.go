@@ -721,7 +721,7 @@ func sticky(who entity.Principal, privileged bool, d, child entity.File) error {
 	return nil
 }
 
-// mayUnlink is mayRemove for an unlink that may come through an open: the
+// mayUnlink is mayRemove for an unlink or a rename that may come through an open: the
 // open's grant then stands for every right mayRemove walks, decided when the
 // open was made, so neither the file nor the directory is asked again (RFC 7
 // §7.2, §7.7). It stands only for the file it was granted on, in the

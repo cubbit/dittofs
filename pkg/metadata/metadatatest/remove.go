@@ -240,16 +240,16 @@ func testWriteWithoutSearch(t *testing.T, kvo Opener) {
 	if _, err := ns.Unlink(ctx, alice, d, []byte("victim"), nil); !isDenied(err) {
 		t.Errorf("unlink in a directory with w but no x: %v", err)
 	}
-	if _, err := ns.Rename(ctx, alice, d, []byte("mv"), d, []byte("mv2")); !isDenied(err) {
+	if _, err := ns.Rename(ctx, alice, d, []byte("mv"), d, []byte("mv2"), nil); !isDenied(err) {
 		t.Errorf("rename in a directory with w but no x: %v", err)
 	}
-	if _, err := ns.Rename(ctx, alice, d, []byte("mv"), pub, []byte("mv2")); !isDenied(err) {
+	if _, err := ns.Rename(ctx, alice, d, []byte("mv"), pub, []byte("mv2"), nil); !isDenied(err) {
 		t.Errorf("rename out of a directory with w but no x: %v", err)
 	}
 	if err := ns.Link(ctx, alice, d, []byte("lnk"), other); !isDenied(err) {
 		t.Errorf("link into a directory with w but no x: %v", err)
 	}
-	if _, err := ns.Rename(ctx, alice, pub, []byte("other"), d, []byte("o2")); !isDenied(err) {
+	if _, err := ns.Rename(ctx, alice, pub, []byte("other"), d, []byte("o2"), nil); !isDenied(err) {
 		t.Errorf("rename into a directory with w but no x: %v", err)
 	}
 	// With x back, each goes through.
@@ -329,5 +329,96 @@ func testRemovalThroughAnOpen(t *testing.T, kvo Opener) {
 		must(t, err)
 		_, err = ns.Unlink(ctx, f.admin, dir, []byte("x"), nil)
 		must(t, err)
+	}
+}
+
+// RFC 7 §7.7 and §7.9: a rename through an open is decided by that open's grant
+// for the entry it moves, as an unlink through one is, but for the read-only
+// marker, which refuses no rename of its file. What it adds to, what it replaces
+// and the ".." of a directory it moves elsewhere are the caller's own to change.
+func testRenameThroughAnOpen(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	bob := f.member("bob", entity.Principal{})
+	narrowed := bob
+	narrowed.ReadOnly = entity.NarrowedByShare
+	dir, _ := f.create(f.admin, f.root, "d", directory(0o700))
+	into, _ := f.create(f.admin, f.root, "into", directory(0o777))
+	other, _ := f.create(f.admin, f.root, "other", directory(0o700))
+	_, elsewhere := f.create(f.admin, dir, "elsewhere", regular(0o600))
+	for _, c := range []struct {
+		name    string
+		who     entity.Identity
+		sub     bool   // a directory is moved, not a file
+		mode    uint32 // the moved one's, 0 for 0600
+		flags   entity.FileFlags
+		sticky  bool   // the directory moved from is
+		to      uint32 // the mode of the directory moved to, 0 for 0777
+		over    bool   // a file of an admin's is replaced
+		grant   func(g *entity.OpenGrant)
+		refused func(error) bool // nil: the entry moves
+	}{
+		{name: "delete granted", who: bob},
+		{name: "a marked file", who: bob, flags: entity.FlagReadOnly},
+		{name: "over a file the caller may remove", who: bob, over: true},
+		{name: "a directory the caller may write", who: bob, sub: true, mode: 0o777},
+		{name: "delete not granted, by a privileged caller", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) {
+			g.Granted, g.Privileged = entity.EntryRights&^entity.Delete, true
+		}},
+		{name: "granted on another file", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) { g.File = elsewhere.ID }},
+		{name: "resolved through another directory", who: f.admin, refused: isDenied, grant: func(g *entity.OpenGrant) { g.Via = other }},
+		{name: "a read-only share", who: narrowed, refused: func(err error) bool { return isCode(err, merrs.ErrReadOnly) }},
+		{name: "an immutable file", who: bob, flags: entity.FlagImmutable, refused: isPerm},
+		{name: "another's file in another's sticky directory", who: bob, sticky: true, refused: isDenied},
+		{name: "into a directory closed to the caller", who: bob, to: 0o755, refused: isDenied},
+		{name: "over a file the caller may not remove", who: bob, to: entity.ModeSticky | 0o777, over: true, refused: isDenied},
+		{name: "a directory the caller may not write", who: bob, sub: true, mode: 0o755, refused: isDenied},
+	} {
+		if c.mode == 0 {
+			c.mode = 0o600
+		}
+		nf := regular(c.mode)
+		if c.sub {
+			nf = directory(c.mode)
+		}
+		h, file := f.create(f.admin, dir, "x", nf)
+		_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil, nil)
+		must(t, err)
+		from, to := uint32(0o700), c.to
+		if c.sticky {
+			from |= entity.ModeSticky
+		}
+		if to == 0 {
+			to = 0o777
+		}
+		_, err = files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(from), nil, nil, nil)
+		must(t, err)
+		_, err = files.SetAttrs(ctx, f.admin, into, entity.Attrs{}.WithMode(to), nil, nil, nil)
+		must(t, err)
+		if c.over {
+			f.create(f.admin, into, "y", regular(0o600))
+		}
+		g := entity.OpenGrant{File: file.ID, Granted: entity.Delete, Via: dir}
+		if c.grant != nil {
+			c.grant(&g)
+		}
+		_, err = ns.Rename(ctx, c.who, dir, []byte("x"), into, []byte("y"), &g)
+		left, at := dir, []byte("x")
+		if c.refused == nil {
+			left, at = into, []byte("y")
+		}
+		_, found, lerr := ns.Lookup(ctx, f.admin, left, at)
+		must(t, lerr)
+		if c.refused == nil && err != nil || c.refused != nil && !c.refused(err) || found.ID != file.ID {
+			t.Errorf("%s: %v, %s then names the moved one %v; want refused %v", c.name, err, at, found.ID == file.ID, c.refused != nil)
+		}
+		_, err = files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil, nil)
+		must(t, err)
+		_, err = ns.Unlink(ctx, f.admin, left, at, nil)
+		must(t, err)
+		if c.over && c.refused != nil {
+			_, err = ns.Unlink(ctx, f.admin, into, []byte("y"), nil)
+			must(t, err)
+		}
 	}
 }

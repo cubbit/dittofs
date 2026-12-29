@@ -600,7 +600,7 @@ func TestANameThatMovesUnderItsLocksStartsTheChangeOver(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- c.change() }()
 		n.counted(t)
-		_, err := n.fs.Store.Namespace().Rename(ctx, n.fs.Admin, root, []byte("y"), root, []byte("x"))
+		_, err := n.fs.Store.Namespace().Rename(ctx, n.fs.Admin, root, []byte("y"), root, []byte("x"), nil)
 		n.must(t, err)
 		releaseLater := n.hold(t, later.Handle)
 		releaseRoot()

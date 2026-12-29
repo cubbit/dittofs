@@ -51,7 +51,7 @@ func (r *storeRename) run(c context.Context) error {
 	var stored error
 	return r.f.Opens().Renamed(c, r.file, dir, from, toDir, to, r.f.fs.Share.Fold, &RenameTx{
 		Write: func(c context.Context, recs []entity.OpenRecord) error {
-			commit := func() { _, stored = ns.Rename(c, r.f.fs.Admin, root, from, into, to, recs...) }
+			commit := func() { _, stored = ns.Rename(c, r.f.fs.Admin, root, from, into, to, nil, recs...) }
 			if r.around != nil {
 				r.around(commit)
 			} else {

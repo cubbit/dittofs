@@ -26,7 +26,7 @@ func testRename(t *testing.T, kvo Opener) {
 	h, file := f.create(f.admin, a, "note", regular(0o644))
 
 	// Across directories: the file is the same file, at its new name only.
-	_, err := ns.Rename(ctx, f.admin, a, []byte("note"), b, []byte("Note.txt"))
+	_, err := ns.Rename(ctx, f.admin, a, []byte("note"), b, []byte("Note.txt"), nil)
 	must(t, err)
 	if _, got, err := ns.Lookup(ctx, f.admin, b, []byte("note.TXT")); err != nil || got.ID != file.ID {
 		t.Fatalf("lookup at the new name: %v, %v", got.ID, err)
@@ -39,14 +39,14 @@ func testRename(t *testing.T, kvo Opener) {
 	}
 	// A change of case only, on a case-insensitive share: one entry, the new
 	// spelling.
-	_, err = ns.Rename(ctx, f.admin, b, []byte("note.txt"), b, []byte("NOTE.txt"))
+	_, err = ns.Rename(ctx, f.admin, b, []byte("note.txt"), b, []byte("NOTE.txt"), nil)
 	must(t, err)
 	got, _ := names(t, ns.Entries(ctx, f.admin, b, 0))
 	if len(got) != 1 || got[0] != "NOTE.txt" {
 		t.Errorf("entries after a case change: %v", got)
 	}
 	// A directory moved to another parent: its parent follows it.
-	_, err = ns.Rename(ctx, f.admin, f.root, []byte("a"), b, []byte("a"))
+	_, err = ns.Rename(ctx, f.admin, f.root, []byte("a"), b, []byte("a"), nil)
 	must(t, err)
 	if moved, _ := files.Get(ctx, f.admin, a); moved.Parent != bdir.ID {
 		t.Errorf("moved directory's parent %v, want %v", moved.Parent, bdir.ID)
@@ -58,7 +58,7 @@ func testRenameOver(t *testing.T, kvo Opener) {
 	ns := f.s.Namespace()
 	_, x := f.create(f.admin, f.root, "x", regular(0o644))
 	_, y := f.create(f.admin, f.root, "y", regular(0o644))
-	o, err := ns.Rename(ctx, f.admin, f.root, []byte("x"), f.root, []byte("y"))
+	o, err := ns.Rename(ctx, f.admin, f.root, []byte("x"), f.root, []byte("y"), nil)
 	if err != nil || o.File != y.ID {
 		t.Fatalf("file over file: %v, %v; want %v orphaned", o, err, y.ID)
 	}
@@ -69,22 +69,22 @@ func testRenameOver(t *testing.T, kvo Opener) {
 	_, d2 := f.create(f.admin, f.root, "d2", directory(0o755))
 	full, _ := f.create(f.admin, f.root, "full", directory(0o755))
 	f.create(f.admin, full, "inside", regular(0o644))
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("full")); !isNotEmpty(err) {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("full"), nil); !isNotEmpty(err) {
 		t.Errorf("directory over a non-empty one: %v", err)
 	}
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("y")); !isCode(err, merrs.ErrNotDirectory) {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("y"), nil); !isCode(err, merrs.ErrNotDirectory) {
 		t.Errorf("directory over a file: %v", err)
 	}
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("y"), f.root, []byte("d2")); !isCode(err, merrs.ErrIsDirectory) {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("y"), f.root, []byte("d2"), nil); !isCode(err, merrs.ErrIsDirectory) {
 		t.Errorf("file over a directory: %v", err)
 	}
-	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("d2")); err != nil || o.File != d2.ID {
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("d1"), f.root, []byte("d2"), nil); err != nil || o.File != d2.ID {
 		t.Errorf("directory over an empty one: %v, %v", o, err)
 	}
 	// Onto another name of the same file: nothing changes.
 	h, _ := f.create(f.admin, f.root, "p", regular(0o644))
 	must(t, ns.Link(ctx, f.admin, f.root, []byte("q"), h))
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("p"), f.root, []byte("q")); err != nil {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("p"), f.root, []byte("q"), nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"p", "q"} {
@@ -122,27 +122,27 @@ func testRenameWritesTheMovedOpens(t *testing.T, kvo Opener) {
 		return held
 	}
 
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("gone"), f.root, []byte("b"), moved("b")); !merrs.IsNotFoundError(err) || stored(a) != "a" {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("gone"), f.root, []byte("b"), nil, moved("b")); !merrs.IsNotFoundError(err) || stored(a) != "a" {
 		t.Errorf("a refused rename: %v, its record stored under %q; want a", err, stored(a))
 	}
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), moved("b")); err != nil || stored(a) != "b" {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), nil, moved("b")); err != nil || stored(a) != "b" {
 		t.Errorf("a rename onto a free name: %v, its record stored under %q; want b", err, stored(a))
 	}
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), nil, moved("B")); err != nil || stored(a) != "B" {
 		t.Errorf("a respelling: %v, its record stored under %q; want B", err, stored(a))
 	}
 	held.Name = []byte("b")
 	must(t, f.s.Opens().Put(ctx, f.share.ID, held))
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), moved("B")); err != nil || stored(a) != "B" {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("b"), f.root, []byte("B"), nil, moved("B")); err != nil || stored(a) != "B" {
 		t.Errorf("a respelling the entry already has: %v, its record stored under %q; want B", err, stored(a))
 	}
 
 	linked, l := f.create(f.admin, f.root, "linked", regular(0o644))
 	must(t, ns.Link(ctx, f.admin, f.root, []byte("link"), linked))
-	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), f.root, []byte("linked"), moved("linked"), named(l, "linked")); err != nil || !o.File.IsZero() || stored(a) != "linked" || stored(l) != "" {
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), f.root, []byte("linked"), nil, moved("linked"), named(l, "linked")); err != nil || !o.File.IsZero() || stored(a) != "linked" || stored(l) != "" {
 		t.Errorf("a rename over one of two names: %v, %v, the records stored under %q and %q; want the moved file's alone", o, err, stored(a), stored(l))
 	}
-	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("linked"), f.root, []byte("link"), moved("link"), named(l, "link")); err != nil || o.File != l.ID || stored(a) != "link" || stored(l) != "link" {
+	if o, err := ns.Rename(ctx, f.admin, f.root, []byte("linked"), f.root, []byte("link"), nil, moved("link"), named(l, "link")); err != nil || o.File != l.ID || stored(a) != "link" || stored(l) != "link" {
 		t.Errorf("a rename over a last name: %v, %v, the records stored under %q and %q; want both", o, err, stored(a), stored(l))
 	}
 }
@@ -167,7 +167,7 @@ func testRenameLanded(t *testing.T, kvo Opener) {
 	}
 	rename := func(from entity.Handle, fromName string, to entity.Handle, toName string) {
 		t.Helper()
-		_, err := ns.Rename(ctx, f.admin, from, []byte(fromName), to, []byte(toName))
+		_, err := ns.Rename(ctx, f.admin, from, []byte(fromName), to, []byte(toName), nil)
 		must(t, err)
 	}
 	rename(d, "a", d, "A")
@@ -204,7 +204,7 @@ func testRenameLandedStopsALateCommit(t *testing.T, kvo Opener) {
 
 	late := errors.New("no reply yet")
 	release := store.HoldCommit(late)
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), o); !errors.Is(err, late) || !errors.Is(err, kv.ErrInDoubt) {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), nil, o); !errors.Is(err, late) || !errors.Is(err, kv.ErrInDoubt) {
 		t.Errorf("a rename whose commit is still to come: %v, want it in doubt", err)
 	}
 	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
@@ -236,7 +236,7 @@ func testRenameLandedAfterItsDirectoriesWereRead(t *testing.T, kvo Opener) {
 	must(t, err)
 
 	release := store.HoldCommit(errors.New("no reply yet"))
-	if _, err := ns.Rename(ctx, f.admin, from, []byte("a"), to, []byte("b")); !errors.Is(err, kv.ErrInDoubt) {
+	if _, err := ns.Rename(ctx, f.admin, from, []byte("a"), to, []byte("b"), nil); !errors.Is(err, kv.ErrInDoubt) {
 		t.Fatalf("a rename whose commit is still to come: %v, want it in doubt", err)
 	}
 	dirs := map[string]entity.Handle{"old": from, "new": to}
@@ -289,7 +289,7 @@ func testRenameLandedOnAFullStore(t *testing.T, kvo Opener) {
 	ns := f.s.Namespace()
 	_, file := f.create(f.admin, f.root, "a", regular(0o644))
 	store.full.Store(true)
-	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b")); !errors.Is(err, syscall.ENOSPC) {
+	if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), f.root, []byte("b"), nil); !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("a rename on a full store: %v, want it refused", err)
 	}
 	if landed, err := ns.RenameLanded(ctx, file.ID, f.root, []byte("a"), f.root, []byte("b")); landed || err != nil {
@@ -306,7 +306,7 @@ func testRenameUnderItself(t *testing.T, kvo Opener) {
 	b, _ := f.create(f.admin, a, "b", directory(0o755))
 	c, _ := f.create(f.admin, b, "c", directory(0o755))
 	for name, dst := range map[string]entity.Handle{"its child": b, "its grandchild": c, "itself": a} {
-		if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), dst, []byte("a")); !isCode(err, merrs.ErrInvalidArgument) {
+		if _, err := ns.Rename(ctx, f.admin, f.root, []byte("a"), dst, []byte("a"), nil); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("under %s: %v", name, err)
 		}
 	}
@@ -326,8 +326,8 @@ func testRenameLoopRace(t *testing.T, kvo Opener) {
 				ns := f.s.Namespace()
 				ah, _ := f.create(f.admin, f.root, "A", directory(0o755))
 				bh, _ := f.create(f.admin, f.root, "B", directory(0o755))
-				aUnderB := func() error { _, err := ns.Rename(ctx, f.admin, f.root, []byte("A"), bh, []byte("A")); return err }
-				bUnderA := func() error { _, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), ah, []byte("B")); return err }
+				aUnderB := func() error { _, err := ns.Rename(ctx, f.admin, f.root, []byte("A"), bh, []byte("A"), nil); return err }
+				bUnderA := func() error { _, err := ns.Rename(ctx, f.admin, f.root, []byte("B"), ah, []byte("B"), nil); return err }
 				first, second := aUnderB, bUnderA
 				if !aHeld {
 					first, second = bUnderA, aUnderB
@@ -368,7 +368,7 @@ func testRenameOverRacesCreate(t *testing.T, kvo Opener) {
 				f.create(f.admin, f.root, "src", directory(0o755))
 				target, _ := f.create(f.admin, f.root, "target", directory(0o755))
 				rename := func() error {
-					_, err := ns.Rename(ctx, f.admin, f.root, []byte("src"), f.root, []byte("target"))
+					_, err := ns.Rename(ctx, f.admin, f.root, []byte("src"), f.root, []byte("target"), nil)
 					return err
 				}
 				create := func() error { _, _, err := ns.Create(ctx, f.admin, target, []byte("x"), regular(0o644)); return err }
@@ -425,16 +425,16 @@ func testSubdirs(t *testing.T, kvo Opener) {
 	want("two subdirectories and a file", f.root, 4)
 	f.create(f.admin, a, "c", directory(0o755))
 	want("a subdirectory created", a, 3)
-	_, err := ns.Rename(ctx, f.admin, a, []byte("c"), b, []byte("c"))
+	_, err := ns.Rename(ctx, f.admin, a, []byte("c"), b, []byte("c"), nil)
 	must(t, err)
 	want("moved out", a, 2)
 	want("moved in", b, 3)
 	f.create(f.admin, b, "e", directory(0o755))
 	want("another created", b, 4)
-	_, err = ns.Rename(ctx, f.admin, b, []byte("e"), b, []byte("d"))
+	_, err = ns.Rename(ctx, f.admin, b, []byte("e"), b, []byte("d"), nil)
 	must(t, err)
 	want("renamed in place", b, 4)
-	_, err = ns.Rename(ctx, f.admin, b, []byte("c"), b, []byte("d"))
+	_, err = ns.Rename(ctx, f.admin, b, []byte("c"), b, []byte("d"), nil)
 	must(t, err)
 	want("renamed over an empty directory", b, 3)
 	_, err = ns.Unlink(ctx, f.admin, b, []byte("d"), nil)

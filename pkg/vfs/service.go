@@ -179,6 +179,9 @@ type Names interface {
 	Unlink(ctx context.Context, c Call, dir Target, name []byte) (UnlinkResult, error)
 	// Rmdir removes a directory only: ErrNotDir otherwise.
 	Rmdir(ctx context.Context, c Call, dir Target, name []byte) (UnlinkResult, error)
+	// Rename moves the entry fromName of the directory from. Through an open
+	// named by its ID, from is the open's file and fromName is empty: the entry
+	// is the one the open was made through, as renames have moved it.
 	Rename(ctx context.Context, c Call, from Target, fromName []byte, to Handle, toName []byte, noReplace bool) (RenameResult, error)
 }
 

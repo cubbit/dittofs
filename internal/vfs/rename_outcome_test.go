@@ -56,9 +56,10 @@ func (d *deleter) marked(t *testing.T, name string, dur entity.Durability) vfs.O
 	return r.Ref
 }
 
-// renamed is alice's rename of dir's entry from to to through ref.
-func (d *deleter) renamed(ctx context.Context, ref vfs.OpenRef, from, to string) error {
-	_, err := d.Rename(ctx, d.pc, vfs.Target{H: d.dir, Open: &ref}, []byte(from), d.dir, []byte(to), false)
+// renamed is alice's rename, through ref, of the file it opened to dir's entry
+// to.
+func (d *deleter) renamed(ctx context.Context, ref vfs.OpenRef, to string) error {
+	_, err := d.Rename(ctx, d.pc, vfs.Target{H: ref.Handle, Open: &ref}, nil, d.dir, []byte(to), false)
 	return err
 }
 
@@ -71,7 +72,7 @@ func TestARenameFoundNotMovedNeverLands(t *testing.T) {
 	_, f := d.fs.Create(t, d.fs.Admin, d.dir, "doc", metadata.Regular(0o644))
 	ref := d.marked(t, "doc", entity.DurabilityPersistent)
 	release := db.HoldCommit(errNoReply)
-	if err := d.renamed(ctx, ref, "doc", "moved"); !errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrDelay) {
+	if err := d.renamed(ctx, ref, "moved"); !errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrDelay) {
 		t.Errorf("a rename whose commit is still on its way: %v, want ErrUnavailable and nothing that has it run again", err)
 	}
 	if err := release(); !errors.Is(err, kv.ErrConflict) {
@@ -97,7 +98,7 @@ func TestALastCloseDuringAnUnknownRenameStillDeletes(t *testing.T) {
 	d.fs.Create(t, d.fs.Admin, d.dir, "doc", metadata.Regular(0o644))
 	ref := d.marked(t, "doc", entity.DurabilityNone)
 	silence(t, db)
-	if err := d.renamed(ctx, ref, "doc", "moved"); !errors.Is(err, vfs.ErrUnavailable) {
+	if err := d.renamed(ctx, ref, "moved"); !errors.Is(err, vfs.ErrUnavailable) {
 		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
 	}
 	if _, err := d.Close(ctx, d.pc, ref, vfs.Seqs{}); err != nil {
@@ -124,7 +125,7 @@ func TestAnUnknownRenameKeepsItsOwnNames(t *testing.T) {
 	ref := d.marked(t, "doc", entity.DurabilityNone)
 	fromDir, from, toDir, to := bytes.Clone(d.dir), []byte("doc"), bytes.Clone(d.dir), []byte("moved")
 	silence(t, db)
-	if _, err := d.Rename(ctx, d.pc, vfs.Target{H: fromDir, Open: &ref}, from, toDir, to, false); !errors.Is(err, vfs.ErrUnavailable) {
+	if _, err := d.Rename(ctx, d.pc, vfs.Target{H: fromDir}, from, toDir, to, false); !errors.Is(err, vfs.ErrUnavailable) {
 		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
 	}
 	for _, b := range [][]byte{fromDir, from, toDir, to} {
@@ -149,11 +150,11 @@ func TestARenameThatNeverCommittedHoldsNothingBack(t *testing.T) {
 	failing, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: errNoReply}})
 	d.must(t, err)
 	db.SetFault(failing)
-	if err := d.renamed(ctx, ref, "doc", "moved"); err == nil {
+	if err := d.renamed(ctx, ref, "moved"); err == nil {
 		t.Error("a rename on a failing store was answered as done")
 	}
 	db.SetFault(nil)
-	if err := d.renamed(ctx, ref, "doc", "moved"); err != nil || !d.named(t, "moved") {
+	if err := d.renamed(ctx, ref, "moved"); err != nil || !d.named(t, "moved") {
 		t.Errorf("the next rename: %v, moved there %v; want it done", err, d.named(t, "moved"))
 	}
 }
@@ -183,7 +184,7 @@ func TestAnUnknownRenameIsNoDelay(t *testing.T) {
 	ref := d.marked(t, "doc", entity.DurabilityPersistent)
 	db.SetFault(&busy{})
 	db.LoseReply(errNoReply)
-	err := d.renamed(t.Context(), ref, "doc", "moved")
+	err := d.renamed(t.Context(), ref, "moved")
 	db.SetFault(nil)
 	if !errors.Is(err, vfs.ErrUnavailable) {
 		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
@@ -227,7 +228,7 @@ func TestARenameThatLandedBesideAnErrorIsFinished(t *testing.T) {
 	d.marks = &cancelling{releaser: d.marks, cancel: call.end} // a release past the deadline fails
 	db.SetFault(call)
 	db.LoseReply(errNoReply)
-	err := d.renamed(call, ref, "doc", "moved")
+	err := d.renamed(call, ref, "moved")
 	db.SetFault(nil)
 	if !errors.Is(err, vfs.ErrUnavailable) {
 		t.Errorf("a rename whose reply is lost: %v, want ErrUnavailable", err)
@@ -251,7 +252,7 @@ func TestARenameWaitsBrieflyForItsOutcome(t *testing.T) {
 	db.SetFault(hung)
 	db.LoseReply(errNoReply)
 	answered := make(chan error, 1)
-	go func() { answered <- d.renamed(t.Context(), ref, "doc", "moved") }()
+	go func() { answered <- d.renamed(t.Context(), ref, "moved") }()
 	select {
 	case err := <-answered:
 		if !errors.Is(err, vfs.ErrUnavailable) {
@@ -316,7 +317,7 @@ func TestADeleteOnCloseFollowsARenameByAnotherSpelling(t *testing.T) {
 	d := deleterOver(t, newFoldNames(t))
 	d.fs.Create(t, d.fs.Admin, d.dir, "Report.txt", metadata.Regular(0o644))
 	ref := d.marked(t, "Report.txt", entity.DurabilityNone)
-	d.must(t, d.renamed(t.Context(), ref, "REPORT.TXT", "new.txt"))
+	d.must(t, errOf(d.Rename(t.Context(), d.pc, vfs.Target{H: d.dir}, []byte("REPORT.TXT"), d.dir, []byte("new.txt"), false)))
 	if _, err := d.Close(t.Context(), d.pc, ref, vfs.Seqs{}); err != nil || d.named(t, "new.txt") {
 		t.Errorf("the last close: %v, new.txt there %v; want it removed", err, d.named(t, "new.txt"))
 	}

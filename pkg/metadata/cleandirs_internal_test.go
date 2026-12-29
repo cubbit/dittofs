@@ -164,11 +164,11 @@ func TestCleanDirectoryGetSeesAConcurrentWrite(t *testing.T) {
 			return err
 		},
 		"rename into": func(ctx context.Context, ns Namespace, id entity.Identity, d, o, _ entity.Handle) error {
-			_, err := ns.Rename(ctx, id, o, []byte("x"), d, []byte("moved"))
+			_, err := ns.Rename(ctx, id, o, []byte("x"), d, []byte("moved"), nil)
 			return err
 		},
 		"rename out of": func(ctx context.Context, ns Namespace, id entity.Identity, d, o, _ entity.Handle) error {
-			_, err := ns.Rename(ctx, id, d, []byte("early"), o, []byte("out"))
+			_, err := ns.Rename(ctx, id, d, []byte("early"), o, []byte("out"), nil)
 			return err
 		},
 	} {
