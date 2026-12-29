@@ -118,6 +118,10 @@ func TestADrainPutsOffWhatItRefusesForGood(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Stop(context.Background()) }()
 	<-cancelled // the drain has begun, and lasts until the park ends
+	// Stop holds the server's lock until it has told every connection.
+	if state := srv.Health().State; state != adapter.StateDraining {
+		t.Fatalf("the server is %v, want it draining", state)
+	}
 	first := request(cmdUnserved, 0, 72, 3, make([]byte, 8)...)
 	chain := asking(2, 3)
 	binary.LittleEndian.PutUint32(chain[20:], 72) // NextCommand
