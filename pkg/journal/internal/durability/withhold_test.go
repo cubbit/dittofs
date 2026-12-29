@@ -325,23 +325,31 @@ func TestLoseSettlingInFlightDoesNotAnswerReportedWhenItsSyncFails(t *testing.T)
 	if err := e.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, errors.New("sync boom"))); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
-	var second error
-	var secondEv core.LossEvent
-	ran := false
+	type result struct {
+		ev  core.LossEvent
+		err error
+	}
+	second := make(chan result, 1)
+	var ran atomic.Bool
 	e.d.SetAfterAppend(func() {
-		if !ran {
-			ran = true
-			secondEv, second = e.d.Lose(context.Background(), l)
+		if ran.CompareAndSwap(false, true) {
+			ev, err := e.d.Lose(context.Background(), l)
+			second <- result{ev: ev, err: err}
 		}
 	})
 	if _, err := e.d.Lose(context.Background(), l); err == nil {
 		t.Fatal("the first Lose under a failing sync answered nil, want the sync error")
 	}
-	if second != nil {
-		t.Fatalf("the second Lose = %v, want the retry that succeeds once the failed sync is over", second)
-	}
-	if secondEv.SeqNum == 0 {
-		t.Fatal("the second Lose answered the zero event, want the loss published")
+	select {
+	case r := <-second:
+		if r.err != nil {
+			t.Fatalf("the second Lose = %v, want the retry that succeeds once the failed sync is over", r.err)
+		}
+		if r.ev.SeqNum == 0 {
+			t.Fatal("the second Lose answered the zero event, want the loss published")
+		}
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the second Lose never ran")
 	}
 	st := e.d.Stats()
 	if len(st.Losses) != 1 || st.LossGeneration != 1 {
