@@ -103,7 +103,13 @@ func TestGoldenVectors(t *testing.T) {
 			t.Errorf("%s: an answer of %d bytes, past the %d its row states", v.file, len(b), most)
 		}
 	}
-	for code := range table {
+	for code, row := range table {
+		if row.Names == 0 {
+			t.Errorf("control code %#x does not say what it names", code)
+		}
+		if _, ok := refused[code]; ok {
+			continue
+		}
 		if !have[kind{code, false}] || !have[kind{code, true}] {
 			t.Errorf("control code %#x lacks a golden input or output in vectors", code)
 		}

@@ -21,6 +21,8 @@ const (
 
 	headerLen = 64 // a message's body follows it (MS-SMB2 2.2.1.2)
 	ioctlLen  = 56 // an IOCTL's fields, which its input follows (2.2.31)
+
+	statusFsDriverRequired = 0xC000019C
 )
 
 // connected is SMB over the server's own stages, with every request's level
@@ -165,7 +167,8 @@ func TestARefusedIoctlKeepsTheConnection(t *testing.T) {
 	}{
 		{"flagged no FSCTL, for no byte", ioctl(validateNegotiate, 0xFF, 0, 0, nil), statusNotSupported},
 		{"flagged no FSCTL, naming a file", ioctl(validateNegotiate, 1, 24, 0, repeats(neg)), statusNotSupported},
-		{"of an unknown control code", ioctl(0x00149999, 1, 24, 1, nil), statusNotSupported},
+		{"that asks for a referral", ioctl(0x00060194, 0xFF, 24, 1, nil), statusFsDriverRequired},
+		{"that asks for the network interfaces", ioctl(0x001401FC, 0xFF, 24, 1, nil), statusNotSupported},
 		{"whose validate names a file", ioctl(validateNegotiate, 1, 24, 1, repeats(neg)), statusInvalidParameter},
 	} {
 		id := uint64(i + 1)
