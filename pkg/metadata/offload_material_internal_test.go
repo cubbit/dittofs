@@ -100,21 +100,32 @@ func (f *cfix) refusedWhole(name entity.BlockName, h entity.ChunkHash, file enti
 // RFC 8 §10.4, R42: a block whose encodings name a material whose key record
 // is marked destroyed is refused as ErrCommitUnderDestroyedMaterial naming
 // it, and nothing of it is written. The destroyed material sits in the
-// block's second encoding, so a commit reading only the first, or a list of
-// its own, lands.
+// block's second encoding, so a commit reading only the first lands; after
+// a material with no record, so a commit stopping at the first unreadable
+// one is refused as inconsistent instead.
 func TestCommitRefusesDestroyedMaterial(t *testing.T) {
-	forBackends(t, func(t *testing.T, open contentFixOpener) {
-		f := open(t, nil)
-		file, a, name := f.file(mib), chunk(1), f.name()
-		encs := []entity.Encoding{{Transform: 1, Version: 1}, underKey("k1")[0]}
-		f.markDestroyed("k1")
-		f.intend(name)
-		_, err := f.commitUnder(name, file, encs, carry(a), ref(0, mib, a, 1, 1))
-		if !errors.Is(err, ErrCommitUnderDestroyedMaterial) || !strings.Contains(err.Error(), `"k1"`) {
-			t.Fatalf("commit under destroyed k1: err %v, want ErrCommitUnderDestroyedMaterial naming k1", err)
-		}
-		f.refusedWhole(name, a, file)
-	})
+	cases := []struct {
+		name  string
+		first entity.Encoding
+	}{
+		{"after an encoding naming none", entity.Encoding{Transform: 1, Version: 1}},
+		{"after a material with no record", underKey("unknown")[0]},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			forBackends(t, func(t *testing.T, open contentFixOpener) {
+				f := open(t, nil)
+				file, a, name := f.file(mib), chunk(1), f.name()
+				f.markDestroyed("k1")
+				f.intend(name)
+				_, err := f.commitUnder(name, file, []entity.Encoding{c.first, underKey("k1")[0]}, carry(a), ref(0, mib, a, 1, 1))
+				if !errors.Is(err, ErrCommitUnderDestroyedMaterial) || !strings.Contains(err.Error(), `"k1"`) {
+					t.Fatalf("commit under destroyed k1: err %v, want ErrCommitUnderDestroyedMaterial naming k1", err)
+				}
+				f.refusedWhole(name, a, file)
+			})
+		})
+	}
 }
 
 // RFC 6 §5.4, R42, R43: a destroy that commits after the commit's snapshot
