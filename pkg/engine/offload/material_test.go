@@ -51,7 +51,8 @@ func underOnly(t *testing.T, f *enginetest.Fixture, id entity.FileID, size int64
 
 // RFC 8 §10.4, R44, D12: a pass whose block's data key has its record marked
 // destroyed is put, refused at its commit, its attempt abandoned and its
-// content left Dirty, the file Retry with the refusal; the next pass, under
+// content left Dirty, the file Retry with the refusal, counted as a failed
+// commit is (D12's decision); the next pass, under
 // the namespace's new current data key, commits it whole. A commit that
 // landed under the destroyed key, or a refusal left with its intent, fails a
 // check.

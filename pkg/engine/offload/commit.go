@@ -59,10 +59,11 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// the attempt is abandoned, its extents stay Dirty for a pass under
 	// current material and its files Retry, as an over-K or intent-missing
 	// commit's are. Retry counts toward each file's failures, though no fault
-	// of the file's caused the refusal, because the work queue has no outcome
-	// that offers a key again without counting a failure. Answer the refusal
-	// with one once the queue has an outcome that queues a key again without
-	// counting it. The mark does not yet check the materials the result names:
+	// of the file's caused the refusal: the work queue has no outcome that
+	// backs a key off without counting it, the pass cannot post its own key,
+	// and the refusal's error is the store's, which this package does not
+	// import. Answer it without a count once the error is reachable here and
+	// the queue or the pass can offer the key again uncounted. The mark does not yet check the materials the result names:
 	// nothing evicts what a pass reported until it does, so no read depends
 	// on a block whose material a destroy reported after the commit.
 	unlock, err := p.Guard(ctx, ids)

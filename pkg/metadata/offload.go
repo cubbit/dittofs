@@ -863,7 +863,7 @@ func keyRecordState(tx kv.Txn, ns entity.NamespaceID, m entity.MaterialRef) (sta
 }
 
 // unreadable is a material encs name whose key record is marked destroyed,
-// or failing that one with no record, reading every record tracked; found is
+// or failing that one with no record, each record read tracked; found is
 // false when every record reads otherwise. A destroyed one is preferred so
 // the refusal names the destroy whatever order the encodings list: a missing
 // record does not stop the reads, and the first destroyed one does, since it
