@@ -275,8 +275,8 @@ func (q query) attributeTag(ctx context.Context) (information, error) {
 	return tag, nil
 }
 
-// normalizedName answers the path the CREATE named, on a share that compares
-// names as they are.
+// normalizedName answers the path the CREATE named, or the one a rename through
+// the open gave the file since, on a share that compares names as they are.
 //
 // decision: on a share that folds case the path may spell a name otherwise than
 // it is stored, and MS-FSCC 2.1.5 has a normalized name spelled as stored, so

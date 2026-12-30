@@ -2997,7 +2997,8 @@ no entry
 ([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)).
 `renameAt` refuses such a rename first, before it looks up either name, so
 neither answer depends on whether the target exists or the base file's name
-is still there. The service decides it, never the adapter
+is still there. The service decides it for a caller that comes with a `DELETE`,
+and for one without where its adapter has not refused that first, as SMB's does
 ([RFC 22 §12.1](rfc-22-smb.md#12.1%20Streams)).
 
 **A delete-pending directory takes no new entries.** Before it applies a create

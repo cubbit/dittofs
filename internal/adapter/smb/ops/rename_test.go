@@ -320,13 +320,17 @@ func TestWhatIsMarkedForDeletionTakesNoName(t *testing.T) {
 
 // The open answers the name a rename through it gave its file, as the client
 // spelled it, and holds that path's bytes in place of the old one's until it is
-// closed; a rename refused changes neither, and one whose path the node has no
-// room to keep is refused before it is made.
+// closed; a rename refused, and one onto another name of the file, which moves
+// nothing, change neither, and one whose path the node has no room to keep is
+// refused before it is made.
 func TestAnOpenAnswersTheNameItTook(t *testing.T) {
 	f := newOpened(t, 0)
 	f.makeIn(t, f.Mem.Store.Root, "sub", vfs.CreateDir)
-	f.filled(t, "f", 1)
+	h := f.filled(t, "f", 1)
 	f.filled(t, "there", 1)
+	if _, err := f.Mem.Link(t.Context(), f.Mem.Admin(), f.Mem.Store.Root, []byte("another"), h); err != nil {
+		t.Fatal(err)
+	}
 	before := f.pool.Reserved()
 	id := f.open(t, "f", deleteFile, 0)
 	answers := func(path string) {
@@ -340,10 +344,17 @@ func TestAnOpenAnswersTheNameItTook(t *testing.T) {
 	}
 	answers("f")
 	for _, c := range []struct {
-		to, as string
-		want   core.Status
-	}{{`sub\longer`, `sub\longer`, 0}, {"there", `sub\longer`, statusNameCollision}, {"n::$DATA", "n", 0}} {
-		if status := f.sets(t, id, setRename, nameOf(0, 0, c.to), vfs.OpRename); status != c.want {
+		replace uint8
+		to, as  string
+		want    core.Status
+	}{
+		{1, "another", "f", 0},
+		{0, `sub\longer`, `sub\longer`, 0},
+		{0, "there", `sub\longer`, statusNameCollision},
+		{1, "another", `sub\longer`, 0},
+		{0, "n::$DATA", "n", 0},
+	} {
+		if status := f.sets(t, id, setRename, nameOf(c.replace, 0, c.to), vfs.OpRename); status != c.want {
 			t.Errorf("a rename to %q: status %#x, want %#x", c.to, uint32(status), uint32(c.want))
 		}
 		answers(c.as)
@@ -364,25 +375,70 @@ func TestAnOpenAnswersTheNameItTook(t *testing.T) {
 }
 
 // A directory of the target's path removed after its lookup is a path that is not
-// found, for a rename.
-func TestARenameIntoADirectoryRemovedMeanwhile(t *testing.T) {
+// found, for a rename and for a link.
+func TestANewNameInADirectoryRemovedMeanwhile(t *testing.T) {
+	for name, c := range map[string]struct {
+		class uint8
+		op    vfs.Op
+	}{"a rename": {setRename, vfs.OpRename}, "a link": {setLink, vfs.OpLink}} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			f.makeIn(t, f.Mem.Store.Root, "d", vfs.CreateDir)
+			f.filled(t, "f", 1)
+			id := f.open(t, "f", deleteFile, 0)
+			hold, removed := f.Faults.Hold(c.op), make(chan error, 1)
+			go func() {
+				<-hold.Reached()
+				_, err := f.Mem.Rmdir(t.Context(), f.Mem.Admin(), vfs.Target{H: f.Mem.Store.Root}, []byte("d"))
+				removed <- err
+				hold.Release()
+			}()
+			status := f.sets(t, id, c.class, nameOf(0, 0, `d\n`), c.op)
+			if err := <-removed; err != nil {
+				t.Fatalf("the removal of the directory: %v", err)
+			}
+			if status != statusObjectPathNotFound {
+				t.Errorf("status %#x, want %#x", uint32(status), uint32(statusObjectPathNotFound))
+			}
+		})
+	}
+}
+
+// A rename and a link on a share that was removed are told so, which has the client
+// drop its tree.
+func TestANewNameOnARemovedShare(t *testing.T) {
 	f := newOpened(t, 0)
-	f.makeIn(t, f.Mem.Store.Root, "d", vfs.CreateDir)
 	f.filled(t, "f", 1)
 	id := f.open(t, "f", deleteFile, 0)
-	hold, removed := f.Faults.Hold(vfs.OpRename), make(chan error, 1)
-	go func() {
-		<-hold.Reached()
-		_, err := f.Mem.Rmdir(t.Context(), f.Mem.Admin(), vfs.Target{H: f.Mem.Store.Root}, []byte("d"))
-		removed <- err
-		hold.Release()
-	}()
-	status := f.sets(t, id, setRename, nameOf(0, 0, `d\n`), vfs.OpRename)
-	if err := <-removed; err != nil {
-		t.Fatalf("the removal of the directory: %v", err)
+	share, _, err := f.Mem.Store.Root.Parse()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if status != statusObjectPathNotFound {
-		t.Errorf("status %#x, want %#x", uint32(status), uint32(statusObjectPathNotFound))
+	f.Mem.RemoveShare(t, share)
+	for class, op := range map[uint8]vfs.Op{setRename: vfs.OpRename, setLink: vfs.OpLink} {
+		if status := f.sets(t, id, class, nameOf(0, 0, "n"), op); status != statusNetworkNameDeleted {
+			t.Errorf("class %d: status %#x, want %#x", class, uint32(status), uint32(statusNetworkNameDeleted))
+		}
+	}
+}
+
+// A new name the share's rule refuses is told as one, whatever takes it. Catches a
+// file's answered as the refusal of a named stream's open.
+func TestANewNameTheShareRefuses(t *testing.T) {
+	f := newOpenedOver(t, 0, memory.NewCaseInsensitive)
+	f.makeIn(t, f.Mem.Store.Root, "f", vfs.CreateRegular)
+	f.makeIn(t, f.Mem.Store.Root, "d", vfs.CreateDir)
+	file, dir := f.open(t, "f", deleteFile, 0), f.open(t, "d", deleteFile, 0)
+	for _, to := range []string{"n.", "n "} {
+		for name, status := range map[string]core.Status{
+			"a file's rename":      f.sets(t, file, setRename, nameOf(0, 0, to), vfs.OpRename),
+			"a directory's rename": f.sets(t, dir, setRename, nameOf(0, 0, to), vfs.OpRename),
+			"a link":               f.sets(t, file, setLink, nameOf(0, 0, to), vfs.OpLink),
+		} {
+			if status != statusObjectNameInvalid {
+				t.Errorf("%s to %q: status %#x, want %#x", name, to, uint32(status), uint32(statusObjectNameInvalid))
+			}
+		}
 	}
 }
 
@@ -453,20 +509,20 @@ func FuzzNewName(f *testing.F) {
 		f.Add(false, uint8(1), units)
 		f.Add(true, uint8(0), units)
 	}
-	s := memory.NewTB(f)
-	h, errs := &Handlers{VFS: s}, errorTable()
-	call := s.Admin()
-	call.Caps, call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
-	info := vfs.ClientInfo{Protocol: protocolSMB, Name: []byte("pc"), Recovery: recoverByReconnect}
-	var err error
-	if call.Client, _, err = s.Connect(f.Context(), call, info, &vfstest.Callbacks{}); err != nil {
-		f.Fatal(err)
-	}
+	errs := errorTable()
 	f.Fuzz(func(t *testing.T, link bool, replace uint8, units []byte) {
 		if len(units) > 1024 {
 			return
 		}
-		ctx := t.Context()
+		s := memory.NewTB(t) // of this input's own: what one leaves in a store slows the next
+		h, ctx := &Handlers{VFS: s}, t.Context()
+		call := s.Admin()
+		call.Caps, call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
+		info := vfs.ClientInfo{Protocol: protocolSMB, Name: []byte("pc"), Recovery: recoverByReconnect}
+		var err error
+		if call.Client, _, err = s.Connect(ctx, call, info, &vfstest.Callbacks{}); err != nil {
+			t.Fatal(err)
+		}
 		put := func(dir vfs.Handle, name string, kind vfs.CreateKind) vfs.Handle {
 			made, err := s.Create(ctx, s.Admin(), dir, []byte(name), vfs.CreateArgs{Kind: kind, Attrs: vfs.Attrs{}.WithMode(0o777)})
 			if err != nil {
@@ -474,16 +530,13 @@ func FuzzNewName(f *testing.F) {
 			}
 			return made.Handle
 		}
-		entries := func(dir vfs.Handle) []vfs.DirEntry {
+		var names func(dir vfs.Handle, of uint64) int
+		names = func(dir vfs.Handle, of uint64) (n int) {
 			page, err := s.ReadDir(ctx, s.Admin(), dir, 0, 0, vfs.EntryHandle|vfs.EntryFile)
 			if err != nil || !page.EOF {
 				t.Fatalf("a listing: %v, whole: %t", err, page.EOF)
 			}
-			return page.Entries
-		}
-		var names func(dir vfs.Handle, of uint64) int
-		names = func(dir vfs.Handle, of uint64) (n int) {
-			for _, e := range entries(dir) {
+			for _, e := range page.Entries {
 				if e.Number == of {
 					n++
 				}
@@ -493,20 +546,6 @@ func FuzzNewName(f *testing.F) {
 			}
 			return n
 		}
-		var empty func(dir vfs.Handle)
-		empty = func(dir vfs.Handle) {
-			for _, e := range entries(dir) {
-				remove := s.Unlink
-				if e.File.IsDir() {
-					empty(e.Handle)
-					remove = s.Rmdir
-				}
-				if _, err := remove(ctx, s.Admin(), vfs.Target{H: dir}, e.Name); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		defer empty(s.Store.Root)
 		top := put(s.Store.Root, "top", vfs.CreateDir)
 		put(top, "sub", vfs.CreateDir)
 		put(top, "there", vfs.CreateRegular)

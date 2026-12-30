@@ -192,7 +192,7 @@ Sources are RFC 22 sections unless they name another document.
 | R35 | A rename of a directory with an open file or directory directly inside is `STATUS_ACCESS_DENIED`, while the same rename over NFS succeeds; a delete of it is answered by R54. | MUST | §13 | T8.5 |
 | R61 | With `ReplaceIfExists` a rename over a directory, or of one over anything, is `STATUS_ACCESS_DENIED`. A link to a name that is taken is `STATUS_OBJECT_NAME_COLLISION` whatever `ReplaceIfExists` says, one of a directory `STATUS_FILE_IS_A_DIRECTORY`, and one of a file with no name left `STATUS_ACCESS_DENIED`; a link's path may start with a backslash, a rename's not. | MUST | §13 | T8.5 |
 | R36 | The delete run at the last close carries the grant of the open that set it, a `DELETE` granted through the parent and withdrawn since included, and one refused there leaves the file and is counted. | MUST | §13, RFC 14 §9.4, RFC 7 §7.9 | T8.3c, T8.5 |
-| R37 | A rename or disposition through a stream's open that holds `DELETE` is `STATUS_NOT_SUPPORTED` (without it `STATUS_ACCESS_DENIED`), decided by the service; a target that starts with `:` or names a stream is `STATUS_NOT_SUPPORTED` from the request alone, except `b::$DATA`, which is `b`. | MUST | §12.1 | T8.4b, T8.5 |
+| R37 | A rename or disposition through a stream's open that holds `DELETE` is `STATUS_NOT_SUPPORTED`, decided by the service (without it `STATUS_ACCESS_DENIED`, decided by the adapter); a target that starts with `:` or names a stream is `STATUS_NOT_SUPPORTED` from the request alone, except `b::$DATA`, which is `b`. | MUST | §12.1 | T8.4b, T8.5 |
 
 ### 3.5 Listing and case
 

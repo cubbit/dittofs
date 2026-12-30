@@ -65,8 +65,11 @@ func (c setting) rename(ctx context.Context) error {
 		return err
 	}
 	replace := r.ReplaceIfExists != 0
-	_, err = c.h.VFS.Rename(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, nil, at.dir, at.name, !replace || c.open.Directory)
-	if err != nil || !c.s.Files.Renamed(c.s.Tree.ID, c.open.ID, moved) { // closed meanwhile, the open needs no name
+	res, err := c.h.VFS.Rename(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, nil, at.dir, at.name, !replace || c.open.Directory)
+	// Onto another name of its file the rename moves nothing, and the open keeps the
+	// name it was made through.
+	kept := err == nil && res.From.Before != nil && res.From.Before.Version == res.From.After.Version
+	if err != nil || kept || !c.s.Files.Renamed(c.s.Tree.ID, c.open.ID, moved) { // closed meanwhile, the open needs no name
 		moved.Release()
 	}
 	switch {
@@ -74,9 +77,10 @@ func (c setting) rename(ctx context.Context) error {
 		return errPathNotFound // a directory the walk found, removed since
 	case replace && (errors.Is(err, vfs.ErrExist) || errors.Is(err, vfs.ErrIsDir)):
 		return fmt.Errorf("%w: a rename of a directory, or over one, replaces nothing", vfs.ErrAccess)
-	case !c.open.Directory && errors.Is(err, vfs.ErrInvalid):
-		// The one ErrInvalid of a file's rename is of a named stream's open, which
-		// has no entry; a directory's is of a target inside itself.
+	case !c.open.Directory && errors.Is(err, vfs.ErrInvalid) && !errors.Is(err, &vfs.InvalidError{Cause: vfs.BadName}):
+		// Past a name the share refuses, the one ErrInvalid of a file's rename is of
+		// a named stream's open, which has no entry; a directory's is of a target
+		// inside itself.
 		return fmt.Errorf("%w: a rename through a named stream's open", core.ErrNotSupported)
 	}
 	return err
@@ -117,9 +121,15 @@ func (c setting) link(ctx context.Context) error {
 	}
 	_, err = c.h.VFS.Link(ctx, c.call, at.dir, at.name, c.open.Ref.Handle)
 	if errors.Is(err, vfs.ErrStale) {
-		// The file's last name is gone, which MS-FSA answers so, or the directory
-		// is, which takes no name either.
-		return fmt.Errorf("%w: a link to a file, or in a directory, that has no name left", vfs.ErrAccess)
+		f, gone := c.h.VFS.GetAttr(ctx, c.call, c.open.Ref.Handle)
+		switch {
+		case gone != nil:
+			return gone // the share is being removed
+		case f.Nlink == 0: // which MS-FSA answers so
+			return fmt.Errorf("%w: a link to a file that has no name left", vfs.ErrAccess)
+		case len(path.dirs) > 0:
+			return errPathNotFound // a directory the walk found, removed since
+		}
 	}
 	return err
 }

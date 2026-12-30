@@ -2958,17 +2958,17 @@ A Windows file can carry named alternate data streams beside its main content.
   stream's `CREATE` asking `DELETE` is `STATUS_NOT_SUPPORTED`, answered from
   the request before open state is called; without `DELETE` it is answered as
   on any file. `FileDispositionInformation` or `FileDispositionInformationEx`
-  through a stream's open is one `SetAttr` through that open, and the adapter
-  checks no access: the service refuses it as
+  through a stream's open that holds no `DELETE` is refused by the adapter, as
+  on any file. Through one that does it is one `SetAttr` through that open, which
+  the service refuses as
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename) says. That
   `ErrInvalid` is answered `STATUS_NOT_SUPPORTED` (§16.5), not as a malformed
   request, since the request is valid and declined, as an open by file ID is
   (§16.3).
 - A named stream is not renamed. `FileRenameInformation` through a stream's
-  open is one `Rename` with that open as `from.Open`, and the adapter checks
-  no access: the service refuses it `ErrAccess` when the open holds no
-  `DELETE`, as on any file, and `ErrInvalid` when it does, answered
-  `STATUS_NOT_SUPPORTED` (§16.5;
+  open that holds no `DELETE` is refused by the adapter, as on any file. Through
+  one that does it is one `Rename` with that open as `from.Open`, which the
+  service refuses `ErrInvalid`, answered `STATUS_NOT_SUPPORTED` (§16.5;
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename)). A rename
   target is parsed by the rules above, by the code that parses a `CREATE`'s
   path, so `b::$DATA` is `b`. One whose target
@@ -3187,10 +3187,11 @@ open inside it.
   > place in one rename.
 
   > decision: a rename onto another name of the same file succeeds and changes
-  > nothing with `ReplaceIfExists`, and is `STATUS_OBJECT_NAME_COLLISION` without
-  > it, as the service's `Rename` has it. MS-FSA removes the old name in both. The
-  > cost: a client that merges two links of a file by a rename keeps both names.
-  > Overturned by a client seen to rely on it.
+  > nothing with `ReplaceIfExists`, the name the open answers included, and is
+  > `STATUS_OBJECT_NAME_COLLISION` without it, as the service's `Rename` has it.
+  > MS-FSA removes the old name in both. The cost: a client that merges two links
+  > of a file by a rename keeps both names. Overturned by a client seen to rely on
+  > it.
 - A link asks no right of its open. An open of a directory is refused
   `STATUS_FILE_IS_A_DIRECTORY` before the call, and a file with no name left
   `STATUS_ACCESS_DENIED` (MS-FSA 2.1.5.15.7).
@@ -4524,7 +4525,7 @@ A context the table does not list is ignored
 
 | Query | Classes |
 | --- | --- |
-| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
+| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, or a rename through the open since, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (logical 512, physical 4096: a disk that writes 4096 bytes at a time and takes a smaller write) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |

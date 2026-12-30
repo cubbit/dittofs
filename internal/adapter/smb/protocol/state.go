@@ -409,7 +409,9 @@ func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 //
 // ponytail: only Renamed sets Path, for the open a rename came through, so a file
 // renamed through another open, over NFS or with a directory above it is queried
-// under its old name. Ask the service for a file's path once it answers one.
+// under its old name. Two renames sent at once through one open may reach Renamed in
+// the other order than the service made them, which leaves the open the older name.
+// Ask the service for a file's path once it answers one.
 func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
