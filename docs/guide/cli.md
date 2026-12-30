@@ -2499,7 +2499,7 @@ Flags:
       --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
-      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts (stored, not applied yet)
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
       --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
       --squash string                               Whose identity is squashed: none, root or all
 ```
@@ -2614,7 +2614,7 @@ Flags:
       --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
-      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts (stored, not applied yet)
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
       --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
       --squash string                               Whose identity is squashed: none, root or all
 ```
@@ -2648,7 +2648,7 @@ Flags:
       --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
-      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts (stored, not applied yet)
+      --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
       --smb-hidden[=true|false]                     Leave the share out of SMB share enumeration
       --squash string                               Whose identity is squashed: none, root or all
 ```

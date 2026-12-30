@@ -643,7 +643,7 @@ are in [NFS](nfs.md#kerberos-seckrb5).
 ## Known limitations
 
 - **SMB is not ready for use on this version yet**: a client can sign in, with Kerberos or
-  NTLM, but can't list a directory. Kerberos works for NFS, over TCP.
+  NTLM, but can't open a file. Kerberos works for NFS, over TCP.
 - **The test domain is for testing.** The Samba AD DC under `test/integration/ad-dc/`
   and `k8s/samba-ad-dc/` is not a file server and is not managed by the operator.
 - **AES only.** DittoFS refuses DES and RC4 keys. Windows 11 refuses RC4

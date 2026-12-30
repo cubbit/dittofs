@@ -12,8 +12,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
+// MaxReply is the most a Step returns: an NTLM CHALLENGE of the longest names a
+// host has, some 1300 bytes, or Kerberos's AP-REP, inside SPNEGO.
+const MaxReply = 4 << 10
+
 // Mechanism is one GSS mechanism. Each Step consumes the peer's token and
-// returns the next, until done.
+// returns the next, of at most MaxReply bytes, until done.
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done; nil before, and after a failed first Step
