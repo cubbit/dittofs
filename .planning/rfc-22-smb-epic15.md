@@ -247,7 +247,7 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
   - The suite on `badger`, out of CI's filter and blocking (D2, D3), and RFC 29 §4.3's sentence on the profile conformance runs on. The step of `tests.yml` that gives a fixture's server a disk set aside up front, for the SMB cells on Linux too.
   - `--option=torture:user2name={user2}` and its password, for the tests that need a second user: `smb2.session.bind_different_user`, an entry of T5.6's until it lands, and `smb2.durable-open.reopen6`, which E10's document leaves to this suite. The first run says whether the pinned version has it.
   - Four lines in `tests.txt` and one out (R2, D5), and `subunit.go` keeping an `rpc.` name as it is: today it puts `smb2.` before every name that lacks it.
-  - `known.yaml` written from the first runs: §18's list by name; Witness; D6's two; the tests of a null or guest session that asks for a key, which RFC 22 §4.1 gives none, naming #8738; the `smb2.ioctl` tests E13 listed on #8748 and the calls of `rpc.srvsvc` that RFC 22 §5.2 declines (§9, point 3); every other failure by D4. Consumed by T16.3.
+  - `known.yaml` written from the first runs: §18's list by name; Witness; D6's two; the tests of a null or guest session that asks for a key, which RFC 22 §4.1 gives none, naming #8738; the `smb2.ioctl` tests E13 listed on #8748 and the calls of `rpc.srvsvc` that RFC 22 §5.2 declines (§9, point 1); every other failure by D4. Consumed by T16.3.
   - The time each line and shard takes, and `shards:` set from it.
 - **Acceptance criteria:**
   - Three runs in a row on `develop` grade green, inside the time a pull request's cell may take. A test that fails in some of them is `intermittent`, with its issue.
@@ -420,7 +420,5 @@ A suggestion only: one pull request per subtask works as well. PR 3 and PR 4 can
 
 ## 9. Open points
 
-1. **When the suites are turned on (D3).** The document takes the first: (a) as soon as a client signs in and opens a file, with every handler still missing listed by its epic's issue; (b) once E8 to E13 have landed their handlers. With (a), each SMB pull request takes out the entries it turns green.
-2. **WPTS's domain tests as an option (D9).** The SMB plan had the whole suite join a domain. The document takes an option for the tests that need one.
-3. **Tests RFC 22 answers otherwise, not yet in §18's list.** E13's O2 has the `smb2.ioctl` ones (the list is on #8748) and E6's O4 the calls of `rpc.srvsvc` that §5.2 declines. They are planned entries until §10, §16.5 and §18 are ruled on, so the suite doesn't wait for the ruling. Each then joins §18's list, or is a defect. Owner: E13's and E6's authors, before T16.3.
-4. **The least certain figures.** T15.3 and T15.5 depend on how many tests fail, T15.6 on whether WPTS accepts this controller, and T15.9 on `dfs` starting, and finding room for its journal, on two runners it has not run on lately. Fixing what the suites find is E16's, or the epic's that owns the command.
+1. **Tests RFC 22 answers otherwise, not yet in §18's list.** E13's O2 has the `smb2.ioctl` ones (the list is on #8748) and E6's O4 the calls of `rpc.srvsvc` that §5.2 declines. They are planned entries until §10, §16.5 and §18 are ruled on, so the suite doesn't wait for the ruling. Each then joins §18's list, or is a defect. Owner: E13's and E6's authors, before T16.3.
+2. **The least certain figures.** T15.3 and T15.5 depend on how many tests fail, T15.6 on whether WPTS accepts this controller, and T15.9 on `dfs` starting, and finding room for its journal, on two runners it has not run on lately. Fixing what the suites find is E16's, or the epic's that owns the command.
