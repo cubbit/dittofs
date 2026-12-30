@@ -56,13 +56,14 @@ jobs:
           # returns a run that was superseded and says nothing about the code --
           # the alarm went quiet exactly when merges were landing fast. Look back
           # over recent runs for the newest non-cancelled verdict instead.
-          # `none` (no run has reached a verdict) stays benign.
+          # `none` (no run has reached a verdict) stays benign. A failed read
+          # says nothing about develop, so it leaves the comments as they are.
           RED=""
           for wf in tests.yml; do
             CONC=$(gh run list --repo "$REPO" --workflow "$wf" --branch develop \
               --status completed -L 20 --json conclusion \
-              --jq 'map(select(.conclusion != "cancelled")) | .[0].conclusion // "none"' \
-              || echo "none")
+              --jq 'map(select(.conclusion != "cancelled")) | .[0].conclusion // "none"') \
+              || { echo "warn-only: could not read develop's runs (non-blocking)."; exit 0; }
             echo "  $wf -> $CONC"
             if [ "$CONC" != "success" ] && [ "$CONC" != "none" ]; then
               RED="$RED $wf"
@@ -73,7 +74,9 @@ jobs:
           # --paginate walks all pages so a stale marker is never missed (which
           # would otherwise post a duplicate comment each run).
           EXISTING_COMMENT=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" 2>/dev/null | head -n1 || true)
+            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" 2>/dev/null) \
+            || { echo "warn-only: could not list the comments (non-blocking)."; exit 0; }
+          EXISTING_COMMENT=$(printf '%s\n' "$EXISTING_COMMENT" | head -n1)
 
           if [ -z "$RED" ]; then
             echo "develop is green; no warning needed."
