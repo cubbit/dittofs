@@ -327,16 +327,16 @@ func (cl *v4client) exchangeID(name string, boot byte) (uint64, uint32) {
 // createSession confirms cl's client with CREATE_SESSION at sequence ID seq,
 // and makes the session cl's compounds then take.
 func (cl *v4client) createSession(seq, maxOps uint32) {
-	cl.createSessionBack(seq, maxOps, backOps)
+	cl.createSessionBack(seq, maxOps, backOps, 0)
 }
 
-// createSessionBack is createSession whose back channel takes up to bOps
-// operations a callback.
-func (cl *v4client) createSessionBack(seq, maxOps, bOps uint32) {
+// createSessionBack is createSession under flags, whose back channel takes up
+// to bOps operations a callback.
+func (cl *v4client) createSessionBack(seq, maxOps, bOps, flags uint32) {
 	t := cl.n.t
 	t.Helper()
 
-	r := cl.lone(createSession4(cl.id, seq, maxOps, bOps))
+	r := cl.lone(createSession4(cl.id, seq, maxOps, bOps, flags))
 	r.want(t, "CREATE_SESSION", nfs4OK)
 
 	b := r.body(0)
@@ -656,8 +656,8 @@ func exchangeID4(name string, boot byte) []byte {
 // sequence ID seq: a fore channel of one slot taking maxOps operations a
 // compound and 1 MiB each way, a back channel of one slot taking up to bOps
 // operations a callback, and a callback under AUTH_NONE.
-func createSession4(id uint64, seq, maxOps, bOps uint32) []byte {
-	b := append(appendHyper(words(opCreateSession), id), words(seq, 0)...)
+func createSession4(id uint64, seq, maxOps, bOps, flags uint32) []byte {
+	b := append(appendHyper(words(opCreateSession), id), words(seq, flags)...)
 	b = append(b, words(0, 1<<20, 1<<20, 4<<10, maxOps, 1, 0)...) // the fore channel
 	b = append(b, words(0, 4<<10, 4<<10, 0, bOps, 1, 0)...)       // the back channel
 

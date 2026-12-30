@@ -221,7 +221,7 @@ func TestLoopbackNoDelegOnASmallBackChannel(t *testing.T) {
 			cl := n.conn(plainUID, 1)
 			id, seq := cl.exchangeID("small", 1)
 			cl.id = id
-			cl.createSessionBack(seq, fewOps, tc.ops)
+			cl.createSessionBack(seq, fewOps, tc.ops, flagConnBackChan)
 
 			typ, _, _ := cl.openOffered(n.mem.Store.Root, "f", "o", shareAccessRead)
 			if typ != tc.want {
