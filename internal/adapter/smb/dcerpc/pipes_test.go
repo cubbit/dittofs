@@ -19,7 +19,8 @@ const (
 	connectionBytes   = 2 << 20
 	keylessBytes      = 128 << 10
 	pipeRequest       = 256 << 10
-	addressPoolShares = 4 // an address holds at most a quarter of the pool
+	pipeCharge        = 1 << 10 // an open pipe, beside its bytes
+	addressPoolShares = 4       // an address holds at most a quarter of the pool
 )
 
 var clientAddr = netip.AddrFrom4([4]byte{192, 0, 2, 1})
@@ -75,6 +76,50 @@ func TestAConnectionsPipesAreBounded(t *testing.T) {
 	}
 }
 
+// An open pipe is charged 1 KiB, for its client's address, and gives it back once
+// when it closes. One the pool, or the address's quarter of it, has no room for is
+// refused as one past the connection's bound is, and takes no place.
+func TestAnOpenPipeIsCharged(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		addr netip.Addr
+		pool int64
+	}{
+		{"the pool", netip.Addr{}, 2 * pipeCharge},
+		{"an address's quarter", clientAddr, addressPoolShares * 2 * pipeCharge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var p Pipes
+			pool := resources.NewBudget("connection", c.pool)
+			open := func() (*Endpoint, error) {
+				return p.Open(testInterface("test", nil), Client{Pool: pool, Addr: c.addr})
+			}
+			var pipes []*Endpoint
+			for i := range int64(2) {
+				e, err := open()
+				if err != nil {
+					t.Fatalf("pipe %d: %v", i+1, err)
+				}
+				pipes = append(pipes, e)
+				if got, left := pool.Reserved(), pool.Left(c.addr); got != (i+1)*pipeCharge || left != (1-i)*pipeCharge {
+					t.Errorf("%d open pipes are charged %d bytes and leave %d, want %d and %d", i+1, got, left, (i+1)*pipeCharge, (1-i)*pipeCharge)
+				}
+			}
+			if _, err := open(); !errors.Is(err, ErrTooMany) || p.open != 2 {
+				t.Errorf("a pipe with no room for it: %v with %d counted, want %v and 2", err, p.open, ErrTooMany)
+			}
+			pipes[0].Close()
+			pipes[0].Close() // gives nothing back again
+			if got := pool.Reserved(); got != pipeCharge {
+				t.Errorf("one pipe of two closed twice leaves %d bytes charged, want %d", got, pipeCharge)
+			}
+			if _, err := open(); err != nil {
+				t.Errorf("a pipe once one closed: %v", err)
+			}
+		})
+	}
+}
+
 // The pipes of a connection hold 2 MiB together, those of its keyless sessions
 // 128 KiB of it, and those of an address a quarter of the pool. Past a bound
 // nothing of a write is taken, a pipe under none is served, and what a closed
@@ -89,8 +134,8 @@ func TestPipesBytesAreBounded(t *testing.T) {
 	}{
 		{"a connection's", 64 << 20, false, connectionBytes, false},
 		{"its keyless sessions'", 64 << 20, true, keylessBytes, true},
-		{"an address's", addressPoolShares * (1 << 20), false, 1 << 20, false},
-		{"a keyless session's address's", addressPoolShares * (64 << 10), true, 64 << 10, false},
+		{"an address's", addressPoolShares * (1<<20 + 4*pipeCharge), false, 1 << 20, false}, // which four pipes hold
+		{"a keyless session's address's", addressPoolShares * (64<<10 + pipeCharge), true, 64 << 10, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var p Pipes
@@ -106,8 +151,8 @@ func TestPipesBytesAreBounded(t *testing.T) {
 				}
 			}
 			held := pool.Reserved()
-			if over := stubAt * int64(len(pipes)); held != int64(c.bound)-over {
-				t.Fatalf("%d bytes are charged, want %d", held, int64(c.bound)-over)
+			if want := int64(c.bound) + int64(len(pipes))*(pipeCharge-stubAt); held != want {
+				t.Fatalf("%d bytes are charged, want %d", held, want)
 			}
 			late := call(whole, 5, 0, opEcho, echo(pattern(stubAt*len(pipes))))
 			q := pipes[0]
@@ -119,7 +164,9 @@ func TestPipesBytesAreBounded(t *testing.T) {
 			}
 			signedIn := Client{Pool: pool, Addr: clientAddr}
 			if c.other {
-				response(t, openOn(t, &p, signedIn).send(late), 5, 4280)
+				q := openOn(t, &p, signedIn)
+				response(t, q.send(late), 5, 4280)
+				pipes = append(pipes, q)
 			}
 			for _, q := range pipes {
 				q.Close()
@@ -145,7 +192,7 @@ func TestACallIsToldTheRoomLeft(t *testing.T) {
 		room   int
 	}{
 		{"a keyless session", Client{Pool: resources.NewBudget("connection", 64<<20), Keyless: true}, keylessBytes},
-		{"a small pool", Client{Pool: resources.NewBudget("connection", 100<<10)}, 100 << 10},
+		{"a small pool", Client{Pool: resources.NewBudget("connection", 100<<10+pipeCharge)}, 100 << 10},
 	} {
 		left := c.room - len(request)
 		got := le.Uint32(response(t, openOn(t, new(Pipes), c.client).send(request), 5, frag))
@@ -196,7 +243,7 @@ func TestAPeekTakesNothing(t *testing.T) {
 
 // A write whose pipe is closed, or whose context ends, while its first request
 // runs does not run its second. The bytes it holds stay charged, and the pipe
-// counted, until it returns, and a pipe that lost bytes takes no more.
+// counted and charged, until it returns, and a pipe that lost bytes takes no more.
 func TestAWriteThatIsEndedRunsNoMore(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -229,8 +276,8 @@ func TestAWriteThatIsEndedRunsNoMore(t *testing.T) {
 			second.Release()
 			c.end(e, cancel)
 			if ctx.Err() == nil { // the call still waits
-				if got := pool.Reserved(); got != int64(len(two)) || pipes.open != 1 {
-					t.Errorf("while the write runs %d bytes are charged and %d pipes counted, want its %d and 1", got, pipes.open, len(two))
+				if got := pool.Reserved() - pipeCharge; got != int64(len(two)) || pipes.open != 1 {
+					t.Errorf("while the write runs %d bytes are charged and %d pipes counted, want its %d beside the pipe and 1", got, pipes.open, len(two))
 				}
 			}
 			hold.Release()

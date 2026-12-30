@@ -300,7 +300,8 @@ type pipe struct {
 }
 
 // newEndpoint is a pipe on a connection of its own, which has to be charged for
-// exactly the bytes it holds when the test ends, and for none once it is closed.
+// itself and exactly the bytes it holds when the test ends, and for nothing once
+// it is closed.
 func newEndpoint(t testing.TB, i Interface) *Endpoint {
 	pool := resources.NewBudget("connection", 64<<20)
 	e, err := new(Pipes).Open(i, Client{Pool: pool})
@@ -312,7 +313,7 @@ func newEndpoint(t testing.TB, i Interface) *Endpoint {
 		if e.call != nil {
 			holds += len(e.call.stub)
 		}
-		if got := pool.Reserved(); got != int64(holds) {
+		if got := pool.Reserved() - pipeCharge; got != int64(holds) {
 			t.Errorf("a pipe that holds %d bytes is charged %d", holds, got)
 		}
 		if first, again := e.Close(), e.Close(); !first || again || pool.Reserved() != 0 {
