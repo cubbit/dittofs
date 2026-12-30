@@ -674,6 +674,11 @@ func (e *Engine) attached(dir string, p placement, o opened, held []heldShare, u
 		_ = u.unwind(errClosed)
 	} else {
 		e.logHeld(dir, held)
+		// decision: unlike Start's, these adds run with Binds let in, so a
+		// Bind of a share while its add is under way may answer
+		// ErrDelay(DelayConflict), and its caller binds again; nothing is
+		// lost, as that add completes the share or, if it fails, a later
+		// Bind's add does. Hold Binds off here if a caller cannot retry.
 		e.addShares(q, claimed, o.table)
 	}
 
