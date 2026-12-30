@@ -382,7 +382,7 @@ pkg/engine/
   removals.go             T14.5  the removal source, phase 2 and prune; T14.6 the work list, the loop deleted; T14.7 the rescan
   removals_start.go       T14.5  start step 4 keeps its listing, failing closed on a bad entry (D6), and hands the files it listed to the removal source's Rebuild; clones still rebuilt at step 4
   groupcommit.go          T14.1  the instance replaces the journal's removal loop field
-  close.go                T14.1  Stop, then the loop's Close; T14.5 the owner released after Stop; T14.6 the lists closed and ended
+  close.go                T14.1  Stop, then the loop's Close; T14.3 the age tick joined, the loop closed only once it ended; T14.5 the owner released after Stop; T14.6 the lists closed and ended
   unbind.go               T14.6  WaitTenant and CancelTenant replace joinRunning and dropShare
   remove.go clone.go rebuild.go recover.go loss.go  T14.6  obligations posted onto the work list
   write.go                T14.3  Dirty after staging
@@ -424,7 +424,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   ```go
   // deps.go
   // Loop is a watched loop as the scheduler turns it, and its close, which the engine
-  // calls once the journal's scheduler has stopped; RFC 25's *health.Loop satisfies it.
+  // calls once the journal's scheduler has stopped and, from T14.3, the age tick under
+  // way has ended; RFC 25's *health.Loop satisfies it.
   type Loop interface {
   	workqueue.Loop
   	Close()
@@ -459,7 +460,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   (D3), since `SetTenant` adds back a tenant it does not hold and runs its `Rebuild`; epic 16's D13
   then routes the offload tenants' writes through `retune`. `Close` calls `Stop` within the stop bound,
   then the loop's `Close`, from T14.3 once the age tick under way has ended, and from T14.5 the owner's
-  release, a failed join reported and the journal and loop left open. `JournalStats.Work` and `WorkLimits` filled from `Stats(src)` and the registered
+  release, a failed join reported and the journal and loop left open. `JournalStats.Work` and
+  `WorkLimits` filled from `Stats(src)` and the registered
   limits, tenants converted to shards.
   `internal/node/node.go` builds its watchdog before `content.Compose`, and `content.Params` carries
   it into `Deps.Watch`; the fixture, `enginetest/unit.go`, `engine_test.go`'s `fullDeps`, the `Deps`
@@ -533,7 +535,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   with its `decision:`, calls `offloadDue` with the journal's fresh statistics (every file's oldest
   dirty write from `DirtyFiles`) and posts the due files oldest first per shard until the shard's post
   is refused; it starts at step 7 and `Close` cancels and joins it, the journal's watchdog loop left
-  open until the tick under way has ended (R6). `QueueEvents` counts `dirty` and `age_tick`. The engine's one post function, with D11's seam, timing each `Post` on the engine's
+  open until the tick under way has ended (R6). `QueueEvents` counts `dirty` and `age_tick`. The
+  engine's one post function, with D11's seam, timing each `Post` on the engine's
   clock into `Stats.WorkQueueLockWaits`, since every post waits on the scheduler's lock, a write's
   `Dirty` and each tick's posts included (R40, epic 13's hand-off). A `Bind` or an `Apply` that
   lowers the smallest `MaxAge` re-arms the tick (D4). The key's construction, (shard, kind,
@@ -561,7 +564,10 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
     minutes, and one share bound with `MaxAge` 4 s ticks within 1 s (catches a tick armed with no
     period, D4);
   - each `Dirty` post and each tick's post adds one to `WorkQueueLockWaits`' count (catches an
-    untimed post, R40).
+    untimed post, R40);
+  - a tick held past the stop bound: `Close` names it and leaves the journal open, `Live` false past
+    60 s, and true again once the tick ends, also under a last group commit still held (catches a
+    loop closed under a tick that still reads the journal, or left open after it, R6).
   No double but the clock, the seeded source, the seam and the hook.
 - **Rules:** rule 9: §15.3's `ponytail:` and D4's `decision:`.
 
