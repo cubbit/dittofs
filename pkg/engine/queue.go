@@ -192,6 +192,21 @@ func shardOf(t workqueue.TenantID) entity.ShardID {
 	return entity.ShardID(binary.BigEndian.Uint32(t[12:]))
 }
 
+// workKey is the key of one file's work of one kind. It carries no version and
+// no attempt, so however often that work is posted it is one entry, with one
+// run at a time and one backoff (RFC 8 §6.1).
+//
+// ponytail: a table checks this key and the queue around it, where RFC 8 §15.3
+// proposes fuzzing the queue against a model. Add that target once a table
+// check misses a bug a random input would have found.
+func workKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
+	return workqueue.Key{
+		Tenant: tenantOf(shard),
+		Kind:   kind,
+		ID:     file,
+	}
+}
+
 // retryTenant is what every share is sent to every source as: the offload
 // retry bounds in force, and the weight newJournalQueue's decision gives.
 func (e *Engine) retryTenant() workqueue.Tenant {
@@ -647,11 +662,7 @@ func (o *offloadSource) Rebuild(
 		}
 
 		post(workqueue.Item{
-			Key: workqueue.Key{
-				Tenant: t,
-				Kind:   kindOffload,
-				ID:     f.Bytes(),
-			},
+			Key: workKey(shard, kindOffload, f.Bytes()),
 		})
 	}
 

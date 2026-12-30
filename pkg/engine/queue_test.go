@@ -259,6 +259,25 @@ func (r *workRig) wantDelivered(
 	}
 }
 
+// wantKeys fails unless the offload source was handed exactly keys, in order.
+func (r *workRig) wantKeys(t *testing.T, when string, keys ...workqueue.Key) {
+	t.Helper()
+
+	synctest.Wait()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	got := make([]workqueue.Key, 0, len(r.ran))
+	for _, it := range r.ran {
+		got = append(got, it.Key)
+	}
+
+	if !slices.Equal(got, keys) {
+		t.Errorf("%s: the offload run was handed keys %+v, want %+v", when, got, keys)
+	}
+}
+
 // work is the shards of source in the journal's Stats.
 func (r *workRig) work(source string) []entity.ShardID {
 	return slices.Sorted(maps.Keys(r.e.Stats().Journals[bubbleDevice].Work[source]))
@@ -1021,6 +1040,55 @@ func TestAShardsTenant(t *testing.T) {
 			t.Errorf("shard of %x = %#x, want %#x", got, back, c.shard)
 		}
 	}
+}
+
+// A piece of work's key is its shard, its kind and its file: two that differ in
+// any of them are two entries, and the rebuild's key of a file is that one.
+func TestAWorkKey(t *testing.T) {
+	const other = engine.KindOffload + 1
+
+	f, g := entity.NewFileID(), entity.NewFileID()
+
+	for _, c := range []struct {
+		name  string
+		shard entity.ShardID
+		kind  uint8
+		file  entity.FileID
+		want  workqueue.Key
+	}{
+		{"offload", 7, engine.KindOffload, f, workqueue.Key{
+			Tenant: engine.TenantOf(7),
+			Kind:   1,
+			ID:     f,
+		}},
+		{"another kind", 7, other, f, workqueue.Key{
+			Tenant: engine.TenantOf(7),
+			Kind:   2,
+			ID:     f,
+		}},
+		{"another file", 7, engine.KindOffload, g, workqueue.Key{
+			Tenant: engine.TenantOf(7),
+			Kind:   1,
+			ID:     g,
+		}},
+		{"another shard", 8, engine.KindOffload, f, workqueue.Key{
+			Tenant: engine.TenantOf(8),
+			Kind:   1,
+			ID:     f,
+		}},
+	} {
+		if got := engine.WorkKey(c.shard, c.kind, c.file); got != c.want {
+			t.Errorf("%s: key = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		file := r.dirty(t, s, 1)[0]
+		r.start(t, s)
+
+		r.wantKeys(t, "rebuild", engine.WorkKey(s.Shard, engine.KindOffload, file.Bytes()))
+	})
 }
 
 // A start hands the offload source each file the journal holds dirty once, and

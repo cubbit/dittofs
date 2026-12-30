@@ -862,6 +862,14 @@ func ShardOf(t workqueue.TenantID) entity.ShardID {
 	return shardOf(t)
 }
 
+// KindOffload is the kind of an offload's key.
+const KindOffload = kindOffload
+
+// WorkKey is the key of one file's work of one kind.
+func WorkKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
+	return workKey(shard, kind, file)
+}
+
 // OnWorkTenant sets f to run before each SetTenant of a work queue, with its
 // ctx, its source's name and what it sends. It answers nothing.
 func (e *Engine) OnWorkTenant(
