@@ -116,7 +116,11 @@ func (s *Store) Check(ctx context.Context) error {
 			case len(sub) == 9 && sub[0] == keys.FOp: // an open, not a lock beneath it
 				opens[share][openAt{id, binary.BigEndian.Uint64(sub[1:])}] = true
 			case len(sub) == 9 && sub[0] == keys.FRef:
-				c, err := decodeRef(id, 0, row.Value)
+				off, _, err := parseRefKey(sub[1:])
+				if err != nil {
+					return err
+				}
+				c, err := decodeRef(id, off, row.Value)
 				if err != nil {
 					return err
 				}
