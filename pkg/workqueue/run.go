@@ -207,10 +207,10 @@ func (r *run) finish() {
 }
 
 // Stop refuses dispatch, cancels every Run and joins them, and the dispatcher.
-// The loop is kept live until a Stop gives up, so a slow stop does not fail
-// liveness. Once one has, its ctx ended first, only a Run that returns late turns
-// the loop, though another Stop still waits: a Run that never returns then fails
-// liveness, and shows in Stats as overdue.
+// The loop is kept live until the last Run has returned or a Stop gives up, so a
+// slow stop does not fail liveness. Once one has given up, its ctx ended first,
+// only a Run that returns late turns the loop, though another Stop still waits: a
+// Run that never returns then fails liveness, and shows in Stats as overdue.
 // It ends a running Rebuild's ctx too, but does not join it: see SetTenant. It
 // returns ctx's error if ctx ends with a Run still in flight; nothing is
 // dispatched after the call either way, so it ends every source's 5-minute stall.

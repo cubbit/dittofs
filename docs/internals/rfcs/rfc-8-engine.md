@@ -1270,7 +1270,7 @@ type Deps struct {
 	Gate      Gate      // RFC 12 §2.3: the per-shard cut gate every existence commit passes
 	Clock     Clock     // Now, Elapsed, After: the subset of the node's clock the engine reads
 	FreeSpace func(dir string) (int64, error) // free bytes of the filesystem holding journal directory dir, for journal_full's clear after a full device (§11.1); nil asks the filesystem
-	Watch     func(loop string) Loop // RFC 25 §3.5: each journal's scheduler takes Watch("engine.sched." + dir), dir the journal's directory; the engine closes it once that scheduler's Stop has returned with every run joined, and leaves it open after a Stop that timed out
+	Watch     func(loop string) Loop // RFC 25 §3.5: each journal's scheduler takes Watch("engine.sched." + dir), dir the journal's directory; the engine closes it once that scheduler's Stop has returned with every run joined and the journal's age tick under way has ended, and leaves it open after a Stop that timed out
 	Metrics   *metrics.Registry
 	Tracer    trace.Tracer // RFC 25 §8.1: spans; the no-op tracer when tracing is off
 	Logger    *slog.Logger
@@ -2368,7 +2368,8 @@ type Clock interface {
 // Loop is the watchdog turn the scheduler reports (RFC 25 §3.5), declared here so
 // the package imports no implementation (RFC 0 §1.2); RFC 25's *health.Loop
 // satisfies it as it is. Whoever took the loop from the watchdog closes it once
-// Stop has returned nil, and leaves it open after a Stop that returned its ctx's
+// Stop has returned nil, or later, once other work it waits for has ended (the
+// engine's age tick), and leaves it open after a Stop that returned its ctx's
 // error: a run that returns late still turns it.
 type Loop interface {
 	Turn() // a dispatch or a run's return completed
@@ -2441,9 +2442,9 @@ The scheduler **MUST**:
   raises no new 5-minute stall and withholds no report for an entry due. Before
   `Start` it reports idle, so a slow `Rebuild` does not fail liveness on a node
   still starting. Once `Stop` is called it turns the loop at each run's return, and
-  reports idle until a `Stop` returns its ctx's error. After that only a run that
-  returns late turns the loop, so the loop, left open, fails liveness within the
-  watchdog's bound of the last report;
+  reports idle until its last run has returned or a `Stop` returns its ctx's
+  error. After that only a run that returns late turns the loop, so the loop, left
+  open, fails liveness within the watchdog's bound of the last report;
 - **retry per key**: `Retry` and `Throttled` back the key off with jitter,
   doubling from its tenant's `BackoffMin` to `BackoffMax`: the first delay is
   between `BackoffMin` and twice `BackoffMin`, each next range is twice the one
