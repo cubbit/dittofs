@@ -492,8 +492,11 @@ func (r *benchRig) heldPeak(b *testing.B, n int) uint64 {
 	}
 }
 
-// liveHeap is the heap live after a collection.
+// liveHeap is the heap live after two collections. A sync.Pool keeps what it
+// holds through one, so after a single collection the buffers net/http and the
+// SDK pool still count, and how many there are moves from page to page.
 func liveHeap() uint64 {
+	runtime.GC()
 	runtime.GC()
 
 	var m runtime.MemStats
