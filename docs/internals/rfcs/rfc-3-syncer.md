@@ -1577,8 +1577,8 @@ Each half runs its own scheduler over its own pool:
   every flow.** The waiter bound counts queued transfers
   ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), so a thousand flows cannot hold a thousand queues' worth of
   waiters. A call that finds its flow's queue full **MUST** be refused. A
-  transfer moved between queues by a join, or by the leave that undoes it, is not a call: it may pass a queue's
-  length, and only the next call there is refused. **A
+  transfer moved between queues by a join, or a background read moved back once no demand that joined it waits, is not a call: it may pass a queue's
+  length, and only the next call there is refused; a guess moved back is admitted again, and its queue may refuse it ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)). **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
   of flows holding waiters, this one included. Otherwise a queued transfer of
@@ -1602,8 +1602,8 @@ Each half runs its own scheduler over its own pool:
   per class, and a join past that is refused as `queue_full`. So one flow's
   joins never cause another flow's call to be refused as `waiters_full`. A
   transfer whose first join found it queued holds no waiter from then on, unless
-  it is a guess that goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again: its
-  starter waits as its caller, counted by neither. So the half's joined
+  it is a guess that goes back to its own class ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)), where it is a waiter again and its starter is
+  counted by it. Otherwise its starter waits as its caller, counted by neither. So the half's joined
   callers are bounded by its flows times the queue length per class, outside
   the waiter bound; like a queue, they bound bookkeeping, not memory. Waiting
   outside the queue would be an unbounded queue under another name
@@ -1980,7 +1980,8 @@ Joining requires each of the following:
   queue it would wait behind that flow's cap and class, and the reader with it.
   *(Amended 2026-12-26, the user's choice.)* A fetch queued again after a
   throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) moves the same way and keeps its backoff, which then
-  holds the demanding flow's demand queue; its retries spend the demand reserve.
+  holds the demanding flow's demand queue; its retries spend the demand reserve while a demand
+  waits on it.
 - **One caller leaving does not cancel it.** A joined fetch runs while any caller
   still waits on it. The first reader's timeout **MUST NOT** fail the others.
 - **Closing a flow detaches its joiners; it does not fail them.** When the
@@ -2001,10 +2002,11 @@ Joining requires each of the following:
   that joined it gone, goes back to its own class, which may refuse it as it
   refuses a new guess. One that another caller still waits on, or that was
   dispatched and queued again, stays a demand. A background read goes back to its
-  own queue too, but past that queue's length and never refused, since a refusal
-  would fail a reader that still wants it; its flow's next background call is
-  refused as `queue_full` until the queue drains. One whose flow has closed
-  stays where it is.
+  own queue whenever it is queued, fresh or again after a throttling reply, with
+  no demand waiting on it, whoever else does, but past that queue's length and
+  never refused, since a refusal would fail a reader that still wants it; its
+  flow's next background call is refused as `queue_full` until the queue
+  drains. One whose flow has closed stays where it is.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach

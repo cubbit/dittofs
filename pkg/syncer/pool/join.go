@@ -57,9 +57,10 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			// handed is fetched again. After another flow's close it may
 			// join the fetch another caller of the closed one starts.
 			//
-			// decision: after a failure it may not read, another chunk's
-			// corruption or one naming no chunk, it fetches on its own, so it
-			// never joins one failing fetch after another; N such callers of one
+			// decision: after a failure it may not read (see foreign:
+			// another chunk's corruption or invalid range, its own chunk's at
+			// another range, or one naming no chunk), it fetches on its own,
+			// so it never joins one failing fetch after another; N such callers of one
 			// flight then make N gets of their rests, not one shared get. Let
 			// them join a fresh flight that brings none of the failed bytes if a
 			// corrupt block's many readers are seen multiplying gets.
@@ -126,7 +127,7 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 		// brings a chunk.
 		var at map[[32]byte]int
 		for _, fl := range h.flights[key] {
-			if run == 1 {
+			if run <= 1 {
 				break
 			}
 			if !h.joinable(fl, cr.class) {
@@ -225,9 +226,6 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 		} else {
 			h.s.Promote(e)
 		}
-		// A requeued entry is woken, not dispatched afresh, so its loop's
-		// class is set here, as for a running one.
-		fl.l.demand = e.Class == sched.Demand
 	}
 	h.dispatch()
 	return n, nil
@@ -266,50 +264,58 @@ func (h *half) rehome(cl *call, f *flow) {
 	cl.sh.rehomed.Add(1)
 }
 
-// demote moves fl's entry, re-homed to a demand's flow and not dispatched,
-// back to its starter's flow and class once its starter is its one caller
-// left, so a demand queue holds no entry past its demands (RFC 3 §4.3). A
-// guess is admitted again as a fresh call, so speculation stays bounded by
-// its own queue (RFC 8 §7.4): at its queue's tail, as the youngest guess,
-// its wait counted from there, and a full waiter bound may displace another
-// flow's entry for it. Its starter's queue may refuse it, and the starter is
-// then yielded that refusal, as a guess's caller can be. A background read
-// is returned past its queue's length instead, never refused, since a
-// refusal would fail a read admitted and still wanted because another flow's
-// demand left (RFC 3 §4.3: one reader's timeout fails no other); its flow's
-// next background call is refused until the queue drains. The caller holds
-// the lock.
+// demote moves fl's entry, moved to the demand class by a demand that joined
+// it, back to its starter's flow and class once no demand caller is left, so a
+// demand queue holds no entry past its demands (RFC 3 §4.3). A background read,
+// queued fresh or again after a throttled try, re-homed or promoted, is
+// returned to its own background queue past the queue's length, never refused,
+// since a refusal would fail a read admitted and still wanted because another
+// flow's demand left (RFC 3 §4.3: one reader's timeout fails no other); its
+// flow's next background call is refused until the queue drains. Its join marks
+// stay, so its other callers keep it from displacement. A guess not dispatched
+// yet is admitted again as a fresh call once its starter is its one caller
+// left, so speculation stays bounded by its own queue (RFC 8 §7.4): at its
+// queue's tail, as the youngest guess, its wait counted from there, and a full
+// waiter bound may displace another flow's entry for it. Its starter's queue
+// may refuse it, and the starter is then yielded that refusal, as a guess's
+// caller can be. A running entry is not moved, and a background read is judged
+// again once a throttled try requeues it; it goes to its starter's flow even
+// once its starter left, as the fetch stays that flow's (RFC 3 §4.3). The
+// caller holds the lock, not fl's.
 //
 // decision: a background read whose starter's flow has closed stays where it
 // is, since that flow has left the scheduler and its starter is ended by the
 // close's refusal once the entry runs. Remove it and refuse its starter at once if
 // such reads are seen holding demand queues.
 //
-// A dispatched entry is never moved: dispatch clears fl.cl.fl.
-//
 // decision: a guess its loop requeued after a dispatch stays where it is,
 // since its wait and backoff belong to that loop, not to the queue; and one
 // any other caller still waits on stays too, since the re-add clears its
 // join marks and would leave those callers' entry displaceable. Move these
-// too, with a count of callers per entry, if guesses are seen holding
-// demand queues past their demands.
+// too, through a move to the speculation queue that keeps the marks, as
+// Return moves a background read, if guesses are seen holding demand queues
+// past their demands.
 func (h *half) demote(fl *flight) {
 	e, st := &fl.cl.e, fl.starter
-	if fl.cl.fl == nil || e.Class == st.class {
+	fl.mu.Lock()
+	alone := len(fl.callers) == 1 && fl.callers[0] == st
+	fl.mu.Unlock()
+	if fl.demanded() || e.Class == st.class {
 		return
 	}
 	if st.class == sched.Background {
-		if st.flow.closed.Load() {
+		if _, queued := h.waiting[e]; !queued || st.flow.closed.Load() {
 			return
 		}
 		h.queued(fl.cl, -1)
 		h.s.Return(e, sched.FlowKey(st.flow.id))
 		fl.cl.fh = &st.flow.halves[h.i]
 		h.queued(fl.cl, 1)
-		fl.l.demand = false
+		h.dispatch()
 		return
 	}
-	if !h.s.Remove(e) {
+	// A dispatched entry is never moved: dispatch clears fl.cl.fl.
+	if !alone || fl.cl.fl == nil || !h.s.Remove(e) {
 		return
 	}
 	h.unqueue(fl.cl)
@@ -317,7 +323,6 @@ func (h *half) demote(fl *flight) {
 	converted := e.Converted()
 	e.Flow, e.Class = sched.FlowKey(st.flow.id), st.class
 	fl.cl.fh = &st.flow.halves[h.i]
-	fl.l.demand = false
 	if err := h.admitLocked(fl.cl); err != nil {
 		// Still converted: the starter's leave drops its waiter.
 		fl.cl.fl = nil

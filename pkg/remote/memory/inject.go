@@ -44,9 +44,10 @@ type Effect interface {
 }
 
 type (
-	failEffect struct{ err error }
-	loseEffect struct{}
-	cutEffect  struct{ after int64 }
+	failEffect  struct{ err error }
+	loseEffect  struct{}
+	cutEffect   struct{ after int64 }
+	shortEffect struct{ after int64 }
 )
 
 func (failEffect) effect() string      { return "Fail" }
@@ -57,6 +58,9 @@ func (loseEffect) applies(op string) bool { return op == "put" }
 
 func (cutEffect) effect() string         { return "Cut" }
 func (cutEffect) applies(op string) bool { return op == "put" || op == "get" }
+
+func (shortEffect) effect() string         { return "Short" }
+func (shortEffect) applies(op string) bool { return op == "get" }
 
 // Fail makes the call return err without reaching the store, so the store's
 // record does not count it. err is returned as given. A nil err panics, since
@@ -87,6 +91,18 @@ func Cut(after int64) Effect {
 	return cutEffect{after}
 }
 
+// Short ends a get's body after `after` bytes with io.EOF, as a stream that
+// ends early, so the reader sees a block or range shorter than it asked for
+// and no error from the store. A body shorter than `after` bytes ends as it
+// is. A negative after panics.
+func Short(after int64) Effect {
+	if after < 0 {
+		panic(fmt.Sprintf("memory: Short after %d bytes", after))
+	}
+
+	return shortEffect{after}
+}
+
 // injection is one injected rule and the calls it has counted.
 type injection struct {
 	rule     Rule
@@ -106,7 +122,7 @@ type injected struct {
 // counted in injection order, and their effects compose: a put or a get's
 // first Fail injected ends it before the store is reached, over every other
 // effect; a probe's Fails and Holds act in injection order, so a Hold injected
-// before a Fail holds the probe and then fails it; Cuts wrap the body in
+// before a Fail holds the probe and then fails it; Cuts and Shorts wrap the body in
 // injection order, and Flips, Holds and Links act on the body as it is read;
 // a Lose acts only on a put the store stored. Only put, get and health are
 // matched: every other call passes through. A call to a closed store, a put
@@ -270,8 +286,14 @@ func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io
 	}
 
 	for _, e := range effs {
-		if c, ok := e.(cutEffect); ok {
-			body = cutReadCloser{&cutReader{r: body, left: c.after}, body}
+		switch e := e.(type) {
+		case cutEffect:
+			body = cutReadCloser{&cutReader{r: body, left: e.after}, body}
+		case shortEffect:
+			body = struct {
+				io.Reader
+				io.Closer
+			}{io.LimitReader(body, e.after), body}
 		}
 	}
 

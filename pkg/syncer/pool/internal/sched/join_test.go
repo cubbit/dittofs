@@ -485,3 +485,51 @@ func TestRehomeJudgesTheNewHead(t *testing.T) {
 		t.Fatalf("flow 2's demand is placed %d with a deficit of %d before a block of %d, want it parked for its new head", r.fc(2, Demand).where, r.fc(2, Demand).deficit, block)
 	}
 }
+
+// A flow's demand class banks what a release's cap dropped, then a promotion
+// moves running background entries' charges into it: the moves put it in
+// debt, and the bank pays that debt at once, the debt only (a bank kept for
+// the next correction, or one that paid past the debt, fails here).
+func TestBankPaysAPromotionsMove(t *testing.T) {
+	const slowBy = 4
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	// Enough running background blocks that their charges outrun the demand
+	// class's credit once moved.
+	const running = 8
+	r.add(1, Background, block, running)
+	var bgs []*Entry
+	for range running {
+		bgs = append(bgs, r.next())
+	}
+	r.add(1, Demand, block, 3)
+	r.add(2, Demand, block, 100)
+
+	r.over(r.nextOf(1), 5)
+	if f := r.fc(1, Demand); f.where != inWheel {
+		t.Fatalf("flow 1's demand after an overrun of five quanta is at %d, want parked (%d)", f.where, inWheel)
+	}
+
+	r.s.SetRate(1, rate/slowBy)
+	r.nextOf(1)
+
+	f := r.fc(1, Demand)
+	own := ownQuantum(r.s.stores[1])
+	if f.bank != own {
+		t.Fatalf("flow 1's demand bank after its release = %d, want its own quantum %d", f.bank, own)
+	}
+
+	before, moved := f.deficit, int64(0)
+	for _, e := range bgs {
+		moved += e.charge
+		r.s.Promote(e)
+	}
+
+	paid := min(own, max(moved-before, 0))
+	if paid == 0 || paid == own {
+		t.Fatalf("promotions moving %d onto a deficit %d leave a debt the bank of %d pays %d: the row no longer tells the debt from the bank", moved, before, own, paid)
+	}
+	if f.bank != own-paid || f.deficit != before-moved+paid {
+		t.Errorf("after promotions moving %d onto a deficit %d: deficit %d, bank %d; want deficit %d and bank %d, the debt paid from the bank and no more", moved, before, f.deficit, f.bank, before-moved+paid, own-paid)
+	}
+}

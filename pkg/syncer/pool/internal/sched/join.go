@@ -116,36 +116,36 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // Release. Take that waiter out of the bound at the join instead if the pool
 // cannot tell which flow it sits on.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
-	s.move(e, f, Demand)
+	s.move("Rehome", e, f, Demand)
 }
 
 // Return moves e, queued and joined, back to flow f's background queue, when
-// the demands that re-homed it have left: at its
+// the demands that re-homed or promoted it have left: at its
 // tail, or behind f's released requeued entries if it is requeued, as
 // Rehome moves one. It is never refused for the queue's length, which it may
 // pass, so f's next call of that class is refused as QueueFull until its
-// queue drains: a returned entry's starter still waits on it, and only a
+// queue drains: a returned entry's callers still wait on it, and only a
 // fresh call is refused. Its join marks and waiter stay as they were. It
-// panics, as Rehome does and with its messages, on an entry not queued or
-// not joined, and on a flow not open on e's store.
+// panics, as Rehome does, on an entry not queued or not joined, and on a flow
+// not open on e's store.
 //
 // decision: a guess goes back through Remove and Add instead, admitted as a
 // fresh guess, which keeps speculation inside its own queue and age order.
 // Return a guess this way too if refusing it at its re-add is ever unwanted.
 func (s *Sched) Return(e *Entry, f FlowKey) {
-	s.move(e, f, Background)
+	s.move("Return", e, f, Background)
 }
 
 // move moves e, queued and joined, to flow f's queue of class c, for Rehome
-// and Return.
-func (s *Sched) move(e *Entry, f FlowKey, c Class) {
+// and Return, which op names in its panics.
+func (s *Sched) move(op string, e *Entry, f FlowKey, c Class) {
 	if e.state != waiting && e.state != backoff || !e.joined {
-		panic(fmt.Sprintf("sched: Rehome of an entry in state %d, joined %v", e.state, e.joined))
+		panic(fmt.Sprintf("sched: %s of an entry in state %d, joined %v", op, e.state, e.joined))
 	}
 
 	fl, ok := s.flows[f]
 	if !ok || fl.st != e.fc.sc.st {
-		panic(fmt.Sprintf("sched: Rehome to flow %d, not open on the entry's store", f))
+		panic(fmt.Sprintf("sched: %s to flow %d, not open on the entry's store", op, f))
 	}
 
 	from, to := e.fc, &fl.fc[c]
@@ -202,8 +202,9 @@ func (s *Sched) move(e *Entry, f FlowKey, c Class) {
 //
 // decision: the move settles as any Done's deficit change does. The old
 // class's credit is forgiven at once if its queue is empty, and its debt too
-// once nothing of it runs. The demand debt stands while the entry runs, and
-// its Done forgives it if no demand is queued and no other demand runs then.
+// once nothing of it runs. The demand debt, less what its bank pays, stands
+// while the entry runs, and its Done forgives it if no demand is queued and
+// no other demand runs then.
 // So a flow with no demand queued pays nothing for a promoted fetch, as for a
 // demand it ran alone. Charge it if promotions are seen to let one flow pass
 // its fair share.

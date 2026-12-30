@@ -184,6 +184,14 @@ type model struct {
 	// releasedRehomes counts the re-homes of a released requeued entry to
 	// the head of a flow on its ring, which judge it again.
 	releasedRehomes int
+	// fullReturns counts the Returns that took a background queue past its
+	// length, ownReturns those of a promoted entry within its own flow, and
+	// keptReturns and releasedReturns those of a requeued entry and of a
+	// released one, judged again, as their re-home counts are kept.
+	fullReturns, ownReturns, keptReturns, releasedReturns int
+	// promotionMet counts the ends in debt S22's check at Done passed only
+	// because a promotion's move of a charge had spent the bank.
+	promotionMet int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -231,6 +239,11 @@ type mEntry struct {
 	// converted reports that its first join found it queued fresh and took
 	// its starter's waiter out of the bound: queued, it holds no waiter then.
 	converted bool
+	// home is the flow whose background queue a re-home or a promotion last
+	// moved it out of, while it is a demand; returned, that it was moved
+	// back there by a Return, which passes the queue's length.
+	home     *mFlow
+	returned bool
 }
 
 type mStore struct {
@@ -317,8 +330,13 @@ type mFC struct {
 	recSkip  bool
 	bank     int64 // what its releases' caps dropped this stay, to pay its next debt
 	// lostSince reports, for the check at Done, that a release's cap dropped
-	// credit since the flow's last end that left it in debt.
+	// credit since the flow's last end that left it in debt and since its
+	// bank last paid out all it held, at a correction or a promotion's move
+	// of a charge.
 	lostSince bool
+	// promotionPaid reports that a promotion's move of a charge spent the
+	// bank since, clearing lostSince.
+	promotionPaid bool
 
 	// For the cumulative check of credit (cumulative): since its queue last
 	// refilled, its store's quantum sum then and the class quantum, the
@@ -1529,7 +1547,7 @@ func (m *model) withdraw(fc *mFC) {
 // reset applies the RFC's reset of an emptied queue's deficit: its credit at
 // once, its debt once its running transfers have ended.
 func (m *model) reset(fc *mFC) {
-	fc.returned, fc.bank, fc.lostSince = 0, 0, false
+	fc.returned, fc.bank, fc.lostSince, fc.promotionPaid = 0, 0, false, false
 
 	if fc.running == 0 {
 		fc.deficit = 0
@@ -1710,6 +1728,11 @@ func (m *model) adjust(fc *mFC, d int64) {
 	fc.bank -= paid
 	m.credit(fc, paid)
 	fc.cumLost -= paid
+	if paid > 0 && fc.bank == 0 {
+		// The cap's dropped credit is paid back, at an end's correction or
+		// a promotion's move of a charge: the check at Done is met.
+		fc.lostSince = false
+	}
 
 	switch {
 	case m.parked(fc):
@@ -1761,8 +1784,39 @@ func (m *model) leave(f sched.FlowKey, c sched.Class) {
 // rehome moves e, queued and joined, to f's demand queue: at its tail, or a
 // requeued one behind its released entries with its own waiter.
 func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
+	me := m.entries[e]
+	from := me.fc
+	m.move(e, f, sched.Demand)
+
+	if me.fc != from {
+		// A promoted entry re-homed while requeued keeps the home its
+		// promotion gave it.
+		me.returned = false
+		if from.sc.c == sched.Background {
+			me.home = from.f
+		}
+	}
+}
+
+// ret moves e, queued and joined, re-homed or promoted out of f's
+// background queue, back to it, as rehome moves one, past the queue's length.
+func (m *model) ret(e *sched.Entry, f sched.FlowKey) {
+	me := m.entries[e]
+	if e.Flow == f {
+		m.ownReturns++
+	}
+	m.move(e, f, sched.Background)
+	me.home, me.returned = nil, true
+
+	if fc := me.fc; len(fc.queue)-keptOf(fc) > m.cfg.QueueLen {
+		m.fullReturns++
+	}
+}
+
+// move moves e, queued and joined, to f's queue of class c.
+func (m *model) move(e *sched.Entry, f sched.FlowKey, c sched.Class) {
 	me, fl := m.entries[e], m.flows[f]
-	from, to := me.fc, fl.fc[sched.Demand]
+	from, to := me.fc, fl.fc[c]
 	if from == to {
 		return
 	}
@@ -1778,7 +1832,11 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 	from.queue = dropFrom(from.queue, me)
 
 	if me.kept {
-		m.keptRehomes++
+		if c == sched.Demand {
+			m.keptRehomes++
+		} else {
+			m.keptReturns++
+		}
 		if !me.converted {
 			from.f.waiters--
 			fl.waiters++
@@ -1797,7 +1855,7 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 		to.queue = append(to.queue, me)
 	}
 
-	me.fc, e.Flow, e.Class = to, f, sched.Demand
+	me.fc, e.Flow, e.Class = to, f, c
 
 	if len(from.queue) == 0 {
 		m.emptied(from)
@@ -1808,7 +1866,11 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 	m.rehead(to)
 
 	if me.kept && me.state == waiting && to.queue[0] == me && to.where == onRing && to.sc.ring.has(to) {
-		m.releasedRehomes++
+		if c == sched.Demand {
+			m.releasedRehomes++
+		} else {
+			m.releasedReturns++
+		}
 		m.parkIfShort(to)
 	}
 }
@@ -1847,13 +1909,18 @@ func (m *model) promote(e *sched.Entry) {
 	to.sc.held++
 	m.recount(to.sc)
 	me.fc, e.Class = to, sched.Demand
+	if from.sc.c == sched.Background {
+		me.home = from.f // a Return may take it back once it is requeued
+	}
 
 	if from.f.closed || from.sc.st.removed {
 		return
 	}
 
+	lost := to.lostSince
 	m.adjust(from, me.charge)
 	m.adjust(to, -me.charge)
+	to.promotionPaid = to.promotionPaid || lost && !to.lostSince
 }
 
 // The caps and the fair share.
@@ -2321,13 +2388,14 @@ func (r *run) steps(n int, stop func() bool) error {
 // with joins the same bytes decode to another.
 const (
 	plainSteps = 114
-	joinSteps  = joinDraws + leaveDraws + rehomeDraws + promoteDraws
+	joinSteps  = joinDraws + leaveDraws + rehomeDraws + promoteDraws + returnDraws
 
 	// The joinSteps draws' bands, in the order step tests them.
 	joinDraws    = 6
 	leaveDraws   = 5
 	rehomeDraws  = 3
 	promoteDraws = 2
+	returnDraws  = 2
 )
 
 func (r *run) step() {
@@ -2375,8 +2443,10 @@ func (r *run) step() {
 		r.leave()
 	case op < plainSteps+joinDraws+leaveDraws+rehomeDraws:
 		r.rehome()
-	default:
+	case op < plainSteps+joinDraws+leaveDraws+rehomeDraws+promoteDraws:
 		r.promote()
+	default:
+		r.ret()
 	}
 }
 
@@ -2484,6 +2554,39 @@ func (r *run) doRehome(e *sched.Entry, f sched.FlowKey) {
 
 	if gotF != e.Flow || gotC != e.Class {
 		r.failf("Rehome left the entry on flow %d %s, the model on flow %d %s", gotF, className(gotC), e.Flow, className(e.Class))
+	}
+}
+
+// ret draws a queued, joined entry a re-home or a promotion moved out of a
+// background queue whose flow is still open, and returns it there, as the
+// pool returns a background read once its demands left.
+func (r *run) ret() {
+	var es []*sched.Entry
+
+	for _, e := range r.inState(waiting, backoff) {
+		if me := r.m.entries[e]; me.home != nil && me.joined && r.m.flows[me.home.key] == me.home {
+			es = append(es, e)
+		}
+	}
+
+	if len(es) > 0 {
+		e := es[r.src.intn(len(es))]
+		r.doReturn(e, r.m.entries[e].home.key)
+	}
+}
+
+func (r *run) doReturn(e *sched.Entry, f sched.FlowKey) {
+	r.record(op{opReturn, int64(slices.Index(r.ents, e)), int64(f), 0})
+	r.logf("Return(%s, %d)", r.name(e), f)
+
+	wasF, wasC := e.Flow, e.Class
+	r.s.Return(e, f)
+	gotF, gotC := e.Flow, e.Class
+	e.Flow, e.Class = wasF, wasC
+	r.m.ret(e, f)
+
+	if gotF != e.Flow || gotC != e.Class {
+		r.failf("Return left the entry on flow %d %s, the model on flow %d %s", gotF, className(gotC), e.Flow, className(e.Class))
 	}
 }
 
@@ -2841,8 +2944,9 @@ func (r *run) doDone(me *mEntry, t int64) {
 	r.logf("Done(%s, %d)", r.name(me.e), t)
 	me.fc.ledger += me.charge - t
 
-	// A release's cap dropped credit since the flow's last end in debt: the
-	// bank holds it, so an end that leaves the flow in debt is paid some back.
+	// A release's cap dropped credit since the flow's last end in debt, and
+	// its bank has not paid it all back since: the bank holds it, so an end
+	// that leaves the flow in debt is paid some back.
 	fc := me.fc
 	ran := me.state == granted && !fc.f.closed && !fc.sc.st.removed
 	want := max(satAdd(fc.deficit, me.charge-max(t, 0)), minDeficit)
@@ -2859,9 +2963,13 @@ func (r *run) doDone(me *mEntry, t int64) {
 		return // in credit, the bank keeps what it holds for a later debt
 	}
 
-	fc.lostSince = false
-	if dropped && len(fc.queue) > 0 && fc.deficit <= want {
-		r.failf("S22: flow %d's end left it %d ns in debt, and a release's cap had dropped credit since its last end: its bank paid nothing back", fc.f.key, -fc.deficit)
+	promoted, inDebt := fc.promotionPaid, len(fc.queue) > 0 && fc.deficit <= want
+	fc.lostSince, fc.promotionPaid = false, false
+	if promoted && inDebt {
+		r.m.promotionMet++
+	}
+	if dropped && inDebt {
+		r.failf("S22: flow %d's end left it %d ns in debt, and a release's cap had dropped credit since its last end and since its bank last paid out all it held: its bank paid nothing back", fc.f.key, -fc.deficit)
 	}
 }
 
@@ -2910,6 +3018,7 @@ const (
 	opLeave                     // flow, class
 	opRehome                    // entry index, flow
 	opPromote                   // entry index
+	opReturn                    // entry index, flow
 )
 
 var opNames = [...]string{
@@ -2930,6 +3039,7 @@ var opNames = [...]string{
 	opLeave:       "opLeave",
 	opRehome:      "opRehome",
 	opPromote:     "opPromote",
+	opReturn:      "opReturn",
 }
 
 func (r *run) record(o op) { r.ops = append(r.ops, o) }
@@ -3035,6 +3145,14 @@ func replay(cfg sched.Config, ops []op) *run {
 			}
 
 			r.doPromote(r.ents[o.a])
+		case opReturn:
+			if me := r.entry(o.a); me == nil || me.state != waiting && me.state != backoff || !me.joined || r.m.flows[sched.FlowKey(o.b)] == nil {
+				r.failf("replay op %d: entry %d not queued and joined, or flow %d not open", i, o.a, o.b)
+
+				break
+			}
+
+			r.doReturn(r.ents[o.a], sched.FlowKey(o.b))
 		default:
 			r.failf("replay op %d: unknown kind %d", i, o.kind)
 		}
@@ -3424,7 +3542,7 @@ func (r *run) cumulative(fc *mFC) {
 // keeps no head's charge, so it takes at most its head's charge, plus what a
 // release at its turn may. A flow cumulative exempts is held to neither.
 func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
-	fc.lostSince = true
+	fc.lostSince, fc.promotionPaid = true, false
 
 	if turn && fc.exact && relQ <= own(fc.sc.st) {
 		// Parked in its own quanta, with no round, its release's included,
@@ -3623,8 +3741,8 @@ func (r *run) check() {
 
 	for _, fl := range m.flows {
 		for c, fc := range fl.fc {
-			if n := len(fc.queue) - keptOf(fc); c != int(sched.Demand) && n > m.cfg.QueueLen {
-				r.failf("S3: flow %d holds %d %s entries not requeued, over the queue length %d", fl.key, n, className(sched.Class(c)), m.cfg.QueueLen)
+			if n := len(fc.queue) - keptOrReturnedOf(fc); c != int(sched.Demand) && n > m.cfg.QueueLen {
+				r.failf("S3: flow %d holds %d %s entries neither requeued nor returned, over the queue length %d", fl.key, n, className(sched.Class(c)), m.cfg.QueueLen)
 			}
 
 			if !fc.sc.ring.has(fc) || !m.cls[c].ring.has(fc.sc) || fc.turn || fc.deficit < 0 {
@@ -3686,6 +3804,19 @@ func (r *run) checkWaiters() {
 	if m.waiters != total || r.s.Waiters() != total {
 		r.failf("S20: the half counts %d waiters, the scheduler %d; its flows' queued entries and joined callers are %d", m.waiters, r.s.Waiters(), total)
 	}
+}
+
+// keptOrReturnedOf is how many of fc's queued entries a requeue kept or a
+// Return moved in: the ones that may pass the queue's length.
+func keptOrReturnedOf(fc *mFC) int {
+	n := 0
+	for _, me := range fc.queue {
+		if me.kept || me.returned {
+			n++
+		}
+	}
+
+	return n
 }
 
 func keptOf(fc *mFC) int {
@@ -3859,7 +3990,7 @@ func TestCapReleasesJudgedEach(t *testing.T) {
 }
 
 // TestSchedMatchesModelWithJoins runs the seeded sequences again with the
-// join, leave, re-home and promote steps drawn among the rest, and requires
+// join, leave, re-home, promote and return steps drawn among the rest, and requires
 // each of them reached, and each join rule its table below names.
 func TestSchedMatchesModelWithJoins(t *testing.T) {
 	n := seeds
@@ -3868,7 +3999,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	}
 
 	ran, drawn := 0, map[opKind]int{}
-	var bound, requeues, unconverted, rehomes, skips, released int
+	var bound, requeues, unconverted, rehomes, skips, released, fullReturns, ownReturns, keptReturns, releasedReturns int
 	for seed := range uint64(n) {
 		if r := runSeed(t, seed, true); r != nil {
 			ran++
@@ -3880,6 +4011,10 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 			unconverted += r.m.unconvertedRequeues
 			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
 			released += r.m.releasedRehomes
+			fullReturns += r.m.fullReturns
+			ownReturns += r.m.ownReturns
+			keptReturns += r.m.keptReturns
+			releasedReturns += r.m.releasedReturns
 		}
 	}
 
@@ -3887,7 +4022,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 		return // filtered out by -run
 	}
 
-	for _, k := range []opKind{opJoin, opLeave, opRehome, opPromote} {
+	for _, k := range []opKind{opJoin, opLeave, opRehome, opPromote, opReturn} {
 		if drawn[k] == 0 {
 			t.Errorf("over %d seeds with joins, no %s step, want some", ran, opNames[k])
 		}
@@ -3896,13 +4031,13 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins refused at their flow's cap", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
+	}{{"joins refused at their flow's cap", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}, {"returns past a full queue", fullReturns}, {"returns of a promoted entry within its flow", ownReturns}, {"returns of a requeued entry", keptReturns}, {"returns of a released entry judged again", releasedReturns}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}
 	}
 
-	t.Logf("over %d seeds: %d joins, %d leaves, %d re-homes, %d promotions", ran, drawn[opJoin], drawn[opLeave], drawn[opRehome], drawn[opPromote])
+	t.Logf("over %d seeds: %d joins, %d leaves, %d re-homes, %d promotions, %d returns (%d past a full queue)", ran, drawn[opJoin], drawn[opLeave], drawn[opRehome], drawn[opPromote], drawn[opReturn], fullReturns)
 }
 
 // The reach the property test requires of the cumulative check and the
@@ -4153,6 +4288,232 @@ func TestHeadOverHeldQuantumEndsTurnOnRing(t *testing.T) {
 
 	if r.m.overHeld == 0 {
 		t.Error("no turn ended on its ring with its head over its round's quantum: the row no longer reaches its case")
+	}
+}
+
+// A release at its cap banks credit, then a promotion's move of a charge into
+// the flow's class puts it in debt and the bank pays it; the flow's next end
+// in debt finds the bank spent. The cap's credit was paid back, at the
+// promotion, so S22's check at that end is met. Pinned from seed 3568 of
+// TestSchedMatchesModelWithJoins, unshrunk.
+func TestABankPaidByAPromotionMeetsTheCheckAtTheNextEnd(t *testing.T) {
+	cfg := sched.Config{Pool: 5, Cap: 3, QueueLen: 20, Waiters: 40, MaxBlock: 604943}
+	ops := []op{
+		{opAddStore, 134217728, 0, 0},
+		{opAddStore, 134217728, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 1, 2, 604944},
+		{opAddStore, 67108864, 0, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 2, 0, 0},
+		{opAdd, 1, 1, 604943},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opDone, 1, 2253588, 0},
+		{opCloseFlow, 1, 0, 0},
+		{opAdd, 2, 0, 0},
+		{opAdd, 2, 0, 604943},
+		{opSetRate, 3, 536870912, 0},
+		{opAdd, 2, 0, 1},
+		{opAdd, 2, 1, 604943},
+		{opAdd, 2, 0, 1},
+		{opNext, 0, 0, 0},
+		{opSetRate, 1, 8388608, 0},
+		{opAddStore, 8388608, 0, 0},
+		{opAdd, 2, 1, 1},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 3, 0, 0},
+		{opNext, 0, 0, 0},
+		{opCloseFlow, 2, 0, 0},
+		{opAdd, 3, 2, 409272},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 2, 1},
+		{opAdd, 3, 2, 604943},
+		{opNext, 0, 0, 0},
+		{opRemoveStore, 1, 0, 0},
+		{opAdd, 3, 1, 604944},
+		{opAdd, 3, 1, 173863},
+		{opNext, 0, 0, 0},
+		{opRecover, 1, 0, 0},
+		{opAdd, 3, 0, 1},
+		{opAdd, 3, 2, 0},
+		{opAdd, 3, 1, 870374},
+		{opAdd, 3, 1, 604944},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddStore, 8388608, 0, 0},
+		{opRecover, 1, 0, 0},
+		{opAdd, 3, 2, 1},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 2, 604943},
+		{opAdd, 3, 2, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 0, 604943},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 2, 604943},
+		{opAdd, 3, 0, 604943},
+		{opAdd, 3, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 2, 604944},
+		{opRemoveStore, 2, 0, 0},
+		{opAdd, 3, 0, 0},
+		{opAdd, 3, 1, 604944},
+		{opAdd, 3, 1, 1},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 2, 604944},
+		{opAddStore, 16777216, 0, 0},
+		{opAdd, 3, 0, 1},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddStore, 16384, 0, 0},
+		{opAddFlow, 7, 0, 0},
+		{opAdd, 3, 2, 604943},
+		{opAddStore, 1024, 0, 0},
+		{opNext, 0, 0, 0},
+		{opDone, 30, 36922790527, 0},
+		{opCloseFlow, 3, 0, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 4, 1, 604943},
+		{opNext, 0, 0, 0},
+		{opAdd, 4, 0, 1},
+		{opAdd, 4, 1, 604943},
+		{opAddFlow, 4, 0, 0},
+		{opAdd, 4, 0, 604944},
+		{opRecover, 5, 0, 0},
+		{opNext, 0, 0, 0},
+		{opRequeue, 34, 0, 0},
+		{opAddFlow, 8, 0, 0},
+		{opSetRate, 6, 16384, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 5, 2, 1},
+		{opRelease, 34, 0, 0},
+		{opAdd, 5, 0, 604944},
+		{opAddFlow, 3, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 7, 0, 0},
+		{opDone, 34, 474768009, 0},
+		{opAdd, 5, 2, 0},
+		{opNext, 0, 0, 0},
+		{opRecover, 1, 0, 0},
+		{opAdd, 6, 1, 1150685},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 7, 2, 604944},
+		{opNext, 0, 0, 0},
+		{opAdd, 4, 0, 604943},
+		{opNext, 0, 0, 0},
+		{opAdd, 7, 2, 604944},
+		{opRemoveStore, 5, 0, 0},
+		{opDone, 38, 7418250, 0},
+		{opDone, 37, 0, 0},
+		{opNext, 0, 0, 0},
+		{opDone, 40, 8662049417, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 7, 2, 1000937},
+		{opAdd, 5, 1, 0},
+		{opAdd, 4, 0, 604944},
+		{opDone, 35, 976562, 0},
+		{opAdd, 6, 2, 1},
+		{opNext, 0, 0, 0},
+		{opThrottle, 39, 0, 0},
+		{opNext, 0, 0, 0},
+		{opCloseFlow, 5, 0, 0},
+		{opNext, 0, 0, 0},
+		{opJoin, 4, 0, 42},
+		{opLeave, 4, 0, 0},
+		{opNext, 0, 0, 0},
+		{opRehome, 42, 7, 0},
+		{opJoin, 6, 1, 45},
+		{opCloseFlow, 6, 0, 0},
+		{opAdd, 4, 1, 0},
+		{opRemoveStore, 3, 0, 0},
+		{opThrottle, 36, 0, 0},
+		{opNext, 0, 0, 0},
+		{opCloseFlow, 7, 0, 0},
+		{opJoin, 4, 0, 43},
+		{opJoin, 4, 0, 46},
+		{opRecover, 3, 0, 0},
+		{opAdd, 8, 2, 1},
+		{opDone, 39, 38936335622, 0},
+		{opCloseFlow, 4, 0, 0},
+		{opAdd, 8, 0, 604944},
+		{opNext, 0, 0, 0},
+		{opAdd, 8, 0, 679534},
+		{opDone, 44, 198939524, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 8, 1, 0},
+		{opAdd, 8, 2, 6221},
+		{opDone, 41, 36922790527, 0},
+		{opNext, 0, 0, 0},
+		{opDone, 43, 1, 0},
+		{opAdd, 8, 2, 604944},
+		{opAddFlow, 7, 0, 0},
+		{opDone, 36, 590764648437, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 8, 0, 0},
+		{opAdd, 8, 2, 1},
+		{opRecover, 7, 0, 0},
+		{opAdd, 9, 1, 604944},
+		{opAdd, 8, 1, 469186},
+		{opAdd, 9, 1, 604943},
+		{opRemoveStore, 4, 0, 0},
+		{opNext, 0, 0, 0},
+		{opThrottle, 54, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 8, 0, 604943},
+		{opAdd, 9, 2, 736344},
+		{opAdd, 8, 0, 604943},
+		{opJoin, 9, 0, 53},
+		{opNext, 0, 0, 0},
+		{opRemoveStore, 6, 0, 0},
+		{opJoin, 8, 0, 55},
+		{opDone, 57, 243081220735, 0},
+		{opRequeue, 54, 0, 0},
+		{opAdd, 8, 0, 604944},
+		{opSetRate, 7, 268435456, 0},
+		{opAdd, 8, 1, 604944},
+		{opRemove, 58, 0, 0},
+		{opRehome, 53, 8, 0},
+		{opLeave, 9, 0, 0},
+		{opRemove, 61, 0, 0},
+		{opCloseFlow, 9, 0, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 8, 2, 1},
+		{opAdd, 8, 2, 604943},
+		{opAdd, 8, 2, 604943},
+		{opAdd, 8, 0, 604944},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 8, 0, 0},
+		{opAdd, 10, 0, 604944},
+		{opPromote, 55, 0, 0},
+		{opLeave, 8, 0, 0},
+		{opAdd, 10, 0, 0},
+		{opAdd, 11, 2, 1080694},
+		{opNext, 0, 0, 0},
+		{opAdd, 10, 2, 0},
+		{opNext, 0, 0, 0},
+		{opRemove, 65, 0, 0},
+		{opAdd, 10, 1, 0},
+		{opNext, 0, 0, 0},
+		{opJoin, 10, 1, 59},
+		{opNext, 0, 0, 0},
+		{opRequeue, 66, 0, 0},
+		{opDone, 59, 270689044, 0},
+	}
+
+	r := replay(cfg, ops)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+
+	if r.m.promotionMet == 0 {
+		t.Error("no end in debt passed S22's check because a promotion had spent the bank: the row no longer reaches its case")
 	}
 }
 

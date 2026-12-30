@@ -102,7 +102,7 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl := &flight{h: h, key: flightKey{store: c.flow.store.id, name: name}, want: slices.Clone(want), census: slices.Clone(census), starter: c, callers: []*caller{c}, over: make(chan struct{})}
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
 	fl.l = &loop{name: name, dir: remote.DirGet}
-	fl.l.attempt, fl.l.more = fl.get, fl.more
+	fl.l.attempt, fl.l.more, fl.l.demand, fl.l.requeued = fl.get, fl.more, fl.demanded, func() { h.demote(fl) }
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admitLocked(fl.cl); err != nil {
@@ -227,14 +227,15 @@ func (fl *flight) failedAt(hash [32]byte, err error) {
 
 // errHash is the hash the transfer's error is yielded with: the one the
 // store's Get yielded it with, so a chunk's error names its chunk, or zero
-// for an error that is not the store's, such as a refusal.
-func (fl *flight) errHash() [32]byte {
+// for an error that is not the store's, such as a refusal; got reports
+// whether the error is the store's Get's.
+func (fl *flight) errHash() (hash [32]byte, got bool) {
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
 	if fl.failed != nil && errors.Is(fl.err, fl.failed) {
-		return fl.failedHash
+		return fl.failedHash, true
 	}
-	return [32]byte{}
+	return [32]byte{}, false
 }
 
 // rest is what the flight's next try asks for (RFC 3 §2.4): the positions not
@@ -341,7 +342,8 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 					// c's open flow.
 					err = fl.l.last
 				}
-				yield(remote.Chunk{Hash: fl.errHash()}, err)
+				hash, _ := fl.errHash()
+				yield(remote.Chunk{Hash: hash}, err)
 				return false
 			}
 			return true
@@ -360,10 +362,10 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 // flow's closed refusal while c's flow is open, since a close detaches other
 // flows' callers rather than failing them; or, for a caller joined for some
 // chunks, a verification failure (ErrCorrupt, or ErrMalformed, which wraps
-// it) or an invalid range (ErrInvalid) that c's own get may not read: of a
-// chunk c was not owed, of one it was owed but at another range than c's (a
-// header's wrong length), or naming no chunk. Any other error is the shared
-// fetch's, and reaches every caller.
+// it) or an invalid range (ErrInvalid), yielded by the store's Get, that
+// c's own get may not read: of a chunk c was not owed, of one it was owed
+// but at another range than c's (a header's wrong length), or naming no
+// chunk. Any other error is the shared fetch's, and reaches every caller.
 //
 // decision: only a verification failure or invalid range counts as one
 // chunk's, even where another error carries a chunk's hash, such as a
@@ -372,6 +374,13 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 // ID pins (RFC 5 §2.8), so it fails the block for every caller. Widen it if
 // another error is ever shown to belong to its chunk alone, or if a block's
 // chunks can ever be sealed under more than one material.
+//
+// decision: a named failure is matched against every range the flight asked
+// for, not the one that failed, so a block asked for one hash at two ranges
+// can give a joiner owed one of them the other's failure. The assembler and
+// the metadata commit keep a chunk once per block, so only a hand-built want
+// gets there. Record the failed range beside its hash if such wants are ever
+// built.
 func (fl *flight) foreign(c *caller) bool {
 	if errors.Is(fl.err, errFlowClosed) {
 		// A close's refusal can end a fetch past chunks it handed, in a
@@ -387,10 +396,13 @@ func (fl *flight) foreign(c *caller) bool {
 		// chunks if a retry ever goes on without the index.
 		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0 || len(fl.want) > 0 || fl.index != nil)
 	}
-	if c.wants == nil || !errors.Is(fl.err, remote.ErrCorrupt) && !errors.Is(fl.err, remote.ErrInvalid) {
+	hash, got := fl.errHash()
+	if c.wants == nil || !got || !errors.Is(fl.err, remote.ErrCorrupt) && !errors.Is(fl.err, remote.ErrInvalid) {
+		// Any other refusal, such as the syncer's close, which wraps
+		// ErrInvalid, is no get's and ends every caller.
 		return false
 	}
-	hash, asked := fl.errHash(), fl.want
+	asked := fl.want
 	if hash == [32]byte{} {
 		// A failure that names no chunk may lie outside c's chunks: in a
 		// whole-block get's header, name or layout, in another range, bad or
@@ -418,46 +430,7 @@ var errLeft = errors.New("syncer: every caller left the fetch")
 // it was not dispatched yet, and waits for it to end; any other leaves it
 // running, its entry queued, for the callers still attached (RFC 3 §4.3).
 func (fl *flight) leave(c *caller) (delivered bool) {
-	h := fl.h
-	h.mu.Lock()
-	fl.mu.Lock()
-	i := slices.Index(fl.callers, c)
-	if i >= 0 {
-		fl.callers = slices.Delete(fl.callers, i, i+1)
-		close(c.gone)
-	}
-	last := i >= 0 && len(fl.callers) == 0
-	alone := i >= 0 && c != fl.starter && len(fl.callers) == 1 && fl.callers[0] == fl.starter
-	fl.mu.Unlock()
-	// A joiner is a joined caller in the scheduler; it and a starter whose
-	// entry a join converted are callers waiting in the stats.
-	if i >= 0 {
-		joiner := c != fl.starter
-		if joiner {
-			h.s.Leave(sched.FlowKey(c.flow.id), c.class)
-		}
-		if joiner || fl.cl.e.Converted() {
-			c.flow.halves[h.i].waiters[c.class].Add(-1)
-		}
-	}
-	if alone {
-		h.demote(fl)
-	}
-	if last {
-		fl.cancel(errLeft)
-		// Only a flight never dispatched is taken out here: once it ran, a
-		// requeued entry is its own loop's, whose wait sees the cancel and
-		// takes it out, and taking it here would give back a worker the
-		// flight does not hold.
-		if fl.cl.fl != nil && h.s.Remove(&fl.cl.e) {
-			h.unqueue(fl.cl)
-			fl.cl.fl = nil
-			h.dispatch()
-			fl.endLocked(nil)
-		}
-	}
-	h.mu.Unlock()
-	if last {
+	if fl.detach(c) {
 		// The last caller waits for the flight it cancelled, so a stream
 		// whose last chunk it was handed, its codec not yet returned, still
 		// counts as delivered.
@@ -471,4 +444,59 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 		return c.got == len(c.wants)
 	}
 	return fl.delivered && c.got == fl.handed-c.base
+}
+
+// detach is leave's part under the half's lock, which a panic beneath it
+// gives back, so the panic reaches the caller rather than a later taker of
+// the lock hanging on it; the half's state is torn then, not recovered.
+// It reports whether c was the last caller.
+func (fl *flight) detach(c *caller) (last bool) {
+	h := fl.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fl.mu.Lock()
+	i := slices.Index(fl.callers, c)
+	if i >= 0 {
+		fl.callers = slices.Delete(fl.callers, i, i+1)
+		close(c.gone)
+	}
+	last = i >= 0 && len(fl.callers) == 0
+	fl.mu.Unlock()
+	if i < 0 {
+		return false
+	}
+	// A joiner is a joined caller in the scheduler; it and a starter whose
+	// entry a join converted are callers waiting in the stats.
+	joiner := c != fl.starter
+	if joiner {
+		h.s.Leave(sched.FlowKey(c.flow.id), c.class)
+	}
+	if joiner || fl.cl.e.Converted() {
+		c.flow.halves[h.i].waiters[c.class].Add(-1)
+	}
+	if !last {
+		h.demote(fl)
+		return false
+	}
+	fl.cancel(errLeft)
+	// Only a flight never dispatched is taken out here: once it ran, a
+	// requeued entry is its own loop's, whose wait sees the cancel and
+	// takes it out, and taking it here would give back a worker the
+	// flight does not hold.
+	if fl.cl.fl != nil && h.s.Remove(&fl.cl.e) {
+		h.unqueue(fl.cl)
+		fl.cl.fl = nil
+		h.dispatch()
+		fl.endLocked(nil)
+	}
+	return true
+}
+
+// demanded reports whether a demand caller waits on fl, so its retries may
+// spend the budget's reserve (RFC 3 §2.4), whatever class its entry is in. It
+// takes fl's lock, after the half's.
+func (fl *flight) demanded() bool {
+	fl.mu.Lock()
+	defer fl.mu.Unlock()
+	return slices.ContainsFunc(fl.callers, func(cr *caller) bool { return cr.class == sched.Demand })
 }

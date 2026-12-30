@@ -221,6 +221,29 @@ func fetchAsync(seq iter.Seq2[remote.Chunk, error]) <-chan result {
 	return out
 }
 
+// caught is what fetchCaught's call yielded, and the panic it ended with,
+// nil if none.
+type caught struct {
+	result
+	panicked any
+}
+
+// fetchCaught is fetchAsync that recovers a panic of the call on its
+// goroutine and sends it on, so a test reports it on its assertion rather
+// than the binary dying with it.
+func fetchCaught(seq iter.Seq2[remote.Chunk, error]) <-chan caught {
+	out := make(chan caught, 1)
+	go func() {
+		var res caught
+		defer func() {
+			res.panicked = recover()
+			out <- res
+		}()
+		res.cs, res.errs = drain(seq)
+	}()
+	return out
+}
+
 // With the fetch pool of one held by a fetch, a background flow's Fetch and
 // another flow's Prefetch queue in the background and speculation classes,
 // a demand Fetch queues after them, and the freed worker serves the demand

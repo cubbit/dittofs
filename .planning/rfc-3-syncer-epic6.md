@@ -351,8 +351,8 @@ T4.7), which this epic runs on the flight unchanged.
   but was charged to its flow's
   deficit for its class at dispatch, and deficits are per flow and class (E3's D3), so promoting one
   is `Promote(e)`, which sets its `Class` to demand and moves that charge to the flow's demand
-  deficit, so `Done` corrects the class it now holds; E4's requeue and budget reserve read the new
-  class.
+  deficit, so `Done` corrects the class it now holds; E4's requeue reads the new class, and its
+  budget reserve is spent only while a demand caller waits on the fetch.
   A demand joining a running background entry promotes it too: RFC 3 §4.3 names speculation, but
   left in its class the entry would be requeued as background by a throttle (E4's D2), the reader
   attached, which §4.3's re-home rule exists to prevent; a `decision:` marker says so.
@@ -524,8 +524,8 @@ pkg/syncer/
     delivered check, and a caller's yielded count is compared with the chunks handed since it
     joined, not since the flight started; and a flight whose last caller left is cancelled with the cause `errLeft`, though one that never
     ran ends with no error, so a join checks for no caller left, not for `errLeft`; the loop's `demand`, which
-    spends the budget's reserve, is set once at dispatch and read on the flight's goroutine, so a
-    promotion of a running flight updates it under a lock; and the census is the starter's,
+    decides whether an error retry may spend the budget's reserve, is read from the flight's
+    callers under a lock at each error retry; and the census is the starter's,
     so a join brings a census of its own only if the block's can differ between callers. The
     Close row is met by the last caller waiting for the flight it leaves; the count the dispatching
     goroutine takes before `go` is not observable until a caller can leave without waiting (T6.5),
@@ -606,8 +606,8 @@ pkg/syncer/
     queued.
   - `Rehome` into a full demand queue succeeds.
   - After `Promote` of a running speculative entry, its `Done` with an overrun leaves the flow's
-    speculation deficit as it was before dispatch and the demand deficit in debt; the same for a
-    background entry and the background deficit.
+    speculation deficit as it was before dispatch and the demand deficit in debt, less what its
+    bank pays of it (E3's D3); the same for a background entry and the background deficit.
   - One join's operations, from E3's counter, are the same at 1, 10, 100 and 1,000 waiting flows.
 - **Tests:** at `Join`, `Rehome` and `Next`, as tables (no double). Each criterion, with the wrong
   design it catches: a join past its flow's cap, or one counted against the waiter bound (R20), a
@@ -666,13 +666,15 @@ pkg/syncer/
   and the listing of the one it starts are one critical section. Each flow's joined callers are
   capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
   throttled guess re-homed by a demand keeps its backoff, which holds the demanding flow's demand
-  queue, and its retries spend the demand reserve (RFC 3 §4.3, amended 2026-12-26). A guess queued
+  queue, and its retries spend the demand reserve while a demand waits on it (RFC 3 §4.3,
+  amended 2026-12-26). A guess queued
   and not dispatched yet whose starter is its one caller left goes back to its starter's flow and
   class, at its queue's tail, so a demand queue holds no such guess past its demands; one another
   caller still waits on, and one dispatched and requeued, stay. A background read goes back
-  through `sched.Return` instead, to its own queue past the queue length, never refused, so its
-  flow's next background call is refused `queue_full` until the queue drains; one whose flow has
-  closed stays.
+  through `sched.Return` instead, whenever it is queued, fresh or again after a throttled try,
+  with no demand caller waiting on it, whoever else does, to its own queue past the queue
+  length, never refused, so its flow's next background call is refused `queue_full` until the
+  queue drains; one whose flow has closed stays.
 - **Acceptance criteria:**
   - Eight concurrent `Fetch` calls of one chunk at eight offsets within it make one get at the
     in-memory store's record, each yielded the chunk once.
@@ -694,10 +696,13 @@ pkg/syncer/
   - A's queued background read joined by B's demand goes back to A's background queue when B's
     demand is cancelled, past that queue's length if it filled meanwhile, and A is yielded its
     block; a queue length of such rounds leaves B's demand queue empty, and A's next background
-    read is refused `queue_full`.
+    read is refused `queue_full`. It goes back too when a second call of A waits on it, or when
+    B's demand joined it in a throttled backoff or left it while it ran before a throttled try,
+    and is then served once its backoff ends; a worker free takes one queued afresh at once. A fetch's
+    error retry spends the budget's reserve only while a demand caller waits on it.
   - A join in an unhealthy get direction is refused before anything is attached.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
-  `Hold`, `Fail` and `Link`, in a bubble; gets at the in-memory store's record, joins and re-homes at
+  `Hold`, `Fail` and `Link`, and the wrapper's `Short`, in a bubble; gets at the in-memory store's record, joins and re-homes at
   `Stats`. Each criterion, with the wrong design it catches: one get per caller (R13), a fetch on
   its starter's `ctx` (R17), a starter's leave that removes a queued entry others joined (R17,
   R29), a failure kept for the next caller (R18), a whole-block flight joined after it passed the

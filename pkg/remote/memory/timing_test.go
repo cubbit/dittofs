@@ -636,7 +636,7 @@ func TestALinkedGetWaitsPerCallThenPerByte(t *testing.T) {
 	awaitLoad(t, s, 0) // once the reader is closed
 }
 
-// Flip, Hold and Link panic on an argument no call could take.
+// Flip, Short, Hold and Link panic on an argument no call could take.
 func TestTheTimingEffectsPanicOnABadArgument(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -644,6 +644,7 @@ func TestTheTimingEffectsPanicOnABadArgument(t *testing.T) {
 		want string
 	}{
 		{"Flip(-1)", func() { memory.Flip(-1) }, "Flip at offset -1"},
+		{"Short(-1)", func() { memory.Short(-1) }, "Short after -1 bytes"},
 		{"Hold(-2)", func() { memory.Hold(-2, make(chan struct{})) }, "Hold at byte -2"},
 		{"Hold nil", func() { memory.Hold(0, nil) }, "nil release"},
 		{"Link nil", func() { memory.Link(nil, 0, 0) }, "nil Waiter"},

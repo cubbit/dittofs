@@ -156,10 +156,10 @@ which E3 to E7 write over T2.2's `Link`, and a lifetime count as the source of h
 - **D1, one injection mechanism for every fault, shaped like RFC 4's other fault seam.** The
   wrapper gains `Inject(Rule, Effect) (remove func())`. A `Rule` selects calls by operation,
   probe direction, block name, and the *n*th to the (*n*+*k*−1)th matching call counted from the
-  injection (R8). An `Effect` is one of six sealed constructors: `Fail`, `Lose`, `Cut`, `Flip`,
-  `Hold` and `Link`. Each effect applies to some operations only: `Fail` to every call; `Lose`
-  and `Hold` at `End` to a put; `Flip` to a get; `Cut`, `Link` and `Hold` at a byte to a put or a
-  get; `Hold` at 0 also to a probe, which it holds before the store's call (D2). `Inject` panics,
+  injection (R8). An `Effect` is one of seven sealed constructors: `Fail`, `Lose`, `Cut`,
+  `Flip`, `Hold`, `Link` and `Short`. Each effect applies to some operations only: `Fail` to
+  every call; `Lose` and `Hold` at `End` to a put; `Flip` and `Short`, a body ended early with
+  no error, to a get; `Cut`, `Link` and `Hold` at a byte to a put or a get; `Hold` at 0 also to a probe, which it holds before the store's call (D2). `Inject` panics,
   naming the effect and the operation, when the rule's `Op` names one the effect cannot apply to,
   because that is a mistake in the test, not a fault the code under test should see; a rule with
   `Op: ""` matches only the operations its effect applies to. `From` and `Count` count matching
@@ -306,7 +306,7 @@ pkg/syncer/surface_test.go    T2.3  syncertest's frozen exports
   - `Op: "health"` with `Dir` fails one direction's probe and passes the other's; removing the
     rule passes both.
   - `Inject` panics, naming the effect and the operation, for each pair D1 refuses: `Lose` or
-    `Hold` at `End` on a get or a probe, `Flip` on a put or a probe, `Cut` or `Link` on a probe,
+    `Hold` at `End` on a get or a probe, `Flip` or `Short` on a put or a probe, `Cut` or `Link` on a probe,
     `Hold` at a byte past 0 on a probe; with the `decision:` marker of D1. Under `Op: ""`, a
     `Flip` lets a put through untouched and uncounted, and flips the next get covering its offset.
 - **Tests:** at the in-memory store's surface, where `codec.Store` and E3 to E7 meet the faults.
