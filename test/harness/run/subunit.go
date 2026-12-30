@@ -65,11 +65,12 @@ func (p *subunitResult) test() report.Test {
 
 // readSubunit reads smbtorture's results from its test:, success:, failure:,
 // error: and skip: lines. A name gets the test's prefix= before it, and then
-// smb2. when it lacks one, as the known list names it. A failure's, an
-// error's or a skip's details, its message, run to a line "]" or the next
-// result. A test: with no result is incomplete, unless the test's limit
-// stopped it while it ran, which fails it whatever the known list says. A
-// failure in smbtorture's own connection setup is incomplete too: the server
+// smb2. when it lacks one, as the known list names it, and ends at its first
+// space. An RPC suite's name, whose prefix= begins with rpc., is kept whole. A
+// failure's, an error's or a skip's details, its message, run to a line "]" or
+// the next result. A test: with no result is incomplete, unless the test's
+// limit stopped it while it ran, which fails it whatever the known list says.
+// A failure in smbtorture's own connection setup is incomplete too: the server
 // gave no result. One failure after the self-contradictory ChannelSequence
 // draw, in the test that printed it, is an expected skip. A client that
 // crashed, exit 129 or more, fails nothing by its exit: the test it left open
@@ -79,14 +80,22 @@ func (p *subunitResult) test() report.Test {
 // test the entry names alone, whose own result a known-failure entry is still
 // judged on. A run that reports no test at all is an error.
 func readSubunit(r report.Ran) ([]report.Test, error) {
-	name := func(s string) string {
+	// name takes a line's name and the rest of the line, which begins the
+	// details, and returns both with the name as the known list has it.
+	name := func(s, rest string) (string, string) {
 		if r.Prefix != "" {
 			s = r.Prefix + "." + s
+		}
+		if strings.HasPrefix(s, "rpc.") {
+			// Its tests are grouped as "srvsvc (admin access)": cut at the
+			// space, every test of a group would share one name.
+			more, details, _ := strings.Cut(rest, " [")
+			return s + more, details
 		}
 		if !strings.HasPrefix(s, "smb2.") {
 			s = "smb2." + s
 		}
-		return s
+		return s, rest
 	}
 	var (
 		tests   []report.Test
@@ -121,7 +130,8 @@ func readSubunit(r report.Ran) ([]report.Test, error) {
 			continue
 		}
 		end()
-		keyword, test := m[1], name(m[2])
+		keyword := m[1]
+		test, rest := name(m[2], m[3])
 		switch keyword {
 		case "test":
 			if open != "" {
@@ -133,7 +143,7 @@ func readSubunit(r report.Ran) ([]report.Test, error) {
 		default:
 			// What the line holds after the name begins the details, but only
 			// the lines after it count for the connection-failure filter.
-			pending = &subunitResult{keyword: keyword, name: test, details: []string{strings.Trim(m[3], "[] ")}}
+			pending = &subunitResult{keyword: keyword, name: test, details: []string{strings.Trim(rest, "[] ")}}
 			// One draw excuses one failure.
 			if drawn && keyword != "skip" {
 				pending.draw, drawn = true, false

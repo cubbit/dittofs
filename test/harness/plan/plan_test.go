@@ -54,7 +54,8 @@ func TestPRTier(t *testing.T) {
 		"pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
 		"pynfs/badger/0", "pynfs/badger/1", "pynfs/badger-s3/0", "pynfs/badger-s3/1",
 		"pynfs/minor-2/badger/2", "pynfs/kerberos/badger",
-		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
+		"wpts/badger-s3",
+		"smbtorture/badger/shard-1", "smbtorture/badger/shard-2", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
 		"cthon04/badger/default", "cthon04/badger/v3", "cthon04/badger/v4.0", "cthon04/badger/v4.1", "cthon04/badger/v4.1-noac", "cthon04/badger/v4.1-smallio",
 		"cthon04/badger-s3/default", "cthon04/badger-s3/v3", "cthon04/badger-s3/v4.0", "cthon04/badger-s3/v4.1", "cthon04/badger-s3/v4.1-noac", "cthon04/badger-s3/v4.1-smallio",
 		"vfs-bench/smoke", "nfs-hotpath-bench/smoke",
@@ -156,7 +157,8 @@ func TestEngineBenchRunsFull(t *testing.T) {
 // Conformance runs the production profile, badger-s3, in every tier, its
 // options included, so each of its nightly cells needs Localstack. pjdfstest's
 // badger cells, pynfs's (its minor-2, Kerberos and reboot options' among them),
-// cthon04's and nfstest's are the exceptions, and no other suite has one.
+// cthon04's, nfstest's and smbtorture's are the exceptions, and no other suite
+// has one.
 func TestConformanceRunsBadgerS3(t *testing.T) {
 	cells, err := Plan("../../..", repo(t), "nightly", nil)
 	if err != nil {
@@ -167,7 +169,8 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 		if strings.HasPrefix(c.Name, "pjdfstest/badger/") || strings.HasPrefix(c.Name, "pynfs/badger/") ||
 			c.Name == "pynfs/minor-2/badger/2" || c.Name == "pynfs/kerberos/badger" ||
 			strings.HasPrefix(c.Name, "pynfs/reboot/badger/") ||
-			strings.HasPrefix(c.Name, "cthon04/badger/") || strings.HasPrefix(c.Name, "nfstest/badger/") {
+			strings.HasPrefix(c.Name, "cthon04/badger/") || strings.HasPrefix(c.Name, "nfstest/badger/") ||
+			strings.HasPrefix(c.Name, "smbtorture/badger/") {
 			continue
 		}
 		if slices.Contains(conformance, c.Suite) && !slices.Contains(c.Needs, "service:localstack") {

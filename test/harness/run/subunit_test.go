@@ -16,6 +16,7 @@ import (
 const subunitKnown = `- { test: smb2.lock.lock1, status: fail, fix: wontfix, category: proto, reason: expected }
 - { test: smb2.oplock.*, status: fail, fix: wontfix, category: proto, reason: wildcard row }
 - { test: smb2.charset.Testing, status: fail, fix: wontfix, category: proto, reason: unpaired surrogate }
+- { test: rpc.srvsvc.srvsvc (admin access).NetCharDevEnum, status: fail, fix: wontfix, category: proto, reason: not served }
 `
 
 // The subunit reader keeps the rules of smbtorture's grader,
@@ -171,6 +172,17 @@ skip: batch2 [
 needs kernel oplocks
 ]
 `, want: []string{"smb2.oplock.batch1 known", "smb2.oplock.batch2 ungraded"}},
+		{name: "an RPC suite's names keep their spaces and get no smb2.", test: "rpc.srvsvc", prefix: "rpc.srvsvc", output: `test: srvsvc (admin access).NetCharDevEnum
+failure: srvsvc (admin access).NetCharDevEnum [
+NetCharDevEnum failed
+]
+test: srvsvc (admin access).NetShareEnumAll
+success: srvsvc (admin access).NetShareEnumAll
+test: srvsvc anonymous access.NetShareEnumAll
+failure: srvsvc anonymous access.NetShareEnumAll [
+NetShareEnumAll failed
+]
+`, want: []string{"rpc.srvsvc.srvsvc (admin access).NetCharDevEnum known", "rpc.srvsvc.srvsvc (admin access).NetShareEnumAll passed", "rpc.srvsvc.srvsvc anonymous access.NetShareEnumAll new"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tests, err := readSubunit(report.Ran{Test: cmp.Or(tc.test, "smb2.x"), Prefix: tc.prefix, Output: []byte(tc.output), Exit: tc.exit, TimedOut: tc.timedOut})
@@ -199,6 +211,8 @@ charset.c:174: status was NT_STATUS_NO_MEMORY
 not a detail
 test: smb2.lock.lock1
 skip: smb2.lock.lock1 [ no locks ]
+test: rpc.srvsvc.srvsvc (admin access).NetShareAddSetDel
+skip: rpc.srvsvc.srvsvc (admin access).NetShareAddSetDel [ dangerous ]
 `)})
 	if err != nil {
 		t.Fatal(err)
@@ -210,6 +224,7 @@ skip: smb2.lock.lock1 [ no locks ]
 	want := []string{
 		`smb2.charset.Testing failed "partial surrogate\ncharset.c:174: status was NT_STATUS_NO_MEMORY"`,
 		`smb2.lock.lock1 skipped "no locks"`,
+		`rpc.srvsvc.srvsvc (admin access).NetShareAddSetDel skipped "dangerous"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %s\nwant %s", strings.Join(got, "\n     "), strings.Join(want, "\n     "))

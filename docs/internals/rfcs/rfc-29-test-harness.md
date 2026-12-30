@@ -824,7 +824,9 @@ sub-suite; `share=` when it runs on a share other than the first, as `smb2.acls_
 runs on `smbnoncanon`; and `prefix=` for the part of a name smbtorture leaves off what it reports.
 Run as `smb2.oplock`, it reports `batch1`; `prefix=oplock`, and the `smb2.` the reader puts before
 a name that lacks it, as today's grader does, make that `smb2.oplock.batch1`, the name the known
-list uses. `run.sh` gives every test of its list one limit, 5 minutes, so the suite's
+list uses. An `rpc.` suite's `prefix=` is its whole name, since its tests are reported under a group,
+as `srvsvc (admin access).NetShareEnumAll`, and the reader keeps such a name's spaces: cut at the
+first, as an `smb2.` name is, a group's tests would share one name. `run.sh` gives every test of its list one limit, 5 minutes, so the suite's
 `timeout.test` holds it, and a line gives its own only to differ. The comments on why some tests
 aren't run stay in the file.
 
@@ -1049,6 +1051,8 @@ matrix. Since the bucket fix (#3013, for #2986) they reach S3; before it they te
 than `badger`. smbtorture gains a `badger-s3` profile for this, and cthon04, nfstest and the
 Kerberos option, which ran on `memory`, move to it. The `clients` suite runs `badger-s3` on Linux;
 its macOS and Windows options stay on `memory`, since their hosted runners can't run Localstack.
+Until a share can have a remote store, `dt` can't set up a `badger-s3` one, so a suite turned on
+before that has a `badger` cell too, the only one CI runs. It goes once a `badger-s3` cell runs.
 
 **Blocking and non-blocking.** Within a tier, a suite or option with `blocking: false` runs and is
 reported, with its new failures annotated on the PR, but never fails the gate, and the gate doesn't

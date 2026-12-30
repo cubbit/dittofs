@@ -10,7 +10,7 @@
 # smb2.create.bench-path-contention-shared are benchmarks (below).
 # smb2.change_notify_disabled wants a share that answers no CHANGE_NOTIFY, which only Samba
 # can be set to: on any other its watch waits, for a change nobody makes, until its limit. To
-# run one by hand, add its line and name it: dt run smbtorture/badger-s3 NAME.
+# run one by hand, add its line and name it: dt run smbtorture/badger NAME.
 
 # Top-level tests, whose reported names need no prefix.
 smb2.connect
@@ -114,6 +114,8 @@ smb2.durable-open-disconnect prefix=durable-open-disconnect
 smb2.durable-v2-open share=smbpersistent prefix=durable-v2-open
 smb2.durable-v2-delay prefix=durable-v2-delay
 smb2.durable-v2-regressions prefix=durable-v2-regressions
+# smb2.persistent-open is deliberately absent, as smb2.notify.security is below: the smbtorture
+# 4.22.6 the image pins doesn't have it. Add it when the pin moves.
 smb2.ea prefix=ea
 smb2.fileid prefix=fileid
 smb2.getinfo prefix=getinfo
@@ -182,3 +184,10 @@ smb2.streams prefix=streams
 smb2.timestamp_resolution prefix=timestamp_resolution
 smb2.timestamps prefix=timestamps
 smb2.twrp prefix=twrp
+
+# The RPC services of IPC$. Each test's name starts with its group, as srvsvc (admin access) is,
+# so prefix= holds the whole suite. smbtorture skips the tests that change a server's shares or
+# its domain, which it calls dangerous.
+rpc.srvsvc prefix=rpc.srvsvc
+rpc.wkssvc prefix=rpc.wkssvc
+rpc.witness prefix=rpc.witness

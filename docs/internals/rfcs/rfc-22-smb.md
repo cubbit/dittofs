@@ -4256,9 +4256,9 @@ name, a SID, a principal or a client address
 | Appendix E quota by SID | As an `admin`, on a share with a quota for alice, its soft and hard limits apart, and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage, the soft limit as `QuotaThreshold` and the hard one as `QuotaLimit`, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Query the list again with an output buffer holding one entry, then with `ReturnSingle`: assert each time alice's alone, with `STATUS_SUCCESS`. Query with no SID list, then with a start SID: assert each `STATUS_NO_MORE_ENTRIES`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, "no limit" sent as a limit of 0 bytes, or the two limits swapped |
 
 **Release goal.** These suites are the end-to-end layer over §16.6's rows and
-this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
-Windows Protocol Test Suites (WPTS), the file server's MS-SMB2 and MS-FSA
-cases; the platform clients, Linux's at 3.1.1 and at 2.1, macOS's and
+this section's: smbtorture, its `smb2.*` list, its suites of the RPC services
+of §5.2 and §14, and its Kerberos option; the Windows Protocol Test Suites
+(WPTS), the file server's MS-SMB2 and MS-FSA cases; the platform clients, Linux's at 3.1.1 and at 2.1, macOS's and
 Windows's own, each running its workloads over a mount; and fsfuzz, its rounds
 compared with a reference server joined to the same domain. Each, and any
 other SMB conformance or interop suite the harness registers, is green when
@@ -4294,8 +4294,8 @@ that starts passing means the decision changed and this list is stale.
 | smbtorture `smb2.rw.invalid` | no largest file but 2^63 − 1: it expects NTFS's, `0xFFFFFFF0000` bytes, refused past it (§16.5) |
 | smbtorture `smb2.dirlease` tests | no directory leases (§6.2) |
 | smbtorture `smb2.session.reauth2` to `reauth5`, and `smb2.reauth2` to `reauth5` in the Kerberos run | a re-authentication never changes the principal (§4.1); only while the harness pins an smbtorture without Samba's fix for CVE-2026-120972, as 4.22.6 is |
-| smbtorture `smb2.notify.mask-change` | a rename is not reported to a filter of `ATTRIBUTES` alone (§8) |
-| smbtorture `smb2.persistent-open.directory-disconnect` | no persistent handle on a directory (§6.4) |
+| smbtorture `smb2.notify.mask-change` | a rename is not reported to a filter of `ATTRIBUTES` alone (§8); the test waits for one and never ends, so it is not run |
+| smbtorture `smb2.persistent-open.directory-disconnect` | no persistent handle on a directory (§6.4); not run while the harness pins an smbtorture without this test, as 4.22.6 is |
 | WPTS `BVT_Negotiate_SMB2002`, `BVT_Negotiate_Compatible_2002` | SMB 2.0.2 refused (§3.1) |
 | WPTS `Negotiate_SMB311_IsServerToClientNotificationsSupported` | `SMB2_GLOBAL_CAP_NOTIFICATIONS` clear (§3.1) |
 | WPTS compression tests (`BVT_SMB2Compression_*`, `BVT_Negotiate_SMB311_Compression*`) | compression not offered (§3.2) |

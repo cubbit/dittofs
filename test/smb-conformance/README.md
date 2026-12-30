@@ -56,10 +56,10 @@ The suite runs through `dt`, from the test registry (`test/suites.yaml`), and CI
 `.github/workflows/tests.yml`, its tests split over two shards:
 
 ```bash
-test/harness/bin/dt run smbtorture/badger-s3            # both shards; badger-s3 needs Localstack
-test/harness/bin/dt run smbtorture/badger-s3/shard-1    # one of them
-test/harness/bin/dt run smbtorture/badger-s3 smb2.lock  # one line of tests.txt
-test/harness/bin/dt run smbtorture --kerberos           # with Kerberos, against a KDC dt starts
+test/harness/bin/dt run smbtorture/badger            # both shards
+test/harness/bin/dt run smbtorture/badger/shard-1    # one of them
+test/harness/bin/dt run smbtorture/badger smb2.lock  # one line of tests.txt
+test/harness/bin/dt run smbtorture --kerberos        # with Kerberos, against a KDC dt starts
 ```
 
 Its tests are the lines of `smbtorture/tests.txt`, each with a limit of 5 minutes unless its
@@ -67,6 +67,10 @@ line gives its own; the comments there say why some aren't run. The Kerberos opt
 `smb2.session`, `smb2.read` and `smb2.lock` with `--use-kerberos=required`, after a merge and
 nightly. A run's directory, under `test/harness/results/`, holds each cell's smbtorture output,
 in `logs/`, and its server's log, `dfs.log`, in the cell's own directory.
+
+Before each test, `smbcacls` gives the root of every share an inheritable entry that grants
+everyone full control, as a folder shared on Windows has. Without one a new file is 0644, and
+most tests stop at their second open of it.
 
 ### Known Failures
 
@@ -281,7 +285,7 @@ When working on fixing a specific test failure, run its line of `tests.txt` alon
 the cell's report:
 
 ```bash
-test/harness/bin/dt run smbtorture/badger-s3 smb2.lock
+test/harness/bin/dt run smbtorture/badger smb2.lock
 test/harness/bin/dt report        # the latest run: each cell's new and known failures
 ```
 
