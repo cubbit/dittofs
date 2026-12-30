@@ -824,7 +824,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			// The look spends no step and waits for the claim's release or
 			// the retirement it leads to. A reported release since the
 			// refusal is already in gone, whose registration precedes every
-			// look.
+			// look. A copy hold that takes the claim meanwhile wakes the wait
+			// too, for the look above to answer.
 			again, werr := c.waitRetired(ctx, seg, gone)
 			if again {
 				continue

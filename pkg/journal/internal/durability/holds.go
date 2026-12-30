@@ -177,7 +177,7 @@ func (d *Durability) holdCopy(st *stream, c ownedCopy) (v holdVerdict, added boo
 	if h == nil {
 		h = &segHold{records: map[core.Seq]ownedCopy{}}
 		switch {
-		case set.Claim(seg):
+		case set.ClaimHold(seg):
 			h.claimed = true
 		case segmentGone(set, seg):
 			st.mu.Unlock()
@@ -341,7 +341,7 @@ func (d *Durability) retryHold(st *stream, set *segment.Set, seg core.SegmentID)
 	gone := false
 	if h.owed {
 		switch {
-		case set.Claim(seg):
+		case set.ClaimHold(seg):
 			h.claimed, h.owed = true, false
 		case segmentGone(set, seg):
 			gone = true

@@ -739,6 +739,16 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			if h := cr.holdOf(seg); !h.claimed {
 				t.Fatalf("hold = %+v, want the hold to hold the segment's claim", h)
 			}
+			// Taking the claim is reported, so a waiter parked on an earlier
+			// holder sees the hold.
+			select {
+			case got := <-released:
+				if got != seg {
+					t.Fatalf("the claim observer named segment %d as the hold took its claim, want %d", got, seg)
+				}
+			default:
+				t.Fatal("holdCopy took the claim without reporting it to the claim observer")
+			}
 			if withheld {
 				cr.d.resolve(st, &window{id: 1 << 40, seg: seg})
 				if h := cr.holdOf(seg); !h.withheld {

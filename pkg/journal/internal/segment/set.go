@@ -1137,6 +1137,19 @@ func (s *Set) Claim(id core.SegmentID) bool {
 	return true
 }
 
+// ClaimHold is Claim for a holder that may keep the claim without bound. A
+// granted claim is reported as a release is, so a waiter parked on an earlier
+// holder, whose own release may have reported nothing, looks again and sees
+// who holds the segment now. The claim stands when the report is made, so the
+// waiter can retire nothing on the strength of it.
+func (s *Set) ClaimHold(id core.SegmentID) bool {
+	if !s.Claim(id) {
+		return false
+	}
+	s.claimReleased(id)
+	return true
+}
+
 // Release clears a claim. Releasing what is not claimed, or a segment already
 // retired — whose claim left with it — changes nothing.
 //
@@ -1160,8 +1173,8 @@ func (s *Set) Release(id core.SegmentID) {
 }
 
 // OnClaimRelease registers fn, called with the id of a segment whose claim
-// was released without a retirement, once the claim is cleared and with no
-// ledger lock held. A hand-over reports nothing: that retirement is still
+// was released without a retirement, once the claim is cleared, or taken by
+// ClaimHold, once it stands, and with no ledger lock held. A hand-over reports nothing: that retirement is still
 // to come. The retirement worker's requeue reports through ReleaseAbandoned,
 // for its next pass may not come while the segment waits on what the
 // acknowledgement parked on it would itself end. A nil fn registers nothing; a second call
