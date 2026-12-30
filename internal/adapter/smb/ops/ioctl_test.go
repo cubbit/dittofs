@@ -23,7 +23,7 @@ func validating(t *testing.T) (*protocol.State, []byte) {
 	conn.Negotiated.Store(protocol.NewNegotiated(0x0302, protocol.Client{
 		GUID: id16("46e797637902924495226fa136491bf4"), SecurityMode: 3, Capabilities: 0x7f, Dialects: []uint16{0x0300, 0x0302},
 	}, nil, nil))
-	return &protocol.State{Conn: conn}, golden(t, "samba-ioctl-validatenegotiate-request")
+	return &protocol.State{Conn: conn, Tree: &protocol.Tree{}, Files: &protocol.FileIDs{}}, golden(t, "samba-ioctl-validatenegotiate-request")
 }
 
 // The captured VALIDATE_NEGOTIATE_INFO is answered the reference server's

@@ -476,10 +476,11 @@ func TestAChainEndsWithItsClose(t *testing.T) {
 }
 
 // A READ, a WRITE and an IOCTL refused for what they ask have named their chain's
-// file, and the CLOSE related to each closes it (RFC 22 §16.5). Catches a handler
-// that refuses a request before it looks up its FileId, and so leaves the file open.
+// file, an IOCTL that should name none included, and the CLOSE related to each closes
+// it (RFC 22 §16.5). Catches a handler that refuses a request before it looks up its
+// FileId, and so leaves the file open.
 func TestACloseAfterARefusedRequestClosesItsFile(t *testing.T) {
-	const credit = 64 << 10
+	const credit, validateNegotiateInfo = 64 << 10, 0x00140204
 	for name, c := range map[string]struct {
 		msg  func(id wire.FileID) []byte
 		want core.Status
@@ -491,6 +492,7 @@ func TestACloseAfterARefusedRequestClosesItsFile(t *testing.T) {
 			binary.LittleEndian.PutUint32(msg[flags:], 0)
 			return msg
 		}, statusNotSupported},
+		"an IOCTL about no open": {func(id wire.FileID) []byte { return ioctlMessage(validateNegotiateInfo, id, nil) }, statusInvalidParameter},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOpened(t, 0)
@@ -507,20 +509,27 @@ func TestACloseAfterARefusedRequestClosesItsFile(t *testing.T) {
 	}
 }
 
-// The CLOSE related to a request whose FileId names no open is STATUS_FILE_CLOSED as
-// that one is, which smbtorture's smb2.compound.related5 and invalid3 expect. Catches
-// a chain taken for one that named no file, whose status is another.
+// The CLOSE related to a request whose FileId names no open is STATUS_FILE_CLOSED, as
+// smbtorture's smb2.compound.related5 and invalid3 expect. Catches a chain taken for
+// one that named no file, whose status is another.
 func TestACloseAfterAFileIDThatNamesNothing(t *testing.T) {
-	const createOrGetObjectID = 0x000900C0
-	first := map[string][]byte{"an IOCTL": ioctlMessage(createOrGetObjectID, relatedID, nil), "a CLOSE": byFileIDMessage(cmdClose, 0, relatedID)}
-	binary.LittleEndian.PutUint32(first["a CLOSE"][headerFlags:], 0) // it starts the chain
-	for name, msg := range first {
+	const createOrGetObjectID, validateNegotiateInfo = 0x000900C0, 0x00140204
+	closes := byFileIDMessage(cmdClose, 0, relatedID)
+	binary.LittleEndian.PutUint32(closes[headerFlags:], 0) // it starts the chain
+	for name, c := range map[string]struct {
+		msg  []byte
+		want core.Status
+	}{
+		"an IOCTL":               {ioctlMessage(createOrGetObjectID, relatedID, nil), statusFileClosed},
+		"an IOCTL about no open": {ioctlMessage(validateNegotiateInfo, wire.FileID{Persistent: 1, Volatile: 1}, nil), statusInvalidParameter},
+		"a CLOSE":                {closes, statusFileClosed},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOpened(t, 0)
-			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: f.call, State: f.state})
+			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: c.msg, Version: 0x0311, Call: f.call, State: f.state})
 			after, _ := f.closeOf(t, 0, relatedID, false)
-			if rep.Status != statusFileClosed || after != statusFileClosed {
-				t.Errorf("one of all ones and the CLOSE related to it are answered %#x and %#x, want %#x twice", uint32(rep.Status), uint32(after), uint32(statusFileClosed))
+			if rep.Status != c.want || after != statusFileClosed {
+				t.Errorf("it and the CLOSE related to it are answered %#x and %#x, want %#x and STATUS_FILE_CLOSED", uint32(rep.Status), uint32(after), uint32(c.want))
 			}
 		})
 	}
