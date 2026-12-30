@@ -791,7 +791,7 @@ fresh sign-in.
   the principal on success, and the client address. It **MUST NOT** carry the
   credential: no response, ticket, hash or session key. A session setup that
   reaches no `SignIn`, and one refused after `SignIn` accepted its user, which
-  names the principal too, are recorded as §3.6 says.
+  has the principal and the name `SignIn` answered, are recorded as §3.6 says.
 
 > ponytail: throttling is in memory, per node. A restart forgets it, each node
 > counts alone, and a guesser who spreads one name across many addresses, or

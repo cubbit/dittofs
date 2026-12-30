@@ -3929,7 +3929,9 @@ error response that carries error data, as those do, stays a failure
 A failure of a `SESSION_SETUP`, a `TREE_CONNECT` or a `CREATE`, which make what the
 related members after them inherit, is those members' answer too, and they don't
 run. So is the refusal of any request for its session, its credits or its tree, by
-`Unwrap`, `Admit` or `Router.Route`, which leaves them none to run on. After any
+`Unwrap`, `Admit` or `Router.Route`, which leaves them none to run on. An `ECHO`
+is refused for its session first, as one that names a session the connection does
+not hold ([§4.1](#4.1%20Signing%20in)). After any
 other failure they run on the session, tree and file the chain has, so the `CLOSE`
 that ends a chain closes its file after a command that failed or that the server
 does not serve. The chain's file is the
