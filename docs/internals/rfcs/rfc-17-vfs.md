@@ -933,7 +933,9 @@ anywhere (V43); a reviewed golden pins each profile's `String()`.
 > adapter, and a protocol or dialect served later picks behaviours instead of
 > growing a branch in each. The cost: an adapter that leaves a capability unset
 > gets the zero value's behaviour without an error. For most that is the
-> narrower one, so a missing flag fails closed; two fail open. Without
+> narrower one, so a missing flag fails closed; three fail open. Without
+> `WantOpenID` a flush asks no right and reports no loss, which RFC 22 §18's
+> row for a loss that reaches `FLUSH` (§9.4) catches. Without
 > `OpenFilesKeepNames` an SMB call loses §9.5's open-children refusal and the
 > refusal of a rename over an open file, which RFC 22 §18's §13 row catches;
 > without `GrantBelongsToOpen` an SMB grant is the client's, and a second open
