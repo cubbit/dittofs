@@ -32,31 +32,34 @@ type Authenticator interface {
 	// shows in a profile.
 	ServerNames(ctx context.Context) (ServerNames, error)
 	// Keyless records an SMB session setup that SignIn's own record doesn't
-	// tell the end of: one the adapter answered without it, and one refused
-	// after it. So every sign-in is on one record. It decides nothing.
+	// tell the end of: one the adapter answered or refused without it, and one
+	// refused after it. So every sign-in is on one record. It decides nothing.
 	Keyless(ctx context.Context, k KeylessSetup)
 }
 
 // KeylessSetup is an SMB session setup that left no session with a key: one the
-// adapter answered without SignIn, or refused after it.
+// adapter answered or refused without SignIn, or refused after it.
 type KeylessSetup struct {
 	Outcome KeylessOutcome
 	Name    string // a guest's user name as presented, or the name SignIn gave the user of a KeylessRefused one; empty otherwise
 	Client  netip.Addr
 
-	// Of a KeylessRefused one alone: whom SignIn accepted, and by what proof.
-	Principal entity.Principal
+	// Proof is what the mechanism agreed on proves a user by. ProofNone is a
+	// setup refused before one was agreed on, and a null or a guest session,
+	// which NTLM alone makes.
 	Proof     ProofKind
+	Principal entity.Principal // whom SignIn accepted, of a KeylessRefused one alone
 }
 
 // KeylessOutcome is what such a setup was answered.
 type KeylessOutcome uint8
 
 const (
-	KeylessInvalid   KeylessOutcome = iota // refused: a response with no user name, or a re-authentication that would change the session's kind
-	KeylessAnonymous                       // an anonymous (null) session
-	KeylessGuest                           // a guest session
-	KeylessRefused                         // refused after SignIn accepted its user, as for a mechanism list that wasn't proved
+	KeylessInvalid     KeylessOutcome = iota // refused without SignIn: a token that can't be read, no mechanism in common, a response with no user name, or a re-authentication that would change the session's kind
+	KeylessAnonymous                         // an anonymous (null) session
+	KeylessGuest                             // a guest session
+	KeylessRefused                           // refused after SignIn accepted its user, as for a mechanism list that wasn't proved
+	KeylessUnavailable                       // refused without SignIn, since the server can't judge it: Kerberos alone was offered and no key is held for a cifs service name
 )
 
 // ServerNames are the installation's own names: the settings' and the

@@ -660,25 +660,25 @@ type ServerNames struct {
 }
 
 // KeylessSetup is an SMB session setup that left no session with a key: one the
-// adapter answered without SignIn, or refused after it.
+// adapter answered or refused without SignIn, or refused after it.
 type KeylessSetup struct {
 	Outcome KeylessOutcome
 	Name    string // a guest's user name as presented, or the name SignIn gave the user of a KeylessRefused one; empty otherwise
 	Client  netip.Addr
 
-	// Of a KeylessRefused one alone: whom SignIn accepted, and by what proof.
-	Principal entity.Principal
-	Proof     ProofKind
+	Proof     ProofKind        // of the mechanism agreed on; ProofNone before one is, and for a null or a guest session, which NTLM alone makes
+	Principal entity.Principal // whom SignIn accepted, of a KeylessRefused one alone
 }
 
 // KeylessOutcome is what such a setup was answered.
 type KeylessOutcome uint8
 
 const (
-	KeylessInvalid   KeylessOutcome = iota // refused: an empty user name with a response, or a re-authentication that would change the session's kind
+	KeylessInvalid KeylessOutcome = iota // refused without SignIn, for what the client sent, or a re-authentication that would change the session's kind
 	KeylessAnonymous
 	KeylessGuest
-	KeylessRefused // refused after SignIn accepted its user
+	KeylessRefused     // refused after SignIn accepted its user
+	KeylessUnavailable // refused without SignIn, for what the server lacks
 )
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded
@@ -1479,11 +1479,16 @@ no user, or a guest one, naming the guest account.
   | anonymous | a session | `anonymous` |
   | guest | a session | `guest`, with the name as presented |
   | an empty user name sent with a response | `STATUS_LOGON_FAILURE` | `invalid` |
+  | a token that cannot be read, or no mechanism in common | `STATUS_LOGON_FAILURE` | `invalid` |
+  | Kerberos alone offered with no key held for a `cifs` name, or this server's names not known yet | `STATUS_LOGON_FAILURE` | `unavailable` |
 
   A re-authentication (§3.8) as one of them is recorded the same way when the
   session already is of that kind; one that would change the session's kind is
   refused as §3.8 says and recorded `invalid`. Each is counted in
-  `identity_authentications_total` (§9.2), mechanism `ntlm`.
+  `identity_authentications_total` (§9.2). The mechanism, there and in the
+  event, is the one agreed on, `kerberos` where it alone was offered and there
+  is no key for it, and `none` where none was agreed on: a null and a guest
+  session are always `ntlm`'s.
 - **A setup refused after `SignIn` accepted its user is recorded too**, since
   `SignIn`'s own event says `ok`: one whose mechanism list was not proved
   ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)), one the filesystem holds no
@@ -1495,28 +1500,36 @@ no user, or a guest one, naming the guest account.
   signs in again to have a session.
 - **None counts toward the throttle** (§3.1): no credential was checked and none
   names an account to guess at, or `SignIn` has counted the one it accepted.
-- **The events of the setups in the table are folded.** Per outcome and client
-  address (an IPv4 address, an IPv6 /64), the first is emitted at once and opens
-  a 60 s window. Each one the window sees is counted into one summary event at
-  its end, which names an IPv6 client by its /64, and the next window starts
-  there; a window that saw none ends the run, and the setup after it is a first
-  again, as
+- **The events of the setups in the table are folded.** Per outcome, mechanism
+  and client address (an IPv4 address, an IPv6 /64), the first is emitted at
+  once and opens a 60 s window. Each one the window sees is counted into one
+  summary event at its end, which names an IPv6 client by its /64, and the next
+  window starts there; a window that saw none ends the run, and the setup after
+  it is a first again, as
   [RFC 25 §4.4](rfc-25-observability.md#4.4%20Bounds%2C%20drops%20and%20gap%20records)
   folds quota refusals. At most 1,024 windows are open on a node; a setup that
-  needs one more is folded per outcome alone, its events naming no client. The
-  metric counts every setup, folded or not.
+  needs one more is folded per outcome and mechanism alone, its events naming no
+  client. The metric counts every setup, folded or not.
 
 > decision: these events are folded, and a sign-in's and a refused setup's are
 > not. A refused setup's follows a sign-in's, so it at most doubles what one
 > client writes, and it alone says whose session was refused. A null session
 > costs its client nothing and is never refused, so a loop of them would fill
 > the `logon` ring (RFC 25 §4.3's 4,096 entries) and push real sign-ins out.
-> Folded, one address costs two events a minute for each outcome, and 1,024
+> A client repeats a refusal that made no `SignIn` as cheaply. Folded, one
+> address costs two events a minute for each outcome and mechanism, and 1,024
 > windows at two events each, with those that name no client, stay under
 > the ring's size even if one minute's events arrive at once. The price is the
 > time of each repeat, and a guest's name but the first's. Overturned if an
 > audit must hold every guest session: then emit those one by one, and bound
 > them another way.
+
+> decision: a server with no key for a `cifs` name raises no condition. Every
+> server that is not joined and was given no keytab is one, and serves its NTLM
+> clients as it should. One that lost its key says so where the key is read
+> (§3.3), and here at the first client it turns away: `unavailable` by
+> `kerberos`, on the record and in the metric an alert can watch. Overturned if
+> a joined server is seen to lose its keys with neither noticed.
 
 > decision: no "map to guest", and guest is proof `None`. A server that answers
 > a wrong password with a guest session turns every typo into a session the
@@ -3255,7 +3268,7 @@ alice's still signs in as alice.
 
 | Answers | Metric | Type |
 | --- | --- | --- |
-| Sign-ins by mechanism and outcome | `identity_authentications_total{protocol, mechanism, outcome}`: `mechanism` = `kerberos`, `ntlm`; `outcome` = `ok`, `logon_failure`, `disabled`, `invalid`, `unavailable`, `throttled`, `replay`, `unknown_domain`, `no_pac`, `anonymous`, `guest`, `refused`: a setup refused after its sign-in, which is counted `ok` too | counter |
+| Sign-ins by mechanism and outcome | `identity_authentications_total{protocol, mechanism, outcome}`: `mechanism` = `kerberos`, `ntlm`, `none` (§3.6); `outcome` = `ok`, `logon_failure`, `disabled`, `invalid`, `unavailable`, `throttled`, `replay`, `unknown_domain`, `no_pac`, `anonymous`, `guest`, `refused`: a setup refused after its sign-in, which is counted `ok` too | counter |
 | Sign-in latency | `identity_authentication_seconds{mechanism}` | histogram (`request`) |
 | Records identity minted | `identity_mints_total{kind}`: `machine`, `user`, `group` | counter |
 | Mints whose name another principal held or §4.6 refuses (§4.1) | `identity_mints_unnamed_total{kind}`: `user`, `group` | counter |
@@ -3350,7 +3363,7 @@ RFC 16's conformance suite's, not repeated here.
 | directory deadline | 1 | Resolve bob over NTLM; remove bob from a directory group. Keep the session open past the TTL: his next call drops the group, with no generation change. On the injected clock, with every directory query answering after 4 seconds, a cold sign-in of a user in 300 groups fails `ErrUnavailable` at 20 seconds. | a cached caller outliving the directory answer |
 | SID-less directory | 1 | An RFC 2307 entry with no SID: the minted principal holds a local SID from the RID counter, unchanged when the directory later adds one. | a directory principal with no SID |
 | logon throttle | 1 | 10 wrong passwords for alice from one address, then the right one: refused, outcome `throttled`, and the domain controller's bad-password count is 10, not 11, a count the domain controller's suite holds to the real one, its reset on a success included. Then 10 wrong passwords spread over `alice`, `ALICE`, `CORP\alice` and `alice@CORP.EXAMPLE` from one address: the eleventh refused, outcome `throttled`. | a throttle that still checks the credential; a throttle a spelling variant resets |
-| keyless setups recorded | 1 | On the test clock, from one address: one anonymous setup, one guest setup and one empty user name with a response: three events at once, outcomes `anonymous`, `guest` and `invalid`, the guest's with its name. Then 10,000 anonymous setups within the window: one more event at its end, counting 10,000, and the metric up by 10,000. After them alice's right password from the same address: accepted. Two setups of alice's refused after `SignIn`: two events at once, `refused`, each with her name, principal and mechanism. One anonymous setup from each of 5,000 addresses in one window: at most 1,026 events, their counts summing to 5,000. | an unrecorded anonymous session; a refused session on record as a sign-in alone; a loop that pushes real sign-ins out of the ring; a keyless setup that throttles an account |
+| keyless setups recorded | 1 | On the test clock, from one address: one anonymous setup, one guest setup and one empty user name with a response: three events at once, outcomes `anonymous`, `guest` and `invalid`, the guest's with its name. Then 10,000 anonymous setups within the window: one more event at its end, counting 10,000, and the metric up by 10,000. After them alice's right password from the same address: accepted. Two setups of alice's refused after `SignIn`: two events at once, `refused`, each with her name, principal and mechanism. Three refusals with no `SignIn`, two of them by `kerberos`, `invalid` and `unavailable`, and one before a mechanism was agreed on: three events at once, each with its outcome and mechanism, and each one's repeats in a summary of its own. On a node with no keytab, a client that offers Kerberos alone: `STATUS_LOGON_FAILURE`, and one event, `unavailable` by `kerberos`, with its address. One anonymous setup from each of 5,000 addresses in one window: at most 1,026 events, their counts summing to 5,000. | an unrecorded anonymous session; a refused session on record as a sign-in alone; a node with no key that turns clients away unrecorded, or on record as their fault; a loop that pushes real sign-ins out of the ring; a keyless setup that throttles an account |
 | expiry | 2 | Over `sec=krb5`, keep a context open past its ticket's `Expires`: the next request is refused with the expired-credential answer. | a context served past its ticket |
 | clock skew | 1 | On an injected clock, a ticket whose start time is 6 minutes ahead, one whose end time passed 6 minutes ago, and an authenticator stamped 6 minutes off: each `ErrLogonFailure`; each at 4 minutes: accepted. | a ticket used outside its lifetime |
 | service name | 1 | A ticket for `cifs/<host>` whose service name is rewritten to a name no node answers on, still under the same key, and one for a name no key is held for: both `ErrLogonFailure`. With derived keys, every name on the computer account shares one key and the service name is outside the ticket's encrypted part, so only this check refuses a ticket retargeted to another name. | a ticket accepted for a name the installation does not serve |

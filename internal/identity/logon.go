@@ -22,7 +22,7 @@ type LogonSink interface {
 type LogonEvent struct {
 	Time      time.Time
 	Outcome   string // ok, or why the attempt failed: throttled when refused unchecked; anonymous or guest for a session set up with no credential; refused for one refused after its ok
-	Mechanism string // ntlm or kerberos
+	Mechanism string // ntlm or kerberos; none for a setup refused before one was agreed on
 	Protocol  string // the file protocol the attempt arrived over
 	Name      string // the user name as presented; a refused setup's as SignIn answered it
 	Principal entity.PrincipalID

@@ -140,6 +140,7 @@ func TestAFailedSignInAnewEndsTheSession(t *testing.T) {
 		{name: "a wrong password", was: bare, init: wrong, status: statusLogonFailure},
 		{name: "a service that cannot judge", was: bare, fault: vfs.ErrUnavailable, init: bare, status: statusLogonFailure},
 		{name: "a service that asks for time", was: bare, fault: &vfs.Delay{Cause: vfs.DelayResources}, init: bare, status: statusLogonFailure},
+		{name: "a response with no user name", was: bare, init: func() gsstest.Initiator { return gsstest.NTLM("", password, "") }, status: statusLogonFailure, refused: true},
 		{name: "another user", was: bare, edit: func(e *vfs.Evidence) { e.Principal.ID[0] ^= 1 }, init: bare, status: statusAccessDenied, refused: true},
 		{name: "a guest on a user's session", was: bare, init: asGuest, status: statusAccessDenied, refused: true},
 		{name: "nobody on a user's session", was: bare, init: asNobody, status: statusAccessDenied, refused: true},
@@ -174,7 +175,7 @@ func TestAFailedSignInAnewEndsTheSession(t *testing.T) {
 				t.Errorf("the refusal is not signed with the session's key: % x", r.Raw)
 			}
 			var ended []vfstest.Mutation
-			want := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: netip.MustParseAddr("127.0.0.1")}
+			want := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: netip.MustParseAddr("127.0.0.1"), Proof: vfs.ProofSecret}
 			for _, m := range svc.Calls() {
 				switch m.Op {
 				case vfs.OpDisconnect:

@@ -700,9 +700,11 @@ one gateway node's memory; a client that loses the node signs in again.
     never admits a guest, whatever its guest flag;
   - on `IPC$` either reaches only §5.2's services.
 
-  Either's setup, and one refused for an empty user name sent with a response,
-  makes no `SignIn` call; the adapter reports it through `Keyless`, as it does
-  one it refuses after `SignIn` accepted the user, and
+  Either's setup makes no `SignIn` call, and neither does one refused before
+  there is a user to ask it about: for an empty user name sent with a response,
+  a token that cannot be read, or no mechanism in common. The adapter reports
+  each through `Keyless`, as it does one it refuses after `SignIn` accepted the
+  user, and
   [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions)
   says what is recorded.
 

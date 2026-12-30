@@ -76,9 +76,9 @@ func (n *ntlm) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 
 // accept is the context of the AUTHENTICATE a, whose LM response is lm. It
 // tells a null and a guest sign-in from every other as RFC 22 §4.1 does, and
-// every other but one is SignIn's to answer: a response with no user name,
-// refused here and recorded, since SignIn never sees it. Whoever sets a null
-// or a guest session up records it.
+// every other but one is SignIn's to answer: a response with no user name is
+// refused here. SignIn records neither that one nor a null or a guest sign-in:
+// SPNEGO records the first, and whoever sets the session up the others.
 //
 // decision: guest with an empty password never reaches SignIn, so an account of
 // that name with no password is only ever a guest session. RFC 22 §4.1 has the
@@ -88,7 +88,6 @@ func (n *ntlm) accept(ctx context.Context, a *vfs.NTLMAuthenticate, lm []byte) (
 	case a.User == "" && len(a.NTResponse) == 0 && (len(lm) == 0 || len(lm) == 1 && lm[0] == 0): // MS-NLMP 3.2.5.1.2
 		return &Context{}, nil
 	case a.User == "":
-		n.svc.Keyless(ctx, vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: n.step.Client})
 		return nil, errors.New("a response with no user name")
 	case isGuest(a.User) && (len(a.NTResponse) == 0 || provesNoPassword(a, n.step.Challenge)):
 		return &Context{Guest: a.User}, nil

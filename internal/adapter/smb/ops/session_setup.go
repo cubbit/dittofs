@@ -164,9 +164,10 @@ var sessionFlags = map[protocol.SessionKind]uint16{
 	protocol.SessionNull:  flagIsNull,
 }
 
-// recordKeyless records a sign-in of s where SignIn's own record does not say how it
-// ended (RFC 18 §3.6): one that proved no user, since it made no SignIn, as s's kind
-// if it was accepted; and one that proved a user and was refused all the same.
+// recordKeyless records a finished sign-in of s where SignIn's own record does not say
+// how it ended (RFC 18 §3.6): one that proved no user, since it made no SignIn, as s's
+// kind if it was accepted; and one that proved a user and was refused all the same. One
+// that fails before it is finished is on the mechanism's record.
 func (h *Handlers) recordKeyless(ctx context.Context, r *core.Request, s *protocol.Session, accepted bool) {
 	k := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: r.Conn.Remote()}
 	switch {
@@ -175,6 +176,7 @@ func (h *Handlers) recordKeyless(ctx context.Context, r *core.Request, s *protoc
 	case s.Kind == protocol.SessionAuthenticated:
 		k = s.Proof.Refused(k.Client)
 	case !accepted:
+		k.Proof = vfs.ProofSecret // NTLM's, which alone makes a guest or an anonymous one
 	case s.Kind == protocol.SessionGuest:
 		k.Outcome, k.Name = vfs.KeylessGuest, s.Proof.Guest
 	default:

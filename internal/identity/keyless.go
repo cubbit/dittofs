@@ -9,17 +9,17 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 )
 
-// The keyless setups' folding (RFC 18 §3.6): at most two events per outcome
-// and client each keylessWindow, for keylessBound pairs of them at once.
+// The keyless setups' folding (RFC 18 §3.6): at most two events per outcome,
+// mechanism and client each keylessWindow, for keylessBound of them at once.
 const (
 	keylessWindow = time.Minute
 	keylessBound  = 1024
 )
 
 // Keyless counts a setup and records its logon event, folded with the others of
-// its outcome and client if it made no SignIn. It asks and tells the throttle
-// nothing: no credential was checked, and none names an account, or SignIn has
-// told it of the one it accepted.
+// its outcome, mechanism and client if it made no SignIn. It asks and tells the
+// throttle nothing: no credential was checked, and none names an account, or
+// SignIn has told it of the one it accepted.
 //
 // decision: the event of a setup refused after SignIn is not folded. It comes
 // after one of SignIn's, which is not either, so it at most doubles what one
@@ -38,13 +38,18 @@ func (s *Server) Keyless(ctx context.Context, k identity.KeylessSetup) {
 		oc = outcomeGuest
 	case identity.KeylessRefused:
 		oc = outcomeRefused
+	case identity.KeylessUnavailable:
+		oc = outcomeUnavailable
 	}
 	ev := LogonEvent{
-		Time: s.deps.Clock.Now(), Outcome: string(oc), Mechanism: "ntlm", Protocol: "smb",
+		Time: s.deps.Clock.Now(), Outcome: string(oc), Mechanism: "none", Protocol: "smb",
 		Name: k.Name, Principal: k.Principal.ID, Client: k.Client,
 	}
-	if k.Proof == identity.ProofTicket {
+	switch {
+	case k.Proof == identity.ProofTicket:
 		ev.Mechanism = "kerberos"
+	case k.Proof == identity.ProofSecret, oc == outcomeAnonymous, oc == outcomeGuest:
+		ev.Mechanism = "ntlm"
 	}
 	s.signIns.WithLabelValues(ev.Protocol, ev.Mechanism, ev.Outcome).Inc()
 	switch {
@@ -56,14 +61,15 @@ func (s *Server) Keyless(ctx context.Context, k identity.KeylessSetup) {
 	}
 }
 
-// keylessFold emits the first setup of an outcome and a client at once, and
-// counts those that follow into one event at the end of each keylessWindow
-// that saw any. A window that saw none closes, and the next setup is a first
-// again.
+// keylessFold emits the first setup of an outcome, a mechanism and a client at
+// once, and counts those that follow into one event at the end of each
+// keylessWindow that saw any. A window that saw none closes, and the next setup
+// is a first again.
 //
 // ponytail: each open window is a goroutine, at most keylessBound and one per
-// outcome of them. Run them all on one, over the windows in the order they
-// end, when a node under a flood of anonymous setups shows them in a profile.
+// outcome and mechanism of them. Run them all on one, over the windows in the
+// order they end, when a node under a flood of anonymous setups shows them in a
+// profile.
 type keylessFold struct {
 	sink  LogonSink
 	clock Clock
@@ -79,11 +85,12 @@ type keylessRun struct {
 	open    sync.WaitGroup
 }
 
-// keylessKey is what a window folds: an outcome, and the client address as the
-// throttle counts one, or the zero Addr for every client past keylessBound.
+// keylessKey is what a window folds: an outcome by a mechanism, and the client
+// address as the throttle counts one, or the zero Addr for every client past
+// keylessBound.
 type keylessKey struct {
-	outcome string
-	client  netip.Addr
+	outcome, mechanism string
+	client             netip.Addr
 }
 
 func newKeylessFold(sink LogonSink, clock Clock) *keylessFold {
@@ -106,7 +113,7 @@ func (f *keylessFold) record(ctx context.Context, ev *LogonEvent) {
 func (f *keylessFold) opens(ev *LogonEvent) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r, k := f.run, keylessKey{outcome: ev.Outcome, client: throttleUnit(ev.Client)}
+	r, k := f.run, keylessKey{outcome: ev.Outcome, mechanism: ev.Mechanism, client: throttleUnit(ev.Client)}
 	if r.windows[k] == nil && r.clients >= keylessBound {
 		k.client, ev.Client = netip.Addr{}, netip.Addr{}
 	}
@@ -148,7 +155,7 @@ func (f *keylessFold) watch(r *keylessRun, k keylessKey, n *int, end <-chan stru
 		}
 		f.mu.Unlock()
 		if saw > 0 {
-			f.sink.Logon(context.Background(), &LogonEvent{Time: f.clock.Now(), Outcome: k.outcome, Mechanism: "ntlm", Protocol: "smb", Client: k.client, Count: saw})
+			f.sink.Logon(context.Background(), &LogonEvent{Time: f.clock.Now(), Outcome: k.outcome, Mechanism: k.mechanism, Protocol: "smb", Client: k.client, Count: saw})
 		}
 	}
 }

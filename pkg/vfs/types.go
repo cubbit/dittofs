@@ -282,10 +282,11 @@ const (
 	ProofSecret  = identity.ProofSecret
 	ProofTicket  = identity.ProofTicket
 
-	KeylessInvalid   = identity.KeylessInvalid
-	KeylessAnonymous = identity.KeylessAnonymous
-	KeylessGuest     = identity.KeylessGuest
-	KeylessRefused   = identity.KeylessRefused
+	KeylessInvalid     = identity.KeylessInvalid
+	KeylessAnonymous   = identity.KeylessAnonymous
+	KeylessGuest       = identity.KeylessGuest
+	KeylessRefused     = identity.KeylessRefused
+	KeylessUnavailable = identity.KeylessUnavailable
 
 	ProtectionNone      = identity.ProtectionNone
 	ProtectionIntegrity = identity.ProtectionIntegrity

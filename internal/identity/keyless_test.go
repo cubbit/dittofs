@@ -53,7 +53,7 @@ func TestKeylessSetupsAreRecordedAndFolded(t *testing.T) {
 	begun := r.clock.Now()
 	r.srv.Keyless(ctx, anonymous(addrA))
 	r.srv.Keyless(ctx, pid.KeylessSetup{Outcome: pid.KeylessGuest, Name: "GUEST", Client: addrA})
-	r.srv.Keyless(ctx, pid.KeylessSetup{Outcome: pid.KeylessInvalid, Client: addrA})
+	r.srv.Keyless(ctx, pid.KeylessSetup{Outcome: pid.KeylessInvalid, Client: addrA, Proof: pid.ProofSecret})
 	event := func(at time.Time, outcome, name string, count int) identity.LogonEvent {
 		return identity.LogonEvent{Time: at, Outcome: outcome, Mechanism: "ntlm", Protocol: "smb", Name: name, Client: addrA, Count: count}
 	}
@@ -103,6 +103,53 @@ func TestKeylessSetupsAreRecordedAndFolded(t *testing.T) {
 	r.clock.Advance(time.Minute)
 	wait(t, "every window closed", func() bool { return r.srv.KeylessWindows() == 0 })
 	told("two quiet minutes", n+2)
+}
+
+// A refusal that made no SignIn is recorded and counted under the mechanism agreed on,
+// or under none, and folded with those of the same outcome, mechanism and client alone.
+// Catches a node with no key hidden behind a client's unreadable tokens, and a summary
+// that names another mechanism than its setups had.
+func TestRefusalsAreFoldedByMechanism(t *testing.T) {
+	r, _ := keylessServer(t)
+	begun := r.clock.Now()
+	refusals := []struct {
+		outcome   pid.KeylessOutcome
+		proof     pid.ProofKind
+		told, how string
+	}{
+		{pid.KeylessInvalid, pid.ProofNone, "invalid", "none"},
+		{pid.KeylessInvalid, pid.ProofSecret, "invalid", "ntlm"},
+		{pid.KeylessInvalid, pid.ProofTicket, "invalid", "kerberos"},
+		{pid.KeylessUnavailable, pid.ProofNone, "unavailable", "none"},
+		{pid.KeylessUnavailable, pid.ProofTicket, "unavailable", "kerberos"},
+	}
+	want := map[identity.LogonEvent]bool{}
+	for i, c := range refusals {
+		for range 2 + i { // the first, and as many more as tell its summary from the others
+			r.srv.Keyless(t.Context(), pid.KeylessSetup{Outcome: c.outcome, Client: addrA, Proof: c.proof})
+		}
+		e := identity.LogonEvent{Time: begun, Outcome: c.told, Mechanism: c.how, Protocol: "smb", Client: addrA}
+		want[e] = true
+		e.Time, e.Count = begun.Add(time.Minute), 1+i
+		want[e] = true
+	}
+	r.clock.Advance(time.Minute)
+	wait(t, "the windows' ends", func() bool { return r.logons.len() >= len(want) })
+	got := r.logons.since(0)
+	for _, e := range got {
+		if !want[e] {
+			t.Errorf("an event %+v, want none like it", e)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("%d events, want the %d of each refusal's first and its summary", len(got), len(want))
+	}
+	for i, c := range refusals {
+		labels := map[string]string{"protocol": "smb", "mechanism": c.how, "outcome": c.told}
+		if n := r.series(t, "identity_authentications_total", labels); n != float64(2+i) {
+			t.Errorf("identity_authentications_total%v = %v, want each of the %d setups", labels, n, 2+i)
+		}
+	}
 }
 
 // Two setups of one user's refused after SignIn accepted them, moments apart, are

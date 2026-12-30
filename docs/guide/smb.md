@@ -483,7 +483,9 @@ in [Testing DittoFS](../internals/testing.md).
 3. Check the user, or one of its groups, has a grant: `dfsctl grant list archive`.
 4. Check the share's policy accepts the sign-in type: `dfsctl share export-policy get archive`.
 5. For Kerberos: check the keytab holds `cifs/` for the name the client used,
-   and that the client reaches the KDC.
+   and that the client reaches the KDC. If the server holds no such key, its log
+   says `identity: logon` with `outcome=unavailable mechanism=kerberos` and the
+   client's address, for a client that offers nothing but Kerberos.
 6. For an AD user over NTLM: check the installation has joined the domain.
 
 ### macOS

@@ -512,6 +512,74 @@ func TestSPNEGOFallsBackToNTLM(t *testing.T) {
 	}
 }
 
+// A sign-in refused with no SignIn asked is recorded once: with its client, with the
+// mechanism if one was agreed on, and as unavailable if the server is what failed. One
+// that SignIn refused is on SignIn's own record alone. Catches a refusal that leaves no
+// trace, a server with no key shown as a client that sends nonsense, a refusal under
+// the wrong mechanism, and a wrong password recorded twice.
+func TestSPNEGORecordsARefusalWithNoSignIn(t *testing.T) {
+	noKeytab, keyed := memory.WithPassword(t, password), newSMBFixture(t).svc
+	junk := []byte("NTLMSSP\x00 and nothing that follows it")
+	list := func(tok gsstest.NegToken, mechs ...asn1.ObjectIdentifier) func(*testing.T, gss.Mechanism) []byte {
+		tok.Mechs = mechs
+		return func(t *testing.T, _ gss.Mechanism) []byte { return encoded(t, tok) }
+	}
+	answer := func(user, password string, edit func([]byte) []byte) func(*testing.T, gss.Mechanism) []byte {
+		return func(t *testing.T, m gss.Mechanism) []byte {
+			return edit(challenged(t, m, gsstest.NTLM(user, password, "")))
+		}
+	}
+	whole := func(tok []byte) []byte { return tok }
+	invalid, unavailable := vfs.KeylessInvalid, vfs.KeylessUnavailable
+	for _, tc := range []struct {
+		name  string
+		svc   *memory.Service
+		fault error                                  // of ServerNames
+		last  func(*testing.T, gss.Mechanism) []byte // the token refused, the legs before it run
+		want  vfs.KeylessOutcome
+		proof vfs.ProofKind
+	}{
+		{name: "a token that is no negotiation", svc: noKeytab, last: func(*testing.T, gss.Mechanism) []byte { return []byte{0x60, 1, 0} }, want: invalid},
+		{name: "no mechanism in common", svc: keyed, last: list(gsstest.NegToken{}, gsstest.OIDNegoEx), want: invalid},
+		{name: "names that cannot be read", svc: keyed, fault: vfs.ErrUnavailable, last: list(gsstest.NegToken{}, krb5First...), want: unavailable},
+		{name: "Kerberos alone and no key", svc: noKeytab, last: list(gsstest.NegToken{Token: []byte("a ticket")}, krb5First[:2]...), want: unavailable, proof: vfs.ProofTicket},
+		{name: "a ticket in no framing", svc: keyed, last: list(gsstest.NegToken{Token: []byte("a ticket")}, krb5First...), want: invalid, proof: vfs.ProofTicket},
+		{name: "a NEGOTIATE that cannot be read", svc: noKeytab, last: list(gsstest.NegToken{Token: junk}, ntlmAlone...), want: invalid, proof: vfs.ProofSecret},
+		{name: "a bare one", svc: noKeytab, last: func(*testing.T, gss.Mechanism) []byte { return junk }, want: invalid, proof: vfs.ProofSecret},
+		{name: "an AUTHENTICATE cut short", svc: noKeytab, last: answer("admin", password, func(tok []byte) []byte { return tok[:20] }), want: invalid, proof: vfs.ProofSecret},
+		{name: "a response with no user name", svc: noKeytab, last: answer("", password, whole), want: invalid, proof: vfs.ProofSecret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			faults := vfstest.Faults(tc.svc)
+			if tc.fault != nil {
+				faults.Fail(vfs.OpServerNames, tc.fault)
+			}
+			m := gss.SPNEGO(faults, smbStep, rand.Reader)
+			tok := tc.last(t, m)
+			tc.svc.Reset()
+			if out, done, err := m.Step(t.Context(), tok); !errors.Is(err, vfs.ErrLogonFailure) || out != nil || done {
+				t.Fatalf("the token = %x, done %v, %v; want the logon failure alone", out, done, err)
+			}
+			want := vfs.KeylessSetup{Outcome: tc.want, Client: smbStep.Client, Proof: tc.proof}
+			if got := tc.svc.Calls(); len(got) != 1 || got[0].Op != vfs.OpKeyless || *got[0].Keyless != want {
+				t.Errorf("the service was called %+v, want one record %+v", got, want)
+			}
+		})
+	}
+	for name, fault := range map[string]error{"a wrong password": nil, "a service that cannot judge": vfs.ErrUnavailable} {
+		faults := vfstest.Faults(noKeytab)
+		m := gss.SPNEGO(faults, smbStep, rand.Reader)
+		tok := answer("admin", "wrong", whole)(t, m)
+		if fault != nil {
+			faults.Fail(vfs.OpSignIn, fault)
+		}
+		noKeytab.Reset()
+		if _, _, err := m.Step(t.Context(), tok); !errors.Is(err, vfs.ErrLogonFailure) || slices.Contains(noKeytab.Ops(), vfs.OpKeyless) {
+			t.Errorf("%s: %v, and the calls made %v; want the logon failure and no record but SignIn's", name, err, noKeytab.Ops())
+		}
+	}
+}
+
 // A client that offers Kerberos is not answered while the service cannot say
 // whether it holds a key. Catches a server that takes the failure for no key, and
 // asks for NTLM of a client whose ticket it could check.

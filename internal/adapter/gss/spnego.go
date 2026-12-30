@@ -84,27 +84,39 @@ func Mechanisms(kerberos bool) []byte {
 // whether or not the server has Kerberos, since the Linux client sends NTLM so.
 // RFC 22 §4.1 has the reasons and what overturns it.
 func SPNEGO(svc vfs.Service, step vfs.SignInStep, challenge io.Reader) Mechanism {
-	return &spnego{svc: svc, step: step, rand: challenge}
+	return &spnego{svc: &asked{Service: svc}, step: step, rand: challenge}
+}
+
+// asked is a Service that notes whether SignIn was called, whose own record then
+// says how the attempt ended.
+type asked struct {
+	vfs.Service
+	signIn bool
+}
+
+func (a *asked) SignIn(ctx context.Context, step vfs.SignInStep) (vfs.SignInResult, error) {
+	a.signIn = true
+	return a.Service.SignIn(ctx, step)
 }
 
 type spnego struct {
-	svc  vfs.Service
+	svc  *asked
 	step vfs.SignInStep
 	rand io.Reader
 	over bool // no token is due: the last leg ran, or one failed
 
-	mech Mechanism // the one chosen, nil before the first token
-	bare bool      // the client speaks NTLM with no SPNEGO around it
-	list []byte    // the client's MechTypeList as sent, a copy, which the MIC covers
-	need bool      // the client's MIC is required, whatever the mechanism says
-	ours bool      // mech is done and the server's MIC sent: the client's is due
-	ctx  *Context
+	mech  Mechanism     // the one chosen, nil before the first token
+	proof vfs.ProofKind // what mech proves a user by, or what Kerberos would, had the server a key for it
+	bare  bool          // the client speaks NTLM with no SPNEGO around it
+	list  []byte        // the client's MechTypeList as sent, a copy, which the MIC covers
+	need  bool          // the client's MIC is required, whatever the mechanism says
+	ours  bool          // mech is done and the server's MIC sent: the client's is due
+	ctx   *Context
 }
 
 // Step takes the client's next token. Every error is ErrLogonFailure beside its
 // cause, as the mechanisms' own are, and ends the exchange with no Context. One
-// that comes after SignIn accepted the user is recorded as a refusal, since
-// SignIn's own record says ok.
+// that SignIn's own record doesn't tell is recorded here.
 func (s *spnego) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	if s.over {
 		return nil, false, spnegoFailure(errors.New("a token after the last"))
@@ -112,11 +124,7 @@ func (s *spnego) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	s.over = true
 	out, done, err := s.next(ctx, in)
 	if err != nil {
-		if s.mech != nil {
-			if c := s.mech.Context(); c != nil { // a null or a guest one ends the exchange, so no error follows it
-				s.svc.Keyless(ctx, c.Refused(s.step.Client))
-			}
-		}
+		s.record(ctx, err)
 		return nil, false, spnegoFailure(err)
 	}
 	if s.over = done; done {
@@ -125,13 +133,29 @@ func (s *spnego) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	return out, done, nil
 }
 
+// record tells of an exchange that ended in err (RFC 18 §3.6), if SignIn's own
+// record doesn't: that one says ok of a user it accepted, and nothing of an
+// exchange that never came to it.
+func (s *spnego) record(ctx context.Context, err error) {
+	k := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: s.step.Client, Proof: s.proof}
+	switch {
+	case s.mech != nil && s.mech.Context() != nil: // a null or a guest one ends the exchange, so no error follows it
+		k = s.mech.Context().Refused(s.step.Client)
+	case s.svc.signIn:
+		return
+	case errors.Is(err, vfs.ErrUnavailable):
+		k.Outcome = vfs.KeylessUnavailable
+	}
+	s.svc.Keyless(ctx, k)
+}
+
 // next is Step on a token that is due, inside SPNEGO or bare.
 func (s *spnego) next(ctx context.Context, in []byte) ([]byte, bool, error) {
 	if len(in) > maxToken {
 		return nil, false, fmt.Errorf("%w: a token of %d bytes", vfs.ErrInvalid, len(in))
 	}
 	if s.mech == nil && bytes.HasPrefix(in, ntlmSignature) {
-		s.mech, s.bare = NTLM(s.svc, s.step, s.rand), true
+		s.mech, s.proof, s.bare = NTLM(s.svc, s.step, s.rand), vfs.ProofSecret, true
 	}
 	if s.bare {
 		return s.mech.Step(ctx, in)
@@ -223,12 +247,12 @@ func (s *spnego) choose(names vfs.ServerNames) ([]byte, error) {
 		isKerberos := bytes.Equal(oid, krb5OID) || bytes.Equal(oid, krb5LegacyID)
 		switch {
 		case isKerberos && names.Kerberos:
-			s.mech = Kerberos(s.svc, s.step)
+			s.mech, s.proof = Kerberos(s.svc, s.step), vfs.ProofTicket
 		case isKerberos:
 			keyless = true
 			continue
 		case bytes.Equal(oid, ntlmOID):
-			s.mech = NTLM(s.svc, s.step, s.rand)
+			s.mech, s.proof = NTLM(s.svc, s.step, s.rand), vfs.ProofSecret
 		default:
 			continue
 		}
@@ -239,6 +263,7 @@ func (s *spnego) choose(names vfs.ServerNames) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the mechanism list: %w", vfs.ErrInvalid, err)
 	}
 	if keyless {
+		s.proof = vfs.ProofTicket
 		return nil, fmt.Errorf("%w: kerberos: no key for a cifs service name", vfs.ErrUnavailable)
 	}
 	return nil, errors.New("no mechanism the server has")

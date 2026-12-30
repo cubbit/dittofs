@@ -21,10 +21,10 @@ func noResponses(a *gsstest.NTLMAuthenticate) { a.LM, a.NT, a.SessionKey, a.MIC 
 // A null and a guest sign-in end in a context with no proof, no evidence and no
 // key, and make no SignIn, so turning NTLM off changes neither; the guest's
 // alone names its user. Every other AUTHENTICATE goes to SignIn, which refuses
-// each of these, but a response with no user name, which is refused and
-// recorded here. Catches a mistyped password turned guest, a guest given a null
-// session's reach or the reverse, a refusal that is neither logged nor
-// throttled, a name folded past ASCII, and a session recorded before it is one.
+// each of these, but a response with no user name, which is refused here. Catches
+// a mistyped password turned guest, a guest given a null session's reach or the
+// reverse, a refusal that is neither logged nor throttled, a name folded past
+// ASCII, and a session recorded before it is one.
 func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 	svc := memory.WithPassword(t, password)
 	const signIn, refused = "a SignIn", "the adapter's own refusal"
@@ -64,19 +64,16 @@ func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 			tok := challenged(t, m, init)
 			svc.Reset()
 			out, done, err := m.Step(t.Context(), tok)
-			calls := svc.Calls()
 			if tc.want == signIn || tc.want == refused {
 				if !errors.Is(err, vfs.ErrLogonFailure) || out != nil || done || m.Context() != nil {
 					t.Errorf("the AUTHENTICATE = token %x, done %v, context %+v, %v; want the logon failure alone", out, done, m.Context(), err)
 				}
-				want := []vfs.Op{vfs.OpSignIn}
-				if tc.want == refused {
-					want[0] = vfs.OpKeyless
+				var want []vfs.Op
+				if tc.want == signIn {
+					want = []vfs.Op{vfs.OpSignIn}
 				}
 				if !slices.Equal(svc.Ops(), want) {
 					t.Errorf("the calls made = %v, want %v alone", svc.Ops(), want)
-				} else if got := (vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: smbStep.Client}); tc.want == refused && *calls[0].Keyless != got {
-					t.Errorf("the refusal is recorded as %+v, want %+v", calls[0].Keyless, got)
 				}
 				return
 			}
@@ -89,8 +86,8 @@ func TestNTLMTellsKeylessSignInsApart(t *testing.T) {
 			if got, err := gss.Identity(m.Context(), clientAddr); err != nil || !reflect.DeepEqual(got, vfs.Identity{Proof: vfs.ProofNone, Client: clientAddr}) {
 				t.Errorf("Identity = %+v, %v; want one that proves nothing", got, err)
 			}
-			if len(calls) != 0 {
-				t.Errorf("the calls made = %v, want none", svc.Ops())
+			if made := svc.Ops(); len(made) != 0 {
+				t.Errorf("the calls made = %v, want none", made)
 			}
 		})
 	}
