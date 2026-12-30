@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// Caps is a set of capabilities. Its zero value is the narrowest caller: each
-// bit only widens or changes the one rule it names.
+// Caps is a set of capabilities. Its zero value is the narrowest caller, each
+// bit only widening or changing the one rule it names, but for a commit through
+// an open: without WantOpenID it asks no right of that open.
 type Caps uint16
 
 const (

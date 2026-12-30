@@ -832,9 +832,11 @@ protocol; an adapter **MUST** state, per call, one of the profiles below,
 chosen by program and procedure, never a value built from a field of the
 request. The zero value of every
 capability is the plain behaviour and each capability changes only the rule
-it names; for `HostCall`, `PrivilegeOnEveryCall`, `WantOpenID`, `ClientIsMachine`,
+it names; for `HostCall`, `PrivilegeOnEveryCall`, `ClientIsMachine`,
 `SeesPseudoFS`, `SpellsReservedNames` and `ListsEveryEntry` the zero value is the narrower one, so one left unset fails
-closed. `OpenFilesKeepNames` and `GrantBelongsToOpen` are the exception (below). Each rule reads its capability in one named place, a method of the
+closed. `WantOpenID` left unset asks no right of a `Commit` through an open, so
+an adapter whose opens are named by their `OpenID` **MUST** state it.
+`OpenFilesKeepNames` and `GrantBelongsToOpen` are exceptions too (below). Each rule reads its capability in one named place, a method of the
 type that owns the rule (`Caller.keepsNames` reads `OpenFilesKeepNames`), so
 a search for `Has(OpenFilesKeepNames)` finds every rule that reads it.
 Per-request intents an adapter does not fix, backup intent and a lease key

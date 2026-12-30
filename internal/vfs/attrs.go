@@ -581,8 +581,8 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 }
 
 // grantOf is the grant of the open t names by its ID, which decides what is
-// changed of its file through it, or read of its security (RFC 17 §4.6); nil for
-// a call through none, which is decided afresh. An open that is gone or
+// changed of its file through it, or read of its security (RFC 17 §4.6), and
+// whether it may flush (§3.0); nil for a call through none, which is decided afresh. An open that is gone or
 // disconnected, another caller's, or one of another file is refused. A named
 // stream has no security of its own: its open's grant is on its file's.
 //

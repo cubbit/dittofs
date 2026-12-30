@@ -1263,7 +1263,8 @@ func TestAContentChangeLeavesAloneTheTimesItsOpenSuspends(t *testing.T) {
 // A flush asks write data or append data of what its open was granted, either
 // of the two, whatever its caller may do to the file; a commit that is no
 // flush, through no open or an NFS one, asks nothing. Catches an open that only
-// reads syncing its file, one of the two asked alone, and an NFS COMMIT refused.
+// reads syncing its file, one of the two asked alone, an NFS COMMIT refused, and
+// a flush through an open that is closed or another client's judged by its file.
 func TestAFlushAsksForTheRightToWrite(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -1271,16 +1272,21 @@ func TestAFlushAsksForTheRightToWrite(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o777)
 	pc, nfs := s.smb(t, "pc", s.alice.Principal), s.nfs41(t, "a-host", 2000, 1)
 	gone := s.unnamed(t, nfs, s.file(t, "gone", s.alice.Principal, 0o777), "gone", entity.ReadData)
+	s.mkdir(t, s.fs.Root, "dir", 0o777)
+	closed, theirs := s.opener(t, pc, "dir", entity.WriteData), s.opener(t, s.smb(t, "laptop", s.alice.Principal), "dir", entity.WriteData)
+	s.must(t, errOf(s.Close(ctx, pc, closed, vfs.Seqs{})))
 	for name, c := range map[string]struct {
 		call vfs.Call
 		ref  vfs.OpenRef
 		want error
 	}{
-		"write data":          {pc, s.opener(t, pc, "f", entity.WriteData), nil},
-		"append data":         {pc, s.opener(t, pc, "f", entity.AppendData), nil},
-		"neither":             {pc, s.opener(t, pc, "f", entity.ReadData|entity.Execute|entity.WriteAttributes), vfs.ErrAccess},
-		"no open":             {pc, vfs.Anonymous(h), nil},
-		"an NFS open to read": {nfs, gone, nil},
+		"write data":                           {pc, s.opener(t, pc, "f", entity.WriteData), nil},
+		"append data":                          {pc, s.opener(t, pc, "f", entity.AppendData), nil},
+		"neither":                              {pc, s.opener(t, pc, "f", entity.ReadData|entity.Execute|entity.WriteAttributes), vfs.ErrAccess},
+		"no open":                              {pc, vfs.Anonymous(h), nil},
+		"an NFS open to read":                  {nfs, gone, nil},
+		"a directory's closed open":            {pc, closed, &vfs.StateError{Kind: vfs.StateBadState}},
+		"another client's open of a directory": {pc, theirs, &vfs.StateError{Kind: vfs.StateNotYours}},
 	} {
 		if _, err := s.Commit(ctx, c.call, c.ref, 0, 0); !errors.Is(err, c.want) {
 			t.Errorf("a commit through %s: %v, want %v", name, err, c.want)
