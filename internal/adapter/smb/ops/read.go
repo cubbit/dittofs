@@ -101,11 +101,15 @@ func fileOffset(offset uint64, n uint32) (int64, error) {
 }
 
 // readBound is READ's Bound: it lowers the Length to what room holds beside the
-// reply's other bytes, a byte at least, and answers the reply's size at it. A
+// reply's other bytes, a byte at least, and answers the reply's size at it. For a
+// session with no key a pipe's reply has the small buffer's room at most. A
 // Length the handler refuses is left, and reserves a reply of no data.
-func readBound(_ *core.Request, a *readRequest, room int) (int, bool) {
+func readBound(r *core.Request, a *readRequest, room int) (int, bool) {
 	if a.Length > maxTransfer {
 		return readFixed + 1, true
+	}
+	if s := r.State.(*protocol.State); s.Tree.Pipe && s.Session.Kind != protocol.SessionAuthenticated {
+		room = min(room, protocol.KeylessReply)
 	}
 	n := min(int(a.Length), max(room-readFixed, 1))
 	a.Length = uint32(n) //nolint:gosec // no more than it was

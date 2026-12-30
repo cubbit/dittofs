@@ -21,6 +21,8 @@ const (
 	cmdWrite = 0x0009
 
 	pipeTransceive = 0x0011C017
+	pipePeek       = 0x0011400C
+	peekHead       = 16 // the bytes of a peek's answer before the pipe's (MS-FSCC 2.3.46)
 
 	statusPipeBroken = 0xC000014B
 
@@ -199,11 +201,11 @@ func TestAParkedReadIsAnsweredAPart(t *testing.T) {
 	}
 }
 
-// A transceive of a null or guest session is answered what the small reply buffer
-// holds, however much it asks, and the READs after it the rest (RFC 22 §5.2). The
-// reply pool has no room for a larger buffer, so one that reserves more is not
+// A pipe answers a null or guest session what the small reply buffer holds, however
+// much it asks: a transceive, then a peek and the READs of the rest (RFC 22 §5.2).
+// The reply pool has no room for a larger buffer, so one that reserves more is not
 // answered.
-func TestAKeylessTransceiveIsAnsweredAPart(t *testing.T) {
+func TestAKeylessPipeIsAnsweredInParts(t *testing.T) {
 	const small, large = 4 << 10, 64 << 10
 	c, mem, b := piping(t)
 	for i := range 200 {
@@ -233,9 +235,13 @@ func TestAKeylessTransceiveIsAnsweredAPart(t *testing.T) {
 		if r.status != statusOverflow || len(got) < small/2 || len(got) >= small {
 			t.Fatalf("kind %d: the transceive is answered %#x with %d bytes, want STATUS_BUFFER_OVERFLOW and most of %d", kind, r.status, len(got), small)
 		}
+		r = c.ask(control(pipePeek, id, large, nil))
+		if seen := output(r); r.status != statusOverflow || len(seen) < small/2 || len(seen) >= small || !bytes.HasPrefix(whole[len(got):], seen[peekHead:]) {
+			t.Errorf("kind %d: the peek is answered %#x with %d bytes, want STATUS_BUFFER_OVERFLOW and most of %d, the next of the pipe", kind, r.status, len(seen), small)
+		}
 		for len(got) < len(whole) {
-			r := c.ask(reading(id, small/2))
-			if r.status != statusOK || len(data(r)) == 0 {
+			r := c.ask(reading(id, large))
+			if r.status != statusOK || len(data(r)) == 0 || len(data(r)) >= small {
 				t.Fatalf("kind %d: a READ after %d of %d bytes is answered %#x with %d", kind, len(got), len(whole), r.status, len(data(r)))
 			}
 			got = append(got, data(r)...)
