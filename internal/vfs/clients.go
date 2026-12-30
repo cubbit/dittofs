@@ -162,9 +162,6 @@ func (fs *Filesystem) Connect(ctx context.Context, c vfs.Call, info vfs.ClientIn
 	cl := record(c, info, who.Principal)
 	cl.Proved = c.Identity.Proof >= vfs.ProofTicket && c.Identity.Protection >= vfs.ProtectionIntegrity
 	id, gen, err := fs.clients.Connect(ctx, cl, info.Proposal)
-	if err == nil {
-		err = fs.reg.settled(ctx, id)
-	}
 	if err != nil {
 		return 0, 0, openErr(err)
 	}

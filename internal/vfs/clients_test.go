@@ -411,50 +411,37 @@ func TestADestroyedClientsPathIsDropped(t *testing.T) {
 	none(t, s.Filesystem, "the destroyed client", cb)
 }
 
-// A client that keeps its ID past its lease's end connects again only once its
-// old Callbacks have been told of that end, and its new ones stay.
-func TestAConnectWaitsForTheClientsEndToBeTold(t *testing.T) {
+// A client's end reports the client told only once its Callbacks' Revoked has
+// returned, by when they are dropped, and at once for a client that has none.
+func TestAClientsEndIsToldOnceItsCallbacksReturn(t *testing.T) {
 	s := newShares(t, nil, nil)
-	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
-	ctx := t.Context()
-	info := vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("laptop"), Boot: [8]byte{1}, Recovery: entity.RecoverRefusal}
-	confirm := func(ctx context.Context, cb vfs.Callbacks) (vfs.ClientID, error) {
-		t.Helper()
-		p, err := s.Propose(ctx, s.as(t, 1000, inLab), info)
-		if err != nil {
-			t.Fatal(err)
-		}
-		again := info
-		again.Proposal = &p
-		id, _, err := s.Connect(ctx, s.as(t, 1000, inLab), again, cb)
-		return id, err
-	}
-	finish := make(chan struct{})
-	old, _ := failing(func(context.Context, vfstest.Callback) error {
+	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
+	called, finish := make(chan struct{}), make(chan struct{})
+	cb, _ := failing(func(context.Context, vfstest.Callback) error {
+		close(called)
 		<-finish
 		return nil
 	})
-	id, err := confirm(ctx, old)
+	id, _, err := s.Connect(t.Context(), signedIn(alice.Principal, 1), smb("alice-pc", 1), cb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
-	cb := &vfstest.Callbacks{}
-	// bounded wait is the assertion: a Connect that does not wait answers at once
-	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	defer cancel()
-	if got, err := confirm(short, cb); err == nil {
-		t.Errorf("a Connect while the client's end is being told answered client %d, want its context's end", got)
+	told := make(chan struct{})
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, func() { close(told) })
+	<-called
+	select {
+	case <-told:
+		t.Error("the client's end was reported told while its Revoked still ran")
+	case <-time.After(50 * time.Millisecond): // bounded wait is the assertion
+	}
+	if s.reg.latest(id) != nil {
+		t.Error("the ended client still has Callbacks")
 	}
 	close(finish)
-	if got, err := confirm(ctx, cb); err != nil || got != id {
-		t.Fatalf("the Connect once the end was told: %d, %v; want %d", got, err, id)
-	}
-	s.RecallAny(id, 0)
-	settled(t, s.Filesystem)
-	if got := cb.Delivered(); len(got) != 1 {
-		t.Errorf("the new Callbacks saw %v, want the one RecallAny", got)
-	}
+	<-told
+	none := make(chan struct{})
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, func() { close(none) })
+	<-none
 }
 
 // With every open of the lease disconnected, its break names no session but
@@ -1429,7 +1416,7 @@ func TestALockGrantStopsAtThePathsEnd(t *testing.T) {
 	if !resent(t, clock, done) {
 		t.Fatal("an unanswered grant was not sent a second time")
 	}
-	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, nil)
 	if resent(t, clock, done) {
 		t.Fatal("once the client ended its grant is still sent")
 	}
@@ -1584,7 +1571,7 @@ func TestAnNLMLockGrantIsResentPastTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.ClientEnded(id, nil, openstate.RevokedLeaseExpired) })
+	t.Cleanup(func() { s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, nil) })
 	done := grantOnce(t, s, clock, id)
 	for clock.Elapsed() <= grantResendFor+grantRetry {
 		if !resent(t, clock, done) {

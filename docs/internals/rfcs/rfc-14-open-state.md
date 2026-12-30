@@ -1150,9 +1150,10 @@ its shard marks among it, so a restart lets it reclaim nothing, and `ClientEnded
 runs once for that release, with those shards. Its record alone
 stays until that proposal is confirmed, replaced or gone, less than a lease
 period later, and a lease sweep at most: its confirm keeps the ID (RFC 7530
-§16.34.5), under which it starts over, and is answered only once the service has
-told the client's old callbacks of the end, so nothing dropped for the ended
-lease is the new one's. The
+§16.34.5), under which it starts over, and changes nothing until the service has
+told the client's old callbacks of that end (`ClientEnded`'s `told`), so nothing
+dropped for the ended lease is what the confirm brings. A record whose proposal
+goes unconfirmed then ends as any lapsed one, with no shard left to name. The
 proposal does not renew the lease, so every other call finds it ended, and a
 proposal made after its end names a new ID. A status client, which hears its
 confirmed ID with no confirm to follow, is not kept. A proposal for a
@@ -1924,7 +1925,8 @@ primaries through `Peers`, where `Clients.Expire` or `Clients.Revoke` releases
 that node's state. The lease owner deletes an expired record only once every
 primary its `Shards` names has acknowledged; a primary that missed the fan-out
 applies it when it next hears from the lease owner or, at its next start, when
-it finds the record ended. On one node the table has already released
+it finds the record ended. A record kept for its client's own confirm (§2.9) is
+not written ended: it loses its shard marks instead. On one node the table has already released
 everything, and `ClientEnded` still runs, so `Revoked` and the metrics are the
 same in both shapes.
 
@@ -3294,7 +3296,7 @@ type Sink interface {
 	Revoked(r Revocation)
 	LockWaitOver(w LockWaiter, granted bool)             // to w.Owner.Client; the service reports the client's answer through WaitAnswered
 	Closed(f FileID, r CloseResult)                      // a close open state made itself; the service runs it, never forwarded
-	ClientEnded(c ClientID, shards []ShardID, why RevokeReason) // the lease owner ended a client: the service ends it at each shard's primary (§4.3)
+	ClientEnded(c ClientID, shards []ShardID, why RevokeReason, told func()) // the lease owner ended a client: the service ends it at each shard's primary (§4.3); told, nil but for a client that keeps its ID (§2.9), is called once its callbacks returned
 	RecallAny(c ClientID, keep int)                             // a client reached its grant budget: ask it to keep keep grants (§5.5)
 	GraceEnded(share ShareID, s ShardID)                        // the shard's grace ended and its unreclaimed records are closed: run its pending releases (§9.2); never forwarded
 }

@@ -612,11 +612,18 @@ func confirmsPastItsLease(t *testing.T, swept bool) {
 	}
 }
 
-// The confirm of a client released at its lease's end answers only once that
-// release's ClientEnded has returned, so nothing raised for the end runs
-// against the ID the confirm brings back. One whose context ends first answers
-// its error and leaves the proposal to be confirmed again.
-func TestAConfirmWaitsForItsClientsEndToBeRaised(t *testing.T) {
+// The confirm of a client whose lease ended since its proposal changes nothing
+// until the client's callbacks were told of that end, whether a sweep raised it
+// or the confirm itself did: one whose context ends first, and one repeated
+// meanwhile, leave the proposal to be confirmed, so nothing told for the end
+// reaches what the confirm brings.
+func TestAConfirmWaitsForItsClientsEndToBeTold(t *testing.T) {
+	for name, swept := range map[string]bool{"swept before the confirm": true, "confirmed before a sweep": false} {
+		t.Run(name, func(t *testing.T) { confirmWaits(t, swept) })
+	}
+}
+
+func confirmWaits(t *testing.T, swept bool) {
 	f0 := newFixture(t)
 	f := unstarted(t, f0.fs, f0.clock)
 	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
@@ -629,28 +636,38 @@ func TestAConfirmWaitsForItsClientsEndToBeRaised(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.clock.advance(time.Second)
-	raising, finish := make(chan struct{}), make(chan struct{})
+	raised, finish, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	f.sink.onEnded = func(entity.ClientID) {
-		close(raising)
+		close(raised)
 		<-finish
 	}
-	swept := make(chan struct{})
 	go func() {
-		defer close(swept)
-		f.sweep(ctx)
+		defer close(returned)
+		if swept {
+			f.sweep(ctx)
+			return
+		}
+		if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
+			t.Errorf("the confirm that ended the lapsed lease: %d, %v; want %d", got, err, id)
+		}
 	}()
-	<-raising
+	<-raised
 	// bounded wait is the assertion: a confirm that does not wait answers at once
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	if got, _, err := f.Connect(short, c, &p); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("a confirm while ClientEnded runs: %d, %v; want its context's end", got, err)
+		t.Errorf("a confirm while the callbacks are told: %d, %v; want its context's end", got, err)
+	}
+	if _, err := f.Renew(ctx, id); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("renewing the client before its callbacks were told: %v, want ErrStaleClient", err)
 	}
 	close(finish)
-	if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
-		t.Errorf("the confirm once ClientEnded returned: %d, %v; want %d", got, err, id)
+	<-returned
+	if swept {
+		if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
+			t.Errorf("the confirm once they were told: %d, %v; want %d", got, err, id)
+		}
 	}
-	<-swept
 }
 
 // A client whose record a delete took, though it answered an error, has its
