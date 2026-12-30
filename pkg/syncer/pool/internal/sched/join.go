@@ -9,7 +9,8 @@ import "fmt"
 // whatever entry it waits on, at most joinsPerQueue queue lengths of them,
 // refused past that as QueueFull, and dropped by Leave. The half's waiter
 // bound counts queued entries alone, so no flow's joins take a slot another
-// flow's call needs, and no join displaces or evicts (RFC 3 §2.9). The first
+// flow's call needs, save the Past entries a close turns them into, and no
+// join displaces or evicts (RFC 3 §2.9). The first
 // admitted join of an entry queued fresh converts it: the entry holds no
 // slot of the bound from then on, a Requeue or Return of it adding none, until a
 // Remove and a fresh Add (one added Past is joined already, so none converts
@@ -18,7 +19,8 @@ import "fmt"
 // Leave. Any other entry keeps its own waiter whenever queued, its
 // starter's, as Requeue gives it, whatever its joins. So the half's joined
 // callers are at most its open flows times the queue length per class,
-// beside the Past entries counted with them (see Entry.Past),
+// beside the Past entries counted with them, which closes in turn can stack
+// past it (see Entry.Past),
 // beside the bound. Revisit if many flows' joins together are seen holding
 // memory the bound was meant to cap.
 //
@@ -182,6 +184,10 @@ func (s *Sched) move(op string, e *Entry, f FlowKey, c Class) {
 			// the flow that added it.
 			s.wait(from.f, -1, true)
 			s.wait(fl, 1, true)
+		}
+		if e.pastFC != nil {
+			from.pasts--
+			to.pasts++
 		}
 	}
 

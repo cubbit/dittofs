@@ -183,7 +183,7 @@ cite them. Sections are RFC 3's unless named.
 | R17 | One caller leaving does not cancel a joined fetch, which runs while any caller still waits on it; the first reader's timeout never fails the others | MUST NOT | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A failure a caller's own get may not read (a verification failure or invalid range of another chunk, of its own chunk at a range not its own, or naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R19 | A demand joining a speculative fetch, queued or running, promotes it, and from then on it is a demand: a reader never waits at speculative priority because a guess got there first | MUST NOT | §4.3; §4.4; §7.2, "§4.3 joining" | T6.3, T6.4, T6.6 |
-| R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
+| R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound, save once a close turns them into refetches *(RFC 3 amended 2026-12-30)*; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
 
 **Holding back and detaching**
 
@@ -192,7 +192,7 @@ cite them. Sections are RFC 3's unless named.
 | R21 | A chunk is released once every attached caller has moved past it, and nothing is buffered for a caller that is behind | invariant | §4.3; §2.3 | T6.2, T6.5 |
 | R22 | A joined caller that has not taken the next chunk within the detach bound, 5 s, is detached: its stream ends with an error saying so, and the transfer fails for no other caller | invariant | §2.4; §2.10, "detach bound"; §4.3; §7.2, "§4.3 joining" | T6.5, T6.6 |
 | R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back, which it is once it held its chunk past a grace of a second or two while the demand waits *(RFC 3 amended 2026-12-30)* | invariant | §4.3 | T6.5, T6.6 |
-| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them but a guess, admitted again as a new guess, and a whole-block caller handed chunks before the index was reported: the refetch of a demand or background caller passes the queue length, the waiter bound (S20 amended) and a direction turned unhealthy, counts as a joined caller while queued, and is never displaced or evicted *(RFC 3 amended 2026-12-30)* | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
+| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them but a guess, admitted again as a new guess, a whole-block caller handed chunks before the index was reported, and a caller not yet served cut from a fetch still queued in a turned get direction, refused as that fetch would have been at its dispatch: the refetch of a demand or background caller passes the queue length, the waiter bound (S20 amended) and, once served (its fetch's get was in the store, or an earlier close served the call), a direction turned unhealthy, counts as a joined caller while queued, and is never displaced or evicted, and so does the rest of its call *(RFC 3 amended 2026-12-30)* | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
 | R25 | A detached caller keeps its chunk: its bytes stay valid until its next iteration while the fetch goes on in a fresh buffer, and no buffer is reused under a caller still reading it | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.1, T6.5, T6.6 |
 | R26 | Detached buffers are at most one per detached caller, each at most the fetcher's per-worker figure, released at that caller's next iteration or when its `ctx` ends | invariant | §2.2 | T6.5 |
 | R27 | Detached buffers never exceed the fetch pool's size: a fetch that would detach a caller while the half holds that many takes no fresh buffer, and waits for the oldest to be released; a caller that leaves its loop holding a chunk keeps it outside the count *(RFC 3 amended 2026-12-30)* | MUST NOT | §2.2; §2.10, "detached-buffer cap"; §6, RFC 3 S2 (its detached term); §7.2, "§2.2 detached-buffer cap" | T6.5, T6.6 |
@@ -315,8 +315,9 @@ T4.7), which this epic runs on the flight unchanged.
   `Join(f, c, to)` counts a caller of flow `f` and class `c` joined to entry `to`, at most the
   queue length of them per flow and class, and returns only its refusal: `Closed` for a flow not
   open, `QueueFull` past the cap. A joined caller takes no slot of the waiter bound, so one flow's
-  joins never cause another flow's call to be refused as `WaitersFull`, and a join displaces and
-  evicts nothing. `Leave` drops it. A queued entry's own waiter, unless it is converted (below),
+  joins never cause another flow's call to be refused as `WaitersFull`, save once a close turns
+  them into refetches, which pass the bound and the cap (T6.5's note; RFC 3 S20
+  amended 2026-12-30), and a join displaces and evicts nothing. `Leave` drops it. A queued entry's own waiter, unless it is converted (below),
   is its starter's caller. Displacement passes over every entry with a caller joined to it, since
   refusing the entry would refuse its joined callers. Eviction passes over them too, as RFC 3
   §2.9 states: it takes only queued speculation no caller has joined, and a demand that finds only
@@ -385,9 +386,11 @@ T4.7), which this epic runs on the flight unchanged.
   flow, with no error, as RFC 3 §4.3 says ("fetch again on their own flows"); only a caller whose
   rest cannot be named, a whole-block caller handed chunks before the index was reported, is ended
   with the `ErrTransient` error. A demand or background caller's refetch is admitted past its flow's
-  queue length, the waiter bound (RFC 3 S20 amended, the user's choice) and a direction turned
-  unhealthy, and once queued is never displaced or evicted, counted as one of its flow's joined
-  callers. A guess's refetch is admitted as a new guess, which may be refused: a refused guess fails
+  queue length, the waiter bound (RFC 3 S20 amended, the user's choice) and, when the fetch it was
+  cut from had its get in the store, or an earlier close already served the call, a direction turned unhealthy; one cut from a queued fetch and not
+  served is refused there at once, as that fetch would have been at its dispatch. The pass holds
+  for the whole rest of the call, every run and through later failures (RFC 3 amended 2026-12-30). Once
+  queued it is never displaced or evicted, counted as one of its flow's joined callers. A guess's refetch is admitted as a new guess, which may be refused: a refused guess fails
   no reader. A caller of a closing flow that is joined to another
   flow's fetch is refused as closed, wrapping `remote.ErrInvalid`, like that flow's queued work
   (E3's D6). No outcome reaches E5's hook: a detach says nothing about the store. A `decision:`
@@ -680,7 +683,8 @@ pkg/syncer/
   queue until its dispatch or its backoff's end. `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
   and the listing of the one it starts are one critical section. Each flow's joined callers are
-  capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
+  capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26), save a
+  close's refetches (T6.5). A
   throttled guess re-homed by a demand keeps its backoff, which holds the demanding flow's demand
   queue, and its retries spend the demand reserve while a demand waits on it (RFC 3 §4.3,
   amended 2026-12-26). A guess queued
@@ -748,7 +752,12 @@ pkg/syncer/
   joined no more. The syncer's `Close` cuts
   nobody: its running fetches finish for every caller. A close's refetch, unless a guess's, is
   admitted past its flow's queue length and the waiter bound (`sched.Entry.Past`, added joined so
-  nothing displaces it) and through a turned direction (`gate`).
+  nothing displaces it, counted on its flow's cap of joined callers, which one close can pass by a
+  starter holding no join and closes in turn stack past) and, once served, through a turned
+  direction (`gate`): the fetch it was cut from had its get in the store, or an earlier
+  close served the call. So is the whole rest of its call, every
+  run and through later failures; no queue length counts it. A call cut from a queued fetch and not
+  served is refused at once, as that fetch would have been at its dispatch.
 - **Acceptance criteria:**
   - Of two callers, one not returning for 5 s on the clock is detached: its bytes are unchanged
     until it iterates, its stream then ends with an error wrapping `remote.ErrTransient`, and the
@@ -768,6 +777,11 @@ pkg/syncer/
   - Closing the flow that owns a running flight: another flow's caller is detached as
     `flow_closed`, not failed, and is yielded every chunk once, with no error; the closing flow's
     own caller of another flow's flight is refused as closed.
+  - A caller cut by a close from a fetch still queued, in a turned get direction, is refused at
+    once with a get-unhealthy error.
+  - A cut caller whose rest attaches and splits into runs over two fetches gets every chunk in a
+    turned direction.
+  - A whole-block holder cut by a close fetches its rest by the block's index and gets every chunk.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
   `Link`, in a bubble, the clock moved by the bubble only. Each criterion, with the wrong design it
   catches: a buffer reused under a detached caller (its copy differs, R25), a detach that fails the

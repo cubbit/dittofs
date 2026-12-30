@@ -315,6 +315,10 @@ type call struct {
 	// flight, in place of the wake-up. Cleared under the lock by either, or
 	// by the flight's last caller taking it out of its queue.
 	fl *flight
+	// served, for a fetch's first admission, says a close's refetch from a
+	// get in the store starts it, which passes an unhealthy direction (see
+	// gate).
+	served bool
 }
 
 func (h *half) addStore(s *store) {
@@ -378,7 +382,7 @@ func (h *half) admit(cl *call) error {
 
 // admitLocked is admit with the lock held.
 func (h *half) admitLocked(cl *call) error {
-	if err := h.gate(cl.f, cl.e.Past); err != nil {
+	if err := h.gate(cl.f, cl.served); err != nil {
 		return err
 	}
 	victims, err := h.s.Add(&cl.e)
@@ -403,21 +407,28 @@ func (h *half) admitLocked(cl *call) error {
 // closed flow or syncer, or in an unhealthy direction with its Flow.Health
 // error, counting the refusal. The caller holds the lock.
 //
-// decision: a past call, a close's refetch, passes an unhealthy direction: it
-// replaces a get the store was already serving, which a turn of health does
-// not cancel (RFC 3 §2.8, §4.3), so the turn does not refuse it either, at
-// admission or at its dispatch, where a flight such a refetch joined goes on
-// for every caller attached, since refusing it would fail the refetch. So at
-// most the flights the cut callers ride run into the turned store, each its
-// tries as the cut get would have. Refuse them if refetches into a store
-// already down are seen spending its retry budget.
-func (h *half) gate(f *flow, past bool) error {
+// decision: a served call, a close's refetch cut from a get in the store,
+// passes an unhealthy direction: it replaces a get the store was already
+// serving, which a turn of health does not cancel (RFC 3 §2.8, §4.3), so
+// the turn does not refuse it either, at admission or at its dispatch, where
+// a flight such a refetch joined goes on for every caller attached, since
+// refusing it would fail the refetch. The pass holds for the rest of the call
+// (see fetch), so past the cut run's chunks it is gets the closed fetch would
+// not have made, one at a time for each such call. A call cut from a fetch
+// still queued, and served by no earlier close, is judged as any call: that
+// fetch would have been refused at its dispatch, save when a served rider
+// would have taken it past, so then the cut call is refused where the fetch
+// would not have been. So at most the flights the served callers ride run
+// into the turned store. Refuse them if refetches into a store already down
+// are seen spending its retry budget; pass a queued fetch's cut callers with
+// its served riders if such refusals are seen.
+func (h *half) gate(f *flow, served bool) error {
 	sh := &f.store.halves[h.i]
 	if f.closed.Load() {
 		sh.refused[sched.Closed].Add(1)
 		return sched.Closed
 	}
-	if past {
+	if served {
 		return nil
 	}
 	if err := f.store.healthErr(h.i); err != nil {

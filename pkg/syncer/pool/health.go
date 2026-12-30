@@ -145,16 +145,18 @@ func (s dirState) ownDue(at time.Duration) effect {
 // clears it. It never expires, so two counting failures an hour apart with
 // nothing between them turn the direction: a store that carried nothing in
 // between has shown nothing else. A try ending while its direction is
-// unhealthy belongs to a transfer dispatched before the turn, since every
-// later transfer is refused though an earlier one's retries still run, so it
-// changes nothing: a success then neither re-admits nor resets n, and a
-// transfer in flight at a trip cannot cut a flapping store's backoff short.
-// A try that started before the last re-admission ends the same way once the
-// direction is healthy again: it was dispatched before the turn, so its
-// success does not reset n and its failure does not turn the store just
-// re-admitted. A try started at the instant of the re-admission counts. Only
-// probes re-admit. Withdraw this if a transfer can be dispatched to an
-// unhealthy direction.
+// unhealthy belongs to a transfer dispatched before the turn, or to a served
+// close's refetch, the rest of a call whose get such a transfer carried (see
+// gate), since every other later transfer is refused though an earlier one's
+// retries still run, so it changes nothing: a success then neither re-admits
+// nor resets n, and a transfer in flight at a trip cannot cut a flapping
+// store's backoff short. A try that started before the last re-admission ends
+// the same way once the direction is healthy again: it was dispatched before
+// the turn, so its success does not reset n and its failure does not turn the
+// store just re-admitted. A try started at the instant of the re-admission
+// counts. Only probes re-admit. Withdraw this if a transfer other than a
+// served call can be dispatched to an unhealthy direction, or a call can be
+// served with no cut fetch's get in the store.
 //
 // decision: a direction that keeps failing is re-tried at most every 15
 // minutes, never given up on. Giving up would latch, which RFC 3 §2.8

@@ -37,33 +37,41 @@ type flightKey struct {
 // again: on its own after a failure it may not read (another chunk's
 // corruption, its own chunk's at another range, or a corruption or invalid
 // range naming no chunk), and joining one another's after another flow's
-// close. After that close the run fetched again, unless a guess's, is admitted
+// close. After that close the rest of the call, unless a guess's, is admitted
 // past its queue's length and the waiter bound, and through a direction
-// turned unhealthy (RFC 3 §4.3): it was let in once, and a close detaches it
-// without failing it; a refused guess fails no reader. Any other error or refusal is
+// turned unhealthy when served (see gate; RFC 3 §4.3): it was let in once,
+// and a close detaches it without failing it, save a call cut from a fetch
+// still queued in a turned direction, refused as that fetch would have
+// been; a refused guess fails no reader. Any other error or refusal is
 // yielded once and ends the call.
 //
-// decision: past the queue's length and the half's waiter bound alike, as
-// the caller it replaces rode the closed flow's fetch (RFC 3 §2.9, S20
-// amended): one refetch for each caller a close cut, and no bound past that.
+// decision: past the queue's length and the half's waiter bound alike, as the
+// caller it replaces rode the closed flow's fetch (RFC 3 §2.9, S20 amended):
+// one refetch at a time for each caller a close cut, and no bound past that.
 // Queued, the refetch counts against its flow's cap of joined callers, so its
 // flow joins no more while it waits; but a cut caller leaves its join at the
 // cut and is added again only once its reader moves on, and a starter whose
 // fetch another flow's demand moved held no join at all, so repeated closes
-// can stack refetches past the cap. Only the run fetched again after the close
-// passes; a later run of the call, or one fetched again after a failure, is
-// admitted as any call. Keep the cut caller's join, or the starter's entry,
-// until its refetch takes it over if closes are seen holding halves past the
-// bound.
+// can stack refetches past the cap. The pass holds for the rest of the call,
+// however attach splits it and through a later failure, so a close fails no
+// reader for the queue, the bound or a direction that turned under its get;
+// past the chunks the cut run wanted, that rest is one get at a time the
+// closed flow's fetch would not have made. Narrow the pass to the cut run's
+// chunks if cut calls are seen spending a turned store's retry budget. Keep
+// the cut caller's join, or the starter's entry, until its refetch takes it
+// over if closes are seen holding halves past the bound.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
 // run looked up only once the run before it ended, so a flight may pass a
 // later run's chunks meanwhile and that run is fetched again. Attach every
 // run at call time if a profile of mixed reads shows it.
 func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Name, want []remote.ChunkRange, census remote.Census, yield func(remote.Chunk, error) bool) {
-	own, past := false, false
+	// past and served are set once a close cut the call: its rest is
+	// admitted past, and when served through a turned direction (see the
+	// decision and gate).
+	own, past, served := false, false, false
 	for {
-		cr := &caller{flow: f, class: c, ctx: ctx, ch: make(chan remote.Chunk), gone: make(chan struct{}), past: past}
+		cr := &caller{flow: f, class: c, ctx: ctx, ch: make(chan remote.Chunk), gone: make(chan struct{}), past: past, served: served}
 		fl, run, err := h.attach(ctx, cr, name, want, census, own)
 		if err != nil {
 			yield(remote.Chunk{}, err)
@@ -91,7 +99,8 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 				// foreign), reported before any chunk was handed.
 				want = fl.index
 			}
-			want, own, past = want[cr.got:], cr.alone, cr.past
+			// Sticky: a pass a close gave holds for the call's rest.
+			want, own, past, served = want[cr.got:], cr.alone, past || cr.past, served || cr.served
 			if len(want) == 0 && cr.got > 0 {
 				return // all handed: an empty want would ask for the whole block
 			}
@@ -108,9 +117,8 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			return
 		}
 		// A joined run that got nothing is fetched on its own, so a flight
-		// that never brings its chunk is not joined again and again. The
-		// next run is no close's refetch.
-		own, past = cr.wants != nil && cr.got == 0, false
+		// that never brings its chunk is not joined again and again.
+		own = cr.wants != nil && cr.got == 0
 	}
 }
 
@@ -229,7 +237,7 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 		return 0, nil
 	}
 	f, e := cr.flow, &fl.cl.e
-	err := h.gate(f, cr.past)
+	err := h.gate(f, cr.served)
 	if err == nil {
 		err = h.s.Join(sched.FlowKey(f.id), cr.class, e)
 		if err == sched.QueueFull && cr.past {

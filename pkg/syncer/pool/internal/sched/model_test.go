@@ -650,7 +650,7 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 
 	fc := fl.fc[e.Class]
 
-	full := len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen
+	full := len(fc.queue)-keptOf(fc)-pastIn(fc) >= m.cfg.QueueLen
 
 	var v *mEntry
 	if e.Past {
@@ -1836,7 +1836,7 @@ func (m *model) ret(e *sched.Entry, f sched.FlowKey) {
 	m.move(e, f, sched.Background)
 	me.home, me.returned = nil, true
 
-	if fc := me.fc; len(fc.queue)-keptOf(fc) > m.cfg.QueueLen {
+	if fc := me.fc; len(fc.queue)-keptOf(fc)-pastIn(fc) > m.cfg.QueueLen {
 		m.fullReturns++
 	}
 }
@@ -2527,9 +2527,10 @@ func (r *run) leave() {
 
 	var cs []caller
 
+	pasts := r.m.pastsOn()
 	for _, f := range r.open {
 		for c, fc := range r.m.flows[f].fc {
-			if fc.joined > r.m.pastOn(fc) { // a Past entry's count leaves at its unqueue
+			if fc.joined > pasts[fc] { // a Past entry's count leaves at its unqueue
 				cs = append(cs, caller{f, sched.Class(c)})
 			}
 		}
@@ -3335,7 +3336,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class) admission {
 		return a
 	}
 
-	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
+	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c])-pastIn(fl.fc[c]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
@@ -3762,10 +3763,11 @@ func (r *run) check() {
 
 	r.checkWaiters()
 
+	pasts := m.pastsOn()
 	for _, fl := range m.flows {
 		for c, fc := range fl.fc {
-			if fc.joined < m.pastOn(fc) {
-				r.failf("§2.9: flow %d's %s counts %d joined callers, under its %d queued Past entries", fl.key, className(sched.Class(c)), fc.joined, m.pastOn(fc))
+			if fc.joined < pasts[fc] {
+				r.failf("§2.9: flow %d's %s counts %d joined callers, under its %d queued Past entries", fl.key, className(sched.Class(c)), fc.joined, pasts[fc])
 			}
 		}
 	}
@@ -3873,12 +3875,13 @@ func (r *run) checkWaiters() {
 	}
 }
 
-// pastOn is how many queued Past entries count on fc as joined callers.
-func (m *model) pastOn(fc *mFC) int {
-	n := 0
+// pastsOn is how many queued Past entries count on each flow class as
+// joined callers, counted in one pass over the entries.
+func (m *model) pastsOn() map[*mFC]int {
+	n := map[*mFC]int{}
 	for _, me := range m.entries {
-		if me.pastFC == fc {
-			n++
+		if me.pastFC != nil {
+			n[me.pastFC]++
 		}
 	}
 
@@ -3892,6 +3895,19 @@ func keptOrReturnedOf(fc *mFC) int {
 	n := 0
 	for _, me := range fc.queue {
 		if me.kept || me.returned || me.past {
+			n++
+		}
+	}
+
+	return n
+}
+
+// pastIn is how many of fc's queued entries were added Past, which its queue
+// length does not count.
+func pastIn(fc *mFC) int {
+	n := 0
+	for _, me := range fc.queue {
+		if me.pastFC != nil {
 			n++
 		}
 	}

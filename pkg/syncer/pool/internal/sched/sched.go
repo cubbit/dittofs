@@ -82,11 +82,13 @@ type Entry struct {
 	// Past admits it past its queue's length and the half's waiter bound,
 	// refused only on a closed flow, displacing or evicting nothing: a
 	// close's refetch, a call the pool let in once already, as a caller
-	// joined to the closed flow's transfer, and must not fail. It is added
-	// joined, never converted, so no later call displaces or evicts it, and
-	// until it leaves its queue it counts as one of its flow's joined callers
-	// of its class, passing their cap if need be, and outside its flow's
-	// share of the bound, as a requeued entry is.
+	// joined to the closed flow's transfer, and no queue refuses it. It is
+	// added joined, never converted, so no later call displaces or evicts it,
+	// and until it leaves its queue it counts as one of its flow's joined
+	// callers of its class, passing their cap if need be (the pool's fetch
+	// says how far), and outside the share and the queue length of the queue
+	// it is on, as a requeued entry is: no later call is refused for its
+	// queue's length.
 	Past bool
 
 	// Refused is set on an entry the scheduler refuses in another call's
@@ -295,13 +297,14 @@ type flowClass struct {
 	len   int
 	// kept is the requeued entries queued, all ahead of every other entry,
 	// released ones first; admit and lowest read it, so neither the queue
-	// length nor displacement counts them.
-	kept    int
-	deficit int64 // nanoseconds, negative in debt
-	running int
-	turn    bool // it holds the flow cursor mid-turn
-	where   uint8
-	due     uint64 // the store's flow round its slot is due at
+	// length nor displacement counts them. pasts is the entries queued here
+	// that were added Past, which the queue length does not count either.
+	kept, pasts int
+	deficit     int64 // nanoseconds, negative in debt
+	running     int
+	turn        bool // it holds the flow cursor mid-turn
+	where       uint8
+	due         uint64 // the store's flow round its slot is due at
 	// recSum and recSits are the store's quantum sum and sit-outs when it
 	// parked, recQ its park round's quantum if it had been credited in that
 	// round, else zero: owed that round.
@@ -555,9 +558,8 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 // exist. An entry added again is fresh, its join marks cleared, so the pool
 // adds again none whose joined callers have not left. An entry marked Past is
 // admitted whatever its queue's length and the waiter bound, which it may
-// pass, so the flow's next call of that class is refused as QueueFull, and
-// the half's next calls judged at the bound, until they drain, as after a
-// Return.
+// pass; its queue's length does not count it, but the half's next calls are
+// judged at the bound until it drains.
 func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.state != idle || e.Class >= classes {
 		panic(fmt.Sprintf("sched: Add of an entry in state %d, class %d", e.state, e.Class))
@@ -572,7 +574,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 
 	var v *Entry
 	if !e.Past {
-		v, err = s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen)
+		v, err = s.admit(fl, e.Class, fc.len-fc.kept-fc.pasts >= s.cfg.QueueLen)
 		if err != nil {
 			return nil, err
 		}
@@ -583,6 +585,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.Past {
 		e.pastFC = fc
 		fc.joined++
+		fc.pasts++
 	}
 
 	s.enqueue(e)
@@ -1488,6 +1491,7 @@ func (s *Sched) unqueue(e *Entry) {
 	if e.pastFC != nil {
 		e.pastFC.joined--
 		e.pastFC = nil
+		e.fc.pasts--
 	}
 
 	if e.sn.next != nil {

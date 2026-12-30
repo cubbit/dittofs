@@ -200,7 +200,9 @@ func (fl *flight) cutEnd(c *caller, yield func(remote.Chunk, error) bool) bool {
 		yield(remote.Chunk{}, err)
 		return false
 	}
+	fl.mu.Lock() // past is the flight lock's (see mu)
 	c.again, c.alone, c.past = true, false, c.class != sched.Speculation
+	fl.mu.Unlock()
 	return true
 }
 
@@ -261,11 +263,13 @@ func (h *half) overdue(now time.Duration) {
 // decision: a cut caller of another flow fetches again inside its call
 // rather than being yielded errDetached, as it does when the close's refusal
 // ends the fetch first, so a share's removal fails no read of another share
-// (RFC 3 §4.3), and, a guess aside, past its queue length, the waiter bound
-// and an unhealthy direction (see fetch and gate); its fetch is
-// not joined again, since joinable passes over a closed flow's flights. Only a caller whose rest cannot be named, a
-// whole-block caller handed chunks before the index was reported, is yielded
-// errDetached; yield it to every one if the engine is to decide where such a
+// (RFC 3 §4.3), and, a guess aside, past its queue length and the waiter
+// bound, and through an unhealthy direction when served (see fetch and
+// gate); its fetch is not joined again, since joinable passes over a closed
+// flow's flights. A call not served is refused in a turned direction, as the
+// queued fetch it rode would have been. Only a caller whose rest cannot be
+// named, a whole-block caller handed chunks before the index was reported,
+// is yielded errDetached; yield it to every one if the engine is to decide where such a
 // read goes on.
 func (h *half) cutClosed(f *flow) {
 	var fls []*flight
@@ -284,6 +288,7 @@ func (h *half) cutClosed(f *flow) {
 			cr.cut = true
 			if owner {
 				fl.cl.sh.detachedClosed.Add(1)
+				cr.served = fl.ran && cr.class != sched.Speculation
 			} else {
 				cr.cutErr = f.refusal(sched.Closed)
 				fl.cl.sh.refused[sched.Closed].Add(1)

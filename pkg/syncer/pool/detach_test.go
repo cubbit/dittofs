@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
+	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 )
 
 // linkCall is the Link's wait before a get's first byte in the detach tests:
@@ -1065,6 +1066,166 @@ func TestCloseInATurnedDirectionFailsNoOtherFlowsRead(t *testing.T) {
 			t.Errorf("B's caller yielded %d chunks and %v once flow A closed in a turned direction, want its chunk and no error", len(res.cs), res.errs)
 		}
 		<-starter
+		closedCuts(t, r, b, 1)
+		noWaiters(t, r.s)
+	})
+}
+
+// A whole-block caller of flow B holding chunk 0 of flow A's fetch, cut as it
+// moves on by A's close in a get direction turned unhealthy, fetches the
+// rest of the block by its index through the turned direction and is yielded
+// every chunk (a refetch judged at the turned direction refuses the rest with
+// Flow.Health's error). The census reports the index before any chunk, so
+// the refetch names the rest by it.
+func TestAWholeBlockHolderCutByACloseFetchesItsRestPast(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const chunks = 4
+		r := newProbeRig(t, 1)
+		b := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := b.suite(t)
+		p := blockOf(se, 1, chunks, 100)
+		if err := b.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload of the block = %v, want nil", err)
+		}
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		a := openFlow(t, r.s, b.id)
+		starter := fetchAsync(a.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		held, goOn, joiner := stalledFetch(t, b.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		failHealth(b, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirGet, 2*interval)
+		release()
+		<-held
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		goOn()
+		want := make([][32]byte, 0, chunks)
+		for _, cr := range p.Stored() {
+			want = append(want, cr.Hash)
+		}
+		if res := <-joiner; len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+			t.Errorf("the whole-block holder yielded %x and %v once flow A closed in a turned direction, want the block's chunks %x and no error", hashes(res.cs), res.errs, want)
+		}
+		<-starter
+		closedCuts(t, r, b, 1)
+		noWaiters(t, r.s)
+	})
+}
+
+// A caller of flow B cut by flow A's close from A's fetch still queued, in a
+// get direction turned unhealthy, is refused as any call there: the fetch it
+// rode would have been refused at its dispatch, and is refused at once, not
+// at its own (a refetch that passes the turn reaches the store and yields
+// the chunk).
+func TestACloseOfAQueuedFetchInATurnedDirectionRefusesTheRefetch(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		b := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := b.suite(t)
+		p, q := blockOf(se, 1, 1, 100), blockOf(se, 2, 1, 100)
+		for _, put := range []syncertest.Put{p, q} {
+			if err := b.f.Upload(t.Context(), put.Name, 1, put.Attempt); err != nil {
+				t.Fatalf("Upload of %v = %v, want nil", put.Name, err)
+			}
+		}
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		// Another flow's fetch of block q holds the one worker; A's fetch of
+		// p queues behind it, and B joins A's.
+		other := fetchAsync(openFlow(t, r.s, b.id).Fetch(t.Context(), q.Name, nil, q.Census()))
+		synctest.Wait()
+		a := openFlow(t, r.s, b.id)
+		starter := fetchAsync(a.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		joiner := fetchAsync(b.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		failHealth(b, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirGet, 2*interval)
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		// Refused at once, with the one worker still held: not queued to be
+		// refused at its dispatch.
+		select {
+		case res := <-joiner:
+			if len(res.cs) != 0 || len(res.errs) != 1 || !strings.Contains(res.errs[0].Error(), "get-unhealthy") {
+				t.Errorf("B's caller cut from a queued fetch yielded %d chunks and %v in a turned direction, want none and one get-unhealthy error", len(res.cs), res.errs)
+			}
+		default:
+			t.Error("B's caller cut from a queued fetch in a turned direction has not returned with the worker held, want it refused at once")
+		}
+		release()
+		<-starter
+		<-other // held before the turn: not this row's
+		closedCuts(t, r, b, 1)
+		noWaiters(t, r.s)
+	})
+}
+
+// A caller of flow B holding chunk 0 of flow A's running fetch, cut as it
+// moves on by A's close in a get direction turned unhealthy, whose rest
+// attach splits at the chunks another flow cut by the same close fetches
+// again, is yielded every chunk: every run of the call's rest passes the
+// health gate (a pass for the first run alone refuses the second with
+// Flow.Health's error).
+func TestACloseRefetchSplitIntoRunsPassesForEveryRun(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const chunks, split = 4, 2
+		r := newProbeRig(t, 1)
+		b := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := b.suite(t)
+		p := blockOf(se, 1, chunks, 100)
+		if err := b.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload of the block = %v, want nil", err)
+		}
+		ranges := p.Stored()
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		a := openFlow(t, r.s, b.id)
+		starter := fetchAsync(a.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		held, goOn, joiner := stalledFetch(t, b.f.Fetch(t.Context(), p.Name, ranges, p.Census()))
+		synctest.Wait()
+		// The other flow joins A's fetch for the later chunks; A's close
+		// sends it to fetch them again at once, and B, moving on, splits its
+		// rest at them.
+		other := fetchAsync(openFlow(t, r.s, b.id).Fetch(t.Context(), p.Name, ranges[split:], p.Census()))
+		synctest.Wait()
+		failHealth(b, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirGet, 2*interval)
+		release()
+		<-held
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		goOn()
+		want := make([][32]byte, len(ranges))
+		for i, cr := range ranges {
+			want[i] = cr.Hash
+		}
+		if res := <-joiner; len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+			t.Errorf("B's caller yielded %x and %v once flow A closed in a turned direction, want the block's %d chunks %x in order and no error", hashes(res.cs), res.errs, chunks, want)
+		}
+		<-starter
+		if res := <-other; len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want[split:]) {
+			t.Errorf("the other flow's fetch yielded %x and %v, want chunks %d on and no error", hashes(res.cs), res.errs, split)
+		}
+		closedCuts(t, r, b, 2)
 		noWaiters(t, r.s)
 	})
 }
@@ -1314,4 +1475,13 @@ func TestAGuessHeldLongBeforeADemandJoinsCountsPreempted(t *testing.T) {
 		}
 		noWaiters(t, e.s)
 	})
+}
+
+// closedCuts checks that member b's get half detached want callers for another
+// flow's close and none as behind, so a row's reader reached its path.
+func closedCuts(t *testing.T, r *probeRig, b member, want uint64) {
+	t.Helper()
+	if ss := storeStats(t, r.s, b.id, pool.FetchHalf); ss.Detached.FlowClosed != want || ss.Detached.Behind != 0 {
+		t.Errorf("Detached = %d for a close and %d behind, want %d and 0", ss.Detached.FlowClosed, ss.Detached.Behind, want)
+	}
 }

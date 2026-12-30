@@ -45,11 +45,12 @@ type flight struct {
 	starter *caller // the caller that started it
 
 	// mu guards callers, delivered, handed, the failed fields, the hold's
-	// fields and each caller's wi, held, cut, cutErr and letGo. It is taken
-	// after the half's lock, never before.
+	// fields, ran and each caller's wi, held, cut, cutErr, letGo, past and
+	// served. It is taken after the half's lock, never before.
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
+	ran       bool // dispatched past health: its get goes to the store
 	handed    int  // the chunks handed so far, to whichever callers were attached
 
 	// chunk is the hold of the chunk being handed: since when, whether the
@@ -118,8 +119,10 @@ type caller struct {
 	// again, set by stream, says the flight ended with an error that is not
 	// this caller's to yield (see foreign), or that the caller was cut to
 	// fetch again: its call fetches the rest of its run again, on its own
-	// when alone, and past its queue's length when past (see fetch).
-	again, alone, past bool
+	// when alone, and past its queue's length and the waiter bound when past
+	// (see fetch); served, that the flight it was cut from had its get in
+	// the store, so the call also passes an unhealthy direction (see gate).
+	again, alone, past, served bool
 }
 
 // startFlight queues a fetch of name and want, read with census, in c's class
@@ -136,10 +139,10 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl.l = &loop{name: name, dir: remote.DirGet}
 	fl.l.attempt, fl.l.more, fl.l.demand, fl.l.requeued = fl.get, fl.more, fl.demanded, func() { h.demote(fl) }
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
-	fl.cl.e.Past = c.past
+	fl.cl.e.Past, fl.cl.served = c.past, c.served
 	fl.cl.fl = fl
 	err := h.admitLocked(fl.cl)
-	fl.cl.e.Past = false // its first admission alone; demote admits it afresh
+	fl.cl.e.Past, fl.cl.served = false, false // its first admission alone; demote admits it afresh
 	if err != nil {
 		fl.cancel(nil)
 		return nil, c.flow.refusal(err)
@@ -167,16 +170,24 @@ func (fl *flight) run() {
 		return
 	}
 	// A direction that turned while the flight queued refuses it here, as
-	// queue refuses an upload, unless a close's refetch rides it (see gate).
+	// queue refuses an upload, unless a served close's refetch rides it (see
+	// gate). Judged under the half's lock, which join holds, so no such
+	// refetch joins between the look and the refusal.
+	h.mu.Lock()
 	fl.mu.Lock()
-	past := slices.ContainsFunc(fl.callers, func(c *caller) bool { return c.past })
+	pass := slices.ContainsFunc(fl.callers, func(c *caller) bool { return c.served })
 	fl.mu.Unlock()
-	if !past {
-		if err := h.refuseUnhealthy(cl); err != nil {
-			fl.end(err)
+	if !pass {
+		if err := h.refuseUnhealthyLocked(cl); err != nil { // dispatches: not under fl.mu
+			fl.endLocked(err)
+			h.mu.Unlock()
 			return
 		}
 	}
+	fl.mu.Lock()
+	fl.ran = true
+	fl.mu.Unlock()
+	h.mu.Unlock()
 	fl.end(h.serve(fl.ctx, cl, fl.l))
 }
 
@@ -420,7 +431,10 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 			if fl.err != nil {
 				if fl.foreign(c) {
 					closed := errors.Is(fl.err, errFlowClosed)
+					fl.mu.Lock() // run reads its callers' served under it
 					c.again, c.alone, c.past = true, !closed, closed && c.class != sched.Speculation
+					c.served = c.past && fl.ran
+					fl.mu.Unlock()
 					return true
 				}
 				err := fl.err

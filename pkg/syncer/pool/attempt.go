@@ -237,13 +237,21 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 // direction is unhealthy: the worker goes back uncharged and the refusal is
 // counted. It returns the direction's error, or nil with cl untouched.
 func (h *half) refuseUnhealthy(cl *call) error {
+	if cl.f.store.healthErr(h.i) == nil {
+		return nil // a healthy direction takes no lock
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.refuseUnhealthyLocked(cl)
+}
+
+// refuseUnhealthyLocked is refuseUnhealthy with the half's lock held.
+func (h *half) refuseUnhealthyLocked(cl *call) error {
 	err := cl.f.store.healthErr(h.i)
 	if err != nil {
-		h.mu.Lock()
 		h.giveBack(cl)
 		cl.sh.refusedUnhealthy.Add(1)
 		h.dispatch()
-		h.mu.Unlock()
 	}
 	return err
 }
