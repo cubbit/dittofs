@@ -193,6 +193,7 @@ func CreateAction(created bool, d vfs.Disposition) uint32 {
 const (
 	optDirectory       uint32 = 0x00000001 // FILE_DIRECTORY_FILE
 	optWriteThrough    uint32 = 0x00000002 // FILE_WRITE_THROUGH
+	optSequentialOnly  uint32 = 0x00000004 // FILE_SEQUENTIAL_ONLY
 	optNoBuffering     uint32 = 0x00000008 // FILE_NO_INTERMEDIATE_BUFFERING
 	optSyncAlert       uint32 = 0x00000010 // FILE_SYNCHRONOUS_IO_ALERT
 	optSyncNonalert    uint32 = 0x00000020 // FILE_SYNCHRONOUS_IO_NONALERT
@@ -214,7 +215,7 @@ const (
 	optMapped = optDirectory | optNonDirectory | optDeleteOnClose | optBackupIntent | optReparsePoint | optNoBuffering
 	// optCallers is what no field of an OpenRequest states, so the caller
 	// reads it from the options itself.
-	optCallers = optWriteThrough | optNoEAKnowledge
+	optCallers = optWriteThrough | optSequentialOnly | optNoEAKnowledge
 	// optUnserved is what is refused as not supported: nothing finds a file
 	// by a number (RFC 7 §6.5), and the other two have no meaning here.
 	optUnserved = optTreeConnection | optByFileID | optReserveOpfilter
@@ -227,7 +228,6 @@ const (
 	optBesideDirectory = optDirectory | optWriteThrough | optDeleteOnClose | optBackupIntent | optReparsePoint | optDirectoryHints
 	// optHints is every option accepted that changes nothing.
 	optHints = optDirectoryHints |
-		0x00000004 | // FILE_SEQUENTIAL_ONLY
 		0x00000800 | // FILE_RANDOM_ACCESS
 		0x00020000 | // FILE_DISALLOW_EXCLUSIVE
 		0x00040000 | // undefined
@@ -238,7 +238,8 @@ const (
 // CreateOptions sets on r what a CREATE's DesiredAccess, its disposition d and
 // its CreateOptions ask: the rights, the type of the object a create makes and
 // of the one an open takes, delete on close, and backup intent. The caller
-// reads FILE_WRITE_THROUGH and FILE_NO_EA_KNOWLEDGE, which have no field on r.
+// reads FILE_WRITE_THROUGH, FILE_SEQUENTIAL_ONLY and FILE_NO_EA_KNOWLEDGE, which
+// have no field on r.
 //
 // A refusal but ErrNoAccess leaves r unchanged. In order: a bit no option has is
 // ErrCreateOption; an option this server does not serve is ErrOptionUnserved,
