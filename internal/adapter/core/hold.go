@@ -569,9 +569,11 @@ func (p *pipeline) endHolds() {
 // handler's cancel, which core calls at most once, the header its final reply
 // goes out under, taken while its record still holds the header, what
 // replaces an error done reports, and how far its end has come, under
-// pending.mu (§4.7).
+// pending.mu, and what its reply buffer takes of its client address's share
+// of the reply pool, given back as it is answered or dropped (§4.7).
 type parked struct {
 	cancel    func()
+	share     resources.Reservation
 	final     Header
 	why       error // ErrCancelled, or the drain's error
 	cancelled bool  // cancel was called, or is being called
@@ -586,11 +588,11 @@ type parked struct {
 // service has registered a waiter for (§4.7). It refuses a member before the
 // last of a chain with ErrNotLast; a request not yet pending, on a connection
 // at MaxPending, with ErrTooManyPending, one already pending keeping its
-// slot; a request on a draining connection with the drain's error; and,
-// where the request's own reply buffer is larger than the small class, a
-// reply pool that cannot take a small one at once with ErrDelay of
-// DelayResources, answered in the buffer the request still holds; it sends
-// nothing then.
+// slot; a request on a draining connection with the drain's error; and, with
+// ErrDelay of DelayResources, answered in the buffer the request still holds,
+// one that would take the parks of its client's address past a quarter of the
+// reply pool, and one whose own reply buffer is larger than the small class
+// where the pool cannot take a small one at once; it sends nothing then.
 // Otherwise the request is parked: off the hold floor and the held gauges,
 // counted toward MaxPending and in runs, its interim timer stopped, its
 // interim sent, unless it already has one, and a small reply buffer kept,
@@ -609,6 +611,11 @@ type parked struct {
 // decision: Final's header is taken here, before the record goes, since a
 // header may lie in it, and done's reply goes out under it. Overturned if a
 // protocol's final header must be built when done is called.
+//
+// decision: an address's share counts parks alone, and not what its other
+// replies hold of the pool: a reply is sent or its connection closes within
+// the write deadline, while a park has none (RFC 24 §3.3). Overturned if parks
+// are given a deadline.
 func (p *pipeline) park(pd *pending, cancel func()) (done func(error), err error) {
 	defer func() {
 		if err != nil {
@@ -641,9 +648,17 @@ func (p *pipeline) park(pd *pending, cancel func()) (done func(error), err error
 		err = ErrDraining
 	}
 	own, keep := pd.reply, pd.reply
-	if err == nil && own.Charge() > p.sh.reply.Charge(0) {
+	small := p.sh.reply.Charge(0)
+	var share resources.Reservation
+	if err == nil {
+		if share, err = p.sh.parks.ReserveFor(p.l.remote, small); err != nil {
+			err = &vfs.Delay{Cause: vfs.DelayResources}
+		}
+	}
+	if err == nil && own.Charge() > small {
 		var ok bool
 		if keep, ok = p.sh.reply.TryGet(p.l.remote, 0); !ok {
+			share.Release()
 			err = &vfs.Delay{Cause: vfs.DelayResources}
 		}
 	}
@@ -668,7 +683,7 @@ func (p *pipeline) park(pd *pending, cancel func()) (done func(error), err error
 		t.n++
 		pd.pend = true
 	}
-	pk := &parked{cancel: cancel}
+	pk := &parked{cancel: cancel, share: share}
 	pd.park, pd.reply = pk, keep
 	// A cancel that came before it parked ends it as cancelled (§4.7).
 	cancelled := t.cancelledAt(pd.key, p.sh.clock.Now())
@@ -805,6 +820,9 @@ var errOutgrown = errors.New("core: a parked reply grew past its small buffer")
 // if a protocol caches a parked request's reply.
 func (p *pipeline) answerPark(pd *pending, err error) {
 	defer p.unpark(pd)
+	// Before the reply goes out, so that a client that parks its next request
+	// as it reads this one's finds room for it.
+	pd.park.share.Release()
 	tr, h, buf := pd.tr, pd.park.final, pd.reply
 	// map_error is timed from here, done, or the handler's return where done
 	// came first, so the park's wait is no stage's (§10.1).
@@ -900,6 +918,7 @@ func (p *pipeline) closePark(pd *pending) {
 // unsent.
 func (p *pipeline) dropPark(pd *pending) {
 	pd.reply.Release()
+	pd.park.share.Release()
 	p.end(pd.tr, false, 0, 0, nil)
 	p.unpark(pd)
 }

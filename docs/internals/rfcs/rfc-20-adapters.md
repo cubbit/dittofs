@@ -2386,8 +2386,9 @@ adapter alone counts what it holds, and the service counts nothing about holds:
 > notification can wait for hours and would starve the floor of the writes it
 > exists for. It stays bounded in count by the pending ceiling, but for the
 > calls that went pending past it in the service before they parked, and by
-> the small class in reply bytes (§4.7's `Park`). Withdraw it if a client is
-> found that keeps the ceiling full of parks and starves its own held writes.
+> the small class in reply bytes (§4.7's `Park`), of which one address's parks
+> hold at most a quarter of the reply pool (RFC 24 §3.3). Withdraw it if a client
+> is found that keeps the ceiling full of parks and starves its own held writes.
 
 ### 4.7 Wiring: what a protocol plugs into `core`
 
@@ -3530,10 +3531,11 @@ var ErrParked = errors.New("core: parked")
 // chain with ErrNotLast, a request not yet pending on a connection at
 // Stages.MaxPending with ErrTooManyPending, a draining connection with
 // ErrDraining, the drain's error decided with no filehandle, as for a park the
-// drain cancels (below), and, when the request's own reply
-// reservation is larger than the small class, a reply pool that cannot take a
-// small-class one at once with ErrDelay of DelayResources, answered at once in
-// the reservation the request still holds (§6.3); Park sends no interim, a
+// drain cancels (below), and, with ErrDelay of DelayResources, answered at once
+// in the reservation the request still holds (§6.3), a park past its client
+// address's quarter of the reply pool (RFC 24 §3.3) and, when the request's own
+// reply reservation is larger than the small class, a reply pool that cannot
+// take a small-class one at once; Park sends no interim, a
 // request already pending having had its own, and the
 // handler withdraws its waiter (CancelLock, or Unwatch of a watch it
 // registered; §4.3) and returns the
@@ -3565,7 +3567,8 @@ var ErrParked = errors.New("core: parked")
 // interim: its slot moves from held to parked. A parked request holds no
 // worker and no record and is not counted against the hold floor (§4.6):
 // MaxPending bounds it, but for the calls that went pending past it in the
-// service (§4.6). On done core encodes the reply, wraps it and sends it
+// service (§4.6), and with its address's other parks a quarter of the reply
+// pool does (RFC 24 §3.3). On done core encodes the reply, wraps it and sends it
 // under Final's header, and never stores it in the replay cache. A client
 // cancel calls cancel first, and done's error is replaced by ErrCancelled,
 // which the table maps to the protocol's cancel status (§6.5). The start of a

@@ -154,6 +154,10 @@ var ErrPanicked = errPanicked
 
 func SetClock(sh *Shared, c Clock) { sh.clock, sh.creds = c, c }
 
+// ParkedReplies is what the parks of sh's server hold of the reply pool, as
+// their addresses' shares count it.
+func ParkedReplies(sh *Shared) int64 { return sh.parks.Reserved() }
+
 // SetFloor lowers the floor each connection's held requests count against
 // before the hold pool.
 func SetFloor(sh *Shared, requests int, bytes int64) {

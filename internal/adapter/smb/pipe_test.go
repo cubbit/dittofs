@@ -29,11 +29,12 @@ const (
 )
 
 // piping is a client on a tree of IPC$, over budgets that hold every pipe a
-// connection may open.
+// connection may open, and in one address's quarter every READ it may have pending.
 func piping(t *testing.T) (*signedIn, *memory.Service, *resources.Budgets) {
 	t.Helper()
 	b := newBudgets()
 	b.Connection = resources.NewBudget("connection", 64<<20)
+	b.Reply = resources.NewWaitBudget("reply", 32<<20)
 	adaptertest.CheckLeaks(t, b)
 	mem := memory.New(t)
 	c := signIn(t, mem, b)

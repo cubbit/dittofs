@@ -548,7 +548,10 @@ flight.
   a drain's refusals aside,
   one fewer than the credit target, as SMB's `Stages.MaxPending` bounds
   them ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)); past it a
-  new one is answered `STATUS_INSUFFICIENT_RESOURCES` at once.
+  new one is answered `STATUS_INSUFFICIENT_RESOURCES` at once. So is one that
+  would park past its client address's quarter of the reply pool, which the
+  parked requests of all the address's connections share
+  ([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
   A call still in the service when its interim goes out is not refused while
   it runs, by the ceiling or the floor, since it may still apply. Past the
   ceiling, or past

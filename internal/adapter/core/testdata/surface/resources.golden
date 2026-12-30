@@ -89,7 +89,7 @@ var (
 
 	ErrConnQuarter = errors.New("resources: address at its quarter of the connection limit")
 
-	ErrAddrQuarter = errors.New("resources: address's sessions at their quarter of the pool")
+	ErrAddrQuarter = errors.New("resources: address at its quarter of the pool")
 )
 
 var ErrTooLarge = errors.New("resources: charge past the ceiling")

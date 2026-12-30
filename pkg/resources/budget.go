@@ -116,14 +116,15 @@ func (u *underflow) logger() *slog.Logger {
 }
 
 // Budget is a counter of bytes reserved that refuses at its ceiling: the
-// connection-state and hold budgets.
+// connection-state and hold budgets, and what parked requests keep of the reply
+// pool.
 type Budget struct {
 	c     count
 	addrs map[netip.Addr]share // what ReserveFor charged, under c's mutex
 }
 
-// addressShare is the part of a Budget's ceiling one address's sessions may
-// hold: one in addressShare, a quarter (RFC 24 section 4.5).
+// addressShare is the part of a Budget's ceiling one address may hold: one in
+// addressShare, a quarter (RFC 24 sections 3.3 and 4.5).
 const addressShare = 4
 
 // lineEvery is how often one address's refusals are logged at most (RFC 25
@@ -171,10 +172,11 @@ func (b *Budget) fullLocked(n int64) error {
 	return nil
 }
 
-// ReserveFor is Reserve for what addr's sessions hold: it also refuses, with
+// ReserveFor is Reserve for what addr holds: it also refuses, with
 // ErrAddrQuarter, what would take addr's charges past a quarter of the ceiling
-// (RFC 24 section 4.5), and logs that, naming addr, at most once a minute for
-// each address. For the zero Addr, a connection that has none, it is Reserve.
+// (RFC 24 sections 3.3 and 4.5), and logs that, naming addr, at most once a
+// minute for each address. For the zero Addr, a connection that has none, it is
+// Reserve.
 //
 // decision: addr counts whole, as in ConnLimit.Take, so a host with several
 // IPv6 addresses has a quarter for each. Overturned with Take's.
@@ -194,7 +196,7 @@ func (b *Budget) ReserveFor(addr netip.Addr, n int64) (Reservation, error) {
 		c.mu.Unlock()
 		err := fmt.Errorf("resources: reserve %d bytes from %s: %d of an address's %d reserved: %w", n, c.name, s.held, most, ErrAddrQuarter)
 		if logs {
-			c.logger().Warn("resources: refused an address's sessions more of the pool",
+			c.logger().Warn("resources: refused an address more of the pool",
 				"pool", c.name, "client", addr.String(), "error", err, "suppressed", unlogged)
 		}
 		return Reservation{}, err
@@ -605,7 +607,7 @@ var (
 	// ErrConnQuarter is what Take refuses a connection from an address
 	// already holding a quarter of the limit with.
 	ErrConnQuarter = errors.New("resources: address at its quarter of the connection limit")
-	// ErrAddrQuarter is what ReserveFor refuses an address whose sessions would
-	// pass a quarter of the budget with.
-	ErrAddrQuarter = errors.New("resources: address's sessions at their quarter of the pool")
+	// ErrAddrQuarter is what ReserveFor refuses an address that would pass a
+	// quarter of the budget with.
+	ErrAddrQuarter = errors.New("resources: address at its quarter of the pool")
 )

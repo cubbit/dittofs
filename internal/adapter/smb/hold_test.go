@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 const (
@@ -55,6 +57,7 @@ func asking(id uint64, ask uint16) []byte {
 // that ends nothing.
 func TestAConnectionPutsOff511Requests(t *testing.T) {
 	d := newDeps(t)
+	d.Budgets.Reply = resources.NewWaitBudget("reply", 32<<20) // room in one address's quarter for the 511
 	adaptertest.CheckLeaks(t, d.Budgets)
 	end := make(chan struct{})
 	close(end)
@@ -97,6 +100,38 @@ func TestAConnectionPutsOff511Requests(t *testing.T) {
 			t.Errorf("after its CANCEL, message ID %d was answered %+v; want STATUS_CANCELLED under AsyncId %d with no credits", cancel.id, rs, pending[cancel.id])
 		}
 	}
+}
+
+// A request that would wait past its client address's quarter of the reply pool
+// is refused STATUS_INSUFFICIENT_RESOURCES at once, in the sync form, on
+// whichever of the address's connections it comes, and one that ends makes room
+// (RFC 24 §3.3). Catches a share counted by connection, or by address and port.
+func TestAnAddressPutsOffAQuarterOfTheReplyPool(t *testing.T) {
+	d := newDeps(t)
+	small := resources.NewBufPool(d.Budgets.Reply).Charge(0)
+	d.Budgets.Reply = resources.NewWaitBudget("reply", 4*2*small) // two an address
+	adaptertest.CheckLeaks(t, d.Budgets)
+	end := make(chan struct{})
+	close(end)
+	_, c, _ := serveParking(t, d, 8, end)
+	o := ready(t, netip.MustParseAddrPort(c.RemoteAddr().String()), 8)
+
+	put := func(on net.Conn, id uint64, status uint32) {
+		t.Helper()
+		send(t, on, asking(id, 1))
+		if rs := recv(t, on); len(rs) != 1 || rs[0].id != id || rs[0].status != status || rs[0].flags&flagAsyncCommand != 0 != (status == statusPending) {
+			t.Fatalf("a request to wait was answered %+v, want status %#x for message ID %d", rs, status, id)
+		}
+	}
+	put(c, 1, statusPending)
+	put(o, 1, statusPending)
+	put(c, 2, statusInsufficientResources)
+	put(o, 2, statusInsufficientResources)
+	send(t, c, request(cmdCancel, 0, 0, 1, 4, 0, 0, 0))
+	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusCancelled {
+		t.Fatalf("the cancelled request was answered %+v, want STATUS_CANCELLED", rs)
+	}
+	put(o, 3, statusPending)
 }
 
 // While the server drains, a chain's first command is answered STATUS_PENDING
