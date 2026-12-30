@@ -195,6 +195,10 @@ func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, 
 	}
 	// name::$DATA names a file's data, which a directory has none of.
 	req.NonDirectory = req.NonDirectory || form == pathData
+	// decision: a list with a name no file may have is refused by an open that sets
+	// none too, as Samba refuses it, where MS-SMB2 3.3.5.9.1 has such an open ignore
+	// the list: whether the file is there is known only once it is open. Overturned
+	// by a client that sends such a list and only opens.
 	if req.Create.Xattrs, err = xattrs(a.Asked.EAs); err != nil {
 		return refuse(err)
 	}
