@@ -158,6 +158,9 @@ func (p authority) sids2(sids ...string) ([]found, *lsat.ReferencedDomainList, u
 		if n.Flags != 0 {
 			p.t.Errorf("%q has the flags %#x, want none", n.Name.Buffer, n.Flags)
 		}
+		if want := sizeOf(n.Name.Buffer); n.Name.Length != want {
+			p.t.Errorf("%q is said to be %d bytes, want %d", n.Name.Buffer, n.Name.Length, want)
+		}
 		f := in(p.t, got.ReferencedDomains, n.Use, n.DomainIndex, n.Name.Buffer)
 		if f.use != unknown {
 			mapped++
@@ -170,12 +173,16 @@ func (p authority) sids2(sids ...string) ([]found, *lsat.ReferencedDomainList, u
 	return all, got.ReferencedDomains, uint32(got.Return)
 }
 
+// sizeOf is the bytes an RPC_UNICODE_STRING states for s, of UTF-16 (MS-DTYP
+// 2.3.10). go-msrpc reads a string by its array and compares neither.
+func sizeOf(s string) uint16 { return uint16(2 * len(utf16.Encode([]rune(s)))) }
+
 // asking is a LookupNames3 of names.
 func (p authority) asking(names ...string) *lsat.LookupNames3Request {
 	q := &lsat.LookupNames3Request{Policy: p.policy, Count: uint32(len(names)), TranslatedSIDs: &lsat.TranslatedSIDsEx2{},
 		LookupLevel: workstation, ClientRevision: 2}
 	for _, n := range names {
-		size := uint16(2 * len(utf16.Encode([]rune(n)))) // in bytes, of UTF-16 (MS-DTYP 2.3.10)
+		size := sizeOf(n)
 		q.Names = append(q.Names, &dtyp.UnicodeString{Length: size, MaximumLength: size, Buffer: n})
 	}
 	return q
