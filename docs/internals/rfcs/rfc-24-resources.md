@@ -1261,8 +1261,9 @@ that answer it: its length as the UTF-8 it is kept in, up to 96 KiB, is charged
 to the same pool, and released when the open leaves the session's table, by its
 `CLOSE`, its tree's disconnect or the session's end. Where the pool cannot charge
 it, the `CREATE` is answered `STATUS_INSUFFICIENT_RESOURCES`. An open named pipe
-is charged a fixed **pipe cost**, 1 KiB, beside the bytes it holds, from its
-`CREATE` until it closes, and is refused the same way.
+is charged a fixed **pipe cost**, proposed at 1 KiB and settled by §8's M2,
+beside the bytes it holds, from its `CREATE` until it closes, and is refused the
+same way.
 
 **One address's sessions hold at most a quarter of the connection-state pool.**
 What the pool is charged for them counts together, whatever the protocol: the

@@ -25,9 +25,9 @@ const (
 
 // pipeCost is what each open pipe is charged, beside the bytes it holds.
 //
-// ponytail: the heap an idle pipe was measured to take, its entry in the FileId
-// table included, rounded up. Measure it again when a pipe keeps more between its
-// calls.
+// ponytail: a proposed figure, over what an idle pipe and its entry in the FileId
+// table took in one measurement. Replace it with the heap a pipe is measured to
+// hold on the reference box.
 const pipeCost = 1 << 10
 
 // ErrTooMany refuses a pipe past its connection's bound, or one the pool cannot

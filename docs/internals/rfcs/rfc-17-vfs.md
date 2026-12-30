@@ -91,7 +91,7 @@ One rule, in one place, for both protocols.
 
 **Reaching a share works the same way.** Resolving a share, admitting the call
 and the NFSv4 **pseudo-filesystem** belong to the service, and an adapter keeps
-no share list of its own. Admission runs on every call, not once at mount
+no share list of its own past the request it asked for one in. Admission runs on every call, not once at mount
 ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)).
 
 ![The six steps of every call — route (the gateway's, in a cluster), then in the filesystem admit, authorise, check open state, reserve quota, engine — run in one order for both protocols: alice-pc's 64 KiB SMB write through her own open passes all six and gets OK, while build01's NFSv3 write on an anonymous open is refused at step 4 by alice's deny mode as ErrShareViolation, which the NFS adapter turns into an NFS error](img/rfc17-six-steps.svg)
@@ -2229,8 +2229,9 @@ one `Root` call with the share's path that prefixes its dirpath, then a
 `Lookup` of each component below it
 ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)).
 They are where a client fails *early*; they are not where it is gated, since
-every later call is admitted again. An adapter holds no share list, and a
-change to the share list reaches every protocol at once.
+every later call is admitted again. An adapter holds no share list past the
+request it asked for one in, and a change to the share list reaches every
+protocol at once.
 
 > decision: share resolution and the pseudo-filesystem live in the service, not
 > the adapters, because the rules for reaching a share drifted when each
