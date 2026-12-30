@@ -464,11 +464,12 @@ internal/adapter/smb/dcerpc/
 - **Deliverables:** the endpoint field on `protocol.Open`, which is what tells a pipe; what E7's
   `CREATE`, `READ`, `WRITE`, `CLOSE` and `FLUSH` rows dispatch to, the branches written by whichever
   of the two merges second (O6); the parked `READ`; the three control codes; D9's bounds; the pipes
-  ended by `Trees.Remove` and `RemoveAll`.
+  ended by `Trees.RemoveAll`, and by a `TREE_DISCONNECT` through T6.1c's `closeAll`, `Trees.Remove`
+  closing none. srvsvc and wkssvc are served; lsarpc joins them with T6.5.
 - **Acceptance criteria:**
-  - A pipe name outside the three is `STATUS_OBJECT_NAME_NOT_FOUND`, in a `CREATE` and a pipe wait, as
-    is a malformed one in a wait. A wait with a `FileId` other than all-ones is
-    `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
+  - The name of a pipe that is not served, lsarpc's until T6.5, is `STATUS_OBJECT_NAME_NOT_FOUND`, in a
+    `CREATE` and a pipe wait, as is a malformed one in a wait. A wait with a `FileId` other than
+    all-ones is `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
     the wait only if it merges first.
   - A peek answers at once, on an empty pipe too: connected, the bytes waiting, no message count, and
     what fits of the bytes, which stay.
@@ -480,14 +481,15 @@ internal/adapter/smb/dcerpc/
   - The §16.6 row over loopback (R21): catches an overflow status on a parked `READ`.
   - 514 pipes over loopback, a `READ` on each, as smbtorture does: 511 park and each one after is
     refused. Catches a pipe cap of 512, or a ceiling that skips parked requests.
-  - A `WRITE` landing between a `READ`'s look at the pipe and its park, forced by a gate: catches a
-    `READ` nobody wakes.
+  - A `WRITE` landing while a `READ` that found the pipe empty is being put off, forced by a gate on
+    its interim: catches a `READ` nobody wakes. The look and the joining of those that wait are one
+    step under the pipe's lock.
   - A `CANCEL` racing the reply, under `-race`: catches two answers, or reply bytes lost with the
     cancelled `READ`.
   - A transceive with an output buffer shorter than the reply, then a `READ` of the rest, and a
     related member after it: catches a tail dropped, or a chain ended by the overflow.
-  - A pipe wait on each of the three with no timeout, on an unknown and a cut name, and with a real
-    `FileId`: catches a wait that parks for ever.
+  - A pipe wait on each pipe served, lsarpc from T6.5 on, with no timeout, on an unknown and a cut name,
+    and with a real `FileId`: catches a wait that parks for ever.
   - A peek shorter than the reply, then a `READ` of all of it: the overflow and the full count.
     Catches a peek that takes bytes.
   - Fuzz the pipe wait's input: no panic, and no name read past the input.
@@ -507,8 +509,8 @@ internal/adapter/smb/dcerpc/
 - **Track:** B. **Depends on:** T6.2; E4's T4.2; E4's T4.3, which has the earlier consumer; S6a for the
   lookups that succeed; the RFC 22 change of O5. The well-known names wait for O2.
 - **Covers:** R25 to R28, R31, R34.
-- **Deliverables:** `Close`, `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`
-  and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
+- **Deliverables:** lsarpc among the pipes `IPC$` serves; `Close`, `OpenPolicy`, `OpenPolicy2`,
+  `OpenPolicy3`, `LookupSids`, `LookupSids2` and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
   with the table of referenced domains.
 - **Acceptance criteria:**
   - Some entries unmapped is `STATUS_SOME_NOT_MAPPED`, all of them `STATUS_NONE_MAPPED`, each entry
