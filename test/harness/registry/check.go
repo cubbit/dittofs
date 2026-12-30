@@ -582,7 +582,7 @@ func (u *Suite) fields() map[string][]string {
 		m["cmd"] = append(m["cmd"], c.Line, c.Sh)
 	}
 	if f := u.Fixture; f != nil {
-		m["fixture"] = []string{f.Server, f.Profile, f.NFS.Version, f.NFS.Options, f.SMB.Encryption, f.Shares, f.Squash, f.Lease, f.Reset}
+		m["fixture"] = []string{f.Server, f.Profile, f.NFS.Version, f.NFS.Options, f.Shares, f.Squash, f.Lease, f.Reset}
 	}
 	for _, v := range u.Env.All {
 		m["env"] = append(m["env"], v)

@@ -22,23 +22,25 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // Unserved says what of fixture f the DittoFS server dt starts can't serve
 // yet, or returns "".
 //
-// decision: a DittoFS fixture that serves SMB is refused, since dt enables
-// no SMB adapter; one on the S3 profile, since the fixture's remote store is one no
-// share's blocks could reach; and one naming a shares file, since a share's
-// settings are written only through the settings API, which refuses them
-// while the node's settings table declares no section at a share's scope.
+// decision: a DittoFS fixture that mounts its share over SMB is refused, since
+// the node serves no SMB mount; one on the S3 profile, since the fixture's
+// remote store is one no share's blocks could reach; and one naming a shares
+// file, since a share's settings are written only through the settings API,
+// which refuses them while the node's settings table declares no section at a
+// share's scope.
 // Each such cell would otherwise run against a server answering none of its
 // tests. A fixture with namespaced clients that serves no NFS is refused too,
 // before Start changes the host's network for clients with nothing to reach.
-// A fixture that serves NFS, mounted at any version dt mounts or not
-// at all, from this machine or from namespaced clients, starts, with its
-// users, on every other profile. Withdraw each refusal once its part serves.
+// A fixture that serves SMB without a mount, or NFS, mounted at any version dt
+// mounts or not at all, from this machine or from namespaced clients, starts,
+// with its users, on every other profile. Withdraw each refusal once its part
+// serves.
 func Unserved(f *registry.Fixture) string {
 	switch {
 	case f.Server == "knfsd":
 		return ""
-	case f.SMB.Enabled:
-		return "dt serves no SMB through the node yet: it enables no SMB adapter"
+	case f.SMB.Mount:
+		return "dt mounts no share over SMB yet"
 	case f.Profile == "badger-s3":
 		return "dt creates no remote store a share's blocks reach yet, so it sets up no S3 profile"
 	case f.Shares != "":
@@ -78,8 +80,8 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 		return "dt mounts NFS only on Linux yet"
 	case f.Client != "" && goos != "linux":
 		return "dt sets up namespaced clients only on Linux yet"
-	case f.SMB.Encryption != "" && f.SMB.Encryption != "preferred" && fixed(f.SMB.Encryption):
-		return fmt.Sprintf("dt doesn't set SMB encryption %q", f.SMB.Encryption)
+	case lowPort(f.SMB.Port) && goos != "linux":
+		return "dt serves SMB on a port below 1024 only on Linux yet"
 	case f.Kerberos && (goos != "linux" || !f.SMB.Enabled && !f.NFS.Serves()):
 		return "dt sets up Kerberos only for SMB or NFS on Linux yet"
 	case f.Kerberos && f.NFS.Mounts():

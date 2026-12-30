@@ -84,10 +84,10 @@ func TestStopResult(t *testing.T) {
 	}
 }
 
-// What the node serves of a fixture: NFS without a mount or mounted at any
-// version, from this machine or from namespaced clients, with its users, on
-// any profile but the S3 one; not SMB, the S3 profile, a shares file or
-// namespaced clients without NFS.
+// What the node serves of a fixture: SMB without a mount, and NFS without a
+// mount or mounted at any version, from this machine or from namespaced
+// clients, with its users, on any profile but the S3 one; not an SMB mount,
+// the S3 profile, a shares file or namespaced clients without NFS.
 func TestUnserved(t *testing.T) {
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -106,7 +106,10 @@ func TestUnserved(t *testing.T) {
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"self"}, Client: "namespace", Clients: 2, RPCBind: "host"}, ""},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "3"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "4.1"}, Client: "namespace"}, "no remote store"},
-		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
+		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}}, ""},
+		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true, Port: 445}, NFS: registry.NFS{Version: "4.1"}}, ""},
+		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true, Mount: true}}, "mounts no share over SMB"},
+		{registry.Fixture{Profile: "badger-s3", SMB: registry.SMB{Enabled: true}}, "no remote store"},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger", Shares: "shares.yaml"}, "no shares file"},
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.1", FromOptions: true}, Client: "namespace", Shares: "shares.yaml"}, "no shares file"},
@@ -125,7 +128,7 @@ func TestStartRefusesUnsupported(t *testing.T) {
 		f    registry.Fixture
 		want string
 	}{
-		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
+		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, "mounts no share over SMB"},
 		{registry.Fixture{Profile: "badger-s3"}, "no remote store"},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}, Users: []string{"1"}}, "no remote store"},
 		{registry.Fixture{Profile: "memory", Shares: "shares.yaml"}, "no shares file"},

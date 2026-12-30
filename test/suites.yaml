@@ -1027,7 +1027,7 @@ suites:
     matrix: { profile: [badger-s3] }
     fixture:
       profile: "{profile}"
-      smb: { encryption: preferred, port: 445 }
+      smb: { port: 445 }
       shares: test/smb-conformance/shares.yaml
     templates: test/smb-conformance/ptfconfig/*.template
     volumes: { "{out}/config": /data/fileserver }

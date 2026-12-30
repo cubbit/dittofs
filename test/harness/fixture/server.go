@@ -60,7 +60,7 @@ const installedText = "the installation is already initialised"
 // it through the API as f asks: the users User and User2 and the fixture's
 // users, a remote store and the namespace on it, the share Share in that
 // namespace with the grants RFC 29 gives on it, applied on the
-// node, and, for a fixture serving NFS, the NFS adapter; then it brings up
+// node, and the adapter of each protocol f serves; then it brings up
 // the fixture's namespaced clients, which reach {server} through their
 // bridge, and mounts the share, for a fixture that mounts it over NFS, from
 // the first client when it has them. A fixture with Kerberos gets its
@@ -219,17 +219,23 @@ func (s *Server) env() []string {
 		return strings.HasPrefix(kv, "DITTOFS_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_") ||
 			strings.HasPrefix(kv, "LOCALAPPDATA=") || strings.HasPrefix(kv, "APPDATA=") || strings.HasPrefix(kv, "USERPROFILE=")
 	})
-	return append(env, "HOME="+s.home, "USERPROFILE="+s.home, "LOCALAPPDATA="+filepath.Join(s.home, "local"),
-		"APPDATA="+filepath.Join(s.home, "roaming"), "XDG_CONFIG_HOME="+filepath.Join(s.home, "config"),
-		"XDG_STATE_HOME="+filepath.Join(s.home, "state"), "XDG_DATA_HOME="+filepath.Join(s.home, "data"),
-		"XDG_CACHE_HOME="+filepath.Join(s.home, "cache"), "DITTOFS_ENCRYPTION_PASSPHRASE="+s.passphrase)
+	return append(env, s.own()...)
+}
+
+// own are the variables of a child's environment that the fixture sets.
+func (s *Server) own() []string {
+	return []string{"HOME=" + s.home, "USERPROFILE=" + s.home, "LOCALAPPDATA=" + filepath.Join(s.home, "local"),
+		"APPDATA=" + filepath.Join(s.home, "roaming"), "XDG_CONFIG_HOME=" + filepath.Join(s.home, "config"),
+		"XDG_STATE_HOME=" + filepath.Join(s.home, "state"), "XDG_DATA_HOME=" + filepath.Join(s.home, "data"),
+		"XDG_CACHE_HOME=" + filepath.Join(s.home, "cache"), "DITTOFS_ENCRYPTION_PASSPHRASE=" + s.passphrase}
 }
 
 // run starts dfs start in a process group of its own, reads the API's
 // address from its log, waits until the API answers ready, signs in as the
 // administrator, and reads what this start decided.
 func (s *Server) run(ctx context.Context) error {
-	argv := []string{filepath.Join(s.bin, "dfs"), "start", "--config", s.config}
+	_ = os.Remove(s.pidFile()) // an earlier start's
+	argv := s.startCommand()
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.env()
@@ -261,10 +267,11 @@ func (s *Server) run(ctx context.Context) error {
 		s.err = s.copyLog(pipe, addr)
 		close(s.exited)
 	}()
+	s.pid = s.readPID()
 	if s.coverDir != "" {
-		marker := filepath.Join(s.coverDir, StartMarkerPrefix+strconv.Itoa(cmd.Process.Pid))
+		marker := filepath.Join(s.coverDir, StartMarkerPrefix+strconv.Itoa(s.pid))
 		if err := os.WriteFile(marker, nil, 0o644); err != nil {
-			stopGroup(cmd, true)
+			s.end(true)
 			<-s.exited
 			return fmt.Errorf("writing coverage start marker: %w", err)
 		}
@@ -277,7 +284,7 @@ func (s *Server) run(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs started, pid %d, API at %s, output in %s\n", cmd.Process.Pid, s.api, s.log.Name())
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs started, pid %d, API at %s, output in %s\n", s.pid, s.api, s.log.Name())
 	s.publishMetrics()
 	if err := s.waitReady(ctx); err != nil {
 		return err
@@ -383,32 +390,43 @@ func (s *Server) signIn(ctx context.Context) error {
 	return err
 }
 
-// discover reads what a start decides that the placeholders carry: the NFS
-// adapter's bound port. While the adapter is enabled it waits until the node
-// reports it serving, its port with it, or dfs exits, or ctx ends; an adapter
-// not enabled, as before configure enables it, leaves the port unset.
+// discover reads what a start decides that the placeholders carry: the port
+// each adapter bound.
 func (s *Server) discover(ctx context.Context) error {
 	s.nfsPort, s.smbPort = 0, 0
+	var err error
+	if s.smbPort, err = s.boundPort(ctx, "smb"); err != nil {
+		return err
+	}
+	s.nfsPort, err = s.boundPort(ctx, "nfs")
+	return err
+}
+
+// boundPort is the port the adapter protocol serves on. While the adapter is
+// enabled it waits until the node reports it serving, its port with it, or
+// dfs exits, or ctx ends; the port of an adapter not enabled, as before
+// configure enables it, is 0.
+func (s *Server) boundPort(ctx context.Context, protocol string) (int, error) {
+	name := strings.ToUpper(protocol)
 	var last apiv1.AdapterStatus // the status the last answered read held
 	for {
-		a, err := s.client.Adapters().Get(ctx, "nfs")
+		a, err := s.client.Adapters().Get(ctx, protocol)
 		if err == nil && !a.Spec.Enabled {
-			return nil
+			return 0, nil
 		}
 		if err == nil {
 			last = a.Status
 			for _, n := range a.Status.Nodes {
 				if n.State == apiv1.AdapterServing && n.Port > 0 {
-					s.nfsPort = int(n.Port)
-					return nil
+					return int(n.Port), nil
 				}
 			}
 		}
 		select {
 		case <-s.exited:
-			return fmt.Errorf("dfs exited before its NFS adapter served (%v); its output is %s", s.err, s.log.Name())
+			return 0, fmt.Errorf("dfs exited before its %s adapter served (%v); its output is %s", name, s.err, s.log.Name())
 		case <-ctx.Done():
-			return fmt.Errorf("the NFS adapter never served (last status %+v, last read %v): %w", last, err, ctx.Err())
+			return 0, fmt.Errorf("the %s adapter never served (last status %+v, last read %v): %w", name, last, err, ctx.Err())
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
@@ -450,9 +468,8 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 // shares with its grants; the fixture's lease and per-source proposal cap,
 // as the node's open_state.lease and open_state.proposals_per_source, which
 // the node reads only as it starts, so dfs is halted and started again once
-// and each setting waited on until applied; and,
-// for a fixture serving NFS, enables the NFS adapter on a port the system
-// picks, and reads that port.
+// and each setting waited on until applied; and enables the adapter of each
+// protocol the fixture serves.
 func (s *Server) configure(ctx context.Context) error {
 	users := []apiv1.UserSpec{{Name: User, UID: new(UserUID)}, {Name: User2, UID: new(User2UID)}}
 	for _, u := range s.f.Users {
@@ -539,30 +556,46 @@ func (s *Server) configure(ctx context.Context) error {
 			}
 		}
 	}
-	if !s.f.NFS.Serves() {
-		return nil
+	// SMB comes first, for the port a fixture names for it: NFS then finds
+	// that port held.
+	var err error
+	if s.f.SMB.Enabled {
+		if s.smbPort, err = s.enable(ctx, "smb", s.f.SMB.Port); err != nil {
+			return err
+		}
 	}
-	a, err := s.client.Adapters().Get(ctx, "nfs")
+	if s.f.NFS.Serves() {
+		s.nfsPort, err = s.enable(ctx, "nfs", 0)
+	}
+	return err
+}
+
+// enable enables the adapter protocol on port, or on a free one when port is
+// 0, waits until it serves, and returns the port it bound.
+func (s *Server) enable(ctx context.Context, protocol string, port int) (int, error) {
+	name := strings.ToUpper(protocol)
+	a, err := s.client.Adapters().Get(ctx, protocol)
 	if err != nil {
-		return fmt.Errorf("reading the NFS adapter: %w", err)
+		return 0, fmt.Errorf("reading the %s adapter: %w", name, err)
 	}
 	// A port found free lets cells run beside each other and
 	// beside a server already on the default port. It is set as the
 	// adapter's own, not left 0, so a Restart binds it again and a client
 	// mounted before the restart reaches the server after it.
-	port, err := freePort()
-	if err != nil {
-		return err
+	if port == 0 {
+		if port, err = freePort(); err != nil {
+			return 0, err
+		}
 	}
 	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage(strconv.Itoa(port))}}
-	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
-		return fmt.Errorf("enabling the NFS adapter: %w", err)
+	if _, err := s.client.Adapters().Put(ctx, protocol, spec, a.ETag); err != nil {
+		return 0, fmt.Errorf("enabling the %s adapter: %w", name, err)
 	}
-	if err := s.discover(ctx); err != nil {
-		return err
+	if port, err = s.boundPort(ctx, protocol); err != nil {
+		return 0, err
 	}
-	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS serves %s at %s:%d\n", Share, s.server, s.nfsPort)
-	return nil
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: %s serves %s at %s:%d\n", name, Share, s.server, port)
+	return port, nil
 }
 
 // addNamespace creates, through the API, the remote store and the
@@ -882,7 +915,7 @@ func (s *Server) Kill() error {
 		return fmt.Errorf("dfs exited on its own before Kill (%v); its output is %s", s.err, s.log.Name())
 	default:
 	}
-	stopGroup(s.cmd, true)
+	s.end(true)
 	<-s.exited
 	s.killed = true
 	return nil
@@ -901,24 +934,23 @@ func (s *Server) Halt() error {
 		return fmt.Errorf("dfs exited on its own before Halt (%v); its output is %s", s.err, s.log.Name())
 	default:
 	}
-	pid := s.cmd.Process.Pid
-	stopGroup(s.cmd, false)
+	s.end(false)
 	select {
 	case <-s.exited:
 	case <-time.After(cmp.Or(s.grace, haltGrace)):
-		stopGroup(s.cmd, true)
+		s.end(true)
 		<-s.exited
 	}
 	s.killed = true
 	if err := stopResult(false, s.err, s.log.Name()); err != nil {
 		return err
 	}
-	return s.verifyCoverage(pid)
+	return s.verifyCoverage(s.pid)
 }
 
 // Restart starts dfs again over the installation a Kill or a Halt left, and
-// signs in again. The node binds the NFS port it bound before, so a client
-// mounted before the restart reaches the server again.
+// signs in again. The node binds each adapter's port it bound before, so a
+// client mounted before the restart reaches the server again.
 //
 // ponytail: a mounted share is left as it was, though Reset's new share has
 // new handles. No cell mounts and then resets; remount in each once one
@@ -958,7 +990,6 @@ func (s *Server) Stop() error {
 		if s.cmd == nil {
 			return
 		}
-		pid := s.cmd.Process.Pid
 		// Deferred after the cleanup, so it runs first, once dfs has exited.
 		defer func() {
 			if s.logErr != nil {
@@ -970,11 +1001,11 @@ func (s *Server) Stop() error {
 		case <-s.exited:
 			early = !s.killed
 		default:
-			stopGroup(s.cmd, false)
+			s.end(false)
 			select {
 			case <-s.exited:
 			case <-time.After(s.stopGrace()):
-				stopGroup(s.cmd, true)
+				s.end(true)
 				<-s.exited
 			}
 		}
@@ -983,7 +1014,7 @@ func (s *Server) Stop() error {
 		}
 		s.stopErr = stopResult(early, s.err, s.log.Name())
 		if s.stopErr == nil {
-			s.stopErr = s.verifyCoverage(pid)
+			s.stopErr = s.verifyCoverage(s.pid)
 		}
 	})
 	return s.stopErr

@@ -48,7 +48,7 @@ func startFixture(ctx context.Context, f registry.Fixture, _ []string, bin, out 
 
 // cellFixture is fixture f with a cell's matrix values filled in.
 func cellFixture(f registry.Fixture, vals map[string]string) (registry.Fixture, error) {
-	for _, s := range []*string{&f.Server, &f.Profile, &f.NFS.Version, &f.NFS.Options, &f.SMB.Encryption, &f.Shares, &f.Squash, &f.Lease, &f.Reset} {
+	for _, s := range []*string{&f.Server, &f.Profile, &f.NFS.Version, &f.NFS.Options, &f.Shares, &f.Squash, &f.Lease, &f.Reset} {
 		v, err := replace(*s, vals, nil, nil)
 		if err != nil {
 			return f, err

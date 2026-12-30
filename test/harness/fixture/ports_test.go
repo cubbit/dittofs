@@ -39,11 +39,13 @@ func TestFreePortIsBelowTheEphemeralRange(t *testing.T) {
 	}
 }
 
-// Catches freePort naming the SMB adapter's port, which no socket holds in a
-// fixture and the node refuses to the NFS adapter.
-func TestFreePortInSkipsTheSMBAdaptersPort(t *testing.T) {
-	if got, err := freePortIn(smbPort, smbPort+1); err == nil {
-		t.Errorf("freePortIn names %d, the SMB adapter's port", got)
+// Catches freePort naming an adapter's default port, which no socket holds
+// while the adapter is disabled and the node refuses to the other one.
+func TestFreePortInSkipsTheAdaptersDefaults(t *testing.T) {
+	for _, port := range []int{12049, 12445} { // NFS's and SMB's
+		if got, err := freePortIn(port, port+1); err == nil {
+			t.Errorf("freePortIn names %d, an adapter's default", got)
+		}
 	}
 }
 

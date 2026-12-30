@@ -400,7 +400,7 @@ it moved into `tests.yml`. A
 fixture sets no variables: it gives its values as placeholders (§4.2), and a suite that needs one in
 a variable puts it in its `env`, as `fio-verify` puts `{mount}` in `BENCH_DIR`. A secret never goes
 on a command line, where any user can read it while the process runs: the server started under
-`sudo` for port 445 gets the admin's password from `dt`'s environment, through
+`sudo` for port 445 gets its storage key's passphrase from `dt`'s environment, through
 `sudo -n --preserve-env=NAME`.
 
 ## 4. Design
@@ -603,7 +603,7 @@ suites:
     matrix: { profile: [badger-s3] }
     fixture:
       profile: "{profile}"
-      smb: { encryption: preferred, port: 445 }   # WPTS connects to 445 only
+      smb: { port: 445 }                          # WPTS connects to 445 only
       shares: test/smb-conformance/shares.yaml    # the 8 shares and their flags, as data
     templates: test/smb-conformance/ptfconfig/*.template   # WPTS's own config, filled in by dt
     volumes: { "{out}/config": /data/fileserver }
@@ -895,7 +895,7 @@ carry a script that builds it.
 | `server` | `dfs` (the default), or `knfsd` for the pynfs comparison: the kernel's NFS server, serving NFSv4.0, 4.1 and 4.2 over TCP on 2049, its `{nfs-port}`, and not NFSv3. `rpc.nfsd` still reads the host's `/etc/nfs.conf` for the rest, so a listener it adds there, such as RDMA's, is the host's. It exports a tmpfs of its own to `{server}` alone, as the NFSv4 root, with `/export` in it, since the kernel won't export the overlay file system a container's `/tmp` is. Where the kernel's tmpfs has no POSIX ACLs, as Docker Desktop's, the server has none either, and pynfs's ACL tests skip, which the cell reports. A `knfsd` fixture sets `nfs: export`, and at most `squash: none` and `lease`; it gives `{server}` and `{nfs-port}`, and no `{bin}`. It implies `root`, `knfsd` and `port:2049` (below), so the kernel's server that `dt` starts and stops is its own. It fails when the kernel's list of versions lacks one of the three, since `rpc.nfsd` only logs a version the kernel refuses. It sets the server's grace period to 10 seconds, the least, and waits it out before the first test. The lease and grace times are the kernel's for every server on that network stack, so `dt` restores them when it stops the server |
 | `profile` | The store profile: `memory`, `badger` or `badger-s3`. Required for a `dfs` fixture. For an S3 profile `dt` creates the bucket |
 | `nfs` | Mount the share over NFS at this version (`3`, `4`, `4.1`), or `{ version, options }` with mount options, which may be a `matrix` placeholder (#3008's named option sets are one axis). An NFSv3 mount adds `nolock`, except from a namespaced `client`, which has NLM of its own. A `nolock` mount answers every lock in the client, so a test of NFSv3 locking runs from a namespaced `client`, or it tests the client rather than the server. In the mapping the version may be left out, for options that name it: their `vers=` gives it, and with none the kernel negotiates it, as cthon04's `default` set does. `export` exports the share without a mount, for pynfs and nfstest, which mounts by itself |
-| `smb` | `true` enables the SMB adapter; `{ encryption: preferred }` also sets SMB encryption; `{ port: 445 }` serves SMB on that port rather than a free one, for WPTS, which connects over TCP to 445 whatever its configuration says, and smbtorture, whose multichannel test opens its extra connections to 445 whatever `-p` gives, so `dt` starts that server as the user with one capability, `CAP_NET_BIND_SERVICE`, held as an ambient capability: `sudo -n setpriv --reuid=UID --regid=GID --init-groups --inh-caps=+net_bind_service --ambient-caps=+net_bind_service -- {bin}/dfs ...` (§3). Nothing on the host changes, so nothing needs restoring. A file capability on `{bin}/dfs` would put the binary in secure mode, where Go prints no trace when the server panics, and lowering `net.ipv4.ip_unprivileged_port_start` would let every process on the host bind low ports; `{ mount: true }` mounts the first share at `{mount}` as `{user}`, on the fixture's SMB port, with the machine's own SMB client, which must then report it mounted at SMB 3.1.1, or at `{ dialect: ... }` when the fixture sets one, the dialect `dt` prints, as an NFS mount's version is: `mount.cifs` on Linux, as root, asked for `vers=3.1.1` or that dialect, the only client that can be asked for one, with `{password}` in a credentials file; `mount_smbfs` on macOS, as the user `dt` runs as, whose mount it then is, with `{password}` in the share's URL, the only way it takes one but a terminal's prompt, so on its command line while it runs, and its dialect from `smbutil statshares`; and on Windows `New-SmbMapping -TcpPort`, as that user, on the last free drive letter, then `{mount}`, with `{password}` from the environment, and its dialect from `Get-SmbConnection`. A fixture mounts its share over NFS or over SMB, not both |
+| `smb` | `true` enables the SMB adapter; `{ port: 445 }` serves SMB on that port rather than a free one, for WPTS, which connects over TCP to 445 whatever its configuration says, and smbtorture, whose multichannel test opens its extra connections to 445 whatever `-p` gives, so `dt` starts that server as the user with one capability, `CAP_NET_BIND_SERVICE`, held as an ambient capability: `sudo -n --preserve-env=NAMES setpriv --reuid=UID --regid=GID --init-groups --inh-caps=+net_bind_service --ambient-caps=+net_bind_service -- {bin}/dfs ...` (§3), on Linux alone. `dt` stops and kills that server by its own pid, which is written as it starts, since the user can't signal the `sudo` above it. Nothing on the host changes, so nothing needs restoring. A file capability on `{bin}/dfs` would put the binary in secure mode, where Go prints no trace when the server panics, and lowering `net.ipv4.ip_unprivileged_port_start` would let every process on the host bind low ports; `{ mount: true }` mounts the first share at `{mount}` as `{user}`, on the fixture's SMB port, with the machine's own SMB client, which must then report it mounted at SMB 3.1.1, or at `{ dialect: ... }` when the fixture sets one, the dialect `dt` prints, as an NFS mount's version is: `mount.cifs` on Linux, as root, asked for `vers=3.1.1` or that dialect, the only client that can be asked for one, with `{password}` in a credentials file; `mount_smbfs` on macOS, as the user `dt` runs as, whose mount it then is, with `{password}` in the share's URL, the only way it takes one but a terminal's prompt, so on its command line while it runs, and its dialect from `smbutil statshares`; and on Windows `New-SmbMapping -TcpPort`, as that user, on the last free drive letter, then `{mount}`, with `{password}` from the environment, and its dialect from `Get-SmbConnection`. A fixture mounts its share over NFS or over SMB, not both |
 | `shares` | A file of shares and their settings, as data (below); the default is one share, `/export` |
 | `users` | UIDs to create, each with a read-write grant on every share; `self` is the user `dt` runs as, in its own group, so a suite's tests run under an ordinary user's permissions rather than root's. `dt` running as root, as in `dtc`, has no such user to give, and a fixture with `self` doesn't start: run `dt` there as an ordinary user with passwordless sudo |
 | `groups` | GIDs, from 1 to 65533, to create a group record each, with no members: an AUTH_SYS caller's claimed gid is its group only where a record holds it, so a suite whose callers claim gids names them here, as pjdfstest does |
@@ -908,9 +908,8 @@ carry a script that builds it.
 
 There is no field for a setup script. A suite that needs something these fields can't say gets a
 new field in `dt`, with a test, so the setup stays in one place that has tests. WPTS shows this
-works: its 8 shares are plain `dfsctl share create` flags, and its encryption is one adapter
-setting. The client namespaces are the same case: they replace the shell that builds them today,
-for e2e's NLM interop driver (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
+works: its 8 shares are plain `dfsctl share create` flags. The client namespaces are the same
+case: they replace the shell that builds them today, for e2e's NLM interop driver (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
 cthon04 and nfstest, and none of it needs a test account of its own, since `dt` already runs as an
 ordinary user with passwordless sudo (§3).
 
@@ -999,7 +998,7 @@ The fixture gives the command these placeholders:
 
 Before the first test, the fixture checks itself, and a failed check ends the cell with exit 2,
 never a pass (R10):
-- the server answers;
+- the server answers, and each adapter the fixture enables serves;
 - with `kerberos`, its KDC answers before the server starts, and `{server}`, a name then, reaches
   the server's SMB port;
 - an S3 profile's bucket accepts a write and a read;

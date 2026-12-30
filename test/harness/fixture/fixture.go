@@ -99,7 +99,8 @@ type Server struct {
 	shareIDs     map[string]string // each share's ID, by name
 	log          *os.File          // dfs.log, dfs init's and dfs start's output
 
-	cmd     *exec.Cmd // dfs start, while it runs
+	cmd     *exec.Cmd // dfs start, or the sudo above it, while it runs
+	pid     int       // dfs's own
 	exited  chan struct{}
 	err     error // what cmd's Wait returned, once exited is closed
 	logErr  error // the first write to dfs.log that failed, in this run or an earlier one; set as a run ends

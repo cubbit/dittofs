@@ -57,9 +57,9 @@ func TestNetwork(t *testing.T) {
 
 // What dt itself sets up in fixtures, and what it doesn't yet.
 func TestUnsupported(t *testing.T) {
-	mountsHere, kerberosHere, kerberosMount := "only on Linux", "Kerberos only for SMB or NFS on Linux", "only on Linux"
+	mountsHere, kerberosHere, kerberosMount, lowPortHere := "only on Linux", "Kerberos only for SMB or NFS on Linux", "only on Linux", "a port below 1024 only on Linux"
 	if runtime.GOOS == "linux" {
-		mountsHere, kerberosHere, kerberosMount = "", "", "no share over Kerberos"
+		mountsHere, kerberosHere, kerberosMount, lowPortHere = "", "", "no share over Kerberos", ""
 	}
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -73,9 +73,8 @@ func TestUnsupported(t *testing.T) {
 		{registry.Fixture{Profile: "memory", Server: "ganesha"}, "ganesha fixture"},
 		{registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "4.1"}}, mountsHere},
 		{registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "4.2"}}, "mount NFS 4.2"},
-		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Encryption: "preferred", Port: 445}, Shares: "s.yaml", Reset: "each"}, ""},
-		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Encryption: "{enc}"}, Reset: "{reset}"}, ""},
-		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Encryption: "required"}}, `SMB encryption "required"`},
+		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Port: 445}, Shares: "s.yaml", Reset: "each"}, lowPortHere},
+		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Port: 1024}, Reset: "{reset}"}, ""},
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, ""},
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}, NFS: registry.NFS{Version: "4.1"}}, "both NFS and SMB"},
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, Kerberos: true}, kerberosHere},
@@ -87,5 +86,9 @@ func TestUnsupported(t *testing.T) {
 		if got := NotSetUp(&tc.f, runtime.GOOS); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%+v: %q, want %q", tc.f, got, tc.want)
 		}
+	}
+	low := registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Port: 445}}
+	if got := NotSetUp(&low, "darwin"); !strings.Contains(got, "a port below 1024 only on Linux") {
+		t.Errorf("SMB on 445 on macOS: %q, want it refused, since no setpriv is there", got)
 	}
 }
