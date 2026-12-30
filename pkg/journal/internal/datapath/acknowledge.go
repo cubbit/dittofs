@@ -791,7 +791,6 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			continue
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
-			steps++
 			// Held again since a settle wait — a failed window re-holding
 			// older bytes — the segment owes a new wait once the repack
 			// moves them, for a retried write over them may be pending.
@@ -804,10 +803,28 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			// A retirement of the segment by the repack's own pass answers
 			// gone, which the next look waits for.
-			if _, err := c.Repack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
+			out, err := c.runRepack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}})
+			if err != nil {
 				return err
 			}
-			continue
+			if !out.ClaimRefused {
+				steps++
+				continue
+			}
+			// Another path holds the segment's claim, so the pass moved
+			// nothing: the retirement worker takes it to read a candidate
+			// again, and a class-mate's sweep can hold the segment meanwhile.
+			// The look spends no step and waits for the claim's release or
+			// the retirement it leads to. A release since the refusal is
+			// already in gone, whose registration precedes every look.
+			if c.ackParked != nil {
+				c.ackParked(seg)
+			}
+			again, werr := c.waitRetired(ctx, seg, gone)
+			if again {
+				continue
+			}
+			return werr
 		}
 		if !settled {
 			// A segment is unlinked only once the records that may describe
@@ -1060,7 +1077,8 @@ func (c *Core) closeAcked(seg core.SegmentID) error {
 
 // ackRetireSteps bounds retireAcked's looks that change one segment: one
 // closes it, one repacks its live records, and one retires it. A look that
-// ends on a claim released without a retirement spends none.
+// ends on a claim released without a retirement spends none, and neither does
+// one whose repack another path's claim shut out.
 const ackRetireSteps = 3
 
 // retiredAnswer is what a waited-on retirement, or a claim released without

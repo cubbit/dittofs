@@ -1421,15 +1421,21 @@ func (c *Core) Retire(id core.SegmentID, reason segment.Reason) (segment.Retirem
 // tracer whose ending carries its attributes, which would wrap the work
 // instead.
 func (c *Core) Repack(ctx context.Context, budget int64, scope reclaim.Scope) (int64, error) {
+	out, err := c.runRepack(ctx, budget, scope)
+	return out.Freed, err
+}
+
+// runRepack is Repack answering the pass's whole outcome.
+func (c *Core) runRepack(ctx context.Context, budget int64, scope reclaim.Scope) (reclaim.Outcome, error) {
 	if c.closed() {
-		return 0, core.ErrClosed
+		return reclaim.Outcome{}, core.ErrClosed
 	}
 	// A pass at the journal's capacity needs a spare to copy into, and the
 	// spares a roll frees arrive only once the seals it left behind settle.
 	// Wait them out before the pass, so it does not stop short for want of a
 	// spare the seals are about to free.
 	if err := c.streams.WaitSeals(ctx); err != nil {
-		return 0, err
+		return reclaim.Outcome{}, err
 	}
 	out, err := c.repack.Run(ctx, budget, scope)
 	// The pass's copies may have rolled their streams, leaving the seals of
@@ -1449,7 +1455,7 @@ func (c *Core) Repack(ctx context.Context, budget int64, scope reclaim.Scope) (i
 			slog.Int64("freed", out.Freed))
 		end(err)
 	}
-	return out.Freed, err
+	return out, err
 }
 
 // deferredLossOf maps one registry entry of the durability layer's deferred
