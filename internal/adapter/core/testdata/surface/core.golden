@@ -234,6 +234,8 @@ type Op struct {
 	MaxMembers int
 
 	Unannounced bool
+
+	FailsRelated bool
 }
 
 type OpTable struct {

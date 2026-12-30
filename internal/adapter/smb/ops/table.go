@@ -39,6 +39,9 @@ func Table(h *Handlers) *core.OpTable {
 	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandTreeConnect} {
 		t.Ops[setup].Unannounced = true
 	}
+	for _, maker := range []uint32{wire.CommandTreeConnect, wire.CommandCreate} {
+		t.Ops[maker].FailsRelated = true
+	}
 	return t
 }
 

@@ -471,6 +471,8 @@ func (p *Protocol) ops() []*core.Op {
 			Versions: both,
 			Needs:    core.NeedsTree,
 			Role:     core.RoleContext,
+			// The Create after it runs on its handle.
+			FailsRelated: true,
 			Decode: core.Bind(
 				decodeHandle, noBound[handleReq], nil, nil, handleOf, putFH, encodeNothing[empty]),
 		},
