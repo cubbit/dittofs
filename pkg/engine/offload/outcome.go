@@ -40,8 +40,9 @@ func (f *Failures) Failed(file entity.FileID) int {
 }
 
 // Reset forgets file's failed passes, and answers the count it forgot: a pass
-// that ends the file Done does, and the binding does for a file it removes,
-// which no pass will offer again.
+// that ends the file Done does, and the binding's offload source will for a
+// file it removes, which no pass offers again; until it does, a removed
+// failing file stays counted.
 func (f *Failures) Reset(file entity.FileID) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

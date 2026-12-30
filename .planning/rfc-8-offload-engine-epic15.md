@@ -1097,7 +1097,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   seven of the eight series, named for epic 11's fields: passes by `done`, `retry` or
   `throttled`, each state's time as a count and a sum on the pass's clock, failed tries by
   state, attempts abandoned once their intent was tried and the abandonments that succeeded,
-  the failing files as a gauge read from `Failures` (the binding `Reset`s a file it removes), and the commits refused
+  the failing files as a gauge read from `Failures` (epic 16's offload source `Reset`s a file it removes; until then a removed failing file stays counted), and the commits refused
   `entity.ErrNoIntent`, which moves to `entity` with an alias in `pkg/metadata`. `Deps.Tracer`
   opens `engine.offload_pass` with no attribute, so an unsampled span allocates nothing. The O1
   crash row's legs are subtests, each with its own entry under epic 16's issue, since the

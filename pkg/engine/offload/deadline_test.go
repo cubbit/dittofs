@@ -144,7 +144,19 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 			return offload.PutDeadline(c.p.MaxAge, h.size)
 		}},
 		{"commit", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "commit", h} }, metaBound},
+		// The commit's guards take its deadline too: a hang there is the
+		// commit state's.
+		{"commit/guard", func(c *carving, h *hang) {
+			guard := c.p.Guard
+			c.p.Guard = func(ctx context.Context, ids []entity.FileID) (func(), error) {
+				if h.first() {
+					return nil, h.hold(ctx)
+				}
+				return guard(ctx, ids)
+			}
+		}, metaBound},
 	} {
+		state, _, _ := strings.Cut(r.state, "/")
 		t.Run(r.state, func(t *testing.T) {
 			f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 120, shortFile)
 			h := newHang(t)
@@ -165,10 +177,16 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 				h.open()
 				t.Fatalf("the pass outlived its %s deadline; released, it answered %v", r.state, <-done)
 			}
-			if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, offload.ErrDeadline) || !strings.Contains(rs[0].Err.Error(), r.state) {
-				t.Fatalf("results %v, want the file Retry with the %s deadline", rs, r.state)
+			if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, offload.ErrDeadline) || !strings.Contains(rs[0].Err.Error(), state) {
+				t.Fatalf("results %v, want the file Retry with the %s deadline", rs, state)
 			}
 			stillDirty(t, f, id, content)
+			if state == "commit" {
+				// A guard or commit that passed its deadline still times its stay.
+				if st := c.p.Stats.Pipeline().PipelineStateSeconds["commit"]; st.Count != 1 || st.Total != offload.MetadataDeadline {
+					t.Errorf("PipelineStateSeconds[commit] %+v, want one stay of %v", st, offload.MetadataDeadline)
+				}
+			}
 			// A block the hung attempt named, put or about to be, is named by
 			// an intent the pass then abandoned, so no orphan outlives it.
 			h.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"sync"
@@ -28,9 +29,8 @@ func unsampled(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, 
 
 func endNothing(error) {}
 
-// failCapture makes c's capture fail with err before it reaches the engine,
-// a fault around the real capture: the pass offers nothing and ends every
-// file Retry with err.
+// failCapture puts a fault in c's capture's place, failing every call with
+// err: the pass offers nothing and ends every file Retry with err.
 func failCapture(c *carving, err error) {
 	c.p.Capture = func(context.Context, []entity.FileID) ([]journal.Capture, func(), error) {
 		return nil, nil, err
@@ -191,7 +191,13 @@ type delays struct {
 	clk *sim.TestClock
 }
 
+func (s delays) CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
+	s.clk.Advance(carveStay)
+	return s.Store.CoveringRecords(ctx, share, file, off, n)
+}
+
 const (
+	carveStay   = 6 * time.Second // each covering lookup's
 	captureStay = 1 * time.Second
 	intentStay  = 2 * time.Second
 	putStay     = 3 * time.Second
@@ -261,12 +267,13 @@ func TestPipelineSeriesOfAPass(t *testing.T) {
 			t.Errorf("PipelineStateSeconds[%s] %+v, want one stay of %v", state, st, want)
 		}
 	}
-	for _, state := range []string{"carve", "assemble"} {
-		if st := got.PipelineStateSeconds[state]; st.Count != 1 || st.Total != 0 {
-			t.Errorf("PipelineStateSeconds[%s] %+v, want one stay of no time: no port of it advanced the clock", state, st)
-		}
+	if st := got.PipelineStateSeconds["carve"]; st.Count != 1 || st.Total != carveStay {
+		t.Errorf("PipelineStateSeconds[carve] %+v, want one stay of %v: its one covering lookup", st, carveStay)
 	}
-	if want := map[string]time.Duration{"carve": 0, "assemble": 0, "put": putStay, "commit": commitStay}; !maps.Equal(got.StageBusy(), want) {
+	if st := got.PipelineStateSeconds["assemble"]; st.Count != 1 || st.Total != 0 {
+		t.Errorf("PipelineStateSeconds[assemble] %+v, want one stay of no time: no port of it advanced the clock", st)
+	}
+	if want := map[string]time.Duration{"carve": carveStay, "assemble": 0, "put": putStay, "commit": commitStay}; !maps.Equal(got.StageBusy(), want) {
 		t.Errorf("StageBusy %v, want %v: each stage's busy time, no other state's", got.StageBusy(), want)
 	}
 	if len(got.PipelineRetries) != 0 || got.AttemptsAbandoned != 0 || got.IntentsAbandoned != 0 || got.IntentMissing != 0 || got.FailingFiles != 0 {

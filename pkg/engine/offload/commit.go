@@ -70,21 +70,15 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	began := d.Clock.Now()
 	cctx, release := bounded(ctx, d.Clock, metadataDeadline, stateCommit)
 	defer release()
-	observed := false
-	defer func() {
-		if !observed { // a guard that failed or passed its deadline
-			a.tally.observe(stateCommit, d.Clock.Now().Sub(began))
-		}
-	}()
 	unlock, err := p.Guard(cctx, ids)
 	if err != nil {
+		a.tally.observe(stateCommit, d.Clock.Now().Sub(began))
 		a.tally.retry(stateCommit)
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, past(cctx, err))
 	}
 	res, err := d.Store.Commit(cctx, bc)
 	unlock()
 	a.tally.observe(stateCommit, d.Clock.Now().Sub(began))
-	observed = true
 	if err != nil {
 		a.tally.retry(stateCommit)
 		if errors.Is(err, entity.ErrNoIntent) {

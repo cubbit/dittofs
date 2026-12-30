@@ -126,7 +126,7 @@ func (t *PipelineStats) add(b PipelineStats) {
 	}
 	t.AttemptsAbandoned += b.AttemptsAbandoned
 	t.IntentsAbandoned += b.IntentsAbandoned
-	t.FailingFiles = b.FailingFiles
+	t.FailingFiles = b.FailingFiles // a gauge: copied, not summed; addPipeline sets it
 	t.IntentMissing += b.IntentMissing
 }
 

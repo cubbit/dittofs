@@ -79,7 +79,6 @@ func carve(ctx context.Context, d Deps, p Pass, t *PipelineStats, offers []journ
 // carveState is one pass's Carve state: its one buffer of Max bytes, and the
 // series it has gathered.
 type carveState struct {
-	emitted time.Duration // spent in emit across the pass: not carve time
 	d       Deps
 	p       Pass
 	budget  entity.Budget
@@ -88,6 +87,7 @@ type carveState struct {
 	buf     []byte
 	most    int // the most refs one chunk's commit may replace, within K with its block's and file's keys
 	stats   CarverStats
+	emitted time.Duration // spent in emit across the pass: not carve time
 }
 
 // run carves dirty stretch s of offer o, the file's next stretch starting at
@@ -234,8 +234,9 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 			}
 			at := c.d.Clock.Now()
 			emitErr = c.emit(info)
-			emitted += c.d.Clock.Now().Sub(at)
-			c.emitted += c.d.Clock.Now().Sub(at)
+			spent := c.d.Clock.Now().Sub(at)
+			emitted += spent
+			c.emitted += spent
 			if emitErr != nil {
 				return emitErr
 			}

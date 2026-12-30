@@ -37,9 +37,11 @@ var errDeadline = errors.New("offload: a state passed its deadline")
 // inside the journal's OffloadMany callback, in a report, an offered read or
 // the fold, is not bounded, since those journal ports take no context and the
 // pass cannot return from the callback while a call of it still runs. Bound
-// them once the journal's ports take a context. Each bound arms a timer on
-// the clock that outlives an early release, one per covering lookup; bound a
-// carve once if a profile shows them.
+// them once the journal's ports take a context.
+//
+// ponytail: each bound arms a timer on the clock that outlives an early
+// release, one per covering lookup. Bound a carve once if a profile shows
+// them.
 func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	fired, done := clk.After(d), make(chan struct{})
@@ -59,9 +61,10 @@ func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (con
 }
 
 // past is err, named as its state's deadline when ctx, a bounded one, ended
-// there.
+// there and err is the context's end; a store's own error is left as it is.
 func past(ctx context.Context, err error) error {
-	if c := context.Cause(ctx); err != nil && errors.Is(c, errDeadline) {
+	ended := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if c := context.Cause(ctx); ended && errors.Is(c, errDeadline) {
 		return fmt.Errorf("%w: %w", c, err)
 	}
 	return err
