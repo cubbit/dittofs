@@ -292,7 +292,7 @@ func TestAHeldPortOnAnAddedAddressChangesNothing(t *testing.T) {
 			return err
 		}
 		err = srv.Reconfigure(context.Background(), next)
-		if err != nil && strings.Contains(err.Error(), netip.AddrPortFrom(netip.IPv6Loopback(), pa).String()) {
+		if err != nil && strings.Contains(err.Error(), `listener ["a"] on `+netip.AddrPortFrom(netip.IPv6Loopback(), pa).String()) {
 			_ = held.Close()
 			_ = srv.Stop(context.Background())
 			return err // another process holds listener a's port, so b's was never tried
