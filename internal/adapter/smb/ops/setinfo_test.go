@@ -41,6 +41,7 @@ const (
 
 const (
 	statusDirectoryNotEmpty  core.Status = 0xC0000101
+	statusInvalidEaName      core.Status = 0x80000013
 	statusEaListInconsistent core.Status = 0x80000014
 	statusEAsNotSupported    core.Status = 0xC000004F
 )
@@ -497,7 +498,6 @@ func TestSetFullEa(t *testing.T) {
 		{"three, two of one name", eaSet([2]string{"one", "1"}, [2]string{"two", "2"}, [2]string{"ONE", "3"}), 0, []vfs.Op{vfs.OpChangeXattrs}, map[string]string{"one": "3", "two": "2"}},
 		{"one removed and one never there", eaSet([2]string{"Two", ""}, [2]string{"none", ""}), 0, []vfs.Op{vfs.OpChangeXattrs}, map[string]string{"one": "3"}},
 		{"two too long together", eaSet([2]string{"a", long}, [2]string{"b", long}), 0xC0000050, []vfs.Op{vfs.OpChangeXattrs}, map[string]string{"one": "3"}},
-		{"one with no name", eaSet([2]string{"a", "1"}, [2]string{"", "2"}), statusObjectNameInvalid, []vfs.Op{vfs.OpChangeXattrs}, map[string]string{"one": "3"}},
 		{"cut short", eaSet([2]string{"a", "1"}, [2]string{"b", "2"})[:21], statusEaListInconsistent, nil, map[string]string{"one": "3"}},
 		{"shorter than an entry", []byte{0, 0, 0}, statusEaListInconsistent, nil, map[string]string{"one": "3"}},
 		{"more than a file may hold", eaList(1025), statusEaListInconsistent, nil, map[string]string{"one": "3"}},
@@ -514,6 +514,37 @@ func TestSetFullEa(t *testing.T) {
 			t.Errorf("a list of %s leaves %.80q, %v; want %q", c.name, fmt.Sprint(left), err, c.left)
 		}
 	}
+
+	// MS-FSCC 2.4.16's names and flags, each refused behind an entry that is well.
+	names := []string{"", strings.Repeat("n", 255)}
+	for c := range byte(' ') {
+		names = append(names, "a"+string(rune(c))+"b")
+	}
+	for _, c := range `\/:*?"<>|,+=[];` {
+		names = append(names, "a"+string(c)+"b")
+	}
+	for _, name := range names {
+		if status := f.sets(t, id, setFullEa, eaSet([2]string{"a", "1"}, [2]string{name, "2"})); status != statusInvalidEaName {
+			t.Errorf("an attribute named %q: status %#x, want %#x", name, uint32(status), uint32(statusInvalidEaName))
+		}
+	}
+	for flags := range 256 {
+		one := eaSet([2]string{"f", "1"})
+		one[4] = byte(flags) // after NextEntryOffset
+		want, due := statusInvalidEaName, []vfs.Op(nil)
+		if flags == 0 || flags == 0x80 { // none, and FILE_NEED_EA
+			want, due = 0, []vfs.Op{vfs.OpChangeXattrs}
+		}
+		if status := f.sets(t, id, setFullEa, one, due...); status != want {
+			t.Errorf("an attribute of flags %#x: status %#x, want %#x", flags, uint32(status), uint32(want))
+		}
+	}
+	for _, name := range []string{strings.Repeat("n", 254), "user.a b~\x7f", "m\u00fcnchen"} {
+		if status := f.sets(t, id, setFullEa, eaSet([2]string{name, "1"}), vfs.OpChangeXattrs); status != 0 {
+			t.Errorf("an attribute named %q: status %#x, want success", name, uint32(status))
+		}
+	}
+
 	f.make(t, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("f")})
 	id = f.open(t, "l", writeEAs, reparsePoint)
 	if status := f.sets(t, id, setFullEa, eaSet([2]string{"a", "1"})); status != statusEAsNotSupported {
@@ -660,6 +691,14 @@ func TestAnErrorOfASetIsAnswered(t *testing.T) {
 		f.Faults.Fail(op, &vfs.Delay{Cause: vfs.DelayResources})
 		if status := f.sets(t, id, class, info, op); status != statusInsufficientResources {
 			t.Errorf("class %d, its call failed: status %#x, want %#x", class, uint32(status), uint32(statusInsufficientResources))
+		}
+	}
+
+	// An open the service no longer has loses its entry: the second set makes no call.
+	f.Faults.Fail(vfs.OpSetAttr, &vfs.StateError{Kind: vfs.StateBadState})
+	for _, due := range [][]vfs.Op{{vfs.OpSetAttr}, nil} {
+		if status := f.sets(t, id, setEndOfFile, le(uint64(0)), due...); status != statusFileClosed {
+			t.Errorf("a set through an open that is gone, %d calls due: status %#x, want %#x", len(due), uint32(status), uint32(statusFileClosed))
 		}
 	}
 }

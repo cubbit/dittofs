@@ -195,7 +195,9 @@ func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, 
 	}
 	// name::$DATA names a file's data, which a directory has none of.
 	req.NonDirectory = req.NonDirectory || form == pathData
-	req.Create.Xattrs = xattrs(a.Asked.EAs)
+	if req.Create.Xattrs, err = xattrs(a.Asked.EAs); err != nil {
+		return refuse(err)
+	}
 	if w := a.Asked.TimeWarp; w != nil {
 		req.Snapshot = translate.SnapshotToken(w.Timestamp)
 	}
@@ -263,14 +265,25 @@ func descriptorError(err error) error {
 }
 
 // xattrs is the attributes that eas, a CREATE's or a SET_INFO's list, names, each a
-// copy, since the request's bytes go back to their pool. An entry's Flags are
-// dropped: the store keeps none.
-func xattrs(eas []createEA) []vfs.Xattr {
+// copy, since the request's bytes go back to their pool, or errEAName for one that
+// MS-FSCC 2.4.16 allows no file. An entry's Flags are dropped: the store keeps none.
+func xattrs(eas []createEA) ([]vfs.Xattr, error) {
 	var xs []vfs.Xattr
 	for _, ea := range eas {
+		if !eaNamed(ea.Name) || ea.Flags&^needEA != 0 {
+			return nil, fmt.Errorf("%w: %q, flags %#x", errEAName, ea.Name, ea.Flags)
+		}
 		xs = append(xs, vfs.Xattr{Name: bytes.Clone(ea.Name), Value: bytes.Clone(ea.Value)})
 	}
-	return xs
+	return xs, nil
+}
+
+// eaNamed reports whether an extended attribute may be given name over SMB. NFS
+// may give it others, which a query shows.
+func eaNamed(name []byte) bool {
+	return len(name) > 0 && len(name) <= maxEAName && !bytes.ContainsFunc(name, func(r rune) bool {
+		return r < ' ' || strings.ContainsRune(`\/:*?"<>|,+=[];`, r)
+	})
 }
 
 // unservedContexts refuses the contexts of a CREATE that may not stand
