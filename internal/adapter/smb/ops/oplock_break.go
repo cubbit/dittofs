@@ -20,9 +20,13 @@ var (
 	errOplockLevel   = errors.New("smb: an acknowledgement at a level the oplock's break did not offer")
 )
 
-// allCaching is what no break leaves, so the service refuses an acknowledgement that
-// keeps it: it stands for a level or a state that means nothing.
+// allCaching is a batch oplock's. No break leaves it, so the service refuses an
+// acknowledgement that keeps it: there it stands for a level or a state that means
+// nothing.
 const allCaching = vfs.GrantRead | vfs.GrantWrite | vfs.GrantHandle
+
+// leaseStates is every bit of a lease's state that MS-SMB2 defines.
+const leaseStates = wire.LeaseReadCaching | wire.LeaseHandleCaching | wire.LeaseWriteCaching
 
 // oplockBreak ends the break its request acknowledges, a lease's or an oplock's, at
 // the caching its client keeps (MS-SMB2 3.3.5.22.1, 3.3.5.22.2). One refused for that
@@ -36,7 +40,11 @@ func (h *Handlers) oplockBreak(ctx context.Context, r *core.Request, a wire.Brea
 		if b == nil {
 			return refuse(errNoLeaseBreak)
 		}
-		switch err := h.acknowledge(ctx, r, b, leaseKind(a.Lease.LeaseState)); {
+		to := leaseKind(a.Lease.LeaseState)
+		if a.Lease.LeaseState&^leaseStates != 0 {
+			to = allCaching
+		}
+		switch err := h.acknowledge(ctx, r, b, to); {
 		case errors.Is(err, errNoBreak):
 			return refuse(errNoLeaseBreak)
 		case errors.Is(err, vfs.ErrInvalid):
@@ -97,11 +105,8 @@ func (h *Handlers) acknowledge(ctx context.Context, r *core.Request, b *protocol
 	return err
 }
 
-// leaseKind is the caching a lease's state names.
+// leaseKind is the caching a lease's state names, a bit of no meaning left out.
 func leaseKind(s wire.LeaseState) vfs.GrantKind {
-	if s&^(wire.LeaseReadCaching|wire.LeaseHandleCaching|wire.LeaseWriteCaching) != 0 {
-		return allCaching
-	}
 	k := vfs.GrantNone
 	if s&wire.LeaseReadCaching != 0 {
 		k |= vfs.GrantRead

@@ -457,17 +457,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		req.Want, req.Lease, req.Durability = openstate.GrantNone, vfs.LeaseKey{}, entity.DurabilityNone
 	}
 	a.sequenced = true // open state judges the owner's number from here on
-	// decision: the request's Conn is left empty, as vfs.Call carries no
-	// principals of the other sessions signed in on the caller's connection:
-	// an SMB open joins an existing lease only when its own principal is one
-	// of the lease's openers', and any other is granted no grant. That fails
-	// closed, costing a second user on one connection the shared cache.
-	// Fill Conn once OpenRequest carries those principals, from the SMB adapter.
 	o, err := fs.opens.Open(ctx, who, keyOf(f), openstate.OpenRequest{
 		Unlinked: f.Nlink == 0 && !f.IsDir(), Via: fileOf(via), Name: req.Name,
 		Privileged: req.Backup && a.caller.Privileged, Access: access, Deny: req.Deny, Overwrites: overwrite, DeleteOnClose: req.DeleteOnClose,
 		Loss: fs.engine.LossSeq(f.Share, f.ID), Owner: req.Owner, Seqs: req.Seqs,
-		Lease: req.Lease, Parent: req.Parent, Epoch: req.Epoch, Want: req.Want,
+		Lease: req.Lease, Parent: req.Parent, Epoch: req.Epoch, Want: req.Want, Conn: req.Conn,
 		SetID: f.Mode&(entity.ModeSetuid|entity.ModeSetgid) != 0, Reclaim: req.Reclaim,
 		Durability: req.Durability, Durable: openstate.DurableKeys{Timeout: req.Timeout, Create: req.CreateID, Instance: req.Instance},
 		Session: c.Session, Replay: req.Replay, MaxRead: max&entity.ReadData != 0, Channel: c.Channel.Seq,

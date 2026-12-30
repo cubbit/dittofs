@@ -503,6 +503,9 @@ func (t *Table) offerable(e *entry, who Caller, o *open, key LeaseKey, want Gran
 			}
 		}
 	}
+	if belongsToOpen && key == (LeaseKey{}) && want&GrantWrite == 0 {
+		want &= GrantRead // an oplock with no write caching is Level II, which caches no handle
+	}
 	return grantfsm.Within(want, want)
 }
 

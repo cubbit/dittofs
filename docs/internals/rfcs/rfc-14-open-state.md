@@ -853,7 +853,9 @@ the key's openers, a key already naming a grant on another file makes the open
 `ErrInvalid`, as MS-SMB2 answers `STATUS_INVALID_PARAMETER`, and a key naming an
 existing lease of the file joins it. The key is free again when its lease's last
 open closes. An oplock, a grant asked with no key by a caller whose `Caps` states `GrantBelongsToOpen` (`Caller.grantsBelongToOpen`),
-covers exactly the one open that asked for it. An NFS
+covers exactly the one open that asked for it. It is granted only what an oplock's
+level can state, read, read and write, or all three, so one that may not cache
+writes caches reads alone, where a lease may keep handle caching beside them. An NFS
 delegation, a grant asked with neither, is held by the client and covers none of its opens: it ends by
 return or recall, not by close.
 
@@ -893,6 +895,8 @@ sent to the holder — a break, an upgrade on a later open — **MUST** raise
 two breaks out of order discards the older. A new v2 lease starts from the
 epoch its request carries (`OpenRequest.Epoch`, MS-SMB2 3.3.5.9.11), and a
 later open under its key, whatever version it asks, finds the version fixed. A
+lease whose recall is in flight is not upgraded: an open under its key is given
+the grant as it stands, with its `Recall`. A
 timeout's cut to none (§5.3) sends the holder nothing and raises nothing
 (MS-SMB2 3.3.6.5). A v1 lease and an oplock have no epoch. No acknowledgement
 carries one, so `AckRecall` takes none: an out-of-order answer during a staged

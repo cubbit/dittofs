@@ -163,10 +163,21 @@ func (h *holder) oplocked(t *testing.T, f vfs.Handle, kind vfs.GrantKind) (vfs.C
 	return *res.Grant, h.told(t, res)
 }
 
+// leased is f open in the holder's session under the lease key, granted kind.
+func (h *holder) leased(t *testing.T, f vfs.Handle, kind vfs.GrantKind) {
+	t.Helper()
+	epoch := uint16(1)
+	h.told(t, opens(t, h.svc, h.call, f, key, &epoch, kind))
+}
+
 // told enters an open in the holder's table, as the reply that names it does.
 func (h *holder) told(t *testing.T, res vfs.OpenResult) wire.FileID {
 	t.Helper()
-	id, err := h.state.Files.Add(protocol.Open{Tree: h.tree, Ref: res.Ref, Oplock: res.Grant.ID})
+	open := protocol.Open{Tree: h.tree, Ref: res.Ref, Lease: res.Grant.Key}
+	if open.Lease == (vfs.LeaseKey{}) {
+		open.Oplock = res.Grant.ID
+	}
+	id, err := h.state.Files.Add(open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,27 +223,25 @@ func delayed(t *testing.T, svc *memory.Service, c vfs.Call, f vfs.Handle, access
 // other machine 35 seconds, one a client drops, or drops its connection for, and an
 // epoch a v2 lease's client takes for an old one.
 func TestALeaseIsBroken(t *testing.T) {
-	five := uint16(5)
 	for name, tc := range map[string]struct {
-		seal  bool
-		epoch *uint16
-		sent  uint16
+		seal bool
+		v2   bool
+		sent uint16
 	}{
-		"a v2 lease on a session that signs":    {false, &five, 7}, // the grant raised it to 6
-		"a v1 lease on a session that encrypts": {true, nil, 0},
+		"a v2 lease on a session that signs":    {false, true, 7}, // asked with 5, granted with 6
+		"a v1 lease on a session that encrypts": {true, false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, svc := withPassword(t)
-			d.NodeEpoch = func() uint64 { return nodeEpoch }
 			_, a := serve(t, d)
 			f, other := file(t, svc), elsewhere(t, svc)
 			c := adminOn(t, a)
 			c.Seal = tc.seal
 			tree := c.connects(t, svc.Store.Share.Name)
-			rec, _ := recordOf(t, svc, machineOf(t))
-			call := svc.Admin()
-			call.Caps, call.Client, call.Session = vfs.SMBCaps, rec.ID, vfs.SessionRef{NodeEpoch: nodeEpoch, ID: c.ID}
-			opens(t, svc, call, f, key, tc.epoch, allCaching)
+			const all = leaseRead | leaseHandle | leaseWrite
+			if state := c.leases(t, tree, readData|writeData, all, tc.v2); state != all {
+				t.Fatalf("the lease was granted %#x, want all it asked", state)
+			}
 
 			delayed(t, svc, other, f, vfs.ReadData)
 			if r, want := c.notified(t), leaseBreak(t, tc.sent, leaseRead|leaseHandle|leaseWrite, leaseRead|leaseHandle); r.Sealed || !bytes.Equal(r.Raw, want) {
@@ -288,8 +297,7 @@ func TestABreakOfReadCachingWaitsForNothing(t *testing.T) {
 	l := lend(t)
 	f, other := file(t, l.svc), elsewhere(t, l.svc)
 	h := l.holds(t, adminOn(t, l.at))
-	epoch := uint16(1)
-	opens(t, l.svc, h.call, f, key, &epoch, vfs.GrantRead)
+	h.leased(t, f, vfs.GrantRead)
 	if err := wants(t, l.svc, other, f, vfs.WriteData); err != nil {
 		t.Fatalf("an open against read caching: %v", err)
 	}
@@ -303,22 +311,35 @@ func TestABreakOfReadCachingWaitsForNothing(t *testing.T) {
 	}
 }
 
-// An oplock broken before its CREATE has told the client the FileId is not sent, with
-// no error, so the service asks again. Catches a break under a FileId the client does
-// not know, and an error, after which the service asks that session no more.
-func TestABreakWaitsForItsFileId(t *testing.T) {
-	l := lend(t)
-	h := l.holds(t, adminOn(t, l.at))
-	res := opens(t, l.svc, h.call, file(t, l.svc), vfs.LeaseKey{}, nil, vfs.GrantRead|vfs.GrantWrite)
-	if sent, err := l.sessions.Break(h.call.Session, nil, *res.Grant, vfs.GrantRead); sent || err != nil {
-		t.Fatalf("the break of an open the client was told nothing of: sent %t, %v; want neither", sent, err)
-	}
-	id := h.told(t, res)
-	if sent, err := l.sessions.Break(h.call.Session, nil, *res.Grant, vfs.GrantRead); !sent || err != nil {
-		t.Fatalf("the break once the client was told: sent %t, %v", sent, err)
-	}
-	if r, want := h.notified(t), oplockBreak(t, h.ID, id, oplockII); !bytes.Equal(r.Raw, want) {
-		t.Errorf("the break is\n% x, want\n% x", r.Raw, want)
+// The break of an oplock or a lease whose CREATE is not answered is not sent, with no
+// error, so the service asks again. Catches a break under a FileId or a key the client
+// does not know, which it drops and goes on caching, and an error, after which the
+// service asks that session no more.
+func TestABreakWaitsForItsCreate(t *testing.T) {
+	for name, key := range map[string]vfs.LeaseKey{"an oplock's": {}, "a lease's": key} {
+		t.Run(name, func(t *testing.T) {
+			l := lend(t)
+			h := l.holds(t, adminOn(t, l.at))
+			var epoch *uint16
+			if key != (vfs.LeaseKey{}) {
+				epoch = new(uint16)
+			}
+			res := opens(t, l.svc, h.call, file(t, l.svc), key, epoch, vfs.GrantRead|vfs.GrantWrite)
+			if sent, err := l.sessions.Break(h.call.Session, nil, *res.Grant, vfs.GrantRead); sent || err != nil {
+				t.Fatalf("the break of an open the client was told nothing of: sent %t, %v; want neither", sent, err)
+			}
+			id := h.told(t, res)
+			if sent, err := l.sessions.Break(h.call.Session, nil, *res.Grant, vfs.GrantRead); !sent || err != nil {
+				t.Fatalf("the break once the client was told: sent %t, %v", sent, err)
+			}
+			want := oplockBreak(t, h.ID, id, oplockII)
+			if key != (vfs.LeaseKey{}) {
+				want = leaseBreak(t, 1, leaseRead|leaseWrite, leaseRead)
+			}
+			if r := h.notified(t); !bytes.Equal(r.Raw, want) {
+				t.Errorf("the break is\n% x, want\n% x", r.Raw, want)
+			}
+		})
 	}
 }
 
@@ -331,6 +352,7 @@ func TestABreakGoesToAnOpener(t *testing.T) {
 	l := lend(t)
 	user := adminOn(t, l.at)
 	h := l.holds(t, user)
+	h.leased(t, file(t, l.svc), allCaching)
 	admin, other := l.svc.Store.Admin.Principal, adaptertest.OtherUser(t, l.svc).Identity.Evidence.Principal
 	g := vfs.CachingGrant{Client: h.call.Client, Kind: allCaching, Key: key}
 	foreign := g
@@ -381,8 +403,7 @@ func TestALeasesAcknowledgement(t *testing.T) {
 			t.Errorf("%s is answered %#x, want %#x", name, r.Status, want)
 		}
 	}
-	epoch := uint16(1)
-	opens(t, l.svc, h.call, f, key, &epoch, allCaching)
+	h.leased(t, f, allCaching)
 	acks("an acknowledgement of no break", h.client, h.tree, leaseRead, statusUnsuccessful)
 
 	stranger := adminOn(t, l.at)
@@ -432,8 +453,7 @@ func TestABreakIsAcknowledgedByTheConnection(t *testing.T) {
 			l.svc.OpenToEveryone(t)
 			f, other := file(t, l.svc), elsewhere(t, l.svc)
 			h := l.holds(t, adminOn(t, l.at))
-			epoch := uint16(1)
-			opens(t, l.svc, h.call, f, key, &epoch, allCaching)
+			h.leased(t, f, allCaching)
 			delayed(t, l.svc, other, f, vfs.ReadData)
 			h.notified(t)
 			tc(t, l, h)
@@ -453,8 +473,7 @@ func TestALateAcknowledgement(t *testing.T) {
 	l := lend(t)
 	f, other := file(t, l.svc), elsewhere(t, l.svc)
 	h := l.holds(t, adminOn(t, l.at))
-	epoch := uint16(1)
-	opens(t, l.svc, h.call, f, key, &epoch, allCaching)
+	h.leased(t, f, allCaching)
 	delayed(t, l.svc, other, f, vfs.ReadData)
 	h.notified(t)
 	l.svc.Revoke(t, h.call.Client)

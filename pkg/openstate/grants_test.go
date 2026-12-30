@@ -1730,6 +1730,26 @@ func TestOplockBreaksToLevelIIOrNone(t *testing.T) {
 	}
 }
 
+// Beside another client's reader an oplock is offered Level II, which caches no
+// handle, where a lease is offered read and handle: catches an oplock that no level
+// of a CREATE's reply can state, whose client is told it holds less than is recalled.
+func TestAnOplockIsOfferedOnlyItsLevels(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key  LeaseKey
+		want GrantKind
+	}{"an oplock": {want: GrantRead}, "a lease": {key: LeaseKey{1}, want: rh}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a, b := f.caller(t, smb("pc-a")), f.caller(t, smb("pc-b"))
+			file := anyFile()
+			f.mustOpen(t, b, file, OpenRequest{Access: rd})
+			if _, g := f.grantOpen(t, a, file, OpenRequest{Access: rd, Lease: tc.key, Want: rwh}); g == nil || g.Kind != tc.want {
+				t.Errorf("beside a reader %s is %+v, want %v", name, g, tc.want)
+			}
+		})
+	}
+}
+
 // A delegation's I/O is not judged against its holder's own deny mode: a
 // client denying writes to others writes through its own write delegation.
 func TestDelegationIOPassesItsHoldersDeny(t *testing.T) {

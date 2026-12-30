@@ -353,7 +353,7 @@ func TestOpenHandsItsCapsToOpenState(t *testing.T) {
 		c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 		c.Caps = caps
 		r, err := n.Open(t.Context(), c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData,
-			Want: openstate.GrantRead | openstate.GrantHandle})
+			Want: openstate.GrantRead | openstate.GrantWrite | openstate.GrantHandle})
 		n.must(t, err)
 		return r
 	}

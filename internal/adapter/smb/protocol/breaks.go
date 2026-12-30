@@ -159,14 +159,18 @@ func (r *Registry) sessionsOf(client vfs.ClientID) []recipient {
 //
 // A session that is gone, or has no connection to send on, is an error, but for one
 // that was picked here: the next is tried, and with none left the break is not sent.
-// Nor is that of an oplock whose open has no FileId in the session: its CREATE is
-// not answered yet, or it is disconnected. The service asks again for a break not
-// sent (RFC 17 §3.2).
+// Nor is that of an oplock whose open has no FileId in the session, or of a lease
+// that no open of the session named at asked for: its CREATE is not answered yet, or
+// it is disconnected, and a client drops the break of a lease it was not told of
+// (MS-SMB2 3.2.5.19.2). The service asks again for a break not sent (RFC 17 §3.2).
 func (r *Registry) Break(at vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (sent bool, err error) {
 	if at != (vfs.SessionRef{}) {
 		s, ok := r.named(at)
 		if !ok {
 			return false, errNoChannel
+		}
+		if g.Key != (vfs.LeaseKey{}) && !s.files.leased(g.Key) {
+			return false, nil
 		}
 		return r.sendBreak(s, g, to)
 	}
@@ -202,7 +206,7 @@ func (r *Registry) sendBreak(s recipient, g vfs.CachingGrant, to vfs.GrantKind) 
 		}
 		note = n
 	} else {
-		n := &wire.LeaseBreakNotification{LeaseKey: g.Key, CurrentLeaseState: leaseState(g.Kind), NewLeaseState: leaseState(to)}
+		n := &wire.LeaseBreakNotification{LeaseKey: g.Key, CurrentLeaseState: LeaseState(g.Kind), NewLeaseState: LeaseState(to)}
 		if g.V2 {
 			n.NewEpoch = g.Epoch
 		}
@@ -226,8 +230,8 @@ func (r *Registry) sendBreak(s recipient, g vfs.CachingGrant, to vfs.GrantKind) 
 	return false, errNoChannel
 }
 
-// leaseState is k as a lease break names it.
-func leaseState(k vfs.GrantKind) wire.LeaseState {
+// LeaseState is k as a lease's context and its break name it.
+func LeaseState(k vfs.GrantKind) wire.LeaseState {
 	var s wire.LeaseState
 	if k&vfs.GrantRead != 0 {
 		s |= wire.LeaseReadCaching

@@ -53,9 +53,9 @@ const (
 // it. Any other refusal makes no second call: the open ends with its session.
 // Overturned if a table comes to refuse opens in ordinary use.
 //
-// ponytail: no lease, oplock or durable open is granted, so the contexts that
-// ask for one are read and not answered, and a reconnect finds no open. Pass
-// them to the Open once the grants are served.
+// ponytail: no durable open is granted, so the contexts that ask for one are
+// read and not answered, and a reconnect finds no open. Pass them to the Open
+// once durable opens are served.
 func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest) (createAnswer, error) {
 	s := r.State.(*protocol.State)
 	t := s.Tree
@@ -71,6 +71,8 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		return stopped(s, a.Name, err)
 	}
 	req.Dir, req.Name, req.H = at.dir, at.name, at.h
+	asked := askedCaching(s, &a)
+	asked.ask(s, &req)
 	d := req.Disposition
 	// decision: the SIDs of a descriptor are looked up before the Open authorises
 	// the CREATE, so one that is then refused can leave a record of each principal
@@ -101,8 +103,11 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		}
 		return stopped(s, a.Name, err)
 	}
-	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
+	open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, req.Lease
 	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
+	if g := res.Grant; g != nil && g.Key == (vfs.LeaseKey{}) {
+		open.Oplock = g.ID
+	}
 	if open.ID, err = s.Files.Add(open); err != nil {
 		open.Release()
 		if errors.Is(err, core.ErrNoTree) {
@@ -111,7 +116,9 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		return createAnswer{}, err
 	}
 	setCurrent(s, open)
-	return createAnswer{createResponse: createReply(t, &a, open.ID, d, res)}, nil
+	out := createAnswer{createResponse: createReply(t, &a, open.ID, d, res)}
+	asked.answer(res.Grant, res.File.IsDir(), &out.createResponse)
+	return out, nil
 }
 
 // stopped is the answer of a CREATE of name on s's tree that err ends: a symbolic

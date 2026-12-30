@@ -6,16 +6,17 @@ import (
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
-// OplockLevel is the caching a break leaves an oplock, or an acknowledgement
-// accepts (MS-SMB2 2.2.23.1, 2.2.24.1).
+// OplockLevel is the caching a CREATE asks and is granted, a break leaves an oplock,
+// or an acknowledgement accepts (MS-SMB2 2.2.13, 2.2.14, 2.2.23.1, 2.2.24.1).
 type OplockLevel uint8
 
-// The levels an oplock breaks to.
+// The levels of an oplock, which breaks to OplockLevelII or to OplockLevelNone.
 const (
 	OplockLevelNone      OplockLevel = 0x00
 	OplockLevelII        OplockLevel = 0x01
 	OplockLevelExclusive OplockLevel = 0x08 // a batch oplock's without its handle caching
-	OplockLevelLease     OplockLevel = 0xFF // no oplock's: a CREATE's that asks for a lease
+	OplockLevelBatch     OplockLevel = 0x09
+	OplockLevelLease     OplockLevel = 0xFF // no oplock's: a CREATE's that asks for a lease, and its answer's
 )
 
 // LeaseState is the caching a lease holds, a set of bits, none of them for no

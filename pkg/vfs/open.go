@@ -61,10 +61,11 @@ type OpenRequest struct {
 	// unless Create.Attrs has the same marker.
 	OverwriteMarkers bool
 
-	Want   GrantKind // the caching grant asked for; GrantNone: none
-	Lease  LeaseKey  // the lease to cover the open; zero: none
-	Parent LeaseKey  // a v2 lease request's parent key
-	Epoch  *uint16   // a v2 lease request's epoch; nil: a v1 lease or an oplock
+	Want   GrantKind   // the caching grant asked for; GrantNone: none
+	Lease  LeaseKey    // the lease to cover the open; zero: none
+	Parent LeaseKey    // a v2 lease request's parent key
+	Epoch  *uint16     // a v2 lease request's epoch; nil: a v1 lease or an oplock
+	Conn   []Principal // SMB, with Lease: the principals of the other sessions signed in on the open's connection; one among the lease's openers lets the caller join it
 
 	Durability Durability    // asked for; durable is granted only under handle caching, and none on a directory
 	Timeout    time.Duration // a durable or persistent open's: how long it is kept once its session ends

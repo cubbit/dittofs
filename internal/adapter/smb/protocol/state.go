@@ -79,6 +79,14 @@ func (s *State) Made(session uint64, by *Signer) {
 	}
 }
 
+// OfMachine reports whether the request's session shares the client record of the
+// machine its client named, whose users' opens alone are granted caching. A guest's
+// session and one of an all-zero ClientGuid have a record of their own, which no
+// later session names (RFC 22 §4.4).
+func (s *State) OfMachine() bool {
+	return s.Session.Kind == SessionAuthenticated && s.Conn.Negotiated.Load().Client.GUID != [16]byte{}
+}
+
 // creditBytes is what one credit pays for, of a request or its answer (MS-SMB2
 // 3.3.5.2.5).
 const creditBytes = 64 << 10
@@ -150,6 +158,27 @@ func (c *Conn) held(session uint64) *Held {
 		return nil
 	}
 	return c.Sessions.Held(session)
+}
+
+// OtherUsers is the principals of the sessions on the connection other than session:
+// the users of one machine share its connection, so the CREATE of one joins the lease
+// of another (RFC 22 §4.4).
+//
+// ponytail: it walks the connection's sessions at each CREATE that asks a lease. Keep
+// the list as sessions join and leave if a host of many users shows the walk.
+func (c *Conn) OtherUsers(session uint64) []vfs.Principal {
+	if c.Sessions == nil {
+		return nil
+	}
+	c.Sessions.mu.RLock()
+	defer c.Sessions.mu.RUnlock()
+	var users []vfs.Principal
+	for _, id := range c.Sessions.carried {
+		if id != session {
+			users = append(users, c.Sessions.held[id].Session.Proof.Evidence.Principal)
+		}
+	}
+	return users
 }
 
 // Negotiated is what a connection's NEGOTIATE settled: the capabilities a
@@ -284,8 +313,9 @@ type Tree struct {
 // Open is one entry of a session's table of opens: the FileId it was
 // answered, the ID of the tree it was made or reconnected on, the service's
 // open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
-// rights resolved, its oplock, zero with none or under a lease, whether it was made
-// with FILE_WRITE_THROUGH, which makes every WRITE on it stable (RFC 22 §9.4), and
+// rights resolved, its oplock, zero with none, the key of the lease it was asked
+// under, granted or not, zero for none, whether it was made with
+// FILE_WRITE_THROUGH, which makes every WRITE on it stable (RFC 22 §9.4), and
 // whether its LOCKs are told from their replays, as those of a durable v2 or
 // persistent open are (RFC 22 §6.5). A named pipe has no service open: its Ref is
 // zero.
@@ -294,6 +324,7 @@ type Open struct {
 	Tree         uint32
 	Ref          vfs.OpenRef
 	Oplock       vfs.GrantID
+	Lease        vfs.LeaseKey
 	Access       vfs.Access
 	WriteThrough bool
 	LockReplay   bool
@@ -441,6 +472,20 @@ func (f *FileIDs) oplocked(g vfs.GrantID) (wire.FileID, bool) {
 		}
 	}
 	return wire.FileID{}, false
+}
+
+// leased reports whether an open in the table asked for the lease under key.
+//
+// ponytail: it walks as oplocked does.
+func (f *FileIDs) leased(key vfs.LeaseKey) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.opens {
+		if o.Lease == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Change has change alter the entry Get finds, and reports whether there was

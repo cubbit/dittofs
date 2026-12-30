@@ -1099,9 +1099,10 @@ carries many users' sessions at once.
   presenting the key of an existing lease of the file joins it only for a
   principal already one of the lease's openers, or one on a connection that
   carries an opener's session, which the adapter passes as
-  `OpenRequest.Conn`. Any other caller's `CREATE` succeeds with
-  `SMB2_OPLOCK_LEVEL_NONE` and no lease: a server may grant less caching than
-  asked, so the open works and only its caching is withheld. A user who sends
+  `OpenRequest.Conn`. Any other caller's `CREATE` succeeds and is granted no
+  caching: it is answered as every lease that is granted nothing is (§16.4), so
+  the reply does not say that the key is another's. A server may grant less
+  caching than asked, so the open works and only its caching is withheld. A user who sends
   alice-pc's `ClientGuid` and alice's lease key and signs in as herself opens
   the file uncached and never sees a break of alice's, nor answers one, and a
   change of hers to the file that conflicts with the lease
@@ -1472,7 +1473,10 @@ clients do not, so the adapter finishes the request itself:
 1. answers an interim `STATUS_PENDING` with an async ID, and frees the worker;
 2. lets the primary send the holder a break (`LEASE_BREAK_NOTIFICATION`, or
    `OPLOCK_BREAK`) through its callbacks, on a session §4.4 picks, requiring an acknowledgement
-   (`ACK_REQUIRED`) when write or handle caching is broken;
+   (`ACK_REQUIRED`) when write or handle caching is broken; a session that has no
+   `FileId` yet for an open under the grant is sent none, since its client drops the
+   break of a lease it was not told of (MS-SMB2 3.2.5.19.2), and the service asks
+   again ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks));
 3. re-runs the request when the holder acknowledges or its break reaches the
    deadline ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)),
    and completes the async response with the result. A `CANCEL` ends the hold
@@ -3638,11 +3642,13 @@ mapping it needs is here.
 | `Opens.Update` (`Delete`) | `FileDispositionInformation`, and `FileDispositionInformationEx` without POSIX semantics | — | through the open; with them the service unlinks at once and sets no mark (§16.3) |
 | `Open.Suspended` | the -1 and -2 timestamp sentinels of a set-info (§9.3) | — | `ChangeTime` is never suspended (S15) |
 | `Open.LossSeen` | nothing on the wire | — | `ErrLost` on `FLUSH` is `STATUS_IO_DEVICE_ERROR`, once per open, except as §9.4 says for a device re-initialisation |
-| `CachingGrant.Key` | the lease key | — | an oplock has none and covers its one open |
+| `CachingGrant.Key` | the lease key | — | an oplock has none and covers its one open; an all-zero lease key asks for nothing |
+| no `CachingGrant` for a lease asked on a file | `SMB2_OPLOCK_LEVEL_LEASE` and a lease of no state, under the key and with the parent asked, its epoch one past the one asked | — | as MS-SMB2 3.3.5.9.8 answers it; a directory, a guest's session and one of an all-zero `ClientGuid` are answered `SMB2_OPLOCK_LEVEL_NONE` and no lease (§4.4, §6.2) |
+| `CachingGrant.Recall`, in the answer to a `CREATE` under the lease's key | `SMB2_LEASE_FLAG_BREAK_IN_PROGRESS` | — | the state answered is what the lease still holds, never the wider one asked ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
 | `OpenRequest.Conn` | the principals of the other sessions on the `CREATE`'s connection | — | lets a second user of one machine join its lease; a stranger on another connection cannot (§4.4) |
 | `CachingGrant.Epoch`, `V2` | the v2 lease epoch, starting from the create context's | — | unsent for a v1 lease and an oplock |
 | `CachingGrant.Parent` | the v2 lease's parent lease key, as its first request named it | — | written with a persistent open's lease; never read by RFC 14 |
-| `CachingGrant` kind: read; read + write; read + write + handle; any of R, RW, RH, RWH | Level II; exclusive; batch; a lease | — | a break to a level is `RecallGrant` to that kind, acknowledged through `AckRecall` |
+| `CachingGrant` kind: read; read + write; read + write + handle; any of R, RW, RH, RWH | Level II; exclusive; batch; a lease | — | an oplock is granted no other kind; a break to a level is `RecallGrant` to that kind, acknowledged through `AckRecall` |
 | `LockOwner.Name`; `LockOwner.Stack` true | the `OpenID` | — | SMB locks stack and two opens of one client conflict (§7) |
 | `Lock` (`LockReq.Ranges`) | every `LOCK` element, in order, in one call | — | all or none; an unlock list stops at the first range not held (MS-SMB2 3.3.5.14.1) |
 | `LockReq.Wait` | callback when `SMB2_LOCKFLAG_FAIL_IMMEDIATELY` is clear; none when set | — | only a single-element `LOCK` waits (§7) |
