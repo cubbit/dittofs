@@ -1047,12 +1047,16 @@ suites:
       smbtorture //{server}/{share} -p {smb-port} -U{user}%{password}
       --option=netbiosname=localhost --option=clientminprotocol=SMB2_02
       --option=clientmaxprotocol=SMB3 --option=torture:smbd=false
-      --option=torture:maxopenfiles=2000 --option=torture:acl_xattr_name=security.NTACL {test}
+      --option=torture:maxopenfiles=2000 --option=torture:acl_xattr_name=security.NTACL
+      --option=torture:user2name={user2} --option=torture:user2password={password} {test}
     tests: test/smb-conformance/smbtorture/tests.txt
     # One limit for every line of the list: it stops a hang, it doesn't grade speed. The
     # slowest suite took 193 s, and one suite 22 s on one profile and 112 s on another.
     timeout: { test: 5m }
-    matrix: { profile: [badger-s3] }
+    # decision: badger is here though conformance runs the production profile, badger-s3, alone:
+    # the server dt starts serves no S3 profile yet, so badger is the one profile a cell can run
+    # on. Drop badger once a badger-s3 cell runs.
+    matrix: { profile: [badger, badger-s3] }
     # smb2.multichannel.bugs.bug_15346 opens its extra connections to 445, whatever -p says.
     fixture: { profile: "{profile}", smb: { port: 445 }, shares: test/smb-conformance/shares.yaml, reset: each }
     known: test/smb-conformance/smbtorture/known.yaml

@@ -274,7 +274,7 @@ test/harness/bin/dt run unit                                   # one suite, ever
 test/harness/bin/dt run unit --journal-index                   # an option, as a flag
 test/harness/bin/dt run pjdfstest/badger-s3/4.1                # one cell
 test/harness/bin/dt run pynfs/badger-s3                        # every cell under a name: both NFSv4 minor versions
-test/harness/bin/dt run smbtorture/badger-s3/shard-1           # one shard
+test/harness/bin/dt run smbtorture/badger/shard-1              # one shard
 test/harness/bin/dt run smbtorture smb2.lock                   # one test of a suite
 test/harness/bin/dt run e2e TestNFSv4BasicOperations           # one Go test
 test/harness/bin/dt run e2e 'TestStoreMatrixOperations/memory/memory'   # one Go subtest
@@ -551,8 +551,9 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
   that need it, on every run, a PR stacked on another branch included: the suites `wpts`,
-  `smbtorture`, `clients` and `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`,
-  `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. It also skips
+  `clients` and `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`, `smbtorture`,
+  `cthon04` and `nfstest`, and the cells `smbtorture/kerberos`, `e2e/cross-protocol` and
+  `unit/windows`. It also skips
   `e2e/system`, which needs the dedicated host, whose own runs set its status. The
   other `e2e` cells and the `badger` cells run: the node serves what they mount. `bench-smoke`
   runs too: it mounts nothing.
@@ -998,7 +999,7 @@ Localstack. The table comes from the registry:
 | `pynfs/kerberos` | NFS | `badger` | none | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/reboot` | NFS | `badger` | minor: `0`, `1` | `nightly` | [`test/nfs-conformance/pynfs/known-reboot.yaml`](../../test/nfs-conformance/pynfs/known-reboot.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
-| `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
+| `smbtorture` | SMB | `badger`, `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
 | `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
@@ -1078,13 +1079,13 @@ more in [`test/smb-conformance/README.md`](../../test/smb-conformance/README.md)
 
 ### smbtorture
 
-The SMB2 tests listed in [`tests.txt`](../../test/smb-conformance/smbtorture/tests.txt), run in a
+The SMB2 and RPC tests listed in [`tests.txt`](../../test/smb-conformance/smbtorture/tests.txt), run in a
 container, split over two shards, five minutes per test, with the share reset before each test.
 Its `kerberos` option runs a few tests with Kerberos sign-in against a KDC dt starts.
 
 ```bash
-test/harness/bin/dt run smbtorture/badger-s3                # both shards
-test/harness/bin/dt run smbtorture/badger-s3/shard-1        # one
+test/harness/bin/dt run smbtorture/badger                   # both shards
+test/harness/bin/dt run smbtorture/badger/shard-1           # one
 test/harness/bin/dt run smbtorture smb2.lock                # one test
 test/harness/bin/dt run smbtorture --kerberos               # merge tier
 ```

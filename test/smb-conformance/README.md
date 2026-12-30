@@ -56,10 +56,10 @@ The suite runs through `dt`, from the test registry (`test/suites.yaml`), and CI
 `.github/workflows/tests.yml`, its tests split over two shards:
 
 ```bash
-test/harness/bin/dt run smbtorture/badger-s3            # both shards; badger-s3 needs Localstack
-test/harness/bin/dt run smbtorture/badger-s3/shard-1    # one of them
-test/harness/bin/dt run smbtorture/badger-s3 smb2.lock  # one line of tests.txt
-test/harness/bin/dt run smbtorture --kerberos           # with Kerberos, against a KDC dt starts
+test/harness/bin/dt run smbtorture/badger            # both shards
+test/harness/bin/dt run smbtorture/badger/shard-1    # one of them
+test/harness/bin/dt run smbtorture/badger smb2.lock  # one line of tests.txt
+test/harness/bin/dt run smbtorture --kerberos        # with Kerberos, against a KDC dt starts
 ```
 
 Its tests are the lines of `smbtorture/tests.txt`, each with a limit of 5 minutes unless its
@@ -281,7 +281,7 @@ When working on fixing a specific test failure, run its line of `tests.txt` alon
 the cell's report:
 
 ```bash
-test/harness/bin/dt run smbtorture/badger-s3 smb2.lock
+test/harness/bin/dt run smbtorture/badger smb2.lock
 test/harness/bin/dt report        # the latest run: each cell's new and known failures
 ```
 
