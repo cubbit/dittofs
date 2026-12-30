@@ -393,6 +393,16 @@ func TestAnEntryAtATime(t *testing.T) {
 	}
 }
 
+// A client that asks for one entry gets all that share its cursor, since the
+// listing goes on after a cursor and would skip the rest of them.
+func TestEntriesUnderOneCursorComeTogether(t *testing.T) {
+	f := newDirectory(t, memory.Colliding, memory.CollideA, memory.CollideB)
+	got, want := f.lists(t, search{flags: singleEntry}), []string{".", "..", memory.CollideA, memory.CollideB}
+	if slices.Sort(got); !slices.Equal(got, want) {
+		t.Errorf("asked for one entry at a time, the listing holds %q, want %q", got, want)
+	}
+}
+
 // A reply holds what its buffer takes to the byte, and never part of an entry. A
 // buffer the first entry does not fit is refused, and that entry is not lost.
 func TestAReplyFillsItsBuffer(t *testing.T) {
