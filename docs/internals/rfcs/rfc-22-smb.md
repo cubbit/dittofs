@@ -451,10 +451,9 @@ counter that starts at a random value, with random bytes, fixed for the
 session, filling the rest of the nonce. The nonce is 11 bytes for CCM and 12
 for GCM (MS-SMB2 2.2.41), and what is left of the transform header's 16-byte
 `Nonce` field is zero. The counter takes a new value for every message the
-server encrypts, interim responses and break notifications included, and
-re-authentication, which keeps the key, does not restart it. The random start
-is for 3.0 and 3.0.2, where two sessions given one session key derive the same
-encryption key.
+server encrypts, interim responses included, and re-authentication, which keeps
+the key, does not restart it. The random start is for 3.0 and 3.0.2, where two
+sessions given one session key derive the same encryption key.
 
 > decision: compression is not offered. Content is already compressed below
 > the protocol where that pays ([RFC 5](rfc-5-transforms.md)); per-message
@@ -1487,6 +1486,21 @@ The hold and the re-run are the pipeline mechanism of
 ![A lease break on a timeline: at 0 s the second desktop's CREATE reaches P2, which answers an interim STATUS_PENDING with an async ID and frees its worker; S1 sends alice-pc a break with ACK_REQUIRED; P2 re-runs the CREATE on a backoff of 10 ms doubling to 1 s; when alice-pc acknowledges, the re-run meets alice-pc's deny mode and the async response is STATUS_SHARING_VIOLATION; without an acknowledgement, at the 35 s break deadline the lease is set to none, the opens stay, the machine is fenced from caching for 90 s, and the request is re-run; the held CREATE's own deadline is recall_timeout, 60 s by default](img/rfc22-lease-break.svg)
 
 - A break from read to none needs no acknowledgement.
+- **A break is sent in the clear**, neither signed nor encrypted, on every
+  session. A client skips the signature check for a message ID of all ones
+  (MS-SMB2 3.2.5.1.3), which every break carries.
+
+> decision: a break is not encrypted either, also for a client whose every
+> request is. MS-SMB2 3.3.4.1.4 encrypts the answer to an encrypted request, and
+> any message of a session or a tree marked for it: this server marks no session,
+> only shares ([§5.1](#5.1%20Share%20flags)), and a break names no tree. A client
+> **MUST** disconnect on an encrypted message whose session ID is not its
+> transform header's (3.2.5.1.1.1), and a lease break's **MUST** be 0 (3.3.4.7),
+> so encrypting one would cost the client its connection. The clear shows a lease
+> key or a FileId and the caching kept, and a forged break only makes a client
+> cache less. Overturned if a client is found that refuses a break in the clear,
+> or if a session comes to be marked for encryption.
+
 - **Handle caching is broken before a sharing violation.** A `CREATE` that
   would fail on the deny mode of another client's open, where that open is
   covered by a grant with handle caching, **MUST NOT** fail at once: the

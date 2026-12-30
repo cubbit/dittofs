@@ -58,6 +58,8 @@ type Registry struct {
 	room  *resources.Budget
 	end   func(ctx context.Context, s *Session, logoff bool)
 
+	breaks breaks
+
 	mu   sync.Mutex // taken before a ConnSessions' mu
 	byID map[uint64]*registered
 }
@@ -188,6 +190,7 @@ func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, l
 // those bound to it.
 type ConnSessions struct {
 	r       *Registry
+	conn    *core.Conn // to send a break on; nil for none, set before the connection holds a session
 	client  netip.Addr // what its sessions and sign-ins are charged for
 	show    func(sessions string)
 	signIns *gss.Exchanges // of the sessions in setup, each under its session's key

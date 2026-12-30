@@ -31,8 +31,8 @@ var (
 // removed under it, a symbolic link one refuses to follow, a directory query
 // that finds nothing or whose directory was removed under its open, a durable
 // reconnect to a file that is gone, a rename or a delete of a directory with an
-// open child or through a stream's open, and what a break acknowledgement or a
-// security descriptor is refused for, a SID no principal holds included.
+// open child or through a stream's open, and what a security descriptor is refused
+// for, a SID no principal holds included.
 //
 // ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
 // answered at once the status its hold would end with. The rows that will are
@@ -220,6 +220,12 @@ func errorTable() *core.ErrorTable {
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
+		// An acknowledgement of a break, a lease's and an oplock's.
+		{Err: errNoLeaseBreak, Status: wire.StatusUnsuccessful},
+		{Err: errLeaseState, Status: wire.StatusRequestNotAccepted},
+		{Err: errNoOplockBreak, Status: wire.StatusInvalidDeviceState},
+		{Err: errOplockLevel, Status: wire.StatusInvalidOplockProtocol},
+
 		// No failures (RFC 22 §16.5).
 		{Err: errMoreProcessing, Ops: []uint32{wire.CommandSessionSetup}, Status: wire.StatusMoreProcessingRequired, NotFailure: true},
 		{Err: errInfoCut, Ops: []uint32{wire.CommandQueryInfo}, Status: wire.StatusBufferOverflow, NotFailure: true},
@@ -243,5 +249,6 @@ func receives() []error {
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,
 		protocol.ErrTooManySessions, gss.ErrTooManyExchanges, errNoRecord,
+		errNoLeaseBreak, errLeaseState, errNoOplockBreak, errOplockLevel,
 	})
 }

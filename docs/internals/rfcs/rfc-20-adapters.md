@@ -881,41 +881,41 @@ through it.
 | `RecallAny` | build01 reaches 4096 delegations at one primary | nothing: SMB has no such request | `CB_RECALL_ANY` keeping 2048, on NFSv4.1 only |
 | `Revoked` | build01's lease expired, an administrator revoked its client, the share was removed or moved | pending requests answered with the protocol's error; a removed or moved share's trees ended | same, by the protocol's own errors |
 
-Each protocol implements the interface once, on a small per-client value that
-knows the client's connection or host and nothing about files. An SMB break
-goes to the session the service names; only when every open of the grant is
-disconnected does the service name none, and the adapter then picks one of its
-own sessions of the client signed in now as one of the openers, or sends
+Each protocol implements the interface once, on a small value that knows how to
+reach its clients and nothing about files: NFS's is one per client, and SMB's is
+one for the adapter, which finds the client a callback names among its sessions.
+An SMB break goes to the session the service names; only when every open of the
+grant is disconnected does the service name none, and the adapter then picks one
+of its own sessions of the client signed in now as one of the openers, or sends
 nothing ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)):
 
 ```go
-// smbCallbacks is what the SMB adapter registers at Connect for one client.
+// smbCallbacks is what the SMB adapter registers at every Connect.
 type smbCallbacks struct {
-	client   atomic.Uint64   // the vfs.ClientID Connect answers, zero until then
-	sessions *protocol.Table // this node's sessions: each one's principal, its channels' writers, its pending requests
+	sessions *protocol.Registry // this node's sessions: each one's client, principal and connections
 }
 
-func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind) (bool, error) {
-	if s == (vfs.SessionRef{}) {
-		sess, ok := c.sessions.SignedInAs(vfs.ClientID(c.client.Load()), openers) // every open is disconnected: a session of the client signed in now as an opener
+func (c smbCallbacks) RecallGrant(_ context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, _ vfs.Handle, to vfs.GrantKind) (bool, error) {
+	return c.sessions.Break(s, openers, g, to)
+}
+
+func (r *Registry) Break(at vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (sent bool, err error) {
+	if at != (vfs.SessionRef{}) {
+		s, ok := r.named(at)
 		if !ok {
-			return false, nil // none on this node: nothing sent, not an error
+			return false, errNoChannel // ended since the service picked it: an error, as no live channel is
 		}
-		return c.send(ctx, sess, g, to)
+		return r.sendBreak(s, g, to) // encoded and queued on a live channel's writer (§6.2)
 	}
-	sess, ok := c.sessions.Get(s)
-	if !ok {
-		return false, protocol.ErrGone // ended since the service picked it: an error, as no live channel is
+	for _, s := range r.sessionsOf(g.Client) { // every open is disconnected
+		if !slices.Contains(openers, s.Proof.Evidence.Principal) {
+			continue
+		}
+		if sent, _ := r.sendBreak(s, g, to); sent {
+			return true, nil
+		}
 	}
-	return c.send(ctx, sess, g, to)
-}
-
-func (c *smbCallbacks) send(ctx context.Context, sess *protocol.Session, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
-	msg := wire.LeaseBreak{Key: leaseKey(g), NewState: leaseState(to)}
-	if err := sess.Notify(ctx, &msg); err != nil { // encoded and queued on a live channel's writer (§6.2); none live is an error
-		return false, err
-	}
-	return true, nil
+	return false, nil // none on this node: nothing sent, not an error
 }
 ```
 
@@ -3410,8 +3410,8 @@ type Request struct {
 type Conn struct{ /* unexported */ }
 
 // Send queues a message on the writer: a callback, or an interim reply. core
-// passes it through Security.Wrap under h first, so a lease break on an
-// encrypting session is sealed. before is the HoldCodec.Key of the request
+// passes it through Security.Wrap under h first, as it does a reply: an interim
+// one may be encrypted, and a lease break never is. before is the HoldCodec.Key of the request
 // whose reply it must precede (§6.2), 0 for none; core keys every request of
 // a table that Holds that way. Send owns msg on every path: an error releases
 // it, and a Send after Close, or inside NewConn before the connection's
@@ -3480,7 +3480,7 @@ func (c *Conn) SetSession(s string)
 // the async ID the interim and final replies carry; no two of a connection's
 // pending requests share one, since the window at unwrap refuses a message ID
 // already used (§4.1; MS-SMB2 3.3.5.2.3). The interim, like every
-// reply, passes Security.Wrap, so an encrypting session sends nothing in clear.
+// reply, passes Security.Wrap, so an encrypted request is answered nothing in clear.
 // Cancels is asked after Unwrap, so an unverified cancel ends no hold. core
 // finds a cancel's target by its key alone, within the connection, and
 // compares no session: a protocol that must refuse one session's cancel of

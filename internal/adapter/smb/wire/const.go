@@ -180,6 +180,7 @@ const (
 	StatusBufferOverflow         = 0x80000005
 	StatusNoMoreEAs              = 0x80000012
 	StatusStoppedOnSymlink       = 0x8000002D
+	StatusUnsuccessful           = 0xC0000001
 	StatusInvalidInfoClass       = 0xC0000003
 	StatusInfoLengthMismatch     = 0xC0000004
 	StatusInvalidHandle          = 0xC0000008
@@ -215,7 +216,9 @@ const (
 	StatusNoneMapped             = 0xC0000073
 	StatusNetworkNameDeleted     = 0xC00000C9
 	StatusBadNetworkName         = 0xC00000CC
+	StatusRequestNotAccepted     = 0xC00000D0
 	StatusNotSameDevice          = 0xC00000D4
+	StatusInvalidOplockProtocol  = 0xC00000E3
 	StatusInternalError          = 0xC00000E5
 	StatusDirectoryNotEmpty      = 0xC0000101
 	StatusFileCorruptError       = 0xC0000102
@@ -223,6 +226,7 @@ const (
 	StatusCancelled              = 0xC0000120
 	StatusCannotDelete           = 0xC0000121
 	StatusFileClosed             = 0xC0000128
+	StatusInvalidDeviceState     = 0xC0000184
 	StatusIODeviceError          = 0xC0000185
 	StatusFsDriverRequired       = 0xC000019C
 	StatusInvalidLockRange       = 0xC00001A1

@@ -3,8 +3,8 @@ package smb
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -12,48 +12,43 @@ import (
 // not deliver yet, so the service takes neither as delivered.
 var errNoDelivery = errors.New("smb: no change notification or lock grant is delivered")
 
-// callbacks is one client's callbacks value: the client's ID as the service
-// knows it, and nothing about files (RFC 20 §3.3). client is stored once
-// Connect answers it, so a callback the service sends before reads zero, no
-// client.
+// callbacks is what the service calls every client of the adapter back through: the
+// adapter's sessions, and nothing about files (RFC 20 §3.3). Each callback names what
+// it is for.
 //
-// It sends no lease or oplock break and no lock grant yet: RecallGrant
-// answers not sent, Notify and LockWaitOver fail, and Revoked has nothing
-// pending to answer, so the service takes no change as delivered and no
-// grant as accepted.
-type callbacks struct {
-	client atomic.Uint64
-}
+// It sends no change notification and no lock grant yet: Notify and LockWaitOver
+// fail, so the service takes no change as delivered and no grant as accepted.
+type callbacks struct{ sessions *protocol.Registry }
 
-var _ vfs.Callbacks = (*callbacks)(nil)
+var _ vfs.Callbacks = callbacks{}
 
-// newCallbacks is a new client's callbacks, and what tells them the client's ID.
-func newCallbacks() (vfs.Callbacks, func(vfs.ClientID)) {
-	c := &callbacks{}
-	return c, func(id vfs.ClientID) { c.client.Store(uint64(id)) }
-}
-
-// RecallGrant sends no break: sent is false.
-func (*callbacks) RecallGrant(
-	context.Context, vfs.SessionRef, []vfs.Principal,
-	vfs.CachingGrant, vfs.Handle, vfs.GrantKind,
+// RecallGrant sends the break of a lease or an oplock (RFC 17 §3.2, RFC 22 §4.4).
+func (c callbacks) RecallGrant(
+	_ context.Context, s vfs.SessionRef, openers []vfs.Principal,
+	g vfs.CachingGrant, _ vfs.Handle, to vfs.GrantKind,
 ) (bool, error) {
-	return false, nil
+	return c.sessions.Break(s, openers, g, to)
 }
 
 // Notify delivers nothing, and says so.
-func (*callbacks) Notify(context.Context, vfs.WatchID, []vfs.Change) error {
+func (callbacks) Notify(context.Context, vfs.WatchID, []vfs.Change) error {
 	return errNoDelivery
 }
 
-// Revoked answers nothing: no request is held pending on state.
-func (*callbacks) Revoked(context.Context, vfs.Revocation) {}
+// Revoked ends the client's trees of a share that was removed or moved (RFC 22
+// §6.3). No request is held pending on state yet, so any other end of state leaves
+// nothing to answer.
+func (c callbacks) Revoked(_ context.Context, what vfs.Revocation) {
+	if what.Reason == vfs.RevokedShare {
+		c.sessions.EndShare(what.Client, what.Share, what.Moved)
+	}
+}
 
 // LockWaitOver sends no grant, and says so.
-func (*callbacks) LockWaitOver(context.Context, vfs.LockWaiter, bool) (bool, error) {
+func (callbacks) LockWaitOver(context.Context, vfs.LockWaiter, bool) (bool, error) {
 	return false, errNoDelivery
 }
 
 // RecallAny is nil: SMB has no way to ask a client to return grants (RFC 17
 // §3.2).
-func (*callbacks) RecallAny(context.Context, int) error { return nil }
+func (callbacks) RecallAny(context.Context, int) error { return nil }

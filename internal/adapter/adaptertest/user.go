@@ -10,8 +10,8 @@ import (
 )
 
 // OtherUser stores a second user, a copy of the administrator under another
-// principal, name and ids, and answers a call proved as that user under no
-// protection. The adapters' tests may not import the store's entity types, so
+// principal, name and ids, with no password, and answers a call proved as that
+// user under no protection. The adapters' tests may not import the store's entity types, so
 // the user is copied and its store call typed by inference.
 func OtherUser(t testing.TB, mem *memory.Service) vfs.Call {
 	t.Helper()
@@ -31,6 +31,9 @@ func OtherUser(t testing.TB, mem *memory.Service) vfs.Call {
 		u.IDs[i].Value += "1"
 	}
 
+	reset(&u.Password)
+	reset(&u.NTHash)
+
 	put(t, cp.PutUser, u)
 
 	c := mem.Admin()
@@ -39,6 +42,9 @@ func OtherUser(t testing.TB, mem *memory.Service) vfs.Call {
 
 	return c
 }
+
+// reset makes v its type's zero value.
+func reset[T any](v *T) { *v = *new(T) }
 
 // put stores v through f with the zero value of its allocation argument.
 func put[V, A any](t testing.TB, f func(context.Context, V, uint64, A) (uint64, error), v V) {

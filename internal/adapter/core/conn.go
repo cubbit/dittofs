@@ -79,8 +79,8 @@ type Conn struct {
 }
 
 // Send queues a message on the writer: a callback, or an interim reply. core
-// passes it through Security.Wrap under h first, so a lease break on an
-// encrypting session is sealed. before is the HoldCodec.Key of the request
+// passes it through Security.Wrap under h first, as it does a reply: an interim
+// one may be encrypted, and a lease break never is. before is the HoldCodec.Key of the request
 // whose reply it must precede, 0 for none; core keys every request of a table
 // that Holds that way. Once Close has run, or before the connection's
 // pipeline exists (a Send inside NewConn), Send writes nothing: it drops msg

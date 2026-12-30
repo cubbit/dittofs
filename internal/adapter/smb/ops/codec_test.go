@@ -248,6 +248,10 @@ var vectors = []vector{
 	{"LOCK", true, "samba-lock-lock-reply", 0x0311, &wire.LockResponse{}},
 	{"ECHO", false, "samba-session-echo-request", 0x0311, &echoRequest{}},
 	{"ECHO", true, "samba-session-echo-reply", 0x0311, &echoResponse{}},
+	{"OPLOCK_BREAK", false, "samba-lease-oplockbreak-request", 0x0311, &wire.BreakAck{Oplock: wire.OplockBreak{OplockLevel: wire.OplockLevelII, FileIDPersistent: 0x920ec683, FileIDVolatile: 0xecbbd485}}},
+	{"OPLOCK_BREAK", false, "samba-lease-leasebreak-request", 0x0311, &wire.BreakAck{Lease: &wire.LeaseBreakAck{LeaseKey: id16("0df0dde0fe0fdcbaf20f221f01f02345"), LeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching}}},
+	{"OPLOCK_BREAK", true, "samba-lease-oplockbreak-reply", 0x0311, &wire.BreakAck{Oplock: wire.OplockBreak{OplockLevel: wire.OplockLevelII, FileIDPersistent: 0x920ec683, FileIDVolatile: 0xecbbd485}}},
+	{"OPLOCK_BREAK", true, "samba-lease-leasebreak-reply", 0x0311, &wire.BreakAck{Lease: &wire.LeaseBreakAck{LeaseKey: id16("0df0dde0fe0fdcbaf20f221f01f02345"), LeaseState: wire.LeaseReadCaching | wire.LeaseHandleCaching}}},
 }
 
 // golden reads one of wire's golden messages.

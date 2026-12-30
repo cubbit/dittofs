@@ -169,7 +169,7 @@ A client that asks for a lease or an oplock gets the grant open state gives, is 
 | --- | --- | --- | --- | --- |
 | R11 | A break goes to the session the service names, one holding an open the grant covers; with every open disconnected and none persistent it goes nowhere | invariant | RFC 22 §4.4, RFC 17 §3.2 | T9.3 |
 | R12 | With every open disconnected and one persistent, the break goes on a session of the client signed in as an opener, or on none | invariant | RFC 17 §3.2 | T9.3 |
-| R13 | A break is encrypted when its session encrypts, and is not signed | invariant | RFC 20 §3.3, §4.7, MS-SMB2 3.3.4.6, 3.3.4.7 | T9.3 |
+| R13 | A break is sent in the clear on every session: not signed, and not encrypted | invariant | RFC 22 §6.3, MS-SMB2 3.3.4.1.4, 3.3.4.6, 3.3.4.7 | T9.3 |
 | R14 | A callback returns once the message is queued and within its context's deadline; a named session that is gone, or has no live channel, is an error; no session signed in as an opener on this node is `false` with no error | MUST | RFC 17 §3.2, RFC 20 §3.3 | T9.3 |
 | R15 | A break that takes write or handle caching asks for an acknowledgement; a break from read caching to none does not | invariant | RFC 22 §6.3 | T9.1, T9.3 |
 | R16 | A break that needs an acknowledgement is queued before the reply of the request that caused it | invariant | RFC 20 §6.2 | T9.3 |
@@ -211,7 +211,7 @@ A client that asks for a lease or an oplock gets the grant open state gives, is 
 ## 4. Decisions
 
 * **decision: the lease, oplock and break structures are generated like every other wire structure** (`wire`'s tagged structs), not written by hand. Overturned if a form cannot be tagged.
-* **decision: one `smbCallbacks` value per client**, holding only what the `Connect` call knows, finding sessions through the registry. A break goes to the session the service named and to no other; when it names none, to one session signed in as an opener, or to none.
+* **decision: one `smbCallbacks` value for the adapter**, finding sessions through the registry by what each callback names. A break goes to the session the service named and to no other; when it names none, to one session signed in as an opener, or to none.
 * **decision: `OpenRequest.Conn` is added to `pkg/vfs`** and passed to open state, which already has it (RFC 17 §3.0).
 * **decision: `NoRecall` and `ErrInvalid` of an acknowledgement are answered by the `OPLOCK_BREAK` handler**, as RFC 22 §16.5 says.
 * **ponytail: a held request is re-run on a backoff** (10 ms doubling to 1 s), as `core` does, until the service signals the end of a cause.
@@ -266,15 +266,15 @@ internal/adapter/smb/            T9.5, T9.6 tests over memory.New and loopback
 
 - **Track:** A. **Depends on:** T9.1, E5, E6, T7.2; the order test also T9.2 and S4b, the header test also S4b.
 - **Covers:** R11 to R16, R21.
-- **Deliverables:** `RecallGrant` sending on the named session or one signed in as an opener, the lease and the oplock form, encrypted when that session encrypts and otherwise sent unsigned, a case this subtask adds to `Security.Wrap` (T3.3), with the acknowledgement rule and the order before the cause's reply; `Revoked` by reason, ending a moved or removed share's trees, each dropped from the `FileId` table with its opens (T7.2), and closing a moved continuously available share's connections.
+- **Deliverables:** `RecallGrant` sending on the named session or one signed in as an opener, the lease and the oplock form, in the clear, with the acknowledgement rule and the order before the cause's reply; `Revoked` by reason, ending a moved or removed share's trees, each dropped from the `FileId` table with its opens (T7.2), and closing a moved continuously available share's connections.
 - **Acceptance criteria:**
   - A break reaches exactly the session named, and one opener session when the session is zero; a gone session is an error.
   - The callback returns within its context's deadline on a connection that does not drain.
   - A break needing an acknowledgement is on the wire before the reply of the request that caused it.
-  - A lease break's header carries session ID 0 and an oplock break's the open's session ID; both carry tree ID 0 (MS-SMB2 3.3.4.6, 3.3.4.7). Neither is signed. On an encrypting session either form is encrypted.
+  - A lease break's header carries session ID 0 and an oplock break's the open's session ID; both carry tree ID 0 (MS-SMB2 3.3.4.6, 3.3.4.7). Neither is signed or encrypted, on an encrypting session too.
   - `RevokedShare` does what R21 says, and gives back the cost of each tree it ends (RFC 24 §4.5); `RevokedLeaseExpired`, `RevokedByAdmin`, `RevokedGrant` and `RevokedShardState` each leave no pending request on the state they end.
   - A v2 lease's break carries the raised epoch; a v1 lease's carries zero.
-- **Tests:** over loopback with a silent client and a full writer (catches a callback blocked past its deadline); each revoke reason (catches a tree left open or a connection kept on a moved continuously available share, or closed for a removed one); order test with a write or handle lease (catches a reply ahead of its break); each form's header against MS-SMB2's layouts, on a signed and on an encrypting session (catches a lease break sent under the session's ID, an oplock break sent under 0, a signed break, or a break sent in plaintext).
+- **Tests:** over loopback with a silent client and a full writer (catches a callback blocked past its deadline); each revoke reason (catches a tree left open or a connection kept on a moved continuously available share, or closed for a removed one); order test with a write or handle lease (catches a reply ahead of its break); each form's header against MS-SMB2's layouts, on a signed and on an encrypting session (catches a lease break sent under the session's ID, an oplock break sent under 0, or a break signed or encrypted, which costs the client its connection).
 - **Rules:** 1, 3, 4, 9, 10, 11.
 
 ### T9.4 `OPLOCK_BREAK` acknowledgements
@@ -364,3 +364,4 @@ A suggestion only: one pull request per subtask works as well.
 1. **A break before its cause's reply, when the break needs no acknowledgement.** MS-SMB2 3.3.4.7 sets no order for it, and a break queued once the reply is being written lands behind it (RFC 20 §6.2). `RecallGrant` names no causing request, so the adapter passes `Send`'s `before` as 0 and the order is promised only for a break that needs an acknowledgement. RFC 20 §6.2 states the order for any callback that answering a request causes, so this epic does not promise it for a break needing no acknowledgement until RFC 17 §3.2 or RFC 14 §11.1 settles it. The cost of a late read break is a brief stale read from the client's cache. If a client or `smbtorture` shows the need, a same-node break delivered before the call returns is the change to raise, in RFC 14 §11.1. This is the plan's gap 4, which the plan gives to T9.3.
 2. **Where the SMB series are recorded.** RFC 22 §19 names them and no section says who records them, so this epic records none.
 3. **A `CREATE` under a lease's key while its break is in flight.** Neither RFC 22 §16.4 nor RFC 14 §2.4 names `SMB2_LEASE_FLAG_BREAK_IN_PROGRESS` (MS-SMB2 3.3.5.9.8, 3.3.5.9.11), or says that the lease is not widened meanwhile. RFC 14 §5.2 offers no grant while a recall is in flight and does not speak of an upgrade. T9.2 follows MS-SMB2, and the rule goes to RFC 22 §16.4 and RFC 14 §2.4 in an RFC pull request.
+4. **A break that overtakes the `CREATE` reply that granted its lease.** Another client's request may break a grant before the reply that names it is queued. A client ignores a break of a lease it does not know (MS-SMB2 3.2.5.19.2), so it keeps caching what it lost until the 35 s deadline. An oplock's break is safe: it is not sent while the open has no `FileId`, and the service asks again. T9.2 can settle the lease's case the same way, by sending no break of a lease whose first reply is not queued yet.

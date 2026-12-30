@@ -44,9 +44,8 @@ type Clients struct {
 	VFS   vfs.Service
 	Node  [16]byte
 	Epoch func() uint64 // the node's current epoch
-	// Callbacks makes the value the service calls a client back through, and what
-	// tells it the client's ID once it is known.
-	Callbacks func() (cb vfs.Callbacks, connected func(vfs.ClientID))
+	// Callbacks is what the service calls each client back through.
+	Callbacks vfs.Callbacks
 	// Retry is the node's retrier, which outlives the adapter; nil drops the call.
 	Retry func(call func(ctx context.Context) error)
 	// Stopped reports whether the adapter has stopped.
@@ -152,11 +151,7 @@ func (c *Clients) list(ctx context.Context, call vfs.Call, cl *client, info vfs.
 		mine, epoch := make(chan struct{}), c.Epoch()
 		cl.listing = mine
 		c.mu.Unlock()
-		cb, connected := c.Callbacks()
-		id, gen, err := c.VFS.Connect(ctx, call, info, cb)
-		if err == nil {
-			connected(id)
-		}
+		id, gen, err := c.VFS.Connect(ctx, call, info, c.Callbacks)
 		c.mu.Lock()
 		cl.listing = nil
 		close(mine)
