@@ -29,8 +29,8 @@ import (
 // sends nothing, since NFS registers no watch. Revoked ends the
 // client's sessions when its lease expired, since the lease is what a
 // session lives under (RFC 21 section 3.3), and drops the replies kept under
-// its open owners, which a released client never quotes again (RFC 21
-// section 4.2).
+// its open owners before it returns (RFC 21 section 4.2): a client whose
+// confirm keeps its ID starts those owners over.
 type callbacks struct {
 	client   vfs.ClientID
 	protocol vfs.Protocol

@@ -766,7 +766,9 @@ the wire:
   still leaves a `Pending` proposal, for the existing client ID under a new
   confirm verifier, and changes no state until its `SETCLIENTID_CONFIRM`,
   which keeps the client ID and its state and takes only the new callback
-  (RFC 7530 §16.33.5). An NFSv4.0 client always confirms; with no record to
+  (RFC 7530 §16.33.5). Where the client's lease ended since that `SETCLIENTID`,
+  the confirm keeps the ID alone, the state having gone with the lease (RFC 14
+  §2.9). An NFSv4.0 client always confirms; with no record to
   confirm, its confirm would be `NFS4ERR_STALE_CLIENTID` every time it
   repeated `SETCLIENTID`, a loop after every restart.
 - One whose owner a confirmed record holds under another principal **MUST** be

@@ -397,7 +397,7 @@ func TestAWatchIsHeldByItsClientUntilItEnds(t *testing.T) {
 	}
 	w, err = s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: openstate.ChangeAddEntry})
 	s.must(t, err)
-	s.ClientEnded(alice.Client, nil, openstate.RevokedLeaseExpired)
+	s.ClientEnded(alice.Client, nil, openstate.RevokedLeaseExpired, nil)
 	if _, ok := s.watchers.held(alice.Client, w); ok {
 		t.Error("a watch is still held once its client ended")
 	}
