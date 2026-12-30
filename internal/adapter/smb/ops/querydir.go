@@ -62,15 +62,23 @@ type dirClass struct {
 	list  func([]listed) information
 }
 
-// entries is the information that list makes of entries, each made by of.
-func entries[E any](of func(listed) E, list func([]E) information) func([]listed) information {
-	return func(ls []listed) information {
+// nameMost is the longest name an entry holds, 255 code units (MS-FSCC 2.1.5).
+const nameMost = 255 * codeUnit
+
+// entries is the class whose information list makes of entries, each made by of
+// from what want asks for. What an entry takes before its name is what is left of
+// the longest one without it.
+func entries[E any, P interface {
+	*E
+	bounded
+}](want vfs.EntryFields, of func(listed) E, list func([]E) information) dirClass {
+	return dirClass{fixed: longest(P(new(E))) - nameMost, want: want, list: func(ls []listed) information {
 		es := make([]E, len(ls))
 		for i, l := range ls {
 			es[i] = of(l)
 		}
 		return list(es)
-	}
+	}}
 }
 
 // dirClasses is the directory information classes (MS-FSCC 2.4).
@@ -80,50 +88,50 @@ func entries[E any](of func(listed) E, list func([]E) information) func([]listed
 // takes a service call for each entry of a listing. The file's own classes tell
 // it. Overturned if a client is found that goes by a listing's.
 var dirClasses = map[uint8]dirClass{
-	wire.FileDirectoryInfo: {64, vfs.EntryFile, entries(func(l listed) wire.DirectoryEntry {
+	wire.FileDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.DirectoryEntry {
 		return wire.DirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, FileName: l.name,
 		}
-	}, func(es []wire.DirectoryEntry) information { return &wire.FileDirectoryInformation{Entries: es} })},
-	wire.FileFullDirectoryInfo: {68, vfs.EntryFile, entries(func(l listed) wire.FullDirectoryEntry {
+	}, func(es []wire.DirectoryEntry) information { return &wire.FileDirectoryInformation{Entries: es} }),
+	wire.FileFullDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.FullDirectoryEntry {
 		return wire.FullDirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, EaSize: l.tag, FileName: l.name,
 		}
-	}, func(es []wire.FullDirectoryEntry) information { return &wire.FileFullDirectoryInformation{Entries: es} })},
-	wire.FileBothDirectoryInfo: {94, vfs.EntryFile, entries(func(l listed) wire.BothDirectoryEntry {
+	}, func(es []wire.FullDirectoryEntry) information { return &wire.FileFullDirectoryInformation{Entries: es} }),
+	wire.FileBothDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.BothDirectoryEntry {
 		return wire.BothDirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, EaSize: l.tag, FileName: l.name,
 		}
-	}, func(es []wire.BothDirectoryEntry) information { return &wire.FileBothDirectoryInformation{Entries: es} })},
-	wire.FileNamesInfo: {12, 0, entries(func(l listed) wire.NamesEntry { return wire.NamesEntry{FileName: l.name} },
-		func(es []wire.NamesEntry) information { return &wire.FileNamesInformation{Entries: es} })},
-	wire.FileIDBothDirectoryInfo: {104, vfs.EntryFile, entries(func(l listed) wire.IDBothDirectoryEntry {
+	}, func(es []wire.BothDirectoryEntry) information { return &wire.FileBothDirectoryInformation{Entries: es} }),
+	wire.FileNamesInfo: entries(0, func(l listed) wire.NamesEntry { return wire.NamesEntry{FileName: l.name} },
+		func(es []wire.NamesEntry) information { return &wire.FileNamesInformation{Entries: es} }),
+	wire.FileIDBothDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.IDBothDirectoryEntry {
 		return wire.IDBothDirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, EaSize: l.tag, FileID: l.number, FileName: l.name,
 		}
 	}, func(es []wire.IDBothDirectoryEntry) information {
 		return &wire.FileIDBothDirectoryInformation{Entries: es}
-	})},
-	wire.FileIDFullDirectoryInfo: {80, vfs.EntryFile, entries(func(l listed) wire.IDFullDirectoryEntry {
+	}),
+	wire.FileIDFullDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.IDFullDirectoryEntry {
 		return wire.IDFullDirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, EaSize: l.tag, FileID: l.number, FileName: l.name,
 		}
 	}, func(es []wire.IDFullDirectoryEntry) information {
 		return &wire.FileIDFullDirectoryInformation{Entries: es}
-	})},
-	wire.FileIDExtdDirectoryInfo: {88, vfs.EntryFile, entries(func(l listed) wire.IDExtdDirectoryEntry {
+	}),
+	wire.FileIDExtdDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.IDExtdDirectoryEntry {
 		return wire.IDExtdDirectoryEntry{
 			CreationTime: l.CreationTime, LastAccessTime: l.LastAccessTime, LastWriteTime: l.LastWriteTime, ChangeTime: l.ChangeTime,
 			EndOfFile: l.EndOfFile, AllocationSize: l.AllocationSize, FileAttributes: l.Attributes, ReparsePointTag: l.tag, FileID: l.id, FileName: l.name,
 		}
 	}, func(es []wire.IDExtdDirectoryEntry) information {
 		return &wire.FileIDExtdDirectoryInformation{Entries: es}
-	})},
+	}),
 }
 
 // dirClassOf is how class is answered. One MS-SMB2 2.2.33 lists and this server
@@ -146,8 +154,8 @@ func queryDirectoryBound(_ *core.Request, a *queryDirectoryRequest, _ int) (int,
 
 // queryDirectory answers QUERY_DIRECTORY (MS-SMB2 3.3.5.18): the entries of an
 // open directory that match the enumeration's pattern, from where its last query
-// ended, as many whole ones as the client's buffer takes. A query that fails
-// leaves the enumeration where it was.
+// ended, as many whole ones as the client's buffer takes. A query that is
+// refused leaves the enumeration where it was.
 //
 // decision: a buffer that takes an entry's fixed part and not the whole of the
 // first one is STATUS_INFO_LENGTH_MISMATCH, as Samba answers it. MS-FSA
@@ -247,10 +255,8 @@ const (
 	mostPage  = 1024
 )
 
-const (
-	entryAlign = 8 // what each entry but the first starts at a multiple of
-	unitLen    = 2 // a UTF-16 code unit's
-)
+// entryAlign is what each entry but the first starts at a multiple of.
+const entryAlign = align8
 
 // list is the entries from scan on that answer a query, each under the name SMB
 // shows: as many as fit in room bytes, or with single the first of them; and how
@@ -260,7 +266,7 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 	end := 0 // of the entries found, in the client's buffer
 	size := func(e vfs.DirEntry) int {
 		before := end
-		end = (end+entryAlign-1)&^(entryAlign-1) + l.class.fixed + unitLen*len(utf16.Encode([]rune(string(e.Name))))
+		end = (end+entryAlign-1)&^(entryAlign-1) + l.class.fixed + codeUnit*len(utf16.Encode([]rune(string(e.Name))))
 		return end - before
 	}
 	for !scan.Done {
@@ -410,18 +416,18 @@ func (l *lister) dots(ctx context.Context, after vfs.Cursor) (vfs.Page, error) {
 // information is es as the class tells of them.
 //
 // decision: an entry whose file the caller may not read of, one who may list the
-// directory and not traverse it, is listed with its name and number, no size and
-// no time, as readdir tells them, where Samba leaves it out. Overturned if a
-// client is found that takes the zeros for the file's own.
+// directory and not traverse it, is listed with its name and number, no size, no
+// time and no attribute, as readdir tells them, where Samba leaves it out.
+// Overturned if a client is found that takes the zeros for the file's own.
 func (l *lister) information(es []vfs.DirEntry) information {
 	ls := make([]listed, len(es))
 	for i, e := range es {
-		var f vfs.File
-		if e.File != nil {
-			f = *e.File
+		ls[i] = listed{name: string(e.Name), number: e.Number, id: translate.FileID128(l.tree.FileIDHigh, e.Number)}
+		if e.File == nil {
+			continue
 		}
-		ls[i] = listed{FileInfo: translate.SMBFileInfo(f), name: string(e.Name), number: e.Number, id: translate.FileID128(l.tree.FileIDHigh, e.Number)}
-		if f.Type == vfs.TypeSymlink {
+		ls[i].FileInfo = translate.SMBFileInfo(*e.File)
+		if e.File.Type == vfs.TypeSymlink {
 			ls[i].tag = wire.ReparseTagSymlink
 		}
 	}

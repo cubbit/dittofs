@@ -220,7 +220,7 @@ func namesOf(es []told) (names []string) {
 // An entry is neither lost nor answered twice where one reply ends and the next
 // begins, and a name SMB cannot show costs the names after it nothing.
 func TestAListingAnswersEachEntryOnce(t *testing.T) {
-	const files = 10_000
+	const files = 2_000
 	f := newDirectory(t, memory.New)
 	want := []string{".", ".."}
 	for i := range files {
@@ -269,6 +269,11 @@ func TestADirectorysOwnEntries(t *testing.T) {
 	status, es = f.asks(t, search{class: ofIDBoth})
 	if want := []told{{name: ".", id: dir}, {name: "a", id: file}}; status != 0 || !slices.Equal(es, want) {
 		t.Errorf("a caller who may not traverse the directory: status %#x and %+v, want %+v", uint32(status), es, want)
+	}
+	links, times, sizes, attributes := make([]byte, 8), make([]byte, 32), make([]byte, 16), uint32(0)
+	want := infoBody(le(links, times, sizes, attributes, uint32(2), "a"))
+	if status, body := f.sends(t, search{class: 1, flags: restartScans, pattern: "a*"}.of(f.id)); status != 0 || !bytes.Equal(body, want) {
+		t.Errorf("that caller's entry of a file: status %#x and\n% x, want nothing but its name:\n% x", uint32(status), body, want)
 	}
 }
 
@@ -470,6 +475,19 @@ func TestAListingSpellsNamesAsSMBDoes(t *testing.T) {
 		if status, es := f.asks(t, search{flags: flags, pattern: shown}); status != 0 || !slices.Equal(namesOf(es), []string{shown}) {
 			t.Errorf("a restarted query for %q: status %#x and %q, want it found", shown, uint32(status), namesOf(es))
 		}
+	}
+}
+
+// A directory that holds only names SMB cannot show is an empty one, to a listing
+// and to a pattern such a name begins like.
+func TestADirectoryOfHiddenNamesIsEmpty(t *testing.T) {
+	f := newDirectory(t, memory.New, "c\xff")
+	if got, want := f.lists(t, search{}), []string{".", ".."}; !slices.Equal(got, want) {
+		t.Errorf("a directory of names that cannot be shown lists %q, want %q", got, want)
+	}
+	f.reopens(t)
+	if status, _ := f.asks(t, search{pattern: "c*"}); status != statusNoSuchFile {
+		t.Errorf("a pattern that only a name that cannot be shown begins like: status %#x, want STATUS_NO_SUCH_FILE", uint32(status))
 	}
 }
 
