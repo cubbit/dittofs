@@ -63,10 +63,6 @@ func encrypting(dialect uint16, cipher Cipher) *Negotiated {
 	return NewNegotiated(dialect, Client{Capabilities: capEncryption}, []Cipher{cipher}, nil)
 }
 
-// mirror is s from the other end: it opens what s's server seals, and seals what
-// its client does.
-func mirror(s *Sealer) *Sealer { return &Sealer{server: s.client, client: s.server} }
-
 // Each cipher of each dialect opens what Windows' and Samba's clients encrypted,
 // and encrypts what their servers did as they did, from the session key on.
 // Catches a wrong range of additional data, the client's key taken for the
@@ -78,7 +74,7 @@ func TestEncryptedMessagesAreTheirs(t *testing.T) {
 		s := v.key.Sealer(v.n, v.hash)
 		by := s
 		if v.server {
-			by = mirror(s)
+			by = s.Client()
 		}
 		is := fmt.Sprintf("%x %d", v.n.dialect, v.n.Caps.Encryption)
 		var text []byte
@@ -110,7 +106,7 @@ func TestEncryptedMessagesAreTheirs(t *testing.T) {
 		// Only a nonce that ends in zeros, as this server's do, is one it could
 		// have taken.
 		nonce := (*wire.Transform)(v.msg).Nonce()
-		if size := s.server.NonceSize(); v.server && bytes.Equal(nonce[size:], make([]byte, 16-size)) && text != nil {
+		if size := s.own.NonceSize(); v.server && bytes.Equal(nonce[size:], make([]byte, 16-size)) && text != nil {
 			copy(s.fill[:], nonce[8:size])
 			s.sent.Store(binary.LittleEndian.Uint64(nonce) - 1)
 			rec := append(make([]byte, wire.TransformLen, len(v.msg)+wire.SignatureLen), text...)
@@ -143,8 +139,8 @@ func TestAConnectionEncryptsWithItsCipher(t *testing.T) {
 		if s == nil {
 			t.Fatalf("%#x: no sealer", dialect)
 		}
-		if _, ok := s.server.(ccm); !ok || n.Caps.Encryption != CipherAES128CCM {
-			t.Errorf("%#x: cipher %d is a %T, want AES-128-CCM", dialect, n.Caps.Encryption, s.server)
+		if _, ok := s.own.(ccm); !ok || n.Caps.Encryption != CipherAES128CCM {
+			t.Errorf("%#x: cipher %d is a %T, want AES-128-CCM", dialect, n.Caps.Encryption, s.own)
 		}
 	}
 	for name, n := range map[string]*Negotiated{
@@ -153,7 +149,7 @@ func TestAConnectionEncryptsWithItsCipher(t *testing.T) {
 		"3.1.1, from a client that offers no cipher here": NewNegotiated(0x0311, Client{Capabilities: capEncryption}, nil, nil),
 	} {
 		if s := k.Sealer(n, Preauth{}); s != nil {
-			t.Errorf("%s: a sealer of %T, want none", name, s.server)
+			t.Errorf("%s: a sealer of %T, want none", name, s.own)
 		}
 	}
 }
@@ -173,7 +169,7 @@ func sealers() map[string]*Sealer {
 func sealed(t testing.TB, s *Sealer, session uint64, msg []byte) []byte {
 	t.Helper()
 	rec := append(make([]byte, wire.TransformLen, sealRoom+len(msg)), msg...)
-	if !mirror(s).Seal(rec, session) {
+	if !s.Client().Seal(rec, session) {
 		t.Fatal("no room to seal")
 	}
 	return rec
@@ -189,7 +185,7 @@ func unsealed(t testing.TB, s *Sealer, session uint64, rec []byte) []byte {
 	if h.SessionID() != session {
 		t.Errorf("a reply is encrypted for session %d, want %d", h.SessionID(), session)
 	}
-	if !mirror(s).Open(rec, h) {
+	if !s.Client().Open(rec, h) {
 		t.Fatal("a reply does not open")
 	}
 	return rec[wire.TransformLen:]
@@ -429,9 +425,7 @@ func asks(cmd uint16, flags, next uint32, id uint64, tree uint32) []byte {
 
 // signs is msg signed by e's client.
 func (e ends) signs(msg []byte) []byte {
-	msg[flagsAt] |= flagSigned
-	sig := e.signer.signature(msg, senderClient)
-	copy(msg[48:], sig[:])
+	e.signer.Client().Sign(msg)
 	return msg
 }
 

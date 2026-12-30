@@ -3,16 +3,12 @@ package smb_test
 import (
 	"bytes"
 	"encoding/binary"
-	"net"
 	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
-	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
-	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
-	"github.com/cubbit/dittofs/pkg/adapter"
-	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 )
 
 const (
@@ -24,41 +20,6 @@ const (
 
 	statusFsDriverRequired = 0xC000019C
 )
-
-// connected is SMB over the server's own stages, with every request on a tree
-// with no file open, as of a client that signed in and connected one.
-// Withdraw it, and sign in, once a client can.
-type connected struct{ core.Protocol }
-
-func (p connected) NewConn(c *core.Conn) core.Stages {
-	s := p.Protocol.NewConn(c)
-	s.Router = connectedRouter{s.Router}
-	return s
-}
-
-type connectedRouter struct{ core.Router }
-
-func (r connectedRouter) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	t, q, err := r.Router.Route(h, prev)
-	if q != nil {
-		q.Level = core.NeedsTree
-		s := q.State.(*protocol.State)
-		s.Tree, s.Files = &protocol.Tree{}, &protocol.FileIDs{}
-	}
-	return t, q, err
-}
-
-// serveConnected starts a server over d whose every request has a tree.
-func serveConnected(t *testing.T, d adapter.Deps) netip.AddrPort {
-	t.Helper()
-	h, sessions := handled(d)
-	h.Installation = [16]byte{'i', 'd', 15: 'z'}
-	srv, err := core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: connected{protocol.New(ops.Table(h), sessions)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return start(t, srv)
-}
 
 // ioctl is an IOCTL's body, written from MS-SMB2 2.2.31, whose FileId is
 // sixteen bytes of file.
@@ -86,28 +47,43 @@ func repeats(neg []byte) []byte {
 }
 
 // established is a new connection to a that sent neg, and the reply.
-func established(t *testing.T, a netip.AddrPort, neg []byte) (net.Conn, reply) {
+func established(t *testing.T, a netip.AddrPort, neg []byte) (*smbclient.Client, reply) {
 	t.Helper()
 	c := dial(t, a)
 	return c, negotiated(t, c, neg)
 }
 
+// joined is admin, signed in and on a tree of the share, on a new connection to a
+// that sent neg, and the reply to neg.
+func joined(t *testing.T, a netip.AddrPort, share string, neg []byte) (c *client, tree uint32, r reply) {
+	t.Helper()
+	conn := dial(t, a)
+	r, err := conn.Negotiate(within(t), neg)
+	if err != nil || r.Status != 0 {
+		t.Fatalf("a NEGOTIATE was answered %+v, %v, want a success", r, err)
+	}
+	c = &client{conn.NewSession()}
+	if in := c.signsIn(t, wrapped(bare())); in.Status != 0 {
+		t.Fatalf("the sign-in was answered %+v, want a success", in)
+	}
+	return c, c.connects(t, share), r
+}
+
 // A client that repeats its NEGOTIATE is answered what the NEGOTIATE was, on
 // every dialect before 3.1.1, and the connection stays (MS-SMB2 3.3.5.15.12).
 func TestAValidateIsAnsweredWhatTheNegotiateWas(t *testing.T) {
-	d := newDeps(t)
-	adaptertest.CheckLeaks(t, d.Budgets)
-	a := serveConnected(t, d)
+	d, svc := withPassword(t)
+	d.Server.Installation = [16]byte{'i', 'd', 15: 'z'}
+	_, a := serve(t, d)
 	for _, name := range []string{"samba-session-negotiate210-request", "samba-session-negotiate300-request", "samba-session-negotiate302-request"} {
 		neg := captured(t, name)
-		c, r := established(t, a, neg)
+		c, tree, r := joined(t, a, svc.Store.Share.Name, neg)
 		// The response's Capabilities, Guid, SecurityMode and Dialect (2.2.32.6), from the NEGOTIATE response's (2.2.4).
-		want := bytes.Join([][]byte{r.body[24:28], r.body[8:24], r.body[2:4], r.body[4:6]}, nil)
-		for id := range uint64(2) {
-			send(t, c, request(cmdIoctl, 0, 0, id+1, ioctl(validateNegotiate, 0xFF, 24, 1, repeats(neg))...))
-			rs := recv(t, c)
-			if len(rs) != 1 || rs[0].status != 0 || rs[0].id != id+1 || len(rs[0].body) != 48+24 || !bytes.Equal(rs[0].body[48:], want) {
-				t.Fatalf("%s: validate %d was answered %+v, want a success with % x", name, id+1, rs, want)
+		want := bytes.Join([][]byte{r.Body[24:28], r.Body[8:24], r.Body[2:4], r.Body[4:6]}, nil)
+		for i := range 2 {
+			got := c.asks(t, cmdIoctl, tree, ioctl(validateNegotiate, 0xFF, 24, 1, repeats(neg)))
+			if got.Status != 0 || len(got.Body) != 48+24 || !bytes.Equal(got.Body[48:], want) {
+				t.Fatalf("%s: validate %d was answered %+v, want a success with % x", name, i+1, got, want)
 			}
 		}
 	}
@@ -117,9 +93,8 @@ func TestAValidateIsAnsweredWhatTheNegotiateWas(t *testing.T) {
 // on 3.1.1, or that takes less than its answer closes the connection with
 // nothing sent (MS-SMB2 3.3.5.15.12).
 func TestAValidateThatClosesTheConnection(t *testing.T) {
-	d := newDeps(t)
-	adaptertest.CheckLeaks(t, d.Budgets)
-	a := serveConnected(t, d)
+	d, svc := withPassword(t)
+	_, a := serve(t, d)
 	neg, on311 := captured(t, "samba-session-negotiate302-request"), captured(t, "samba-session-negotiate311-request")
 	// edited is what neg said, with the bytes at at replaced.
 	edited := func(at int, v ...byte) []byte {
@@ -147,9 +122,11 @@ func TestAValidateThatClosesTheConnection(t *testing.T) {
 		{"all of it, for no byte", neg, whole, 0},
 		{"all of it, on 3.1.1", on311, repeats(on311), 24},
 	} {
-		conn, _ := established(t, a, c.neg)
-		send(t, conn, request(cmdIoctl, 0, 0, 1, ioctl(validateNegotiate, 0xFF, c.room, 1, c.input)...))
-		if err := closed(conn); err != nil {
+		admin, tree, _ := joined(t, a, svc.Store.Share.Name, c.neg)
+		ask := admin.Request(cmdIoctl, ioctl(validateNegotiate, 0xFF, c.room, 1, c.input)...)
+		ask.Tree = tree
+		send(t, admin.Client, admin.Encode(ask))
+		if err := closed(admin.Client); err != nil {
 			t.Errorf("a validate that says %s: %v", c.name, err)
 		}
 	}
@@ -158,12 +135,11 @@ func TestAValidateThatClosesTheConnection(t *testing.T) {
 // An IOCTL refused before its control code runs leaves the connection open,
 // one that would close it once run included (MS-SMB2 3.3.5.15, RFC 22 §10).
 func TestARefusedIoctlKeepsTheConnection(t *testing.T) {
-	d := newDeps(t)
-	adaptertest.CheckLeaks(t, d.Budgets)
-	a := serveConnected(t, d)
+	d, svc := withPassword(t)
+	_, a := serve(t, d)
 	neg := captured(t, "samba-session-negotiate302-request")
-	conn, _ := established(t, a, neg)
-	for i, c := range []struct {
+	admin, tree, _ := joined(t, a, svc.Store.Share.Name, neg)
+	for _, c := range []struct {
 		name   string
 		body   []byte
 		status uint32
@@ -174,17 +150,14 @@ func TestARefusedIoctlKeepsTheConnection(t *testing.T) {
 		{"that asks for the network interfaces", ioctl(0x001401FC, 0xFF, 24, 1, nil), statusNotSupported},
 		{"whose validate names a file", ioctl(validateNegotiate, 1, 24, 1, repeats(neg)), statusInvalidParameter},
 	} {
-		id := uint64(i + 1)
-		send(t, conn, request(cmdIoctl, 0, 0, id, c.body...))
-		if rs := recv(t, conn); len(rs) != 1 || rs[0].status != c.status || rs[0].id != id || !bytes.Equal(rs[0].body, errorBody) {
-			t.Errorf("an IOCTL %s was answered %+v, want status %#x alone", c.name, rs, c.status)
+		if r := admin.asks(t, cmdIoctl, tree, c.body); r.Status != c.status || !bytes.Equal(r.Body, errorBody) {
+			t.Errorf("an IOCTL %s was answered %+v, want status %#x alone", c.name, r, c.status)
 		}
 	}
 }
 
-// No client signs in yet, so an IOCTL is answered that its session is gone. One
-// before NEGOTIATE closes its connection, and nothing is answered (MS-SMB2
-// 3.3.5.2.2).
+// An IOCTL of no session is answered that its session is gone. One before
+// NEGOTIATE closes its connection, and nothing is answered (MS-SMB2 3.3.5.2.2).
 func TestAnIoctlNeedsASession(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
@@ -193,7 +166,7 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 	validate := ioctl(validateNegotiate, 0xFF, 24, 1, repeats(neg))
 	conn, _ := established(t, a, neg)
 	send(t, conn, request(cmdIoctl, 0, 0, 1, validate...))
-	if rs := recv(t, conn); len(rs) != 1 || rs[0].status != statusSessionDeleted {
+	if rs := recv(t, conn); len(rs) != 1 || rs[0].Status != statusSessionDeleted {
 		t.Errorf("an IOCTL with no session was answered %+v, want STATUS_USER_SESSION_DELETED", rs)
 	}
 	conn = dial(t, a)
@@ -208,17 +181,40 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 // (RFC 22 §16.5). Catches a refused request that leaves its chain's file open.
 func TestARelatedCloseAfterACopy(t *testing.T) {
 	const (
-		closeLen  = 24
+		accessAt  = 24 // in a CREATE's body (MS-SMB2 2.2.13)
+		openAt    = 64 // the FileId in the body of a CREATE's reply (2.2.14)
+		outputAt  = 48 // in the body of an IOCTL's reply (2.2.32)
+		keyLen    = 32 // a resume key's reply (2.2.32.3)
+		fileIDAt  = 8  // in an IOCTL's body and in a CLOSE's (2.2.31, 2.2.15)
 		fileIDLen = 16
+		closeLen  = 24
 	)
-	mem, budgets := watched(t)
-	cl := signIn(t, mem, budgets)
-	tree := cl.connect(mem.Store.Share.Name)
-	h := put(t, mem, mem.Store.Root, "file", nil)
-	conn := cl.conn
+	d, svc := withPassword(t)
+	put(t, svc, svc.Store.Root, "file", nil)
+	_, a := serve(t, d)
+	c := adminOn(t, a)
+	tree := c.connects(t, svc.Store.Share.Name)
+	// opens is the FileId of a new open of the file.
+	opens := func() []byte {
+		b := shares("file")
+		binary.LittleEndian.PutUint32(b[accessAt:], readWrite)
+		r := c.asks(t, cmdCreate, tree, b)
+		if r.Status != 0 {
+			t.Fatalf("a CREATE was answered %+v, want a success", r)
+		}
+		return r.Body[openAt:][:fileIDLen]
+	}
+	about := func(id []byte, code, room uint32, input []byte) smbclient.Request {
+		b := ioctl(code, 0, room, 1, input)
+		copy(b[fileIDAt:], id)
+		r := c.Request(cmdIoctl, b...)
+		r.Tree = tree
+		return r
+	}
+	closes := make([]byte, closeLen)
+	binary.LittleEndian.PutUint16(closes, closeLen)
 	limits := []byte{0, 1, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 1} // 256 chunks, 1 MiB, 16 MiB
-	id := cl.last
-	for _, c := range []struct {
+	for _, x := range []struct {
 		name  string
 		count uint32
 		room  uint32
@@ -227,71 +223,38 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		{"past the limits", 257, 12, limits},
 		{"for 8 bytes", 257, 8, nil},
 	} {
-		open, err := mem.Open(t.Context(), cl.call, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: readWrite})
-		if err != nil {
-			t.Fatal(err)
+		id := opens()
+		key := c.chain(t, about(id, resumeKey, keyLen, nil))[0]
+		if key.Status != 0 || len(key.Body) != outputAt+keyLen {
+			t.Fatalf("%s: a resume key was answered %+v", x.name, key)
 		}
-		file, err := cl.Files.Add(protocol.Open{Tree: tree.ID, Ref: open.Ref, Access: open.Granted})
-		if err != nil {
-			t.Fatal(err)
+		input := binary.LittleEndian.AppendUint64(key.Body[outputAt:][:24:24], uint64(x.count))
+		rs := c.chain(t, about(id, copychunk, x.room, input), c.inChain(wire.CommandClose, bytes.Clone(closes), fileIDAt))
+		if rs[0].Status != statusInvalidParameter || rs[1].Status != 0 {
+			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want %#x and a success", x.name, rs, statusInvalidParameter)
 		}
-		name := binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint64(nil, file.Persistent), file.Volatile)
-		on := func(code, room uint32, input []byte) []byte {
-			b := ioctl(code, 0, room, 1, input)
-			copy(b[8:], name)
-			return b
+		got, want := rs[0].Body, errorBody
+		if x.body != nil {
+			got, want = got[min(outputAt, len(got)):], x.body
 		}
-		send(t, conn, request(cmdIoctl, 0, 0, id+1, on(resumeKey, 32, nil)...))
-		rs := recv(t, conn)
-		if len(rs) != 1 || rs[0].status != 0 || len(rs[0].body) != 48+32 {
-			t.Fatalf("%s: a resume key was answered %+v", c.name, rs)
+		if !bytes.HasPrefix(got, want) || len(got)-len(want) >= 8 { // padded to the CLOSE's reply
+			t.Errorf("a copy %s is answered with % x, want % x", x.name, got, want)
 		}
-		input := binary.LittleEndian.AppendUint64(rs[0].body[48:][:24:24], uint64(c.count))
-		first := request(cmdIoctl, 0, 0, id+2, on(copychunk, c.room, input)...) // 152 bytes, a multiple of 8
-		binary.LittleEndian.PutUint32(first[20:], uint32(len(first)))
-		related := make([]byte, closeLen)
-		binary.LittleEndian.PutUint16(related, closeLen)
-		copy(related[8:], bytes.Repeat([]byte{0xFF}, fileIDLen))
-		send(t, conn, append(first, request(cmdClose, flagRelated, 0, id+3, related...)...))
-		id += 3
-		rs = recv(t, conn)
-		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != 0 {
-			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want %#x and a success", c.name, rs, statusInvalidParameter)
-		}
-		want := errorBody
-		if got := rs[0].body; c.body != nil {
-			want = c.body
-			rs[0].body = got[min(48, len(got)):]
-		}
-		if !bytes.HasPrefix(rs[0].body, want) || len(rs[0].body)-len(want) >= 8 { // padded to the CLOSE's reply
-			t.Errorf("a copy %s is answered with % x, want % x", c.name, rs[0].body, want)
-		}
-		if _, open := cl.Files.Get(tree.ID, file); open {
-			t.Errorf("after a copy %s and a related CLOSE the file is still open", c.name)
+		again := bytes.Clone(closes)
+		copy(again[fileIDAt:], id)
+		if r := c.asks(t, wire.CommandClose, tree, again); r.Status != uint32(wire.StatusFileClosed) {
+			t.Errorf("a CLOSE after a copy %s and the related one is answered %#x, want %#x", x.name, r.Status, uint32(wire.StatusFileClosed))
 		}
 	}
 
 	// The limits are the body of their own reply alone: a member after them
 	// that fails is answered the ERROR response.
-	open, err := mem.Open(t.Context(), cl.call, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: readWrite})
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := cl.Files.Add(protocol.Open{Tree: tree.ID, Ref: open.Ref, Access: open.Granted})
-	if err != nil {
-		t.Fatal(err)
-	}
-	past := ioctl(copychunk, 0, 12, 1, make([]byte, 8)) // cut short of a copy's fixed part, and padding the member to 8
-	binary.LittleEndian.PutUint64(past[8:], file.Persistent)
-	binary.LittleEndian.PutUint64(past[16:], file.Volatile)
-	first := request(cmdIoctl, 0, 0, id+1, past...)
-	binary.LittleEndian.PutUint32(first[20:], uint32(len(first)))
-	send(t, conn, append(first, request(cmdIoctl, flagRelated, 0, id+2, ioctl(resumeKey, 0xFF, 8, 1, nil)...)...))
-	rs := recv(t, conn)
-	if len(rs) != 2 || rs[0].status != statusInvalidParameter || len(rs[0].body) < 48 || !bytes.HasPrefix(rs[0].body[48:], limits) {
+	rs := c.chain(t, about(opens(), copychunk, 12, make([]byte, 8)), // cut short of a copy's fixed part
+		c.inChain(cmdIoctl, ioctl(resumeKey, 0xFF, 8, 1, nil), fileIDAt))
+	if rs[0].Status != statusInvalidParameter || len(rs[0].Body) < outputAt || !bytes.HasPrefix(rs[0].Body[outputAt:], limits) {
 		t.Fatalf("a copy past the limits and a related IOCTL are answered %+v, want the limits first", rs)
 	}
-	if rs[1].status != statusInvalidParameter || !bytes.HasPrefix(rs[1].body, errorBody) || len(rs[1].body)-len(errorBody) >= 8 { // padded, as a chain's last reply is
-		t.Errorf("the IOCTL that fails after the limits is answered %#x with % x, want %#x with % x", rs[1].status, rs[1].body, statusInvalidParameter, errorBody)
+	if rs[1].Status != statusInvalidParameter || !bytes.HasPrefix(rs[1].Body, errorBody) || len(rs[1].Body)-len(errorBody) >= 8 { // padded, as a chain's last reply is
+		t.Errorf("the IOCTL that fails after the limits is answered %#x with % x, want %#x with % x", rs[1].Status, rs[1].Body, statusInvalidParameter, errorBody)
 	}
 }
