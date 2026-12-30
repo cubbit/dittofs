@@ -26,8 +26,9 @@ func spellsReservedNames(c vfs.Call) bool { return c.Caps.Has(vfs.SpellsReserved
 // share that hides from a listing what the caller cannot read.
 func listsEveryEntry(c vfs.Call) bool { return c.Caps.Has(vfs.ListsEveryEntry) }
 
-// wantsOpenID reports whether c names its opens by OpenID, so a flush
-// through one reports a loss to it.
+// wantsOpenID reports whether c names its opens by OpenID, so a commit
+// through one is a flush: it asks the open's right to write, and reports a loss
+// to it.
 func wantsOpenID(c vfs.Call) bool { return c.Caps.Has(vfs.WantOpenID) }
 
 // clientIsMachine reports whether the client c registers is a whole

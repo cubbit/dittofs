@@ -308,7 +308,7 @@ func TestFlushNeedsAnOpenThatWrites(t *testing.T) {
 			f.make(t, "dir", vfs.CreateArgs{Kind: vfs.CreateDir})
 			f.make(t, "link", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("file.txt")})
 			id := f.open(t, c.name, c.access, c.options)
-			if status := f.flushOf(t, id, c.want == 0); status != c.want {
+			if status := f.flushOf(t, id, true); status != c.want {
 				t.Errorf("the FLUSH is answered %#x, want %#x", uint32(status), uint32(c.want))
 			}
 		})

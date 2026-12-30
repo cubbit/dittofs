@@ -930,45 +930,44 @@ func TestPauseKeepsBackoff(t *testing.T) {
 		r := newRig(t, newWorkload(), 1)
 		r.post(k, 0)
 		r.s.Start()
-		r.batch().report(workqueue.Retry)
-		r.settle()
 
-		// A pass sets its one wait before it ends. The retry and the new work
-		// come sooner than the heartbeat, so a wait for either is not it.
+		first := r.batch()
+
+		// Paused with the run in flight, so no wait for its retry was set before.
 		r.setTenant(tenantA, pausedTenant())
 		r.pass()
 
-		waitsForHeartbeat := func(when string) {
-			t.Helper()
+		waits := r.clk.Pending()
 
-			waits := r.clk.Pending()
-			armed := r.clk.Armed(30 * time.Second)
+		first.report(workqueue.Retry)
+		r.settle()
 
-			r.pass()
-
-			if got := r.clk.Pending(); got != waits+1 || !ended(armed) {
-				t.Errorf("%s: %d waits set, the heartbeat's %t, want 1, true",
-					when, got-waits, ended(armed))
-			}
+		if got := r.clk.Pending(); got != waits {
+			t.Errorf("paused with a key in backoff: %d waits set, want 0", got-waits)
 		}
 
-		waitsForHeartbeat("paused with a key in backoff")
 		r.post(key(tenantA, 2), r.clk.Elapsed()+time.Second)
 		r.pass()
-		waitsForHeartbeat("paused with new work due later")
+
+		if got := r.clk.Pending(); got != waits {
+			t.Errorf("paused with new work due later: %d waits set, want 0", got-waits)
+		}
 	})
 
 	t.Run("unpaused before the retry", func(t *testing.T) {
 		r := newRig(t, newWorkload(), 1)
 		r.post(k, 0)
 		r.s.Start()
-		r.batch().report(workqueue.Retry)
-		r.settle()
+
+		first := r.batch()
+
+		// Paused with the run in flight, so only lifting the pause sets the wait.
 		r.setTenant(tenantA, pausedTenant())
+		first.report(workqueue.Retry)
+		r.settle()
 		r.clk.Advance(time.Second)
 		r.pass()
 
-		// No pass is asked for from here: lifting the pause must set the wait.
 		left := waits1[0] - time.Second
 		armed := r.clk.Armed(left)
 		r.setTenant(tenantA, validTenant())

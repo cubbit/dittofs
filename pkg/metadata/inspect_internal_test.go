@@ -355,6 +355,9 @@ func TestInspectRefsDamaged(t *testing.T) {
 		{"skip negative", func(live, _, _ []byte) ([]byte, []byte) {
 			return live, encodeRef(entity.ChunkRef{Length: 1, Skip: -1})
 		}},
+		{"skip past the largest offset", func(live, _, _ []byte) ([]byte, []byte) {
+			return live, encodeRef(entity.ChunkRef{Length: 1, Skip: pastEnd})
+		}},
 		{"history length zero", func(_, history, _ []byte) ([]byte, []byte) {
 			return history, encodeRef(entity.ChunkRef{Length: 0})
 		}},

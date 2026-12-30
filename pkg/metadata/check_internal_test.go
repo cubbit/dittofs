@@ -39,6 +39,32 @@ func TestCheckDurableOpenIndex(t *testing.T) {
 	}
 }
 
+// Check reads each ref at the offset its key holds: a length that passes the
+// largest offset only from there is found, and the error names the offset.
+func TestCheckDamagedRef(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		off, length int64
+		want        string
+	}{
+		{"end past the largest offset", 500, entity.EndOfFile, "ref extent [500, "},
+		{"length zero", 500, 0, "ref at 500 "},
+		{"key at the largest offset", entity.EndOfFile, 1, "ref key ending 7fffffffffffffff"},
+	} {
+		f := newContentFix(t, nil)
+		file := f.file(mib)
+		if err := f.s.Check(context.Background()); err != nil {
+			t.Fatalf("%s: a consistent store: %v", tc.name, err)
+		}
+		// A zero ref, so its chunk's counts have no say.
+		f.plant(file, entity.ChunkRef{Offset: tc.off, Length: tc.length})
+		err := f.s.Check(context.Background())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Check = %v, want an error with %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 // Check finds each way the namespace's entries and files can disagree, and
 // passes a tree holding a hard link across directories, a named stream and a
 // file unlinked while open.

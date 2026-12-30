@@ -578,6 +578,14 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts, m
 		if nr.Length <= 0 || (i > 0 && refs[i-1].End() > nr.Offset) {
 			return nil, fmt.Errorf("%w: a commit's refs overlap or are empty", ErrInconsistent)
 		}
+		// decodeRef refuses these, so once written no read of the file's refs
+		// would pass them.
+		if nr.Skip < 0 || nr.Skip > entity.EndOfFile-nr.Length || nr.Offset < 0 || nr.Length > entity.EndOfFile-nr.Offset {
+			return nil, fmt.Errorf("%w: a commit's ref at %d has skip %d and length %d", ErrInconsistent, nr.Offset, nr.Skip, nr.Length)
+		}
+		if nr.Oldest.Epoch() != 0 || nr.Newest.Epoch() != 0 {
+			return nil, fmt.Errorf("%w: a commit's ref at %d has a version with a nonzero epoch", ErrInconsistent, nr.Offset)
+		}
 		nr.File, nr.NSGen, nr.Died = file, gen, 0
 		for _, part := range all.visible(nr.Newest, nr.Extent()) {
 			applied, err := replaceRefs(tx, ns, share, nr.Clip(part), delta, all, m)

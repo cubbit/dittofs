@@ -26,8 +26,8 @@ type flushResponse struct {
 }
 
 // flush puts the whole of an open's file on stable storage (MS-SMB2
-// 3.3.5.11). An open that can neither write nor append, or on a directory add
-// a file or a directory, which are the same bits, may not.
+// 3.3.5.11). The service refuses an open that can neither write nor append, or
+// on a directory add a file or a directory, which are the same bits.
 //
 // decision: a file the service refuses to sync for its type, a directory or a
 // symbolic link, is answered success: it has no content, and each change of it
@@ -41,9 +41,6 @@ func (h *Handlers) flush(ctx context.Context, r *core.Request, a flushRequest) (
 	}
 	if open.Pipe != nil {
 		return flushResponse{}, nil // each write was handed on before its own reply
-	}
-	if open.Access&(vfs.WriteData|vfs.AppendData) == 0 {
-		return flushResponse{}, vfs.ErrAccess
 	}
 	var noContent *vfs.TypeError
 	if _, err := h.VFS.Commit(ctx, r.Call, open.Ref, 0, 0); err != nil && !errors.As(err, &noContent) {

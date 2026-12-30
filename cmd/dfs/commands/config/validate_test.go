@@ -125,7 +125,7 @@ func TestValidateLeavesNoDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tmp := t.TempDir()
+			tmp := shortTempDir(t)
 			environ := append(tc.environ(tmp), "DITTOFS_ENCRYPTION_PASSPHRASE="+passphrase)
 
 			if out, err := validate(t, path, environ); err != nil {

@@ -2345,7 +2345,8 @@ and nothing else: every file may have holes, sparse or not, and holes are
   > with the open, at its primary, for that check alone. The cost: a client or a
   > suite that expects the error gets a success. Refuse it if one is shown to
   > depend on it.
-- `FLUSH` is `Commit`.
+- `FLUSH` is `Commit`. Through an open granted neither write data nor append data the
+  service refuses it, and it is `STATUS_ACCESS_DENIED`.
 - **A stability reply waits for overwrites' existence and the marks.** A stable
   write, and a `FLUSH`, **MUST** be answered once the journal has synced every
   record in its range, once the existence commit of every pending write in its
