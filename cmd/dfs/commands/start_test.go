@@ -976,6 +976,7 @@ func checkV1Store(t *testing.T, dir string) {
 // v1's keys as they were.
 func TestStartRefusesAV1MetadataStore(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir(t))
 	dir := t.TempDir()
 	store := filepath.Join(dir, "store")
 	writeV1Store(t, store)
