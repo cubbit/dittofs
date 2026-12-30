@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -123,7 +124,9 @@ func unavailable(what string, err error) error {
 // searched under the naming context instead (see the decision below). A
 // value more than one entry holds, a refusal, a referral and a timeout each
 // fail ErrUnavailable, never "no such entry"; continuation references in the
-// answer are ignored.
+// answer are ignored. An entry a name question matched whose own name is not
+// equal to value, as entity.FoldPrincipalName compares names, does not hold
+// it (Record.misnamed).
 func (c *Client) Lookup(ctx context.Context, by Key, value []byte) (Answer, bool, error) {
 	filter, err := c.rec.filter(by, value)
 	if err != nil {
@@ -152,6 +155,7 @@ func (c *Client) Lookup(ctx context.Context, by Key, value []byte) (Answer, bool
 	if err != nil {
 		return Answer{}, false, err
 	}
+	res.Entries = slices.DeleteFunc(res.Entries, func(e Entry) bool { return c.rec.misnamed(by, value, e) })
 	switch len(res.Entries) {
 	case 0:
 		return Answer{}, false, nil
@@ -161,6 +165,45 @@ func (c *Client) Lookup(ctx context.Context, by Key, value []byte) (Answer, bool
 	c.log.Warn("identity.directory: a lookup answered by more than one entry, refused",
 		"first", res.Entries[0].DN, "second", res.Entries[1].DN, "entries", len(res.Entries))
 	return Answer{}, false, unavailable("lookup", fmt.Errorf("%w: %d of them", ErrAmbiguous, len(res.Entries)))
+}
+
+// misnamed reports whether e, a directory's answer to a search by the key by for
+// the name value, holds only other names under the attribute searched, names
+// compared as entity.FoldPrincipalName compares them. A directory's own
+// matching rule may hold more names equal, such as two that differ in an
+// accent. Every value of the attribute counts, those under an option
+// (cn;lang-fr) too, as each answers the search; no other key is a name, so its
+// entry never is misnamed.
+//
+// decision: an entry whose answer carries no value under the attribute's
+// configured name is taken as the directory matched it: the record may name
+// the attribute by its OID or an alias, which a directory may answer under
+// another name, and refusing it would refuse every user of such a record.
+// Overturned if the record's attribute names are ever resolved through the
+// directory's schema.
+func (r Record) misnamed(by Key, value []byte, e Entry) bool {
+	var attr string
+	switch by {
+	case ByUserName:
+		attr = r.UserAttr()
+	case ByGroupName:
+		attr = r.GroupAttr()
+	default:
+		return false
+	}
+	want, named := entity.FoldPrincipalName(string(value)), false
+	for k, vs := range e.Attrs {
+		if name, _, _ := strings.Cut(k, ";"); !strings.EqualFold(name, attr) {
+			continue
+		}
+		for _, v := range vs {
+			if entity.FoldPrincipalName(string(v)) == want {
+				return false
+			}
+			named = true
+		}
+	}
+	return named
 }
 
 // DomainSID is the objectSid of the entry the root DSE's defaultNamingContext
