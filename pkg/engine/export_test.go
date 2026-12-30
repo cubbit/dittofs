@@ -863,12 +863,19 @@ func ShardOf(t workqueue.TenantID) entity.ShardID {
 }
 
 // OnWorkTenant sets f to run before each SetTenant of a work queue, with its
-// ctx, its source's name and what it sends. An error f returns is answered in
-// the SetTenant's place.
+// ctx, its source's name and what it sends. It answers nothing.
 func (e *Engine) OnWorkTenant(
-	f func(ctx context.Context, source string, shard entity.ShardID, t workqueue.Tenant) error,
+	f func(ctx context.Context, source string, shard entity.ShardID, t workqueue.Tenant),
 ) {
 	e.work.tenant.Store(&f)
+}
+
+// SetWorkTotals sizes the offload and removal sources' totals of the work
+// queues built after it, before Start, so a test fills one with few files. A
+// total of zero keeps the production one.
+func (e *Engine) SetWorkTotals(offload, removal int) {
+	e.workTotals[offloadWork] = offload
+	e.workTotals[removalWork] = removal
 }
 
 // OnWorkRebuild sets f to run as the offload source begins a shard's Rebuild.

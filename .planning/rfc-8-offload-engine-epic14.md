@@ -354,12 +354,12 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
   also trigger the early scan. No marker beyond the seam's comment. Prior art:
   the first part's `seams`.
 - **D12, one retrying owner per instance.** The self-fence counts a retrying owner's failing items
-  (RFC 8 §11.2). The first part had one owner per loop, released when the loop's goroutine ended. Each
-  `journalQueue` now makes one at build, carries it on every removal `Run`'s context and on the
-  context the removal's existence commit and the clone's wait read in place of the loop's, forgets a
-  file once its list is empty, and releases the owner after `Stop`. Store calls stay under the
-  engine's conflict bound, so a bound cut counts as a failure and a run's deadline never hides one. No
-  marker. Prior art: the first part's `withRetryingOwner`.
+  (RFC 8 §11.2). The first part had one owner per loop, released when the loop's goroutine ended. The
+  removal source gives each `journalQueue` one at build (T14.5), carries it on every removal `Run`'s
+  context and on the context the removal's existence commit and the clone's wait read in place of the
+  loop's, forgets a file once its list is empty, and releases the owner after `Stop`. Store calls
+  stay under the engine's conflict bound, so a bound cut counts as a failure and a run's deadline
+  never hides one. No marker. Prior art: the first part's `withRetryingOwner`.
 - **D13, the lost-wakeup leg is epic 13's.** RFC 8 §15.2's "§6.1.1 a stuck run" also loses one
   dispatch wakeup and asserts liveness fails. The engine hands the scheduler its clock
   (`workqueue.New(e.d.Clock, loop)`), but that clock also drives the engine's other timers, so a
@@ -376,11 +376,11 @@ On `feat/storage-v2`.
 pkg/engine/
   deps.go                 T14.1  Watch, Loop; T14.2 Handle.DirtyFiles; T14.7 the listing's start bound
   engine.go               T14.1  New refuses a nil Watch; Apply's SetTenant; Start's and attachLate's tenants and scheduler Start, after publishOpened, outside mu; T14.3 the post seam; T14.5 publishOpened's removal enqueue goes, the removal source's Rebuild posting what step 4 listed; T14.6 the rebuilt clones' loopItems and Stats' run counts moved to the source
-  queue.go                T14.1  the instance per journal, limits, tenants, the TenantID conversion, the owner; T14.2 the offload source; T14.3 Dirty and the age tick; T14.4 pressure
+  queue.go                T14.1  the instance per journal, limits, tenants, the TenantID conversion; T14.2 the offload source; T14.3 Dirty and the age tick; T14.4 pressure; T14.5 the retrying owner
   removals.go             T14.5  the removal source, phase 2 and prune; T14.6 the work list, the loop deleted; T14.7 the rescan
   removals_start.go       T14.5  start step 4 keeps its listing, failing closed on a bad entry (D6), and hands the files it listed to the removal source's Rebuild; clones still rebuilt at step 4
   groupcommit.go          T14.1  the instance replaces the journal's removal loop field
-  close.go                T14.1  Stop, then the loop's Close; T14.6 the lists closed and ended
+  close.go                T14.1  Stop, then the loop's Close; T14.5 the owner released after Stop; T14.6 the lists closed and ended
   unbind.go               T14.6  WaitTenant and CancelTenant replace joinRunning and dropShare
   remove.go clone.go rebuild.go recover.go loss.go  T14.6  obligations posted onto the work list
   write.go                T14.3  Dirty after staging
@@ -432,7 +432,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   ```
   In `queue.go`: `journalQueue`, one per open journal, holding its `*workqueue.Scheduler` built with
   `workqueue.New(e.d.Clock, loop)`, the two `SourceID`s, the `Limits` of D5 with their `decision:`,
-  the retrying owner of D12, and `tenantOf(entity.ShardID) workqueue.TenantID` and its inverse
+  and `tenantOf(entity.ShardID) workqueue.TenantID` and its inverse
   (big-endian in the last four bytes, epic 11's D2). It is built where `groupCommitFor` builds the
   journal's removal loop today, so `Start`, `Bind` and the reopens in `recover.go` reach
   it as they do now; each bound shard is added with `SetTenant` (weight 1, backoff from
@@ -441,9 +441,11 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   that is the first share on its journal (a node that started with no share bound builds its first
   one there) or at a reopen in `recover.go`, has its `Start` called where it is built,
   after its tenants are added: step 7 has passed, and an instance never started dispatches nothing but
-  reports idle (epic 13, R23), so liveness does not catch it. The tests below do, through a truncate
-  that must reach done. Neither runs under `e.mu`, which is never held across
-  I/O while `SetTenant` runs the source's `Rebuild` (the index read, `DirtyFiles`) synchronously:
+  reports idle (epic 13, R23), so liveness does not catch it. A share a concurrent `Bind` is already
+  adding may join after that `Start`, as the scheduler takes a tenant while it runs.
+  The tests below do, through a truncate that must reach done. Neither runs under `e.mu`, which is
+  never held across I/O while `SetTenant` runs the source's `Rebuild` (the index read, `DirtyFiles`)
+  synchronously:
   `Start` and a late attach each send them once `publishOpened` has returned and `mu` is released, as
   `attachLate` already runs its unwind, so a late-attached journal's removals run from this epic on,
   as the loop `groupCommitFor` starts for it runs them today; epic 19 adds its reseed. `Apply` re-sends
@@ -452,9 +454,10 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `Apply`'s and the pressure re-sends, is sent under the journal queue's lock and skipped for a
   binding `Drop` has marked dropped, which `Drop` does under that lock before its `CancelTenant`
   (D3), since `SetTenant` adds back a tenant it does not hold and runs its `Rebuild`; epic 16's D13
-  then routes the offload tenants' writes through `retune`. `Close` calls `Stop` within the stop bound, then the loop's `Close` and the owner's
-  release, a failed join reported and the journal and loop left open. `JournalStats.Work` and
-  `WorkLimits` filled from `Stats(src)` and the registered limits, tenants converted to shards.
+  then routes the offload tenants' writes through `retune`. `Close` calls `Stop` within the stop bound,
+  then the loop's `Close`, and from T14.5 the owner's release, a failed join reported and the journal
+  and loop left open. `JournalStats.Work` and `WorkLimits` filled from `Stats(src)` and the registered
+  limits, tenants converted to shards.
   `internal/node/node.go` builds its watchdog before `content.Compose`, and `content.Params` carries
   it into `Deps.Watch`; the fixture, `enginetest/unit.go`, `engine_test.go`'s `fullDeps`, the `Deps`
   literals of `start_test.go`, `close_bubble_test.go` and `internal/vfs/integration/benchcompose_test.go`,
@@ -607,7 +610,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `engine.removal_batch` root span, counting `RemovalRuns` by result, and answers as D2 says. A
   removal's phase 1 posts `RemovalPending` through the post function. The first part's phase-2 and
   prune loop items go; the loop still runs the in-memory items until T14.6, which ships with this
-  subtask (§8). `ShareStats.RemovalsPending` and `OldestRemoval` from the lists, which hold every
+  subtask (§8). Each `journalQueue` makes D12's one retrying owner at build, every removal `Run`'s
+  context carries it, and `Close` releases it after `Stop`. `ShareStats.RemovalsPending` and `OldestRemoval` from the lists, which hold every
   removal not done whether or not its post was accepted (D2). RFC 8 §6.1's
   removal-key `decision:` at the key. Consumed by T14.6, T14.7 and epic 19.
 - **Acceptance criteria:**

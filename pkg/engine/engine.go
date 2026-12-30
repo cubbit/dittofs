@@ -179,6 +179,11 @@ type Engine struct {
 	// work is a test's hooks on the work queues.
 	work workHooks
 
+	// workTotals, when set, is the total of each source of the work queues
+	// built after, so a test can fill one with few files. Zero is the
+	// production total.
+	workTotals [workSources]int
+
 	// retrying is the retried opens of the journals refused as unsuitable,
 	// one per device (RFC 8 §2.5), and the salvage loop: the context Close
 	// cancels, and the group that joins them.

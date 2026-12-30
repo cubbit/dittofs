@@ -42,8 +42,8 @@ const (
 // workHooks are a test's hooks on every journal's queue, unset in production.
 type workHooks struct {
 	// tenant runs before each SetTenant, with its ctx, its source's name and
-	// what it sends; an error is answered in the SetTenant's place.
-	tenant atomic.Pointer[func(context.Context, string, entity.ShardID, workqueue.Tenant) error]
+	// what it sends, and answers nothing: the scheduler decides.
+	tenant atomic.Pointer[func(context.Context, string, entity.ShardID, workqueue.Tenant)]
 	// rebuild runs as the offload source begins the Rebuild of a shard.
 	rebuild atomic.Pointer[func(shard entity.ShardID)]
 	// run runs in each Run, with the items it was handed.
@@ -111,18 +111,26 @@ func newJournalQueue(e *Engine, dir string) *journalQueue {
 	}
 	q.sched = workqueue.New(e.d.Clock, q.loop)
 
+	total := func(i int) int {
+		if e.workTotals[i] > 0 {
+			return e.workTotals[i]
+		}
+
+		return queueTotal
+	}
+
 	offload := workqueue.Limits{
 		Batch:       64,
 		Concurrency: 4,
 		Weight:      1,
-		Total:       queueTotal,
+		Total:       total(offloadWork),
 		RunTimeout:  5 * time.Minute,
 	}
 	removal := workqueue.Limits{
 		Batch:       1,
 		Concurrency: 4,
 		Weight:      1,
-		Total:       queueTotal,
+		Total:       total(removalWork),
 		RunTimeout:  time.Minute,
 	}
 
@@ -318,9 +326,7 @@ func (q *journalQueue) send(i int, shard entity.ShardID, t workqueue.Tenant) err
 	ctx := q.e.adds.ctx
 
 	if f := q.e.work.tenant.Load(); f != nil {
-		if err := (*f)(ctx, q.sources[i].name, shard, t); err != nil {
-			return err
-		}
+		(*f)(ctx, q.sources[i].name, shard, t)
 	}
 
 	return q.sched.SetTenant(ctx, q.sources[i].id, tenantOf(shard), t)
@@ -547,6 +553,12 @@ func (e *Engine) addShares(q *journalQueue, claimed bool, bs bindings) bool {
 	}
 
 	if claimed {
+		// decision: a share a concurrent Bind is adding may join after this
+		// Start, as its add answered ErrDelay here. The scheduler takes a
+		// tenant while it runs, and holds what its Rebuild posts until that
+		// Rebuild returns, so none of the share's work runs before it is in.
+		// Wait for that add here if a run ever needs every share of the
+		// journal in first.
 		q.sched.Start()
 	}
 

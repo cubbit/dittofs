@@ -52,9 +52,9 @@ type workRig struct {
 	sends []workSend
 	ran   []workqueue.Item // what the offload source was handed
 
-	// Set by a test through set: what answers each SetTenant, after it is
+	// Set by a test through set: what runs before each SetTenant, after it is
 	// recorded, and what holds each run, each Rebuild and each Drop.
-	onSend    func(context.Context, workSend) error
+	onSend    func(context.Context, workSend)
 	onRebuild func(entity.ShardID)
 	onRun     func()
 	onDropped func()
@@ -145,7 +145,7 @@ func (r *workRig) sending(
 	source string,
 	shard entity.ShardID,
 	tenant workqueue.Tenant,
-) error {
+) {
 	s := workSend{
 		source: source,
 		shard:  shard,
@@ -157,11 +157,9 @@ func (r *workRig) sending(
 	f := r.onSend
 	r.mu.Unlock()
 
-	if f == nil {
-		return nil
+	if f != nil {
+		f(ctx, s)
 	}
-
-	return f(ctx, s)
 }
 
 func (r *workRig) running(_ context.Context, source string, items []workqueue.Item) {
@@ -202,6 +200,26 @@ func sentTo(sends []workSend, source string, s engine.Share) int {
 	return n
 }
 
+// forShare is the sends of share s.
+func forShare(sends []workSend, s engine.Share) []workSend {
+	var got []workSend
+
+	for _, one := range sends {
+		if one.shard == s.Shard {
+			got = append(got, one)
+		}
+	}
+
+	return got
+}
+
+// refusedPastTotal reports whether err is the scheduler's refusal of a share
+// whose tenant would pass a source's total.
+func refusedPastTotal(err error, total int) bool {
+	return unavailable(err) && strings.Contains(err.Error(),
+		fmt.Sprintf("the reservations would pass its total of %d", total))
+}
+
 // delivered is how many times each file of share s reached the offload
 // source's Run.
 func (r *workRig) delivered(s engine.Share) map[journal.FileID]int {
@@ -236,8 +254,8 @@ func (r *workRig) wantDelivered(
 	}
 
 	if got := r.delivered(s); !maps.Equal(got, want) {
-		t.Errorf("%s: %d files of share %d reached the offload run %v, want exactly %d, each once",
-			when, len(got), s.Shard, got, len(files))
+		t.Errorf("%s: %d files of share %d reached the offload run %v, want %v, each once",
+			when, len(got), s.Shard, got, want)
 	}
 }
 
@@ -384,9 +402,9 @@ func (r *workRig) heldSend(t *testing.T, match func(workSend) bool) (*gate, *wor
 	var entered atomic.Bool
 
 	r.set(func() {
-		r.onSend = func(ctx context.Context, s workSend) error {
+		r.onSend = func(ctx context.Context, s workSend) {
 			if !match(s) || entered.Swap(true) {
-				return nil
+				return
 			}
 
 			*held = s
@@ -397,8 +415,6 @@ func (r *workRig) heldSend(t *testing.T, match func(workSend) bool) (*gate, *wor
 			case <-g.release:
 			case <-ctx.Done():
 			}
-
-			return nil
 		}
 	})
 
@@ -434,31 +450,6 @@ func (r *workRig) byShard(
 	})
 
 	return among[i], slices.Delete(slices.Clone(among), i, i+1)
-}
-
-// failSends fails the first send of source for the first share sent to it, and
-// answers that share's shard once it has.
-func (r *workRig) failSends(source string) *entity.ShardID {
-	failed := new(entity.ShardID)
-	done := false
-
-	r.set(func() {
-		r.onSend = func(_ context.Context, s workSend) error {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-
-			if s.source != source || done {
-				return nil
-			}
-
-			done = true
-			*failed = s.shard
-
-			return errInjected
-		}
-	})
-
-	return failed
 }
 
 // pass moves the clock d on in steps the scheduler's heartbeat reports in.
@@ -573,7 +564,8 @@ func TestStartDispatchesOnlyOnceEveryShareIsIn(t *testing.T) {
 }
 
 // A journal opened late runs its shares' work, and no sooner than each of them
-// is in its scheduler: a share bound meanwhile does not start it.
+// is in its scheduler, but for one a Bind is already adding: a share bound
+// meanwhile does not start it.
 func TestALateAttachDispatchesOnlyOnceItsSharesAreIn(t *testing.T) {
 	workBubble(t, 2, func(t *testing.T, r *workRig) {
 		late, bound := r.shares[0], r.shares[1]
@@ -1142,13 +1134,11 @@ func TestACallersCancelDoesNotEndABindsAdd(t *testing.T) {
 		g := newGate(t)
 
 		r.set(func() {
-			r.onSend = func(context.Context, workSend) error {
+			r.onSend = func(context.Context, workSend) {
 				g.once.Do(func() {
 					close(g.entered)
 				})
 				<-g.release
-
-				return nil
 			}
 		})
 
@@ -1217,44 +1207,46 @@ func TestACloseEndsAnAddUnderWay(t *testing.T) {
 	}
 }
 
-// writeByte writes one byte to a new file of share s.
-func (r *workRig) writeByte(t *testing.T, s engine.Share) error {
+// writeByte writes one byte to a new file of share s and answers the file.
+func (r *workRig) writeByte(t *testing.T, s engine.Share) (journal.FileID, error) {
 	t.Helper()
 
 	opts := engine.WriteOpts{
 		Done: func() {
 		},
 	}
-	_, err := r.e.Write(context.Background(), s.ID, r.create(t, s), 0, []byte("x"), opts)
+	id := r.create(t, s)
+	_, err := r.e.Write(context.Background(), s.ID, id, 0, []byte("x"), opts)
 
-	return err
+	return journal.NewFileID(id), err
 }
 
-// A Bind whose share one source refused answers the error with the share
-// served and the other source's work running, and a second Bind makes the
-// missing add.
+// A Bind whose share one source refused answers the scheduler's error with
+// the share served and the other source's work running, and a second Bind
+// makes the missing add once the source has room.
 func TestASecondBindMakesAFailedAdd(t *testing.T) {
 	for _, c := range []struct {
-		fails, keeps string
+		fails, keeps   string
+		offload, remov int
 	}{
-		{removalSource, offloadSource},
-		{offloadSource, removalSource},
+		{removalSource, offloadSource, 3, 2},
+		{offloadSource, removalSource, 2, 3},
 	} {
 		t.Run(c.fails, func(t *testing.T) {
-			workBubble(t, 1, func(t *testing.T, r *workRig) {
-				s := r.shares[0]
-				r.start(t)
+			workBubble(t, 3, func(t *testing.T, r *workRig) {
+				fillers, s := r.shares[:2], r.shares[2]
+				r.e.SetWorkTotals(c.offload, c.remov)
+				r.start(t, fillers...)
 
 				files := r.dirty(t, s, 1)
-				r.failSends(c.fails)
 
 				err := r.e.Bind(context.Background(), s)
-				if !errors.Is(err, errInjected) || !unavailable(err) {
-					t.Fatalf("Bind = %v, want ErrUnavailable and the add's error", err)
+				if !refusedPastTotal(err, 2) {
+					t.Fatalf("Bind = %v, want ErrUnavailable and the scheduler's refusal", err)
 				}
 
-				r.wantWork(t, "after the failed add", c.fails)
-				r.wantWork(t, "after the failed add", c.keeps, s)
+				r.wantWork(t, "after the failed add", c.fails, fillers...)
+				r.wantWork(t, "after the failed add", c.keeps, r.shares...)
 
 				if c.keeps == offloadSource {
 					r.wantDelivered(t, "after the failed add", s, files...)
@@ -1262,8 +1254,15 @@ func TestASecondBindMakesAFailedAdd(t *testing.T) {
 					r.wantDelivered(t, "after the failed add", s)
 				}
 
-				if err := r.writeByte(t, s); err != nil {
+				written, err := r.writeByte(t, s)
+				if err != nil {
 					t.Errorf("write to the served share = %v", err)
+				}
+
+				for _, filler := range fillers {
+					if err := r.drop(filler); err != nil {
+						t.Fatalf("drop of the other share = %v", err)
+					}
 				}
 
 				if err := r.e.Bind(context.Background(), s); err != nil {
@@ -1271,10 +1270,13 @@ func TestASecondBindMakesAFailedAdd(t *testing.T) {
 				}
 
 				r.wantBoth(t, "after the second Bind", s)
-				synctest.Wait()
 
-				if n := r.delivered(s)[files[0]]; n != 1 {
-					t.Errorf("the dirty file reached Run %d times, want 1", n)
+				// Only the source whose add failed runs its Rebuild again, so
+				// the file written after the first Bind reaches it alone.
+				if c.fails == offloadSource {
+					r.wantDelivered(t, "after the second Bind", s, files[0], written)
+				} else {
+					r.wantDelivered(t, "after the second Bind", s, files[0])
 				}
 			})
 		})
@@ -1284,13 +1286,13 @@ func TestASecondBindMakesAFailedAdd(t *testing.T) {
 // The source that took a share follows an Apply while the other one's add
 // waits for a Bind, and once both are in, a Bind adds nothing.
 func TestAHalfAddedShareFollowsApply(t *testing.T) {
-	workBubble(t, 1, func(t *testing.T, r *workRig) {
-		s := r.shares[0]
-		r.start(t)
-		r.failSends(removalSource)
+	workBubble(t, 2, func(t *testing.T, r *workRig) {
+		filler, s := r.shares[0], r.shares[1]
+		r.e.SetWorkTotals(2, 1)
+		r.start(t, filler)
 
-		if err := r.e.Bind(context.Background(), s); !errors.Is(err, errInjected) {
-			t.Fatalf("Bind = %v, want the add's error", err)
+		if err := r.e.Bind(context.Background(), s); !refusedPastTotal(err, 1) {
+			t.Fatalf("Bind = %v, want the scheduler's refusal", err)
 		}
 
 		r.taken()
@@ -1305,8 +1307,12 @@ func TestAHalfAddedShareFollowsApply(t *testing.T) {
 			shard:  s.Shard,
 			tenant: want,
 		}
-		if got := r.taken(); !slices.Equal(got, []workSend{sent}) {
-			t.Errorf("Apply sent %v, want only %v", got, sent)
+		if got := forShare(r.taken(), s); !slices.Equal(got, []workSend{sent}) {
+			t.Errorf("Apply sent the half-added share %v, want only %v", got, sent)
+		}
+
+		if err := r.drop(filler); err != nil {
+			t.Fatalf("drop of the other share = %v", err)
 		}
 
 		if err := r.e.Bind(context.Background(), s); err != nil {
@@ -1342,16 +1348,20 @@ func TestALifecycleCallDuringAnAddAnswersRetryLater(t *testing.T) {
 	}
 
 	t.Run("a repeated Bind", func(t *testing.T) {
-		workBubble(t, 1, func(t *testing.T, r *workRig) {
-			s := r.shares[0]
-			r.start(t)
-			r.failSends(removalSource)
+		workBubble(t, 2, func(t *testing.T, r *workRig) {
+			filler, s := r.shares[0], r.shares[1]
+			r.e.SetWorkTotals(2, 1)
+			r.start(t, filler)
 
-			if err := r.e.Bind(context.Background(), s); !errors.Is(err, errInjected) {
-				t.Fatalf("Bind = %v, want the add's error", err)
+			if err := r.e.Bind(context.Background(), s); !refusedPastTotal(err, 1) {
+				t.Fatalf("Bind = %v, want the scheduler's refusal", err)
 			}
 
 			r.taken()
+
+			if err := r.drop(filler); err != nil {
+				t.Fatalf("drop of the other share = %v", err)
+			}
 
 			g, _ := r.heldSend(t, ofShare(s))
 
@@ -1498,81 +1508,75 @@ func TestAFailedAddStopsNoOtherShare(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			workBubble(t, 2, func(t *testing.T, r *workRig) {
+			workBubble(t, 3, func(t *testing.T, r *workRig) {
 				files := map[entity.ShardID][]journal.FileID{}
 				for _, s := range r.shares {
 					files[s.Shard] = r.dirty(t, s, 1)
 				}
 
-				var failed *entity.ShardID
-
-				r.set(func() {
-					r.onSend = func(_ context.Context, s workSend) error {
-						r.mu.Lock()
-						defer r.mu.Unlock()
-
-						if failed == nil {
-							failed = &s.shard
-						}
-
-						if s.shard == *failed {
-							return errInjected
-						}
-
-						return nil
-					}
-				})
-
+				// Room for one share: the second refusal shows that the add
+				// goes on past the first.
+				r.e.SetWorkTotals(1, 1)
 				open(t, r)
 
-				if failed == nil {
-					t.Fatal("no share was added")
+				in := r.work(offloadSource)
+				if len(in) != 1 {
+					t.Fatalf("the offload source holds %v, want one share", in)
 				}
 
-				out, others := r.byShard(*failed, r.shares)
-				other := others[0]
+				other, refused := r.byShard(in[0], r.shares)
+				out := refused[0]
 
-				r.wantBoth(t, "one share refused", other)
-				r.wantDelivered(t, "one share refused", other, files[other.Shard]...)
-				r.wantRefusalLogged(t, out)
+				r.wantBoth(t, "the others refused", other)
+				r.wantDelivered(t, "the others refused", other, files[other.Shard]...)
+				r.wantRefusalsLogged(t, refused, 1)
 
-				r.set(func() {
-					r.onSend = nil
-				})
+				if err := r.drop(other); err != nil {
+					t.Fatalf("drop of the served share = %v", err)
+				}
 
 				if err := r.e.Bind(context.Background(), out); err != nil {
 					t.Fatalf("Bind of the refused share = %v", err)
 				}
 
-				r.wantBoth(t, "bound again", r.shares...)
+				r.wantBoth(t, "bound again", out)
 				r.wantDelivered(t, "bound again", out, files[out.Shard]...)
 			})
 		})
 	}
 }
 
-// wantRefusalLogged fails unless each source's refusal of share s was logged
-// once at Error, with the cause, and nothing else was.
-func (r *workRig) wantRefusalLogged(t *testing.T, s engine.Share) {
+// wantRefusalsLogged fails unless each source's refusal of each of shares for a
+// total was logged once at Error, with the cause, and nothing else was.
+func (r *workRig) wantRefusalsLogged(t *testing.T, shares []engine.Share, total int) {
 	t.Helper()
 
-	var got []string
+	var got, want []string
+
+	cause := fmt.Sprintf("the reservations would pass its total of %d", total)
 
 	for _, rec := range r.logs.records() {
 		if rec.Level < slog.LevelError {
 			continue
 		}
 
-		got = append(got, attr(rec, "source")+" "+attr(rec, "share")+" "+attr(rec, "err"))
+		if text := attr(rec, "err"); !strings.Contains(text, cause) {
+			t.Errorf("logged at Error %q, want the scheduler's refusal", text)
+		}
+
+		got = append(got, attr(rec, "source")+" "+attr(rec, "share"))
+	}
+
+	for _, s := range shares {
+		want = append(want,
+			fmt.Sprintf("%s %v", offloadSource, s.ID),
+			fmt.Sprintf("%s %v", removalSource, s.ID))
 	}
 
 	slices.Sort(got)
+	slices.Sort(want)
 
-	want := []string{
-		fmt.Sprintf("%s %v %v", offloadSource, s.ID, errInjected),
-		fmt.Sprintf("%s %v %v", removalSource, s.ID, errInjected),
-	}
 	if !slices.Equal(got, want) {
-		t.Errorf("logged at Error %q, want %q", got, want)
+		t.Errorf("refusals logged at Error %q, want %q", got, want)
 	}
 }

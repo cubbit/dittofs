@@ -139,6 +139,9 @@ type piece struct {
 	// offloaded is the piece's offloaded bit, set by an offer's report: it
 	// stays held and is no longer dirty, so no later offer carries it.
 	offloaded bool
+	// rebuilt is set by a Reopen: the journal keeps a write's mtime across one,
+	// but not the time it took the write, which DirtyFiles answers.
+	rebuilt bool
 }
 
 func (p piece) end() int64 { return p.off + int64(len(p.b)) }
@@ -424,6 +427,10 @@ func (j *FakeJournal) Reopen() {
 
 	for _, f := range j.files {
 		f.settled = journal.Version{}
+
+		for i := range f.pieces {
+			f.pieces[i].rebuilt = true
+		}
 	}
 
 	j.syncedAt = j.last               // what the fake kept across the restart is durable
@@ -1256,7 +1263,7 @@ func (h *FakeHandle) Files() iter.Seq[journal.FileID] {
 // unset, each with the mtime of its oldest such write: the fake reads no
 // clock, and the engine hands a write its clock's time as the mtime, where the
 // journal keeps its own clock's time at the write, one for all the writes of a
-// short span.
+// short span. A piece held across a Reopen carries the zero time.
 //
 // ponytail: the fake keeps only a file's newest bytes, so a file overwritten
 // whole shows the overwrite's time at once, where the journal shows the first
@@ -1274,6 +1281,9 @@ func (h *FakeHandle) DirtyFiles() iter.Seq2[journal.FileID, time.Time] {
 
 		for _, p := range f.pieces {
 			at := time.Unix(0, p.mtime)
+			if p.rebuilt {
+				at = time.Time{}
+			}
 
 			if oldest, ok := dirty[id]; !p.offloaded && (!ok || at.Before(oldest)) {
 				dirty[id] = at

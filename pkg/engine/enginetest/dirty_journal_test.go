@@ -85,25 +85,41 @@ func writeNow(
 func TestDirtyFilesAgreesWithTheJournal(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		open func(t *testing.T) (engine.Journal, dirtyClock)
+		open func(t *testing.T) (engine.Journal, dirtyClock, func() engine.Journal)
 	}{
-		{"fake", func(t *testing.T) (engine.Journal, dirtyClock) {
-			return openedFake(t), sim.NewTestClock(time.Unix(1000, 0))
+		{"fake", func(t *testing.T) (engine.Journal, dirtyClock, func() engine.Journal) {
+			j := openedFake(t).(*FakeJournal)
+			clock := sim.NewTestClock(time.Unix(1000, 0))
+
+			return j, clock, func() engine.Journal {
+				j.Reopen()
+
+				return j
+			}
 		}},
-		{"journal", func(t *testing.T) (engine.Journal, dirtyClock) {
+		{"journal", func(t *testing.T) (engine.Journal, dirtyClock, func() engine.Journal) {
 			f := journaltest.New(t)
 
-			return engine.JournalOf(f.J), f
+			return engine.JournalOf(f.J), f, func() engine.Journal {
+				f.Reopen()
+
+				return engine.JournalOf(f.J)
+			}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			j, clock := c.open(t)
-			dirtyFilesOf(t, j, clock)
+			j, clock, reopen := c.open(t)
+			dirtyFilesOf(t, j, clock, reopen)
 		})
 	}
 }
 
-func dirtyFilesOf(t *testing.T, j engine.Journal, clock dirtyClock) {
+func dirtyFilesOf(
+	t *testing.T,
+	j engine.Journal,
+	clock dirtyClock,
+	reopen func() engine.Journal,
+) {
 	h, ev := evictShare(t, j)
 
 	other, err := j.Share(2, 0, journal.Version{})
@@ -139,11 +155,13 @@ func dirtyFilesOf(t *testing.T, j engine.Journal, clock dirtyClock) {
 	}
 
 	wantDirty(t, h, "a released", map[journal.FileID]time.Time{b: overAt})
+
+	again, _ := evictShare(t, reopen())
+	wantDirty(t, again, "after a reopen", map[journal.FileID]time.Time{b: {}})
 }
 
 // The journal alone: a file whose bytes were overwritten with no sync since is
-// listed once, with the first write's time, as those bytes are kept until one;
-// and after a reopen it is listed with no time.
+// listed once, with the first write's time, as those bytes are kept until one.
 func TestDirtyFilesOfTheJournalKeepsRetainedBytes(t *testing.T) {
 	f := journaltest.New(t)
 	h, _ := evictShare(t, engine.JournalOf(f.J))
@@ -154,18 +172,5 @@ func TestDirtyFilesOfTheJournalKeepsRetainedBytes(t *testing.T) {
 
 	if got := dirtyList(t, h); len(got) != 1 || !got[id].Equal(at) {
 		t.Fatalf("DirtyFiles after an unsynced overwrite = %v, want the file at %v", got, at)
-	}
-
-	if _, err := h.Sync(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-
-	f.Reopen()
-
-	reopened, _ := evictShare(t, engine.JournalOf(f.J))
-
-	got := dirtyList(t, reopened)
-	if zero, ok := got[id]; !ok || len(got) != 1 || !zero.IsZero() {
-		t.Fatalf("DirtyFiles after a reopen = %v, want the file with the zero time", got)
 	}
 }
