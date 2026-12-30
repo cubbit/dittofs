@@ -131,6 +131,33 @@ func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 	}
 }
 
+// A CLOSE related to a CREATE closes its file after a command the server does not serve,
+// and is answered a refused CREATE's status, as smbtorture's smb2.compound.related4
+// expects (RFC 22 §16.5). Catches a request that cancels the CLOSE after it for being
+// refused, and a chain that runs on with no file.
+func TestARelatedCloseIsAnsweredForItsChainsFile(t *testing.T) {
+	const statusNameNotFound = 0xC0000034 // STATUS_OBJECT_NAME_NOT_FOUND
+	mem, budgets := watched(t)
+	put(t, mem, mem.Store.Root, "file", []byte("d"))
+	c := signIn(t, mem, budgets)
+	c.connect(mem.Store.Share.Name)
+
+	c.chain(create("file", readWrite), message{cmdUnserved, nil}, closing(chained))
+	rs := recv(t, c.conn)
+	if len(rs) != 3 || rs[1].status != statusNotSupported || rs[2].status != statusOK {
+		t.Fatalf("CREATE, a command not served and CLOSE are answered %+v, want STATUS_NOT_SUPPORTED between two successes", rs)
+	}
+	id, _ := c.created(rs[0])
+	if r := c.ask(closing(id)); r.status != statusFileClosed {
+		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
+	}
+
+	c.chain(create("gone", readWrite), closing(chained))
+	if rs := recv(t, c.conn); len(rs) != 2 || rs[0].status != statusNameNotFound || rs[1].status != statusNameNotFound {
+		t.Errorf("a CREATE of a file that is not there and CLOSE are answered %+v, want STATUS_OBJECT_NAME_NOT_FOUND twice", rs)
+	}
+}
+
 // A copy or a clone onto a range of the same file that overlaps its source is
 // refused, whichever tree each open is on, and changes nothing. One onto a range
 // that touches it is made. Catches one file not known as such across trees.

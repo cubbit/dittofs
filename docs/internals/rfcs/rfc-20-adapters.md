@@ -1836,8 +1836,9 @@ carrying the compound state of §2.2 between them. The runner stops at the first
 failure as NFSv4 requires. In an SMB chain it answers the related members after
 a failed one that failure, without running them, only where the failed one was to
 make what they inherit: their file, tree or session (`Op.FailsRelated`, §4.7), or
-was refused before its handler, at `Unwrap`, `Admit` or `Route`.
-After any other failure they run. A failure is the protocol's
+was refused at `Unwrap` or `Admit` or by `Router.Route`, which leaves them none.
+After any other failure they run, one that no row serves and one its row's checks
+refuse included. A failure is the protocol's
 to say: an NFSv4 `COMPOUND` stops at the first operation whose status is not
 `NFS4_OK` (RFC 8881 §16.2.3), with no exception; for SMB,
 [MS-SMB2 3.3.4.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/41295064-be3f-41dc-9aa5-f68545f945f0)
@@ -3090,7 +3091,7 @@ if err == nil { err = chain(inv.Call)(ctx, r) } // middleware; held and re-drive
 st, send, _, notFailure := tbl.Errors.Map(err, op, h.Version())
 if !send { if tbl.Holds && !interimSent { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) and the request had no interim yet, one grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
 failed := st != 0 && !notFailure
-runner.after(h, failed) // the compound runner stops a compound after a failed member, and fails a chain's related members after one that no row serves or whose row is FailsRelated (§4.3)
+runner.after(h, failed) // the compound runner stops a compound after a failed member, and fails a chain's related members after one whose row is FailsRelated or that Route built no Request for (§4.3)
 reply := encode(stages.Header, h, st, inv)
 if stored(op, inv, err, st) { stages.Replay.Store(h, reply) } else { stages.Replay.Drop(h) } // a clear copy, before Wrap; stored: op Cacheable and it ran, or for a compound row a member that ran is Cacheable (below). Every earlier return after Lookup's miss drops too
 err = stages.Security.Wrap(h, reply) // a chain's replies: once, joined (below)
@@ -3143,7 +3144,7 @@ a cancel is handed none; a cancel also ends the failure of the member before
 it, so the related members after the cancel are not answered that failure.
 A member's failure, as §4.3 defines it, ends a compound
 there. It fails the related members of a chain after it where the member's row is
-`FailsRelated`, or no row serves it; a status its row marks `NotFailure` does
+`FailsRelated`, or `Router.Route` refused it; a status its row marks `NotFailure` does
 neither. A compound row's reply is one buffer: the runner
 writes the compound's `Invocation.EncodeHead` first, then each member's result as
 `Members.EncodeResult` followed by that member's `Encode`, and last writes the

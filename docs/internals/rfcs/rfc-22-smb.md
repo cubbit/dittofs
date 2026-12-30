@@ -2474,7 +2474,8 @@ is decided by the open's grant, an intent handle's privilege included. A
 A file-system control code (FSCTL) is SMB's catch-all for operations beyond
 read and write: server-side copy, zeroing a range, symlinks, snapshot lists.
 An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` **MUST** be
-`STATUS_NOT_SUPPORTED`, before its `FileId` is looked up (MS-SMB2 3.3.5.15). A
+`STATUS_NOT_SUPPORTED`, whatever its `FileId` names (MS-SMB2 3.3.5.15), which is
+looked up all the same for the requests related to it (§16.5). A
 `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below the 24 bytes of
 its response, 0 included, **MUST** close the connection with no response
 (3.3.5.15.12). `Flags` is checked first, so a request that breaks both rules
@@ -3923,14 +3924,16 @@ error response that carries error data, as those do, stays a failure
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 A failure of a `SESSION_SETUP`, a `TREE_CONNECT` or a `CREATE`, which make what the
 related members after them inherit, is those members' answer too, and they don't
-run. So is the refusal of any request before its command's handler: of its
-session or its credits at `Unwrap` or `Admit`, or of its tree at `Route`. After any
+run. So is the refusal of any request for its session, its credits or its tree, by
+`Unwrap`, `Admit` or `Router.Route`, which leaves them none to run on. After any
 other failure they run on the session, tree and file the chain has, so the `CLOSE`
-that ends a chain closes its file whatever came between. The chain's file is the
+that ends a chain closes its file after a command that failed or that the server
+does not serve. The chain's file is the
 one its last `CREATE` made or, before any, the one its first request's FileId named,
-also where that request was refused for something else. Where that FileId named no
+also where its handler refused that request for something else. Where that FileId named no
 open, a related member that needs a file is `STATUS_FILE_CLOSED`, and where no
-request before it named or made one, `STATUS_INVALID_HANDLE` (MS-SMB2 3.3.5.2.7.2).
+request before it named or made one, `STATUS_INVALID_HANDLE` (MS-SMB2 3.3.5.2.7.2). A
+request refused before its handler, as one not served or that does not decode, named none.
 
 > ponytail: the related members after a request that got no session or no tree are
 > answered that request's status, where MS-SMB2 3.3.5.2.7.2 has

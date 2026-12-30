@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -95,7 +96,7 @@ func TestTheCommandsWhoseFailureTheirChainShares(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := []uint32{3, 5}; !slices.Equal(got, want) { // TREE_CONNECT, CREATE
+	if want := []uint32{wire.CommandTreeConnect, wire.CommandCreate}; !slices.Equal(got, want) {
 		t.Errorf("the failures of commands %d are passed on, want those of %d", got, want)
 	}
 }

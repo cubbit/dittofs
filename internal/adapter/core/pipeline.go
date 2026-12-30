@@ -1277,8 +1277,8 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	if _, alone := a.(alone); alone && tr.up != nil && err == nil {
 		tr.upSend = true
 	}
-	// A member no row serves is taken as one the members after it depend on.
-	failed := s != 0 && !notFailure && (op == nil || op.FailsRelated)
+	// A member Route built no request for has no session or tree to hand on.
+	failed := s != 0 && !notFailure && (tr.r == nil || op != nil && op.FailsRelated)
 	a.answered(tr, eh, reply, key, s, failed, err)
 }
 

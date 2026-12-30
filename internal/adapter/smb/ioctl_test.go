@@ -26,8 +26,8 @@ const (
 	statusFsDriverRequired = 0xC000019C
 )
 
-// connected is SMB over the server's own stages, with every request's level
-// raised to what a client that signed in and connected a tree reaches.
+// connected is SMB over the server's own stages, with every request on a tree
+// with no file open, as of a client that signed in and connected one.
 // Withdraw it, and sign in, once a client can.
 type connected struct{ core.Protocol }
 
@@ -43,6 +43,8 @@ func (r connectedRouter) Route(h core.Header, prev *core.Request) (*core.OpTable
 	t, q, err := r.Router.Route(h, prev)
 	if q != nil {
 		q.Level = core.NeedsTree
+		s := q.State.(*protocol.State)
+		s.Tree, s.Files = &protocol.Tree{}, &protocol.FileIDs{}
 	}
 	return t, q, err
 }
