@@ -157,7 +157,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R6 | `offloadDue` is an unexported function of the journal's statistics, the clock and the shares' views; it does no I/O, holds no component, is not folded with another policy function, and is table-tested alone | MUST NOT | RFC 8 §3.1 | T15.1 |
 | R7 | A file is eligible when its dirty bytes reach the block target, its oldest dirty byte reaches the share's `offload.max_age`, or the journal is under capacity pressure, which makes every file with dirty bytes eligible; a client's request for durability is not a trigger | MUST | RFC 8 §6.2 | T15.1 |
 | R8 | A pass offers at most `upload_workers` block targets of dirty bytes across its files, through `limit`; small files are gathered into one pass up to that bound | MUST | RFC 8 §6.2 | T15.1 |
-| R9 | A file with a failed pass is offered in passes of its own while it backs off, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
+| R9 | A file with a failed pass is offered in passes of its own while it backs off, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass, a `Throttled` refusal or a put the pass's end cut while it waited in the syncer's queue never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
 
 **Capture**
 
@@ -1053,9 +1053,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 
 - **Track:** B. **Depends on:** T15.9.
 - **Covers:** R5, R9 (the count), R46 (the O6 and re-offer rows), R47, R48, R51, R52, R53, R60, R63, R64.
-- **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's and
-  Commit's from the metadata deadline, Put's from `MaxAge` plus a transfer bound proportional to the
-  block's size; a state past its deadline failing as one failure; the outcome per file (D11's count
+- **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's,
+  Intent's and Commit's from the metadata deadline, and none for Put, whose transfer the syncer
+  bounds; a state past its deadline failing as one failure; the outcome per file (D11's count
   updated through `Failures`' methods, under its lock); the pipeline's series into `offload.Stats`, one field for each of epic 11's
   (`OffloadPasses`, `PipelineStateSeconds`, `PipelineRetries`, `AttemptsAbandoned`,
   `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14), `StageBusy` kept as each stage's cumulative busy time, whose ratio over its window epic 16 computes; a root span per pass through `Deps.Tracer`. In
@@ -1068,7 +1068,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 - **Acceptance criteria:**
   - No state waits past its deadline: a hang in any state whose calls take a context ends the pass
     within its bound. Except: a hang inside the `OffloadMany` callback (a report, an offered read,
-    the fold) and a call stalled inside the embedded store, which take or read no context, are
+    the fold) and a call stalled inside the embedded store, which take or read no context,
     end at no deadline until they take one (the work queue counts their run overdue; the offload
     plan's §6.1 ledger rows);
     the put takes the syncer's bounds and the run's deadline (amended 2026-12-30).

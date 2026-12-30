@@ -35,7 +35,8 @@ var errDeadline = errors.New("offload: a state passed its deadline")
 // callback, in a report, an offered read or the fold, since those journal
 // ports take no context and the pass cannot return from the callback while a
 // call of it still runs. And a call into the embedded Badger store, which
-// reads no context, so a capture, an intent or a commit stalled inside it
+// reads no context, so an intent, a covering lookup, a commit or an abandon
+// stalled inside it
 // ends at no deadline and a commit keeps its files' guards meanwhile. Bound
 // them once the journal's ports and the embedded store take a context.
 //

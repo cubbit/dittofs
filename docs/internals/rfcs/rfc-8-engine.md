@@ -2599,7 +2599,8 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   such a run overdue at twice its deadline: a hang inside the `OffloadMany`
   callback — a `report`, an offered read, the fold — until those journal
   calls take a context, and a call into the embedded store, whose calls read
-  no context, so a capture, an intent or a commit that stalls inside it holds
+  no context, so an intent, a covering lookup, a commit or an abandon that
+  stalls inside it holds
   the pass, the commit keeping its files' guards
   (amended 2026-12-30).
 - **O2 — retries never stop.** A file whose pass failed is retried with jittered
@@ -2632,7 +2633,8 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   by a full syncer queue (`Throttled`), is not a failed pass and never counts
   toward the five, so an outage raises the store's condition, not one per file.
   Nor is a file held by rule, which returns `Done`, or a `Retry` with no error
-  (an offer the limit cut, a file a commit left out at `K`): neither is the
+  (an offer the limit cut, a file a commit left out at `K`), or a put the
+  pass's end cut while it waited in the syncer's queue (O1): none is the
   file's fault (amended 2026-12-30).
   The count is kept by file in the binding's policy state
   ([§3.3](#3.3%20Policy%20state%20is%20memory%2C%20and%20disposable)), not on the queue's entry, so it survives the entry being dropped
