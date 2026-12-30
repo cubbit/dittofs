@@ -169,10 +169,11 @@ func (c *Client) Lookup(ctx context.Context, by Key, value []byte) (Answer, bool
 
 // misnamed reports whether e, a directory's answer to a search by the key by for
 // the name value, holds only other names under the attribute searched, names
-// compared as entity.FoldPrincipalName compares them. A directory's own matching rule may
-// hold more names equal, such as two that differ in an accent. Every value of
-// the attribute counts, those under an option (cn;lang-fr) too, as each
-// answers the search; no other key is a name, so its entry never is misnamed.
+// compared as entity.FoldPrincipalName compares them. A directory's own
+// matching rule may hold more names equal, such as two that differ in an
+// accent. Every value of the attribute counts, those under an option
+// (cn;lang-fr) too, as each answers the search; no other key is a name, so its
+// entry never is misnamed.
 //
 // decision: an entry whose answer carries no value under the attribute's
 // configured name is taken as the directory matched it: the record may name
