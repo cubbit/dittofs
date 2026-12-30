@@ -38,12 +38,46 @@ func sameDirGet(t *testing.T, what string, got, want entity.File) {
 	}
 }
 
-// A directory whose deltas the fold emptied reads the same Get without the
-// scan of its deltas as with it, and the scan is skipped: one read call
-// fewer, counted by a wrapper that passes every call to the real store. A
-// store opened again over the same records knows nothing clean, so it scans
-// once, and skips from then on.
-func TestCleanDirectoryGetSkipsTheDeltaScan(t *testing.T) {
+// dirRead reads d, the entry "d" of root and its only one, by one reader.
+type dirRead func(ctx context.Context, s *Store, id entity.Identity, root, d entity.Handle) (entity.File, error)
+
+// dirReads are the reads that answer a directory's attributes.
+var dirReads = map[string]dirRead{
+	"Get": func(ctx context.Context, s *Store, id entity.Identity, _, d entity.Handle) (entity.File, error) {
+		return s.Files().Get(ctx, id, d)
+	},
+	"Lookup": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
+		_, d, err := s.Namespace().Lookup(ctx, id, root, []byte("d"))
+		return d, err
+	},
+	"LookupEntry": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
+		l, err := s.Namespace().LookupEntry(ctx, id, root, []byte("d"))
+		return l.File, err
+	},
+	"Named": func(ctx context.Context, s *Store, _ entity.Identity, root, _ entity.Handle) (entity.File, error) {
+		d, _, err := s.Namespace().Named(ctx, root, []byte("d"))
+		return d, err
+	},
+	"EntriesPlus": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
+		for l, err := range s.Namespace().EntriesPlus(ctx, id, root, 0) {
+			return l.File, err
+		}
+		return entity.File{}, nil
+	},
+}
+
+// A directory whose deltas the fold emptied reads the same without the scan
+// of its deltas as with it, by every reader, and the scan is skipped: one
+// read call fewer, counted by a wrapper that passes every call to the real
+// store. A store opened again over the same records knows nothing clean, so
+// it scans once, and skips from then on.
+func TestCleanDirectoryReadSkipsTheDeltaScan(t *testing.T) {
+	for name, read := range dirReads {
+		t.Run(name, func(t *testing.T) { cleanReadSkips(t, read) })
+	}
+}
+
+func cleanReadSkips(t *testing.T, read dirRead) {
 	var c *kv.Counting
 	f := newContentFix(t, func(db kv.KV) kv.KV { c = &kv.Counting{KV: db}; return c })
 	ctx := context.Background()
@@ -61,7 +95,7 @@ func TestCleanDirectoryGetSkipsTheDeltaScan(t *testing.T) {
 	get := func(s *Store) (entity.File, int) {
 		t.Helper()
 		c.TakeReads()
-		d, err := s.Files().Get(ctx, id, dh)
+		d, err := read(ctx, s, id, root, dh)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -71,24 +105,28 @@ func TestCleanDirectoryGetSkipsTheDeltaScan(t *testing.T) {
 	scanned, scanReads := get(f.s)
 	foldAll(t, f.s)
 	skipped, skipReads := get(f.s)
-	sameDirGet(t, "Get of the folded directory against the unfolded one", skipped, scanned)
+	sameDirGet(t, "read of the folded directory against the unfolded one", skipped, scanned)
 	if skipped.Subdirs != 3 {
 		t.Errorf("Subdirs of the folded directory: got %d, want 3", skipped.Subdirs)
 	}
 	if skipReads != scanReads-1 {
-		t.Errorf("read calls of a folded directory's Get: got %d, want %d, one fewer than the %d of a Get that scans its deltas", skipReads, scanReads-1, scanReads)
+		t.Errorf("read calls of a folded directory's read: got %d, want %d, one fewer than the %d of one that scans its deltas", skipReads, scanReads-1, scanReads)
 	}
 
 	reopened, err := Open(ctx, c)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The first name read loads the share's name rules, which is not d's.
+	if _, found, err := reopened.Namespace().Named(ctx, root, []byte("none")); err != nil || found {
+		t.Fatalf("Named of a missing name: found %v, %v; want not found", found, err)
+	}
 	first, firstReads := get(reopened)
 	again, againReads := get(reopened)
-	sameDirGet(t, "first Get after reopening", first, scanned)
-	sameDirGet(t, "second Get after reopening", again, scanned)
+	sameDirGet(t, "first read after reopening", first, scanned)
+	sameDirGet(t, "second read after reopening", again, scanned)
 	if firstReads != scanReads || againReads != skipReads {
-		t.Errorf("read calls of Gets after reopening: got %d then %d, want %d (a scan) then %d (the scan skipped)", firstReads, againReads, scanReads, skipReads)
+		t.Errorf("read calls of reads after reopening: got %d then %d, want %d (a scan) then %d (the scan skipped)", firstReads, againReads, scanReads, skipReads)
 	}
 }
 
@@ -258,26 +296,12 @@ func cleanDirectoryRace(t *testing.T, write func(ctx context.Context, ns Namespa
 // directory is judged against the mark once the snapshot is fixed. It holds
 // for a read that finds the directory by its name as for Get.
 func TestCleanDirectoryReadSeesACreateBeforeItsSnapshot(t *testing.T) {
-	for name, read := range map[string]func(ctx context.Context, s *Store, id entity.Identity, root, d entity.Handle) (entity.File, error){
-		"Get": func(ctx context.Context, s *Store, id entity.Identity, _, d entity.Handle) (entity.File, error) {
-			return s.Files().Get(ctx, id, d)
-		},
-		"Lookup": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
-			_, d, err := s.Namespace().Lookup(ctx, id, root, []byte("d"))
-			return d, err
-		},
-		"EntriesPlus": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
-			for l, err := range s.Namespace().EntriesPlus(ctx, id, root, 0) {
-				return l.File, err // d is root's one entry
-			}
-			return entity.File{}, nil
-		},
-	} {
+	for name, read := range dirReads {
 		t.Run(name, func(t *testing.T) { createBeforeSnapshot(t, read) })
 	}
 }
 
-func createBeforeSnapshot(t *testing.T, read func(ctx context.Context, s *Store, id entity.Identity, root, d entity.Handle) (entity.File, error)) {
+func createBeforeSnapshot(t *testing.T, read dirRead) {
 	const waitBackstop = 10 * time.Second
 	p := &pauseKV{reached: make(chan string), resume: make(chan struct{})}
 	f := newContentFix(t, func(db kv.KV) kv.KV { p.KV = db; return p })
@@ -328,10 +352,118 @@ func createBeforeSnapshot(t *testing.T, read func(ctx context.Context, s *Store,
 	}
 }
 
+// afterSnapshot runs between once the next View has its snapshot, before the
+// View's function reads.
+type afterSnapshot struct {
+	kv.KV
+	between func()
+}
+
+func (a *afterSnapshot) View(ctx context.Context, fn func(kv.Reader) error) error {
+	between := a.between
+	a.between = nil
+	return a.KV.View(ctx, func(r kv.Reader) error {
+		if between != nil {
+			between()
+			between = nil
+		}
+		return fn(r)
+	})
+}
+
+// A read whose snapshot precedes the fold that cleaned the directory scans
+// it, since that snapshot still holds the deltas and a record without them:
+// every reader takes its mark before its snapshot.
+func TestDirectoryReadSeesTheDeltasAFoldRemovedAfterItsSnapshot(t *testing.T) {
+	for name, read := range dirReads {
+		t.Run(name, func(t *testing.T) {
+			a := &afterSnapshot{}
+			f := newContentFix(t, func(db kv.KV) kv.KV { a.KV = db; return a })
+			ctx := context.Background()
+			id, root := foldAdmin(t, f)
+			dh, _, err := f.s.Namespace().Create(ctx, id, root, []byte("d"), Dir(0o755))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.s.Namespace().Create(ctx, id, dh, []byte("sub"), Dir(0o755)); err != nil {
+				t.Fatal(err)
+			}
+			a.between = func() { foldAll(t, f.s) }
+			d, err := read(ctx, f.s, id, root, dh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Subdirs != 1 {
+				t.Errorf("Subdirs read beside a fold after the snapshot: got %d, want 1", d.Subdirs)
+			}
+		})
+	}
+}
+
+// A create that commits after a fold's transaction, before the fold marks the
+// directory clean, is read by the next Get: the fold takes its mark before
+// its snapshot.
+func TestAFoldMarksNoDirectoryCleanPastALaterCreate(t *testing.T) {
+	const waitBackstop = 10 * time.Second
+	p := &pauseKV{reached: make(chan string), resume: make(chan struct{})}
+	f := newContentFix(t, func(db kv.KV) kv.KV { p.KV = db; return p })
+	ctx := context.Background()
+	id, root := foldAdmin(t, f)
+	ns := f.s.Namespace()
+	dh, _, err := ns.Create(ctx, id, root, []byte("d"), Dir(0o755))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foldAll(t, f.s) // leaves d the one directory to fold
+	if _, _, err := ns.Create(ctx, id, dh, []byte("early"), Dir(0o755)); err != nil {
+		t.Fatal(err)
+	}
+	share, dir, err := dh.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.prefix = fileKey(share, dir) // the record, which the fold rewrites
+	done := make(chan error, 1)
+	go func() { _, err := f.s.Nodes().FoldDeltas(ctx); done <- err }()
+	for _, want := range []string{"in the transaction", "committed"} {
+		select {
+		case got := <-p.reached:
+			if got != want {
+				t.Fatalf("fold paused %s, want %s", got, want)
+			}
+		case <-time.After(waitBackstop):
+			t.Fatalf("fold never paused %s", want)
+		}
+		if want == "committed" {
+			p.prefix = nil // the create is not to pause
+			if _, _, err := ns.Create(ctx, id, dh, []byte("late"), Dir(0o755)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.resume <- struct{}{}
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(waitBackstop):
+		t.Fatal("the fold never returned")
+	}
+	d, err := f.s.Files().Get(ctx, id, dh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Subdirs != 2 {
+		t.Errorf("Subdirs after a create that followed the fold's transaction: got %d, want 2", d.Subdirs)
+	}
+}
+
 // A directory a fold found clean after a read took its mark is not skipped by
 // that read, whose snapshot may hold the deltas the fold removed; nor does a
 // scan mark a directory clean when a write on it was in flight at the scan's
-// mark, or its entry was dropped since. A mark taken later skips it.
+// mark, or its entry was dropped since. A mark taken later skips it. An entry
+// with a write in flight is not dropped.
 func TestDirStatesJudgeAReadByItsMark(t *testing.T) {
 	share, dir := entity.NewShareID(), entity.NewFileID()
 	h, ref := entity.NewHandle(share, dir), dirRef{share, dir}
@@ -355,12 +487,18 @@ func TestDirStatesJudgeAReadByItsMark(t *testing.T) {
 		t.Error("skip by a read whose mark follows the clean scan: got false, want true")
 	}
 
+	busyDir := entity.NewFileID()
+	busy := dirRef{share, busyDir}
+	s.beginDirWrite(entity.NewHandle(share, busyDir))
 	stale := d.mark()
 	for range dirStatesMax { // the last one finds the map full and drops ref
 		s.beginDirWrite(entity.NewHandle(share, entity.NewFileID()))
 	}
 	if d.markClean(stale, ref); d.skip(d.mark(), ref) {
 		t.Error("skip after a scan older than the drop of its directory's entry: got true, want false")
+	}
+	if d.markClean(d.mark(), busy); d.skip(d.mark(), busy) {
+		t.Error("skip of a directory whose write was in flight over a drop: got true, want false")
 	}
 	if d.markClean(d.mark(), ref); !d.skip(d.mark(), ref) {
 		t.Error("skip after a scan newer than the drop of its directory's entry: got false, want true")

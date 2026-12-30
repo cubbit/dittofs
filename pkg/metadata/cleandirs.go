@@ -167,9 +167,11 @@ func (d *dirStates) room() {
 // retried one does no harm.
 //
 // ponytail: a listing scans each child directory not known clean, one after
-// the other: every one the first time after a restart, and more once a tree
-// holds over dirStatesMax. Scan a page's directories together if READDIRPLUS
-// of many subdirectories shows it in a profile.
+// the other: every one the first time after a restart, one being written on
+// every read until a fold empties it, and more once a tree holds over
+// dirStatesMax. A Lookup of a directory with 10,000 deltas waiting takes over
+// a millisecond. Scan a page's directories together if READDIRPLUS of many
+// subdirectories shows it in a profile.
 func (s *Store) current(r kv.Reader, m dirMark, f entity.File) (entity.File, error) {
 	ref := dirRef{f.Share, f.ID}
 	if !f.IsDir() || s.dirStates.skip(m, ref) {
