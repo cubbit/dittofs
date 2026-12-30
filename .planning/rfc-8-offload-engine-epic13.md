@@ -230,9 +230,11 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
   found. The engine registers 0, so only GC's sources meet it.
 - **D5, one wait on the clock per instance, and a run's deadline on it.** `Clock.After` has no
   stop, and `context.WithTimeout` runs on real time, which a test clock cannot advance. So the
-  dispatcher holds one wait, re-armed after each pass for the earliest of: the next not-before,
-  the next backoff end, the earliest run deadline or overdue point, the 5-minute stall point and
-  the 30-second heartbeat. Each run gets an unexported context whose `Deadline` is the clock's start
+  dispatcher holds one wait, set for the earliest of: the next not-before, the next backoff end, the
+  earliest run deadline or overdue point, the 5-minute stall point and the 30-second heartbeat. A
+  pass keeps the wait already set if its time is still to come and no later than that, and sets a
+  new one otherwise. So a wait can end with nothing left to do: that pass reports like a heartbeat
+  and dispatches nothing. Each run gets an unexported context whose `Deadline` is the clock's start
   of the run plus `RunTimeout`, built from two standard ones: a `context.WithCancelCause` of its
   tenant's (T13.5; the scheduler's until then), which keeps the cause and answers `Value`, and a
   `context.WithCancel` child of that one, which gives `Done`, and `AfterFunc` through
@@ -248,8 +250,9 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
   channel of its own, which costs a goroutine per derived context, or panics in the `context`
   package with `AfterFunc` on the inner one, whose callback can run before `Err` is set. Due times
   are kept on the clock's `Elapsed`, a `NotBefore` converted once at `Post`, so a step of the wall
-  clock moves no entry. `ponytail:` at the wait: a superseded `After` stays armed until its time
-  passes, one per pass at most; upgrade to a clock with a stoppable timer if a profile shows them.
+  clock moves no entry. `ponytail:` at the wait: an `After` replaced by an earlier one stays
+  armed until its time passes, a heartbeat at most, one for each pass that needed an earlier time
+  than the wait then kept; upgrade to a clock with a stoppable timer if a profile shows them.
   Prior art: benbjohnson/clock's mock `WithTimeout` (from memory).
 - **D6, the idle heartbeat never dispatches.** The scheduler wakes at least every 30 s to repeat
   `Idle`, and that wakeup only reports: it dispatches nothing. Neither do the wakeups at a run's
