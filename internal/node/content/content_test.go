@@ -19,7 +19,6 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
-	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -116,7 +115,7 @@ func composedWith(t *testing.T, tr trace.Tracer) wiring {
 		Devices: []string{dir},
 		Store:   fs.Store,
 		Clock:   sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-		Watch:   monitor.NewWatchdog(sim.NewTestClock(time.Time{})),
+		Watch:   enginetest.Watch(sim.NewTestClock(time.Time{})),
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Journal: opts,
 		Tracer:  tr,
@@ -511,7 +510,7 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 			})
 			_, d, err := content.Compose(content.Params{
 				Node: node, Devices: []string{dir}, Store: fs.Store, Clock: clock,
-				Watch:   monitor.NewWatchdog(clock),
+				Watch:   enginetest.Watch(clock),
 				Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 				Journal: []journal.Option{journaltest.SuitableMount(), journal.WithStorage(seam.FS()), journal.WithSettings(settings)},
 			})
@@ -571,7 +570,7 @@ func TestComposeLogsASkippedMarkToTheEnginesLogger(t *testing.T) {
 	_, d, err := content.Compose(content.Params{
 		Node: node, Store: fs.Store,
 		Clock:  sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-		Watch:  monitor.NewWatchdog(sim.NewTestClock(time.Time{})),
+		Watch:  enginetest.Watch(sim.NewTestClock(time.Time{})),
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {
@@ -603,7 +602,7 @@ func TestComposeLogsALostCarryToTheEnginesLogger(t *testing.T) {
 	_, d, err := content.Compose(content.Params{
 		Node: node, Store: fs.Store,
 		Clock:  sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-		Watch:  monitor.NewWatchdog(sim.NewTestClock(time.Time{})),
+		Watch:  enginetest.Watch(sim.NewTestClock(time.Time{})),
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {

@@ -441,9 +441,10 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   that is the first share on its journal (a node that started with no share bound builds its first
   one there) or at a reopen in `recover.go`, has its `Start` called where it is built,
   after its tenants are added: step 7 has passed, and an instance never started dispatches nothing but
-  reports idle (epic 13, R23), so liveness does not catch it. A share a concurrent `Bind` is already
+  reports idle (epic 13, R23), so liveness does not catch it.
+  The tests below do, through a truncate that must reach done. A share a concurrent `Bind` is already
   adding may join after that `Start`, as the scheduler takes a tenant while it runs.
-  The tests below do, through a truncate that must reach done. Neither runs under `e.mu`, which is
+  Neither the tenant adds nor `Start` runs under `e.mu`, which is
   never held across I/O while `SetTenant` runs the source's `Rebuild` (the index read, `DirtyFiles`)
   synchronously:
   `Start` and a late attach each send them once `publishOpened` has returned and `mu` is released, as

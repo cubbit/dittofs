@@ -95,9 +95,8 @@ func TestContractKeepsNoState(t *testing.T) {
 }
 
 // monitorImporters returns each non-test .go file under root, testdata
-// skipped, that imports the monitor from outside dir node, the one package
-// that may.
-func monitorImporters(root, node string) ([]string, error) {
+// skipped, that imports the monitor from outside the dirs allowed.
+func monitorImporters(root string, allowed ...string) ([]string, error) {
 	var bad []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
@@ -107,7 +106,9 @@ func monitorImporters(root, node string) ([]string, error) {
 			return filepath.SkipDir
 		case d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
 			return nil
-		case filepath.Dir(path) == filepath.Join(root, filepath.FromSlash(node)):
+		case slices.ContainsFunc(allowed, func(dir string) bool {
+			return filepath.Dir(path) == filepath.Join(root, filepath.FromSlash(dir))
+		}):
 			return nil
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -127,8 +128,12 @@ func monitorImporters(root, node string) ([]string, error) {
 
 // Only the node's production code imports the monitor: every other component
 // raises its conditions through the contract.
+//
+// decision: the engine's fixture imports it too, though its files are not
+// _test files: it runs each journal's work scheduler under a real watchdog, and
+// only tests import it. Withdraw it if production code ever imports the fixture.
 func TestOnlyTheNodeImportsTheMonitor(t *testing.T) {
-	bad, err := monitorImporters("../..", "internal/node")
+	bad, err := monitorImporters("../..", "internal/node", "pkg/engine/enginetest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +142,14 @@ func TestOnlyTheNodeImportsTheMonitor(t *testing.T) {
 	}
 }
 
-// The check finds an importer outside the node, in any file built for any
-// platform, and passes the node's own and every test file.
+// The check finds an importer outside the allowed dirs, in any file built for
+// any platform, and passes theirs and every test file.
 func TestMonitorImportersFindsAnImporter(t *testing.T) {
 	root := t.TempDir()
 	imp := "package x\n\nimport _ \"" + archtest.Module + "pkg/health/monitor\"\n"
 	for path, body := range map[string]string{
 		"internal/node/node.go":      imp,
+		"pkg/engine/enginetest/a.go": imp,
 		"internal/node/api/api.go":   imp,
 		"pkg/engine/health_linux.go": imp,
 		"pkg/engine/health_test.go":  imp,
@@ -158,7 +164,7 @@ func TestMonitorImportersFindsAnImporter(t *testing.T) {
 		}
 	}
 
-	got, err := monitorImporters(root, "internal/node")
+	got, err := monitorImporters(root, "internal/node", "pkg/engine/enginetest")
 	if err != nil {
 		t.Fatal(err)
 	}

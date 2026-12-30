@@ -338,7 +338,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Devices:         journalPaths(cfg.Bootstrap.Journals),
 		Store:           n.meta,
 		Clock:           cfg.Clock,
-		Watch:           n.watchdog,
+		Watch:           func(loop string) engine.Loop { return n.watchdog.Loop(loop) },
 		Logger:          cfg.Logger,
 		Tracer:          cfg.Tracer,
 		Journal:         cfg.Journal,

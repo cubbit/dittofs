@@ -18,7 +18,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/engine"
-	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -301,7 +301,7 @@ func (c *nodeComposition) start(tb testing.TB) {
 		Devices: []string{c.journal},
 		Store:   meta,
 		Clock:   clock,
-		Watch:   monitor.NewWatchdog(clock),
+		Watch:   enginetest.Watch(clock),
 		Logger:  c.logger,
 		Journal: jopts,
 	})

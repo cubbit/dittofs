@@ -28,9 +28,26 @@ const (
 // Zero is no kind, so a key built without one is told apart.
 const kindOffload uint8 = 1
 
-// queueTotal is the most entries each source holds in one journal's
-// scheduler, over every shard (RFC 8 §6.1).
-const queueTotal = 131072
+// The limits of a journal's sources (RFC 8 §6.1).
+const (
+	// queueTotal is the most entries each source holds in one journal's
+	// scheduler, over every shard.
+	queueTotal = 131072
+	// sourceWeight is each source's weight against the other, and shareWeight
+	// each share's against the others of a source.
+	sourceWeight = 1
+	shareWeight  = 1
+	// offloadBatch and removalBatch are the most files one run takes.
+	offloadBatch = 64
+	removalBatch = 1
+	// offloadConcurrency and removalConcurrency are the most runs of a source
+	// at once.
+	offloadConcurrency = 4
+	removalConcurrency = 4
+	// offloadRunTimeout and removalRunTimeout bound one run.
+	offloadRunTimeout = 5 * time.Minute
+	removalRunTimeout = time.Minute
+)
 
 // The retry bounds a share is added with before the first Apply, as the
 // scheduler takes no tenant without them.
@@ -120,18 +137,18 @@ func newJournalQueue(e *Engine, dir string) *journalQueue {
 	}
 
 	offload := workqueue.Limits{
-		Batch:       64,
-		Concurrency: 4,
-		Weight:      1,
+		Batch:       offloadBatch,
+		Concurrency: offloadConcurrency,
+		Weight:      sourceWeight,
 		Total:       total(offloadWork),
-		RunTimeout:  5 * time.Minute,
+		RunTimeout:  offloadRunTimeout,
 	}
 	removal := workqueue.Limits{
-		Batch:       1,
-		Concurrency: 4,
-		Weight:      1,
+		Batch:       removalBatch,
+		Concurrency: removalConcurrency,
+		Weight:      sourceWeight,
 		Total:       total(removalWork),
-		RunTimeout:  time.Minute,
+		RunTimeout:  removalRunTimeout,
 	}
 
 	q.sources[offloadWork] = workSource{
@@ -179,7 +196,7 @@ func shardOf(t workqueue.TenantID) entity.ShardID {
 // retry bounds in force, and the weight newJournalQueue's decision gives.
 func (e *Engine) retryTenant() workqueue.Tenant {
 	t := workqueue.Tenant{
-		Weight:     1,
+		Weight:     shareWeight,
 		BackoffMin: retryMinUnset,
 		BackoffMax: retryMaxUnset,
 	}
@@ -333,7 +350,9 @@ func (q *journalQueue) send(i int, shard entity.ShardID, t workqueue.Tenant) err
 }
 
 // resend sends the settings in force to source i, which share s is in, unless
-// they are the last it was sent. It runs no Rebuild. The caller holds mu.
+// they are the last it was sent. It runs no Rebuild. The caller holds mu, so
+// SetTenant must find the tenant: one it does not hold is added and rebuilt in
+// this call, and the offload source's Rebuild waits for mu.
 func (q *journalQueue) resend(i int, shard entity.ShardID, s *queueShare) error {
 	t := q.e.retryTenant()
 	if t == s.sent[i] {

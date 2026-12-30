@@ -1417,13 +1417,18 @@ func (f *Fixture) startOrErr() error {
 	}
 
 	f.crashed = new(atomic.Bool)
+	// New ones for each engine: a crashed process closes no loop.
+	f.dogs = &watchdogs{
+		clock: f.Clock,
+		dogs:  map[string]*monitor.Watchdog{},
+	}
 	opens, d, err := content.Compose(content.Params{
 		Node:             f.Node,
 		Devices:          f.devices(),
 		JournalPerDevice: f.perDevice,
 		Store:            f.FS.Store,
 		Clock:            f.Clock,
-		Watch:            monitor.NewWatchdog(f.Clock), // replaced below
+		Watch:            f.dogs.loop,
 		Logger:           f.logger,
 		Journal:          append(f.journalOptions(), journal.WithSettings(f.settings)),
 	})
@@ -1432,12 +1437,6 @@ func (f *Fixture) startOrErr() error {
 	}
 	f.Opens = opens
 	f.composeOffload(ctx)
-	// New ones for each engine: a crashed process closes no loop.
-	f.dogs = &watchdogs{
-		clock: f.Clock,
-		dogs:  map[string]*monitor.Watchdog{},
-	}
-	d.Watch = f.dogs.loop
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
 	f.salvageDeps(&d)
