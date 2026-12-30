@@ -272,6 +272,7 @@ func TestMisnamed(t *testing.T) {
 		{"the same name", ad, directory.ByUserName, "alice", attrs{"sAMAccountName": {"alice"}}, false},
 		{"another case, attribute included", ad, directory.ByUserName, "ALICE", attrs{"samaccountname": {"alice"}}, false},
 		{"the Kelvin sign for k", ad, directory.ByUserName, "\u212Aim", attrs{"sAMAccountName": {"kim"}}, false},
+		{"the long s for s", ad, directory.ByUserName, "alice\u017F", attrs{"sAMAccountName": {"alices"}}, false},
 		{"an accented name, the same", ad, directory.ByUserName, "JOS\u00C9", attrs{"sAMAccountName": {"jos\u00E9"}}, false},
 		{"an accent apart", ad, directory.ByUserName, "jose", attrs{"sAMAccountName": {"jos\u00E9"}}, true},
 		{"composed and decomposed", ad, directory.ByUserName, "jose\u0301", attrs{"sAMAccountName": {"jos\u00E9"}}, true},
@@ -318,6 +319,18 @@ func TestLookupLeavesOutAnEntryOfAnotherName(t *testing.T) {
 	a, ok, err := e.client(f.Dial).Lookup(context.Background(), directory.ByUserName, []byte("jose"))
 	if err != nil || !ok || a.DN != want {
 		t.Errorf("Lookup(jose) = %q, %v, %v; want %q alone", a.DN, ok, err, want)
+	}
+}
+
+// A group whose own name is not equal to the name asked is no such entry.
+func TestLookupLeavesOutAGroupOfAnotherName(t *testing.T) {
+	e := newEnv(t)
+	e.rec.GroupNameAttr = "cn"
+	e.d.AddGroup(t, "g1", map[string][][]byte{"cn": {[]byte("equipe")}, "mail": {[]byte("\u00E9quipe")}})
+	f := e.faulty(t, sim.Rule{Op: "search", Key: "*(cn=equipe)*", Action: sim.FaultAction{TearAfter: 1}})
+	f.TearAttr("mail", "cn")
+	if a, ok, err := e.client(f.Dial).Lookup(context.Background(), directory.ByGroupName, []byte("equipe")); err != nil || ok {
+		t.Errorf("Lookup(equipe) = %q, %v, %v; want no such entry", a.DN, ok, err)
 	}
 }
 

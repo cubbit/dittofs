@@ -1668,10 +1668,10 @@ answers:
 3. the directory, if the realm is the directory's: the entry the directory
    holds under the name's user part, by the record's name attribute and
    compared as user names are (§4.6, §5.1), and then the principal holding that
-   entry's `dir` spelling — never a principal found by name alone. So a ticket
-   that spells the user part otherwise, as `jose` where the directory has
-   `josé`, maps to none, though the KDC may take both for one account: the
-   client asks for the canonical name (RFC 6806), or signs in with it;
+   entry's `dir` spelling — never a principal found by name alone. A ticket
+   whose user part is not equal to the entry's name so compared, as `jose`
+   where the directory has `josé`, maps to none. A KDC may issue one to a
+   client that asks for no canonical name (RFC 6806);
 4. otherwise none: a user name is refused (§3.3), a machine name minted (§2.4).
 
 A realm in the name **MUST** be compared as the KDC spells it, case and all,
