@@ -655,26 +655,28 @@ func TestEachLeaseEndUnderAKeptIDIsRaisedAndServesWaiters(t *testing.T) {
 
 // A refusal client's confirm that keeps its ID leaves the lease it has: the client
 // is stale once that ends. A confirm after the lease ended, one of a new instance
-// and one on a node that holds no lease for the client each start a full one.
+// and one on a node that holds no lease for the client each start a full one, as
+// does any confirm of a status client.
 func TestAConfirmThatKeepsTheIDRenewsNoLease(t *testing.T) {
 	const left = 10 * time.Second
 	for _, tc := range []struct {
 		name   string
+		kind   entity.RecoveryKind
 		boot   byte
 		before func(f *fixture, id entity.ClientID) // between the proposal and the confirm
 		full   bool
 	}{
-		{"while the lease runs", 1, func(*fixture, entity.ClientID) {}, false},
-		{"after it ended", 1, func(f *fixture, _ entity.ClientID) { f.clock.advance(left) }, true},
-		{"of a new instance", 2, func(*fixture, entity.ClientID) {}, true},
-		{"with no lease on the node", 1, func(f *fixture, id entity.ClientID) { delete(f.leases, id) }, true},
+		{"while the lease runs", entity.RecoverRefusal, 1, func(*fixture, entity.ClientID) {}, false},
+		{"after it ended", entity.RecoverRefusal, 1, func(f *fixture, _ entity.ClientID) { f.clock.advance(left) }, true},
+		{"of a new instance", entity.RecoverRefusal, 2, func(*fixture, entity.ClientID) {}, true},
+		{"with no lease on the node", entity.RecoverRefusal, 1, func(f *fixture, id entity.ClientID) { delete(f.leases, id) }, true},
+		{"of a status client", entity.RecoverStatus, 1, func(*fixture, entity.ClientID) {}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f0 := newFixture(t)
 			f := unstarted(t, f0.fs, f0.clock) // no lease timer to end the client first
 			f.serveWith(f.sink)
-			c := nfs("host-a", 1, entity.NewUser())
-			c.Recovery = entity.RecoverRefusal
+			c := nfsAs("host-a", tc.kind)
 			who := f.caller(t, c)
 			f.clock.advance(leasePeriod - left)
 			c.Boot = nfs("host-a", tc.boot, c.Owner).Boot
@@ -695,6 +697,39 @@ func TestAConfirmThatKeepsTheIDRenewsNoLease(t *testing.T) {
 				t.Errorf("the lease ends %v after the confirm (%v), want %v", rec.Expires-f.clock.Elapsed(), err, want)
 			}
 		})
+	}
+}
+
+// A refusal client that comes back in a grace starts a full lease with the confirm
+// that answers the restart, since every call it made before was refused and renewed
+// nothing. A second confirm in that grace leaves the lease as it is.
+func TestAConfirmThatAnswersARestartStartsALease(t *testing.T) {
+	const later = 10 * time.Second
+	f0 := newFixture(t)
+	c := nfsAs("host-a", entity.RecoverRefusal)
+	who, file := f0.caller(t, c), in(1)
+	f0.mustOpen(t, who, file, OpenRequest{Access: wr})
+	f0.Stop()
+	f := unstarted(t, f0.fs, f0.clock) // no lease timer to end the client first
+	f.serveWith(f.sink)
+	if err := f.Recovery().ServeShard(ctx, f.fs.Share.ID, file.Shard, instances.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, confirm := range []struct {
+		name string
+		want time.Duration
+	}{{"the first confirm in the grace", leasePeriod}, {"the second", leasePeriod - later}} {
+		f.clock.advance(later)
+		p, err := f.Propose(ctx, c, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, _, err := f.Connect(ctx, c, &p); err != nil || id != who.Client {
+			t.Fatalf("%s: %d, %v; want %d", confirm.name, id, err, who.Client)
+		}
+		if rec, err := f.Record(ctx, who.Client); err != nil || rec.Expires-f.clock.Elapsed() != confirm.want {
+			t.Errorf("the lease ends %v after %s (%v), want %v", rec.Expires-f.clock.Elapsed(), confirm.name, err, confirm.want)
+		}
 	}
 }
 
