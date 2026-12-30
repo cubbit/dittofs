@@ -10,8 +10,10 @@ import (
 )
 
 // Caps is a set of capabilities. Its zero value is the narrowest caller, each
-// bit only widening or changing the one rule it names, but for a commit through
-// an open: without WantOpenID it asks no right of that open.
+// bit only widening or changing the one rule it names, but for three: without
+// OpenFilesKeepNames a rename over an open file is let through, without WantOpenID
+// a commit through an open asks no right of it, and without GrantBelongsToOpen a
+// second open from one machine breaks no grant of the first (RFC 17 §3.0).
 type Caps uint16
 
 const (

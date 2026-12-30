@@ -777,7 +777,8 @@ func TestAnAnonymousAppendAsksAppendData(t *testing.T) {
 }
 
 // A share turned read-only refuses a write and a deallocate through an open
-// taken while it was not, ErrReadOnly, staging nothing.
+// taken while it was not, ErrReadOnly, staging nothing, and not a flush, which
+// makes durable what was written before.
 func TestAReadOnlyShareRefusesWritesThroughAnOpen(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -795,6 +796,9 @@ func TestAReadOnlyShareRefusesWritesThroughAnOpen(t *testing.T) {
 	}
 	if _, err := s.Deallocate(ctx, pc, ref, 0, 1); !errors.Is(err, vfs.ErrReadOnly) {
 		t.Errorf("a deallocate through an open on a share turned read-only: %v, want ErrReadOnly", err)
+	}
+	if _, err := s.Commit(ctx, pc, ref, 0, 0); err != nil {
+		t.Errorf("a flush through an open on a share turned read-only: %v, want the verifier", err)
 	}
 }
 

@@ -241,11 +241,11 @@ func stable(a *admitted, ref vfs.OpenRef, st vfs.Stability) bool {
 // A flush is ErrAccess where the open was granted neither write data nor
 // append data, a directory's or a symbolic link's too.
 //
-// decision: the open's grant alone decides a flush, and it is not audited. A
-// share turned read-only since refuses the next Write and not the flush, which
-// only makes durable what a Write was let in to stage. It departs from RFC 19
-// §3.1, where such a change holds from an open's next call. Overturned by a flush
-// that changes anything else.
+// decision: the open's grant alone decides a flush, and it is not audited, as a
+// Write refused for its open's access is not. A share turned read-only since
+// refuses the next Write and not the flush, which only makes durable what a Write
+// was let in to stage. It departs from RFC 19 §3.1, where such a change holds from
+// an open's next call. Overturned by a flush that changes anything else.
 //
 // decision: any other commit decides no right and asks open state nothing: it
 // changes no content, only makes what was staged durable, so any caller
