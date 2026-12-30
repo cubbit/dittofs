@@ -1476,7 +1476,7 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
     §2.10.6.4 asks for the cached status (from memory), so a client may treat the two alike or not.
 - **Q3. How `ConnInfo.Session` is filled** (D9, R32). `core` builds `ConnInfo` with an empty
   `Session`, and no stage can set it.
-  - (a) **Recommended:** `func (c *Conn) SetSession(s string)`, added to RFC 20 §4.7's `Conn` first
+  - (a) **Recommended:** `func (c *Conn) SetSession(sessions func() string)`, added to RFC 20 §4.7's `Conn` first
     (rule 11), which RFC 22's SMB sessions use too; whichever plan lands first adds it.
   - (b) A `Stages` field `Sessions func() string` that `core` asks when listing; reads protocol state
     from `core`'s list under its lock.

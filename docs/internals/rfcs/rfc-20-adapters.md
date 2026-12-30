@@ -3478,15 +3478,15 @@ func (c *Conn) TLS() bool
 // counted.
 func (c *Conn) Close(err error)
 
-// SetSession replaces the text ConnInfo.Session reports (§3.4). The protocol
-// calls it whenever a session joins or leaves the connection, with every
-// session the connection then carries: each session's wire ID in hex, 16
-// digits for SMB and 32 for NFSv4.1, comma-separated, in the order bound,
-// and empty for none. The text holds no key, token, user name or principal.
-// The protocol makes its calls for one connection in the order of the
-// changes. It is safe to call while Connections reads, and core neither
-// parses nor logs the text.
-func (c *Conn) SetSession(s string)
+// SetSession has ConnInfo.Session report what sessions answers (§3.4), which
+// core asks for each time Connections is read, whatever the protocol does
+// meanwhile, so a sign-in costs the same however many sessions its connection
+// carries. The protocol calls it once, from NewConn. The answer is every
+// session the connection carries at that moment: each session's wire ID in
+// hex, 16 digits for SMB and 32 for NFSv4.1, comma-separated, in the order
+// bound, and empty for none. The text holds no key, token, user name or
+// principal, and core neither parses nor logs it.
+func (c *Conn) SetSession(sessions func() string)
 
 // HoldCodec is the stage a table that Holds needs (§4.6). The key doubles as
 // the async ID the interim and final replies carry; no two of a connection's

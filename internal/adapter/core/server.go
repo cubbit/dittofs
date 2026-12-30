@@ -701,11 +701,11 @@ func (s *Server) Health() adapter.Health {
 
 // Connections lists the connections open now, as the API's client list reads
 // them: each with its Protocol, the first service its listener names, its
-// remote address, the sessions its protocol last said it carries, and its accept
-// time (RFC 20 section 3.4).
+// remote address, the sessions it carries, which its protocol is asked for as the
+// list is read, and its accept time (RFC 20 section 3.4).
 func (s *Server) Connections() iter.Seq[adapter.ConnInfo] {
 	s.mu.RLock()
-	infos := make([]adapter.ConnInfo, 0, len(s.conns))
+	conns := make([]*Conn, 0, len(s.conns))
 	for c := range s.conns {
 		if c.datagram {
 			// A datagram is a connection of one record to core alone: the
@@ -713,15 +713,15 @@ func (s *Server) Connections() iter.Seq[adapter.ConnInfo] {
 			// datagrams holds no connection.
 			continue
 		}
-		info := adapter.ConnInfo{Protocol: c.service, Remote: c.remoteAddr, Since: c.since}
-		if s := c.session.Load(); s != nil {
-			info.Session = *s
-		}
-		infos = append(infos, info)
+		conns = append(conns, c)
 	}
 	s.mu.RUnlock()
 	return func(yield func(adapter.ConnInfo) bool) {
-		for _, info := range infos {
+		for _, c := range conns {
+			info := adapter.ConnInfo{Protocol: c.service, Remote: c.remoteAddr, Since: c.since}
+			if c.session != nil {
+				info.Session = c.session()
+			}
 			if !yield(info) {
 				return
 			}

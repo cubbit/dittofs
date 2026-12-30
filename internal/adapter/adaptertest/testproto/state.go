@@ -41,19 +41,16 @@ type session struct {
 
 func newRegistry() *registry { return &registry{m: map[uint32]*session{}} }
 
-// show tells the connection the sessions it carries, which the client list
-// reports, each as the 8 hex digits of its wire ID. The caller holds the
-// registry's mu, so the calls come in the order of the changes. At the seam
-// there is no connection to tell.
-func (cs *connState) show() {
-	if cs.c == nil {
-		return
-	}
+// carried is the sessions cs carries, as the client list reports them: each as the
+// 8 hex digits of its wire ID.
+func (g *registry) carried(cs *connState) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	ids := make([]string, len(cs.sessions))
 	for i, id := range cs.sessions {
 		ids[i] = fmt.Sprintf("%08x", id)
 	}
-	cs.c.SetSession(strings.Join(ids, ","))
+	return strings.Join(ids, ",")
 }
 
 // join sets up session id, or joins it, on cs, with the credential's end and
@@ -70,7 +67,6 @@ func (g *registry) join(id uint32, cs *connState, expires time.Time, release fun
 	s.conns[cs] = release
 	if !carried {
 		cs.sessions = append(cs.sessions, id)
-		cs.show()
 	}
 	g.mu.Unlock()
 	if old != nil {
@@ -114,7 +110,6 @@ func (g *registry) end(id uint32) {
 	delete(g.m, id)
 	for cs := range s.conns {
 		cs.sessions = slices.DeleteFunc(cs.sessions, func(carried uint32) bool { return carried == id })
-		cs.show()
 	}
 	g.mu.Unlock()
 	for _, release := range s.conns {
@@ -143,7 +138,6 @@ func (g *registry) leave(cs *connState) {
 		}
 	}
 	cs.sessions = nil
-	cs.show()
 	g.mu.Unlock()
 	for _, release := range releases {
 		release()

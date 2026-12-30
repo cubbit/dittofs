@@ -162,7 +162,7 @@ func TestAConnectionHoldsItsSessions(t *testing.T) {
 // serving is a Registry whose sessions a test sets up and changes with no client.
 type serving struct{ *Registry }
 
-func (r serving) connect() *ConnSessions { return r.Connect(netip.Addr{}, func(string) {}) }
+func (r serving) connect() *ConnSessions { return r.Connect(netip.Addr{}) }
 
 func (r serving) setUp(on *ConnSessions, h Held) uint64 {
 	s, err := on.Start()
@@ -241,14 +241,14 @@ func TestASessionsNameIsGivenOnce(t *testing.T) {
 		return NewRegistry(&ids, func() uint64 { return epoch }, resources.NewBudget("connection", 1<<20), func(context.Context, *Session, bool) {})
 	}
 	r := server()
-	a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+	a, b := r.Connect(netip.Addr{}), r.Connect(netip.Addr{})
 	first := started(t, a)
 	if err := r.End(t.Context(), first.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	epoch = 8
 	second, third := started(t, a), started(t, b)
-	fourth := started(t, server().Connect(netip.Addr{}, func(string) {}))
+	fourth := started(t, server().Connect(netip.Addr{}))
 	got := []vfs.SessionRef{first.Ref(), second.Ref(), third.Ref(), fourth.Ref()}
 	want := []vfs.SessionRef{{NodeEpoch: 7, ID: 1}, {NodeEpoch: 8, ID: 2}, {NodeEpoch: 8, ID: 3}, {NodeEpoch: 8, ID: 4}}
 	if !slices.Equal(got, want) {
@@ -266,7 +266,7 @@ func TestASessionEndsOnceWithItsLastConnection(t *testing.T) {
 			for range 200 {
 				var ended endings
 				r := serving{endingWith(ended.end)}
-				a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+				a, b := r.Connect(netip.Addr{}), r.Connect(netip.Addr{})
 				id := r.setUp(a, Held{})
 				r.bind(b, id, nil)
 				var wg sync.WaitGroup
@@ -320,7 +320,7 @@ func TestASlowCleanupHoldsNoOtherSession(t *testing.T) {
 			}
 			ended.end(ctx, s, logoff)
 		})}
-		a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+		a, b := r.Connect(netip.Addr{}), r.Connect(netip.Addr{})
 		for range sessions {
 			r.setUp(a, Held{})
 		}
@@ -381,7 +381,7 @@ func TestASessionInSetupEndsWithItsConnection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var ended endings
 			r := endingWith(ended.end)
-			a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+			a, b := r.Connect(netip.Addr{}), r.Connect(netip.Addr{})
 			s := started(t, a)
 			if h := a.Held(s.ID); h == nil || h.Session != nil || h.Files != nil || h.Signer != nil || h.Sealer != nil {
 				t.Errorf("a session in setup is held as %+v, want with no session, opens or key", h)
@@ -407,33 +407,13 @@ func TestASessionInSetupEndsWithItsConnection(t *testing.T) {
 // A setup that completes while its session is ending is refused. Catches one that is
 // told it succeeded and is then ended at the service, by the end of a session in setup.
 func TestASessionThatIsEndingIsNotSetUp(t *testing.T) {
-	var ended endings
-	r := endingWith(ended.end)
-	var s *Session
-	var a *ConnSessions
-	var once sync.Once
-	answered := make(chan struct{})
-	var setUp bool
-	a = r.Connect(netip.Addr{}, func(string) { // told once End has taken the session off its connections
-		once.Do(func() {
-			go func() { setUp = a.SetUp(Held{Session: s}); close(answered) }()
-			// A bounded wait: a setup that is taken answers only once this returns, as it has
-			// the connection's sessions to tell too, and waits for that on a mutex, where
-			// synctest.Wait would never return.
-			select {
-			case <-answered:
-			case <-time.After(time.Second):
-			}
-		})
-	})
-	s = started(t, a)
-	if err := r.End(t.Context(), s.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	if <-answered; setUp {
+	r := noSessions()
+	a := r.Connect(netip.Addr{})
+	s := started(t, a)
+	r.byID[s.ID].on = nil // as End leaves it until its cleanup is done
+	if a.SetUp(Held{Session: s}) {
 		t.Error("a session that is ending is set up")
 	}
-	ended.are(t, "a session that ended in setup")
 }
 
 // A session signed in anew is the one found, and the one ended at the service, from
@@ -445,7 +425,7 @@ func TestARenewedSessionIsTheOneEnded(t *testing.T) {
 	var ended *Session
 	var asLogoff bool
 	r := serving{endingWith(func(_ context.Context, s *Session, logoff bool) { ended, asLogoff = s, logoff })}
-	id := r.setUp(r.Connect(netip.MustParseAddr("192.0.2.1"), func(string) {}), Held{})
+	id := r.setUp(r.Connect(netip.MustParseAddr("192.0.2.1")), Held{})
 	before, _ := r.Find(id)
 	ref, client, trees, lookups := before.Ref(), before.Addr, before.Trees, before.Lookups
 	if lookups == nil {
@@ -473,7 +453,7 @@ func TestASessionIsChargedUntilItsCleanupIsDone(t *testing.T) {
 	room := resources.NewBudget("connection", 2*cost)
 	ending := int64(-1)
 	r := serving{NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) { ending = room.Reserved() })}
-	a := r.Connect(netip.Addr{}, func(string) {})
+	a := r.Connect(netip.Addr{})
 	charged := func(when string, sessions int64) {
 		t.Helper()
 		if got := room.Reserved(); got != sessions*cost {
@@ -507,7 +487,7 @@ func TestASessionsTreesEndWithIt(t *testing.T) {
 	var left bool
 	r := serving{NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(_ context.Context, s *Session, _ bool) { _, left = s.Trees.Get(1) })}
 	client := netip.MustParseAddr("192.0.2.1")
-	a := r.Connect(client, func(string) {})
+	a := r.Connect(client)
 	id := r.setUp(a, Held{})
 	trees, before := a.Held(id).Session.Trees, room.Left(client)
 	mustAdd(t, trees)
@@ -536,8 +516,7 @@ func TestTheSessionsOfAnAddressStopAtAQuarterOfThePool(t *testing.T) {
 	room := resources.NewBudget("connection", 8*cost) // two for each address
 	r := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {})
 	greedy, other := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
-	show := func(string) {}
-	a, b, c := r.Connect(greedy, show), r.Connect(greedy, show), r.Connect(other, show)
+	a, b, c := r.Connect(greedy), r.Connect(greedy), r.Connect(other)
 	first := started(t, a)
 	if second := started(t, b); first.Addr != greedy || second.Addr != greedy {
 		t.Errorf("the sessions are charged for %v and %v, want %v", first.Addr, second.Addr, greedy)
@@ -558,7 +537,7 @@ func TestTheSessionsOfAnAddressStopAtAQuarterOfThePool(t *testing.T) {
 // outlives its connection's close and leaves a session no close will end.
 func TestAClosedConnectionTakesNoSession(t *testing.T) {
 	r := serving{noSessions()}
-	a, b := r.Connect(netip.Addr{}, func(string) {}), r.Connect(netip.Addr{}, func(string) {})
+	a, b := r.Connect(netip.Addr{}), r.Connect(netip.Addr{})
 	id := r.setUp(b, Held{})
 	a.Close(t.Context())
 	if s, err := a.Start(); err == nil {
@@ -575,11 +554,10 @@ func TestAClosedConnectionTakesNoSession(t *testing.T) {
 // set up or bound a second time, shown twice or with its trees gone.
 func TestAConnectionShowsItsSessions(t *testing.T) {
 	r := serving{noSessions()}
-	var onA, onB string
-	a, b := r.Connect(netip.Addr{}, func(s string) { onA = s }), r.Connect(netip.Addr{}, func(s string) { onB = s })
+	a, b := r.connect(), r.connect()
 	shows := func(when, wantA, wantB string) {
 		t.Helper()
-		if onA != wantA || onB != wantB {
+		if onA, onB := a.Carried(), b.Carried(); onA != wantA || onB != wantB {
 			t.Errorf("%s, the connections show %q and %q; want %q and %q", when, onA, onB, wantA, wantB)
 		}
 	}
@@ -604,34 +582,19 @@ func TestAConnectionShowsItsSessions(t *testing.T) {
 	shows("with the second closed", "0000000000000001", "")
 }
 
-// What a connection shows last is what it holds, where a second session joins while the
-// first is being shown. Catches a shorter list that lands after the longer one.
-func TestAConnectionShowsTheLastOfTwoSignInsLast(t *testing.T) {
-	const overtakes = 50 * time.Millisecond // how long the second has to be shown first
-	r := serving{noSessions()}
-	var calls atomic.Int32
-	var last atomic.Value
-	joining, second := make(chan struct{}), make(chan struct{})
-	c := r.Connect(netip.Addr{}, func(s string) {
-		if calls.Add(1) > 1 {
-			last.Store(s)
-			close(second)
-			return
-		}
-		close(joining)
-		select {
-		case <-second:
-		case <-time.After(overtakes):
-		}
-		last.Store(s)
-	})
-	var first sync.WaitGroup
-	first.Go(func() { r.setUp(c, Held{}) })
-	<-joining
-	r.setUp(c, Held{})
-	first.Wait()
-	if got, want := last.Load(), "0000000000000001,0000000000000002"; got != want {
-		t.Errorf("the connection shows %q once two sessions signed in, want %q", got, want)
+// A sign-in and a logoff take what they take, however many sessions their connection
+// carries. Catches a list of them all that each writes anew.
+func TestASignInTakesTheSameBesideManySessions(t *testing.T) {
+	room := resources.NewBudget("connection", 1<<26)
+	r := serving{NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {})}
+	c := r.connect()
+	one := func() float64 { return testing.AllocsPerRun(20, func() { r.end(r.setUp(c, Held{})) }) }
+	alone := one()
+	for range 500 {
+		r.setUp(c, Held{})
+	}
+	if many := one(); many > alone+20 {
+		t.Errorf("a session set up and ended beside 500 makes %v allocations, against %v with none", many, alone)
 	}
 }
 
