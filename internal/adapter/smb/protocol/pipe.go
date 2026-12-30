@@ -62,7 +62,11 @@ func (s *State) OpenPipe(conn *core.Conn, i dcerpc.Interface) (*Pipe, error) {
 	if conn != nil {
 		addr = conn.Remote()
 	}
-	end, err := s.Conn.pipes.Open(i, dcerpc.Client{Pool: s.Files.pool, Addr: addr, Keyless: s.Session.Kind != SessionAuthenticated})
+	kind := s.Session.Kind
+	end, err := s.Conn.pipes.Open(i, dcerpc.Client{
+		Pool: s.Files.pool, Addr: addr, Keyless: kind != SessionAuthenticated,
+		Null: kind != SessionAuthenticated && kind != SessionGuest, Lookup: s.Session.Lookups.Do,
+	})
 	if err != nil {
 		return nil, err
 	}

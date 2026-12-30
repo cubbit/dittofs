@@ -45,6 +45,7 @@ internal/adapter/smb/ops/ioctl/FuzzCodec owner=llucian-iws
 internal/adapter/smb/dcerpc/FuzzPDU owner=rif
 internal/adapter/smb/dcerpc/FuzzNDR owner=rif
 internal/adapter/smb/dcerpc/FuzzServices owner=rif
+internal/adapter/smb/dcerpc/FuzzLSARPC owner=rif
 # What a CREATE's contexts ask, here only, as DCE/RPC is.
 internal/adapter/smb/ops/FuzzCreateContexts owner=rif
 # The mapping between stored names and the names SMB shows.

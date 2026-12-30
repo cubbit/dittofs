@@ -78,7 +78,7 @@ func (q query) security(ctx context.Context) (information, error) {
 			return nil, err
 		}
 	}
-	sd, err := translate.DescriptorFromACL(ctx, v.ACL, v.Owner, v.Group, parts, sidNames{q.vfs, q.call})
+	sd, err := translate.DescriptorFromACL(ctx, v.ACL, v.Owner, v.Group, parts, sidNames{q.vfs, q.call, q.s.Session.Lookups})
 	q.beside.length = len(sd)
 	return securityDescriptor(sd), err
 }

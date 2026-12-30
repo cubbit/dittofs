@@ -686,7 +686,7 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
   tokens, `FuzzSPNEGOToken`. `fuzz-engine` runs `FuzzEngine` for ten minutes beside it,
   non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
-  NFSv3 and NFSv4 codecs, DCE/RPC's `FuzzPDU`, `FuzzNDR` and `FuzzServices` in
+  NFSv3 and NFSv4 codecs, DCE/RPC's `FuzzPDU`, `FuzzNDR`, `FuzzServices` and `FuzzLSARPC` in
   `internal/adapter/smb/dcerpc`, `FuzzCreateContexts`, `FuzzPath`, `FuzzACLFromDescriptor` and
   `FuzzGetReparsePoint` in `internal/adapter/smb/ops`, `FuzzCopyChunks` in
   `internal/adapter/smb/ops/ioctl` and `FuzzCreateMasks` in `internal/adapter/translate`, which run

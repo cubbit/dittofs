@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -30,7 +31,7 @@ func newSIDRig(t testing.TB, mem *memory.Service) *sidRig {
 	t.Helper()
 	r := &sidRig{mem: mem, svc: vfstest.Faults(mem), c: mem.Admin()}
 	r.c.Caps = vfs.SMBCaps
-	r.names = sidNames{r.svc, r.c}
+	r.names = sidNames{r.svc, r.c, &protocol.Lookups{}}
 	r.alice, r.bob, r.carol = mem.AddUser(t, "alice", 1000), mem.AddUser(t, "bob", 1001), mem.AddUser(t, "carol", 1002)
 	r.staff = mem.AddGroup(t, "staff", 2000)
 	mem.RemoveUser(t, r.bob)

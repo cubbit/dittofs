@@ -154,7 +154,7 @@ cite them. Sources are RFC 18 unless named.
 | --- | --- | --- | --- | --- |
 | R1 | A session setup whose credential fails, for a wrong password, an unknown user or a known user while the store errors, is answered `STATUS_LOGON_FAILURE` and leaves no session; it never becomes an anonymous or guest session | MUST NOT | §3.6; §9.1 ID5; §10 "no map to guest"; RFC 22 §16.5 | T9.1 for the store error, the one answer the real `SignIn` gives that `memory.New`'s does not; a wrong password and an unknown name are E4's at `SignIn` and RFC 22's plan's T5.3 at the adapter |
 | R2 | An anonymous session reaches `IPC$`, and its `TREE_CONNECT` to a data share, `profiles`, is refused | test row | §3.6; §10 "no map to guest" | held by RFC 22's plan's T5.3 and T6.1: which shares a null session reaches is RFC 22 §4.1's, and identity adds nothing to it (§3.6) |
-| R3 | A lookup by an unauthenticated caller never mints: over an anonymous session on `IPC$`, a `LookupSids` of an unminted directory SID writes no record | MUST NOT | §4.4's decision; §10 "anonymous lookup" | T9.8 |
+| R3 | A lookup by an unauthenticated caller never mints: over a guest's session on `IPC$`, a `LookupSids` of an unminted directory SID writes no record; an anonymous session is refused the lookup itself (RFC 22 §5.2) | MUST NOT | §4.4's decision; §10 "anonymous lookup" | T9.8 |
 
 **Squashing, groups and grants**
 
@@ -484,11 +484,11 @@ test/suites.yaml                T9.10  kerberos in lint-go's go vet -tags list
 - **Covers:** R3.
 - **Deliverables:** a test in `identity_smb_files_test.go`.
 - **Acceptance criteria:**
-  - The anonymous lookup leaves the store's principal records byte-equal.
-- **Tests:** in `node_test`, the in-memory directory holding frank, never minted: over an anonymous
+  - The guest's lookup and the anonymous session's leave the store's principal records byte-equal.
+- **Tests:** in `node_test`, the in-memory directory holding frank, never minted: over a guest's
   session on `IPC$`, `OpenPolicy2` and `LookupSids2` of frank's SID: answered unmapped, and no user
   record written, read raw through kvstore's view (catches an unauthenticated caller minting a
-  principal, R3); the control: the same lookup over dana's session mints frank (catches a lookup
+  principal, R3); over an anonymous one, `STATUS_ACCESS_DENIED` and no record; the control: the same lookup over dana's session mints frank (catches a lookup
   that never reached the directory, which would let the first clause pass on nothing, D5).
 
 ### T9.9 Pass-through on the composed node, and "NTLM off"

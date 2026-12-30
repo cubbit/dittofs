@@ -230,6 +230,10 @@ func (w *Writer) Count(n int) {
 // String writes s as a [string] of wide characters, its null included.
 func (w *Writer) String(s string) { w.varying(append(utf16.Encode([]rune(s)), 0)) }
 
+// CharsLen is the bytes of s's characters as Chars writes them, which a counted
+// string states beside them.
+func CharsLen(s string) int { return len(utf16.Encode([]rune(s))) * wcharLen }
+
 // Chars writes s as a counted string's characters, with no null.
 func (w *Writer) Chars(s string) { w.varying(utf16.Encode([]rune(s))) }
 

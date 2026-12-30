@@ -135,7 +135,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 |---|-------------|------|--------|----------|
 | R15 | SMB handlers move bytes and know nothing of DCE/RPC; `smb/dcerpc/` imports no SMB package. | invariant | RFC 20 §3.1 | T6.2, T6.3 |
 | R16 | Each RPC interface is an `OpTable` keyed by opnum. | invariant | RFC 20 §3.1 | T6.2 |
-| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and, from T6.5 on, lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
+| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
 | R18 | A `READ` of an empty pipe is parked with at most a small-class reply, and returns what fits as a short read with `STATUS_SUCCESS`, the rest left for the next `READ`. | invariant | RFC 22 §3.3 | T6.3 |
 | R19 | Past 511 pending requests on a connection a new one is `STATUS_INSUFFICIENT_RESOURCES` at once, parked ones counted. | bound | RFC 22 §3.3, §18 | T6.3 |
 | R20 | A transceive or a peek that leaves data behind answers `STATUS_BUFFER_OVERFLOW`, which is not a failure in a chain. | invariant | RFC 22 §16.5 | T6.3 |
@@ -271,12 +271,20 @@ ksmbd's in [ksmbd_ida.c](https://github.com/torvalds/linux/blob/master/fs/smb/se
   7,280, and a keyless session's 128 KiB half of that. Samba takes 20,480 SIDs and answers more with
   `STATUS_NONE_MAPPED`. A reply past its bound faults. A SID lookup at a level other than
   `LsapLookupWksta` is `STATUS_INVALID_PARAMETER`: MS-LSAT 3.1.4.10 keeps the others for domain
-  controllers. Marker: none.
+  controllers. T6.5 refuses a name's lookup at those levels too, on which 3.1.4.6 is silent, with a
+  `decision:`. Marker: none.
 - **D15. The two availability bits are sent where `Caps.Durable` says the connection serves durable
   v2.** Those opens exist from 3.0 on, as the bits do, so no handler compares a dialect and `Caps`
   needs no new field. MS-SMB2 2.2.10 calls the bits valid only for 3.x, and Samba leaves them out
   below it; a 2.1 client told of them could not use them, since only a v2 request asks for a
   persistent handle. Marker: `decision:`. E3 has to declare the constant so (O9).
+- **D16. One session's lookups that find nobody are bounded: 1,024 at once, and a hundred a minute
+  after.** They are counted in `protocol.Lookups`, reached from `protocol.Session` as `Trees` is and
+  carried by a re-authentication, for lsarpc and for the descriptors of E12 alike. A lookup that finds
+  a principal is counted only while it runs, and the null SID's, which nobody holds, not at all; a
+  name with no domain is one lookup, whatever it is tried as. Past the bound a call is answered as an
+  outage is, whole, with `STATUS_INTERNAL_ERROR`, and a request with a descriptor
+  `STATUS_INSUFFICIENT_RESOURCES`. RFC 22 §5.2 has the figures. Marker: `decision:`. Overturned by a client refused in ordinary use.
 
 ## 5. Target tree
 
@@ -465,9 +473,9 @@ internal/adapter/smb/dcerpc/
   `CREATE`, `READ`, `WRITE`, `CLOSE` and `FLUSH` rows dispatch to, the branches written by whichever
   of the two merges second (O6); the parked `READ`; the three control codes; D9's bounds; the pipes
   ended by `Trees.RemoveAll`, and by a `TREE_DISCONNECT` through T6.1c's `closeAll`, `Trees.Remove`
-  closing none. srvsvc and wkssvc are served; lsarpc joins them with T6.5.
+  closing none. srvsvc and wkssvc are served; T6.5 adds lsarpc.
 - **Acceptance criteria:**
-  - The name of a pipe that is not served, lsarpc's until T6.5, is `STATUS_OBJECT_NAME_NOT_FOUND`, in a
+  - The name of a pipe that is not served is `STATUS_OBJECT_NAME_NOT_FOUND`, in a
     `CREATE` and a pipe wait, as is a malformed one in a wait. A wait with a `FileId` other than
     all-ones is `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
     the wait only if it merges first.
@@ -489,7 +497,7 @@ internal/adapter/smb/dcerpc/
     cancelled `READ`.
   - A transceive with an output buffer shorter than the reply, then a `READ` of the rest, and a
     related member after it: catches a tail dropped, or a chain ended by the overflow.
-  - A pipe wait on each pipe served, lsarpc from T6.5 on, with no timeout, on an unknown and a cut name,
+  - A pipe wait on each pipe served, with no timeout, on an unknown and a cut name,
     and with a real `FileId`: catches a wait that parks for ever.
   - A peek shorter than the reply, then a `READ` of all of it: the overflow and the full count.
     Catches a peek that takes bytes.
@@ -512,7 +520,7 @@ internal/adapter/smb/dcerpc/
 - **Covers:** R25 to R28, R31, R34.
 - **Deliverables:** lsarpc among the pipes `IPC$` serves; `Close`, `OpenPolicy`, `OpenPolicy2`,
   `OpenPolicy3`, `LookupSids`, `LookupSids2` and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
-  with the table of referenced domains.
+  with the table of referenced domains; the bound on a session's lookups (D16).
 - **Acceptance criteria:**
   - Some entries unmapped is `STATUS_SOME_NOT_MAPPED`, all of them `STATUS_NONE_MAPPED`, each entry
     in its place.
@@ -523,7 +531,10 @@ internal/adapter/smb/dcerpc/
     last part.
   - An unmapped SID's entry is `SidTypeUnknown`, domain index -1 and the SID as text. MS-LSAT gives
     the domain's index where only the account is unknown; no service call answers a domain's SID, so
-    that case is not told apart.
+    that case is not told apart. Nor is it for a name whose domain alone is known (3.1.4.5).
+  - A principal that has no name, as the directory's of a name the installation holds, is found by its
+    qualified name, under the domain asked, and its SID is unmapped (RFC 18 §4.1).
+  - A session's lookups past D16's bound fail their call and ask nothing; another session's do not.
 - **Tests:** on `memory.New` through the endpoint:
   - Each call against bytes captured from Samba, or written by hand from MS-LSAT's IDL where no client
     sends it, which also seed the NDR fuzz target: catches a field misplaced on both sides alike.
@@ -545,6 +556,9 @@ internal/adapter/smb/dcerpc/
     `Call` that claims more proof than the session has.
   - 1,000 names and 1,001; 1,001 SIDs, answered; and a handle of another pipe, which faults: catches
     the names' limit put on SIDs, and a handle never checked.
+  - A session at D16's bound, on a pipe and by a `CREATE` with a descriptor, and another session
+    beside it, over an in-memory directory that counts what it is asked. Catches a bound kept for each
+    pipe, and a SID past it shown as unknown.
 
 ### T6.1d Signed and encrypted trees over loopback
 

@@ -50,6 +50,9 @@ type Interface struct {
 	ID           UUID
 	Major, Minor uint16
 	Table        *core.OpTable // its calls by opnum, over ErrorTable
+	// State makes what an open pipe keeps between its calls, each of which finds
+	// it in its core.Request's State; they run one at a time. nil: it keeps nothing.
+	State func(Client) any
 }
 
 // ErrorTable maps an interface's errors to the statuses of its faults: core's
@@ -68,6 +71,7 @@ func ErrorTable(rows ...core.ErrorRow) *core.ErrorTable {
 // for concurrent use.
 type Endpoint struct {
 	iface Interface
+	state any // iface's, for the calls
 	account
 
 	// turn holds a token while no Write runs, and guards the fields up to mu.
@@ -413,7 +417,7 @@ func (e *Endpoint) invoke(ctx context.Context, c vfs.Call, q request, stub *reso
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", core.ErrDecode, err)
 	}
-	r := &core.Request{Call: c, Level: core.NeedsTree}
+	r := &core.Request{Call: c, Level: core.NeedsTree, State: e.state}
 	if _, err := inv.Bound(r, room); err != nil {
 		return false, err
 	}

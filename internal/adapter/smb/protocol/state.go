@@ -193,15 +193,16 @@ const (
 // vfs.Call, so a guest and a null session, which carry the same identity, are
 // told apart by Kind alone (RFC 22 §16.1). A Session never changes once a
 // State holds it: a re-authentication publishes a new one, which carries the
-// same Trees.
+// same Trees and Lookups.
 type Session struct {
 	ID    uint64 // from 1, and never given out twice in a process
 	Epoch uint64 // the node epoch it was started under, whatever the node's is since
 	// Addr is the client's address on the connection the session was started on.
 	// What it holds is charged for this address, whatever connection it is used on.
-	Addr  netip.Addr
-	Kind  SessionKind
-	Trees *Trees
+	Addr    netip.Addr
+	Kind    SessionKind
+	Trees   *Trees
+	Lookups *Lookups
 }
 
 // Ref names the session to the service, apart from one of the same ID that an
