@@ -177,16 +177,17 @@ func (q query) alignment(context.Context) (information, error) {
 	return &wire.FileAlignmentInformation{}, nil
 }
 
-// all answers the classes before it in one, and the path the CREATE named.
+// all answers the classes before it in one, and the path the CREATE named, or
+// the one a rename through the open gave the file since.
 //
 // decision: MS-SMB2 3.3.5.20.1 has a server leave the name empty, where Windows
 // before 10 and Samba answer the path from the share's root, which old clients
 // read. It is that path here. Overturned if a client is found that takes an
 // empty name for a sign of something.
 //
-// ponytail: a path of 32767 UTF-16 code units, the longest a CREATE names,
-// leaves no room for the backslash before it, so its All fails. Refuse such a
-// path at the CREATE if one is ever met.
+// ponytail: a path of 32767 UTF-16 code units, the longest a CREATE or a rename
+// names, leaves no room for the backslash before it, so its All fails. Refuse
+// such a path at both if one is ever met.
 func (q query) all(ctx context.Context) (information, error) {
 	f, i, err := q.file(ctx)
 	if err != nil {
