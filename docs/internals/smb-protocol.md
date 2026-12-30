@@ -222,7 +222,7 @@ internal/adapter/nfs/            internal/adapter/smb/
 
 ## Data path
 
-The SMB adapter has no file operations yet; see
+The file operations SMB serves are rows of `internal/adapter/smb/ops/table.go`; see
 [Data path](architecture.md#data-path).
 
 ### READ Response Buffer Pool

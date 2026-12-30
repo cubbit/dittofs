@@ -6,9 +6,9 @@ and that you have a DittoFS user with a grant on the share. For an Active
 Directory domain, follow the [Windows AD setup runbook](windows-ad-setup.md)
 first.
 
-> **SMB is not available yet on this version.** The SMB adapter can be turned on,
-> but it serves no file operation yet, signing in included. The SMB steps below
-> describe Windows clients of the **released server**. NFS is served once its
+> **SMB is not ready for use yet on this version.** The SMB adapter can be turned
+> on, but Windows can't use a share until its remaining commands are built. The SMB
+> steps below describe Windows clients of the **released server**. NFS is served once its
 > adapter is enabled.
 
 For the Windows test VM and the manual checklists contributors use, see

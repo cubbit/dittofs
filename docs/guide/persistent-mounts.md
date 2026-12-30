@@ -1,7 +1,7 @@
 # Mount at Boot
 
 > **On this version:** NFS is served once its adapter is enabled
-> (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so the
+> (`dfsctl adapter set nfs --enabled`). SMB is not ready for use yet, so the
 > SMB entries are for the released server.
 
 Mounts made with `mount` don't survive a reboot. To mount a DittoFS share

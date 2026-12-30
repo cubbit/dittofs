@@ -110,7 +110,7 @@ later write that adds bytes or files is refused.
 ## What a client sees over a quota
 
 The node refuses the write as "quota exceeded" and names which quota it hit. The NFS
-column is what a client sees today; SMB serves no file operation yet, and is designed
+column is what a client sees today; SMB is not ready for use yet, and is designed
 to report it like this:
 
 | Quota hit | NFS client | SMB client |

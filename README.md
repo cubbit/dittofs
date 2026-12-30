@@ -50,7 +50,7 @@ DittoFS separates the two. A single server process:
 - Runs **entirely in userspace**: no FUSE, no kernel modules, no special privileges.
 
 > **This version is a rebuild (v2), in progress.** It serves NFS (v3, v4.0, v4.1 and
-> v4.2) once the NFS adapter is enabled; SMB has no file operations yet, and no remote
+> v4.2) once the NFS adapter is enabled; SMB is not ready for use yet, and no remote
 > (S3) store is wired, so file content stays in the node's journal. The protocol rows in
 > [Features](#features) describe the released server: on this version NFS has no
 > embedded portmapper (an NFSv3 mount names `mountport=`), offers delegations on NFSv4.1
@@ -61,7 +61,7 @@ Two programs drive it:
 
 | Program | Role |
 |---------|------|
-| **`dfs`** | The server. `dfs init` creates an installation; `dfs start` runs its node in the foreground: the management API and the adapters enabled through it, NFS today (SMB has no file operations yet). |
+| **`dfs`** | The server. `dfs init` creates an installation; `dfs start` runs its node in the foreground: the management API and the adapters enabled through it, NFS today (SMB is not ready for use yet). |
 | **`dfsctl`** | The client of the management API. It manages users, groups, shares, stores and adapters on a running node. |
 
 ## Features
@@ -238,7 +238,7 @@ sudo mount -t nfs -o vers=4.1,port=12049 127.0.0.1:/archive /mnt/archive
 
 A share created without `--owner`, `--group` or `--mode` has a root that belongs to
 `nobody` with mode `0755`: the mount lists it, but no client can create a file in it.
-SMB serves no file operation, and no remote store is read or written.
+SMB is not ready for use, and no remote store is read or written.
 
 ### Default ports
 
@@ -247,7 +247,7 @@ SMB serves no file operation, and no remote store is read or written.
 | `8080`  | Management API and health checks, on `127.0.0.1` (`api.listen`) |
 | `9090`  | Prometheus metrics, on `127.0.0.1` (`metrics.listen`) |
 | `12049` | NFS, once the NFS adapter is enabled (`dfsctl adapter set nfs --enabled`) |
-| `12445` | SMB, once the SMB adapter is enabled; it serves no file operation yet |
+| `12445` | SMB, once the SMB adapter is enabled; not ready for use yet |
 
 The API also listens on a local socket, `dfs.sock` in the runtime directory
 (`api.socket`). The NFS and SMB ports are adapter settings, changed through the

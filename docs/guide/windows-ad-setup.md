@@ -10,10 +10,11 @@ Each step gives the exact command, PowerShell on a domain controller or an
 admin workstation with RSAT, or `dfsctl`, and what success looks like.
 [Identity](identity.md) has the full reference for every setting used here.
 
-> **SMB is not available yet on this version.** The SMB adapter serves no file
-> operation yet, signing in included, so the client-side steps (step 10 onward)
-> cannot run yet. Steps 1 to 9 (the directory, the domain join, the grants and
-> the adapter) run today and are kept for when SMB is served. Step 8 needs a
+> **SMB is not ready for use yet on this version.** A client can sign in, but
+> Windows can't use a share until the remaining SMB commands are built, so the
+> client-side steps (step 10 onward) cannot run yet. Steps 1 to 9 (the
+> directory, the domain join, the grants and the adapter) run today and are kept
+> for when SMB is ready. Step 8 needs a
 > share ([Getting Started](getting-started.md#once-shares-can-be-created)).
 
 > DittoFS is **not production ready**. See the [FAQ](faq.md).

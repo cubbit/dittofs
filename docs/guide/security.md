@@ -11,9 +11,9 @@ data that matters without your own review. For how the mechanisms work inside, s
 
 Know these gaps before you plan a deployment:
 
-- **No SMB file access.** NFS is served once its adapter is enabled, but the SMB adapter
-  serves no file operation yet, signing in included. The SMB items below describe how to
-  set the share up for when it does.
+- **SMB is not ready for use yet.** NFS is served once its adapter is enabled. The SMB
+  adapter signs a client in and serves only some of the file operations. The SMB items
+  below describe how to set the share up for when it is ready.
 - **No Kerberos on NFSv3 lock calls sent over UDP.** NFS itself is served over TCP, where
   `sec=krb5`, `krb5i` and `krb5p` work.
 - **No mutual TLS on the management API.** The API does not ask `dfsctl` for a client
