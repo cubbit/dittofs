@@ -64,12 +64,13 @@ Both must hold:
 - **A user of that release can reach it.** These are not shipped bugs:
   - a defect of a test, the harness, CI or a development tool. A `flaky` issue is a shipped
     bug only when the cause is a race in the shipped code;
-  - a defect in code the release carries but does not offer, such as a feature behind a flag
-    or one its changelog section says is not available yet. SMB is in `v1.0.0-rc1`'s code but
-    not in its scope, so an SMB defect there is no shipped bug of that release.
+  - a defect in code the release carries but does not offer, such as a feature its changelog
+    section says is not available yet, or one behind a flag its docs do not name. SMB is in
+    `v1.0.0-rc1`'s code but not in its scope, so an SMB defect there is no shipped bug of
+    that release. A documented feature that is off by default, as NFS is there, is offered.
 
 ```bash
-git fetch --tags origin
+git fetch --tags --force origin       # --force: a release tag may have been pushed again
 git tag --contains <sha> 'v*'         # the candidates: a later release may have replaced the code
 git show <tag>:<file>                 # the code as that release has it
 git show <tag>:CHANGELOG.md           # what that release offers, and what it says it does not
