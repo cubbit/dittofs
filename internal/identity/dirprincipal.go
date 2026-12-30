@@ -172,7 +172,7 @@ func (s *Server) KerberosLinkSID(ctx context.Context, name string) (sid.SID, err
 		return sid.SID{}, err
 	}
 	// The entry's own flag refuses a computer account the $ check above
-	// misses: one AD finds under a spelling of its name without the $.
+	// misses: one whose name attribute holds a name without the $.
 	if !ok || a.Computer {
 		return sid.SID{}, vfserr.ErrUnknownPrincipal
 	}

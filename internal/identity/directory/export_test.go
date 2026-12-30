@@ -36,3 +36,6 @@ var ErrReferral = errReferral
 func Members(ctx context.Context, c *Client, dn string) ([]string, error) {
 	return c.members(ctx, dn)
 }
+
+// Misnamed is Record.misnamed.
+func (r Record) Misnamed(by Key, value []byte, e Entry) bool { return r.misnamed(by, value, e) }

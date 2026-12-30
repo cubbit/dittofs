@@ -1666,9 +1666,14 @@ answers:
    principal or has no file spelling; in that realm a local user is reached
    only through step 1's `krb` row;
 3. the directory, if the realm is the directory's: the entry the directory
-   holds under the name's user part, by the record's name attribute (§5.1), and
-   then the principal holding that entry's `dir` spelling — never a principal
-   found by name alone;
+   holds under the name's user part, by the record's name attribute and
+   compared as user names are (§4.6, §5.1), and then the principal holding that
+   entry's `dir` spelling — never a principal found by name alone. A ticket
+   whose user part is not equal to the entry's name so compared, as `jose`
+   where the directory has `josé`, maps to none, and a `krb` link for that name
+   is refused, since writing it asks the directory the same question (below). A
+   KDC may issue such a ticket to a client that asks for no canonical name
+   (RFC 6806);
 4. otherwise none: a user name is refused (§3.3), a machine name minted (§2.4).
 
 A realm in the name **MUST** be compared as the KDC spells it, case and all,
@@ -2402,7 +2407,13 @@ what the user's `tokenGroups` holds.
   an NTLM or `lsarpc` name, an owner string's name, a SID — **MUST** be escaped
   as RFC 4515 requires, binary values as `\xx` escapes. A "who holds this"
   query answered by more than one entry fails `ErrUnavailable`, logged, and is
-  never bound: the name attribute may not be unique in every directory.
+  never bound: the name attribute may not be unique in every directory. An
+  entry answers a name only when a value of the attribute searched equals the
+  name as §4.6 compares names: a directory's own matching rule may hold more
+  names equal, two that differ in an accent for example, and an entry it
+  matched that way alone is "no such entry", cached as one (§5.2). An entry
+  answered without that attribute, as when the record names it by its OID, is
+  taken as the directory matched it.
 - **The connection is verified.** It **MUST** use TLS, with the server's
   certificate chain verified against the record's trust roots, or the
   system's, and its host name matched; a record that asks for plain LDAP or for
