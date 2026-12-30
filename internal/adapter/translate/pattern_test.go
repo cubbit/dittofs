@@ -16,7 +16,7 @@ func TestAPatternsWildcards(t *testing.T) {
 		is, isNot []string
 	}{
 		{"*", []string{"a", "a.b", "a.b.c"}, nil},
-		{"*.*", []string{"a.b", "abc"}, nil},
+		{"*.*", []string{"a.b", "a.", "."}, []string{"abc"}},
 		{"*.", nil, []string{"abc", "a.b"}},
 		{"*.txt", []string{"a.txt", "a.b.txt", ".txt"}, []string{"atxt", "a.txt.b", "a.TXT"}},
 		{"*a*b*", []string{"ab", "xaybz"}, []string{"ba", "a"}},
@@ -163,8 +163,7 @@ func FuzzPattern(f *testing.F) {
 			}
 			folded := func(s string) []rune { return []rune(string(fold.Fold([]byte(s)))) }
 			for _, n := range []string{name, "a.b", name} {
-				want := pattern == "*.*" || spells(folded(pattern), folded(n))
-				if got := p.Match(n); got != want {
+				if got, want := p.Match(n), spells(folded(pattern), folded(n)); got != want {
 					t.Errorf("fold %v: %q matches %q: %t, want %t", fold, pattern, n, got, want)
 				}
 			}

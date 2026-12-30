@@ -3038,9 +3038,11 @@ ignored, as Windows ignores them. A reply holds as many whole entries as the
 client's buffer takes. A query that is refused leaves the enumeration where it was.
 In a directory removed under its open there is no file to list, though the open
 still stands. An entry of a file whose attributes the caller may not read, one who
-may list the directory and not traverse it, has its name and number, no size, no
-time and no attribute: not `NORMAL` either, which tells of a file that is no
-directory (§16.3).
+may list the directory and not traverse it, has its name, its number and its type,
+a directory's or a symlink's `FileAttributes` bit and the symlink's tag, with no
+size, no time and no marker: not `NORMAL` either, which tells of a file that has
+none (§16.3). A page of the directory that cannot be read ends a reply that holds
+entries already, and the next query starts at it.
 
 > decision: a buffer that takes an entry's fixed part and not the whole of the
 > first entry is `STATUS_INFO_LENGTH_MISMATCH`, as Samba answers it. MS-FSA
@@ -3919,7 +3921,9 @@ encoder handed no reply writes nothing
 header codec leaves them to it. They are the statuses
 [MS-SMB2 3.3.4.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/41295064-be3f-41dc-9aa5-f68545f945f0) does not
 count as failures: `STATUS_MORE_PROCESSING_REQUIRED` in a `SESSION_SETUP`
-response; `STATUS_BUFFER_OVERFLOW` in a `QUERY_INFO` response, in an
+response; `STATUS_BUFFER_OVERFLOW` in a `QUERY_INFO` response that carries
+information (one whose buffer takes no entry of a list carries none, and is a
+failure), in an
 `FSCTL_PIPE_TRANSCEIVE`, `FSCTL_PIPE_PEEK` or `FSCTL_DFS_GET_REFERRALS`
 response, and in a `READ` response on a named pipe; `STATUS_INVALID_PARAMETER`
 in an `FSCTL_SRV_COPYCHUNK` or `FSCTL_SRV_COPYCHUNK_WRITE` response returning an
@@ -3969,8 +3973,9 @@ its encoder writes the body from
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
 `Invocation.Encode`): a file or file system `QUERY_INFO` whose output buffer
 holds the class's fixed part but not all of it returns the information cut to
-the buffer with an error of its own, never a success its encoder truncates, so
-the runner reads the verdict from the row alone. Each pair's error is its own,
+the buffer, an entry of a list whole or not at all, with an error of its own,
+never a success its encoder truncates, so the runner reads the verdict from the
+row alone. Each pair's error is its own,
 a typed value only that pair's handler returns, never
 `ErrInvalid` or another class sentinel, since an `IOCTL` row names the command
 and not the FSCTL (RFC 20 §4.7's `ErrorRow`): copychunk's
