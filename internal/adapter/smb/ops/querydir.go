@@ -210,6 +210,9 @@ func (h *Handlers) queryDirectory(ctx context.Context, r *core.Request, a queryD
 	if err == nil && errors.Is(ctx.Err(), context.Canceled) {
 		err = ctx.Err() // no one is sent the answer, so the enumeration stays where it was
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: a query out of time that found nothing: %v", &vfs.Delay{Cause: vfs.DelayResources}, err)
+	}
 	if err != nil {
 		return queryInfoResponse{}, afterCall(s, o, err)
 	}

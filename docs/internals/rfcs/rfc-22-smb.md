@@ -3047,8 +3047,9 @@ open take turns, so each entry is answered once. `SMB2_RESTART_SCANS` and
 ignored, as Windows ignores them. A reply holds as many whole entries as the
 client's buffer takes, and ends sooner once the entries it keeps are charged 8 MiB
 ([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)):
-the next query goes on from there. A query that is refused leaves the enumeration
-where it was.
+the next query goes on from there. A query whose time runs out answers what it has
+found, and is refused `STATUS_INSUFFICIENT_RESOURCES` with nothing found. A query
+that is refused leaves the enumeration where it was.
 In a directory removed under its open there is no file to list, though the open
 still stands. An entry of a file whose attributes the caller may not read, one who
 may list the directory and not traverse it, has its name, its number and its type,
