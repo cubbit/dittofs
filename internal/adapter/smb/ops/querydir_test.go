@@ -798,6 +798,9 @@ func TestAnAnswerHoldsNoPage(t *testing.T) {
 // An answer ends once its entries are charged 8 MiB, though its buffer takes more,
 // and the query after it goes on from there.
 func TestAnAnswerKeepsSoMuchAtMost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a listing of 6,300 files, minutes under the race detector")
+	}
 	const most, page = 8 << 20, 1 << 20 // what it keeps, and what the largest page is charged as it is read
 	names := make([]string, 6_300)      // of the longest name, a page more than an answer keeps
 	for i := range names {
