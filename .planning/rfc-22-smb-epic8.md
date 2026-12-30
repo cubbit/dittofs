@@ -523,7 +523,7 @@ internal/adapter/smb/
   - A short name, valid data length, volume label and object id set: each status of R32. Catches one
     status used for all four.
   - Delete on close on a read-only directory: `STATUS_CANNOT_DELETE`. Catches a check on files only.
-  - Allocation 1 GiB past the end: size and `space_used` unchanged. Catches a promised reservation.
+  - Allocation past the end: size and `space_used` unchanged. Catches a promised reservation.
   - The §18 read-only rows but the rename over, which T8.5 runs. Catches a disposition that deletes
     a read-only file.
   - Each set class through an open lacking its right: `STATUS_ACCESS_DENIED`, no mutating call.
