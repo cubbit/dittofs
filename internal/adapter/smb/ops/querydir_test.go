@@ -793,6 +793,31 @@ func TestAnAnswerHoldsNoPage(t *testing.T) {
 	}
 }
 
+// An answer ends once its entries are charged 8 MiB, though its buffer takes more,
+// and the query after it goes on from there.
+func TestAnAnswerKeepsSoMuchAtMost(t *testing.T) {
+	const most, page = 8 << 20, 1 << 20 // what it keeps, and what the largest page is charged as it is read
+	names := make([]string, 8_000)
+	for i := range names {
+		names[i] = fmt.Sprintf("%0250d", i)
+	}
+	f := newDirectory(t, memory.New, names...)
+	m := &metered{Service: f.calls, begins: "0", budget: resources.NewWaitBudget("reply", 64<<20)}
+	f.table = Table(&Handlers{VFS: m, Replies: m.budget})
+	q := search{class: ofIDBoth, room: most}
+	status, es := f.asks(t, q)
+	if status != 0 || len(es) >= len(names) {
+		t.Fatalf("status %#x and %d entries of %d, want an answer that ends before the listing does", uint32(status), len(es), len(names))
+	}
+	if held := slices.Max(m.held); held <= most/2 || held > most+page {
+		t.Errorf("the answer was charged %d bytes as it read, want it to go on to %d and no further", held, most)
+	}
+	got := append(namesOf(es), f.lists(t, q)...)
+	if slices.Sort(got); !slices.Equal(got, append([]string{".", ".."}, names...)) {
+		t.Errorf("the answers hold %d names, want each of the %d once", len(got), len(names)+2)
+	}
+}
+
 // Each page of a listing is charged to the reply budget before it is read, at a
 // KiB an entry with what the entries the answer keeps already hold, and all of it
 // is given back once the query is answered. A budget with no room refuses the
