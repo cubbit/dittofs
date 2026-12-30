@@ -104,6 +104,10 @@ type Op struct {
 	// FailsRelated is an operation that makes what the related members of a chain
 	// after it inherit, as an SMB CREATE makes their file: they are answered its
 	// failure and don't run. After any other row's failure they run (§4.3).
+	//
+	// decision: MS-SMB2 3.3.5.2.7.2 says a server SHOULD fail them after any
+	// failure. That would drop the CLOSE that ends most chains, and leave the file
+	// open. Overturned if a Windows server is seen to, or a client to count on it.
 	FailsRelated bool
 }
 

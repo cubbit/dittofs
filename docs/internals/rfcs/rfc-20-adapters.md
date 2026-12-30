@@ -1854,7 +1854,9 @@ which the protocol's error table marks (§4.7's `ErrorRow.NotFailure`).
 > decision: a failed `QUERY_INFO`, `WRITE` or other request on a file the chain
 > already has does not fail the related members after it, where MS-SMB2
 > 3.3.5.2.7.2 says a server SHOULD fail them. Failing them would drop the `CLOSE`
-> that ends most chains and leave the file open until its session ends.
+> that ends most chains and leave the file open until its session ends. It has a
+> cost: a `WRITE` runs after a refused `LOCK`, so a lock that guards bytes outside
+> that `WRITE`'s own range no longer stops it.
 > smbtorture's `smb2.compound.interim2` and `smb2.compound.related6` expect those
 > members to run, and Samba's server runs them. Against it, the section's product
 > note has Windows answer `STATUS_INVALID_PARAMETER` to every related member after
@@ -1981,8 +1983,8 @@ returned open as the compound's current file, answers `QUERY_INFO` from
 `GetAttr` through it, then calls `Close`: three handlers, three service calls,
 each admitted. If `Open` fails, the related `QUERY_INFO` and `CLOSE` are answered
 with the same status, as MS-SMB2 3.3.5.2.7.2 recommends and Windows does, and
-reach no service call. A `QUERY_INFO` answered `STATUS_BUFFER_OVERFLOW` is no
-failure, so the related `CLOSE` after it runs and the open is not left behind.
+reach no service call. If the `QUERY_INFO` fails, the `CLOSE` after it still runs
+and the open is not left behind.
 
 ### 4.4 Identity
 
