@@ -95,9 +95,10 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 		// retry bound; RFC 3 §2.4), and the wait for a worker is bounded by
 		// the run's deadline, the work queue's RunTimeout on the pass's
 		// context, so a second bound here would only cut a healthy put on a
-		// throttling or shared store. A put the pass's end cut before any
-		// worker ran it is errQueued, which no file's failure count takes.
-		var started atomic.Bool
+		// throttling or shared store. A put that reached a worker once and was
+		// cut while it queued for a retry is no errQueued: it reached the
+		// store.
+		var started atomic.Bool // set on a syncer worker's goroutine
 		// A closure, not the method value put.Attempt: the declared-interfaces
 		// check counts only a call as a use of a port's method.
 		err = p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {

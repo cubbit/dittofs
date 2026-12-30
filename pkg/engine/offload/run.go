@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 
@@ -109,6 +110,12 @@ func run(ctx context.Context, d Deps, p Pass, t *PipelineStats) ([]workqueue.Res
 			}
 			return a.finish(d.Clock.Now())
 		})
+	}
+	// A pass the run's end cut while a put of it waited in the syncer's queue
+	// fails its later states on the ended context: that failure is the same
+	// queue wait's, so it is errQueued too, and no file it reaches counts it.
+	if err != nil && ctx.Err() != nil && a != nil && a.queued() {
+		err = fmt.Errorf("%w: %w", errQueued, err)
 	}
 	// decision: a pass whose offered content was wholly removed ends every
 	// file Done, one the offer left out or the limit cut included, since a

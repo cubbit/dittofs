@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/workqueue"
@@ -138,8 +140,9 @@ func (c hungChain) Pin(ctx context.Context, ns entity.NamespaceID) (transform.At
 }
 
 // hungFlow is a flow whose first Upload hangs, recording its block: before
-// any worker runs its attempt, as a put waiting in the syncer's queue does,
-// or, started, once a worker ran it.
+// any worker runs its attempt, standing for a put waiting in the syncer's
+// queue, whose wait answers the bare context error, or, started, once a
+// worker ran it. A fault in the syncer's place: no real queue is exercised.
 type hungFlow struct {
 	offload.Flow
 	h       *hang
@@ -249,6 +252,10 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 			if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, offload.ErrDeadline) || !strings.Contains(rs[0].Err.Error(), state) {
 				t.Fatalf("results %v, want the file Retry with the %s deadline", rs, state)
 			}
+			// The store's call saw the deadline as one, so it counts the cut.
+			if err := h.held().Err(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("the hung %s call's context: Err() = %v, want context.DeadlineExceeded", state, err)
+			}
 			stillDirty(t, f, id, content)
 			if state == "commit" {
 				// A guard or commit that passed its deadline still times its stay.
@@ -348,5 +355,73 @@ func TestAPutHasNoPassDeadline(t *testing.T) {
 			stillDirty(t, f, id, content)
 			noOrphan(t, f, h)
 		})
+	}
+}
+
+// RFC 8 §6.3 O6: once the pass's end cuts a put waiting in the syncer's
+// queue, the pass's later states fail on the ended context, and that failure
+// is the same queue wait's: no file of the pass counts it, the one whose
+// plan was not yet cut included. A pass error left counted adds a failed pass
+// to every later file of one store's backlog.
+func TestAQueuedPutCountsNoLaterFile(t *testing.T) {
+	f := enginetest.New(t)
+	_, first := f.File("a")
+	_, later := f.File("b")
+	write(t, f, first, 0, random(121, 2*carver.MinBlockTarget))
+	write(t, f, later, 0, random(122, shortFile))
+	c := newCarving(t, f, 0, first, later)
+	f.Clock.Advance(maxAge)
+	h := newHang(t)
+	c.p.Flow = hungFlow{c.p.Flow, h, false}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan []workqueue.Result, 1)
+	go func() { done <- offload.Run(ctx, c.d, c.p) }()
+	select {
+	case <-h.entered:
+	case <-time.After(backstop):
+		h.open()
+		t.Fatalf("the pass never reached the put; it answered %v", <-done)
+	}
+	cancel()
+	var rs []workqueue.Result
+	select {
+	case rs = <-done:
+	case <-time.After(backstop):
+		h.open()
+		t.Fatalf("the pass outlived its own context; released, it answered %v", <-done)
+	}
+	if len(rs) != 2 || rs[0].Outcome != workqueue.Retry || rs[1].Outcome != workqueue.Retry {
+		t.Fatalf("results %v, want both files Retry", rs)
+	}
+	for _, id := range []entity.FileID{first, later} {
+		if got := c.p.Failures.Count(id); got != 0 {
+			t.Errorf("file %s after a pass whose put the pass's end cut in the queue: Count %d, want 0", id, got)
+		}
+	}
+}
+
+// RFC 8 §6.3 O1: a bounded context past its deadline answers
+// context.DeadlineExceeded, as a timeout does, so the metadata store counts
+// the call it cut as a failure; released before it, it answers
+// context.Canceled.
+func TestABoundedContextAnswersItsDeadlineAsOne(t *testing.T) {
+	clk := sim.NewTestClock(time.Unix(0, 0))
+	ctx, release := offload.Bounded(context.Background(), clk, offload.MetadataDeadline, "intent")
+	defer release()
+	clk.Advance(offload.MetadataDeadline)
+	select {
+	case <-ctx.Done():
+	case <-time.After(backstop):
+		t.Fatal("the bounded context never ended once the clock passed its deadline")
+	}
+	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("past its deadline: Err() = %v, want context.DeadlineExceeded", err)
+	}
+	ctx, release = offload.Bounded(context.Background(), clk, offload.MetadataDeadline, "intent")
+	release()
+	release() // a second release is a no-op
+	if err := ctx.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("released: Err() = %v, want context.Canceled", err)
 	}
 }

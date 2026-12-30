@@ -2593,12 +2593,14 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   for a worker is bounded by the run's deadline, and a second bound would cut
   healthy puts on a throttling or shared store. A put the pass's end cuts
   before any worker ran it counts no failed pass toward O6; every other
-  failure counts, a pass the run's deadline cut included. Two waits end only
-  at the run's deadline: a hang inside the `OffloadMany` callback — a
-  `report`, an offered read, the fold — until those journal calls take a
-  context, and a call into the embedded store, whose calls read no context,
-  so a capture, an intent or a commit that stalls inside it ends at no
-  deadline of its own, the commit keeping its files' guards
+  failure counts, a pass the run's deadline cut included, except the later
+  states of a pass whose queued put it cut. Two waits end at no deadline,
+  the run's included, since they read no context, and the work queue counts
+  such a run overdue at twice its deadline: a hang inside the `OffloadMany`
+  callback — a `report`, an offered read, the fold — until those journal
+  calls take a context, and a call into the embedded store, whose calls read
+  no context, so a capture, an intent or a commit that stalls inside it holds
+  the pass, the commit keeping its files' guards
   (amended 2026-12-30).
 - **O2 — retries never stop.** A file whose pass failed is retried with jittered
   exponential backoff, per file, by the scheduler alone ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)), for as long
@@ -4417,7 +4419,7 @@ remote, cold, or pinned. Residency is computed ([RFC 0 §4.2](rfc-0-data-lifecyc
 | E19 | Every existence commit syncs the file in the journal first. |
 | E20 | An artificial stretch end leaves its tail Dirty and re-offered from `consumed`, except past the age ceiling. |
 | E21 | A put-unhealthy or drifted store stops offload and never refuses a read. |
-| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff, or re-derived if its tenant's reservation shrank (§6.1.1); no step waits without a deadline, and retries never stop while this node is the shard's primary. As built, the waits that take or read no context are bounded only by the run's deadline, as O1 says (amended 2026-12-30). |
+| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff, or re-derived if its tenant's reservation shrank (§6.1.1); no step waits without a deadline, and retries never stop while this node is the shard's primary. As built, the waits that take or read no context end at no deadline, as O1 says, and the work queue counts their run overdue (amended 2026-12-30). |
 | E23 | The work queue is rebuilt from durable state for every shard the node gains; a lost event delays an offer by at most the maximum age plus one age tick, and a removal by at most the rescan bound, each plus the time its shard takes to drain the entries ahead of it. |
 | E24 | A group-commit conflict delays only the conflicting files. |
 | E25 | Speculation never delays a demand read, never causes a write to be refused, and never fetches a block whose every byte the journal holds. |

@@ -29,8 +29,9 @@ var errDeadline = errors.New("offload: a state passed its deadline")
 // decision: only the metadata store's calls that take a context and honour
 // it are bounded: the capture, a covering lookup, and a block's intent, its
 // pin and material checks included, and its commit with its guards. The put
-// takes the syncer's bounds instead (at the Upload call). Two waits are
-// bounded only by the run's deadline. A hang inside the journal's OffloadMany
+// takes the syncer's bounds instead (at the Upload call). Two waits end at no
+// deadline, the run's included, since they read no context; the work queue
+// counts such a run overdue at twice its deadline. A hang inside the journal's OffloadMany
 // callback, in a report, an offered read or the fold, since those journal
 // ports take no context and the pass cannot return from the callback while a
 // call of it still runs. And a call into the embedded Badger store, which

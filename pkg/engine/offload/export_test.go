@@ -35,3 +35,6 @@ var ErrDeadline = errDeadline
 // MetadataDeadline bounds the capture, a covering lookup, an intent and a
 // commit.
 const MetadataDeadline = metadataDeadline
+
+// Bounded is a state's bounded context and its release.
+var Bounded = bounded

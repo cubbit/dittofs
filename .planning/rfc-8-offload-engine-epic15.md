@@ -1069,7 +1069,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   - No state waits past its deadline: a hang in any state whose calls take a context ends the pass
     within its bound. Except: a hang inside the `OffloadMany` callback (a report, an offered read,
     the fold) and a call stalled inside the embedded store, which take or read no context, are
-    bounded only by the run's deadline until they take one (the offload plan's §6.1 ledger rows);
+    end at no deadline until they take one (the work queue counts their run overdue; the offload
+    plan's §6.1 ledger rows);
     the put takes the syncer's bounds and the run's deadline (amended 2026-12-30).
   - After any fault clears, every extent is offloaded within the maximum age plus the backoff cap.
 - **Tests:** at `Run`'s results and the in-memory journal: RFC 8 §6.3's "O1, O2 every step", per
@@ -1114,9 +1115,11 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   bounds each try once a worker runs it (RFC 3 §2.4's floor, stall, trickle and first-byte rules
   and its retry bound), and the run's deadline bounds the wait for a worker (a `decision:` at the
   `Upload` call). A put the pass's end cut before any worker ran it is `errQueued`, which counts
-  no failed pass toward O6; every other failure counts, a pass the run's deadline cut included.
+  no failed pass toward O6, nor do the later states of that pass, which fail on the ended context;
+  every other failure counts, a pass the run's deadline cut included.
   A hang inside the `OffloadMany` callback (a `report`, an offered read, the fold) and a call
-  stalled inside the embedded store end only at the run's deadline until they take a context (a
+  stalled inside the embedded store end at no deadline until they take a context, the work queue
+  counting the run overdue at twice its deadline (a
   `decision:` at `bounded`; RFC 8 O1 amended; two rows of the offload plan's §6.1 ledger, #9348). A pass-wide
   error counts against every file of the pass, as D11 asks. The pass span ends with the pass's
   error or, failing that, its first file's that is no throttled put's. `StageBusy()` is each stage's cumulative busy time, derived from
