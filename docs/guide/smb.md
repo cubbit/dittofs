@@ -7,14 +7,14 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > **Contributors:** protocol internals, wire formats and key derivation are in
 > [SMB protocol internals](../internals/smb-protocol.md).
 
-> **Not available yet on this version.** This version does not serve SMB. You
-> cannot mount a share from it today: `dfsctl adapter set smb --enabled` turns
-> the SMB adapter on, but all it does is agree on a dialect with a client. It
-> refuses every other command, signing in included, until its command handlers
-> are built.
+> **Not ready for use yet on this version.** `dfsctl adapter set smb --enabled`
+> turns the SMB adapter on, and a client can sign in and open, read and write
+> files. It can't list a directory, rename a file or change its attributes until
+> the remaining commands are built, so a share isn't usable from Windows or
+> `mount.cifs` yet.
 >
 > What does work today is the identity side: users, groups, the directory and
-> the domain join are set through `dfsctl` and kept for when SMB is served.
+> the domain join are set through `dfsctl` and kept for when SMB is ready.
 > Grants need a share, which you create first
 > ([Getting Started](getting-started.md#once-shares-can-be-created)). The rest of this page describes SMB as the **released server**
 > serves it, and uses this version's `dfsctl` commands. Each section that
@@ -43,11 +43,11 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving SMB at all | Yes | **No**: the adapter agrees on a dialect with a client, and refuses every other command, signing in included |
+| Serving SMB at all | Yes | **Not for use yet**: a client can sign in and open, read and write files, but not list a directory, rename a file or change its attributes |
 | Default port | 12445 | 12445 (`adapters.smb.port`) |
 | Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting); SMB 2.0.2 is not offered |
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |
-| Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy (kept for when SMB is served) |
+| Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy (kept for when SMB is ready) |
 | Users, groups, directory, domain join | Yes | Yes, through `dfsctl` |
 | Grants | Yes | Yes, once a share exists |
 

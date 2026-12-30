@@ -5,11 +5,11 @@ descriptors) when a client reads them from DittoFS over SMB, changes them, and
 reads them back. Use it to predict what Explorer's **Security** tab, `icacls`
 or `Set-Acl` will show and keep.
 
-> **Not available yet on this version.** This version does not serve SMB, so no
-> client can read or write a security descriptor through it yet. The matrix
+> **Not ready for use yet on this version.** A client can read a security
+> descriptor over SMB, but not change one yet. The matrix
 > describes the **released server**. On this version a user's or group's SID is
 > stored with the user or group rather than computed from its UID, so the SID
-> rows below may change when SMB is served again.
+> rows below may change when SMB is ready.
 
 For the model behind it (why DittoFS stores NFSv4-style ACLs, how access is
 evaluated, how mode bits stay in step), see [Access control](access-control.md).

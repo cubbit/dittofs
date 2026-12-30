@@ -47,8 +47,8 @@ var ErrValidate = errors.New("smb: a VALIDATE_NEGOTIATE_INFO refused")
 //
 // decision: it does not ask whether the request was signed, though an answer
 // that goes out unsigned proves its client nothing. Signing is the session's
-// rule, judged before any handler runs, and no session can be set up until
-// it is served. Ask it here if a session is ever set up that signs neither.
+// rule, judged before any handler runs, and only a null session or a guest's,
+// which has no key, signs neither. Ask it here if any other ever does.
 func (h *Handlers) validate(_ context.Context, r *core.Request, c Call) ([]byte, error) {
 	n := r.State.(*protocol.State).Conn.Negotiated.Load()
 	if err := refuses(r.Version, n, c); err != nil {

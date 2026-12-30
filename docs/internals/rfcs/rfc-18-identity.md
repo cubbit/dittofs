@@ -790,7 +790,8 @@ fresh sign-in.
   success or failure with its outcome, the mechanism, the name as presented,
   the principal on success, and the client address. It **MUST NOT** carry the
   credential: no response, ticket, hash or session key. A session setup that
-  reaches no `SignIn` is recorded as §3.6 says.
+  reaches no `SignIn`, and one refused after `SignIn` accepted its user, which
+  names the principal too, are recorded as §3.6 says.
 
 > ponytail: throttling is in memory, per node. A restart forgets it, each node
 > counts alone, and a guesser who spreads one name across many addresses, or
@@ -1489,6 +1490,9 @@ no user, or a guest one, naming the guest account.
   client record for, and a re-authentication (§3.8) that proves another user.
   The adapter **MUST** report it through `Keyless` as well, and its event, with
   outcome `refused`, names the principal and the mechanism as `SignIn`'s does.
+  A setup that there is no room to hold until its next leg, and one whose client
+  leaves before it is set up, are not reported: neither refuses the user, who
+  signs in again to have a session.
 - **None counts toward the throttle** (§3.1): no credential was checked and none
   names an account to guess at, or `SignIn` has counted the one it accepted.
 - **The events of the setups in the table are folded.** Per outcome and client

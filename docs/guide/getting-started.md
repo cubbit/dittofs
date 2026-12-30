@@ -5,7 +5,7 @@ This guide takes you from nothing to a running DittoFS node that you manage with
 data under your home directory. Only the mount needs root. Follow it top to bottom.
 
 > **What this version serves.** It serves NFS once its adapter is enabled, which
-> [step 8](#once-shares-can-be-created) does. SMB serves no file operation yet, and
+> [step 8](#once-shares-can-be-created) does. SMB is not ready for use yet, and
 > nothing is copied to the remote store: file content stays in the node's journal.
 
 > ⚠️ **Experimental, pre-1.0.** Not production ready, no security audit. Don't use it

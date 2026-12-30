@@ -16,8 +16,8 @@ it uses.
 > **On this version:**
 >
 > - NFS is served once its adapter is enabled, with Kerberos (`sec=krb5`, `krb5i`,
->   `krb5p`) over TCP. SMB serves no file operation yet, signing in included, so the
->   SMB steps below are for when it does. The directory, keytab and join steps run today.
+>   `krb5p`) over TCP. SMB is not ready for use yet: a client can sign in, but the
+>   other SMB steps below are for when it is. The directory, keytab and join steps run today.
 > - The Kubernetes operator does not run this release (see
 >   [Part D](#part-d-kubernetes-operator-dittoserver-cr)).
 > - The `sssd` ID source is not built yet: `identity.id_source` takes `sssd`, and DittoFS
@@ -642,7 +642,8 @@ are in [NFS](nfs.md#kerberos-seckrb5).
 
 ## Known limitations
 
-- **SMB sign-in is not served on this version yet**; Kerberos works for NFS, over TCP.
+- **SMB is not ready for use on this version yet**: a client can sign in, with Kerberos or
+  NTLM, but can't list a directory. Kerberos works for NFS, over TCP.
 - **The test domain is for testing.** The Samba AD DC under `test/integration/ad-dc/`
   and `k8s/samba-ad-dc/` is not a file server and is not managed by the operator.
 - **AES only.** DittoFS refuses DES and RC4 keys. Windows 11 refuses RC4

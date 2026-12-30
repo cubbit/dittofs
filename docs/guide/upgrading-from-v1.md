@@ -44,8 +44,8 @@ new config file in this release's keys, pointing `metadata.badger.path` and each
 
 Nothing converts a v1 share. To bring its files over, create a share on this release,
 mount both over NFS, and copy the files from a client (see
-[Getting Started](getting-started.md#once-shares-can-be-created)). This release serves
-no SMB file operation yet. Block layouts are covered in the
+[Getting Started](getting-started.md#once-shares-can-be-created)). SMB is not
+ready for use on this release yet. Block layouts are covered in the
 [block store migration guide](block-store-migration.md).
 
 ## v1 releases stay available

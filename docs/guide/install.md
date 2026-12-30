@@ -20,7 +20,7 @@ management API.
 > make a new one for v1.0, and copy your files into it from a client.
 
 > **On this version**, NFS is served once its adapter is enabled
-> (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so steps that
+> (`dfsctl adapter set nfs --enabled`). SMB is not ready for use yet, so steps that
 > mount a share over SMB describe the released server.
 
 ## Build from source
@@ -463,7 +463,7 @@ and Helm chart are in [`k8s/dittofs-operator/`](../../k8s/dittofs-operator/).
 | Port | Service |
 |------|---------|
 | `12049` | NFS, once its adapter is enabled |
-| `12445` | SMB, once its adapter is enabled; it serves no file operation yet |
+| `12445` | SMB, once its adapter is enabled; not ready for use yet |
 | `8080`  | Management API and health checks (`api.listen`, default `127.0.0.1:8080`) |
 | `9090`  | Prometheus metrics (`metrics.listen`, default `127.0.0.1:9090`) |
 
