@@ -15,6 +15,9 @@ management API.
 > repositories and the Docker image's `latest` tag still install the released server,
 > v0.37.0, which uses a different config file and does not have `dfs init` as described
 > here. You can also [build this version from source](#build-from-source).
+>
+> Use it for testing. A store that a release candidate created is not supported by v1.0:
+> make a new one for v1.0, and copy your files into it from a client.
 
 > **On this version**, NFS is served once its adapter is enabled
 > (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, so steps that

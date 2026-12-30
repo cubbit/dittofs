@@ -53,12 +53,13 @@ func isV1Key(k []byte) bool {
 // the codec versions a binary may write in it, so raising the active format
 // is the only way a newer codec version reaches the store.
 //
-// decision: format 1 is not frozen yet. No release has created a store, so
-// new record kinds join it and the control-plane and namespace codecs change
-// in place at version 1, with no reader to break: a development store written
-// before such a change stops decoding and is made again. The first release that creates a store
-// freezes it: from then on a new record kind or codec version raises the
-// format, and the codecs' golden vectors fail any change that does not.
+// decision: format 1 is not frozen yet. Only release candidates have created
+// stores, for testing, and a store one of them made is made again for v1.0. So
+// until v1.0 new record kinds join the format and the control-plane and
+// namespace codecs change in place at version 1: a store written before such a
+// change stops decoding, or is read with another meaning. v1.0 freezes the
+// format: from then on a new record kind or codec version raises it, and the
+// codecs' golden vectors fail any change that does not.
 const (
 	MinFormat = 1
 	MaxFormat = 1
