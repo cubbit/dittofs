@@ -229,7 +229,7 @@ client in epic 16 where the node or the client can change the answer:
 **What the catalogue leaves out.** RFC 22's **(cluster)** steps, outside the first release's
 conformance (RFC 22 §18), Witness's row and a watch across shards among them (amendment A1; §6.2,
 point 13); the namespace-move rows of §6.3, which need RFC 27's move (out of scope); and the
-profile-container run, needing E15's Windows runner joined to the test domain, until one is
+profile-container run, needing a Windows host joined to the test domain, until one is
 provisioned (§6.2, point 8).
 
 **Test components.** The SMB handler harness and golden files from captures (epic 2), over RFC 21's
@@ -1373,10 +1373,11 @@ table (#4059's D2), which reconcile reads with `Get` and `Diff` (#4059's epic 5)
 key, and one a later gap adds comes with its json tag under `adapters.smb`, its default in
 `DefaultSMB` and its check in `Validate` (#4059's D2), and its RFC 13 Appendix B row (#4059's D3);
 `smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `clients/smb21`, `clients/macos`,
-`clients/windows`, `fs-fuzz` and the SMB rows of `e2e` and `e2e/cross-protocol` out of the V2
-filter, their `known.yaml` rewritten for v2 with each entry naming this plan's epic issue, RFC 22
-§18's "Tests expected to fail" listed by name, and each (cluster) row, `rpc.witness` among them,
-and each of plan gap 17's tests an entry with its reason. The user guide's SMB pages are the
+`clients/windows` and `fs-fuzz` out of the V2 filter, their `known.yaml` rewritten for v2 with
+each entry naming this plan's epic issue, RFC 22 §18's "Tests expected to fail" listed by name,
+and each (cluster) row, `rpc.witness` among them, and each of plan gap 17's tests an entry with
+its reason. The SMB rows of `e2e` and `e2e/cross-protocol` leave the filter with their first tests,
+which E16 writes. The user guide's SMB pages are the
 cutover's, as RFC 20's plan's ledger has them. E15 provides the Windows runner CI runs
 `clients/windows` on, and owns that cell.
 
@@ -1387,21 +1388,22 @@ in `develop`'s lists:
 - smbtorture and its Kerberos option pass `--option=torture:user2name={user2}` and
   `torture:user2password`, so `smb2.session.bind_different_user` runs; the fixture already creates
   `{user2}`, and the Kerberos option needs its principal mapped too.
-- `shares.yaml` gains `noperm`, a share `{user}` holds no grant on, which
-  `smb2.ioctl.bug14788.*` connects to by default (`torture:noperm_share`, Samba's
-  `source4/torture/smb2/ioctl.c`); the fixture grants `{user}` on every share of the file today,
-  so it needs a way to withhold one.
+- `shares.yaml` gains `noperm`, which `smb2.ioctl.bug14788.*` connects to by default
+  (`torture:noperm_share`, Samba's `source4/torture/smb2/ioctl.c`). It is a plain share: the test
+  asserts that the connection succeeds, which a share `{user}` holds no grant on refuses.
 - WPTS's config says what v2 serves: `IsDirectoryLeasingSupported` false (RFC 22 §6.2);
   `IsPersistentHandlesSupported` true on the continuously available share, so
   `BVT_PersistentHandle*` runs (§6.4); `UnsupportedCreateContexts` without
   `SMB2_CREATE_APP_INSTANCE_ID` and `_VERSION`, so `BVT_AppInstance*` runs (Appendix D);
-  `IsMultiChannelCapable` true and a second client address in `ClientNic2IPAddress`, so
+  with T5.6, `IsMultiChannelCapable` true and a second client address in `ClientNic2IPAddress`, so
   `BVT_Replay_*`, `BVT_MultipleChannel_NicRedundantOnBoth` and
   `BVT_NetworkInterfaceInfo_QuerySuccessful` run (§4.2; the second address on WPTS's container is
   inferred, not tried); the group holding `SharePath`, `IsSetZeroDataImplemented` and
   `VolumnClusterSize`, so `BVT_SMBDialect`, `BVT_SetZeroData` and `BVT_DuplicateExtentsToFile` run
-  (§10, Appendix F); and `NumberOfPreviousVersions`, so `BVT_EnumerateSnapShots` runs (§15).
-- WPTS joins a domain, the controller `integration/ad-dc` starts, rather than a workgroup, so
+  (§10, Appendix F). `NumberOfPreviousVersions` stays unset: `BVT_EnumerateSnapShots` skips, which
+  counts as the failure §18 expects (§15).
+- WPTS gains an option, `wpts/domain`, on a server joined to a domain, whose controller is the one
+  `integration/ad-dc` starts; the base cell keeps its workgroup. In it
   `BVT_FilePermission_AccessAllow_UserSid`, `BVT_FolderPermission_AccessAllow_UserSid`,
   `BVT_SMB2Basic_Query_Quota_Info` and `BVT_KerbAuth_Success` run (§4.1, Appendix E.1), and
   `BVT_CBAC_CountryCodeEquals156Policy` with them, an expected failure since RFC 22 §11 declines
@@ -1760,9 +1762,10 @@ thread is named.
    T6.1 and T6.3 before T6.2 and T6.4 bring S2 and S3 forward here, at no cost to NFS, which no plan
    builds on yet.
 8. **A Windows runner** (RFC 22 §18's suites paragraph). E15 provides the Windows runner CI runs
-   `clients/windows` on, and owns that cell. The profile-container run also needs a Windows client
-   with FSLogix joined to the test domain, which `integration/ad-dc`'s domain controller serves;
-   it stays parked until E15's runner is joined to it.
+   `clients/windows` on, a hosted one, and owns that cell. The profile-container run also needs a
+   Windows client with FSLogix joined to the test domain, which `integration/ad-dc`'s domain
+   controller serves. A hosted runner is gone after its job, so the run stays parked until a host
+   is provisioned.
 9. **Copy, clone and snapshots below the service.** `Copy` and `Clone` answer unbuilt until RFC 17's
    plan's piece 11, which waits for the engine's journal-only part
    (`rfc-8-journal-only-engine-plan.md`), which builds both; `Snapshots` answers an empty list
@@ -1863,7 +1866,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | --- | --- | --- | --- |
 | Named streams in the service: passing the stream an open names to open state, `renameAt` refusing a rename through a stream's open, the `SetAttr` and `Rename` tests of A6, the stream rows of T7.5, T8.4, T8.5 and T8.8, and T10.1's stream case (plan gap 25) | the store neither lists nor creates a named stream: listing is in RFC 17's plan, §5 point 3 (`Files.Streams`), and no RFC names the call that creates one | unowned | the store lists and creates named streams |
 | Listing a volume's quotas: `SMB2_0_INFO_QUOTA` with no SID list | RFC 22 Appendix E.1: `Quota` answers one principal's, and nothing lists them | unowned | an operator is seen to need the list over SMB, the management API's not being enough |
-| The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
+| The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | a Windows host with FSLogix, provisioned and joined to the test domain: E15's runner is a hosted one, gone after its job |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
 | Witness, RFC 22 §14 (amendment A1; §6.2, point 13) | **(cluster)**: one node has no other node to move a client to | the cluster stage | a share served by more than one node |
