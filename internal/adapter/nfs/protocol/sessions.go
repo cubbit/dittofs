@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -77,6 +78,10 @@ type Sessions struct {
 	down     vfs.Service
 	log      *slog.Logger
 	stopping atomic.Bool
+
+	// count gets the back channels' events, nil for none. Set before any
+	// connection is accepted and not after.
+	count func(core.Event)
 
 	sweeps *sweeper // the sweep Run started, nil before
 }
@@ -475,6 +480,9 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 		if s.log != nil {
 			sess.Back.log = s.log
+		}
+		if s.count != nil {
+			sess.Back.count = s.count
 		}
 	}
 

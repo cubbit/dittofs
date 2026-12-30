@@ -59,6 +59,8 @@ const (
 	vConnections
 	vCloses
 	vBytes
+	vCBSlotsRetired
+	vCBUnhandled
 	vecs
 )
 
@@ -67,21 +69,23 @@ var specs = [vecs]struct {
 	metrics.Spec
 	gauge bool
 }{
-	vInFlight:      {metrics.Spec{Name: "adapter_requests_in_flight", Help: "Requests admitted and not yet answered.", Labels: []string{"protocol"}}, true},
-	vRefusals:      {metrics.Spec{Name: "adapter_refusals_total", Help: "Requests core refused, by the stage that refused them.", Labels: []string{"protocol", "stage"}}, false},
-	vReplayHits:    {metrics.Spec{Name: "adapter_replay_hits_total", Help: "Requests answered from the replay cache.", Labels: []string{"protocol"}}, false},
-	vPanics:        {metrics.Spec{Name: "adapter_handler_panics_total", Help: "Handlers that panicked, by operation.", Labels: []string{"protocol", "op"}}, false},
-	vUnmapped:      {metrics.Spec{Name: "adapter_unmapped_errors_total", Help: "Errors no row of the table maps, answered the fault status.", Labels: []string{"protocol"}}, false},
-	vStatusMapped:  {metrics.Spec{Name: "adapter_status_mapped_total", Help: "Service errors answered by a row of the table, by error.", Labels: []string{"protocol", "error"}}, false},
-	vHeldRequests:  {metrics.Spec{Name: "adapter_held_requests", Help: "Requests held pending.", Labels: []string{"protocol"}}, true},
-	vHeldBytes:     {metrics.Spec{Name: "adapter_held_bytes", Help: "Bytes the held requests keep.", Labels: []string{"protocol"}}, true},
-	vHoldPoolBytes: {metrics.Spec{Name: "adapter_hold_pool_bytes", Help: "Bytes charged to the hold pool."}, true},
-	vHoldRefusals:  {metrics.Spec{Name: "adapter_hold_refusals_total", Help: "Requests refused past their connection's floor with the hold pool full.", Labels: []string{"protocol"}}, false},
-	vChainSplits:   {metrics.Spec{Name: "adapter_chain_splits_total", Help: "Chains whose reply went out in more than one record, by reason.", Labels: []string{"protocol", "reason"}}, false},
-	vShortReads:    {metrics.Spec{Name: "adapter_reads_shortened_total", Help: "Reads in a compound whose count was lowered to fit the protocol's record cap or the session's reply size.", Labels: []string{"protocol"}}, false},
-	vConnections:   {metrics.Spec{Name: "adapter_connections", Help: "Connections open, in their state.", Labels: []string{"protocol", "state"}}, true},
-	vCloses:        {metrics.Spec{Name: "adapter_connection_closes_total", Help: "Connections refused or closed, by the reason of the close.", Labels: []string{"protocol", "reason"}}, false},
-	vBytes:         {metrics.Spec{Name: "adapter_bytes_total", Help: "Bytes read and written, framing included.", Labels: []string{"protocol", "direction"}}, false},
+	vInFlight:       {metrics.Spec{Name: "adapter_requests_in_flight", Help: "Requests admitted and not yet answered.", Labels: []string{"protocol"}}, true},
+	vRefusals:       {metrics.Spec{Name: "adapter_refusals_total", Help: "Requests core refused, by the stage that refused them.", Labels: []string{"protocol", "stage"}}, false},
+	vReplayHits:     {metrics.Spec{Name: "adapter_replay_hits_total", Help: "Requests answered from the replay cache.", Labels: []string{"protocol"}}, false},
+	vPanics:         {metrics.Spec{Name: "adapter_handler_panics_total", Help: "Handlers that panicked, by operation.", Labels: []string{"protocol", "op"}}, false},
+	vUnmapped:       {metrics.Spec{Name: "adapter_unmapped_errors_total", Help: "Errors no row of the table maps, answered the fault status.", Labels: []string{"protocol"}}, false},
+	vStatusMapped:   {metrics.Spec{Name: "adapter_status_mapped_total", Help: "Service errors answered by a row of the table, by error.", Labels: []string{"protocol", "error"}}, false},
+	vHeldRequests:   {metrics.Spec{Name: "adapter_held_requests", Help: "Requests held pending.", Labels: []string{"protocol"}}, true},
+	vHeldBytes:      {metrics.Spec{Name: "adapter_held_bytes", Help: "Bytes the held requests keep.", Labels: []string{"protocol"}}, true},
+	vHoldPoolBytes:  {metrics.Spec{Name: "adapter_hold_pool_bytes", Help: "Bytes charged to the hold pool."}, true},
+	vHoldRefusals:   {metrics.Spec{Name: "adapter_hold_refusals_total", Help: "Requests refused past their connection's floor with the hold pool full.", Labels: []string{"protocol"}}, false},
+	vChainSplits:    {metrics.Spec{Name: "adapter_chain_splits_total", Help: "Chains whose reply went out in more than one record, by reason.", Labels: []string{"protocol", "reason"}}, false},
+	vShortReads:     {metrics.Spec{Name: "adapter_reads_shortened_total", Help: "Reads in a compound whose count was lowered to fit the protocol's record cap or the session's reply size.", Labels: []string{"protocol"}}, false},
+	vConnections:    {metrics.Spec{Name: "adapter_connections", Help: "Connections open, in their state.", Labels: []string{"protocol", "state"}}, true},
+	vCloses:         {metrics.Spec{Name: "adapter_connection_closes_total", Help: "Connections refused or closed, by the reason of the close.", Labels: []string{"protocol", "reason"}}, false},
+	vBytes:          {metrics.Spec{Name: "adapter_bytes_total", Help: "Bytes read and written, framing included.", Labels: []string{"protocol", "direction"}}, false},
+	vCBSlotsRetired: {metrics.Spec{Name: "nfs_cb_slots_retired_total", Help: "Back channel slots retired for their session's life, by why.", Labels: []string{"reason"}}, false},
+	vCBUnhandled:    {metrics.Spec{Name: "nfs_cb_unhandled_status_total", Help: "Back channel replies whose CB_SEQUENCE status no case handles."}, false},
 }
 
 var wireSpec = metrics.Spec{Name: "adapter_wire_seconds", Help: "Time a request spends in each stage around the service call.", Labels: []string{"protocol", "stage"}, Buckets: metrics.Request}

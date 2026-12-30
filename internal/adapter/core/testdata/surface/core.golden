@@ -1,4 +1,12 @@
 const (
+	CallbackSlotExpired Event = iota
+
+	CallbackSlotRefused
+
+	CallbackStatusUnhandled
+)
+
+const (
 	NeedsNothing Needs = iota
 	NeedsNegotiated
 	NeedsSession
@@ -116,6 +124,8 @@ type ErrorRow struct {
 }
 
 type ErrorTable struct{}
+
+type Event uint8
 
 type FlowControl interface {
 	Admit(ctx context.Context, h Header) (release func(), err error)
@@ -254,6 +264,10 @@ type ReplayCache interface {
 	Store(h Header, reply *resources.Buf)
 
 	Drop(h Header)
+}
+
+type Reporter interface {
+	ReportTo(count func(Event))
 }
 
 type Request struct {

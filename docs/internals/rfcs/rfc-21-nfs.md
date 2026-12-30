@@ -3695,11 +3695,14 @@ shown without the `dittofs_` prefix the exporter adds.
 | `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` answered, a refused bind or a `DESTROY_SESSION` among them, so a systematic over-refusal shows | `nfs_conn_not_bound_total` | counter |
 | `NFS4ERR_RETRY_UNCACHED_REP` answered, a resend of a compound whose reply a closed connection dropped among them, since the slot cannot tell a reply never sent from one lost on the way | `nfs_retry_uncached_total` | counter |
 | callbacks with no live back channel | `nfs_cb_path_down_total` | counter |
+| back channel slots retired for their session's life: `reason` is `deadline`, the slot's call reached its deadline, or `refused`, the client refused the slot's use with `NFS4ERR_BADSLOT` or `NFS4ERR_SEQ_MISORDERED`. A slot whose call is taken for the client's next back channel, as its session ends or its channel goes silent, is not counted: the call is not lost | `nfs_cb_slots_retired_total{reason}` | counter |
+| back channel replies whose `CB_SEQUENCE` status no case handles; the status is in the log line alone, since a client chooses it | `nfs_cb_unhandled_status_total` | counter |
 | GSS contexts held per node | `nfs_gss_contexts` | gauge |
 | NLM blocked waiters | `nfs_nlm_waiters` | gauge |
 
 Operation latency is RFC 17's; grants, recalls and grace are RFC 14's; the
-adapter's own rows for NFS, and its request span, are §11.7's. No share,
+adapter's own rows for NFS, and its request span, are §11.7's. What only NFS
+code sees it reports to `core`, which counts it ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s `Reporter`). No share,
 client, owner, file or principal label.
 
 ## 15. Open questions

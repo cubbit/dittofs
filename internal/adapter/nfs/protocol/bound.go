@@ -67,6 +67,8 @@ type BackChannel struct {
 	stamp uint64
 	// log gets what the channel handles on its own and no caller sees.
 	log *slog.Logger
+	// count gets the same events, for core to count.
+	count func(core.Event)
 
 	// afterFreeLen and beforeWait are set by tests only: the first runs in
 	// takeLocked between its read of the free slots' count and its receive,
@@ -119,6 +121,7 @@ func NewBackChannel(
 		tab:     make([]backSlot, n),
 		free:    make(chan int, n),
 		log:     quietLog,
+		count:   func(core.Event) {},
 	}
 
 	for i := range b.tab {

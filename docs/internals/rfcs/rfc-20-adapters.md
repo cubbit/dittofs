@@ -2443,6 +2443,26 @@ type Protocol interface {
 	Tables() []*OpTable
 }
 
+// Event is something only a protocol's own code sees happen, on no request
+// core runs, such as a back channel slot retired. core holds the closed list
+// of them and the series each counts under (§10.1).
+type Event uint8
+
+const (
+	CallbackSlotExpired     Event = iota // nfs_cb_slots_retired_total{reason="deadline"}
+	CallbackSlotRefused                  // nfs_cb_slots_retired_total{reason="refused"}
+	CallbackStatusUnhandled              // nfs_cb_unhandled_status_total
+)
+
+// Reporter is a Protocol with events of its own to report. NewServer hands it
+// count before any listener accepts, once for each listener of the protocol,
+// all counting under the same series, and resolves every event's series
+// then, so each is exported at 0 before its first event. count is one atomic
+// add, safe from any goroutine and under any lock.
+type Reporter interface {
+	ReportTo(count func(Event))
+}
+
 type Framer interface {
 	HeaderLen() int
 	// BodyLen reads a record's header: the length of the body that follows
@@ -5150,7 +5170,10 @@ What is measured, and how it is exported, is
 [RFC 25](rfc-25-observability.md)'s. This section is the adapter's part, and
 all of it lives in `core`: no protocol code records a metric, opens a span or
 builds a log key. A protocol supplies names — its operations, through its
-tables — and `core` does the rest.
+tables — and `core` does the rest. What only a protocol's code sees happen it
+reports to `core` as an `Event` (§4.7's `Reporter`), and `core` counts it
+under the series that event has, such as
+[RFC 21 §14](rfc-21-nfs.md#14.%20Observability)'s back channel counters.
 
 ### 10.1 Metrics
 

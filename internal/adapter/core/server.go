@@ -171,6 +171,11 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 		srv.sh.replyRoom = largestReply(srv.reply)
 	}
 	srv.sh.resolveTables(tables)
+	for _, l := range ls {
+		if r, ok := l.Protocol.(Reporter); ok {
+			r.ReportTo(newCount(srv.sh.fam))
+		}
+	}
 	// The server owns the Addrs alone: srv.addrs is its own copy, and Start
 	// binds that. The rest of the settings is the snapshot as New handed it,
 	// shared with the caller where the settings sit behind a pointer - the
