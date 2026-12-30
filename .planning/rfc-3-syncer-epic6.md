@@ -373,14 +373,22 @@ T4.7), which this epic runs on the flight unchanged.
   `behind` and `syncer_speculation_preempted_total`. A flight whose callers are all detached has
   none left and is cancelled. A `decision:` marker names both rules. Prior art: Linux's
   `fq_codel`, which drops from the flow that holds the queue, not the one that arrived (from memory).
-- **D6, a detach ends the stream with an error wrapping `remote.ErrTransient`.** The error names
-  the store and the reason, behind or flow closed. E1's D1 lets the syncer return only RFC 4's
-  errors, and a detached caller is told to fetch again, which is what `ErrTransient` means to it. A
-  caller of a closing flow that is joined to another flow's fetch is refused as closed, wrapping
-  `remote.ErrInvalid`, like that flow's queued work (E3's D6). No outcome reaches E5's hook: a
-  detach says nothing about the store. A `decision:` marker says so. Prior art: none found.
+- **D6, a caller detached for falling behind is ended with an error wrapping
+  `remote.ErrTransient`; one a close detaches fetches again.** *(Corrected 2026-12-30 to match RFC 3
+  §4.3.)* A caller detached at the detach bound, or a guess
+  preempted, that no close marked first is ended with an error naming the store and the reason. E1's D1 lets the syncer return
+  only RFC 4's errors, and a detached caller is told to fetch again, which is what `ErrTransient`
+  means to it. A caller of another flow that the close of the flow owning its fetch detaches is
+  counted under `flow_closed` and fetches the rest of its want again inside its call, on its own
+  flow, with no error, as RFC 3 §4.3 says ("fetch again on their own flows"); only a caller whose
+  rest cannot be named, a whole-block caller handed chunks before the index was reported, is ended
+  with the `ErrTransient` error. A caller of a closing flow that is joined to another
+  flow's fetch is refused as closed, wrapping `remote.ErrInvalid`, like that flow's queued work
+  (E3's D6). No outcome reaches E5's hook: a detach says nothing about the store. A `decision:`
+  marker says each. Prior art: none found.
 - **D7, a detach keeps the chunk, under a semaphore of the fetch pool's size.** Before it detaches
-  a caller, the flight takes a slot of a channel semaphore holding as many slots as the fetch pool
+  a caller that holds a chunk (a close's cut waits until the holder moves past, so keeps none), the
+  flight takes a slot of a channel semaphore holding as many slots as the fetch pool
   has workers, waiting on it, under its own `ctx` and holding no lock (E3's D12), when every slot is
   taken (R27); it then calls the
   chunk's `Keep` (D1), so the detached caller owns the bytes and the codec decodes the next chunk
@@ -724,15 +732,14 @@ pkg/syncer/
   refusing its own callers joined elsewhere as closed; `fixed.go`'s detach bound (D10); `Stats`'
   `Detached`, `SpeculationPreempted` and `DetachedBuffers`. Consumed by T6.6 and E7.
 
-  As built (2026-12-30), T6.5 differs in shape in two places, and from D6 in one. A cut is decided by
+  As built (2026-12-30), T6.5 differs in shape in three places. A cut is decided by
   the flight as it waits for its callers to move past a chunk, woken by each move, leave and join
   and by the watchdog, which marks a chunk held past the detach bound only while another caller
   waits at that tick, so callers that all held it and move between two ticks hold nobody back. A
   caller handed every chunk it joined for waits on nothing, so a guess beside it is not preempted.
   `Flow.Close` cuts a holder as it moves past its chunk and any other caller at once, so it keeps
-  no buffer and takes no slot; a caller of another flow cut so fetches its rest again inside its
-  call, on its own flow, as when the close's refusal ends the fetch first (T6.4), rather than being
-  yielded D6's error, and a closed flow's fetches are joined no more. The syncer's `Close` cuts
+  no buffer and takes no slot (D6 says what each is yielded), and a closed flow's fetches are
+  joined no more. The syncer's `Close` cuts
   nobody: its running fetches finish for every caller.
 - **Acceptance criteria:**
   - Of two callers, one not returning for 5 s on the clock is detached: its bytes are unchanged
@@ -750,8 +757,8 @@ pkg/syncer/
   - Two callers detached at one chunk: once the first iterates, `DetachedBuffers` is still 1, and
     a detach at a full cap still waits until the second iterates.
   - Closing the flow that owns a running flight: another flow's caller is detached as
-    `flow_closed`, not failed; the closing flow's own caller of another flow's flight is refused as
-    closed.
+    `flow_closed`, not failed, and is yielded every chunk once, with no error; the closing flow's
+    own caller of another flow's flight is refused as closed.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
   `Link`, in a bubble, the clock moved by the bubble only. Each criterion, with the wrong design it
   catches: a buffer reused under a detached caller (its copy differs, R25), a detach that fails the
@@ -909,8 +916,9 @@ A suggestion only: one pull request per subtask works as well.
 - **E3's per-flow and per-class deficits add `Promote` to T6.3** (D4). A running entry was charged
   to its class's deficit at dispatch, so promoting it must move that charge, or `Done` would
   correct the demand deficit for a charge the speculation deficit took.
-- **The engine must re-fetch after a detach.** D6 ends a detached stream with an error wrapping
-  `remote.ErrTransient`; RFC 3 §4.3 says the caller "fetches again or reads what a fill left". RFC 8
+- **The engine must re-fetch after a detach.** D6 ends the stream of a caller detached for falling
+  behind, and of a closed flow's whole-block caller whose rest cannot be named, with an error
+  wrapping `remote.ErrTransient`; RFC 3 §4.3 says the caller "fetches again or reads what a fill left". RFC 8
   offload plan epic 17's draft (#6002) maps every transient error of a carved run to
   `vfserr.ErrUnavailable`, which would fail a read the syncer merely detached; its breakdown should
   re-fetch the detached part once.

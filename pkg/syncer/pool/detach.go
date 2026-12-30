@@ -241,8 +241,10 @@ func (h *half) overdue(now time.Duration) {
 // rather than being yielded errDetached, as it does when the close's refusal
 // ends the fetch first, so a share's removal fails no read of another share
 // (RFC 3 §4.3); its fetch is not joined again, since joinable passes over a
-// closed flow's flights. Yield errDetached instead if the engine is to decide
-// where such a read goes on.
+// closed flow's flights. Only a caller whose rest cannot be named, a
+// whole-block caller handed chunks before the index was reported, is yielded
+// errDetached; yield it to every one if the engine is to decide where such a
+// read goes on.
 func (h *half) cutClosed(f *flow) {
 	var fls []*flight
 	for _, l := range h.flights {

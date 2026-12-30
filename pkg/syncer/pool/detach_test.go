@@ -580,3 +580,95 @@ func TestSyncerCloseDetachesNoCallerOfARunningFetch(t *testing.T) {
 		}
 	})
 }
+
+// Closing a flow refuses its caller that holds a chunk of another flow's
+// fetch as it moves past that chunk: it keeps the chunk it was yielded, takes
+// no detached buffer and counts no detach, and its stream then ends with the
+// closed refusal, while the fetch's own caller is yielded every chunk.
+func TestClosingAFlowRefusesItsHoldingCallerAsItMovesOn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		a := openFlow(t, e.s, e.id)
+		e.faults(t).Link(linkCall, 0)
+		starter := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		held, goOn, joiner := stalledFetch(t, a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		<-held
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 0 {
+			t.Errorf("DetachedBuffers = %d with the refused caller still holding chunk 0, want 0", d)
+		}
+		goOn()
+		named := fmt.Sprintf("flow %d is closed", a.ID())
+		if res := <-joiner; !sameChunks(res.cs, cs[:1]) || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrInvalid) || !strings.Contains(res.errs[0].Error(), named) {
+			t.Errorf("the closed flow's holding caller yielded %x and %v, want chunk 0 and one error wrapping remote.ErrInvalid that says %q", hashes(res.cs), res.errs, named)
+		}
+		if res := <-starter; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the open flow's caller yielded %x and %v, want every chunk", hashes(res.cs), res.errs)
+		}
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 0 {
+			t.Errorf("DetachedBuffers = %d after the refused caller moved on, want 0", d)
+		}
+		if ss := e.storeStats(t); ss.Detached != (syncer.Detached{}) {
+			t.Errorf("Detached = %+v after a refusal, want none", ss.Detached)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A holder past the detach bound that moves past its chunk while the flight
+// waits at a full detached-buffer cap is not cut: the flight wakes from its
+// wait, the holder and the reader beside it are yielded every chunk with the
+// cap still full, and no further detach is counted (a flight that waits only
+// for a slot holds the reader until a buffer is released).
+func TestAHolderMovingOnWhileTheCapIsFullIsNotCut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		x, xs, _ := e.putBlock(t, 0)
+		y, ys, _ := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		first := startPair(t, e.f.Fetch, x)
+		time.Sleep(heldPast)
+		synctest.Wait()
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 1 {
+			t.Fatalf("DetachedBuffers = %d with the first holder detached, want 1, the cap", d)
+		}
+		next := startPair(t, e.f.Fetch, y)
+		time.Sleep(heldPast)
+		synctest.Wait()
+		select {
+		case <-next.reader:
+			t.Fatal("the reader returned while the flight waits for a slot, want it held")
+		default:
+		}
+		next.goOn()
+		synctest.Wait()
+		if res := ready(t, next.stalled, "the holder that moved on at a full cap"); len(res.errs) != 0 || !sameChunks(res.cs, ys) {
+			t.Errorf("the holder that moved on yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if res := ready(t, next.reader, "the reader beside it"); len(res.errs) != 0 || !sameChunks(res.cs, ys) {
+			t.Errorf("the reader yielded %x and %v, want every chunk", hashes(res.cs), res.errs)
+		}
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 1 {
+			t.Errorf("DetachedBuffers = %d once the holder moved on, want 1, the cap still full", d)
+		}
+		if ss := e.storeStats(t); ss.Detached.Behind != 1 {
+			t.Errorf("Detached.Behind = %d, want 1, the first holder alone", ss.Detached.Behind)
+		}
+		first.goOn()
+		if res := <-first.stalled; !detachedOnce(res, xs) {
+			t.Errorf("the first holder yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
+		}
+		<-first.reader
+		first.cancel()
+		next.cancel()
+		noWaiters(t, e.s)
+	})
+}
