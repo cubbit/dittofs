@@ -38,8 +38,8 @@ const (
 
 // pipeWait answers FSCTL_PIPE_WAIT (MS-SMB2 3.3.5.15.10): every pipe served is
 // always free to be opened, so it never waits, and any other name, a malformed
-// one included, is not found. On a share of files it is ErrNotPipes, as Samba
-// answers it, where MS-SMB2 says nothing.
+// one included, is not found. On a share of files it is ErrNotPipes whatever the
+// name, as Samba answers it.
 func (h *Handlers) pipeWait(_ context.Context, r *core.Request, c Call) ([]byte, error) {
 	if !r.State.(*protocol.State).Tree.Pipe {
 		return nil, ErrNotPipes

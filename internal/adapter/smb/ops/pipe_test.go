@@ -552,8 +552,13 @@ func TestAPipeTakesNoFlags(t *testing.T) {
 			if v >= 0x0302 && flags == readUnbuffered {
 				want = statusInvalidParameter
 			}
+			p, _ := f.state.Files.Get(f.state.Tree.ID, id)
+			_, before, _ := p.Pipe.Peek(nil)
 			if status, _ := f.rowAt(t, v, msg); status != want {
 				t.Errorf("at %#x a READ of a pipe with flags %#x is answered %#x, want %#x", v, flags, uint32(status), uint32(want))
+			}
+			if _, held, _ := p.Pipe.Peek(nil); (held < before) != (want == statusOK) {
+				t.Errorf("at %#x a READ of a byte with flags %#x, answered %#x, leaves %d of %d bytes", v, flags, uint32(want), held, before)
 			}
 		}
 	}
