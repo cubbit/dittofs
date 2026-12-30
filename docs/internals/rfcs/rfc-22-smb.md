@@ -2426,7 +2426,7 @@ a list whose values together pass it, is `STATUS_EA_TOO_LARGE` and changes
 nothing, in a `SET_INFO` as in a `CREATE`. A `CREATE`'s `ExtA` list matches names the
 same way: it is set on a file the `CREATE` makes, applied over the attributes of
 one it overwrites or supersedes, which needs `FILE_WRITE_EA`, and ignored when
-the file is only opened
+the file is only opened, once its names are found to be ones a file may have
 ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `XattrSizes` and, among the names that match,
 takes the first in byte order; a full query shows every stored name. A name the
 file does not have is answered with an empty value. A query names at most 1,024,
