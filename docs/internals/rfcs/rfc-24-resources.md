@@ -1298,7 +1298,7 @@ Nothing already set up is ended for this.
 > 480 of a Linux client's NFSv4.1 ones, the first 181 with every slot. With its
 > connections, one address then holds at most three eighths of the pool, its
 > RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count
-> because one connection's hold up to 2 MiB, so about 250 signed-in connections
+> because one connection's are charged up to 3 MiB, so about 170 signed-in connections
 > could fill the pool with them alone. The ceiling: a NAT with more
 > NFSv4.1 clients behind it than that has the next ones answered
 > `NFS4ERR_DELAY` until a session ends. Raise the share when a named deployment

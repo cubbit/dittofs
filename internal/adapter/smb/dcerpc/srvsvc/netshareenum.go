@@ -127,10 +127,10 @@ func (m *shareEnumReply) IsZero() bool {
 // again, so that a change of a share or of its policy shows then. A Write's calls
 // are one caller's, so the list is no other's.
 //
-// decision: its bytes are charged to nobody, as those of no answer of the
-// service are. It is as long as the installation's shares, and a pipe has one at
-// most, while its Write runs. Overturned if a service answers a list that a
-// client can make longer.
+// decision: its bytes are charged to nobody, where RFC 24 §3.3 charges an
+// answer built beside the reply's buffer. It is as long as the installation's
+// shares, and a pipe has one at most, while its Write runs. Overturned if a
+// service answers a list that a client can make longer.
 type list struct {
 	asked  bool
 	shares []vfs.ShareInfo

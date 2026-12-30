@@ -1247,7 +1247,9 @@ bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 **One write lists the shares once.** The `NetShareEnumAll` calls that one `WRITE`
 or transceive completes are answered from one `ListShares`, a refusal of it
 included. The next one asks again, so a share or a policy that changed shows
-then, and nothing keeps the list in between.
+then, and nothing keeps the list in between. The list is charged to no pool: it is
+as long as the installation's shares, and a pipe has one at most, while its write
+runs.
 
 > decision: the figures cover what clients send. smbtorture's ceiling test
 > opens 514 pipes, and 2 MiB holds one full request and reply with room over.
