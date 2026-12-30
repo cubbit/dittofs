@@ -357,13 +357,12 @@ func newSeamWith(t *testing.T, proto core.Protocol, reply int64, d adapter.Deps)
 // the server's, and otherwise its own, of reply bytes for replies.
 func newSeamSet(t *testing.T, proto core.Protocol, reply int64, d adapter.Deps, set settings.Settings) *seam {
 	t.Helper()
-	budgets := d.Budgets
-	if budgets == nil {
-		budgets = &resources.Budgets{Receive: resources.NewWaitBudget("receive", 64<<20), Reply: resources.NewWaitBudget("reply", reply)}
+	if d.Budgets == nil {
+		d.Budgets = &resources.Budgets{Receive: resources.NewWaitBudget("receive", 64<<20), Reply: resources.NewWaitBudget("reply", reply)}
 	}
 	s := &seam{
 		t:       t,
-		budgets: budgets,
+		budgets: d.Budgets,
 		closed:  make(chan error, 8),
 		f:       proto.Framer(),
 		conns:   &[]*seam{},
@@ -439,6 +438,9 @@ func (s *seam) finish() {
 		if r := b.Reserved(); r != 0 {
 			s.t.Errorf("the %s budget still holds %d bytes", name, r)
 		}
+	}
+	if r := core.ParkedReplies(s.sh); r != 0 {
+		s.t.Errorf("the parks' shares still hold %d bytes", r)
 	}
 }
 

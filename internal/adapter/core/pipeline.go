@@ -57,6 +57,7 @@ type shared struct {
 	replyRoom    int               // the largest reply whose charge reply's ceiling admits; MaxInt where the pool has no budget
 	shares       vfs.Shares        // Deps.VFS
 	hold         *resources.Budget // the node's hold pool; nil: none, so the floor bounds every connection's holds
+	parks        *resources.Budget // what parked requests keep of reply, a quarter of its ceiling an address (RFC 24 §3.3); nil where the pool has no budget
 	// The floor each connection's held requests count against before the
 	// hold pool, in requests and in their records' receive charge (§4.6).
 	floorRequests int
@@ -101,6 +102,10 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	}
 	if sh.log == nil {
 		sh.log = slog.New(slog.DiscardHandler)
+	}
+	if d.Budgets != nil && d.Budgets.Reply != nil {
+		sh.parks = resources.NewBudget("parked replies", reply.Ceiling())
+		sh.parks.LogTo(sh.log)
 	}
 	if sh.traceIDs == nil {
 		sh.traceIDs = newTraceID
@@ -277,12 +282,12 @@ func (sh *shared) reserveStatus(ctx context.Context, key netip.Addr, n int, at t
 	// alone the wait would have no end while parks, which have no deadline,
 	// hold the pool full. The 30 s is a constant where RFC 20 §6.4's other
 	// timeouts are settings; make it one when a status is seen waiting past
-	// it. Its ceiling: a pool held full for 30 s by parks across connections
-	// closes the connection whose status waited, not those whose parks fill
-	// the pool, so an SMB client there loses its non-durable opens, and a
-	// status can arrive up to 30 s past its own deadline. Withdraw it when
-	// RFC 24 §4.1's turns bound each client's share of the pool, or when
-	// parks' reply reservations are capped per client.
+	// it. Its ceiling: a pool held full for 30 s by the parks of several
+	// addresses, a quarter of it each at most, closes the connection whose
+	// status waited, not those whose parks fill the pool, so an SMB client
+	// there loses its non-durable opens, and a status can arrive up to 30 s
+	// past its own deadline. Withdraw it when the parks of all addresses
+	// together leave part of the pool to statuses.
 	if at.IsZero() {
 		at = sh.clock.Now().Add(statusWait)
 	}

@@ -530,7 +530,8 @@ func (r *Request) releaseHeld() {
 // Park holds the request until done: core sends the interim, and answers
 // done's result under Final's header, as a cancel, a drain or a close
 // replaces it. It refuses with ErrNotLast, ErrTooManyPending, the drain's
-// error or ErrDelay of DelayResources, and the handler then withdraws the
+// error or, for want of room in the reply pool or in its client address's
+// share of it, ErrDelay of DelayResources, and the handler then withdraws the
 // waiter its call registered (§4.7).
 //
 // decision: a request of a table that does not hold cannot park, since no

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1523,10 +1524,11 @@ func (s *served) parkEight() {
 // its 4 KiB of header room and the per-request overhead.
 const bigCharge = 76 << 10
 
-// A park before the last member, a ninth park, a park while draining and a
-// park with the reply budget full each make no call and send no interim: each
-// is answered its status at once, after the PutFH's reply, the drain's
-// refusal its interim alone, and nothing more is sent (§4.7). The full
+// A park before the last member, a ninth park, a park while draining, a park
+// with the reply budget full and one past its address's share of that budget
+// each make no call and send no interim: each is answered its status at once,
+// after the PutFH's reply, the drain's refusal its interim alone, and nothing
+// more is sent (§4.7). The full
 // budget's park, its name past the small class, finds no room for a small
 // buffer: the pool is filled to the byte by unread replies on another
 // connection, at four times what the chain holds, so the chain does not split
@@ -1566,6 +1568,10 @@ func TestARefusedParkMakesNoCallAndSendsNoInterim(t *testing.T) {
 					o.recvOne()
 				}
 			}
+		}, testproto.Reply{ID: 2, Status: testproto.StatusDelay}},
+		{"past its address's share of the reply budget", 4 * 8 * smallCharge, func(s *served) ([]testproto.Msg, func()) {
+			s.another(peer, 7).parkEight()
+			return s.parkChain(1, "f"), func() {}
 		}, testproto.Reply{ID: 2, Status: testproto.StatusDelay}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -2303,9 +2309,11 @@ func TestAHeldRequestParksPastMaxPending(t *testing.T) {
 // the buffer it kept (§4.7; RFC 24 §3.3).
 func TestASmallParkKeepsItsReplyWhileARequestWaitsOnThePool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := newHeld(t, 3*smallCharge, adapter.Deps{}, newManualClock())
+		s := newHeld(t, 4*smallCharge, adapter.Deps{}, newManualClock()) // one park an address
 		o := s.another(netip.MustParseAddr("192.0.2.2"), 8)
-		o.serve(echoIn(100, 8)) // its reply, unread, holds one buffer
+		fill := s.another(netip.MustParseAddr("192.0.2.3"), 9)
+		o.serve(echoIn(100, 8)) // the reply of each, unread, holds one buffer
+		fill.serve(echoIn(300, 9))
 		synctest.Wait()
 		read := s.faults.Hold(vfs.OpGetAttr)
 		s.serve(s.parkChain(1, "f")...)
@@ -2329,30 +2337,33 @@ func TestASmallParkKeepsItsReplyWhileARequestWaitsOnThePool(t *testing.T) {
 		if r := o.recvOne(); r.ID != 101 || r.Status != testproto.StatusOK {
 			t.Errorf("the waiting Echo is answered %+v, want its success", r)
 		}
+		fill.recvOne()
 		synctest.Wait() // each reply's buffer is given back after its send
 	})
 }
 
-// With the reply pool filled by two parks and an unread reply on other
-// connections, a request whose reply reservation's wait ends at 30 s gets its
-// delay status once one park is released and its reply read; with none
-// released, its connection is closed with the reply-wait error 30 s after
-// its status began to wait, by the server's clock, and not before, and the
-// request no longer runs (RFC 24 §3.3; §6.4).
+// With the reply pool filled by the parks of three addresses, a quarter of it
+// each, and an unread reply of a fourth, a request whose reply reservation's
+// wait ends at 30 s gets its delay status once one park is released and its
+// reply read; with none released, its connection is closed with the
+// reply-wait error 30 s after its status began to wait, by the server's clock,
+// and not before, and the request no longer runs (RFC 24 §3.3; §6.4).
 func TestAStatusWaitingOnAPoolOfParks(t *testing.T) {
 	for _, released := range []bool{true, false} {
 		t.Run("one released "+strconv.FormatBool(released), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				clk := newManualClock()
-				s := newHeld(t, 3*smallCharge, adapter.Deps{}, clk)
+				s := newHeld(t, 4*smallCharge, adapter.Deps{}, clk)
 				w := s.another(netip.MustParseAddr("192.0.2.2"), 8)
 				fill := s.another(netip.MustParseAddr("192.0.2.3"), 9)
+				parkers := []*served{s, s.another(netip.MustParseAddr("192.0.2.4"), 7), s.another(netip.MustParseAddr("192.0.2.5"), 7)}
+				synctest.Wait() // the last set-up reply's buffer is given back after its send
 				var holds []*vfstest.Hold
-				for i := range 2 {
+				for i, o := range parkers {
 					holds = append(holds, s.faults.Hold(vfs.OpCreate))
-					s.serve(s.parkChain(uint64(10*i+1), "f"+strconv.Itoa(i))...)
-					s.recvOne() // the PutFH's, split off at a quarter of the pool
-					if r := s.recvOne(); !r.Interim {
+					o.serve(o.parkChain(1, "f"+strconv.Itoa(i))...)
+					o.recvOne() // the PutFH's, split off at a quarter of the pool
+					if r := o.recvOne(); !r.Interim {
 						t.Fatalf("park %d is answered %+v, want its interim", i, r)
 					}
 					// Holds pair with calls in their arrival order: park i's
@@ -2402,9 +2413,92 @@ func TestAStatusWaitingOnAPoolOfParks(t *testing.T) {
 						t.Errorf("the request still runs after its connection closed: %v", err)
 					}
 				}
-				s.p.Close()
-				fill.recvOne()
+				for _, o := range parkers {
+					o.p.Close()
+				}
 				synctest.Wait()
+			})
+		})
+	}
+}
+
+// The parks of one address keep at most a quarter of the reply pool, on
+// however many connections: one past it is answered the delay status, whether
+// its own reply buffer is of the small class or larger, while one of another
+// address parks, and the server's log names the address. A park that is
+// answered, one its client cancels and those a close ends each make room for
+// one more, an answered one before its final reply goes out (RFC 24 §3.3).
+func TestAnAddressParksWithinAQuarterOfTheReplyPool(t *testing.T) {
+	for _, c := range []struct {
+		name, file       string
+		final, cancelled core.Status // once its wait ends, and once its client cancels it
+	}{
+		{"a small reply", "f", testproto.StatusOK, testproto.StatusCancelled},
+		// Its name, which every reply to it carries, does not fit the small buffer a park keeps.
+		{"a larger one", strings.Repeat("n", 5000), testproto.StatusOverflow, testproto.StatusOverflow},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s *served
+				// What the parks' shares hold as the last reply is wrapped.
+				var shares atomic.Int64
+				const reply = 4 * 8 * smallCharge // eight parks an address
+				logged := &syncLog{}
+				s = newHeld(t, reply, adapter.Deps{Logger: slog.New(slog.NewJSONHandler(logged, nil))}, newManualClock(), func(st *core.Stages) {
+					st.Security = faultyWrap{Security: st.Security, fault: func() error {
+						if s != nil {
+							shares.Store(core.ParkedReplies(s.sh))
+						}
+						return nil
+					}}
+				})
+				same, other := s.another(peer, 7), s.another(netip.MustParseAddr("192.0.2.2"), 7)
+				// park has o park a request keyed id+1 until its wait is released,
+				// or wants it refused.
+				park := func(o *served, id uint64, parks bool) *vfstest.Hold {
+					t.Helper()
+					wait := s.parkWait()
+					o.serve(o.parkChain(id, c.file)...)
+					rs, err := o.client.Recv()
+					if err != nil || len(rs) != 2 || rs[1].Interim != parks || !parks && rs[1].Status != testproto.StatusDelay {
+						t.Fatalf("park %d is answered %+v (%v), want it parked %v, or else the delay status", id, rs, err, parks)
+					}
+					if parks {
+						<-wait.Reached() // holds pair with calls in arrival order
+					} else {
+						s.faults.Disarm() // a refused park makes no call that waits
+					}
+					return wait
+				}
+				first := park(s, 1, true)
+				for i := range uint64(7) {
+					park([]*served{same, s}[i%2], 10*i+11, true)
+				}
+				park(s, 81, false)
+				park(same, 91, false)
+				park(other, 101, true)
+				var line struct{ Level, Pool, Client string }
+				if lines := logged.lines(); len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &line) != nil || line.Level != "WARN" || line.Pool != "parked replies" || line.Client != peer.String() {
+					t.Errorf("two refusals of %s logged %q, want one warning that names it and the parked replies", peer, lines)
+				}
+
+				first.Release()
+				if r := s.finalOf(2); r.Status != c.final || shares.Load() != 8*smallCharge {
+					t.Fatalf("the first park is answered %+v with %d bytes of shares held, want status %d and %d, eight other parks'", r, shares.Load(), c.final, 8*smallCharge)
+				}
+				park(same, 111, true)
+				park(same, 121, false)
+
+				s.serve(cancelOf(22, 7))
+				if r := s.finalOf(22); r.Status != c.cancelled {
+					t.Fatalf("the cancelled park is answered %+v, want status %d", r, c.cancelled)
+				}
+				park(same, 131, true)
+				park(same, 141, false)
+
+				s.p.Close()
+				synctest.Wait()
+				park(same, 151, true)
 			})
 		})
 	}
