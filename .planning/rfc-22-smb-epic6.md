@@ -135,12 +135,12 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 |---|-------------|------|--------|----------|
 | R15 | SMB handlers move bytes and know nothing of DCE/RPC; `smb/dcerpc/` imports no SMB package. | invariant | RFC 20 §3.1 | T6.2, T6.3 |
 | R16 | Each RPC interface is an `OpTable` keyed by opnum. | invariant | RFC 20 §3.1 | T6.2 |
-| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
+| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and, from T6.5 on, lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
 | R18 | A `READ` of an empty pipe is parked with at most a small-class reply, and returns what fits as a short read with `STATUS_SUCCESS`, the rest left for the next `READ`. | invariant | RFC 22 §3.3 | T6.3 |
 | R19 | Past 511 pending requests on a connection a new one is `STATUS_INSUFFICIENT_RESOURCES` at once, parked ones counted. | bound | RFC 22 §3.3, §18 | T6.3 |
 | R20 | A transceive or a peek that leaves data behind answers `STATUS_BUFFER_OVERFLOW`, which is not a failure in a chain. | invariant | RFC 22 §16.5 | T6.3 |
 | R29 | A session that ends has its trees removed, and with them its pipes. | MUST | RFC 22 §4.1 | T6.1b, T6.3 |
-| R30 | A pipe wait never parks: the three pipes are always available, and any other name is not found. | invariant | RFC 22 §5.2; MS-SMB2 3.3.5.15.10 | T6.3 |
+| R30 | A pipe wait never parks: the pipes served (R17) are always available, and any other name is not found. | invariant | RFC 22 §5.2; MS-SMB2 3.3.5.15.10 | T6.3 |
 | R21 | The parked pipe `READ` row. | test row | RFC 22 §16.6 | T6.3 |
 
 ### 3.3 The services
