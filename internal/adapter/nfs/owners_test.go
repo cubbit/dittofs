@@ -114,7 +114,7 @@ func dropsKeptReplies(t *testing.T, proposed bool) {
 
 	info.Proposal = nil
 	if proposed {
-		const left = time.Second // of the lease, as the client proposes itself again
+		const left = time.Second          // of the lease, as the client proposes itself again
 		swept := rn.Mem.Clock.Armed(left) // the sweep's next wait, for the lease's end
 		rn.Mem.Clock.Advance(leaseFor - left)
 		<-swept
