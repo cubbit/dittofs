@@ -90,8 +90,11 @@ func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget
 func (r *Registry) Connect(client netip.Addr, show func(sessions string)) *ConnSessions {
 	c := &ConnSessions{r: r, client: client, show: show, held: map[uint64]*Held{}}
 	c.signIns = gss.NewHeldExchanges(maxSetups, setupWait, r.room, client, func(k gss.Key) {
-		// The client went away: nothing is left at the service, so this waits for nothing.
-		_ = r.End(context.Background(), binary.BigEndian.Uint64([]byte(k)), false)
+		id := binary.BigEndian.Uint64([]byte(k))
+		if h := c.Held(id); h != nil && h.setup != nil { // and not one that is signed in anew, which stays as it is
+			// The client went away: nothing is left at the service, so this waits for nothing.
+			_ = r.End(context.Background(), id, false)
+		}
 	})
 	return c
 }
@@ -267,23 +270,36 @@ func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func(
 	return s, out, done, nil
 }
 
+// SignInAnew runs one leg of a sign-in of session, which is set up, on the client's
+// token in. It returns the server's token and, from the last leg, what the sign-in
+// established, for Renew. newMech makes the mechanism of the first leg. A session
+// has one such sign-in at a time on each connection, which waits for its next leg as
+// long as one of a session in setup does, outside their count, and leaves the
+// session as it is when none comes. gss.ErrTooManyExchanges is no room for it to
+// wait in, and any other error a sign-in that failed: neither ends the session.
+func (c *ConnSessions) SignInAnew(ctx context.Context, session uint64, newMech func() gss.Mechanism, in []byte) (out []byte, done *gss.Context, err error) {
+	return c.signIns.StepEstablished(ctx, signInKey(session), newMech, in)
+}
+
+// Renew is Registry.Renew.
+func (c *ConnSessions) Renew(s *Session) bool { return c.r.Renew(s) }
+
 // End ends a session the connection holds, in setup or set up, as Registry.End
 // does. It is core.ErrNoSession for one the connection does not hold.
 func (c *ConnSessions) End(ctx context.Context, session uint64, logoff bool) error {
 	if c.Held(session) == nil {
 		return core.ErrNoSession
 	}
-	c.signIns.Drop(signInKey(session))
 	return c.r.End(ctx, session, logoff)
 }
 
 // EndPrevious ends session previous, whatever connections hold it, as the loss of
 // them all does, if the user s signed in signed that one in too (MS-SMB2
-// 3.3.5.5.3), and returns once its cleanup is done. It leaves any other as it is
-// and says nothing of it, since a client may name a session it only guessed.
+// 3.3.5.5.3), and returns once its cleanup is done. It leaves any other as it is, s
+// too, and says nothing of it, since a client may name a session it only guessed.
 func (c *ConnSessions) EndPrevious(ctx context.Context, previous uint64, s *Session) {
 	p, _ := c.r.Find(previous)
-	if p == nil || p.Kind != SessionAuthenticated || s.Kind != SessionAuthenticated {
+	if p == nil || previous == s.ID || p.Kind != SessionAuthenticated || s.Kind != SessionAuthenticated {
 		return
 	}
 	if by := s.Proof.Evidence.Principal; by == (vfs.Principal{}) || by != p.Proof.Evidence.Principal {
@@ -380,11 +396,13 @@ func (c *ConnSessions) put(session uint64, h *Held) {
 	c.held[session] = h
 }
 
+// drop has the connection hold session no more, nor a sign-in of it.
 func (c *ConnSessions) drop(session uint64) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.held, session)
 	c.carried = slices.DeleteFunc(c.carried, func(id uint64) bool { return id == session })
+	c.mu.Unlock()
+	c.signIns.Drop(signInKey(session))
 }
 
 // tell tells show the sessions the connection carries now.

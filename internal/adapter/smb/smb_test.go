@@ -443,6 +443,13 @@ type echoResponse struct {
 // credits.
 func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, net.Conn) {
 	t.Helper()
+	srv, _ := echoServer(t, d, call)
+	return srv, ready(t, start(t, srv), credits)
+}
+
+// echoServer is serveEcho's server before it starts, and its sessions.
+func echoServer(t *testing.T, d adapter.Deps, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, *protocol.Registry) {
+	t.Helper()
 	h, sessions := handled(d)
 	tb := ops.Table(h)
 	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
@@ -452,7 +459,7 @@ func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv, ready(t, start(t, srv), credits)
+	return srv, sessions
 }
 
 // nodeEpoch is the node's epoch where a test names a session.

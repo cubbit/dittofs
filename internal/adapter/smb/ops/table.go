@@ -15,7 +15,10 @@ import (
 // STATUS_NOT_SUPPORTED. CANCEL has no row, since none reaches the table.
 func Table(h *Handlers) *core.OpTable {
 	codes := ioctls(ioctl.Table(&ioctl.Handlers{VFS: h.VFS, Installation: h.Installation}))
+	setup := core.Row(wire.CommandSessionSetup, "SESSION_SETUP", core.NeedsNegotiated, h.sessionSetup, core.Hooks[sessionSetupRequest]{Bound: sessionSetupBound})
+	setup.Expired = true // it renews the proof that has expired
 	rows := []*core.Op{
+		setup,
 		core.Row(wire.CommandTreeConnect, "TREE_CONNECT", core.NeedsSession, h.treeConnect),
 		core.Row(wire.CommandTreeDisconnect, "TREE_DISCONNECT", core.NeedsTree, h.treeDisconnect),
 		core.Row(wire.CommandCreate, "CREATE", core.NeedsTree, h.create),
@@ -26,7 +29,6 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
 		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
-		core.Row(wire.CommandSessionSetup, "SESSION_SETUP", core.NeedsNegotiated, h.sessionSetup, core.Hooks[sessionSetupRequest]{Bound: sessionSetupBound}),
 		core.Row(wire.CommandLogoff, "LOGOFF", core.NeedsNegotiated, h.logoff), // a session in setup is ended too
 		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
 	}
@@ -37,8 +39,8 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandNegotiate, "NEGOTIATE", core.NeedsNothing, h.negotiate, core.Hooks[negotiateRequest]{Bound: negotiateBound}),
 		core.Row(protocol.OpMultiProtocol, "MULTI_PROTOCOL_NEGOTIATE", core.NeedsNothing, h.multiProtocol),
 	)...)
-	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandSessionSetup, wire.CommandTreeConnect} {
-		t.Ops[setup].Unannounced = true
+	for _, op := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandSessionSetup, wire.CommandTreeConnect} {
+		t.Ops[op].Unannounced = true
 	}
 	for _, maker := range []uint32{wire.CommandSessionSetup, wire.CommandTreeConnect, wire.CommandCreate} {
 		t.Ops[maker].FailsRelated = true
