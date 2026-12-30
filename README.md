@@ -13,7 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-orange?style=flat)](https://github.com/cubbit/dittofs)
 
-[![Tests](https://github.com/cubbit/dittofs/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/cubbit/dittofs/actions/workflows/tests.yml)
+[![Tests](https://github.com/cubbit/dittofs/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/cubbit/dittofs/actions/workflows/tests.yml?query=branch%3Amain)
 [![Line coverage, weekly](https://codecov.io/gh/cubbit/dittofs/branch/develop/graph/badge.svg "Line coverage, weekly")](https://app.codecov.io/gh/cubbit/dittofs)
 
 **A modular virtual filesystem written entirely in Go**
