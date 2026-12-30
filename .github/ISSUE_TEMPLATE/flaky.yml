@@ -9,6 +9,9 @@ body:
         Rules: `.github/instructions/issue-opening.instructions.md`. Search first, closed issues
         included, by the test's name. Set the board Priority from
         `docs/internals/priorities.md` (Testing) once the issue is open.
+
+        A P0 bug must also have a line `Introduced by commit: <sha>` in its body, before its fix
+        merges at the latest.
   - type: textarea
     id: fields
     attributes:
