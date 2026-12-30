@@ -87,12 +87,24 @@ type journalQueue struct {
 	loop    Loop
 	sources [workSources]workSource
 	dirtied atomic.Int64 // the Dirty events
+	ticks   atomic.Int64 // the age ticks
+	tick    ageTick
 
 	// mu guards the fields below. It is held across a re-send and a cancel,
 	// so a share dropped is sent nothing more, and across no Rebuild.
 	mu      sync.Mutex
 	claimed bool
 	shares  map[entity.ShardID]*queueShare
+	// ticking is closed as the age tick under way ends; nil before the first.
+	ticking chan struct{}
+}
+
+// ageTick is the goroutine that runs a journal's age ticks.
+type ageTick struct {
+	ctx    context.Context // ended as a stop of the queue begins
+	cancel context.CancelFunc
+	wake   chan struct{} // holds one request to read the shares' maximum ages again
+	loop   sync.WaitGroup
 }
 
 // queueShare is what a journal's queue knows of one share.
@@ -126,7 +138,11 @@ func newJournalQueue(e *Engine, dir string) *journalQueue {
 		e:      e,
 		loop:   e.d.Watch("engine.sched." + dir),
 		shares: map[entity.ShardID]*queueShare{},
+		tick: ageTick{
+			wake: make(chan struct{}, 1),
+		},
 	}
+	q.tick.ctx, q.tick.cancel = context.WithCancel(context.Background())
 	q.sched = workqueue.New(e.d.Clock, q.loop)
 
 	total := func(i int) int {
@@ -293,6 +309,7 @@ func (q *journalQueue) beginAdd(b *binding) (*queueShare, error) {
 	case s == nil:
 		s = &queueShare{b: b}
 		q.shares[b.share.Shard] = s
+		q.wakeTick()
 	case s.dropped:
 		return nil, nil
 	case s.adding:
@@ -443,9 +460,10 @@ func (q *journalQueue) apply() {
 // drop ends the work of b's share: its entries go, its runs' ctxs end, and it
 // is sent nothing more. It waits for no run.
 //
-// decision: the share's handle is closed right after, with a run perhaps
-// still in flight, as no run touches a handle. Wait for the share's runs
-// before that close once one does.
+// decision: the share's handle is closed right after, with a run or an age tick
+// perhaps still in flight. No run touches a handle, and a tick only asks it for
+// the share's dirty files, a list in memory that a closed handle still answers.
+// Wait for the share's runs before that close once one touches the handle.
 func (q *journalQueue) drop(b *binding) {
 	if q == nil {
 		return
@@ -468,6 +486,7 @@ func (q *journalQueue) drop(b *binding) {
 	}
 
 	q.mu.Unlock()
+	q.wakeTick()
 
 	if f := q.e.work.dropped.Load(); f != nil {
 		(*f)(shard)
@@ -491,42 +510,62 @@ func (q *journalQueue) bindingOf(shard entity.ShardID) *binding {
 // for room in the queue (RFC 8 §6.1). A file it does not offer, or that finds
 // its shard's part of the queue full, stays in the journal's dirty list.
 func (q *journalQueue) dirty(b *binding, f dirtyFile, now time.Time) {
-	if q == nil {
+	if q == nil || q.e.losesEvent(eventDirty) {
 		return
 	}
 
 	q.dirtied.Add(1)
+	q.offer(b, now, f)
+}
 
+// offer posts those of files, dirty files of b's share, that offloadDue finds
+// due, the oldest first, until the queue refuses one: the share's part of it
+// is full, and an age tick finds the rest again.
+func (q *journalQueue) offer(b *binding, now time.Time, files ...dirtyFile) {
 	stats := journalStats{
 		Workers: q.e.uploadWorkers,
 	}
-	if len(offloadDue(now, stats, []shareView{b.offloadView(f)})) == 0 {
-		return
-	}
-
-	q.post(offloadWork, workKey(b.share.Shard, kindOffload, f.ID))
-}
-
-// offloadView is b's share with files as offloadDue reads it.
-func (b *binding) offloadView(files ...dirtyFile) shareView {
-	return shareView{
+	view := shareView{
 		Share:  b.share.ID,
 		MaxAge: b.settings.Load().MaxAge,
 		Target: blockTarget,
 		Files:  files,
 	}
+
+	for _, pass := range offloadDue(now, stats, []shareView{view}) {
+		for _, f := range pass.Files {
+			if !q.post(offloadWork, workKey(b.share.Shard, kindOffload, f.ID)) {
+				return
+			}
+		}
+	}
 }
 
 // post offers one key to source i on behalf of an event, and times the wait
-// for the scheduler's lock. A key the scheduler refuses is not kept: the
-// source finds that work again by itself.
-func (q *journalQueue) post(i int, key workqueue.Key) {
+// for the scheduler's lock. It reports false for a key the scheduler refused,
+// which is not kept: the source finds that work again by itself.
+func (q *journalQueue) post(i int, key workqueue.Key) bool {
 	start := q.e.d.Clock.Elapsed()
 
-	q.sched.Post(q.sources[i].id, workqueue.Item{
+	kept := q.sched.Post(q.sources[i].id, workqueue.Item{
 		Key: key,
 	})
 	q.e.queueWaits.record(q.e.d.Clock.Elapsed() - start)
+
+	return kept
+}
+
+// The events of a work queue, as Stats counts them.
+const (
+	eventDirty   = "dirty"
+	eventAgeTick = "age_tick"
+)
+
+// losesEvent asks a test's seam whether to lose an event of a work queue.
+func (e *Engine) losesEvent(event string) bool {
+	f := e.seams.dropping.Load()
+
+	return f != nil && (*f)(event)
 }
 
 // events is how many events of each kind were posted.
@@ -536,21 +575,180 @@ func (q *journalQueue) events() map[string]int64 {
 	}
 
 	return map[string]int64{
-		"dirty": q.dirtied.Load(),
+		eventDirty:   q.dirtied.Load(),
+		eventAgeTick: q.ticks.Load(),
 	}
 }
 
-// whatWorkQueue names the join of a journal's work scheduler.
-const whatWorkQueue = "the work queue"
+// startTick starts the age tick, once the scheduler started. After a stop it
+// starts none: a late attach's adds may end after Close stopped the queue.
+func (q *journalQueue) startTick() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 
-// stop stops the scheduler, joins its runs within the bound b and closes its
-// loop. It reports false when a run is still held at the end of b: the loop
-// then stays open, so liveness fails for as long as the run holds the
-// journal, and a later stop joins again.
-func (q *journalQueue) stop(b *stopBound) bool {
-	if q == nil {
-		return true
+	if q.tick.ctx.Err() != nil {
+		return
 	}
+
+	q.tick.loop.Add(1)
+
+	go q.runTicks()
+}
+
+// wakeTick has the age tick read the shares' maximum ages again: a share was
+// bound or dropped, or its maximum age changed. It never blocks.
+func (q *journalQueue) wakeTick() {
+	if q == nil {
+		return
+	}
+
+	select {
+	case q.tick.wake <- struct{}{}:
+	default:
+	}
+}
+
+// runTicks runs an age tick each tickPeriod until the queue stops.
+//
+// decision: one tick serves every share of the journal, at a quarter of the
+// smallest offload.max_age among those bound, where RFC 8 §6.1 runs one timer
+// per journal and the setting is a share's: each share's files are offered
+// within its own age plus a quarter of it, and those of a share with a larger
+// age no later. A smaller period is taken at once, but never puts off a tick
+// already nearer, and a larger one is taken at the next tick. Its cost is the
+// journal's dirty files once for each share, as the journal walks its whole
+// list to answer for one. Give each share its own tick if those of a share with
+// a short age are seen to hold up another's offload.
+func (q *journalQueue) runTicks() {
+	defer q.tick.loop.Done()
+
+	var (
+		timer <-chan struct{} // nil while no tick is armed
+		due   time.Duration   // when the armed tick runs, on the clock's Elapsed
+	)
+
+	for {
+		period := q.tickPeriod()
+		now := q.e.d.Clock.Elapsed()
+
+		switch {
+		case period == 0:
+			timer = nil
+		case timer == nil || now+period < due:
+			timer, due = q.e.d.Clock.After(period), now+period
+		}
+
+		select {
+		case <-q.tick.ctx.Done():
+			return
+		case <-q.tick.wake:
+		case <-timer:
+			timer = nil
+
+			q.ageTick()
+		}
+	}
+}
+
+// tickPeriod is a quarter of the smallest maximum age among the shares bound,
+// and 0 when none is.
+func (q *journalQueue) tickPeriod() time.Duration {
+	var smallest time.Duration
+
+	for _, b := range q.bound() {
+		if age := b.settings.Load().MaxAge; smallest == 0 || age < smallest {
+			smallest = age
+		}
+	}
+
+	if smallest == 0 {
+		return 0
+	}
+
+	return max(smallest/4, 1) // an age under 4 ns still has a period
+}
+
+// bound is the bindings of the shares not dropped, those whose add failed
+// included.
+func (q *journalQueue) bound() []*binding {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	bs := make([]*binding, 0, len(q.shares))
+
+	for _, s := range q.shares {
+		if s.b != nil {
+			bs = append(bs, s.b)
+		}
+	}
+
+	return bs
+}
+
+// ageTick offers each bound share's due files as the journal lists them, so a
+// file whose write's event was lost or refused is still offered (RFC 8 §6.1).
+// It holds no lock of the queue while it reads the journal or posts.
+func (q *journalQueue) ageTick() {
+	ended := make(chan struct{})
+	defer close(ended)
+
+	q.mu.Lock()
+
+	if q.tick.ctx.Err() != nil {
+		q.mu.Unlock()
+
+		return
+	}
+
+	q.ticking = ended
+	q.mu.Unlock()
+
+	if q.e.losesEvent(eventAgeTick) {
+		return
+	}
+
+	q.ticks.Add(1)
+
+	for _, b := range q.bound() {
+		if q.tick.ctx.Err() != nil {
+			return
+		}
+
+		var files []dirtyFile
+
+		for f, oldest := range b.h.DirtyFiles() {
+			id := entity.FileID(f.Bytes())
+			files = append(files, dirtyFile{
+				ID:     id,
+				Dirty:  q.e.files.stagedBytes(id),
+				Oldest: oldest,
+			})
+		}
+
+		q.offer(b, q.e.d.Clock.Now(), files...)
+	}
+}
+
+// The joins of a journal's work queue: its scheduler's and its age tick's.
+const (
+	whatWorkQueue = "the work queue"
+	whatAgeTick   = "the age tick"
+)
+
+// stop stops the age tick and the scheduler, joins the scheduler's runs and
+// then the tick under way within the bound b, and closes the scheduler's loop.
+// It answers "" once all ended, or names what is still held at the end of b:
+// the loop then stays open, so liveness fails for as long as a run or a tick
+// holds the journal, and a later stop joins again.
+func (q *journalQueue) stop(b *stopBound) string {
+	if q == nil {
+		return ""
+	}
+
+	q.mu.Lock()
+	q.tick.cancel()
+	ticking := q.ticking
+	q.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -571,12 +769,17 @@ func (q *journalQueue) stop(b *stopBound) bool {
 	}
 
 	if err != nil {
-		return false
+		return whatWorkQueue
 	}
 
+	if ticking != nil && !b.join(ticking, whatAgeTick) {
+		return whatAgeTick
+	}
+
+	q.tick.loop.Wait() // with no tick under way, its goroutine ends at once
 	q.loop.Close()
 
-	return true
+	return ""
 }
 
 // stats is the figures of each source, by its name and then by shard, and the
@@ -607,8 +810,9 @@ func (q *journalQueue) stats() (
 }
 
 // addShares adds each share bs serves to q, their journal's, and then starts
-// q's scheduler when the caller claimed it. A failed add is logged, and the
-// other shares go on. It reports false when a Close cut an add short.
+// q's scheduler and age tick when the caller claimed it. A failed add is
+// logged, and the other shares go on. It reports false when a Close cut an add
+// short.
 //
 // decision: a share whose add failed stays published and served: its writes
 // are safe in the journal, and only their offload waits. A Bind of the share
@@ -649,13 +853,14 @@ func (e *Engine) addShares(q *journalQueue, claimed bool, bs bindings) bool {
 		// Wait for that add here if a run ever needs every share of the
 		// journal in first.
 		q.sched.Start()
+		q.startTick()
 	}
 
 	return whole
 }
 
 // addShare adds the share b binds to its journal's work queue, for a Bind of
-// it, and starts the scheduler if no one claimed it before.
+// it, and starts the scheduler and the age tick if no one claimed them before.
 func (e *Engine) addShare(b *binding) error {
 	q := b.gc.queue
 	claimed := q.claim()
@@ -664,6 +869,7 @@ func (e *Engine) addShare(b *binding) error {
 
 	if claimed {
 		q.sched.Start()
+		q.startTick()
 	}
 
 	if err != nil {
@@ -727,9 +933,9 @@ func (o *offloadSource) Rebuild(
 // Run answers every item Done and uploads nothing.
 //
 // decision: no offload pass runs yet, so a file handed to Run stays dirty in
-// the journal, and only its next write, or the next Rebuild of its share,
-// offers it again. It touches no handle, so a Drop may close one while it
-// runs. Both end when the pass is Run's body.
+// the journal, and each age tick that finds it due offers it again. It touches
+// no handle, so a Drop may close one while it runs. Both end when the pass is
+// Run's body.
 func (o *offloadSource) Run(
 	ctx context.Context,
 	batch []workqueue.Item,

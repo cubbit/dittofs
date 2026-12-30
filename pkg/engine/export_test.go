@@ -870,6 +870,12 @@ func WorkKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
 	return workKey(shard, kind, file)
 }
 
+// OnQueueEvent sets f to be asked, once per event of a work queue, whether to
+// lose that event: "dirty" or "age_tick".
+func (e *Engine) OnQueueEvent(f func(event string) bool) {
+	e.seams.dropping.Store(&f)
+}
+
 // OnWorkTenant sets f to run before each SetTenant of a work queue, with its
 // ctx, its source's name and what it sends. It answers nothing.
 func (e *Engine) OnWorkTenant(

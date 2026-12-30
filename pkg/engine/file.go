@@ -338,10 +338,6 @@ func (fe *fileEntry) oldestWrite(now time.Time) time.Time {
 
 // stagedBytes is f's staged bytes, read under its entry's lock; zero when f
 // has no entry.
-//
-// decision: reached only from a test until the offload source, which fills
-// each dirty file's bytes from it, lands; it is here so Write's count has
-// its reader beside it.
 func (fs *files) stagedBytes(f entity.FileID) int64 {
 	fe := fs.lockOf(f)
 	if fe == nil {

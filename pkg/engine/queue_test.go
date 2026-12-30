@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -1747,12 +1748,15 @@ func TestAWriteOffersAFileWithAnOldPendingWrite(t *testing.T) {
 }
 
 // Every write returns while the offload source holds all the entries it may,
-// each in a run or behind one.
+// each in a run or behind one. The files refused for want of room are offered
+// by the first age tick that finds some, long before their maximum age, as a
+// tick knows how many bytes each holds.
 func TestAWriteNeverWaitsForTheQueue(t *testing.T) {
 	const total = 8
 
 	workBubble(t, 1, func(t *testing.T, r *workRig) {
 		s := r.shares[0]
+		s.Settings.MaxAge = 5 * time.Second
 		release := newGate(t)
 
 		r.e.SetWorkTotals(total, 0)
@@ -1763,8 +1767,11 @@ func TestAWriteNeverWaitsForTheQueue(t *testing.T) {
 		})
 		r.start(t, s)
 
+		files := make([]journal.FileID, 0, 2*total)
+
 		for i := range 2 * total {
 			f := r.create(t, s)
+			files = append(files, journal.NewFileID(f))
 			out := async(func() error {
 				return r.write(s, f, blockBytes)
 			})
@@ -1778,6 +1785,18 @@ func TestAWriteNeverWaitsForTheQueue(t *testing.T) {
 		if n := got.Pending + got.Running; n != total {
 			t.Errorf("the offload source holds %d entries, want its total of %d", n, total)
 		}
+
+		release.open()
+		synctest.Wait()
+
+		// The runs above are over, so their files leave the dirty list, as a
+		// pass that uploads them will have them do.
+		for f := range r.delivered(s) {
+			r.offload(t, s, f, blockBytes)
+		}
+
+		r.step(s.Settings.MaxAge / 4)
+		r.wantDelivered(t, "the first tick with room", s, files...)
 	})
 }
 
@@ -1808,6 +1827,539 @@ func TestStatsCountsTheDirtyEventsAndTheirPosts(t *testing.T) {
 			if got := st.WorkQueueLockWaits.Count; got != c.waits {
 				t.Errorf("write %d: %d waits for the queue's lock, want %d", i, got, c.waits)
 			}
+		}
+	})
+}
+
+// step moves the clock d on once every timer due by then is armed, and waits
+// for what that starts.
+func (r *workRig) step(d time.Duration) {
+	synctest.Wait()
+	r.clock.Advance(d)
+	synctest.Wait()
+}
+
+// wantTicks fails unless the journal's age tick ran n times so far.
+func (r *workRig) wantTicks(t *testing.T, when string, n int64) {
+	t.Helper()
+	synctest.Wait()
+
+	if got := r.e.Stats().Journals[bubbleDevice].QueueEvents["age_tick"]; got != n {
+		t.Errorf("%s: %d age ticks, want %d", when, got, n)
+	}
+}
+
+// aged is share i of r with maxAge as its offload.max_age.
+func (r *workRig) aged(i int, maxAge time.Duration) engine.Share {
+	s := r.shares[i]
+	s.Settings.MaxAge = maxAge
+
+	return s
+}
+
+// bind binds share s.
+func (r *workRig) bind(t *testing.T, s engine.Share) {
+	t.Helper()
+
+	if err := r.e.Bind(context.Background(), s); err != nil {
+		t.Fatalf("Bind = %v", err)
+	}
+
+	synctest.Wait()
+}
+
+// small writes one byte to a new file of share s.
+func (r *workRig) small(t *testing.T, s engine.Share) journal.FileID {
+	t.Helper()
+
+	f := r.create(t, s)
+	if err := r.write(s, f, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	return journal.NewFileID(f)
+}
+
+// offload marks the first n bytes of file f of the served share s offloaded.
+func (r *workRig) offload(t *testing.T, s engine.Share, f journal.FileID, n int64) {
+	t.Helper()
+
+	h, err := r.rec.FakeJournal.Share(s.Tag, s.Limit, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	captures := []journal.Capture{
+		{
+			ID:      f,
+			Through: journal.Version{Counter: unitLimit},
+		},
+	}
+
+	err = h.OffloadMany(context.Background(), captures, 0, 0, func(
+		_ context.Context,
+		_ []journal.Offer,
+		report func(journal.FileID, []journal.Extent) error,
+	) error {
+		all := journal.Extent{
+			Off: 0,
+			Len: n,
+		}
+
+		return report(f, []journal.Extent{all})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file with few bytes is offered once its oldest one reaches the share's
+// maximum age, under the key a write gives it, and again at each tick until its
+// bytes are offloaded.
+func TestAnAgeTickOffersAFileUntilItIsOffloaded(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.aged(0, 4*time.Second)
+		r.start(t, s)
+
+		f := r.small(t, s)
+		key := engine.WorkKey(s.Shard, engine.KindOffload, f.Bytes())
+
+		r.step(time.Second)
+		r.step(time.Second)
+		r.step(time.Second)
+		r.wantKeys(t, "before the maximum age")
+
+		r.step(time.Second)
+		r.wantKeys(t, "at the maximum age", key)
+
+		r.step(time.Second)
+		r.wantKeys(t, "one tick later", key, key)
+
+		r.step(time.Second)
+		r.wantKeys(t, "two ticks later", key, key, key)
+
+		r.offload(t, s, f, 1)
+		r.step(time.Second)
+		r.wantKeys(t, "offloaded", key, key, key)
+	})
+}
+
+// A tick offers each share's oldest files until that share's part of the queue
+// is full: the first refusal ends that share's posts and no other's.
+func TestAnAgeTickOffersTheOldestFilesOfEachShare(t *testing.T) {
+	workBubble(t, 2, func(t *testing.T, r *workRig) {
+		shares := []engine.Share{r.aged(0, 4*time.Second), r.aged(1, 4*time.Second)}
+		release := newGate(t)
+
+		r.e.SetWorkTotals(4, 0) // two entries for each share
+		r.set(func() {
+			r.onRun = func() {
+				<-release.release
+			}
+		})
+		r.start(t, shares...)
+		r.step(time.Second)
+
+		files := map[entity.ShardID][]journal.FileID{}
+
+		// Written after the tick at 1 s, so the one at 5 s finds none due and the
+		// one at 6 s finds all of them.
+		for range 4 {
+			r.step(100 * time.Millisecond)
+
+			for _, s := range shares {
+				files[s.Shard] = append(files[s.Shard], r.small(t, s))
+			}
+		}
+
+		r.step(600 * time.Millisecond)
+
+		for range 3 {
+			r.step(time.Second)
+		}
+
+		for _, s := range shares {
+			r.wantDelivered(t, "at 5 s", s)
+		}
+
+		r.step(time.Second)
+
+		for _, s := range shares {
+			r.wantDelivered(t, "at 6 s", s, files[s.Shard][:2]...)
+		}
+
+		// Three posts for each share: its two entries and the one refused.
+		if got := r.e.Stats().WorkQueueLockWaits.Count; got != 6 {
+			t.Errorf("the tick at 6 s made %d posts, want 6", got)
+		}
+	})
+}
+
+// Whatever events are lost, each dirty file is offered by the first age tick
+// that runs once the file is as old as its share's maximum age: the ticks read
+// the journal, not the events.
+func TestALostEventDelaysAFileAndNeverLosesIt(t *testing.T) {
+	const (
+		maxAge = 4 * time.Second
+		period = maxAge / 4
+		steps  = 4 // writes in each period
+	)
+
+	for seed := range uint64(20) {
+		t.Run(fmt.Sprintf("seed %d", seed+1), func(t *testing.T) {
+			workBubble(t, 1, func(t *testing.T, r *workRig) {
+				rng := rand.New(rand.NewPCG(seed+1, 0))
+				s := r.aged(0, maxAge)
+
+				var (
+					mu                   sync.Mutex
+					ticks                int
+					ranAt                time.Duration // the last tick that was not lost
+					lostDirty, lostTicks int
+				)
+
+				r.e.OnQueueEvent(func(event string) bool {
+					mu.Lock()
+					defer mu.Unlock()
+
+					if event == "dirty" {
+						lost := rng.IntN(2) == 0
+						if lost {
+							lostDirty++
+						}
+
+						return lost
+					}
+
+					ticks++
+
+					if ticks%3 == 0 && rng.IntN(2) == 0 {
+						lostTicks++
+
+						return true
+					}
+
+					ranAt = r.clock.Elapsed()
+
+					return false
+				})
+				r.start(t, s)
+
+				written := map[journal.FileID]time.Duration{}
+
+				for i := range 20 * steps {
+					written[r.small(t, s)] = r.clock.Elapsed()
+					r.step(period / steps)
+
+					mu.Lock()
+					asked, ran := ticks, ranAt
+					mu.Unlock()
+
+					if want := (i + 1) / steps; asked != want {
+						t.Fatalf("%d ticks after %v, want %d", asked, r.clock.Elapsed(), want)
+					}
+
+					got := r.delivered(s)
+
+					for f, at := range written {
+						if at+maxAge <= ran && got[f] == 0 {
+							t.Fatalf(
+								"a file written at %v was not offered by the tick at %v",
+								at,
+								ran,
+							)
+						}
+					}
+				}
+
+				if lostDirty == 0 || lostTicks == 0 {
+					t.Fatalf(
+						"lost %d writes' events and %d ticks, want some of each",
+						lostDirty,
+						lostTicks,
+					)
+				}
+
+				got := r.e.Stats().Journals[bubbleDevice].QueueEvents["dirty"]
+				if want := int64(len(written) - lostDirty); got != want {
+					t.Errorf("%d dirty events, want the %d not lost", got, want)
+				}
+
+				r.wantTicks(t, "those not lost", int64(ticks-lostTicks))
+			})
+		})
+	}
+}
+
+// The tick runs each quarter of the smallest maximum age among the shares
+// bound, read again at each tick: the share that set it dropped, the tick
+// already armed runs and the next follows the share left.
+func TestTheAgeTickFollowsTheSmallestMaximumAge(t *testing.T) {
+	workBubble(t, 2, func(t *testing.T, r *workRig) {
+		short, long := r.aged(0, 4*time.Second), r.aged(1, time.Minute)
+		r.start(t, short, long)
+
+		for i := range int64(3) {
+			r.step(time.Second)
+			r.wantTicks(t, "both bound", i+1)
+		}
+
+		if err := r.drop(short); err != nil {
+			t.Fatal(err)
+		}
+
+		r.step(time.Second)
+		r.wantTicks(t, "the tick armed before the drop", 4)
+
+		for i := range int64(2) {
+			r.step(15*time.Second - 1)
+			r.wantTicks(t, "a period of the share left, less 1 ns", 4+i)
+			r.step(1)
+			r.wantTicks(t, "a period of the share left", 5+i)
+		}
+	})
+}
+
+// A Bind that lowers the smallest maximum age, of a new share or of a served
+// one, does not wait out the tick armed for the larger one, nor delays a tick
+// already nearer.
+func TestABindBringsTheAgeTickForward(t *testing.T) {
+	for name, c := range map[string]struct {
+		share       int           // the share bound with 4 s
+		before      time.Duration // since the tick was armed, 15 s ahead
+		first, next time.Duration
+	}{
+		"a new share":    {1, time.Second, time.Second, time.Second},
+		"a served share": {0, time.Second, time.Second, time.Second},
+		"a nearer tick is armed": {
+			1, 14500 * time.Millisecond, 500 * time.Millisecond, time.Second,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workBubble(t, 2, func(t *testing.T, r *workRig) {
+				r.start(t, r.aged(0, time.Minute))
+				r.step(c.before)
+				r.bind(t, r.aged(c.share, 4*time.Second))
+				r.wantTicks(t, "bound", 0)
+
+				r.step(c.first - 1)
+				r.wantTicks(t, "1 ns before the first tick", 0)
+				r.step(1)
+				r.wantTicks(t, "the first tick", 1)
+				r.step(c.next)
+				r.wantTicks(t, "the next tick", 2)
+			})
+		})
+	}
+}
+
+// A journal whose last share was dropped has no tick, and the next share bound
+// to it brings one.
+func TestAJournalWithNoShareHasNoAgeTick(t *testing.T) {
+	workBubble(t, 2, func(t *testing.T, r *workRig) {
+		s := r.aged(0, 4*time.Second)
+		r.start(t, s)
+		r.step(time.Second)
+		r.wantTicks(t, "bound", 1)
+
+		if err := r.drop(s); err != nil {
+			t.Fatal(err)
+		}
+
+		r.pass(10 * time.Minute)
+		r.wantTicks(t, "no share bound", 1)
+
+		r.bind(t, r.aged(1, 4*time.Second))
+		r.step(time.Second)
+		r.wantTicks(t, "another share bound", 2)
+	})
+}
+
+// Each way a journal gets its first shares starts its tick, and none before
+// every share is in the queue, but for one a concurrent Bind is still adding.
+func TestTheAgeTickStartsOnceTheSharesAreIn(t *testing.T) {
+	t.Run("a late attach", func(t *testing.T) {
+		workBubble(t, 1, func(t *testing.T, r *workRig) {
+			r.startRefused(t, r.aged(0, 4*time.Second))
+			r.attachLate()
+			r.wantTicks(t, "attached", 0)
+			r.step(time.Second)
+			r.wantTicks(t, "a period later", 1)
+		})
+	})
+
+	t.Run("a Bind", func(t *testing.T) {
+		workBubble(t, 1, func(t *testing.T, r *workRig) {
+			r.start(t)
+			r.bind(t, r.aged(0, 4*time.Second))
+			r.step(time.Second)
+			r.wantTicks(t, "a period later", 1)
+		})
+	})
+
+	t.Run("a Start", func(t *testing.T) {
+		workBubble(t, 2, func(t *testing.T, r *workRig) {
+			var first *entity.ShardID
+
+			g, _ := r.heldSend(t, func(s workSend) bool {
+				if first == nil {
+					first = &s.shard
+				}
+
+				return s.shard != *first
+			})
+
+			started := async(func() error {
+				return r.e.Start(context.Background(),
+					[]engine.Share{r.aged(0, 4*time.Second), r.aged(1, 4*time.Second)})
+			})
+
+			reachedGate(t, "the second share's add", g)
+			r.pass(10 * time.Minute)
+			r.wantTicks(t, "an add held", 0)
+
+			g.open()
+
+			if err := returned(t, "Start", started); err != nil {
+				t.Fatalf("Start = %v", err)
+			}
+
+			synctest.Wait()
+			r.step(time.Second)
+			r.wantTicks(t, "a period after the last add", 1)
+		})
+	})
+}
+
+// Each file a tick posts is one wait for the queue's lock.
+func TestStatsCountsTheAgeTicksPosts(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.aged(0, 4*time.Second)
+		r.start(t, s)
+
+		for range 3 {
+			r.small(t, s)
+		}
+
+		for i, want := range []int64{0, 0, 0, 3} {
+			r.step(time.Second)
+			r.wantTicks(t, "each period", int64(i+1))
+
+			if got := r.e.Stats().WorkQueueLockWaits.Count; got != want {
+				t.Errorf("tick %d: %d waits for the queue's lock, want %d", i+1, got, want)
+			}
+		}
+	})
+}
+
+// Close waits for the tick it finds under way before it closes the journal the
+// tick reads. One held past the stop bound is named, the journal left open, and
+// the next Close joins it.
+func TestCloseJoinsTheAgeTick(t *testing.T) {
+	for name, late := range map[string]bool{
+		"within the bound": false,
+		"past the bound":   true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			workBubble(t, 1, func(t *testing.T, r *workRig) {
+				g := newGate(t)
+
+				r.e.OnQueueEvent(func(string) bool {
+					close(g.entered)
+					<-g.release
+
+					return false
+				})
+				r.start(t, r.aged(0, 4*time.Second))
+				r.step(time.Second)
+				reachedGate(t, "the tick", g)
+
+				closed := closing(r.e, context.Background())
+
+				synctest.Wait()
+
+				if late {
+					r.clock.Advance(engine.StopBoundDefault)
+
+					err := returned(t, "Close", closed)
+					if !unavailable(err) || !strings.Contains(err.Error(), "the age tick") {
+						t.Errorf("Close = %v, want ErrUnavailable naming the age tick", err)
+					}
+				}
+
+				if got := r.ev.list(); len(got) != 0 {
+					t.Errorf("closes %v under a tick that still reads the journal, want none", got)
+				}
+
+				g.open()
+				synctest.Wait()
+
+				if late {
+					closed = closing(r.e, context.Background())
+				}
+
+				if err := returned(t, "Close", closed); err != nil {
+					t.Errorf("Close once the tick ended = %v, want nil", err)
+				}
+
+				if got := r.ev.list(); !slices.Contains(got, "journal close") {
+					t.Errorf("closes %v once the tick ended, want the journal's", got)
+				}
+			})
+		})
+	}
+}
+
+// A late attach whose adds end after Close stopped the queue runs no tick: it
+// would read a closed journal.
+func TestALateAttachStartsNoAgeTickAfterClose(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		g := newGate(t)
+		stopped := make(chan struct{})
+
+		var ticks atomic.Int64
+
+		r.e.OnQueueEvent(func(string) bool {
+			ticks.Add(1)
+
+			return false
+		})
+		r.set(func() {
+			r.onRebuild = func(entity.ShardID) {
+				close(g.entered)
+				<-g.release
+			}
+		})
+		r.e.OnJoining(func(what string) {
+			if what == "a retried open or the salvage loop" {
+				close(stopped)
+			}
+		})
+
+		r.startRefused(t, r.aged(0, 4*time.Second))
+		r.attachLate()
+		reachedGate(t, "the late attach's Rebuild", g)
+
+		closed := closing(r.e, context.Background())
+
+		synctest.Wait()
+
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("Close has not stopped the work queue")
+		}
+
+		g.open()
+
+		if err := returned(t, "Close", closed); err != nil {
+			t.Errorf("Close = %v, want nil", err)
+		}
+
+		r.pass(10 * time.Minute)
+
+		if n := ticks.Load(); n != 0 {
+			t.Errorf("%d age ticks on a closed engine, want 0", n)
 		}
 	})
 }
