@@ -252,6 +252,75 @@ func TestLookupAnswer(t *testing.T) {
 	}
 }
 
+// An entry holds a name only when a value of the attribute searched equals it
+// as RFC 18 §4.6 compares names, whichever attribute the record names; an
+// entry answered without that attribute, and a question by another key, are
+// left as the directory matched them.
+func TestMisnamed(t *testing.T) {
+	ad, posix := directory.Record{}, directory.Record{Schema: directory.SchemaRFC2307}
+	upn := directory.Record{UserNameAttr: "userPrincipalName"}
+	oid := directory.Record{UserNameAttr: "1.2.840.113556.1.4.221"}
+	type attrs = map[string][]string
+	for _, tc := range []struct {
+		name  string
+		rec   directory.Record
+		by    directory.Key
+		value string
+		attrs attrs
+		want  bool
+	}{
+		{"the same name", ad, directory.ByUserName, "alice", attrs{"sAMAccountName": {"alice"}}, false},
+		{"another case, attribute included", ad, directory.ByUserName, "ALICE", attrs{"samaccountname": {"alice"}}, false},
+		{"the Kelvin sign for k", ad, directory.ByUserName, "\u212Aim", attrs{"sAMAccountName": {"kim"}}, false},
+		{"an accented name, the same", ad, directory.ByUserName, "JOS\u00C9", attrs{"sAMAccountName": {"jos\u00E9"}}, false},
+		{"an accent apart", ad, directory.ByUserName, "jose", attrs{"sAMAccountName": {"jos\u00E9"}}, true},
+		{"composed and decomposed", ad, directory.ByUserName, "jose\u0301", attrs{"sAMAccountName": {"jos\u00E9"}}, true},
+		{"a full-width letter", ad, directory.ByUserName, "\uFF41lice", attrs{"sAMAccountName": {"alice"}}, true},
+		{"a machine's name, a full-width $", ad, directory.ByUserName, "build01\uFF04", attrs{"sAMAccountName": {"build01$"}}, true},
+		{"a machine's name", ad, directory.ByUserName, "BUILD01$", attrs{"sAMAccountName": {"build01$"}}, false},
+		{"a group", ad, directory.ByGroupName, "finance", attrs{"sAMAccountName": {"Finance"}}, false},
+		{"a group, an accent apart", posix, directory.ByGroupName, "equipe", attrs{"cn": {"\u00E9quipe"}, "uid": {"equipe"}}, true},
+		{"a UPN whose prefix is not the account name", upn, directory.ByUserName, "alice.smith@corp.example",
+			attrs{"userPrincipalName": {"Alice.Smith@corp.example"}, "sAMAccountName": {"asmith"}}, false},
+		{"a UPN, an accent apart", upn, directory.ByUserName, "jose@corp.example",
+			attrs{"userPrincipalName": {"jos\u00E9@corp.example"}, "sAMAccountName": {"jose@corp.example"}}, true},
+		{"a second uid", posix, directory.ByUserName, "asmith", attrs{"uid": {"alice", "asmith"}}, false},
+		{"neither uid", posix, directory.ByUserName, "jose", attrs{"uid": {"jos\u00E9", "joseph"}, "cn": {"jose"}}, true},
+		{"a cn under a language option", posix, directory.ByGroupName, "personnel",
+			attrs{"cn": {"staff"}, "cn;lang-fr": {"personnel"}}, false},
+		{"an attribute answered under another name", oid, directory.ByUserName, "alice", attrs{"sAMAccountName": {"alice"}}, false},
+		{"a uidNumber", posix, directory.ByUID, "1000", attrs{"uid": {"alice"}, "uidNumber": {"1000"}}, false},
+	} {
+		e := directory.Entry{Attrs: map[string][][]byte{}}
+		for k, vs := range tc.attrs {
+			for _, v := range vs {
+				e.Attrs[k] = append(e.Attrs[k], []byte(v))
+			}
+		}
+		if got := tc.rec.Misnamed(tc.by, []byte(tc.value), e); got != tc.want {
+			t.Errorf("%s: Misnamed(%q) over %v = %v, want %v", tc.name, tc.value, tc.attrs, got, tc.want)
+		}
+	}
+}
+
+// Of two entries a directory matches to one name, the one whose own name is
+// not equal to it is left out, so the other answers and the question is not
+// ambiguous.
+func TestLookupLeavesOutAnEntryOfAnotherName(t *testing.T) {
+	e := newEnv(t)
+	e.rec.UserNameAttr = "uid"
+	// The answer's first entry comes back named by its mail: matched as jose,
+	// its own name spelled with an accent.
+	e.d.AddUser(t, "a1", map[string][][]byte{"uid": {[]byte("jose")}, "mail": {[]byte("jos\u00E9")}})
+	want := e.d.AddUser(t, "a2", map[string][][]byte{"uid": {[]byte("jose")}})
+	f := e.faulty(t, sim.Rule{Op: "search", Key: "*(uid=jose)*", Action: sim.FaultAction{TearAfter: 1}})
+	f.TearAttr("mail", "uid")
+	a, ok, err := e.client(f.Dial).Lookup(context.Background(), directory.ByUserName, []byte("jose"))
+	if err != nil || !ok || a.DN != want {
+		t.Errorf("Lookup(jose) = %q, %v, %v; want %q alone", a.DN, ok, err, want)
+	}
+}
+
 // An rfc2307 directory's user is found by uid, and its entry ID is its
 // entryUUID.
 func TestLookupRFC2307(t *testing.T) {

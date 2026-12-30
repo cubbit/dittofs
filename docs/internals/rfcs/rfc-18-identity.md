@@ -2402,7 +2402,13 @@ what the user's `tokenGroups` holds.
   an NTLM or `lsarpc` name, an owner string's name, a SID — **MUST** be escaped
   as RFC 4515 requires, binary values as `\xx` escapes. A "who holds this"
   query answered by more than one entry fails `ErrUnavailable`, logged, and is
-  never bound: the name attribute may not be unique in every directory.
+  never bound: the name attribute may not be unique in every directory. An
+  entry answers a name only when a value of the attribute searched equals the
+  name as §4.6 compares names: a directory's own matching rule may hold more
+  names equal, two that differ in an accent for example, and an entry it
+  matched that way alone is "no such entry", cached as one (§5.2). An entry
+  answered without that attribute, as when the record names it by its OID, is
+  taken as the directory matched it.
 - **The connection is verified.** It **MUST** use TLS, with the server's
   certificate chain verified against the record's trust roots, or the
   system's, and its host name matched; a record that asks for plain LDAP or for

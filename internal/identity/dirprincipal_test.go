@@ -719,6 +719,50 @@ func sidBytes(s string) []byte {
 	return b.Bytes()
 }
 
+// A name the directory answers with an entry whose own name is not equal to
+// it, as RFC 18 §4.6 compares names, is held by no one: ErrUnknownPrincipal
+// for a qualified name, a Kerberos name and a krb link alike, minting
+// nothing. The answer is kept as a not-found one: for 30 seconds, never
+// served stale while the directory fails, and asked again after.
+func TestFindDirectoryNameComparesTheEntrysName(t *testing.T) {
+	const (
+		notFoundTTL = 30 * time.Second
+		probeEvery  = 10 * time.Second
+	)
+	e := newAD(t)
+	ctx := context.Background()
+	// The entry comes back named by its mail: matched as jose, its own name
+	// spelled with an accent.
+	e.d.AddUser(t, "jose", map[string][][]byte{"mail": attr("jos\u00E9")})
+	e.f.TearAttr("mail", "sAMAccountName")
+	e.fail(t, sim.Rule{Op: "search", Key: "*(sAMAccountName=jose)*", Action: sim.FaultAction{TearAfter: 1}})
+	before := e.pgen(t)
+	calls := map[string]func() error{
+		"Find":            func() error { _, err := e.find(t, qualified("jose"), true); return err },
+		"ByKerberosName":  func() error { _, err := e.s.ByKerberosName(ctx, "jose", "CORP.EXAMPLE", true); return err },
+		"KerberosLinkSID": func() error { _, err := e.s.KerberosLinkSID(ctx, "jose@CORP.EXAMPLE"); return err },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
+			t.Errorf("%s of jose, the entry named jos\u00E9 = %v, want ErrUnknownPrincipal", name, err)
+		}
+	}
+	if got := e.pgen(t); got != before {
+		t.Errorf("PGEN %d, want %d: an entry of another name was minted", got, before)
+	}
+
+	e.clock.Advance(notFoundTTL)
+	e.fail(t, sim.Rule{Op: "search", Key: "*", Action: sim.FaultAction{Err: errors.New("injected directory fault")}})
+	if err := calls["Find"](); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("Find of jose past the not-found TTL, the directory failing = %v, want ErrUnavailable", err)
+	}
+	e.fail(t) // the directory answers again, the entry's own name now jose
+	e.clock.Advance(probeEvery)
+	if err := calls["Find"](); err != nil {
+		t.Errorf("Find of jose once the entry is named jose = %v, want its principal", err)
+	}
+}
+
 // A machine account is never minted as a file user (RFC 18 §2.4): not by its
 // SID, not by its qualified name, and a Kerberos name ending in $ is refused
 // before the directory is asked.
