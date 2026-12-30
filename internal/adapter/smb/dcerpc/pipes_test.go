@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -504,4 +505,86 @@ func TestAReplysChargeEndsWithIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The pipes of a connection's keyless sessions run one write at a time between
+// them. One that waits ends with its context, and neither a signed-in session's
+// pipe nor another connection's waits.
+func TestKeylessPipesRunOneWriteAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := vfstest.Faults(memory.New(t))
+		pool := resources.NewBudget("connection", 64<<20)
+		var conn, other Pipes
+		open := func(p *Pipes, keyless bool) pipe {
+			e, err := p.Open(testInterface("test", svc), Client{Pool: pool, Keyless: keyless})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := pipe{t, e}
+			q.bindTo(4280)
+			return q
+		}
+		write := func(ctx context.Context, q pipe) <-chan error {
+			wrote := make(chan error, 1)
+			go func() { wrote <- q.Write(ctx, as(1001), call(whole, 5, 0, opCaller, nil)) }()
+			synctest.Wait()
+			return wrote
+		}
+		running, waiting := open(&conn, true), open(&conn, true)
+		ending, closing := open(&conn, true), open(&conn, true)
+		signedIn, elsewhere := open(&conn, false), open(&other, true)
+
+		hold := svc.Hold(vfs.OpListShares)
+		defer hold.Release()
+		ran := write(t.Context(), running)
+		waited := write(t.Context(), waiting)
+		if len(waited) != 0 {
+			t.Error("a keyless pipe's write returned while another's runs")
+		}
+		for _, free := range []struct {
+			whose string
+			pipe
+		}{{"a signed-in session's", signedIn}, {"another connection's", elsewhere}} {
+			if wrote := write(t.Context(), free.pipe); len(wrote) != 1 {
+				t.Errorf("%s write waits for a keyless pipe's", free.whose)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		ended := write(ctx, ending)
+		cancel()
+		synctest.Wait()
+		if len(ended) != 1 {
+			t.Fatal("a write that waits did not end with its context")
+		}
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Errorf("a write whose context ended while it waited: %v, want %v", err, context.Canceled)
+		}
+		if got := ending.drain(); len(got) != 0 {
+			t.Errorf("the write that ended is answered %x, want nothing", got)
+		}
+
+		// One whose pipe is closed as it waits is told so, not that it ran out of time.
+		ctx, cancel = context.WithCancel(t.Context())
+		closed := write(ctx, closing)
+		closing.Close()
+		cancel()
+		if err := <-closed; !errors.Is(err, ErrClosed) {
+			t.Errorf("a write whose pipe closed while it waited: %v, want %v", err, ErrClosed)
+		}
+
+		hold.Release()
+		synctest.Wait()
+		for what, wrote := range map[string]<-chan error{"the write that ran": ran, "the write that waited": waited} {
+			if len(wrote) != 1 {
+				t.Fatalf("%s did not return once the call was released", what)
+			}
+			if err := <-wrote; err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		if got := response(t, waiting.drain(), 5, 4280); !bytes.Equal(got, u32(1001)) {
+			t.Errorf("the write that waited is answered %x, want its caller, %x", got, u32(1001))
+		}
+	})
 }
