@@ -2253,8 +2253,8 @@ func TestStatsCountsTheAgeTicksPosts(t *testing.T) {
 }
 
 // Close waits for the tick it finds under way before it closes the journal the
-// tick reads. One held past the stop bound is named, the journal left open, and
-// the next Close joins it.
+// tick reads, and only after the last group commit. One held past the stop bound
+// is named, the journal left open, and the next Close joins it.
 func TestCloseJoinsTheAgeTick(t *testing.T) {
 	for name, late := range map[string]bool{
 		"within the bound": false,
@@ -2264,9 +2264,11 @@ func TestCloseJoinsTheAgeTick(t *testing.T) {
 			workBubble(t, 1, func(t *testing.T, r *workRig) {
 				g := newGate(t)
 
-				r.e.OnQueueEvent(func(string) bool {
-					close(g.entered)
-					<-g.release
+				r.e.OnQueueEvent(func(event string) bool {
+					if event == "age_tick" {
+						close(g.entered)
+						<-g.release
+					}
 
 					return false
 				})
@@ -2274,9 +2276,25 @@ func TestCloseJoinsTheAgeTick(t *testing.T) {
 				r.step(time.Second)
 				reachedGate(t, "the tick", g)
 
+				s := r.shares[0]
+				f := r.create(t, s)
+
+				if err := r.write(s, f, 1); err != nil {
+					t.Fatal(err)
+				}
+
 				closed := closing(r.e, context.Background())
 
 				synctest.Wait()
+
+				v, err := r.fs.Store.Existence().Applied(t.Context(), s.ID, f)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if v.IsZero() {
+					t.Error("no last group commit while Close waits for the tick")
+				}
 
 				if late {
 					r.clock.Advance(engine.StopBoundDefault)
@@ -2284,6 +2302,12 @@ func TestCloseJoinsTheAgeTick(t *testing.T) {
 					err := returned(t, "Close", closed)
 					if !unavailable(err) || !strings.Contains(err.Error(), "the age tick") {
 						t.Errorf("Close = %v, want ErrUnavailable naming the age tick", err)
+					}
+
+					r.pass(2 * time.Minute)
+
+					if r.dog.Live() {
+						t.Error("live with a tick stuck past the bound")
 					}
 				}
 
@@ -2293,6 +2317,10 @@ func TestCloseJoinsTheAgeTick(t *testing.T) {
 
 				g.open()
 				synctest.Wait()
+
+				if !r.dog.Live() {
+					t.Error("not live once the tick ended")
+				}
 
 				if late {
 					closed = closing(r.e, context.Background())
@@ -2308,6 +2336,56 @@ func TestCloseJoinsTheAgeTick(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A tick that ends while Close is held at the last group commit, before Close
+// joins the tick, leaves the node live, also once Close gave up at its bound.
+func TestASlowLastGroupCommitStaysLiveOnceTheAgeTickEnds(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		tick, commit := newGate(t), newGate(t)
+
+		r.e.OnQueueEvent(func(event string) bool {
+			if event == "age_tick" {
+				close(tick.entered)
+				<-tick.release
+			}
+
+			return false
+		})
+		r.start(t, r.aged(0, 4*time.Second))
+		r.step(time.Second)
+		reachedGate(t, "the tick", tick)
+
+		r.e.OnTake(sync.OnceFunc(func() {
+			close(commit.entered)
+			<-commit.release
+		}))
+
+		s := r.shares[0]
+		if err := r.write(s, r.create(t, s), 1); err != nil {
+			t.Fatal(err)
+		}
+
+		closed := closing(r.e, context.Background())
+		reachedGate(t, "the last group commit", commit)
+
+		tick.open()
+		r.pass(2 * time.Minute)
+
+		if err := returned(t, "Close", closed); !unavailable(err) {
+			t.Errorf("Close = %v with its last group commit held, want ErrUnavailable", err)
+		}
+
+		if !r.dog.Live() {
+			t.Error("not live under a slow last group commit, with the tick ended")
+		}
+
+		commit.open()
+
+		if err := r.e.Close(t.Context()); err != nil {
+			t.Errorf("Close once the commit landed = %v, want nil", err)
+		}
+	})
 }
 
 // A late attach whose adds end after Close stopped the queue runs no tick: it
@@ -2350,10 +2428,19 @@ func TestALateAttachStartsNoAgeTickAfterClose(t *testing.T) {
 			t.Fatal("Close has not stopped the work queue")
 		}
 
+		armed := r.clock.Armed(time.Second) // the period the share's tick would have
 		g.open()
 
 		if err := returned(t, "Close", closed); err != nil {
 			t.Errorf("Close = %v, want nil", err)
+		}
+
+		synctest.Wait()
+
+		select {
+		case <-armed:
+			t.Error("an age tick's timer armed on a closed engine")
+		default:
 		}
 
 		r.pass(10 * time.Minute)

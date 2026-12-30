@@ -809,11 +809,13 @@ const (
 	whatAgeTick   = "the age tick"
 )
 
-// stop stops the age tick and the scheduler, joins the scheduler's runs and
-// then the tick under way within the bound b, and closes the scheduler's loop.
-// It answers "" once all ended, or names what is still held at the end of b:
-// the loop then stays open, so liveness fails for as long as a run or a tick
-// holds the journal, and a later stop joins again.
+// stop cancels the age tick, stops the scheduler and joins its runs within the
+// bound b. It answers "" once they ended, or names what is still held at the end
+// of b. It does not join a tick under way, which joinTick does. The scheduler's
+// loop stays open while a run or such a tick holds the journal, so liveness
+// fails for as long as either is stuck. It closes once the runs are joined and
+// the tick ended; after a stop that gave up on a run, a later stop joins again
+// and closes it.
 func (q *journalQueue) stop(b *stopBound) string {
 	if q == nil {
 		return ""
@@ -845,6 +847,31 @@ func (q *journalQueue) stop(b *stopBound) string {
 	if err != nil {
 		return whatWorkQueue
 	}
+
+	// The dispatcher that reported the loop is gone: once the tick ends, an open
+	// loop would fail liveness for a slow last group commit.
+	go func() {
+		if ticking != nil {
+			<-ticking
+		}
+
+		q.loop.Close()
+	}()
+
+	return ""
+}
+
+// joinTick joins the age tick that stop cancelled, within the bound b. It
+// answers "" once the tick ended, with the scheduler's loop closed, or names it
+// when it is still running at the end of b.
+func (q *journalQueue) joinTick(b *stopBound) string {
+	if q == nil {
+		return ""
+	}
+
+	q.mu.Lock()
+	ticking := q.ticking
+	q.mu.Unlock()
 
 	if ticking != nil && !b.join(ticking, whatAgeTick) {
 		return whatAgeTick

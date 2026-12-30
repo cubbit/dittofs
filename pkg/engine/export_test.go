@@ -842,6 +842,7 @@ func (e *Engine) CloseGroupCommits() {
 
 	for _, g := range gs {
 		g.queue.stop(nil)
+		g.queue.joinTick(nil)
 		g.halt(nil)
 		g.removals.halt(nil)
 

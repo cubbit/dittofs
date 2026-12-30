@@ -180,6 +180,10 @@ func (e *Engine) stop(b *stopBound, r *closeRun) error {
 		return err
 	}
 
+	if err := e.joinAgeTicks(b); err != nil {
+		return err
+	}
+
 	if err := e.stopRaise(b); err != nil {
 		return err
 	}
@@ -250,6 +254,24 @@ func (e *Engine) stopGroupCommits(b *stopBound) error {
 	return nil
 }
 
+// joinAgeTicks joins each journal's age tick, which reads the journal's dirty
+// files and which stopWork cancelled (RFC 8 §2.5 step 3). It follows the last
+// group commit, so a tick that outlives the stop bound does not keep the
+// pending existence from being committed.
+func (e *Engine) joinAgeTicks(b *stopBound) error {
+	e.gcMu.Lock()
+	gcs := slices.Collect(maps.Values(e.gcs))
+	e.gcMu.Unlock()
+
+	for _, g := range gcs {
+		if what := g.queue.joinTick(b); what != "" {
+			return stuck(what)
+		}
+	}
+
+	return nil
+}
+
 // stopRaise cancels the version limit raise and joins it (RFC 8 §2.5 step 3).
 // It follows the work queue and the last group commit: work still running
 // before it can draw a version and wake the raise, and a raise cancelled
@@ -296,15 +318,14 @@ func (e *Engine) stopRetries(b *stopBound) error {
 // stopWork stops the background work that takes journal versions or holds a
 // journal open: each journal's work scheduler, whose loop leaves the watchdog
 // only once its last run has ended, so a run that never returns fails liveness,
-// and its age tick, which reads the journal's dirty files, each journal's
-// removal loop, which refuses new dispatch, cancels the batch in flight and
-// ends the items left, the capacity refusals' share passes, which it cancels
-// and joins so none syncs a share's files after the last group commit, and the
-// goroutines of the clones admitted before Close and of the rebuilt clones
-// still waiting for their source's shard (RFC 8 §2.5 step 2), and the fills of
-// fetched bytes still in flight, which it refuses from then on. A clone whose
-// phase 1 was cut short stays in its file's entry for the next start to
-// rebuild.
+// cancelling its age tick, which joinAgeTicks joins, each journal's removal
+// loop, which refuses new dispatch, cancels the batch in flight and ends the
+// items left, the capacity refusals' share passes, which it cancels and joins
+// so none syncs a share's files after the last group commit, and the goroutines
+// of the clones admitted before Close and of the rebuilt clones still waiting
+// for their source's shard (RFC 8 §2.5 step 2), and the fills of fetched bytes
+// still in flight, which it refuses from then on. A clone whose phase 1 was cut
+// short stays in its file's entry for the next start to rebuild.
 func (e *Engine) stopWork(b *stopBound) error {
 	e.gcMu.Lock()
 	gcs := slices.Collect(maps.Values(e.gcs))
