@@ -309,9 +309,9 @@ func TestWhichOpensAreWriteThrough(t *testing.T) {
 		if st != 0 {
 			t.Fatalf("the CREATE is answered %#x, want a success", uint32(st))
 		}
-		ref, off := f.state.Current.Ref, false
-		if _, err := f.Mem.SetAttr(t.Context(), f.call, vfs.Target{H: ref.Handle, Open: &ref}, vfs.AttrChange{WriteThrough: &off}); err != nil {
-			t.Fatalf("SetAttr: %v", err)
+		id := wire.FileID{Persistent: first.FileIDPersistent, Volatile: first.FileIDVolatile}
+		if st := f.sets(t, id, setMode, le(uint32(0)), vfs.OpSetAttr); st != 0 {
+			t.Fatalf("a mode of 0 is answered %#x, want a success", uint32(st))
 		}
 		f.loses(t)
 		m.Contexts[0] = backV2(first, 1)
@@ -320,6 +320,22 @@ func TestWhichOpensAreWriteThrough(t *testing.T) {
 		}
 		if f.state.Current.WriteThrough {
 			t.Error("the open taken back is write-through, want the mode it was left in")
+		}
+	})
+
+	t.Run("a persistent open's, asked away", func(t *testing.T) {
+		f := newMachine(t)
+		f.available(t)
+		st, res := f.create(t, createMessage{Name: "file.txt", CreateDisposition: openOnly, RequestedOplockLevel: levelBatch, Contexts: []createContext{asksV2(0, askPersistent, 1)}}, true)
+		if st != 0 || !f.state.Current.Persistent {
+			t.Fatalf("the CREATE is answered %#x and its open is entered as %+v, want a persistent one", uint32(st), f.state.Current)
+		}
+		id := wire.FileID{Persistent: res.FileIDPersistent, Volatile: res.FileIDVolatile}
+		if st := f.sets(t, id, setMode, le(uint32(0))); st != 0 {
+			t.Fatalf("a mode of 0 is answered %#x, want a success", uint32(st))
+		}
+		if mode := f.tells(t, id, setMode); !bytes.Equal(mode, le(uint32(writeThrough))) {
+			t.Errorf("after a mode of 0 a query answers % x, want write-through still", mode)
 		}
 	})
 }

@@ -316,9 +316,9 @@ type Tree struct {
 // rights resolved, its oplock, zero with none, the key of the lease it was asked
 // under, granted or not, zero for none, the CreateAction its CREATE was answered,
 // whether it was made with FILE_WRITE_THROUGH, which makes every WRITE on it stable
-// (RFC 22 §9.4), and whether its LOCKs are told from their replays, as those of a
-// durable v2 or persistent open are (RFC 22 §6.5). A named pipe has no service open:
-// its Ref is zero.
+// (RFC 22 §9.4), whether it is persistent, and whether its LOCKs are told from their
+// replays, as those of a durable v2 or persistent open are (RFC 22 §6.5). A named
+// pipe has no service open: its Ref is zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
@@ -328,6 +328,7 @@ type Open struct {
 	Access       vfs.Access
 	Action       uint32
 	WriteThrough bool
+	Persistent   bool // which keeps WriteThrough set (RFC 22 §9.4)
 	LockReplay   bool
 	// Path is the path the CREATE named, as its client spelled it: relative to
 	// the share, with no backslash before it, and empty for the share's root.

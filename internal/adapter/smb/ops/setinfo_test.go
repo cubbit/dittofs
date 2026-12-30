@@ -403,9 +403,9 @@ func TestTheFlagsOfADisposition(t *testing.T) {
 	}
 }
 
-// The position and the mode are the open's alone, with no call: its own queries
-// answer what it was last set to, a CREATE's options until then, and a value no
-// open takes changes neither.
+// The position and the mode are the open's: its own queries answer what it was last
+// set to, a CREATE's options until then, and a value no open takes changes neither.
+// The service is told of a mode that changes write-through, and of nothing else.
 func TestThePositionAndTheModeAreTheOpens(t *testing.T) {
 	const at = uint64(0x1122334455667788)
 	f := newOpened(t, 0)
@@ -424,10 +424,16 @@ func TestThePositionAndTheModeAreTheOpens(t *testing.T) {
 	if status := f.sets(t, id, setPosition, le(at)); status != 0 {
 		t.Errorf("a position: status %#x", uint32(status))
 	}
-	for _, mode := range []uint32{sequentialOnly, writeThrough, 0, writeThrough | sequentialOnly} {
-		if status := f.sets(t, id, setMode, le(mode)); status != 0 {
+	had := uint32(writeThrough | sequentialOnly)
+	for _, mode := range []uint32{sequentialOnly, writeThrough, 0, sequentialOnly, writeThrough | sequentialOnly, writeThrough, writeThrough | sequentialOnly} {
+		var due []vfs.Op
+		if (mode^had)&writeThrough != 0 {
+			due = []vfs.Op{vfs.OpSetAttr}
+		}
+		if status := f.sets(t, id, setMode, le(mode), due...); status != 0 {
 			t.Errorf("a mode of %#x: status %#x", mode, uint32(status))
 		}
+		had = mode
 		asks(fmt.Sprintf("a mode of %#x", mode), id, at, mode)
 	}
 	for class, info := range map[uint8][]byte{setPosition: le(uint64(1 << 63)), setMode: le(uint32(unbuffered))} {
@@ -452,7 +458,7 @@ func TestAWriteFollowsTheModeSet(t *testing.T) {
 		mode uint32
 		want vfs.Stability
 	}{{writeThrough, vfs.FileSync}, {0, vfs.Unstable}} {
-		if rep := f.sends(t, 0x0311, sets{ofFile, setMode, le(c.mode)}.of(f.id)); rep.Status != 0 {
+		if rep := f.sends(t, 0x0311, sets{ofFile, setMode, le(c.mode)}.of(f.id), vfs.OpSetAttr); rep.Status != 0 {
 			t.Fatalf("a mode of %#x: status %#x", c.mode, uint32(rep.Status))
 		}
 		if rep := f.sends(t, 0x0311, writeOf(f.id, 0, 0, []byte("x")), vfs.OpWrite); rep.Status != 0 || f.svc.stability != c.want {

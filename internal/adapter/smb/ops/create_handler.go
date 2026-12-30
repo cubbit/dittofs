@@ -98,7 +98,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	} else {
 		open.Tree, open.Ref, open.Access, open.Lease = t.ID, res.Ref, res.Granted, c.req.Lease
 		open.Action = translate.CreateAction(res.Created, c.disposition)
-		open.WriteThrough = res.WriteThrough
+		open.WriteThrough, open.Persistent = res.WriteThrough, res.Durability == vfs.DurabilityPersistent
 		open.LockReplay = (a.Asked.DurableV2 != nil || a.Asked.ReconnectV2 != nil) && res.Durability != vfs.DurabilityNone
 		if g := res.Grant; g != nil && g.Key == (vfs.LeaseKey{}) {
 			open.Oplock = g.ID

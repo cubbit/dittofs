@@ -217,14 +217,12 @@ func (c setting) position(context.Context) error {
 	return c.keep(func(o *protocol.Open) { o.Position = p.CurrentByteOffset })
 }
 
-// mode sets whether each WRITE on the open is stable (RFC 22 §9.4). MS-FSA
+// mode sets whether each WRITE on the open is stable (RFC 22 §9.4), which the open's
+// primary is told when it changes, so a reconnect keeps it. A persistent open's always
+// is, whatever is asked. MS-FSA
 // 2.1.5.15.8 has a client set two bits more, both of a synchronous open, which
 // no open over SMB is (MS-SMB2 2.2.13).
-//
-// ponytail: write-through is held with the entry alone, so an open that moves to
-// another connection comes back with what its CREATE asked. Set it at the open's
-// primary, with AttrChange.WriteThrough, once the service has it.
-func (c setting) mode(context.Context) error {
+func (c setting) mode(ctx context.Context) error {
 	var m wire.FileModeInformation
 	if err := c.decode(&m); err != nil {
 		return err
@@ -232,8 +230,14 @@ func (c setting) mode(context.Context) error {
 	if m.Mode&^(wire.FileWriteThrough|wire.FileSequentialOnly) != 0 {
 		return fmt.Errorf("%w: a mode of %#x", vfs.ErrInvalid, m.Mode)
 	}
+	through := c.open.Persistent || m.Mode&wire.FileWriteThrough != 0
+	if through != c.open.WriteThrough {
+		if err := c.change(ctx, vfs.AttrChange{WriteThrough: &through}); err != nil {
+			return err
+		}
+	}
 	return c.keep(func(o *protocol.Open) {
-		o.WriteThrough, o.SequentialOnly = m.Mode&wire.FileWriteThrough != 0, m.Mode&wire.FileSequentialOnly != 0
+		o.WriteThrough, o.SequentialOnly = through, m.Mode&wire.FileSequentialOnly != 0
 	})
 }
 
