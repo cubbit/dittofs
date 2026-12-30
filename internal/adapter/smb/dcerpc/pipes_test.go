@@ -439,7 +439,7 @@ func TestAReplyWithNoRoomIsNeverHeld(t *testing.T) {
 			}
 			got := q.drain()
 			if c.want == nil {
-				want(t, "the call", got, fault(whole, 5, 0, 0x1C010013))
+				want(t, "the call", got, fault(whole, 5, 0, faultReplyTooBig))
 			} else if len(got) != 0 {
 				t.Errorf("a refused write is answered %d bytes, want none", len(got))
 			}
