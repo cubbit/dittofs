@@ -366,6 +366,10 @@ const (
 	// maxCreateEAs is how many extended attributes a CREATE or a SET_INFO may
 	// list, and a QUERY_INFO may name: the count a file may hold.
 	maxCreateEAs = 1024
+	// maxEAName and needEA are the longest name of an extended attribute and the
+	// one flag it may have, FILE_NEED_EA (MS-FSCC 2.4.16).
+	maxEAName = 254
+	needEA    = 0x80
 )
 
 var (
