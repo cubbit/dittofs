@@ -399,3 +399,18 @@ func TestAPassSpanEndsWithAFilesFailure(t *testing.T) {
 		t.Errorf("spans %v ended with %v, want one ended with the file's %v", rec.names, rec.errs, entity.ErrNoIntent)
 	}
 }
+
+// RFC 8 §14, §6.3 O6: a pass whose only failure was a throttled put ends its
+// span clean: a store's backpressure is no failed pass.
+func TestAThrottledPassSpanEndsClean(t *testing.T) {
+	var rec passSpans
+	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 119, shortFile)
+	c.puts.Flow.Fail(fmt.Errorf("a full queue: %w", remote.ErrThrottled))
+	c.d.Tracer = rec.open
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Throttled {
+		t.Fatalf("results %v, want the file Throttled", rs)
+	}
+	if len(rec.errs) != 1 || rec.errs[0] != nil {
+		t.Errorf("spans %v ended with %v, want one ended clean", rec.names, rec.errs)
+	}
+}

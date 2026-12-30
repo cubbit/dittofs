@@ -28,18 +28,15 @@ var errDeadline = errors.New("offload: a state passed its deadline")
 //
 // decision: only the metadata store's calls that take a context and honour
 // it are bounded: the capture, a covering lookup, and a block's intent, its
-// pin and material checks included, and its commit with its guards. Three
-// waits are not bounded here. A hang inside the journal's OffloadMany
+// pin and material checks included, and its commit with its guards. The put
+// takes the syncer's bounds instead (at the Upload call). Two waits are
+// bounded only by the run's deadline. A hang inside the journal's OffloadMany
 // callback, in a report, an offered read or the fold, since those journal
 // ports take no context and the pass cannot return from the callback while a
-// call of it still runs. A call into the embedded Badger store, which reads
-// no context, so a capture, an intent or a commit stalled inside it ends at
-// no deadline and a commit keeps its files' guards meanwhile. And the put,
-// which the syncer bounds itself: each try by the throughput floor, the stall
-// and trickle rules and the first-byte bound, and the tries by the retry
-// bound (RFC 3 §2.4), so a second bound here would only cut a healthy put
-// that waits on a throttling or shared store. Bound the first two once the
-// journal's ports and the embedded store take a context.
+// call of it still runs. And a call into the embedded Badger store, which
+// reads no context, so a capture, an intent or a commit stalled inside it
+// ends at no deadline and a commit keeps its files' guards meanwhile. Bound
+// them once the journal's ports and the embedded store take a context.
 //
 // ponytail: each bound arms a timer on the clock that outlives an early
 // release, one per covering lookup. Give the clock a timer that release can
@@ -64,6 +61,12 @@ func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (con
 
 // deadlineCtx answers a state's deadline as one: the metadata store counts a
 // call its caller cancelled as no failure.
+//
+// decision: only this context's own Err answers it; a context a layer
+// derives from it answers context.Canceled at the deadline, as the standard
+// package copies the inner context's error. The metadata store's view reads
+// the context it is handed, so the store sees the deadline. Answer it in a
+// derived context too if a layer between the pass and the store derives one.
 type deadlineCtx struct{ context.Context }
 
 func (c deadlineCtx) Err() error {

@@ -36,17 +36,18 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	var t PipelineStats
 	rs, err := run(ctx, d, p, &t)
 	end(cmp.Or(err, firstErr(rs)))
-	p.Failures.account(p.Files, rs, ctx.Err() != nil)
+	p.Failures.account(p.Files, rs)
 	t.OffloadPasses = map[string]int64{passResult(rs): 1}
 	p.Stats.addPipeline(t, p.Failures)
 	return rs
 }
 
-// firstErr is the first file's error of rs, nil when none has one: the
-// span's error for a pass that failed no state of its own.
+// firstErr is the first file's error of rs that is no throttled put's, nil
+// when none has one: the span's error for a pass that failed no state of its
+// own. A store's backpressure is no failed pass (RFC 8 §6.3 O6).
 func firstErr(rs []workqueue.Result) error {
 	for _, r := range rs {
-		if r.Err != nil {
+		if r.Err != nil && r.Outcome != workqueue.Throttled {
 			return r.Err
 		}
 	}

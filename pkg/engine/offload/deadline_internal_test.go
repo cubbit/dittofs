@@ -15,13 +15,14 @@ import (
 // the call it cut as a failure; released before it, it answers
 // context.Canceled.
 func TestABoundedContextAnswersItsDeadlineAsOne(t *testing.T) {
+	const backstop = time.Minute // the most real time the row waits for the clock's cancel
 	clk := sim.NewTestClock(time.Unix(0, 0))
 	ctx, release := bounded(context.Background(), clk, metadataDeadline, stateIntent)
 	defer release()
 	clk.Advance(metadataDeadline)
 	select {
 	case <-ctx.Done():
-	case <-time.After(30 * time.Second):
+	case <-time.After(backstop):
 		t.Fatal("the bounded context never ended once the clock passed its deadline")
 	}
 	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -24,6 +25,10 @@ const nonceLen = 16
 // the metadata deadline. Pause between tries if a store is seen to refuse
 // intents for longer than three tries take.
 const intendTries = 3
+
+// errQueued is a put the pass's end cut while it waited in the syncer's queue,
+// before any worker ran it.
+var errQueued = errors.New("offload: the put waited in the syncer's queue until the pass ended")
 
 // errNamespaceMoved refuses a plan whose captured namespace is no longer the
 // share's write namespace.
@@ -84,13 +89,26 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 	release()
 	if err == nil {
 		began := d.Clock.Now()
+		// decision: the put takes the pass's context, with no deadline of the
+		// pipeline's own. The syncer bounds each try once a worker runs it
+		// (the throughput floor, the stall, trickle and first-byte rules, the
+		// retry bound; RFC 3 §2.4), and the wait for a worker is bounded by
+		// the run's deadline, the work queue's RunTimeout on the pass's
+		// context, so a second bound here would only cut a healthy put on a
+		// throttling or shared store. A put the pass's end cut before any
+		// worker ran it is errQueued, which no file's failure count takes.
+		var started atomic.Bool
 		// A closure, not the method value put.Attempt: the declared-interfaces
 		// check counts only a call as a use of a port's method.
 		err = p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
+			started.Store(true)
 			return put.Attempt(ctx, m)
 		})
 		if err != nil {
 			a.tally.retry(statePut)
+			if !started.Load() && ctx.Err() != nil {
+				err = fmt.Errorf("%w: %w", errQueued, err)
+			}
 			err = fmt.Errorf("offload: put block %x: %w", name, err)
 		}
 		a.tally.observe(statePut, d.Clock.Now().Sub(began))

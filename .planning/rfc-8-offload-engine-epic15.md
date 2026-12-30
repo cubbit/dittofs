@@ -230,8 +230,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R47 | Every step has a deadline and fails past it: Capture, Intent and Commit by the metadata deadline, Put by the syncer's transfer bounds (RFC 3 §2.4); as built, the `OffloadMany` callback's journal calls and the embedded store's calls are unbounded until they take a context (the offload plan's §6.1 ledger; amended 2026-12-30) | MUST | RFC 8 §6.3 (O1) | T15.10 |
-| R48 | Every offload failure ends with the extent reported offloaded or **Dirty** and its file backed off by the scheduler alone, through the pass's result, or re-derived if its tenant's reservation shrank; the pipeline retries nothing across passes itself; E22's "no step waits without a deadline" holds with R47's exception, the waits that take or read no context (amended 2026-12-30) | invariant | RFC 8 §6.3 (O2), RFC 8 E22; §6.1.1 | T15.10 |
+| R47 | Every step has a deadline and fails past it: Capture, Intent and Commit by the metadata deadline, Put by the syncer's bounds (RFC 3 §2.4) and the run's deadline; as built, the waits that take or read no context are excepted (O1; the offload plan's §6.1 ledger; amended 2026-12-30) | MUST | RFC 8 §6.3 (O1) | T15.10 |
+| R48 | Every offload failure ends with the extent reported offloaded or **Dirty** and its file backed off by the scheduler alone, through the pass's result, or re-derived if its tenant's reservation shrank; the pipeline retries nothing across passes itself; E22 holds with R47's exception (amended 2026-12-30) | invariant | RFC 8 §6.3 (O2), RFC 8 E22; §6.1.1 | T15.10 |
 
 **The store**
 
@@ -1069,8 +1069,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   - No state waits past its deadline: a hang in any state whose calls take a context ends the pass
     within its bound. Except: a hang inside the `OffloadMany` callback (a report, an offered read,
     the fold) and a call stalled inside the embedded store, which take or read no context, are
-    unbounded until the journal's offload ports take one (the offload plan's §6.1 ledger); the put
-    takes the syncer's own transfer bounds (amended 2026-12-30).
+    bounded only by the run's deadline until they take one (the offload plan's §6.1 ledger rows);
+    the put takes the syncer's bounds and the run's deadline (amended 2026-12-30).
   - After any fault clears, every extent is offloaded within the maximum age plus the backoff cap.
 - **Tests:** at `Run`'s results and the in-memory journal: RFC 8 §6.3's "O1, O2 every step", per
   state a failure, failures past the bound, a hang (a fault wrapper's delay, advanced on the test
@@ -1109,15 +1109,17 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   whose calls take a context is bounded on the pass's clock: Capture, Carve's covering lookup,
   Intent (its pin, material check and three tries together) and Commit (its guards included) by
   `metadataDeadline`, 30 s, a constant with a `ponytail:` until a setting is asked for; a call the
-  deadline cuts answers `context.DeadlineExceeded`, so `kv.Observed` counts it as the store's
-  failure. Put takes no bound of the pipeline's: the syncer bounds each transfer (RFC 3 §2.4's
-  floor, stall, trickle and first-byte rules and its retry bound), and a pass its own context
-  ended counts no failed pass, so a put cut while it waited in the syncer's queue does not count
-  toward O6. A hang inside the `OffloadMany` callback (a `report`, an offered read, the fold) and
-  a call stalled inside the embedded store are not bounded until they take a context (a
-  `decision:` at `bounded`; RFC 8 O1 amended; the offload plan's §6.1 ledger, #9348). A pass-wide
+  deadline cuts answers `context.DeadlineExceeded`, so `kv.Observed` counts an intent, a commit
+  or a lookup it cut as the store's failure. Put takes no bound of the pipeline's: the syncer
+  bounds each try once a worker runs it (RFC 3 §2.4's floor, stall, trickle and first-byte rules
+  and its retry bound), and the run's deadline bounds the wait for a worker (a `decision:` at the
+  `Upload` call). A put the pass's end cut before any worker ran it is `errQueued`, which counts
+  no failed pass toward O6; every other failure counts, a pass the run's deadline cut included.
+  A hang inside the `OffloadMany` callback (a `report`, an offered read, the fold) and a call
+  stalled inside the embedded store end only at the run's deadline until they take a context (a
+  `decision:` at `bounded`; RFC 8 O1 amended; two rows of the offload plan's §6.1 ledger, #9348). A pass-wide
   error counts against every file of the pass, as D11 asks. The pass span ends with the pass's
-  error or, failing that, its first file's. `StageBusy()` is each stage's cumulative busy time, derived from
+  error or, failing that, its first file's that is no throttled put's. `StageBusy()` is each stage's cumulative busy time, derived from
   its state's series; epic 16 divides by its window. The crash row's first leg crashes before any
   pass (`before-pass`). The O6 poison-file row needs the offload source running passes from the
   scheduler, which a test-local source would fake with nothing to hold it to the real one, so it
