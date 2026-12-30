@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
@@ -485,8 +486,9 @@ func TestWhatACreateOfAPipeRefuses(t *testing.T) {
 	const (
 		identification, impersonation, delegate = 1, 2, 3 // MS-SMB2 2.2.13
 
-		directoryFile, nonDirectory, openByFileID, reserveOpfilter, undefined = 0x1, 0x40, 0x2000, 0x100000, 0x80000000
-		hints                                                                 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | nonDirectory | 0x100 | 0x200 | 0x400000
+		reserveOpfilter, undefined = 0x100000, 0x80000000
+		sequential, synchronous    = 0x4, 0x10 | 0x20
+		hints                      = writeThrough | sequential | synchronous | noEAKnowledge | nonDirectoryFile
 	)
 	f := onPipes(t)
 	for _, c := range []struct {
@@ -499,14 +501,14 @@ func TestWhatACreateOfAPipeRefuses(t *testing.T) {
 		{"at Impersonation", impersonation, 0, statusOK},
 		{"at Delegate", delegate, 0, statusBadImpersonation},
 		{"past Delegate", delegate + 1, 0, statusBadImpersonation},
-		{"by a file's number", impersonation, openByFileID, statusNotSupported},
+		{"by a file's number", impersonation, byFileID, statusNotSupported},
 		{"with FILE_RESERVE_OPFILTER", impersonation, reserveOpfilter, statusNotSupported},
-		{"as a directory and none", impersonation, directoryFile | nonDirectory, statusInvalidParameter},
+		{"as a directory and none", impersonation, directoryFile | nonDirectoryFile, statusInvalidParameter},
 		{"with an option there is none of", impersonation, undefined, statusInvalidParameter},
 		{"with the options that change nothing", impersonation, hints, statusOK},
 	} {
 		msg := createMessage{Name: "srvsvc", ImpersonationLevel: c.level, CreateOptions: c.options}
-		if status, _ := f.create(t, msg, false); status != c.want {
+		if status, _ := f.send(t, msg, false, adaptertest.Expect{}); status != c.want {
 			t.Errorf("a CREATE of a pipe %s is answered %#x, want %#x", c.name, uint32(status), uint32(c.want))
 		}
 	}
