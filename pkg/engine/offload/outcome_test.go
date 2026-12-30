@@ -188,16 +188,17 @@ func TestFailuresSharedByConcurrentPasses(t *testing.T) {
 // called, so each state's time in the series is its own and no other's.
 type delays struct {
 	offload.Store
-	clk *sim.TestClock
+	clk   *sim.TestClock
+	carve time.Duration // each covering lookup's stay
 }
 
 func (s delays) CoveringRecords(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
-	s.clk.Advance(carveStay)
+	s.clk.Advance(s.carve)
 	return s.Store.CoveringRecords(ctx, share, file, off, n)
 }
 
 const (
-	carveStay   = 6 * time.Second // each covering lookup's; a short file's carve makes one
+	carveStay   = 6 * time.Second // a short file's carve makes one covering lookup
 	captureStay = 1 * time.Second
 	intentStay  = 2 * time.Second
 	putStay     = 3 * time.Second
@@ -245,7 +246,7 @@ func (o slowReports) OffloadMany(ctx context.Context, files []journal.Capture, l
 // label, or a series left unset, fails a check.
 func TestPipelineSeriesOfAPass(t *testing.T) {
 	f, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 114, shortFile)
-	c.d.Store = delays{Store: c.d.Store, clk: f.Clock}
+	c.d.Store = delays{Store: c.d.Store, clk: f.Clock, carve: carveStay}
 	c.d.Offers = slowReports{Offers: c.d.Offers, clk: f.Clock}
 	c.p.Flow = slowFlow{Flow: c.p.Flow, clk: f.Clock}
 	capture := c.p.Capture
@@ -278,6 +279,27 @@ func TestPipelineSeriesOfAPass(t *testing.T) {
 	}
 	if len(got.PipelineRetries) != 0 || got.AttemptsAbandoned != 0 || got.IntentsAbandoned != 0 || got.IntentMissing != 0 || got.FailingFiles != 0 {
 		t.Errorf("series %+v, want no retry, nothing abandoned, no intent missing, no file failing", got)
+	}
+}
+
+// RFC 8 §14: a block the carve cuts is emitted while the carve runs, and its
+// intent, put, commit and mark stays are their own states' time, never the
+// carve's: a file of several blocks, whose lookups take no time, carves in
+// none. A carve that kept its emits' time fails the check.
+func TestCarveTimeLeavesOutItsEmits(t *testing.T) {
+	f, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 117, 3*carver.MinBlockTarget)
+	c.d.Store = delays{Store: c.d.Store, clk: f.Clock}
+	c.d.Offers = slowReports{Offers: c.d.Offers, clk: f.Clock}
+	c.p.Flow = slowFlow{Flow: c.p.Flow, clk: f.Clock}
+	if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
+		t.Fatalf("results %v, want the file Done", rs)
+	}
+	got := c.p.Stats.Pipeline()
+	if st := got.PipelineStateSeconds["put"]; st.Count < 2 {
+		t.Fatalf("PipelineStateSeconds[put] %+v, want a put per block, at least 2: the file is not cut while it carves", st)
+	}
+	if st := got.PipelineStateSeconds["carve"]; st.Count != 1 || st.Total != 0 {
+		t.Errorf("PipelineStateSeconds[carve] %+v, want one stay of no time: its emits' stays are their own states'", st)
 	}
 }
 
@@ -349,8 +371,8 @@ func (s *passSpans) open(ctx context.Context, op string, _ ...slog.Attr) (contex
 }
 
 // RFC 8 §14: a pass opens one span, engine.offload_pass, and ends it once with
-// the pass's failure. A pass that opened none, or ended it without its error,
-// fails a check.
+// the pass's failure. A pass that opened none, or ended it without its
+// error, fails a check.
 func TestAPassOpensOneSpan(t *testing.T) {
 	errCapture := errors.New("capture failed")
 	var rec passSpans
@@ -362,5 +384,18 @@ func TestAPassOpensOneSpan(t *testing.T) {
 	offload.Run(t.Context(), c.d, c.p)
 	if len(rec.names) != 1 || rec.names[0] != "engine.offload_pass" || len(rec.errs) != 1 || !errors.Is(rec.errs[0], errCapture) {
 		t.Errorf("spans %v ended with %v, want one engine.offload_pass ended with %v", rec.names, rec.errs, errCapture)
+	}
+}
+
+// RFC 8 §14: a pass no state of whose own failed ends its span with its first
+// file's failure, so a pass whose every commit failed is not traced clean.
+func TestAPassSpanEndsWithAFilesFailure(t *testing.T) {
+	var rec passSpans
+	_, c, _, _ := agedPass(t, enginetest.PutsOptions{}, 118, shortFile)
+	c.d.Store = &commitFaults{Store: c.d.Store, at: 1, fault: abandonFirst}
+	c.d.Tracer = rec.open
+	offload.Run(t.Context(), c.d, c.p)
+	if len(rec.errs) != 1 || !errors.Is(rec.errs[0], entity.ErrNoIntent) {
+		t.Errorf("spans %v ended with %v, want one ended with the file's %v", rec.names, rec.errs, entity.ErrNoIntent)
 	}
 }

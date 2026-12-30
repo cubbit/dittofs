@@ -2,7 +2,6 @@ package offload
 
 import (
 	"iter"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -36,6 +35,3 @@ var ErrDeadline = errDeadline
 // MetadataDeadline bounds the capture, a covering lookup, an intent and a
 // commit.
 const MetadataDeadline = metadataDeadline
-
-// PutDeadline bounds a put of size bytes under a maximum age.
-func PutDeadline(maxAge time.Duration, size int64) time.Duration { return putDeadline(maxAge, size) }

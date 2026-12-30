@@ -70,7 +70,18 @@ func (f *Failures) failing() int64 {
 }
 
 // account records each file's result in fs: a Done resets the file's count,
-// and a Retry that carries an error counts one more failed pass.
+// and a Retry that carries an error counts one more failed pass, unless
+// ended, the pass's own context ended before it returned.
+//
+// decision: a pass-wide error, a failed capture or a carve's, counts one
+// failed pass against every file of the pass, as D11 of the offload plan
+// asks: the pass cannot tell which file caused it. Answer it uncounted if a
+// healthy file is seen to reach five through another's fault.
+//
+// decision: a pass whose own context ended counts no failure: a put waiting
+// in the syncer's queue, or any call cut by the pass's end, answers the
+// context's error with no fault of the file's. Only the pass's caller ends
+// its context, on a stop or a removal.
 //
 // decision: a Retry with no error is not counted: an offer the limit may have
 // cut, a file the offer or a commit at K left out, each stays Dirty with no
@@ -79,12 +90,12 @@ func (f *Failures) failing() int64 {
 // queue still backs every Retry off; only the count O6 reports by is spared.
 // Count such a Retry if a file is seen to stay Dirty past its passes with no
 // error to show for it.
-func (fs *Failures) account(files []File, rs []workqueue.Result) {
+func (fs *Failures) account(files []File, rs []workqueue.Result, ended bool) {
 	for i, f := range files {
 		switch r := rs[i]; {
 		case r.Outcome == workqueue.Done:
 			fs.Reset(f.ID)
-		case r.Outcome == workqueue.Retry && r.Err != nil:
+		case r.Outcome == workqueue.Retry && r.Err != nil && !ended:
 			fs.Failed(f.ID)
 		}
 	}

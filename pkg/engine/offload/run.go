@@ -1,6 +1,7 @@
 package offload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -34,11 +35,22 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	ctx, end := span(ctx, d)
 	var t PipelineStats
 	rs, err := run(ctx, d, p, &t)
-	end(err)
-	p.Failures.account(p.Files, rs)
+	end(cmp.Or(err, firstErr(rs)))
+	p.Failures.account(p.Files, rs, ctx.Err() != nil)
 	t.OffloadPasses = map[string]int64{passResult(rs): 1}
 	p.Stats.addPipeline(t, p.Failures)
 	return rs
+}
+
+// firstErr is the first file's error of rs, nil when none has one: the
+// span's error for a pass that failed no state of its own.
+func firstErr(rs []workqueue.Result) error {
+	for _, r := range rs {
+		if r.Err != nil {
+			return r.Err
+		}
+	}
+	return nil
 }
 
 // passSpan is the name of a pass's root span.

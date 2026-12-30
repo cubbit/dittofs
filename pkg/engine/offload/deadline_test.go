@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
@@ -34,8 +35,8 @@ type hang struct {
 	open    func()
 	mu      sync.Mutex
 	fired   bool
-	size    int64       // the size a hung Upload was charged
-	name    remote.Name // the block a hung Upload was to put
+	ctx     context.Context // the held call's
+	name    remote.Name     // the block a hung Upload or Commit was to name
 }
 
 func newHang(t *testing.T) *hang {
@@ -58,6 +59,9 @@ func (h *hang) first() bool {
 
 // hold holds the call until ctx ends or the row releases it.
 func (h *hang) hold(ctx context.Context) error {
+	h.mu.Lock()
+	h.ctx = ctx
+	h.mu.Unlock()
 	close(h.entered)
 	select {
 	case <-ctx.Done():
@@ -65,6 +69,20 @@ func (h *hang) hold(ctx context.Context) error {
 	case <-h.release:
 		return errReleased
 	}
+}
+
+// held is the held call's context.
+func (h *hang) held() context.Context {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ctx
+}
+
+// named records the block the held call was to name.
+func (h *hang) named(n remote.Name) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.name = n
 }
 
 // hungStore is the metadata store's content view whose first call of op
@@ -91,15 +109,27 @@ func (s hungStore) Intend(ctx context.Context, ns entity.NamespaceID, name entit
 
 func (s hungStore) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
 	if s.op == "commit" && s.h.first() {
-		s.h.mu.Lock()
-		s.h.name = remote.Name(bc.Name)
-		s.h.mu.Unlock()
+		s.h.named(remote.Name(bc.Name))
 		return entity.CommitResult{}, s.h.hold(ctx)
 	}
 	return s.Store.Commit(ctx, bc)
 }
 
-// hungFlow is a flow whose first Upload hangs, recording its charge.
+// hungChain is a chain whose first Pin hangs, as one whose key cache missed
+// and whose metadata store read hung.
+type hungChain struct {
+	offload.Chain
+	h *hang
+}
+
+func (c hungChain) Pin(ctx context.Context, ns entity.NamespaceID) (transform.Attempt, error) {
+	if c.h.first() {
+		return nil, c.h.hold(ctx)
+	}
+	return c.Chain.Pin(ctx, ns)
+}
+
+// hungFlow is a flow whose first Upload hangs, recording its block.
 type hungFlow struct {
 	offload.Flow
 	h *hang
@@ -107,25 +137,24 @@ type hungFlow struct {
 
 func (f hungFlow) Upload(ctx context.Context, name remote.Name, size int64, attempt func(context.Context, remote.Meter) error) error {
 	if f.h.first() {
-		f.h.mu.Lock()
-		f.h.size, f.h.name = size, name
-		f.h.mu.Unlock()
+		f.h.named(name)
 		return f.h.hold(ctx)
 	}
 	return f.Flow.Upload(ctx, name, size, attempt)
 }
 
 // RFC 8 §6.3 O1: a hang in each state whose call takes a context ends the
-// pass once its deadline passes on the clock, never sleeping: the file is
-// Retry with the state's deadline, nothing is reported, and once the fault
-// clears the next pass offloads every byte. A block the hung put or commit
-// named keeps no intent: the pass abandoned it. A state left unbounded holds the
-// pass past its deadline, which the row's backstop turns into a failed check.
+// pass once the metadata deadline passes on the clock, never sleeping, and
+// not a second before it: the file is Retry with the state's deadline,
+// nothing is reported, and once the fault clears the next pass offloads
+// every byte. A block the hung commit named keeps no intent: the pass
+// abandoned it. A state left unbounded holds the pass past its deadline,
+// which the row's backstop turns into a failed check; one bounded shorter
+// ends its call before the clock reaches the deadline.
 func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 	for _, r := range []struct {
-		state string
-		set   func(c *carving, h *hang)
-		after func(c *carving, h *hang) time.Duration
+		name string
+		set  func(c *carving, h *hang)
 	}{
 		{"capture", func(c *carving, h *hang) {
 			capture := c.p.Capture
@@ -135,15 +164,12 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 				}
 				return capture(ctx, ids)
 			}
-		}, metaBound},
-		{"carve", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "covering", h} }, metaBound},
-		{"intent", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "intent", h} }, metaBound},
-		{"put", func(c *carving, h *hang) { c.p.Flow = hungFlow{c.p.Flow, h} }, func(c *carving, h *hang) time.Duration {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			return offload.PutDeadline(c.p.MaxAge, h.size)
 		}},
-		{"commit", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "commit", h} }, metaBound},
+		{"carve", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "covering", h} }},
+		// The pin and the material check are the Intent state's.
+		{"intent-pin", func(c *carving, h *hang) { c.d.Chain = hungChain{c.d.Chain, h} }},
+		{"intent", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "intent", h} }},
+		{"commit", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "commit", h} }},
 		// The commit's guards take its deadline too: a hang there is the
 		// commit state's.
 		{"commit-guard", func(c *carving, h *hang) {
@@ -154,10 +180,10 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 				}
 				return guard(ctx, ids)
 			}
-		}, metaBound},
+		}},
 	} {
-		state, _, _ := strings.Cut(r.state, "-")
-		t.Run(r.state, func(t *testing.T) {
+		state, _, _ := strings.Cut(r.name, "-")
+		t.Run(r.name, func(t *testing.T) {
 			f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 120, shortFile)
 			h := newHang(t)
 			r.set(c, h)
@@ -167,15 +193,24 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 			case <-h.entered:
 			case <-time.After(backstop):
 				h.open()
-				t.Fatalf("the pass never reached the %s call; it answered %v", r.state, <-done)
+				t.Fatalf("the pass never reached the %s call; it answered %v", state, <-done)
 			}
-			f.Clock.Advance(r.after(c, h))
+			// A commit still running when the clock moves would fence the node.
+			if err := f.E.Idle(t.Context(), f.Share.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.Clock.Advance(offload.MetadataDeadline - time.Second)
+			if ended(h.held()) {
+				h.open()
+				t.Fatalf("the hung %s call ended before its deadline, %v: %v", state, offload.MetadataDeadline, h.held().Err())
+			}
+			f.Clock.Advance(time.Second)
 			var rs []workqueue.Result
 			select {
 			case rs = <-done:
 			case <-time.After(backstop):
 				h.open()
-				t.Fatalf("the pass outlived its %s deadline; released, it answered %v", r.state, <-done)
+				t.Fatalf("the pass outlived its %s deadline; released, it answered %v", state, <-done)
 			}
 			if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, offload.ErrDeadline) || !strings.Contains(rs[0].Err.Error(), state) {
 				t.Fatalf("results %v, want the file Retry with the %s deadline", rs, state)
@@ -187,17 +222,7 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 					t.Errorf("PipelineStateSeconds[commit] %+v, want one stay of %v", st, offload.MetadataDeadline)
 				}
 			}
-			// A block the hung attempt named, put or about to be, is named by
-			// an intent the pass then abandoned, so no orphan outlives it.
-			h.mu.Lock()
-			name := h.name
-			h.mu.Unlock()
-			if name != (remote.Name{}) {
-				if intent, _ := f.BlockRecords(entity.BlockName(name)); intent {
-					t.Errorf("block %x of the hung attempt: its intent left standing, want it abandoned", name)
-				}
-			}
-
+			noOrphan(t, f, h)
 			if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
 				t.Fatalf("once the fault cleared: results %v, want the file Done", rs)
 			}
@@ -208,5 +233,76 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 	}
 }
 
-// metaBound is the deadline of a state that reaches the metadata store.
-func metaBound(*carving, *hang) time.Duration { return offload.MetadataDeadline }
+// settle is how long a row waits to see a context it expects live end: a
+// deadline's cancel runs on its own goroutine once the clock fires it, which
+// no clock step reaches.
+const settle = 100 * time.Millisecond
+
+// ended reports whether ctx ends within settle of the clock's last step.
+func ended(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-time.After(settle): // bounded wait is the assertion
+		return false
+	}
+}
+
+// noOrphan checks that a block the hung attempt named, put or about to be,
+// is named by no intent: the pass abandoned it.
+func noOrphan(t *testing.T, f *enginetest.Fixture, h *hang) {
+	t.Helper()
+	h.mu.Lock()
+	name := h.name
+	h.mu.Unlock()
+	if name == (remote.Name{}) {
+		return
+	}
+	if intent, _ := f.BlockRecords(entity.BlockName(name)); intent {
+		t.Errorf("block %x of the hung attempt: its intent left standing, want it abandoned", name)
+	}
+}
+
+// RFC 8 §6.3 O1, O6: the put takes no deadline of the pass's own, since the
+// syncer bounds each transfer, and a put the pass's own end cut, as a put
+// still waiting in the syncer's queue is, counts no failed pass: the file is
+// Retry with the context's error, its count unchanged, its block abandoned.
+func TestAPutHasNoPassDeadlineAndThePassEndCountsNothing(t *testing.T) {
+	f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 120, shortFile)
+	h := newHang(t)
+	c.p.Flow = hungFlow{c.p.Flow, h}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan []workqueue.Result, 1)
+	go func() { done <- offload.Run(ctx, c.d, c.p) }()
+	select {
+	case <-h.entered:
+	case <-time.After(backstop):
+		h.open()
+		t.Fatalf("the pass never reached the put; it answered %v", <-done)
+	}
+	if err := f.E.Idle(t.Context(), f.Share.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.Clock.Advance(10 * offload.MetadataDeadline)
+	if ended(h.held()) {
+		h.open()
+		t.Fatalf("the hung put ended by a deadline of the pass's own: %v, want it left to the syncer's bounds", h.held().Err())
+	}
+	cancel()
+	var rs []workqueue.Result
+	select {
+	case rs = <-done:
+	case <-time.After(backstop):
+		h.open()
+		t.Fatalf("the pass outlived its own context; released, it answered %v", <-done)
+	}
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, context.Canceled) {
+		t.Fatalf("results %v, want the file Retry with the pass's end", rs)
+	}
+	if got := c.p.Failures.Count(id); got != 0 {
+		t.Errorf("after a pass its own end cut: Count %d, want 0", got)
+	}
+	stillDirty(t, f, id, content)
+	noOrphan(t, f, h)
+}

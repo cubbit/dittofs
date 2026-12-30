@@ -809,7 +809,11 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 			offWrite(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
 		}
 		f.Clock.Advance(time.Second)
-		offPass(t, f)
+		// A pass answers its first file's failure, the poisoned file's
+		// injected one, which the row expects; any other stops it.
+		if err := f.RunPass(t.Context(), f.Share.ID); err != nil && !errors.Is(err, enginetest.ErrMatchedUpdate) {
+			t.Fatalf("offload pass: %v", err)
+		}
 	}
 	for _, id := range ids[1:] {
 		if got, want := f.Offloaded(id), []entity.Extent{{Length: pageSize}}; !slices.Equal(got, want) {

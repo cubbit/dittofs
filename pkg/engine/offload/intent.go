@@ -37,10 +37,15 @@ var errNamespaceMoved = errors.New("offload: the share's write namespace moved s
 func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journal.Offer, a *assembly, pl carver.BlockPlan) error {
 	// Each refusal before the intent is a failed try of the Intent state,
 	// which RFC 8 §6.3 makes the namespace and material checks, the name's
-	// minting and the record; only the record is timed.
+	// minting and the record; only the record is timed. One deadline bounds
+	// the whole state: the pin and the material check read the metadata
+	// store on a key cache miss. The put and the commit keep the pass's
+	// context.
+	ictx, release := bounded(ctx, d.Clock, metadataDeadline, stateIntent)
+	defer release()
 	refused := func(err error) error {
 		a.tally.retry(stateIntent)
-		return err
+		return past(ictx, err)
 	}
 	// decision: the captured namespace alone is compared, never its chunk-ID
 	// key, since a namespace's chunk-ID key is fixed for its life (RFC 5
@@ -50,14 +55,14 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 	if ns := p.WriteNamespace(); ns != p.Namespace {
 		return refused(fmt.Errorf("%w: captured %s, now %s", errNamespaceMoved, p.Namespace, ns))
 	}
-	pin, err := d.Chain.Pin(ctx, p.Namespace)
+	pin, err := d.Chain.Pin(ictx, p.Namespace)
 	if err != nil {
 		return refused(fmt.Errorf("offload: pin namespace %s's chain: %w", p.Namespace, err))
 	}
 	defer pin.Release()
 	// The pin reads only the kinds its transforms declare; the share's
 	// current material includes its chunk-ID key (RFC 8 §10.4).
-	if _, err := d.Material.Current(ctx, p.Namespace, keys.KindChunkIDKey); err != nil {
+	if _, err := d.Material.Current(ictx, p.Namespace, keys.KindChunkIDKey); err != nil {
 		return refused(fmt.Errorf("offload: namespace %s's chunk-ID key: %w", p.Namespace, err))
 	}
 	var nonce [nonceLen]byte
@@ -75,19 +80,18 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 	if err != nil {
 		return refused(fmt.Errorf("offload: the put of block %x: %w", name, err))
 	}
-	err = intend(ctx, d, p, a.tally, name)
+	err = intend(ictx, d, p, a.tally, name)
+	release()
 	if err == nil {
 		began := d.Clock.Now()
-		pctx, release := bounded(ctx, d.Clock, putDeadline(p.MaxAge, size), statePut)
 		// A closure, not the method value put.Attempt: the declared-interfaces
 		// check counts only a call as a use of a port's method.
-		err = p.Flow.Upload(pctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
+		err = p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
 			return put.Attempt(ctx, m)
 		})
-		release()
 		if err != nil {
 			a.tally.retry(statePut)
-			err = fmt.Errorf("offload: put block %x: %w", name, past(pctx, err))
+			err = fmt.Errorf("offload: put block %x: %w", name, err)
 		}
 		a.tally.observe(statePut, d.Clock.Now().Sub(began))
 	}
@@ -101,12 +105,11 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 }
 
 // intend durably records block name's put intent under the pass's epochs,
-// tried in place up to intendTries times.
+// tried in place up to intendTries times, within ctx, the Intent state's
+// bound.
 func intend(ctx context.Context, d Deps, p Pass, t *PipelineStats, name entity.BlockName) error {
 	began := d.Clock.Now()
 	defer func() { t.observe(stateIntent, d.Clock.Now().Sub(began)) }()
-	ctx, release := bounded(ctx, d.Clock, metadataDeadline, stateIntent)
-	defer release()
 	var err error
 	for range intendTries {
 		if err = d.Store.Intend(ctx, p.Namespace, name, p.Intent); err == nil {

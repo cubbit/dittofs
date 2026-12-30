@@ -68,6 +68,9 @@ type PipelineStats struct {
 // StageBusy is each stage's busy time so far, carve, assemble, put and
 // commit, the time its state's series sums: engine_stage_busy_ratio is its
 // growth over the reader's window, which the reader divides by.
+//
+// decision: only tests read it until a binding's offload source copies it
+// into the engine's Stats, so nothing else holds its signature until then.
 func (t PipelineStats) StageBusy() map[string]time.Duration {
 	out := map[string]time.Duration{}
 	for _, s := range []string{stateCarve, stateAssemble, statePut, stateCommit} {
